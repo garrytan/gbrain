@@ -1,10 +1,10 @@
 <!DOCTYPE html>
 <html>
   <head>
-    <title><%= content_for(:title) || "Garryslist" %></title>
+    <title><%= content_for(:title) || "Garry's List" %></title>
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <meta name="apple-mobile-web-app-capable" content="yes">
-    <meta name="application-name" content="Garryslist">
+    <meta name="application-name" content="Garry's List">
     <meta name="mobile-web-app-capable" content="yes">
     <%= csrf_meta_tags %>
     <%= csp_meta_tag %>
@@ -19,41 +19,39 @@
     <%= javascript_importmap_tags %>
   </head>
 
-  <body class="bg-slate-50 min-h-screen flex flex-col">
-    <nav class="bg-white/80 backdrop-blur-md sticky top-0 z-50 border-b border-slate-200/50">
-      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div class="flex justify-between h-16">
-          <div class="flex items-center">
-            <%= link_to root_path, class: "flex items-center space-x-2" do %>
-              <div class="w-8 h-8 bg-gradient-to-br from-blue-600 to-indigo-600 rounded-lg flex items-center justify-center">
-                <span class="text-white font-bold text-sm">GL</span>
-              </div>
-              <span class="text-xl font-bold bg-gradient-to-r from-blue-600 to-indigo-600 bg-clip-text text-transparent">Garryslist</span>
+  <body class="bg-white min-h-screen flex flex-col">
+    <!-- Navigation -->
+    <nav class="bg-white sticky top-0 z-50 border-b border-gray-200">
+      <div class="max-w-6xl mx-auto px-4 sm:px-6">
+        <div class="flex justify-between items-center py-2">
+          <div class="flex items-center gap-8">
+            <%= link_to root_path, class: "flex items-center" do %>
+              <%= image_tag "logo.png", alt: "Garry's List", style: "height: 116px; width: 205px;" %>
             <% end %>
-            <div class="hidden sm:ml-10 sm:flex sm:space-x-1">
-              <%= link_to "Blog", posts_path, class: "text-slate-600 hover:text-slate-900 hover:bg-slate-100 px-4 py-2 rounded-lg text-sm font-medium transition-colors" %>
-              <%= link_to "Team", team_path, class: "text-slate-600 hover:text-slate-900 hover:bg-slate-100 px-4 py-2 rounded-lg text-sm font-medium transition-colors" %>
+            <div class="hidden sm:flex items-center gap-6">
+              <%= link_to "Blog", posts_path, class: "text-gray-600 hover:text-gray-900 text-sm font-medium" %>
+              <%= link_to "Team", team_path, class: "text-gray-600 hover:text-gray-900 text-sm font-medium" %>
             </div>
           </div>
-          <div class="flex items-center space-x-3">
+          <div class="flex items-center gap-4">
             <% if authenticated? %>
               <% if current_user.admin? %>
-                <%= link_to "Admin", admin_root_path, class: "text-slate-600 hover:text-slate-900 hover:bg-slate-100 px-3 py-2 rounded-lg text-sm font-medium transition-colors" %>
+                <%= link_to "Admin", admin_root_path, class: "text-gray-600 hover:text-gray-900 text-sm font-medium" %>
               <% end %>
               <% if current_user.verified? %>
-                <span class="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-700 ring-1 ring-emerald-600/20">
-                  <svg class="w-3 h-3 mr-1" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clip-rule="evenodd"/></svg>
+                <span class="inline-flex items-center gap-1 text-xs font-medium text-green-600 bg-green-50 px-2 py-1 rounded-full">
+                  <svg class="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd"/></svg>
                   Verified
                 </span>
               <% else %>
-                <%= link_to "Get Verified", verification_path, class: "text-blue-600 hover:text-blue-700 text-sm font-semibold" %>
+                <%= link_to "Get Verified", verification_path, class: "text-rose-700 hover:text-rose-800 text-sm font-medium" %>
               <% end %>
-              <div class="h-6 w-px bg-slate-200"></div>
-              <span class="text-slate-600 text-sm"><%= current_user.name || current_user.email_address.split('@').first %></span>
-              <%= button_to "Sign out", session_path, method: :delete, class: "text-slate-500 hover:text-slate-700 text-sm font-medium transition-colors" %>
+              <span class="text-gray-300">|</span>
+              <span class="text-gray-700 text-sm font-medium"><%= current_user.name || current_user.email_address.split('@').first %></span>
+              <%= button_to "Log out", session_path, method: :delete, class: "text-gray-500 hover:text-gray-700 text-sm" %>
             <% else %>
-              <%= link_to "Sign in", new_session_path, class: "text-slate-600 hover:text-slate-900 px-4 py-2 text-sm font-medium transition-colors" %>
-              <%= link_to "Join", new_registration_path, class: "bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white px-5 py-2.5 rounded-lg text-sm font-semibold shadow-md shadow-blue-500/25 transition-all hover:shadow-lg hover:shadow-blue-500/30" %>
+              <%= link_to "Log in", new_session_path, class: "text-gray-600 hover:text-gray-900 text-sm font-medium" %>
+              <%= link_to "Join", new_registration_path, class: "bg-slate-700 hover:bg-slate-800 text-white px-4 py-2 rounded-lg text-sm font-semibold transition-colors" %>
             <% end %>
           </div>
         </div>
@@ -80,23 +78,20 @@
       <%= yield %>
     </main>
 
-    <footer class="bg-slate-900 text-slate-400 mt-auto">
-      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
-        <div class="flex flex-col md:flex-row justify-between items-center space-y-4 md:space-y-0">
-          <div class="flex items-center space-x-2">
-            <div class="w-8 h-8 bg-gradient-to-br from-blue-500 to-indigo-500 rounded-lg flex items-center justify-center">
-              <span class="text-white font-bold text-sm">GL</span>
-            </div>
-            <span class="text-white font-semibold">Garryslist</span>
+    <footer class="bg-gray-900 mt-auto">
+      <div class="max-w-6xl mx-auto px-4 sm:px-6 py-12">
+        <div class="flex flex-col md:flex-row justify-between items-start md:items-center gap-6">
+          <div>
+            <%= image_tag "logo.png", alt: "Garry's List", class: "h-12 mb-3 brightness-0 invert" %>
+            <p class="text-sm text-gray-400">A 501(c)(4) civic engagement organization for the Bay Area and California.</p>
           </div>
-          <p class="text-sm">A 501(c)(4) civic engagement organization dedicated to building informed communities.</p>
-          <div class="flex space-x-6">
-            <%= link_to "Blog", posts_path, class: "text-slate-400 hover:text-white transition-colors text-sm" %>
-            <%= link_to "Team", team_path, class: "text-slate-400 hover:text-white transition-colors text-sm" %>
+          <div class="flex gap-8 text-sm">
+            <%= link_to "Blog", posts_path, class: "text-gray-400 hover:text-white transition-colors" %>
+            <%= link_to "Team", team_path, class: "text-gray-400 hover:text-white transition-colors" %>
           </div>
         </div>
-        <div class="mt-8 pt-8 border-t border-slate-800 text-center text-sm">
-          <p>&copy; <%= Time.current.year %> Garryslist. All rights reserved.</p>
+        <div class="mt-8 pt-8 border-t border-gray-800 text-sm text-gray-500">
+          <p>&copy; <%= Time.current.year %> Garry's List. All rights reserved.</p>
         </div>
       </div>
     </footer>

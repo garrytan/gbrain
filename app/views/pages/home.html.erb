@@ -1,121 +1,99 @@
-<!-- Hero Section -->
-<div class="relative overflow-hidden bg-gradient-to-br from-slate-900 via-blue-900 to-indigo-900">
-  <div class="absolute inset-0 bg-[url('data:image/svg+xml,%3Csvg width=\"30\" height=\"30\" viewBox=\"0 0 30 30\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\"%3E%3Cpath d=\"M1.22676 0C1.91374 0 2.45351 0.539773 2.45351 1.22676C2.45351 1.91374 1.91374 2.45351 1.22676 2.45351C0.539773 2.45351 0 1.91374 0 1.22676C0 0.539773 0.539773 0 1.22676 0Z\" fill=\"rgba(255,255,255,0.07)\"%3E%3C/path%3E%3C/svg%3E')] opacity-40"></div>
-  <div class="relative max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-24 sm:py-32">
-    <div class="text-center">
-      <h1 class="text-4xl sm:text-5xl lg:text-6xl font-bold text-white tracking-tight">
-        Civic Engagement for
-        <span class="bg-gradient-to-r from-blue-400 to-cyan-300 bg-clip-text text-transparent">San Francisco</span>
+<!-- Hero with muted patriotic gradient -->
+<div class="bg-gradient-to-br from-slate-800 via-slate-700 to-slate-600">
+  <div class="max-w-6xl mx-auto px-4 sm:px-6 py-20 sm:py-28">
+    <div class="max-w-3xl">
+      <h1 class="text-4xl sm:text-5xl font-bold text-white tracking-tight leading-tight">
+        Building a better California, together.
       </h1>
-      <p class="mt-6 text-lg sm:text-xl text-blue-100 max-w-3xl mx-auto leading-relaxed">
-        Join a community of engaged citizens working to make San Francisco a better place to live, work, and raise a family.
+      <p class="mt-6 text-xl text-slate-300 leading-relaxed">
+        Garry's List is a community of engaged citizens working to make the Bay Area and California a better place to live, work, and raise a family.
       </p>
-      <div class="mt-10 flex flex-col sm:flex-row gap-4 justify-center">
+      <div class="mt-10 flex flex-wrap gap-4">
         <% unless authenticated? %>
-          <%= link_to new_registration_path, class: "inline-flex items-center justify-center px-8 py-4 text-lg font-semibold text-slate-900 bg-white rounded-xl hover:bg-slate-100 transition-all shadow-xl shadow-black/20 hover:shadow-2xl hover:shadow-black/30 hover:-translate-y-0.5" do %>
-            Join the Movement
-            <svg class="ml-2 w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 7l5 5m0 0l-5 5m5-5H6"/></svg>
-          <% end %>
+          <%= link_to "Join Garry's List", new_registration_path, class: "bg-white text-slate-800 hover:bg-slate-100 px-6 py-3 rounded-lg font-semibold transition-colors shadow-lg" %>
         <% end %>
-        <%= link_to posts_path, class: "inline-flex items-center justify-center px-8 py-4 text-lg font-semibold text-white border-2 border-white/30 rounded-xl hover:bg-white/10 transition-all" do %>
-          Read Our Blog
-        <% end %>
-      </div>
-    </div>
-  </div>
-  <!-- Decorative bottom wave -->
-  <div class="absolute bottom-0 left-0 right-0">
-    <svg viewBox="0 0 1440 120" fill="none" xmlns="http://www.w3.org/2000/svg" class="w-full h-auto">
-      <path d="M0 120L60 110C120 100 240 80 360 70C480 60 600 60 720 65C840 70 960 80 1080 85C1200 90 1320 90 1380 90L1440 90V120H1380C1320 120 1200 120 1080 120C960 120 840 120 720 120C600 120 480 120 360 120C240 120 120 120 60 120H0Z" fill="#f8fafc"/>
-    </svg>
-  </div>
-</div>
-
-<!-- Stats Section -->
-<div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 -mt-8 relative z-10">
-  <div class="bg-white rounded-2xl shadow-xl shadow-slate-200/50 border border-slate-100 p-8">
-    <div class="grid grid-cols-2 md:grid-cols-4 gap-8">
-      <div class="text-center">
-        <div class="text-3xl font-bold text-slate-900">501(c)(4)</div>
-        <div class="text-sm text-slate-500 mt-1">Tax Status</div>
-      </div>
-      <div class="text-center">
-        <div class="text-3xl font-bold text-slate-900">$1,000+</div>
-        <div class="text-sm text-slate-500 mt-1">Verification Threshold</div>
-      </div>
-      <div class="text-center">
-        <div class="text-3xl font-bold text-slate-900">SF Bay</div>
-        <div class="text-sm text-slate-500 mt-1">Area Focus</div>
-      </div>
-      <div class="text-center">
-        <div class="text-3xl font-bold text-slate-900">Members</div>
-        <div class="text-sm text-slate-500 mt-1">Community Driven</div>
+        <%= link_to "Read Our Blog", posts_path, class: "bg-rose-700 hover:bg-rose-800 text-white px-6 py-3 rounded-lg font-semibold transition-colors" %>
       </div>
     </div>
   </div>
 </div>
 
-<!-- How It Works -->
-<div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-24">
-  <div class="text-center mb-16">
-    <h2 class="text-3xl font-bold text-slate-900">How It Works</h2>
-    <p class="mt-4 text-lg text-slate-600 max-w-2xl mx-auto">Join our verified community of civic-minded individuals in three simple steps.</p>
-  </div>
-  <div class="grid md:grid-cols-3 gap-8">
-    <div class="relative">
-      <div class="bg-gradient-to-br from-blue-500 to-indigo-600 w-12 h-12 rounded-xl flex items-center justify-center text-white font-bold text-lg shadow-lg shadow-blue-500/30 mb-6">1</div>
-      <h3 class="text-xl font-semibold text-slate-900 mb-3">Create an Account</h3>
-      <p class="text-slate-600">Sign up with your email or Google account to join our community.</p>
-    </div>
-    <div class="relative">
-      <div class="bg-gradient-to-br from-blue-500 to-indigo-600 w-12 h-12 rounded-xl flex items-center justify-center text-white font-bold text-lg shadow-lg shadow-blue-500/30 mb-6">2</div>
-      <h3 class="text-xl font-semibold text-slate-900 mb-3">Get Verified</h3>
-      <p class="text-slate-600">Upload receipts showing $1,000+ in donations to 501(c)(4) organizations.</p>
-    </div>
-    <div class="relative">
-      <div class="bg-gradient-to-br from-blue-500 to-indigo-600 w-12 h-12 rounded-xl flex items-center justify-center text-white font-bold text-lg shadow-lg shadow-blue-500/30 mb-6">3</div>
-      <h3 class="text-xl font-semibold text-slate-900 mb-3">Engage & Discuss</h3>
-      <p class="text-slate-600">Access exclusive content, comment on posts, and connect with fellow members.</p>
+<!-- Stats bar with muted red accent -->
+<div class="bg-white border-b-4 border-rose-700">
+  <div class="max-w-6xl mx-auto px-4 sm:px-6 py-8">
+    <div class="grid grid-cols-2 md:grid-cols-4 gap-8 text-left">
+      <div>
+        <div class="text-2xl font-bold text-gray-900">501(c)(4)</div>
+        <div class="text-sm text-gray-500 mt-1">Tax-exempt status</div>
+      </div>
+      <div>
+        <div class="text-2xl font-bold text-gray-900">$1,000</div>
+        <div class="text-sm text-gray-500 mt-1">Verification threshold</div>
+      </div>
+      <div>
+        <div class="text-2xl font-bold text-gray-900">California</div>
+        <div class="text-sm text-gray-500 mt-1">Bay Area & statewide</div>
+      </div>
+      <div>
+        <div class="text-2xl font-bold text-gray-900">Verified</div>
+        <div class="text-sm text-gray-500 mt-1">Member community</div>
+      </div>
     </div>
   </div>
 </div>
 
-<!-- Recent Posts -->
+<!-- How it works -->
+<div class="bg-gray-50">
+  <div class="max-w-6xl mx-auto px-4 sm:px-6 py-16">
+    <h2 class="text-2xl font-bold text-gray-900 mb-10">How it works</h2>
+    <div class="grid md:grid-cols-3 gap-8">
+      <div class="bg-white rounded-xl p-6 shadow-sm border border-gray-100">
+        <div class="w-12 h-12 bg-slate-700 rounded-xl flex items-center justify-center text-white font-bold text-lg mb-4">1</div>
+        <h3 class="text-lg font-semibold text-gray-900 mb-2">Create an account</h3>
+        <p class="text-gray-600">Sign up with your email or Google account to join our community of civic-minded Californians.</p>
+      </div>
+      <div class="bg-white rounded-xl p-6 shadow-sm border border-gray-100">
+        <div class="w-12 h-12 bg-slate-700 rounded-xl flex items-center justify-center text-white font-bold text-lg mb-4">2</div>
+        <h3 class="text-lg font-semibold text-gray-900 mb-2">Get verified</h3>
+        <p class="text-gray-600">Upload receipts showing $1,000+ in donations to approved civic organizations to become a verified member.</p>
+      </div>
+      <div class="bg-white rounded-xl p-6 shadow-sm border border-gray-100">
+        <div class="w-12 h-12 bg-slate-700 rounded-xl flex items-center justify-center text-white font-bold text-lg mb-4">3</div>
+        <h3 class="text-lg font-semibold text-gray-900 mb-2">Engage & discuss</h3>
+        <p class="text-gray-600">Access exclusive content, participate in discussions, and connect with fellow engaged citizens.</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Recent posts -->
 <% if @recent_posts.any? %>
-  <div class="bg-slate-100/50 py-24">
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-      <div class="flex justify-between items-end mb-12">
-        <div>
-          <h2 class="text-3xl font-bold text-slate-900">Latest from the Blog</h2>
-          <p class="mt-2 text-slate-600">Stay informed with our latest posts and updates.</p>
-        </div>
-        <%= link_to posts_path, class: "text-blue-600 hover:text-blue-700 font-semibold flex items-center group" do %>
-          View all posts
-          <svg class="ml-1 w-4 h-4 group-hover:translate-x-1 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
-        <% end %>
+  <div class="bg-white">
+    <div class="max-w-6xl mx-auto px-4 sm:px-6 py-16">
+      <div class="flex justify-between items-center mb-10">
+        <h2 class="text-2xl font-bold text-gray-900">Latest posts</h2>
+        <%= link_to "View all →", posts_path, class: "text-slate-600 hover:text-slate-800 font-medium" %>
       </div>
-      <div class="grid gap-8 md:grid-cols-3">
+      <div class="grid md:grid-cols-3 gap-8">
         <% @recent_posts.each do |post| %>
-          <article class="bg-white rounded-2xl shadow-sm hover:shadow-xl transition-all duration-300 overflow-hidden group border border-slate-100">
+          <article class="bg-white rounded-xl border border-gray-200 overflow-hidden hover:shadow-lg transition-shadow">
             <% if post.featured_image.attached? %>
               <div class="aspect-video overflow-hidden">
-                <%= image_tag post.featured_image.variant(resize_to_fill: [600, 340]), class: "w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" %>
+                <%= image_tag post.featured_image.variant(resize_to_fill: [600, 340]), class: "w-full h-full object-cover" %>
               </div>
             <% else %>
-              <div class="aspect-video bg-gradient-to-br from-slate-100 to-slate-200 flex items-center justify-center">
+              <div class="aspect-video bg-gradient-to-br from-slate-100 to-slate-50 flex items-center justify-center">
                 <svg class="w-12 h-12 text-slate-300" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M19 20H5a2 2 0 01-2-2V6a2 2 0 012-2h10a2 2 0 012 2v1m2 13a2 2 0 01-2-2V7m2 13a2 2 0 002-2V9a2 2 0 00-2-2h-2m-4-3H9M7 16h6M7 8h6v4H7V8z"/></svg>
               </div>
             <% end %>
-            <div class="p-6">
-              <div class="flex items-center text-sm text-slate-500 mb-3">
-                <span><%= post.published_at&.strftime("%B %d, %Y") %></span>
-                <span class="mx-2">&middot;</span>
-                <span><%= post.author.name || post.author.email_address.split('@').first %></span>
+            <div class="p-5">
+              <div class="text-sm text-gray-500 mb-2">
+                <%= post.published_at&.strftime("%B %d, %Y") %>
               </div>
-              <h3 class="text-xl font-semibold text-slate-900 mb-2 group-hover:text-blue-600 transition-colors">
-                <%= link_to post.title, post_path(post) %>
+              <h3 class="font-semibold text-gray-900 mb-2 leading-snug">
+                <%= link_to post.title, post_path(post), class: "hover:text-slate-600" %>
               </h3>
-              <p class="text-slate-600 line-clamp-2"><%= post.content.to_plain_text.truncate(120) %></p>
+              <p class="text-sm text-gray-600 line-clamp-2"><%= post.content.to_plain_text.truncate(100) %></p>
             </div>
           </article>
         <% end %>
@@ -124,19 +102,13 @@
   </div>
 <% end %>
 
-<!-- CTA Section -->
+<!-- CTA -->
 <% unless authenticated? %>
-  <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-24">
-    <div class="bg-gradient-to-br from-blue-600 to-indigo-700 rounded-3xl p-12 text-center relative overflow-hidden">
-      <div class="absolute inset-0 bg-[url('data:image/svg+xml,%3Csvg width=\"30\" height=\"30\" viewBox=\"0 0 30 30\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\"%3E%3Cpath d=\"M1.22676 0C1.91374 0 2.45351 0.539773 2.45351 1.22676C2.45351 1.91374 1.91374 2.45351 1.22676 2.45351C0.539773 2.45351 0 1.91374 0 1.22676C0 0.539773 0.539773 0 1.22676 0Z\" fill=\"rgba(255,255,255,0.1)\"%3E%3C/path%3E%3C/svg%3E')] opacity-50"></div>
-      <div class="relative">
-        <h2 class="text-3xl sm:text-4xl font-bold text-white mb-4">Ready to Make a Difference?</h2>
-        <p class="text-xl text-blue-100 mb-8 max-w-2xl mx-auto">Join Garryslist today and become part of a community dedicated to positive civic change.</p>
-        <%= link_to new_registration_path, class: "inline-flex items-center px-8 py-4 text-lg font-semibold text-blue-600 bg-white rounded-xl hover:bg-blue-50 transition-all shadow-xl" do %>
-          Get Started Free
-          <svg class="ml-2 w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 7l5 5m0 0l-5 5m5-5H6"/></svg>
-        <% end %>
-      </div>
+  <div class="bg-gradient-to-br from-rose-800 via-rose-700 to-rose-600">
+    <div class="max-w-6xl mx-auto px-4 sm:px-6 py-16 text-left">
+      <h2 class="text-3xl font-bold text-white mb-4">Ready to get involved?</h2>
+      <p class="text-xl text-rose-100 mb-8 max-w-2xl">Join Garry's List and become part of a community working to make the Bay Area and California better.</p>
+      <%= link_to "Join Garry's List", new_registration_path, class: "bg-white text-rose-700 hover:bg-rose-50 px-8 py-4 rounded-lg font-semibold text-lg transition-colors inline-block shadow-lg" %>
     </div>
   </div>
 <% end %>
