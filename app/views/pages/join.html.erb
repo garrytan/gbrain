@@ -1,0 +1,33 @@
+<div class="max-w-2xl mx-auto text-center py-16">
+  <h1 class="text-4xl font-bold text-gray-900 mb-4">Join Garryslist</h1>
+  <p class="text-xl text-gray-600 mb-8">
+    Become a member and help shape the future of civic engagement in your community.
+  </p>
+
+  <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-8">
+    <h2 class="text-2xl font-semibold mb-4">Member Benefits</h2>
+    <ul class="text-left text-gray-600 space-y-3 mb-8">
+      <li class="flex items-start">
+        <span class="text-green-500 mr-2">&#10003;</span>
+        Access to exclusive member-only content
+      </li>
+      <li class="flex items-start">
+        <span class="text-green-500 mr-2">&#10003;</span>
+        Ability to comment on posts and engage in discussions
+      </li>
+      <li class="flex items-start">
+        <span class="text-green-500 mr-2">&#10003;</span>
+        Email updates on new posts and events
+      </li>
+    </ul>
+
+    <div class="space-y-4">
+      <%= link_to "Sign Up with Email", new_registration_path, class: "block w-full bg-blue-600 hover:bg-blue-700 text-white px-6 py-3 rounded-md font-medium" %>
+      <%= link_to "Sign Up with Google", oauth_google_path, class: "block w-full bg-white hover:bg-gray-50 text-gray-700 px-6 py-3 rounded-md font-medium border border-gray-300" %>
+    </div>
+
+    <p class="mt-6 text-sm text-gray-500">
+      Already have an account? <%= link_to "Sign in", new_session_path, class: "text-blue-600 hover:text-blue-800" %>
+    </p>
+  </div>
+</div>

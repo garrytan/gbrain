@@ -1,0 +1,19 @@
+<%= form_with model: [post, comment], class: "bg-white rounded-lg shadow-sm border border-gray-200 p-4" do |form| %>
+  <% if comment.errors.any? %>
+    <div class="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-md mb-4">
+      <ul class="list-disc list-inside">
+        <% comment.errors.full_messages.each do |message| %>
+          <li><%= message %></li>
+        <% end %>
+      </ul>
+    </div>
+  <% end %>
+
+  <%= form.hidden_field :parent_id %>
+
+  <div class="mb-4">
+    <%= form.text_area :body, rows: 3, class: "w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500", placeholder: "Write your comment..." %>
+  </div>
+
+  <%= form.submit "Post Comment", class: "bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-md text-sm font-medium cursor-pointer" %>
+<% end %>

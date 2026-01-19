@@ -1,0 +1,53 @@
+<div class="flex justify-between items-center mb-6">
+  <h1 class="text-2xl font-bold text-gray-900">Team Members</h1>
+  <%= link_to "Add Member", new_admin_team_member_path, class: "bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-md text-sm font-medium" %>
+</div>
+
+<% if @team_members.empty? %>
+  <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-8 text-center text-gray-500">
+    No team members yet. <%= link_to "Add your first team member", new_admin_team_member_path, class: "text-blue-600 hover:text-blue-800" %>.
+  </div>
+<% else %>
+  <div class="bg-white rounded-lg shadow-sm border border-gray-200 overflow-hidden">
+    <table class="min-w-full divide-y divide-gray-200">
+      <thead class="bg-gray-50">
+        <tr>
+          <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Member</th>
+          <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Title</th>
+          <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Order</th>
+          <th class="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Actions</th>
+        </tr>
+      </thead>
+      <tbody class="bg-white divide-y divide-gray-200">
+        <% @team_members.each do |member| %>
+          <tr>
+            <td class="px-6 py-4 whitespace-nowrap">
+              <div class="flex items-center">
+                <% if member.photo.attached? %>
+                  <%= image_tag member.photo.variant(resize_to_fill: [40, 40]), class: "h-10 w-10 rounded-full object-cover" %>
+                <% else %>
+                  <div class="h-10 w-10 rounded-full bg-gray-200 flex items-center justify-center">
+                    <span class="text-gray-500 text-sm"><%= member.name.first %></span>
+                  </div>
+                <% end %>
+                <div class="ml-4">
+                  <div class="font-medium text-gray-900"><%= member.name %></div>
+                </div>
+              </div>
+            </td>
+            <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
+              <%= member.title %>
+            </td>
+            <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
+              <%= member.display_order %>
+            </td>
+            <td class="px-6 py-4 whitespace-nowrap text-right text-sm font-medium space-x-2">
+              <%= link_to "Edit", edit_admin_team_member_path(member), class: "text-blue-600 hover:text-blue-900" %>
+              <%= button_to "Delete", admin_team_member_path(member), method: :delete, class: "text-red-600 hover:text-red-900", data: { turbo_confirm: "Are you sure?" } %>
+            </td>
+          </tr>
+        <% end %>
+      </tbody>
+    </table>
+  </div>
+<% end %>

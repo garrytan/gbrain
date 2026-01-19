@@ -1,0 +1,28 @@
+<div class="max-w-4xl mx-auto">
+  <h1 class="text-3xl font-bold text-gray-900 mb-8 text-center">Our Team</h1>
+
+  <% if @team_members.empty? %>
+    <div class="text-center py-12 bg-white rounded-lg shadow-sm border border-gray-200">
+      <p class="text-gray-500">Team information coming soon.</p>
+    </div>
+  <% else %>
+    <div class="grid gap-8 md:grid-cols-2 lg:grid-cols-3">
+      <% @team_members.each do |member| %>
+        <div class="bg-white rounded-lg shadow-sm border border-gray-200 overflow-hidden text-center p-6">
+          <% if member.photo.attached? %>
+            <%= image_tag member.photo.variant(resize_to_fill: [200, 200]), class: "w-32 h-32 rounded-full mx-auto mb-4 object-cover" %>
+          <% else %>
+            <div class="w-32 h-32 rounded-full mx-auto mb-4 bg-gray-200 flex items-center justify-center">
+              <span class="text-gray-400 text-2xl"><%= member.name.first %></span>
+            </div>
+          <% end %>
+          <h3 class="text-lg font-semibold text-gray-900"><%= member.name %></h3>
+          <p class="text-blue-600 text-sm mb-2"><%= member.title %></p>
+          <% if member.bio.present? %>
+            <p class="text-gray-600 text-sm"><%= member.bio %></p>
+          <% end %>
+        </div>
+      <% end %>
+    </div>
+  <% end %>
+</div>

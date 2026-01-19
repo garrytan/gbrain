@@ -1,0 +1,51 @@
+<article class="max-w-4xl mx-auto">
+  <header class="mb-8">
+    <% if @post.members_only? %>
+      <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-purple-100 text-purple-800 mb-4">Members Only</span>
+    <% end %>
+    <h1 class="text-4xl font-bold text-gray-900 mb-4"><%= @post.title %></h1>
+    <div class="flex items-center text-gray-500">
+      <span>By <%= @post.author.name || @post.author.email_address %></span>
+      <span class="mx-2">&#8226;</span>
+      <span><%= @post.published_at&.strftime("%B %d, %Y") %></span>
+    </div>
+  </header>
+
+  <% if @post.featured_image.attached? %>
+    <div class="mb-8">
+      <%= image_tag @post.featured_image.variant(resize_to_limit: [1200, 600]), class: "w-full rounded-lg" %>
+    </div>
+  <% end %>
+
+  <div class="prose prose-lg max-w-none mb-12">
+    <%= @post.content %>
+  </div>
+
+  <section class="border-t border-gray-200 pt-8" id="comments">
+    <h2 class="text-2xl font-bold text-gray-900 mb-6">Comments (<%= @post.comments.count %>)</h2>
+
+    <% if current_user&.verified? || current_user&.admin? %>
+      <div id="comment_form" class="mb-8">
+        <%= render "comments/form", post: @post, comment: @comment %>
+      </div>
+    <% elsif current_user %>
+      <div class="bg-yellow-50 border border-yellow-200 rounded-md p-4 mb-8">
+        <p class="text-yellow-800">
+          Only verified members can comment. <%= link_to "Get verified", verification_path, class: "font-medium underline" %> to join the conversation.
+        </p>
+      </div>
+    <% else %>
+      <div class="bg-gray-50 border border-gray-200 rounded-md p-4 mb-8">
+        <p class="text-gray-600">
+          <%= link_to "Sign in", new_session_path, class: "text-blue-600 hover:text-blue-800 font-medium" %> to join the conversation.
+        </p>
+      </div>
+    <% end %>
+
+    <div id="comments_list">
+      <% @comments.each do |comment| %>
+        <%= render "comments/comment", comment: comment, post: @post %>
+      <% end %>
+    </div>
+  </section>
+</article>

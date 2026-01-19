@@ -1,0 +1,79 @@
+<h1 class="text-2xl font-bold text-gray-900 mb-6">Dashboard</h1>
+
+<div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
+  <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-6">
+    <div class="text-gray-500 text-sm">Total Users</div>
+    <div class="text-3xl font-bold text-gray-900"><%= @total_users %></div>
+  </div>
+  <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-6">
+    <div class="text-gray-500 text-sm">Verified Members</div>
+    <div class="text-3xl font-bold text-green-600"><%= @verified_users %></div>
+  </div>
+  <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-6">
+    <div class="text-gray-500 text-sm">Pending Reviews</div>
+    <div class="text-3xl font-bold text-yellow-600"><%= @pending_reviews %></div>
+  </div>
+  <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-6">
+    <div class="text-gray-500 text-sm">Published Posts</div>
+    <div class="text-3xl font-bold text-blue-600"><%= @published_posts %></div>
+  </div>
+</div>
+
+<div class="grid grid-cols-1 lg:grid-cols-2 gap-8">
+  <div class="bg-white rounded-lg shadow-sm border border-gray-200">
+    <div class="px-6 py-4 border-b border-gray-200">
+      <h2 class="text-lg font-semibold text-gray-900">Recent Users</h2>
+    </div>
+    <div class="divide-y divide-gray-200">
+      <% @recent_users.each do |user| %>
+        <div class="px-6 py-4 flex items-center justify-between">
+          <div>
+            <div class="font-medium text-gray-900"><%= user.name || user.email_address %></div>
+            <div class="text-sm text-gray-500"><%= user.email_address %></div>
+          </div>
+          <div class="flex items-center space-x-2">
+            <% case user.verification_status %>
+            <% when "verified" %>
+              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-green-100 text-green-800">Verified</span>
+            <% when "pending_review" %>
+              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-yellow-100 text-yellow-800">Pending</span>
+            <% else %>
+              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-800">Unverified</span>
+            <% end %>
+            <%= link_to "View", admin_user_path(user), class: "text-blue-600 hover:text-blue-800 text-sm" %>
+          </div>
+        </div>
+      <% end %>
+    </div>
+    <div class="px-6 py-4 border-t border-gray-200">
+      <%= link_to "View all users", admin_users_path, class: "text-blue-600 hover:text-blue-800 text-sm font-medium" %>
+    </div>
+  </div>
+
+  <div class="bg-white rounded-lg shadow-sm border border-gray-200">
+    <div class="px-6 py-4 border-b border-gray-200 flex justify-between items-center">
+      <h2 class="text-lg font-semibold text-gray-900">Pending Receipts</h2>
+      <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-yellow-100 text-yellow-800"><%= @pending_receipts %></span>
+    </div>
+    <div class="divide-y divide-gray-200">
+      <% if @recent_receipts.empty? %>
+        <div class="px-6 py-8 text-center text-gray-500">No pending receipts</div>
+      <% else %>
+        <% @recent_receipts.each do |receipt| %>
+          <div class="px-6 py-4 flex items-center justify-between">
+            <div>
+              <div class="font-medium text-gray-900"><%= receipt.organization_name %></div>
+              <div class="text-sm text-gray-500">
+                $<%= number_with_delimiter(receipt.amount_cents / 100.0) %> by <%= receipt.user.email_address %>
+              </div>
+            </div>
+            <%= link_to "Review", admin_donation_receipt_path(receipt), class: "text-blue-600 hover:text-blue-800 text-sm" %>
+          </div>
+        <% end %>
+      <% end %>
+    </div>
+    <div class="px-6 py-4 border-t border-gray-200">
+      <%= link_to "View all receipts", admin_donation_receipts_path, class: "text-blue-600 hover:text-blue-800 text-sm font-medium" %>
+    </div>
+  </div>
+</div>

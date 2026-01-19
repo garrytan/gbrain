@@ -1,0 +1,63 @@
+<div class="flex justify-between items-center mb-6">
+  <h1 class="text-2xl font-bold text-gray-900">Users</h1>
+  <div class="flex space-x-2">
+    <%= link_to "All", admin_users_path, class: "px-3 py-1 rounded-md text-sm font-medium #{params[:status].blank? ? 'bg-gray-900 text-white' : 'bg-gray-200 text-gray-700 hover:bg-gray-300'}" %>
+    <%= link_to "Verified", admin_users_path(status: "verified"), class: "px-3 py-1 rounded-md text-sm font-medium #{params[:status] == 'verified' ? 'bg-gray-900 text-white' : 'bg-gray-200 text-gray-700 hover:bg-gray-300'}" %>
+    <%= link_to "Pending", admin_users_path(status: "pending_review"), class: "px-3 py-1 rounded-md text-sm font-medium #{params[:status] == 'pending_review' ? 'bg-gray-900 text-white' : 'bg-gray-200 text-gray-700 hover:bg-gray-300'}" %>
+    <%= link_to "Unverified", admin_users_path(status: "unverified"), class: "px-3 py-1 rounded-md text-sm font-medium #{params[:status] == 'unverified' ? 'bg-gray-900 text-white' : 'bg-gray-200 text-gray-700 hover:bg-gray-300'}" %>
+  </div>
+</div>
+
+<div class="bg-white rounded-lg shadow-sm border border-gray-200 overflow-hidden">
+  <table class="min-w-full divide-y divide-gray-200">
+    <thead class="bg-gray-50">
+      <tr>
+        <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">User</th>
+        <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Status</th>
+        <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Joined</th>
+        <th class="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Actions</th>
+      </tr>
+    </thead>
+    <tbody class="bg-white divide-y divide-gray-200">
+      <% @users.each do |user| %>
+        <tr>
+          <td class="px-6 py-4 whitespace-nowrap">
+            <div class="font-medium text-gray-900"><%= user.name || "No name" %></div>
+            <div class="text-sm text-gray-500"><%= user.email_address %></div>
+          </td>
+          <td class="px-6 py-4 whitespace-nowrap">
+            <% case user.verification_status %>
+            <% when "verified" %>
+              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-green-100 text-green-800">Verified</span>
+            <% when "pending_review" %>
+              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-yellow-100 text-yellow-800">Pending</span>
+            <% else %>
+              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-800">Unverified</span>
+            <% end %>
+            <% if user.admin? %>
+              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-purple-100 text-purple-800 ml-1">Admin</span>
+            <% end %>
+          </td>
+          <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
+            <%= user.created_at.strftime("%b %d, %Y") %>
+          </td>
+          <td class="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
+            <%= link_to "View", admin_user_path(user), class: "text-blue-600 hover:text-blue-900" %>
+          </td>
+        </tr>
+      <% end %>
+    </tbody>
+  </table>
+</div>
+
+<% if @total_pages > 1 %>
+  <div class="mt-6 flex items-center justify-center space-x-2">
+    <% if @page > 1 %>
+      <%= link_to "Previous", admin_users_path(page: @page - 1, status: params[:status]), class: "px-3 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-md hover:bg-gray-50" %>
+    <% end %>
+    <span class="px-3 py-2 text-sm text-gray-500">Page <%= @page %> of <%= @total_pages %></span>
+    <% if @page < @total_pages %>
+      <%= link_to "Next", admin_users_path(page: @page + 1, status: params[:status]), class: "px-3 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-md hover:bg-gray-50" %>
+    <% end %>
+  </div>
+<% end %>

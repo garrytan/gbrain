@@ -1,0 +1,79 @@
+<div class="flex justify-between items-center mb-6">
+  <h1 class="text-2xl font-bold text-gray-900">Receipt Details</h1>
+  <div class="flex space-x-2">
+    <% if @donation_receipt.pending? %>
+      <%= button_to "Approve", approve_admin_donation_receipt_path(@donation_receipt), method: :post, class: "bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded-md text-sm font-medium" %>
+      <%= button_to "Reject", reject_admin_donation_receipt_path(@donation_receipt), method: :post, class: "bg-red-600 hover:bg-red-700 text-white px-4 py-2 rounded-md text-sm font-medium" %>
+    <% end %>
+  </div>
+</div>
+
+<div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+  <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-6">
+    <h2 class="text-lg font-semibold text-gray-900 mb-4">Receipt Information</h2>
+    <dl class="space-y-4">
+      <div>
+        <dt class="text-sm text-gray-500">Status</dt>
+        <dd>
+          <% case @donation_receipt.status %>
+          <% when "pending" %>
+            <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-yellow-100 text-yellow-800">Pending Review</span>
+          <% when "approved" %>
+            <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-green-100 text-green-800">Approved</span>
+          <% when "rejected" %>
+            <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-red-100 text-red-800">Rejected</span>
+          <% end %>
+        </dd>
+      </div>
+      <div>
+        <dt class="text-sm text-gray-500">Organization</dt>
+        <dd class="font-medium text-gray-900"><%= @donation_receipt.organization_name %></dd>
+      </div>
+      <div>
+        <dt class="text-sm text-gray-500">Amount</dt>
+        <dd class="font-medium text-gray-900 text-xl">$<%= number_with_delimiter(@donation_receipt.amount_cents / 100.0) %></dd>
+      </div>
+      <div>
+        <dt class="text-sm text-gray-500">Donation Date</dt>
+        <dd class="font-medium text-gray-900"><%= @donation_receipt.donation_date.strftime("%B %d, %Y") %></dd>
+      </div>
+      <div>
+        <dt class="text-sm text-gray-500">Submitted</dt>
+        <dd class="font-medium text-gray-900"><%= @donation_receipt.created_at.strftime("%B %d, %Y at %I:%M %p") %></dd>
+      </div>
+    </dl>
+
+    <div class="mt-6 pt-6 border-t border-gray-200">
+      <h3 class="text-sm font-medium text-gray-900 mb-2">Submitted by</h3>
+      <div class="flex items-center">
+        <div>
+          <div class="font-medium text-gray-900"><%= @donation_receipt.user.name || "No name" %></div>
+          <div class="text-sm text-gray-500"><%= @donation_receipt.user.email_address %></div>
+        </div>
+        <%= link_to "View User", admin_user_path(@donation_receipt.user), class: "ml-auto text-blue-600 hover:text-blue-800 text-sm" %>
+      </div>
+    </div>
+  </div>
+
+  <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-6">
+    <h2 class="text-lg font-semibold text-gray-900 mb-4">Receipt File</h2>
+    <% if @donation_receipt.receipt_file.attached? %>
+      <% if @donation_receipt.receipt_file.content_type.start_with?("image/") %>
+        <%= image_tag @donation_receipt.receipt_file, class: "max-w-full rounded-md border border-gray-200" %>
+      <% else %>
+        <div class="border border-gray-200 rounded-md p-4 text-center">
+          <svg class="mx-auto h-12 w-12 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z" />
+          </svg>
+          <p class="mt-2 text-sm text-gray-500"><%= @donation_receipt.receipt_file.filename %></p>
+          <%= link_to "Download PDF", rails_blob_path(@donation_receipt.receipt_file, disposition: "attachment"), class: "mt-2 inline-block text-blue-600 hover:text-blue-800 text-sm font-medium" %>
+        </div>
+      <% end %>
+      <div class="mt-4">
+        <%= link_to "Open in New Tab", rails_blob_path(@donation_receipt.receipt_file), target: "_blank", class: "text-blue-600 hover:text-blue-800 text-sm font-medium" %>
+      </div>
+    <% else %>
+      <p class="text-gray-500">No file attached</p>
+    <% end %>
+  </div>
+</div>

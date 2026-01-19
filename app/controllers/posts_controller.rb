@@ -1,0 +1,31 @@
+class PostsController < ApplicationController
+  allow_unauthenticated_access
+
+  def index
+    posts = Post.published.by_published_at.includes(:author)
+
+    if params[:filter] == "members" && (current_user&.verified? || current_user&.admin?)
+      posts = posts.members_only
+    else
+      posts = posts.public_posts unless current_user&.verified? || current_user&.admin?
+    end
+
+    @page = (params[:page] || 1).to_i
+    @per_page = 10
+    @total_count = posts.count
+    @total_pages = (@total_count / @per_page.to_f).ceil
+    @posts = posts.offset((@page - 1) * @per_page).limit(@per_page)
+  end
+
+  def show
+    @post = Post.published.find_by!(slug: params[:id])
+
+    unless @post.visible_to?(current_user)
+      redirect_to verification_path, alert: "This post is only available to verified members."
+      return
+    end
+
+    @comments = @post.comments.top_level.includes(:user, replies: :user).recent
+    @comment = Comment.new
+  end
+end

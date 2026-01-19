@@ -1,0 +1,37 @@
+<div class="flex justify-between items-center mb-6">
+  <h1 class="text-2xl font-bold text-gray-900"><%= @post.title %></h1>
+  <div class="flex space-x-2">
+    <%= link_to "Edit", edit_admin_post_path(@post), class: "bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-md text-sm font-medium" %>
+    <%= link_to "View on Site", post_path(@post), class: "bg-gray-200 hover:bg-gray-300 text-gray-700 px-4 py-2 rounded-md text-sm font-medium", target: "_blank" %>
+  </div>
+</div>
+
+<div class="bg-white rounded-lg shadow-sm border border-gray-200 p-6">
+  <div class="flex items-center space-x-4 mb-6">
+    <% case @post.status %>
+    <% when "published" %>
+      <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-green-100 text-green-800">Published</span>
+    <% when "draft" %>
+      <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-yellow-100 text-yellow-800">Draft</span>
+    <% when "archived" %>
+      <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-800">Archived</span>
+    <% end %>
+    <% if @post.members_only? %>
+      <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-purple-100 text-purple-800">Members Only</span>
+    <% end %>
+    <span class="text-gray-500 text-sm">by <%= @post.author.name || @post.author.email_address %></span>
+    <% if @post.published_at %>
+      <span class="text-gray-500 text-sm">Published <%= @post.published_at.strftime("%B %d, %Y at %I:%M %p") %></span>
+    <% end %>
+  </div>
+
+  <% if @post.featured_image.attached? %>
+    <div class="mb-6">
+      <%= image_tag @post.featured_image.variant(resize_to_limit: [800, 400]), class: "rounded-md" %>
+    </div>
+  <% end %>
+
+  <div class="prose max-w-none">
+    <%= @post.content %>
+  </div>
+</div>

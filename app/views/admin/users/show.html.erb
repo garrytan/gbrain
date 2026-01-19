@@ -1,0 +1,104 @@
+<div class="flex justify-between items-center mb-6">
+  <h1 class="text-2xl font-bold text-gray-900">User Details</h1>
+  <div class="flex space-x-2">
+    <%= link_to "Edit", edit_admin_user_path(@user), class: "bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-md text-sm font-medium" %>
+    <% if @user.verified? %>
+      <%= button_to "Revoke Verification", unverify_admin_user_path(@user), method: :post, class: "bg-red-600 hover:bg-red-700 text-white px-4 py-2 rounded-md text-sm font-medium", data: { turbo_confirm: "Are you sure you want to revoke this user's verification?" } %>
+    <% else %>
+      <%= button_to "Verify Manually", verify_admin_user_path(@user), method: :post, class: "bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded-md text-sm font-medium" %>
+    <% end %>
+  </div>
+</div>
+
+<div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+  <div class="lg:col-span-2 space-y-6">
+    <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-6">
+      <h2 class="text-lg font-semibold text-gray-900 mb-4">User Information</h2>
+      <dl class="grid grid-cols-2 gap-4">
+        <div>
+          <dt class="text-sm text-gray-500">Name</dt>
+          <dd class="font-medium text-gray-900"><%= @user.name || "Not set" %></dd>
+        </div>
+        <div>
+          <dt class="text-sm text-gray-500">Email</dt>
+          <dd class="font-medium text-gray-900"><%= @user.email_address %></dd>
+        </div>
+        <div>
+          <dt class="text-sm text-gray-500">Status</dt>
+          <dd>
+            <% case @user.verification_status %>
+            <% when "verified" %>
+              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-green-100 text-green-800">Verified</span>
+            <% when "pending_review" %>
+              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-yellow-100 text-yellow-800">Pending Review</span>
+            <% else %>
+              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-800">Unverified</span>
+            <% end %>
+          </dd>
+        </div>
+        <div>
+          <dt class="text-sm text-gray-500">Role</dt>
+          <dd class="font-medium text-gray-900"><%= @user.admin? ? "Admin" : "Member" %></dd>
+        </div>
+        <div>
+          <dt class="text-sm text-gray-500">Auth Provider</dt>
+          <dd class="font-medium text-gray-900"><%= @user.provider&.titleize || "Email" %></dd>
+        </div>
+        <div>
+          <dt class="text-sm text-gray-500">Joined</dt>
+          <dd class="font-medium text-gray-900"><%= @user.created_at.strftime("%B %d, %Y") %></dd>
+        </div>
+      </dl>
+    </div>
+
+    <div class="bg-white rounded-lg shadow-sm border border-gray-200">
+      <div class="px-6 py-4 border-b border-gray-200">
+        <h2 class="text-lg font-semibold text-gray-900">Donation Receipts</h2>
+      </div>
+      <% if @donation_receipts.empty? %>
+        <div class="px-6 py-8 text-center text-gray-500">No donation receipts submitted</div>
+      <% else %>
+        <div class="divide-y divide-gray-200">
+          <% @donation_receipts.each do |receipt| %>
+            <div class="px-6 py-4 flex items-center justify-between">
+              <div>
+                <div class="font-medium text-gray-900"><%= receipt.organization_name %></div>
+                <div class="text-sm text-gray-500">$<%= number_with_delimiter(receipt.amount_cents / 100.0) %> on <%= receipt.donation_date.strftime("%B %d, %Y") %></div>
+              </div>
+              <% case receipt.status %>
+              <% when "pending" %>
+                <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-yellow-100 text-yellow-800">Pending</span>
+              <% when "approved" %>
+                <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-green-100 text-green-800">Approved</span>
+              <% when "rejected" %>
+                <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-red-100 text-red-800">Rejected</span>
+              <% end %>
+            </div>
+          <% end %>
+        </div>
+      <% end %>
+    </div>
+  </div>
+
+  <div class="space-y-6">
+    <div class="bg-white rounded-lg shadow-sm border border-gray-200">
+      <div class="px-6 py-4 border-b border-gray-200">
+        <h2 class="text-lg font-semibold text-gray-900">Recent Comments</h2>
+      </div>
+      <% if @recent_comments.empty? %>
+        <div class="px-6 py-8 text-center text-gray-500">No comments yet</div>
+      <% else %>
+        <div class="divide-y divide-gray-200">
+          <% @recent_comments.each do |comment| %>
+            <div class="px-6 py-4">
+              <p class="text-sm text-gray-900 line-clamp-2"><%= comment.body.truncate(100) %></p>
+              <p class="text-xs text-gray-500 mt-1">
+                on <%= link_to comment.post.title, post_path(comment.post), class: "text-blue-600 hover:text-blue-800" %>
+              </p>
+            </div>
+          <% end %>
+        </div>
+      <% end %>
+    </div>
+  </div>
+</div>

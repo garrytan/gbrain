@@ -1,0 +1,7 @@
+<%= turbo_stream.append "comments_list" do %>
+  <%= render "comments/comment", comment: @comment, post: @post %>
+<% end %>
+
+<%= turbo_stream.replace "comment_form" do %>
+  <%= render "comments/form", post: @post, comment: Comment.new %>
+<% end %>
