@@ -15,13 +15,17 @@
     <link rel="icon" href="/icon.svg" type="image/svg+xml">
     <link rel="apple-touch-icon" href="/icon.png">
 
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,300;9..144,400;9..144,500&family=Source+Sans+3:wght@400;500;600;700&display=swap" rel="stylesheet">
+
     <%= stylesheet_link_tag :app, "data-turbo-track": "reload" %>
     <%= javascript_importmap_tags %>
   </head>
 
   <body class="bg-white min-h-screen flex flex-col">
     <!-- Navigation -->
-    <nav class="bg-white sticky top-0 z-50 border-b border-gray-200">
+    <nav class="bg-white sticky top-0 z-50 border-b border-fog-dark">
       <div class="max-w-6xl mx-auto px-4 sm:px-6">
         <div class="flex justify-between items-center py-2">
           <div class="flex items-center gap-8">
@@ -29,29 +33,29 @@
               <%= image_tag "logo.png", alt: "Garry's List", style: "height: 116px; width: 205px;" %>
             <% end %>
             <div class="hidden sm:flex items-center gap-6">
-              <%= link_to "Blog", posts_path, class: "text-gray-600 hover:text-gray-900 text-sm font-medium" %>
-              <%= link_to "Team", team_path, class: "text-gray-600 hover:text-gray-900 text-sm font-medium" %>
+              <%= link_to "Blog", posts_path, class: "text-earth hover:text-earth-dark text-sm font-medium" %>
+              <%= link_to "Team", team_path, class: "text-earth hover:text-earth-dark text-sm font-medium" %>
             </div>
           </div>
           <div class="flex items-center gap-4">
             <% if authenticated? %>
               <% if current_user.admin? %>
-                <%= link_to "Admin", admin_root_path, class: "text-gray-600 hover:text-gray-900 text-sm font-medium" %>
+                <%= link_to "Admin", admin_root_path, class: "text-earth hover:text-earth-dark text-sm font-medium" %>
               <% end %>
               <% if current_user.verified? %>
-                <span class="inline-flex items-center gap-1 text-xs font-medium text-green-600 bg-green-50 px-2 py-1 rounded-full">
+                <span class="inline-flex items-center gap-1 text-xs font-medium text-bridge bg-fog px-2 py-1 rounded-full">
                   <svg class="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd"/></svg>
                   Verified
                 </span>
               <% else %>
-                <%= link_to "Get Verified", verification_path, class: "text-rose-700 hover:text-rose-800 text-sm font-medium" %>
+                <%= link_to "Get Verified", verification_path, class: "text-bridge hover:text-bridge-dark text-sm font-medium" %>
               <% end %>
-              <span class="text-gray-300">|</span>
-              <span class="text-gray-700 text-sm font-medium"><%= current_user.name || current_user.email_address.split('@').first %></span>
-              <%= button_to "Log out", session_path, method: :delete, class: "text-gray-500 hover:text-gray-700 text-sm" %>
+              <span class="text-fog-dark">|</span>
+              <span class="text-earth-dark text-sm font-medium"><%= current_user.name || current_user.email_address.split('@').first %></span>
+              <%= button_to "Log out", session_path, method: :delete, class: "text-hills hover:text-earth text-sm" %>
             <% else %>
-              <%= link_to "Log in", new_session_path, class: "text-gray-600 hover:text-gray-900 text-sm font-medium" %>
-              <%= link_to "Join", new_registration_path, class: "bg-slate-700 hover:bg-slate-800 text-white px-4 py-2 rounded-lg text-sm font-semibold transition-colors" %>
+              <%= link_to "Log in", new_session_path, class: "text-earth hover:text-earth-dark text-sm font-medium" %>
+              <%= link_to "Join", new_registration_path, class: "bg-earth-dark hover:bg-earth text-white px-4 py-2 rounded-lg text-sm font-semibold transition-colors" %>
             <% end %>
           </div>
         </div>
@@ -60,7 +64,7 @@
 
     <% if flash[:alert] %>
       <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-4">
-        <div class="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-md" role="alert">
+        <div class="bg-bridge/10 border border-bridge/20 text-bridge-dark px-4 py-3 rounded-md" role="alert">
           <%= flash[:alert] %>
         </div>
       </div>
@@ -68,7 +72,7 @@
 
     <% if flash[:notice] %>
       <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-4">
-        <div class="bg-green-50 border border-green-200 text-green-700 px-4 py-3 rounded-md" role="alert">
+        <div class="bg-fog border border-fog-dark text-earth-dark px-4 py-3 rounded-md" role="alert">
           <%= flash[:notice] %>
         </div>
       </div>
@@ -78,19 +82,19 @@
       <%= yield %>
     </main>
 
-    <footer class="bg-gray-900 mt-auto">
+    <footer class="bg-earth-dark mt-auto">
       <div class="max-w-6xl mx-auto px-4 sm:px-6 py-12">
         <div class="flex flex-col md:flex-row justify-between items-start md:items-center gap-6">
           <div>
             <%= image_tag "logo.png", alt: "Garry's List", class: "h-12 mb-3 brightness-0 invert" %>
-            <p class="text-sm text-gray-400">A 501(c)(4) civic engagement organization for the Bay Area and California.</p>
+            <p class="text-sm text-water-light">A 501(c)(4) civic engagement organization for the Bay Area and California.</p>
           </div>
           <div class="flex gap-8 text-sm">
-            <%= link_to "Blog", posts_path, class: "text-gray-400 hover:text-white transition-colors" %>
-            <%= link_to "Team", team_path, class: "text-gray-400 hover:text-white transition-colors" %>
+            <%= link_to "Blog", posts_path, class: "text-water-light hover:text-white transition-colors" %>
+            <%= link_to "Team", team_path, class: "text-water-light hover:text-white transition-colors" %>
           </div>
         </div>
-        <div class="mt-8 pt-8 border-t border-gray-800 text-sm text-gray-500">
+        <div class="mt-8 pt-8 border-t border-earth text-sm text-hills">
           <p>&copy; <%= Time.current.year %> Garry's List. All rights reserved.</p>
         </div>
       </div>

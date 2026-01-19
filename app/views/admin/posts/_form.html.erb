@@ -10,8 +10,19 @@
   <% end %>
 
   <div>
+    <%= form.label :category, class: "block text-sm font-medium text-gray-700 mb-1" %>
+    <%= form.text_field :category, placeholder: "e.g. Politics, Housing, Transportation", class: "w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500" %>
+    <p class="text-sm text-gray-500 mt-1">Top-level category tag displayed above the title</p>
+  </div>
+
+  <div>
     <%= form.label :title, class: "block text-sm font-medium text-gray-700 mb-1" %>
     <%= form.text_field :title, class: "w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500" %>
+  </div>
+
+  <div>
+    <%= form.label :subtitle, class: "block text-sm font-medium text-gray-700 mb-1" %>
+    <%= form.text_area :subtitle, rows: 2, placeholder: "A brief summary or deck that appears below the headline", class: "w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500" %>
   </div>
 
   <div>
@@ -29,10 +40,15 @@
     <%= form.label :featured_image, class: "block text-sm font-medium text-gray-700 mb-1" %>
     <% if post.featured_image.attached? %>
       <div class="mb-2">
-        <%= image_tag post.featured_image.variant(resize_to_limit: [300, 200]), class: "rounded-md" %>
+        <%= image_tag post.featured_image, class: "rounded-md max-w-xs" %>
       </div>
     <% end %>
     <%= form.file_field :featured_image, accept: "image/*", class: "w-full" %>
+  </div>
+
+  <div>
+    <%= form.label :image_caption, class: "block text-sm font-medium text-gray-700 mb-1" %>
+    <%= form.text_area :image_caption, rows: 2, placeholder: "Caption that appears next to the featured image. Include photo credit.", class: "w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500" %>
   </div>
 
   <div class="grid grid-cols-2 gap-4">

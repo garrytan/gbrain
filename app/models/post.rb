@@ -49,6 +49,10 @@ class Post < ApplicationRecord
     user.verified? || user.admin?
   end
 
+  def to_param
+    slug
+  end
+
   private
 
   def generate_slug

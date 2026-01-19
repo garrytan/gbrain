@@ -50,6 +50,6 @@ class Admin::PostsController < Admin::BaseController
   private
 
   def post_params
-    params.require(:post).permit(:title, :slug, :content, :visibility, :status, :featured_image, :published_at)
+    params.require(:post).permit(:title, :subtitle, :slug, :category, :content, :visibility, :status, :featured_image, :image_caption, :published_at)
   end
 end

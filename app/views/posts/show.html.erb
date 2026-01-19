@@ -1,48 +1,83 @@
-<article class="max-w-4xl mx-auto">
-  <header class="mb-8">
-    <% if @post.members_only? %>
-      <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-purple-100 text-purple-800 mb-4">Members Only</span>
+<article class="max-w-5xl mx-auto px-4 sm:px-6 py-8">
+  <header class="max-w-3xl mb-8">
+    <% if @post.category.present? %>
+      <span class="inline-block text-sm font-semibold text-bridge mb-3"><%= @post.category %></span>
     <% end %>
-    <h1 class="text-4xl font-bold text-gray-900 mb-4"><%= @post.title %></h1>
-    <div class="flex items-center text-gray-500">
-      <span>By <%= @post.author.name || @post.author.email_address %></span>
-      <span class="mx-2">&#8226;</span>
-      <span><%= @post.published_at&.strftime("%B %d, %Y") %></span>
-    </div>
+
+    <% if @post.members_only? %>
+      <span class="inline-flex items-center px-3 py-1 rounded text-sm font-medium bg-bridge/10 text-bridge mb-4 ml-2">Members Only</span>
+    <% end %>
+
+    <h1 class="font-display text-4xl sm:text-5xl text-earth-dark leading-tight mb-4"><%= @post.title %></h1>
+
+    <% if @post.subtitle.present? %>
+      <p class="text-xl text-earth leading-relaxed"><%= @post.subtitle %></p>
+    <% end %>
   </header>
 
   <% if @post.featured_image.attached? %>
-    <div class="mb-8">
-      <%= image_tag @post.featured_image.variant(resize_to_limit: [1200, 600]), class: "w-full rounded-lg" %>
-    </div>
+    <figure class="flex items-end gap-6 mb-8">
+      <div class="flex-1 max-w-3xl">
+        <%= image_tag @post.featured_image, class: "w-full" %>
+      </div>
+      <% if @post.image_caption.present? %>
+        <figcaption class="hidden lg:block w-48 pb-5">
+          <p class="text-sm text-hills leading-relaxed"><%= @post.image_caption %></p>
+        </figcaption>
+      <% end %>
+    </figure>
+    <% if @post.image_caption.present? %>
+      <p class="lg:hidden text-sm text-hills leading-relaxed mb-8"><%= @post.image_caption %></p>
+    <% end %>
   <% end %>
 
-  <div class="prose prose-lg max-w-none mb-12">
+  <div class="max-w-3xl flex flex-wrap items-center justify-between gap-4 text-sm border-b border-fog-dark pb-6 mb-8">
+    <div class="flex items-center gap-2 text-hills">
+      <span>By <span class="text-earth-dark font-medium"><%= @post.author.name || @post.author.email_address %></span></span>
+      <span class="text-fog-dark">|</span>
+      <time datetime="<%= @post.published_at&.iso8601 %>">Published <%= @post.published_at&.strftime("%b. %d, %Y") %></time>
+    </div>
+
+    <!-- Share buttons -->
+    <div class="flex items-center gap-2">
+      <button onclick="navigator.clipboard.writeText(window.location.href)" class="inline-flex items-center justify-center w-9 h-9 rounded border border-fog-dark text-earth hover:bg-fog transition-colors" title="Copy link">
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"/></svg>
+      </button>
+      <%= link_to "mailto:?subject=#{ERB::Util.url_encode(@post.title)}&body=#{ERB::Util.url_encode(request.original_url)}", class: "inline-flex items-center justify-center w-9 h-9 rounded border border-fog-dark text-earth hover:bg-fog transition-colors", title: "Email" do %>
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"/></svg>
+      <% end %>
+      <%= link_to "https://twitter.com/intent/tweet?url=#{ERB::Util.url_encode(request.original_url)}&text=#{ERB::Util.url_encode(@post.title)}", target: "_blank", rel: "noopener", class: "inline-flex items-center justify-center w-9 h-9 rounded border border-fog-dark text-earth hover:bg-fog transition-colors", title: "Share on X" do %>
+        <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>
+      <% end %>
+    </div>
+  </div>
+
+  <div class="prose max-w-3xl mb-12">
     <%= @post.content %>
   </div>
 
-  <section class="border-t border-gray-200 pt-8" id="comments">
-    <h2 class="text-2xl font-bold text-gray-900 mb-6">Comments (<%= @post.comments.count %>)</h2>
+  <section class="max-w-3xl border-t border-fog-dark pt-10" id="comments">
+    <h2 class="font-display text-2xl text-earth-dark mb-8">Comments (<%= @post.comments.count %>)</h2>
 
     <% if current_user&.verified? || current_user&.admin? %>
       <div id="comment_form" class="mb-8">
         <%= render "comments/form", post: @post, comment: @comment %>
       </div>
     <% elsif current_user %>
-      <div class="bg-yellow-50 border border-yellow-200 rounded-md p-4 mb-8">
-        <p class="text-yellow-800">
-          Only verified members can comment. <%= link_to "Get verified", verification_path, class: "font-medium underline" %> to join the conversation.
+      <div class="bg-fog border-l-4 border-bridge p-4 mb-8">
+        <p class="text-earth">
+          Only verified members can comment. <%= link_to "Get verified", verification_path, class: "font-medium text-bridge hover:underline" %> to join the conversation.
         </p>
       </div>
     <% else %>
-      <div class="bg-gray-50 border border-gray-200 rounded-md p-4 mb-8">
-        <p class="text-gray-600">
-          <%= link_to "Sign in", new_session_path, class: "text-blue-600 hover:text-blue-800 font-medium" %> to join the conversation.
+      <div class="bg-fog border-l-4 border-earth-light p-4 mb-8">
+        <p class="text-earth">
+          <%= link_to "Sign in", new_session_path, class: "text-bridge hover:underline font-medium" %> to join the conversation.
         </p>
       </div>
     <% end %>
 
-    <div id="comments_list">
+    <div id="comments_list" class="space-y-6">
       <% @comments.each do |comment| %>
         <%= render "comments/comment", comment: comment, post: @post %>
       <% end %>

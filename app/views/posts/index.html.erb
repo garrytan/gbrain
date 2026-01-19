@@ -1,57 +1,59 @@
-<div class="max-w-4xl mx-auto">
-  <div class="flex justify-between items-center mb-8">
-    <h1 class="text-3xl font-bold text-gray-900">Blog</h1>
+<div class="max-w-3xl mx-auto px-4 sm:px-6 py-8">
+  <div class="flex justify-between items-center mb-10 border-b border-fog-dark pb-6">
+    <h1 class="font-display text-4xl text-earth-dark">Blog</h1>
     <% if current_user&.verified? || current_user&.admin? %>
-      <div class="flex space-x-4">
-        <%= link_to "All Posts", posts_path, class: "text-sm font-medium #{params[:filter].blank? ? 'text-blue-600' : 'text-gray-500 hover:text-gray-700'}" %>
-        <%= link_to "Members Only", posts_path(filter: "members"), class: "text-sm font-medium #{params[:filter] == 'members' ? 'text-blue-600' : 'text-gray-500 hover:text-gray-700'}" %>
+      <div class="flex gap-4">
+        <%= link_to "All Posts", posts_path, class: "text-sm font-medium #{params[:filter].blank? ? 'text-bridge' : 'text-hills hover:text-earth'}" %>
+        <%= link_to "Members Only", posts_path(filter: "members"), class: "text-sm font-medium #{params[:filter] == 'members' ? 'text-bridge' : 'text-hills hover:text-earth'}" %>
       </div>
     <% end %>
   </div>
 
   <% if @posts.empty? %>
-    <div class="text-center py-12 bg-white rounded-lg shadow-sm border border-gray-200">
-      <p class="text-gray-500">No posts yet.</p>
+    <div class="text-center py-12 bg-fog rounded-lg">
+      <p class="text-hills">No posts yet.</p>
     </div>
   <% else %>
-    <div class="space-y-8">
+    <div class="space-y-10">
       <% @posts.each do |post| %>
-        <article class="bg-white rounded-lg shadow-sm border border-gray-200 overflow-hidden">
-          <div class="md:flex">
-            <% if post.featured_image.attached? %>
-              <div class="md:w-1/3">
-                <%= image_tag post.featured_image.variant(resize_to_fill: [400, 300]), class: "w-full h-48 md:h-full object-cover" %>
-              </div>
-            <% end %>
-            <div class="p-6 <%= post.featured_image.attached? ? 'md:w-2/3' : '' %>">
-              <div class="flex items-center space-x-2 mb-2">
-                <% if post.members_only? %>
-                  <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-purple-100 text-purple-800">Members Only</span>
-                <% end %>
-                <span class="text-gray-500 text-sm"><%= post.published_at&.strftime("%B %d, %Y") %></span>
-              </div>
-              <h2 class="text-xl font-semibold mb-2">
-                <%= link_to post.title, post_path(post), class: "text-gray-900 hover:text-blue-600" %>
-              </h2>
-              <p class="text-gray-600 mb-4 line-clamp-2"><%= post.content.to_plain_text.truncate(200) %></p>
-              <div class="flex items-center justify-between">
-                <span class="text-sm text-gray-500">By <%= post.author.name || post.author.email_address %></span>
-                <%= link_to "Read more", post_path(post), class: "text-blue-600 hover:text-blue-800 text-sm font-medium" %>
-              </div>
+        <article class="border-b border-fog-dark pb-10 last:border-b-0">
+          <% if post.featured_image.attached? %>
+            <div class="mb-6 -mx-4 sm:mx-0">
+              <%= link_to post_path(post) do %>
+                <%= image_tag post.featured_image.variant(resize_to_fill: [800, 450]), class: "w-full" %>
+              <% end %>
             </div>
+          <% end %>
+
+          <div class="flex items-center gap-3 mb-3 text-sm">
+            <% if post.members_only? %>
+              <span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-bridge/10 text-bridge">Members Only</span>
+            <% end %>
+            <time class="text-hills"><%= post.published_at&.strftime("%B %d, %Y") %></time>
+          </div>
+
+          <h2 class="font-display text-2xl sm:text-3xl text-earth-dark mb-3 leading-tight">
+            <%= link_to post.title, post_path(post), class: "hover:text-bridge transition-colors" %>
+          </h2>
+
+          <p class="text-earth text-lg leading-relaxed mb-4"><%= post.content.to_plain_text.truncate(200) %></p>
+
+          <div class="flex items-center justify-between">
+            <span class="text-sm text-hills">By <span class="text-earth-dark"><%= post.author.name || post.author.email_address %></span></span>
+            <%= link_to "Read more →", post_path(post), class: "text-bridge hover:underline text-sm font-medium" %>
           </div>
         </article>
       <% end %>
     </div>
 
     <% if @total_pages > 1 %>
-      <div class="mt-8 flex items-center justify-center space-x-2">
+      <div class="mt-10 flex items-center justify-center gap-2">
         <% if @page > 1 %>
-          <%= link_to "Previous", posts_path(page: @page - 1, filter: params[:filter]), class: "px-3 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-md hover:bg-gray-50" %>
+          <%= link_to "← Previous", posts_path(page: @page - 1, filter: params[:filter]), class: "px-4 py-2 text-sm font-medium text-earth bg-fog hover:bg-fog-dark rounded transition-colors" %>
         <% end %>
-        <span class="px-3 py-2 text-sm text-gray-500">Page <%= @page %> of <%= @total_pages %></span>
+        <span class="px-4 py-2 text-sm text-hills">Page <%= @page %> of <%= @total_pages %></span>
         <% if @page < @total_pages %>
-          <%= link_to "Next", posts_path(page: @page + 1, filter: params[:filter]), class: "px-3 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-md hover:bg-gray-50" %>
+          <%= link_to "Next →", posts_path(page: @page + 1, filter: params[:filter]), class: "px-4 py-2 text-sm font-medium text-earth bg-fog hover:bg-fog-dark rounded transition-colors" %>
         <% end %>
       </div>
     <% end %>
