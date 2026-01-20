@@ -3,7 +3,7 @@ class VerificationsController < ApplicationController
     @donation_receipts = current_user.donation_receipts.order(created_at: :desc)
     @donation_receipt = DonationReceipt.new
     @total_approved = current_user.donation_receipts.approved.sum(:amount_cents)
-    @amount_needed = [100_000 - @total_approved, 0].max
+    @amount_needed = [50_000 - @total_approved, 0].max
   end
 
   def create
@@ -15,7 +15,7 @@ class VerificationsController < ApplicationController
     else
       @donation_receipts = current_user.donation_receipts.order(created_at: :desc)
       @total_approved = current_user.donation_receipts.approved.sum(:amount_cents)
-      @amount_needed = [100_000 - @total_approved, 0].max
+      @amount_needed = [50_000 - @total_approved, 0].max
       render :show, status: :unprocessable_entity
     end
   end

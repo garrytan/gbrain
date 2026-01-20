@@ -1,9 +1,14 @@
-<div class="max-w-md mx-auto">
-  <h1 class="text-3xl font-bold text-gray-900 mb-6 text-center">Create an account</h1>
+<div class="max-w-md mx-auto py-12 px-4">
+  <h1 class="text-3xl font-display text-earth-dark mb-2 text-center">
+    <%= @completing_signup ? "Complete your signup" : "Create an account" %>
+  </h1>
+  <% if @completing_signup %>
+    <p class="text-center text-hills mb-6">Just add a password to finish creating your account.</p>
+  <% end %>
 
-  <%= form_with model: @user, url: registration_path, class: "bg-white rounded-lg shadow-sm border border-gray-200 p-6" do |form| %>
+  <%= form_with model: @user, url: registration_path, class: "bg-white rounded-lg shadow-sm border border-fog-dark p-6" do |form| %>
     <% if @user.errors.any? %>
-      <div class="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-md mb-6">
+      <div class="bg-bridge/10 border border-bridge/20 text-bridge-dark px-4 py-3 rounded-md mb-6">
         <ul class="list-disc list-inside">
           <% @user.errors.full_messages.each do |message| %>
             <li><%= message %></li>
@@ -13,52 +18,53 @@
     <% end %>
 
     <div class="mb-4">
-      <%= form.label :name, class: "block text-sm font-medium text-gray-700 mb-1" %>
-      <%= form.text_field :name, class: "w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500", placeholder: "Your name" %>
+      <%= form.label :name, class: "block text-sm font-medium text-earth-dark mb-1" %>
+      <%= form.text_field :name, class: "w-full px-3 py-2 border border-fog-dark rounded-md shadow-sm focus:outline-none focus:ring-bridge focus:border-bridge", placeholder: "Your name" %>
     </div>
 
     <div class="mb-4">
-      <%= form.label :email_address, "Email", class: "block text-sm font-medium text-gray-700 mb-1" %>
-      <%= form.email_field :email_address, required: true, autofocus: true, autocomplete: "email", class: "w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500", placeholder: "you@example.com" %>
-    </div>
-
-    <div class="mb-4">
-      <%= form.label :password, class: "block text-sm font-medium text-gray-700 mb-1" %>
-      <%= form.password_field :password, required: true, autocomplete: "new-password", class: "w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500", placeholder: "At least 8 characters" %>
+      <%= form.label :email_address, "Email", class: "block text-sm font-medium text-earth-dark mb-1" %>
+      <% if @completing_signup %>
+        <%= form.email_field :email_address, required: true, readonly: true, class: "w-full px-3 py-2 border border-fog-dark rounded-md shadow-sm bg-fog text-earth cursor-not-allowed" %>
+      <% else %>
+        <%= form.email_field :email_address, required: true, autofocus: true, autocomplete: "email", class: "w-full px-3 py-2 border border-fog-dark rounded-md shadow-sm focus:outline-none focus:ring-bridge focus:border-bridge", placeholder: "you@example.com" %>
+      <% end %>
     </div>
 
     <div class="mb-6">
-      <%= form.label :password_confirmation, "Confirm Password", class: "block text-sm font-medium text-gray-700 mb-1" %>
-      <%= form.password_field :password_confirmation, required: true, autocomplete: "new-password", class: "w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500", placeholder: "Confirm your password" %>
+      <%= form.label :password, class: "block text-sm font-medium text-earth-dark mb-1" %>
+      <%= form.password_field :password, required: true, autocomplete: "new-password", autofocus: @completing_signup, class: "w-full px-3 py-2 border border-fog-dark rounded-md shadow-sm focus:outline-none focus:ring-bridge focus:border-bridge", placeholder: "At least 8 characters" %>
     </div>
 
-    <%= form.submit "Create Account", class: "w-full bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-md font-medium cursor-pointer" %>
+    <%= form.submit(@completing_signup ? "Complete Signup" : "Create Account", class: "w-full bg-bridge hover:bg-bridge-dark text-white px-4 py-2 rounded-md font-medium cursor-pointer transition-colors") %>
   <% end %>
 
-  <div class="mt-6">
-    <div class="relative">
-      <div class="absolute inset-0 flex items-center">
-        <div class="w-full border-t border-gray-300"></div>
-      </div>
-      <div class="relative flex justify-center text-sm">
-        <span class="px-2 bg-gray-50 text-gray-500">Or continue with</span>
-      </div>
-    </div>
-
+  <% unless @completing_signup %>
     <div class="mt-6">
-      <%= link_to oauth_google_path, class: "w-full flex items-center justify-center px-4 py-2 border border-gray-300 rounded-md shadow-sm bg-white text-sm font-medium text-gray-700 hover:bg-gray-50" do %>
-        <svg class="w-5 h-5 mr-2" viewBox="0 0 24 24">
-          <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
-          <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
-          <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/>
-          <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/>
-        </svg>
-        Sign up with Google
-      <% end %>
-    </div>
-  </div>
+      <div class="relative">
+        <div class="absolute inset-0 flex items-center">
+          <div class="w-full border-t border-fog-dark"></div>
+        </div>
+        <div class="relative flex justify-center text-sm">
+          <span class="px-2 bg-white text-hills">Or continue with</span>
+        </div>
+      </div>
 
-  <p class="mt-6 text-center text-sm text-gray-500">
-    Already have an account? <%= link_to "Sign in", new_session_path, class: "text-blue-600 hover:text-blue-800 font-medium" %>
+      <div class="mt-6">
+        <%= link_to oauth_google_path, class: "w-full flex items-center justify-center px-4 py-2 border border-fog-dark rounded-md shadow-sm bg-white text-sm font-medium text-earth hover:bg-fog transition-colors" do %>
+          <svg class="w-5 h-5 mr-2" viewBox="0 0 24 24">
+            <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
+            <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
+            <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/>
+            <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/>
+          </svg>
+          Sign up with Google
+        <% end %>
+      </div>
+    </div>
+  <% end %>
+
+  <p class="mt-6 text-center text-sm text-hills">
+    Already have an account? <%= link_to "Sign in", new_session_path, class: "text-bridge hover:text-bridge-dark font-medium" %>
   </p>
 </div>

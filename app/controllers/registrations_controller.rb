@@ -3,17 +3,44 @@ class RegistrationsController < ApplicationController
   rate_limit to: 10, within: 3.minutes, only: :create, with: -> { redirect_to new_registration_path, alert: "Try again later." }
 
   def new
-    @user = User.new
+    if params[:email].present?
+      @user = User.find_by(email_address: params[:email].strip.downcase)
+      @user ||= User.new(email_address: params[:email])
+      @completing_signup = @user.persisted? && @user.needs_password?
+    else
+      @user = User.new
+      @completing_signup = false
+    end
   end
 
   def create
-    @user = User.new(user_params)
+    email = user_params[:email_address]&.strip&.downcase
+    @user = User.find_by(email_address: email) if email.present?
 
-    if @user.save
-      start_new_session_for @user
-      redirect_to after_authentication_url, notice: "Welcome to Garry's List!"
+    if @user&.needs_password?
+      # Completing signup for existing email-only user
+      @user.completing_signup!
+      @user.assign_attributes(user_params.except(:email_address))
+      @completing_signup = true
+
+      if @user.save
+        start_new_session_for @user
+        redirect_to after_authentication_url, notice: "Welcome to Garry's List!"
+      else
+        render :new, status: :unprocessable_entity
+      end
     else
-      render :new, status: :unprocessable_entity
+      # New user signup
+      @user = User.new(user_params)
+      @user.completing_signup!
+      @completing_signup = false
+
+      if @user.save
+        start_new_session_for @user
+        redirect_to after_authentication_url, notice: "Welcome to Garry's List!"
+      else
+        render :new, status: :unprocessable_entity
+      end
     end
   end
 

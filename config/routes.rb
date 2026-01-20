@@ -10,6 +10,7 @@ Rails.application.routes.draw do
 
   # Public pages
   root "pages#home"
+  post "join", to: "pages#capture_email", as: :capture_email
   get "join", to: "pages#join"
   get "team", to: "team#index"
 

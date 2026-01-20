@@ -50,13 +50,21 @@ class User < ApplicationRecord
     )
   end
 
+  def completing_signup!
+    @completing_signup = true
+  end
+
+  def needs_password?
+    password_digest.blank? && provider.blank?
+  end
+
   private
 
   def password_required?
-    provider.blank? && (new_record? || password_digest_changed?)
-  end
-
-  def password_digest_changed?
-    saved_change_to_password_digest? || password_digest.blank?
+    return false if provider.present?
+    # Skip validation for new users without password (email capture flow)
+    return false if new_record? && password_digest.blank? && !@completing_signup
+    # Require validation when completing signup or when password is being set/changed
+    @completing_signup || password.present?
   end
 end

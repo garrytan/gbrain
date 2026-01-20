@@ -1,6 +1,6 @@
 <!-- Hero with earth tones gradient -->
 <div class="bg-gradient-to-br from-earth-dark via-earth to-earth-light">
-  <div class="max-w-6xl mx-auto px-4 sm:px-6 py-20 sm:py-28">
+  <div class="max-w-6xl mx-auto px-4 sm:px-6 py-12 sm:py-16">
     <div class="max-w-3xl">
       <h1 class="text-4xl sm:text-5xl font-display font-light text-white tracking-tight leading-tight">
         Building a better California, together.
@@ -8,35 +8,44 @@
       <p class="mt-6 text-xl text-fog leading-relaxed">
         Garry's List is a community of engaged citizens working to make the Bay Area and California a better place to live, work, and raise a family.
       </p>
-      <div class="mt-10 flex flex-wrap gap-4">
-        <% unless authenticated? %>
-          <%= link_to "Join Garry's List", new_registration_path, class: "bg-fog text-earth-dark hover:bg-fog-dark px-6 py-3 rounded-lg font-semibold transition-colors shadow-lg" %>
+      <% unless authenticated? %>
+        <p class="mt-10 text-sm"><span class="text-fog-dark">Want to fix California?</span> <span class="text-hills">Get personal updates from Garry on what we need to do to create prosperity for every Californian.</span></p>
+        <%= form_with url: capture_email_path, method: :post, class: "mt-4" do |f| %>
+          <div class="flex flex-col sm:flex-row gap-3 max-w-lg">
+            <%= f.email_field :email, placeholder: "Enter your email", required: true, class: "flex-1 px-4 py-3 rounded-lg bg-white text-earth-dark placeholder-hills focus:outline-none focus:ring-2 focus:ring-bridge shadow-lg" %>
+            <%= f.submit "Join Garry's List", class: "bg-bridge hover:bg-bridge-dark text-white px-6 py-3 rounded-lg font-semibold transition-colors cursor-pointer shadow-lg" %>
+          </div>
         <% end %>
-        <%= link_to "Read Our Blog", posts_path, class: "bg-bridge hover:bg-bridge-dark text-white px-6 py-3 rounded-lg font-semibold transition-colors" %>
+      <% end %>
+      <div class="mt-6">
+        <%= link_to "Read Our Blog →", posts_path, class: "text-fog hover:text-white font-medium transition-colors" %>
       </div>
     </div>
   </div>
 </div>
 
-<!-- Stats bar with bridge accent -->
+<!-- Our Values -->
 <div class="bg-white border-b-4 border-bridge">
-  <div class="max-w-6xl mx-auto px-4 sm:px-6 py-8">
-    <div class="grid grid-cols-2 md:grid-cols-4 gap-8 text-left">
-      <div>
-        <div class="text-2xl font-bold text-earth-dark">501(c)(4)</div>
-        <div class="text-sm text-hills mt-1">Tax-exempt status</div>
+  <div class="max-w-6xl mx-auto px-4 sm:px-6 py-12">
+    <div style="display: grid; grid-template-columns: auto 1fr 1fr 1fr 1fr; gap: 1.5rem;">
+      <div style="border-right: 1px solid #C9C5C0; padding-right: 1.5rem;" class="flex items-center">
+        <h2 class="text-2xl font-display font-light text-earth-dark">Our Values</h2>
       </div>
       <div>
-        <div class="text-2xl font-bold text-earth-dark">$1,000</div>
-        <div class="text-sm text-hills mt-1">Verification threshold</div>
+        <h3 class="font-bold text-earth-dark mb-2">Economic Prosperity</h3>
+        <p class="text-sm text-earth">California thrives when builders build. We support policies that bring jobs, innovation, and affordability — and the leaders who make it happen.</p>
       </div>
       <div>
-        <div class="text-2xl font-bold text-earth-dark">California</div>
-        <div class="text-sm text-hills mt-1">Bay Area & statewide</div>
+        <h3 class="font-bold text-earth-dark mb-2">Technological Optimism</h3>
+        <p class="text-sm text-earth">We build the future, we don't fear it. California leads the world because we bet on progress — and we need leaders who believe that too.</p>
       </div>
       <div>
-        <div class="text-2xl font-bold text-earth-dark">Verified</div>
-        <div class="text-sm text-hills mt-1">Member community</div>
+        <h3 class="font-bold text-earth-dark mb-2">Public Safety</h3>
+        <p class="text-sm text-earth">Safe streets aren't controversial. We back leaders who take crime seriously and hold them accountable when they don't.</p>
+      </div>
+      <div>
+        <h3 class="font-bold text-earth-dark mb-2">Merit</h3>
+        <p class="text-sm text-earth">Competence over ideology. Strong schools with high standards. People judged by what they can do, not who they know or what boxes they check.</p>
       </div>
     </div>
   </div>
@@ -44,9 +53,9 @@
 
 <!-- How it works -->
 <div class="bg-fog">
-  <div class="max-w-6xl mx-auto px-4 sm:px-6 py-16">
-    <h2 class="text-2xl font-display font-light text-earth-dark mb-10">How it works</h2>
-    <div class="grid md:grid-cols-3 gap-8">
+  <div class="max-w-6xl mx-auto px-4 sm:px-6 py-10">
+    <h2 class="text-2xl font-display font-light text-earth-dark mb-6">How it works</h2>
+    <div class="grid md:grid-cols-3 gap-6">
       <div class="bg-white rounded-xl p-6 shadow-sm border border-fog-dark">
         <div class="w-12 h-12 bg-earth-dark rounded-xl flex items-center justify-center text-white font-bold text-lg mb-4">1</div>
         <h3 class="text-lg font-display text-earth-dark mb-2">Create an account</h3>
@@ -55,7 +64,7 @@
       <div class="bg-white rounded-xl p-6 shadow-sm border border-fog-dark">
         <div class="w-12 h-12 bg-earth-dark rounded-xl flex items-center justify-center text-white font-bold text-lg mb-4">2</div>
         <h3 class="text-lg font-display text-earth-dark mb-2">Get verified</h3>
-        <p class="text-earth">Upload receipts showing $1,000+ in donations to approved civic organizations to become a verified member.</p>
+        <p class="text-earth">Upload receipts showing $500+ in donations to approved civic organizations to become a verified member.</p>
       </div>
       <div class="bg-white rounded-xl p-6 shadow-sm border border-fog-dark">
         <div class="w-12 h-12 bg-earth-dark rounded-xl flex items-center justify-center text-white font-bold text-lg mb-4">3</div>
@@ -108,7 +117,12 @@
     <div class="max-w-6xl mx-auto px-4 sm:px-6 py-16 text-left">
       <h2 class="text-3xl font-display font-light text-white mb-4">Ready to get involved?</h2>
       <p class="text-xl text-fog mb-8 max-w-2xl">Join Garry's List and become part of a community working to make the Bay Area and California better.</p>
-      <%= link_to "Join Garry's List", new_registration_path, class: "bg-white text-bridge hover:bg-fog px-8 py-4 rounded-lg font-semibold text-lg transition-colors inline-block shadow-lg" %>
+      <%= form_with url: capture_email_path, method: :post do |f| %>
+        <div class="flex flex-col sm:flex-row gap-3 max-w-lg">
+          <%= f.email_field :email, placeholder: "Enter your email", required: true, class: "flex-1 px-4 py-3 rounded-lg bg-white text-earth-dark placeholder-hills focus:outline-none focus:ring-2 focus:ring-white shadow-lg" %>
+          <%= f.submit "Join Now", class: "bg-white text-bridge hover:bg-fog px-8 py-3 rounded-lg font-semibold transition-colors cursor-pointer shadow-lg" %>
+        </div>
+      <% end %>
     </div>
   </div>
 <% end %>

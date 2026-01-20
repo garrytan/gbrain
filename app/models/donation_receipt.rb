@@ -48,7 +48,7 @@ class DonationReceipt < ApplicationRecord
 
   def update_user_verification_status
     total_approved = user.donation_receipts.approved.sum(:amount_cents)
-    if total_approved >= 100_000 # $1000 in cents
+    if total_approved >= 50_000 # $500 in cents
       user.update!(verification_status: "verified")
     end
   end
