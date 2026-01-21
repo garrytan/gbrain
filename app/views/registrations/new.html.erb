@@ -19,8 +19,33 @@
 
     <div class="mb-4">
       <%= form.label :name, class: "block text-sm font-medium text-earth-dark mb-1" %>
-      <%= form.text_field :name, class: "w-full px-3 py-2 border border-fog-dark rounded-md shadow-sm focus:outline-none focus:ring-bridge focus:border-bridge", placeholder: "Your name" %>
+      <%= form.text_field :name, required: true, class: "w-full px-3 py-2 border border-fog-dark rounded-md shadow-sm focus:outline-none focus:ring-bridge focus:border-bridge", placeholder: "Your name" %>
     </div>
+
+    <div class="mb-4">
+      <%= form.label :zip_code, "ZIP Code", class: "block text-sm font-medium text-earth-dark mb-1" %>
+      <%= form.text_field :zip_code, id: "zip_code_field", required: true, class: "w-full px-3 py-2 border border-fog-dark rounded-md shadow-sm focus:outline-none focus:ring-bridge focus:border-bridge", placeholder: "e.g. 94107", maxlength: 10 %>
+      <label class="flex items-center mt-2 cursor-pointer">
+        <%= form.check_box :non_us_resident, { id: "non_us_checkbox", class: "mr-2", onchange: "toggleZipCode(this)" }, "1", "0" %>
+        <span class="text-xs text-hills">I don't live in the USA</span>
+      </label>
+    </div>
+
+    <script>
+      function toggleZipCode(checkbox) {
+        var zipField = document.getElementById('zip_code_field');
+        if (checkbox.checked) {
+          zipField.disabled = true;
+          zipField.required = false;
+          zipField.value = '';
+          zipField.classList.add('bg-fog', 'cursor-not-allowed');
+        } else {
+          zipField.disabled = false;
+          zipField.required = true;
+          zipField.classList.remove('bg-fog', 'cursor-not-allowed');
+        }
+      }
+    </script>
 
     <div class="mb-4">
       <%= form.label :email_address, "Email", class: "block text-sm font-medium text-earth-dark mb-1" %>
