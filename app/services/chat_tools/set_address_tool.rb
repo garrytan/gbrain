@@ -56,21 +56,33 @@ module ChatTools
       result = SfDistrictGis.lookup(coords[:lat], coords[:lon])
 
       if result
-        # Save address and district to user profile
+        # Look up all districts using the multi-district service
+        all_districts = DistrictLookupService.lookup_all(lat: coords[:lat], lng: coords[:lon])
+
+        # Save address, coordinates, and all districts to user profile
         @user.update!(
           supervisor_district: result[:district],
           address_1: coords[:address_1],
           address_2: coords[:address_2],
           city: coords[:city],
-          state: coords[:state]
+          state: coords[:state],
+          latitude: coords[:lat],
+          longitude: coords[:lon],
+          districts: all_districts.compact
         )
+
+        # Build district info string
+        district_lines = ["**SF Supervisor District**: #{result[:district]} (Supervisor: #{result[:supervisor]})"]
+        district_lines << "**CA Assembly District**: #{all_districts[:assembly]}" if all_districts[:assembly]
+        district_lines << "**CA State Senate District**: #{all_districts[:senate]}" if all_districts[:senate]
+        district_lines << "**US Congressional District**: #{all_districts[:congressional]}" if all_districts[:congressional]
+        district_lines << "**DCCC District**: #{all_districts[:dccc]}" if all_districts[:dccc]
 
         <<~RESULT
           **Address**: #{address}
-          **SF Supervisor District**: #{result[:district]}
-          **Current Supervisor**: #{result[:supervisor]}
+          #{district_lines.join("\n")}
 
-          I've saved District #{result[:district]} and your address to your profile.
+          I've saved your address and district information to your profile.
 
           Verify at: https://sfelections.sfgov.org/your-polling-place
         RESULT

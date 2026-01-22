@@ -5,7 +5,9 @@ class ChatResponderService
     ChatTools::EndorsementsLookupTool,
     ChatTools::MyBallotTool,
     ChatTools::SetUserDistrictTool,
-    ChatTools::SetAddressTool
+    ChatTools::SetAddressTool,
+    ChatTools::SearchKnowledgeTool,
+    ChatTools::ElectionResultsTool
   ].freeze
 
   MAX_TOOL_ITERATIONS = 5
@@ -151,6 +153,15 @@ class ChatResponderService
 
     if @user.supervisor_district.present?
       parts << "SF Supervisor District: #{@user.supervisor_district} (confirmed)"
+
+      # Include other districts if available
+      if @user.districts.present?
+        districts = @user.districts.symbolize_keys
+        parts << "CA Assembly District: #{districts[:assembly]}" if districts[:assembly]
+        parts << "CA State Senate District: #{districts[:senate]}" if districts[:senate]
+        parts << "US Congressional District: #{districts[:congressional]}" if districts[:congressional]
+        parts << "DCCC District: #{districts[:dccc]}" if districts[:dccc]
+      end
     elsif @user.zip_code.present?
       parts << "ZIP code: #{@user.zip_code} (district not yet confirmed - ask for their address)"
     else

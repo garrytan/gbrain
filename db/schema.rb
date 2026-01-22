@@ -10,9 +10,11 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_01_22_002603) do
+ActiveRecord::Schema[8.1].define(version: 2026_01_22_100012) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
+  enable_extension "postgis"
+  enable_extension "vector"
 
   create_table "action_text_rich_texts", force: :cascade do |t|
     t.text "body"
@@ -55,14 +57,55 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_22_002603) do
   create_table "ballot_measures", force: :cascade do |t|
     t.datetime "created_at", null: false
     t.bigint "election_id", null: false
+    t.text "fiscal_impact"
+    t.text "full_text_url"
     t.integer "gl_position"
     t.text "gl_reasoning"
     t.string "identifier"
+    t.bigint "jurisdiction_id"
+    t.string "measure_type"
+    t.decimal "no_pct", precision: 5, scale: 2
+    t.integer "no_votes"
     t.text "official_summary"
+    t.jsonb "opponents", default: []
+    t.string "placed_by"
     t.text "plain_english_summary"
+    t.string "result"
+    t.jsonb "sources", default: []
+    t.jsonb "supporters", default: []
+    t.string "threshold"
     t.string "title"
     t.datetime "updated_at", null: false
+    t.boolean "verified", default: false
+    t.decimal "yes_pct", precision: 5, scale: 2
+    t.integer "yes_votes"
     t.index ["election_id"], name: "index_ballot_measures_on_election_id"
+    t.index ["jurisdiction_id"], name: "index_ballot_measures_on_jurisdiction_id"
+  end
+
+  create_table "candidacies", force: :cascade do |t|
+    t.string "campaign_website"
+    t.datetime "created_at", null: false
+    t.jsonb "endorsements", default: []
+    t.decimal "final_pct", precision: 5, scale: 2
+    t.integer "final_votes"
+    t.decimal "first_round_pct", precision: 5, scale: 2
+    t.integer "first_round_votes"
+    t.integer "funding_raised_cents"
+    t.integer "funding_spent_cents"
+    t.integer "gl_endorsement"
+    t.text "gl_reasoning"
+    t.boolean "is_incumbent", default: false
+    t.boolean "is_write_in", default: false
+    t.bigint "person_id", null: false
+    t.jsonb "policy_positions", default: {}
+    t.bigint "race_id", null: false
+    t.datetime "updated_at", null: false
+    t.boolean "withdrew", default: false
+    t.date "withdrew_date"
+    t.index ["person_id"], name: "index_candidacies_on_person_id"
+    t.index ["race_id", "person_id"], name: "index_candidacies_on_race_id_and_person_id", unique: true
+    t.index ["race_id"], name: "index_candidacies_on_race_id"
   end
 
   create_table "candidates", force: :cascade do |t|
@@ -110,6 +153,51 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_22_002603) do
     t.index ["user_id"], name: "index_comments_on_user_id"
   end
 
+  create_table "content_chunks", force: :cascade do |t|
+    t.integer "chunk_position"
+    t.text "chunk_text", null: false
+    t.bigint "content_source_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "embedded_at"
+    t.vector "embedding", limit: 1536
+    t.integer "token_count"
+    t.datetime "updated_at", null: false
+    t.index ["content_source_id"], name: "index_content_chunks_on_content_source_id"
+    t.index ["embedding"], name: "index_content_chunks_on_embedding", opclass: :vector_cosine_ops, using: :hnsw
+  end
+
+  create_table "content_sources", force: :cascade do |t|
+    t.string "author"
+    t.string "content_hash"
+    t.datetime "created_at", null: false
+    t.datetime "last_embedded_at"
+    t.datetime "last_fetched_at"
+    t.jsonb "metadata", default: {}
+    t.datetime "published_at"
+    t.text "raw_content"
+    t.string "source_type", null: false
+    t.string "source_url", null: false
+    t.string "title"
+    t.datetime "updated_at", null: false
+    t.index ["source_type"], name: "index_content_sources_on_source_type"
+    t.index ["source_url"], name: "index_content_sources_on_source_url", unique: true
+  end
+
+  create_table "districts", force: :cascade do |t|
+    t.geography "boundary", limit: {srid: 4326, type: "geometry", geographic: true}
+    t.string "code", null: false
+    t.datetime "created_at", null: false
+    t.string "district_type", null: false
+    t.bigint "jurisdiction_id", null: false
+    t.jsonb "metadata", default: {}
+    t.string "name"
+    t.integer "number"
+    t.datetime "updated_at", null: false
+    t.index ["boundary"], name: "index_districts_on_boundary", using: :gist
+    t.index ["jurisdiction_id", "district_type", "code"], name: "index_districts_on_jurisdiction_id_and_district_type_and_code", unique: true
+    t.index ["jurisdiction_id"], name: "index_districts_on_jurisdiction_id"
+  end
+
   create_table "donation_receipts", force: :cascade do |t|
     t.integer "amount_cents", null: false
     t.datetime "created_at", null: false
@@ -125,11 +213,17 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_22_002603) do
   create_table "elections", force: :cascade do |t|
     t.datetime "created_at", null: false
     t.date "date"
+    t.date "early_voting_end"
     t.date "early_voting_start"
+    t.string "election_type"
     t.string "jurisdiction"
+    t.bigint "jurisdiction_id"
+    t.jsonb "metadata", default: {}
     t.string "name"
     t.date "registration_deadline"
     t.datetime "updated_at", null: false
+    t.index ["jurisdiction_id", "date", "election_type"], name: "index_elections_on_jurisdiction_id_and_date_and_election_type", unique: true, where: "(jurisdiction_id IS NOT NULL)"
+    t.index ["jurisdiction_id"], name: "index_elections_on_jurisdiction_id"
   end
 
   create_table "focus_areas", force: :cascade do |t|
@@ -152,6 +246,68 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_22_002603) do
     t.index ["display_order"], name: "index_focus_districts_on_display_order"
   end
 
+  create_table "incumbents", force: :cascade do |t|
+    t.boolean "appointed", default: false
+    t.datetime "created_at", null: false
+    t.text "departure_reason"
+    t.bigint "district_id"
+    t.bigint "office_id", null: false
+    t.bigint "person_id", null: false
+    t.string "status"
+    t.date "term_end"
+    t.date "term_start"
+    t.datetime "updated_at", null: false
+    t.index ["district_id"], name: "index_incumbents_on_district_id"
+    t.index ["office_id", "district_id", "person_id", "term_start"], name: "index_incumbents_uniqueness", unique: true
+    t.index ["office_id"], name: "index_incumbents_on_office_id"
+    t.index ["person_id"], name: "index_incumbents_on_person_id"
+  end
+
+  create_table "jurisdictions", force: :cascade do |t|
+    t.string "code", null: false
+    t.datetime "created_at", null: false
+    t.boolean "is_consolidated_city_county", default: false
+    t.string "jurisdiction_type"
+    t.jsonb "metadata", default: {}
+    t.string "name", null: false
+    t.bigint "parent_id"
+    t.datetime "updated_at", null: false
+    t.jsonb "voting_methods", default: {}
+    t.index ["code"], name: "index_jurisdictions_on_code", unique: true
+    t.index ["parent_id"], name: "index_jurisdictions_on_parent_id"
+  end
+
+  create_table "offices", force: :cascade do |t|
+    t.datetime "created_at", null: false
+    t.integer "district_count"
+    t.boolean "is_districted", default: false
+    t.bigint "jurisdiction_id", null: false
+    t.string "level"
+    t.jsonb "metadata", default: {}
+    t.boolean "nonpartisan", default: false
+    t.integer "term_limit"
+    t.integer "term_years"
+    t.string "title", null: false
+    t.datetime "updated_at", null: false
+    t.string "voting_method"
+    t.index ["jurisdiction_id", "title"], name: "index_offices_on_jurisdiction_id_and_title", unique: true
+    t.index ["jurisdiction_id"], name: "index_offices_on_jurisdiction_id"
+  end
+
+  create_table "people", force: :cascade do |t|
+    t.text "bio"
+    t.datetime "created_at", null: false
+    t.string "name", null: false
+    t.string "party"
+    t.string "photo_url"
+    t.jsonb "previous_offices", default: []
+    t.string "slug", null: false
+    t.jsonb "social_links", default: {}
+    t.datetime "updated_at", null: false
+    t.string "website"
+    t.index ["slug"], name: "index_people_on_slug", unique: true
+  end
+
   create_table "posts", force: :cascade do |t|
     t.bigint "author_id", null: false
     t.string "category"
@@ -172,15 +328,30 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_22_002603) do
 
   create_table "races", force: :cascade do |t|
     t.datetime "created_at", null: false
+    t.bigint "district_id"
     t.integer "district_number"
     t.string "district_type"
     t.bigint "election_id", null: false
     t.bigint "gl_endorsed_candidate_id"
+    t.boolean "is_recall", default: false
+    t.boolean "is_runoff", default: false
+    t.boolean "is_special", default: false
     t.string "jurisdiction"
     t.string "name"
+    t.bigint "office_id"
+    t.bigint "primary_race_id"
+    t.jsonb "results", default: {}
+    t.jsonb "sources", default: []
+    t.string "status"
+    t.integer "total_votes"
     t.datetime "updated_at", null: false
+    t.boolean "verified", default: false
+    t.index ["district_id"], name: "index_races_on_district_id"
+    t.index ["election_id", "office_id", "district_id"], name: "index_races_on_election_id_and_office_id_and_district_id", unique: true, where: "(office_id IS NOT NULL)"
     t.index ["election_id"], name: "index_races_on_election_id"
     t.index ["gl_endorsed_candidate_id"], name: "index_races_on_gl_endorsed_candidate_id"
+    t.index ["office_id"], name: "index_races_on_office_id"
+    t.index ["primary_race_id"], name: "index_races_on_primary_race_id"
   end
 
   create_table "sessions", force: :cascade do |t|
@@ -208,7 +379,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_22_002603) do
     t.boolean "admin", default: false, null: false
     t.string "city"
     t.datetime "created_at", null: false
+    t.jsonb "districts", default: {}
     t.string "email_address", null: false
+    t.decimal "latitude", precision: 10, scale: 7
+    t.decimal "longitude", precision: 10, scale: 7
     t.string "name"
     t.string "password_digest"
     t.string "provider"
@@ -225,15 +399,29 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_22_002603) do
   add_foreign_key "active_storage_attachments", "active_storage_blobs", column: "blob_id"
   add_foreign_key "active_storage_variant_records", "active_storage_blobs", column: "blob_id"
   add_foreign_key "ballot_measures", "elections"
+  add_foreign_key "ballot_measures", "jurisdictions"
+  add_foreign_key "candidacies", "people"
+  add_foreign_key "candidacies", "races"
   add_foreign_key "candidates", "races"
   add_foreign_key "chat_conversations", "users"
   add_foreign_key "chat_messages", "chat_conversations"
   add_foreign_key "comments", "comments", column: "parent_id"
   add_foreign_key "comments", "posts"
   add_foreign_key "comments", "users"
+  add_foreign_key "content_chunks", "content_sources"
+  add_foreign_key "districts", "jurisdictions"
   add_foreign_key "donation_receipts", "users"
+  add_foreign_key "elections", "jurisdictions"
+  add_foreign_key "incumbents", "districts"
+  add_foreign_key "incumbents", "offices"
+  add_foreign_key "incumbents", "people"
+  add_foreign_key "jurisdictions", "jurisdictions", column: "parent_id"
+  add_foreign_key "offices", "jurisdictions"
   add_foreign_key "posts", "users", column: "author_id"
   add_foreign_key "races", "candidates", column: "gl_endorsed_candidate_id"
+  add_foreign_key "races", "districts"
   add_foreign_key "races", "elections"
+  add_foreign_key "races", "offices"
+  add_foreign_key "races", "races", column: "primary_race_id"
   add_foreign_key "sessions", "users"
 end

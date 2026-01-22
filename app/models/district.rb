@@ -1,0 +1,28 @@
+class District < ApplicationRecord
+  belongs_to :jurisdiction
+  has_many :races, dependent: :nullify
+  has_many :incumbents, dependent: :nullify
+
+  validates :district_type, presence: true
+  validates :code, presence: true
+  validates :code, uniqueness: { scope: [:jurisdiction_id, :district_type] }
+
+  DISTRICT_TYPES = %w[supervisor assembly senate congressional dccc bart school_board].freeze
+  validates :district_type, inclusion: { in: DISTRICT_TYPES }
+
+  scope :by_type, ->(type) { where(district_type: type) }
+  scope :supervisor, -> { where(district_type: "supervisor") }
+  scope :assembly, -> { where(district_type: "assembly") }
+  scope :senate, -> { where(district_type: "senate") }
+  scope :congressional, -> { where(district_type: "congressional") }
+  scope :dccc, -> { where(district_type: "dccc") }
+
+  # GIS lookup - find district containing a point
+  scope :containing_point, ->(lat, lng) {
+    where("ST_Contains(boundary, ST_SetSRID(ST_Point(?, ?), 4326))", lng, lat)
+  }
+
+  def to_s
+    name || "#{district_type.titleize} #{code}"
+  end
+end

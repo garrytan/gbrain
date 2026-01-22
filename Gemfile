@@ -28,6 +28,12 @@ gem "active_storage_validations"
 
 # AI Chat
 gem "anthropic"
+gem "ruby-openai"           # For embeddings (text-embedding-3-large)
+
+# RAG and GIS
+gem "neighbor"              # pgvector Rails integration
+gem "activerecord-postgis-adapter"  # PostGIS support for district boundaries
+gem "http"                  # For fetching screenshots
 
 # Windows does not include zoneinfo files, so bundle the tzinfo-data gem
 gem "tzinfo-data", platforms: %i[ windows jruby ]

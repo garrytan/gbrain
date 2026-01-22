@@ -1,12 +1,25 @@
 class BallotMeasure < ApplicationRecord
   belongs_to :election
+  belongs_to :jurisdiction, optional: true
 
   enum :gl_position, { no_position: 0, yes: 1, no: 2 }, prefix: true
+
+  MEASURE_TYPES = %w[constitutional_amendment bond tax charter_amendment ordinance initiative referendum].freeze
+  validates :measure_type, inclusion: { in: MEASURE_TYPES }, allow_nil: true
+
+  PLACED_BY = %w[legislature initiative referendum supervisors].freeze
+  validates :placed_by, inclusion: { in: PLACED_BY }, allow_nil: true
+
+  RESULTS = %w[passed failed pending].freeze
+  validates :result, inclusion: { in: RESULTS }, allow_nil: true
 
   validates :identifier, presence: true
   validates :title, presence: true
 
   scope :by_identifier, -> { order(:identifier) }
+  scope :passed, -> { where(result: "passed") }
+  scope :failed, -> { where(result: "failed") }
+  scope :pending, -> { where(result: "pending") }
 
   def to_s
     "#{identifier}: #{title}"
