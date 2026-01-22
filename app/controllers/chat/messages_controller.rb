@@ -2,6 +2,7 @@ module Chat
   class MessagesController < ApplicationController
     layout "chat"
     include ActionController::Live
+    include ActionView::RecordIdentifier  # For dom_id helper
 
     before_action :set_conversation
 
@@ -26,8 +27,8 @@ module Chat
 
           response = service.call(stream: false)
 
-          # Only append assistant message - user message already shown by Stimulus
-          render turbo_stream: [
+          # Build turbo stream updates
+          streams = [
             turbo_stream.append("messages", partial: "chat/messages/message", locals: {
               message: @conversation.chat_messages.where(role: "assistant").last
             }),
@@ -35,6 +36,22 @@ module Chat
               conversation: @conversation
             })
           ]
+
+          # Update sidebar and header title if it changed
+          if response[:title_updated]
+            @conversation.reload
+            streams << turbo_stream.replace(
+              dom_id(@conversation),
+              partial: "chat/conversations/conversation_item",
+              locals: { conversation: @conversation, current: @conversation }
+            )
+            streams << turbo_stream.update(
+              "conversation_title",
+              @conversation.title || "New conversation"
+            )
+          end
+
+          render turbo_stream: streams
         end
 
         format.html do

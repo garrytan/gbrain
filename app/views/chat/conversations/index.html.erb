@@ -12,20 +12,7 @@
 
     <div class="flex-1 overflow-y-auto p-2 min-h-0">
       <% @conversations.each do |conv| %>
-        <div class="group flex items-center mb-1 rounded-lg <%= conv == @conversation ? 'bg-white' : 'hover:bg-white/50' %>">
-          <%= link_to chat_conversation_path(conv),
-              class: "flex-1 block px-3 py-2 text-sm truncate #{ conv == @conversation ? 'text-earth-dark' : 'text-earth' }" do %>
-            <%= conv.title || "New conversation" %>
-          <% end %>
-          <%= button_to chat_conversation_path(conv),
-              method: :delete,
-              form: { data: { turbo_confirm: "Delete this conversation?" }, class: "flex items-center" },
-              class: "p-2 rounded text-hills hover:text-bridge opacity-0 group-hover:opacity-100 transition-opacity" do %>
-            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
-            </svg>
-          <% end %>
-        </div>
+        <%= render partial: "chat/conversations/conversation_item", locals: { conversation: conv, current: @conversation } %>
       <% end %>
 
       <% if @conversations.empty? %>

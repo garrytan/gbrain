@@ -28,6 +28,34 @@ class ChatConversation < ApplicationRecord
     title.truncate(50)
   end
 
+  # Generate a smart title based on conversation content using LLM
+  def generate_smart_title
+    messages = chat_messages.where(role: "user").limit(5).pluck(:content)
+    return if messages.empty?
+
+    conversation_sample = messages.join("\n").truncate(500)
+
+    client = Anthropic::Client.new(api_key: Rails.application.credentials.dig(:anthropic, :api_key))
+    response = client.messages.create(
+      model: "claude-3-5-haiku-20241022",
+      max_tokens: 30,
+      system: "You generate short titles for conversations. Output ONLY the title, nothing else. No quotes, no explanation.",
+      messages: [
+        {
+          role: "user",
+          content: "Generate a 3-6 word title for this conversation:\n\n#{conversation_sample}"
+        }
+      ]
+    )
+
+    new_title = response.content.first.text.strip.truncate(50)
+    update(title: new_title) if new_title.present?
+    new_title
+  rescue => e
+    Rails.logger.error("Failed to generate smart title: #{e.message}")
+    nil
+  end
+
   private
 
   def set_default_title

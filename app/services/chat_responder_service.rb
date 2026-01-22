@@ -23,11 +23,6 @@ class ChatResponderService
     # Save user message
     @conversation.add_user_message(@user_message)
 
-    # Update conversation title if this is the first message
-    if @conversation.message_count == 1
-      @conversation.update(title: @conversation.generate_title_from_first_message)
-    end
-
     # Build messages for context
     messages = build_messages
 
@@ -40,7 +35,22 @@ class ChatResponderService
       metadata: response[:metadata]
     )
 
-    response
+    # Update conversation title AFTER response is saved
+    # Track previous title to know if we need to update sidebar
+    previous_title = @conversation.title
+
+    # - First 2 messages: use simple truncation (fast)
+    # - Message 3+: use LLM to generate smart title (periodically)
+    if @conversation.message_count <= 2
+      @conversation.update(title: @conversation.generate_title_from_first_message)
+    elsif @conversation.message_count == 3 || (@conversation.message_count > 3 && @conversation.message_count % 5 == 0)
+      @conversation.generate_smart_title
+    end
+
+    @conversation.reload
+    title_updated = @conversation.title != previous_title
+
+    response.merge(title_updated: title_updated)
   end
 
   # Generate initial greeting for new conversations (no user message required)
@@ -250,7 +260,7 @@ class ChatResponderService
     # Ensure we have some content to save
     if final_response.nil? || final_response[:content].blank?
       Rails.logger.error("ChatResponderService: Empty response from LLM")
-      { content: "I apologize, I had trouble processing that request. Please try again.", metadata: {} }
+      { content: "I wasn't able to respond to that due to AI safety guidelines. Could you try rephrasing your question? I'm happy to discuss policy critiques and political opinions - just try a slightly different wording.", metadata: { safety_filtered: true } }
     else
       final_response
     end
