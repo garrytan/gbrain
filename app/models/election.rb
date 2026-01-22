@@ -1,0 +1,16 @@
+class Election < ApplicationRecord
+  has_many :races, dependent: :destroy
+  has_many :ballot_measures, dependent: :destroy
+  has_many :candidates, through: :races
+
+  validates :name, presence: true
+  validates :date, presence: true
+  validates :jurisdiction, presence: true
+
+  scope :upcoming, -> { where("date >= ?", Date.current).order(:date) }
+  scope :current, -> { upcoming.first }
+
+  def to_s
+    "#{name} (#{date.strftime('%B %Y')})"
+  end
+end

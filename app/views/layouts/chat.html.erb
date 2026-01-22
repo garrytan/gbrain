@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html class="h-full">
+  <head>
+    <title><%= content_for(:title) || "Chat - Garry's List" %></title>
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="application-name" content="Garry's List">
+    <meta name="mobile-web-app-capable" content="yes">
+    <%= csrf_meta_tags %>
+    <%= csp_meta_tag %>
+
+    <%= yield :head %>
+
+    <link rel="icon" href="/icon.png" type="image/png">
+    <link rel="icon" href="/icon.svg" type="image/svg+xml">
+    <link rel="apple-touch-icon" href="/icon.png">
+
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,300;9..144,400;9..144,500&family=Source+Sans+3:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+    <%= stylesheet_link_tag :app, "data-turbo-track": "reload" %>
+    <%= javascript_importmap_tags %>
+    <style>
+      .chat-message p, .chat-message ul, .chat-message ol, .chat-message li { margin-top: 0.375rem; margin-bottom: 0.375rem; }
+      .chat-message > *:first-child { margin-top: 0; }
+      .chat-message > *:last-child { margin-bottom: 0; }
+    </style>
+  </head>
+
+  <body class="h-full flex flex-col">
+    <!-- Minimal Navigation -->
+    <nav class="bg-white border-b border-fog-dark shrink-0">
+      <div class="px-4 h-12 flex justify-between items-center">
+        <div class="flex items-center gap-6">
+          <%= link_to root_path, class: "flex items-center" do %>
+            <%= image_tag "logo.png", alt: "Garry's List", class: "h-8" %>
+          <% end %>
+          <div class="hidden sm:flex items-center gap-4 text-sm">
+            <%= link_to "Blog", posts_path, class: "text-hills hover:text-earth" %>
+            <%= link_to "Team", team_path, class: "text-hills hover:text-earth" %>
+          </div>
+        </div>
+        <div class="flex items-center gap-3 text-sm">
+          <% if current_user.verified? %>
+            <span class="inline-flex items-center gap-1 text-xs font-medium text-bridge">
+              <svg class="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd"/></svg>
+              Verified
+            </span>
+          <% end %>
+          <span class="text-earth-dark font-medium"><%= current_user.name || current_user.email_address.split('@').first %></span>
+          <%= button_to "Log out", session_path, method: :delete, class: "text-hills hover:text-earth" %>
+        </div>
+      </div>
+    </nav>
+
+    <% if flash[:alert] %>
+      <div class="px-4 py-2 bg-bridge/10 border-b border-bridge/20 text-bridge-dark text-sm shrink-0">
+        <%= flash[:alert] %>
+      </div>
+    <% end %>
+
+    <% if flash[:notice] %>
+      <div class="px-4 py-2 bg-fog border-b border-fog-dark text-earth-dark text-sm shrink-0">
+        <%= flash[:notice] %>
+      </div>
+    <% end %>
+
+    <main class="flex-1 min-h-0 overflow-hidden">
+      <%= yield %>
+    </main>
+  </body>
+</html>

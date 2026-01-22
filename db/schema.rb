@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_01_20_170813) do
+ActiveRecord::Schema[8.1].define(version: 2026_01_22_002603) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -52,6 +52,52 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_20_170813) do
     t.index ["blob_id", "variation_digest"], name: "index_active_storage_variant_records_uniqueness", unique: true
   end
 
+  create_table "ballot_measures", force: :cascade do |t|
+    t.datetime "created_at", null: false
+    t.bigint "election_id", null: false
+    t.integer "gl_position"
+    t.text "gl_reasoning"
+    t.string "identifier"
+    t.text "official_summary"
+    t.text "plain_english_summary"
+    t.string "title"
+    t.datetime "updated_at", null: false
+    t.index ["election_id"], name: "index_ballot_measures_on_election_id"
+  end
+
+  create_table "candidates", force: :cascade do |t|
+    t.text "bio_summary"
+    t.string "campaign_url"
+    t.datetime "created_at", null: false
+    t.text "endorsement_reasoning"
+    t.integer "gl_endorsement"
+    t.string "name"
+    t.string "party"
+    t.jsonb "positions"
+    t.bigint "race_id", null: false
+    t.datetime "updated_at", null: false
+    t.index ["race_id"], name: "index_candidates_on_race_id"
+  end
+
+  create_table "chat_conversations", force: :cascade do |t|
+    t.datetime "created_at", null: false
+    t.integer "message_count"
+    t.string "title"
+    t.datetime "updated_at", null: false
+    t.bigint "user_id", null: false
+    t.index ["user_id"], name: "index_chat_conversations_on_user_id"
+  end
+
+  create_table "chat_messages", force: :cascade do |t|
+    t.bigint "chat_conversation_id", null: false
+    t.text "content"
+    t.datetime "created_at", null: false
+    t.jsonb "metadata"
+    t.string "role"
+    t.datetime "updated_at", null: false
+    t.index ["chat_conversation_id"], name: "index_chat_messages_on_chat_conversation_id"
+  end
+
   create_table "comments", force: :cascade do |t|
     t.text "body", null: false
     t.datetime "created_at", null: false
@@ -74,6 +120,16 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_20_170813) do
     t.bigint "user_id", null: false
     t.index ["status"], name: "index_donation_receipts_on_status"
     t.index ["user_id"], name: "index_donation_receipts_on_user_id"
+  end
+
+  create_table "elections", force: :cascade do |t|
+    t.datetime "created_at", null: false
+    t.date "date"
+    t.date "early_voting_start"
+    t.string "jurisdiction"
+    t.string "name"
+    t.date "registration_deadline"
+    t.datetime "updated_at", null: false
   end
 
   create_table "focus_areas", force: :cascade do |t|
@@ -114,6 +170,19 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_20_170813) do
     t.index ["visibility"], name: "index_posts_on_visibility"
   end
 
+  create_table "races", force: :cascade do |t|
+    t.datetime "created_at", null: false
+    t.integer "district_number"
+    t.string "district_type"
+    t.bigint "election_id", null: false
+    t.bigint "gl_endorsed_candidate_id"
+    t.string "jurisdiction"
+    t.string "name"
+    t.datetime "updated_at", null: false
+    t.index ["election_id"], name: "index_races_on_election_id"
+    t.index ["gl_endorsed_candidate_id"], name: "index_races_on_gl_endorsed_candidate_id"
+  end
+
   create_table "sessions", force: :cascade do |t|
     t.datetime "created_at", null: false
     t.string "ip_address"
@@ -134,12 +203,17 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_20_170813) do
   end
 
   create_table "users", force: :cascade do |t|
+    t.string "address_1"
+    t.string "address_2"
     t.boolean "admin", default: false, null: false
+    t.string "city"
     t.datetime "created_at", null: false
     t.string "email_address", null: false
     t.string "name"
     t.string "password_digest"
     t.string "provider"
+    t.string "state"
+    t.integer "supervisor_district"
     t.string "uid"
     t.datetime "updated_at", null: false
     t.string "verification_status", default: "unverified", null: false
@@ -150,10 +224,16 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_20_170813) do
 
   add_foreign_key "active_storage_attachments", "active_storage_blobs", column: "blob_id"
   add_foreign_key "active_storage_variant_records", "active_storage_blobs", column: "blob_id"
+  add_foreign_key "ballot_measures", "elections"
+  add_foreign_key "candidates", "races"
+  add_foreign_key "chat_conversations", "users"
+  add_foreign_key "chat_messages", "chat_conversations"
   add_foreign_key "comments", "comments", column: "parent_id"
   add_foreign_key "comments", "posts"
   add_foreign_key "comments", "users"
   add_foreign_key "donation_receipts", "users"
   add_foreign_key "posts", "users", column: "author_id"
+  add_foreign_key "races", "candidates", column: "gl_endorsed_candidate_id"
+  add_foreign_key "races", "elections"
   add_foreign_key "sessions", "users"
 end

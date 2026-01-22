@@ -6,7 +6,7 @@
     <p class="text-center text-hills mb-6">Just add a password to finish creating your account.</p>
   <% end %>
 
-  <%= form_with model: @user, url: registration_path, class: "bg-white rounded-lg shadow-sm border border-fog-dark p-6" do |form| %>
+  <%= form_with model: @user, url: registration_path, method: :post, class: "bg-white rounded-lg shadow-sm border border-fog-dark p-6" do |form| %>
     <% if @user.errors.any? %>
       <div class="bg-bridge/10 border border-bridge/20 text-bridge-dark px-4 py-3 rounded-md mb-6">
         <ul class="list-disc list-inside">

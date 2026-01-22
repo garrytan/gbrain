@@ -35,6 +35,9 @@
             <div class="hidden sm:flex items-center gap-6">
               <%= link_to "Blog", posts_path, class: "text-earth hover:text-earth-dark text-sm font-medium" %>
               <%= link_to "Team", team_path, class: "text-earth hover:text-earth-dark text-sm font-medium" %>
+              <% if authenticated? %>
+                <%= link_to "Chat", chat_path, class: "text-bridge hover:text-bridge-dark text-sm font-medium", data: { turbo: false } %>
+              <% end %>
             </div>
           </div>
           <div class="flex items-center gap-4">

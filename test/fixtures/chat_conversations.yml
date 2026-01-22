@@ -1,0 +1,11 @@
+# Read about fixtures at https://api.rubyonrails.org/classes/ActiveRecord/FixtureSet.html
+
+one:
+  user: one
+  title: MyString
+  message_count: 1
+
+two:
+  user: two
+  title: MyString
+  message_count: 1

@@ -1,0 +1,15 @@
+# Read about fixtures at https://api.rubyonrails.org/classes/ActiveRecord/FixtureSet.html
+
+one:
+  election: one
+  name: MyString
+  jurisdiction: MyString
+  district_type: MyString
+  district_number: 1
+
+two:
+  election: two
+  name: MyString
+  jurisdiction: MyString
+  district_type: MyString
+  district_number: 1

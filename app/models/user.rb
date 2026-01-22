@@ -5,6 +5,7 @@ class User < ApplicationRecord
   has_many :posts, foreign_key: :author_id, dependent: :destroy
   has_many :comments, dependent: :destroy
   has_many :donation_receipts, dependent: :destroy
+  has_many :chat_conversations, dependent: :destroy
 
   normalizes :email_address, with: ->(e) { e.strip.downcase }
 

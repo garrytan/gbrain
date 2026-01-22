@@ -26,6 +26,9 @@ gem "pagy"
 gem "tailwindcss-rails"
 gem "active_storage_validations"
 
+# AI Chat
+gem "anthropic"
+
 # Windows does not include zoneinfo files, so bundle the tzinfo-data gem
 gem "tzinfo-data", platforms: %i[ windows jruby ]
 
@@ -70,3 +73,5 @@ group :test do
   gem "capybara"
   gem "selenium-webdriver"
 end
+gem "redcarpet"
+gem "csv"

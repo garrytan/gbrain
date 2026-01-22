@@ -1,0 +1,13 @@
+# Read about fixtures at https://api.rubyonrails.org/classes/ActiveRecord/FixtureSet.html
+
+one:
+  chat_conversation: one
+  role: MyString
+  content: MyText
+  metadata: 
+
+two:
+  chat_conversation: two
+  role: MyString
+  content: MyText
+  metadata: 

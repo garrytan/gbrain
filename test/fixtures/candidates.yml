@@ -1,0 +1,21 @@
+# Read about fixtures at https://api.rubyonrails.org/classes/ActiveRecord/FixtureSet.html
+
+one:
+  race: one
+  name: MyString
+  party: MyString
+  gl_endorsement: 1
+  endorsement_reasoning: MyText
+  positions: 
+  bio_summary: MyText
+  campaign_url: MyString
+
+two:
+  race: two
+  name: MyString
+  party: MyString
+  gl_endorsement: 1
+  endorsement_reasoning: MyText
+  positions: 
+  bio_summary: MyText
+  campaign_url: MyString

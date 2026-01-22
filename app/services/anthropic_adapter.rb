@@ -1,0 +1,165 @@
+class AnthropicAdapter
+  MODEL_SONNET = "claude-sonnet-4-20250514"
+  MODEL_OPUS = "claude-opus-4-5-20251101"
+  MAX_TOKENS = 4096
+
+  def initialize(model: nil)
+    @model = model || MODEL_SONNET
+    @client = Anthropic::Client.new(
+      api_key: Rails.application.credentials.anthropic[:api_key]
+    )
+  end
+
+  def self.for_user(user)
+    model = user&.verified? ? MODEL_OPUS : MODEL_SONNET
+    new(model: model)
+  end
+
+  def chat(messages:, system: nil, tools: nil, stream: false, &block)
+    params = build_params(messages: messages, system: system, tools: tools)
+
+    if stream && block_given?
+      stream_response(params, &block)
+    else
+      single_response(params)
+    end
+  end
+
+  private
+
+  def build_params(messages:, system:, tools:)
+    params = {
+      model: @model,
+      max_tokens: MAX_TOKENS,
+      messages: format_messages(messages)
+    }
+
+    params[:system] = system if system.present?
+    params[:tools] = format_tools(tools) if tools.present?
+
+    params
+  end
+
+  def format_messages(messages)
+    messages.map do |msg|
+      formatted = { role: msg[:role].to_s }
+
+      # Handle both string content and array of content blocks
+      if msg[:content].is_a?(Array)
+        formatted[:content] = msg[:content]
+      else
+        formatted[:content] = msg[:content].to_s
+      end
+
+      formatted
+    end
+  end
+
+  def format_tools(tools)
+    return nil unless tools
+
+    tools.map do |tool|
+      {
+        name: tool[:name],
+        description: tool[:description],
+        input_schema: tool[:input_schema]
+      }
+    end
+  end
+
+  def single_response(params)
+    start_time = Time.current
+
+    Rails.logger.info("AnthropicAdapter request - model: #{params[:model]}, messages: #{params[:messages].length}, has_tools: #{params[:tools].present?}")
+    Rails.logger.debug("AnthropicAdapter full params: #{params.inspect}")
+
+    begin
+      response = @client.messages.create(**params)
+    rescue => e
+      Rails.logger.error("AnthropicAdapter error: #{e.class} - #{e.message}")
+      Rails.logger.error(e.backtrace.first(10).join("\n"))
+      return { content: "Sorry, I encountered an error connecting to the AI service.", tool_use: nil, metadata: { error: e.message } }
+    end
+
+    latency_ms = ((Time.current - start_time) * 1000).round
+
+    Rails.logger.info("AnthropicAdapter raw response content: #{response.content.inspect}")
+
+    content = extract_content(response)
+    tool_use = extract_tool_use(response)
+
+    Rails.logger.info("AnthropicAdapter response - content length: #{content.length}, tool_use: #{tool_use.present?}, stop_reason: #{response.stop_reason}")
+
+    {
+      content: content,
+      tool_use: tool_use,
+      stop_reason: response.stop_reason,
+      metadata: {
+        model: response.model,
+        input_tokens: response.usage&.input_tokens,
+        output_tokens: response.usage&.output_tokens,
+        latency_ms: latency_ms
+      }
+    }
+  end
+
+  def stream_response(params, &block)
+    full_content = ""
+    tool_use = nil
+    metadata = { model: @model }
+    start_time = Time.current
+
+    @client.messages.create(**params.merge(stream: true)) do |event|
+      case event.type
+      when "content_block_delta"
+        if event.delta.type == "text_delta"
+          text = event.delta.text
+          full_content += text
+          block.call({ type: :text, content: text })
+        elsif event.delta.type == "input_json_delta"
+          # Tool input streaming
+          block.call({ type: :tool_input, content: event.delta.partial_json })
+        end
+      when "content_block_start"
+        if event.content_block.type == "tool_use"
+          tool_use = {
+            id: event.content_block.id,
+            name: event.content_block.name,
+            input: ""
+          }
+          block.call({ type: :tool_start, name: event.content_block.name })
+        end
+      when "message_delta"
+        metadata[:stop_reason] = event.delta.stop_reason
+      when "message_start"
+        metadata[:input_tokens] = event.message.usage&.input_tokens
+      when "message_stop"
+        metadata[:latency_ms] = ((Time.current - start_time) * 1000).round
+      end
+    end
+
+    {
+      content: full_content,
+      tool_use: tool_use,
+      metadata: metadata
+    }
+  end
+
+  def extract_content(response)
+    text_blocks = response.content.select { |c| c.type.to_s == "text" }
+    text_blocks.map(&:text).join
+  end
+
+  def extract_tool_use(response)
+    tool_blocks = response.content.select { |c| c.type.to_s == "tool_use" }
+    return nil if tool_blocks.empty?
+
+    tool_blocks.map do |block|
+      {
+        id: block.id,
+        name: block.name,
+        input: block.input
+      }
+    end
+  end
+end

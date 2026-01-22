@@ -1,0 +1,19 @@
+# Read about fixtures at https://api.rubyonrails.org/classes/ActiveRecord/FixtureSet.html
+
+one:
+  election: one
+  identifier: MyString
+  title: MyString
+  official_summary: MyText
+  gl_position: 1
+  gl_reasoning: MyText
+  plain_english_summary: MyText
+
+two:
+  election: two
+  identifier: MyString
+  title: MyString
+  official_summary: MyText
+  gl_position: 1
+  gl_reasoning: MyText
+  plain_english_summary: MyText

@@ -1,0 +1,102 @@
+module Chat
+  class MessagesController < ApplicationController
+    layout "chat"
+    include ActionController::Live
+
+    before_action :set_conversation
+
+    def create
+      user_message = params[:content]
+
+      if user_message.blank?
+        respond_to do |format|
+          format.html { redirect_to chat_conversation_path(@conversation), alert: "Message cannot be empty." }
+          format.turbo_stream { head :unprocessable_entity }
+        end
+        return
+      end
+
+      respond_to do |format|
+        format.turbo_stream do
+          # Non-streaming response for Turbo
+          service = ChatResponderService.new(
+            conversation: @conversation,
+            user_message: user_message
+          )
+
+          response = service.call(stream: false)
+
+          # Only append assistant message - user message already shown by Stimulus
+          render turbo_stream: [
+            turbo_stream.append("messages", partial: "chat/messages/message", locals: {
+              message: @conversation.chat_messages.where(role: "assistant").last
+            }),
+            turbo_stream.replace("message_form", partial: "chat/messages/form", locals: {
+              conversation: @conversation
+            })
+          ]
+        end
+
+        format.html do
+          service = ChatResponderService.new(
+            conversation: @conversation,
+            user_message: user_message
+          )
+          service.call(stream: false)
+          redirect_to chat_conversation_path(@conversation)
+        end
+      end
+    end
+
+    # SSE streaming endpoint
+    def stream
+      user_message = params[:content]
+
+      response.headers["Content-Type"] = "text/event-stream"
+      response.headers["Cache-Control"] = "no-cache"
+      response.headers["Connection"] = "keep-alive"
+      response.headers["X-Accel-Buffering"] = "no"
+
+      service = ChatResponderService.new(
+        conversation: @conversation,
+        user_message: user_message
+      )
+
+      # Send user message event
+      user_msg = @conversation.chat_messages.where(role: "user").last
+      sse_write("user_message", { id: user_msg&.id, content: user_message })
+
+      # Stream assistant response
+      full_response = ""
+      service.call(stream: true) do |chunk|
+        case chunk[:type]
+        when :text
+          full_response += chunk[:content]
+          sse_write("chunk", { content: chunk[:content] })
+        when :tool_start
+          sse_write("tool_start", { name: chunk[:name] })
+        end
+      end
+
+      # Send completion event
+      assistant_msg = @conversation.chat_messages.where(role: "assistant").last
+      sse_write("done", { id: assistant_msg&.id, content: full_response })
+
+    rescue ActionController::Live::ClientDisconnected
+      # Client disconnected, cleanup
+    ensure
+      response.stream.close
+    end
+
+    private
+
+    def set_conversation
+      @conversation = current_user.chat_conversations.find(params[:conversation_id])
+    end
+
+    def sse_write(event, data)
+      response.stream.write("event: #{event}\n")
+      response.stream.write("data: #{data.to_json}\n\n")
+    end
+  end
+end

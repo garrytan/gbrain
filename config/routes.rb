@@ -22,6 +22,18 @@ Rails.application.routes.draw do
     resources :comments, only: %i[create destroy]
   end
 
+  # Chat
+  get "chat", to: "chat/conversations#index", as: :chat
+  namespace :chat do
+    resources :conversations, only: [:index, :show, :create, :destroy] do
+      resources :messages, only: [:create] do
+        collection do
+          post :stream
+        end
+      end
+    end
+  end
+
   # Admin panel
   namespace :admin do
     root "dashboard#index"

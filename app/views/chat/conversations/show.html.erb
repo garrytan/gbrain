@@ -1,0 +1,88 @@
+<div class="flex h-full overflow-hidden" data-controller="chat" data-chat-conversation-id-value="<%= @conversation.id %>">
+  <!-- Sidebar - fixed width, internal scroll -->
+  <div class="w-64 bg-fog border-r border-fog-dark flex flex-col flex-shrink-0">
+    <div class="p-4 border-b border-fog-dark flex-shrink-0">
+      <%= link_to chat_conversations_path, data: { turbo_method: :post }, class: "w-full flex items-center justify-center gap-2 bg-bridge hover:bg-bridge-dark text-white px-4 py-2 rounded-lg font-medium transition-colors" do %>
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/>
+        </svg>
+        New Chat
+      <% end %>
+    </div>
+
+    <div class="flex-1 overflow-y-auto p-2 min-h-0">
+      <% @conversations.each do |conv| %>
+        <div class="group flex items-center mb-1 rounded-lg <%= conv.id == @conversation.id ? 'bg-white' : 'hover:bg-white/50' %>">
+          <%= link_to chat_conversation_path(conv),
+              class: "flex-1 block px-3 py-2 text-sm truncate #{ conv.id == @conversation.id ? 'text-earth-dark' : 'text-earth' }" do %>
+            <%= conv.title || "New conversation" %>
+          <% end %>
+          <%= button_to chat_conversation_path(conv),
+              method: :delete,
+              form: { data: { turbo_confirm: "Delete this conversation?" }, class: "flex items-center" },
+              class: "p-2 rounded text-hills hover:text-bridge opacity-0 group-hover:opacity-100 transition-opacity" do %>
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+            </svg>
+          <% end %>
+        </div>
+      <% end %>
+    </div>
+  </div>
+
+  <!-- Main chat area - flex column, no scroll on this container -->
+  <div class="flex-1 flex flex-col min-w-0 min-h-0">
+    <!-- Chat header - fixed at top -->
+    <div class="px-6 py-3 border-b border-fog-dark flex items-center justify-between bg-white flex-shrink-0">
+      <div class="flex items-center gap-3">
+        <div class="w-10 h-10 bg-earth-dark rounded-full flex items-center justify-center">
+          <svg class="w-6 h-6 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z"/>
+          </svg>
+        </div>
+        <div>
+          <h1 class="font-semibold text-earth-dark">Garry's List Agent</h1>
+          <p class="text-xs text-hills"><%= @conversation.title || "New conversation" %></p>
+        </div>
+      </div>
+
+      <%= link_to chat_conversation_path(@conversation), data: { turbo_method: :delete, turbo_confirm: "Delete this conversation?" }, class: "text-hills hover:text-bridge transition-colors" do %>
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/>
+        </svg>
+      <% end %>
+    </div>
+
+    <!-- Messages - THIS is the only thing that scrolls -->
+    <div id="messages" class="flex-1 overflow-y-auto p-6 space-y-4 min-h-0" data-chat-target="messages">
+      <% @messages.each do |message| %>
+        <%= render partial: "chat/messages/message", locals: { message: message } %>
+      <% end %>
+
+      <!-- Loading indicator -->
+      <div id="loading" class="hidden" data-chat-target="loading">
+        <div class="flex gap-3">
+          <div class="w-8 h-8 bg-earth-dark rounded-full flex items-center justify-center flex-shrink-0">
+            <svg class="w-4 h-4 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z"/>
+            </svg>
+          </div>
+          <div class="bg-fog rounded-2xl rounded-tl-none px-3 py-2">
+            <div class="flex gap-1">
+              <span class="w-2 h-2 bg-hills rounded-full animate-bounce" style="animation-delay: 0ms"></span>
+              <span class="w-2 h-2 bg-hills rounded-full animate-bounce" style="animation-delay: 150ms"></span>
+              <span class="w-2 h-2 bg-hills rounded-full animate-bounce" style="animation-delay: 300ms"></span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Input - pinned at bottom -->
+    <div class="border-t border-fog-dark p-4 bg-white flex-shrink-0">
+      <div id="message_form">
+        <%= render partial: "chat/messages/form", locals: { conversation: @conversation } %>
+      </div>
+    </div>
+  </div>
+</div>
