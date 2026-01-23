@@ -1,9 +1,14 @@
 class ContentSource < ApplicationRecord
   belongs_to :publication, optional: true
   belongs_to :organization, optional: true
+  belongs_to :parent_content_source, class_name: "ContentSource", optional: true
+  has_many :child_content_sources, class_name: "ContentSource",
+           foreign_key: :parent_content_source_id, dependent: :nullify
   has_many :content_chunks, dependent: :destroy
   has_many :tweet_links, foreign_key: :linked_content_id, dependent: :destroy
   has_many :linking_tweets, through: :tweet_links, source: :tweet
+  has_many :content_bundle_items, dependent: :destroy
+  has_many :content_bundles, through: :content_bundle_items
   has_one_attached :archived_screenshot
 
   before_validation :canonicalize_url
@@ -27,6 +32,9 @@ class ContentSource < ApplicationRecord
   scope :scored, -> { where.not(affinity_score: nil) }
   scope :needs_scoring, -> { where(affinity_score: nil) }
   scope :by_affinity, -> { order(affinity_score: :desc) }
+  scope :in_conversation, ->(conv_id) { where(conversation_id: conv_id) }
+  scope :thread_ordered, -> { order(thread_position: :asc) }
+  scope :tweets, -> { where(source_type: :tweet) }
 
   def to_s
     title || source_url
@@ -59,6 +67,26 @@ class ContentSource < ApplicationRecord
 
   def tweet?
     source_type == "tweet"
+  end
+
+  def part_of_thread?
+    conversation_id.present? && thread_position.present?
+  end
+
+  def has_quoted_content?
+    relationship_type == "quote" && parent_content_source.present?
+  end
+
+  def thread_tweets
+    return ContentSource.none unless conversation_id.present?
+    ContentSource.in_conversation(conversation_id).thread_ordered
+  end
+
+  def is_self_reply?
+    return false unless tweet? && metadata.present?
+    in_reply_to_user = metadata["in_reply_to_user_id"]
+    author_id = metadata["author_id"]
+    in_reply_to_user.present? && in_reply_to_user == author_id
   end
 
   # Canonicalize a URL for consistent storage and lookup

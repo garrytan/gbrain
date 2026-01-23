@@ -18,8 +18,15 @@ A 501(c)(4) civic engagement platform for the Bay Area and California. Garry's L
 - **Knowledge Base Search**: RAG-powered search across GrowSF articles, Garry's tweets, and curated political content
 - **Endorsement Guidance**: Explains Garry's List positions and reasoning
 
-### X (Twitter) Integration (v0.6.6)
+### X (Twitter) Integration (v0.6.7)
 - **Multi-Account Sync**: Fetch tweets from @garrytan and aligned organizations (GrowSF, CA YIMBY, SF Blueprint, etc.)
+- **Thread & Quote Context**: Captures full context when Garry quotes someone's thread
+  - Fetches entire self-reply threads (up to 20 tweets)
+  - Follows quote chains up to 3 levels deep
+  - Extracts URLs from ALL tweets in thread/quote chain
+- **Content Bundles**: Groups related tweets for AI consumption
+  - Structured markdown with thread positions, metrics, and linked articles
+  - AI sees complete context: "Garry's quote + Matt's 5-tweet thread + linked articles"
 - **Link Crawling**: Automatically crawls URLs shared in tweets via Firecrawl
 - **Sentiment Analysis**: Tracks whether tweets endorse or criticize linked content
 - **Affinity Scoring**: LLM-based scoring of content alignment with Garry's List values (-100 to +100)
@@ -128,7 +135,18 @@ Jurisdiction (US, CA, SF)
 ### RAG Schema
 ```
 ContentSource (article, tweet, document)
-  └── ContentChunk (text chunk + embedding vector)
+  ├── ContentChunk (text chunk + embedding vector)
+  ├── parent_content_source (self-ref for quotes/threads)
+  └── child_content_sources (quoted/thread tweets)
+
+ContentBundle (groups related content for AI)
+  ├── root_content_source (primary tweet)
+  ├── bundle_type (single, thread, quote_thread)
+  ├── formatted_context (pre-rendered markdown)
+  └── ContentBundleItem (membership)
+       ├── content_source
+       ├── position (order in bundle)
+       └── role (root, quoted, thread_item, linked_article)
 ```
 
 ### Publication Crawler Schema (v0.6.5)
@@ -141,6 +159,40 @@ Publication (blog/news site configuration)
 ```
 
 ## Content Ingestion Architecture
+
+### Thread & Quote Context (v0.6.7)
+
+When Garry quote tweets someone (e.g., Matt Mahan) whose tweet is part of a thread:
+
+```
+Garry's Quote Tweet
+       │
+       ├──► Parent: Matt Mahan's Tweet
+       │           │
+       │           ├──► Thread: Matt's self-reply chain (1-20 tweets)
+       │           │         │
+       │           │         └──► Links from each tweet → Firecrawl
+       │           │
+       │           └──► Matt's links → Firecrawl
+       │
+       └──► Garry's links → Firecrawl
+                   │
+                   ▼
+            ContentBundle (formatted markdown for AI)
+```
+
+**ThreadIngestionService Flow:**
+1. Process primary tweet → ContentSource
+2. Process quoted tweets (recursive, max 3 levels)
+3. Fetch full thread if quoted tweet has conversation_id (self-replies only)
+4. Extract URLs from ALL processed tweets → Firecrawl
+5. Build ContentBundle → Generate formatted markdown
+
+**SearchKnowledgeTool Enhancement:**
+- Single tweets: Return standard chunks
+- Tweets with context: Return full bundle markdown
+
+### Publication Crawler
 
 The publication crawler uses Firecrawl API for credit-efficient content ingestion:
 

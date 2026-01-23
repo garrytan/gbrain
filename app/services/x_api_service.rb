@@ -6,8 +6,10 @@ class XApiService
 
   TWEET_FIELDS = %w[
     author_id
+    conversation_id
     created_at
     entities
+    in_reply_to_user_id
     public_metrics
     referenced_tweets
     text
@@ -112,6 +114,68 @@ class XApiService
 
       expanded_url
     end
+  end
+
+  # Extract URLs from tweet and all referenced tweets
+  def extract_all_urls(tweet)
+    urls = extract_urls(tweet)
+
+    tweet["referenced_tweets"]&.each do |ref|
+      urls.concat(extract_urls(ref["tweet"])) if ref["tweet"]
+    end
+
+    urls.uniq
+  end
+
+  # Fetch all tweets in a thread by conversation_id
+  # If author_id is provided, only returns self-replies (same author)
+  def fetch_thread(conversation_id, author_id: nil, max_results: 100)
+    query = "conversation_id:#{conversation_id}"
+    query += " from:#{author_id}" if author_id
+    query += " -is:retweet"
+
+    uri = URI("#{BASE_URL}/tweets/search/recent")
+
+    params = {
+      "query" => query,
+      "max_results" => [max_results, 100].min,
+      "tweet.fields" => TWEET_FIELDS.join(","),
+      "expansions" => TWEET_EXPANSIONS.join(","),
+      "user.fields" => USER_FIELDS.join(","),
+      "sort_order" => "recency"
+    }
+
+    uri.query = URI.encode_www_form(params)
+
+    response = make_request(uri)
+    tweets = response["data"] || []
+    includes = response["includes"] || {}
+
+    # Enrich and sort chronologically (oldest first for thread order)
+    enriched = tweets.map { |tweet| enrich_tweet(tweet, includes) }
+    enriched.sort_by { |t| Time.parse(t["created_at"]) }
+  end
+
+  # Fetch multiple tweets by ID in a single call
+  def fetch_tweets(tweet_ids)
+    return [] if tweet_ids.blank?
+
+    # API allows max 100 tweet IDs per request
+    tweet_ids = Array(tweet_ids).first(100)
+
+    uri = URI("#{BASE_URL}/tweets")
+    uri.query = URI.encode_www_form(
+      "ids" => tweet_ids.join(","),
+      "tweet.fields" => TWEET_FIELDS.join(","),
+      "expansions" => TWEET_EXPANSIONS.join(","),
+      "user.fields" => USER_FIELDS.join(",")
+    )
+
+    response = make_request(uri)
+    tweets = response["data"] || []
+    includes = response["includes"] || {}
+
+    tweets.map { |tweet| enrich_tweet(tweet, includes) }
   end
 
   private

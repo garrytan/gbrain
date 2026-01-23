@@ -1,0 +1,152 @@
+class ContentBundleBuilder
+  attr_reader :root_source
+
+  def initialize(root_source)
+    @root_source = root_source
+  end
+
+  # Build a ContentBundle for a tweet, gathering all related context
+  def build
+    return nil unless root_source.tweet?
+
+    # Check if bundle already exists
+    existing = ContentBundle.joins(:content_bundle_items)
+      .where(content_bundle_items: { content_source_id: root_source.id, role: :root })
+      .first
+    return existing if existing
+
+    # Determine bundle type and gather sources
+    bundle_type = determine_bundle_type
+    sources_with_roles = gather_related_sources
+
+    # Skip if it's just a single tweet with no context
+    return nil if bundle_type == :single && sources_with_roles.length == 1
+
+    # Create the bundle
+    bundle = ContentBundle.create!(
+      root_content_source: root_source,
+      bundle_type: bundle_type,
+      metadata: build_metadata(sources_with_roles)
+    )
+
+    # Add items with positions
+    sources_with_roles.each_with_index do |(source, role), index|
+      ContentBundleItem.create!(
+        content_bundle: bundle,
+        content_source: source,
+        position: index,
+        role: role
+      )
+    end
+
+    # Generate the formatted context
+    bundle.formatted_context_for_ai
+
+    bundle
+  end
+
+  private
+
+  def determine_bundle_type
+    has_thread = root_source.conversation_id.present? &&
+                 ContentSource.in_conversation(root_source.conversation_id).count > 1
+    has_quoted = root_source.child_content_sources.where(relationship_type: "quoted").exists? ||
+                 root_source.parent_content_source&.relationship_type == "quoted"
+
+    if has_quoted && has_thread
+      :quote_thread
+    elsif has_thread
+      :thread
+    elsif has_quoted
+      :quote_thread
+    else
+      :single
+    end
+  end
+
+  def gather_related_sources
+    sources = []
+
+    # 1. Add root tweet
+    sources << [root_source, :root]
+
+    # 2. Add quoted content (what the root is quoting)
+    if root_source.relationship_type == "quote" && root_source.parent_content_source
+      add_quoted_chain(root_source.parent_content_source, sources)
+    end
+
+    # 3. Add content that quotes the root
+    root_source.child_content_sources.where(relationship_type: "quoted").each do |quoted|
+      sources << [quoted, :quoted]
+    end
+
+    # 4. Add thread items (same conversation)
+    if root_source.conversation_id.present?
+      thread_items = ContentSource.in_conversation(root_source.conversation_id)
+        .thread_ordered
+        .where.not(id: root_source.id)
+
+      thread_items.each do |item|
+        sources << [item, :thread_item]
+      end
+    end
+
+    # 5. Add linked articles (from all tweets in the bundle)
+    tweet_ids = sources.select { |s, r| s.tweet? }.map { |s, _| s.id }
+    linked_articles = ContentSource.joins(:linking_tweets)
+      .where(content_sources: { id: tweet_ids })
+      .where.not(source_type: :tweet)
+      .distinct
+
+    linked_articles.each do |article|
+      sources << [article, :linked_article]
+    end
+
+    # Remove duplicates while preserving order
+    seen_ids = Set.new
+    sources.select do |(source, _)|
+      if seen_ids.include?(source.id)
+        false
+      else
+        seen_ids.add(source.id)
+        true
+      end
+    end
+  end
+
+  def add_quoted_chain(source, sources, depth = 0)
+    return if depth >= 3 || source.nil?
+
+    sources << [source, :quoted]
+
+    # If this quoted tweet also quotes something, follow the chain
+    if source.parent_content_source && source.relationship_type == "quote"
+      add_quoted_chain(source.parent_content_source, sources, depth + 1)
+    end
+
+    # Add thread for the quoted tweet
+    if source.conversation_id.present?
+      thread_items = ContentSource.in_conversation(source.conversation_id)
+        .thread_ordered
+        .where.not(id: source.id)
+
+      thread_items.each do |item|
+        sources << [item, :thread_item]
+      end
+    end
+  end
+
+  def build_metadata(sources_with_roles)
+    tweet_count = sources_with_roles.count { |_, role| role != :linked_article }
+    article_count = sources_with_roles.count { |_, role| role == :linked_article }
+    thread_count = sources_with_roles.count { |_, role| role == :thread_item }
+
+    {
+      total_sources: sources_with_roles.length,
+      tweet_count: tweet_count,
+      article_count: article_count,
+      thread_count: thread_count,
+      authors: sources_with_roles.filter_map { |s, _| s.metadata&.dig("author_username") }.uniq
+    }
+  end
+end

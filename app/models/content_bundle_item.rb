@@ -1,0 +1,16 @@
+class ContentBundleItem < ApplicationRecord
+  belongs_to :content_bundle
+  belongs_to :content_source
+
+  enum :role, {
+    root: "root",
+    quoted: "quoted",
+    thread_item: "thread_item",
+    linked_article: "linked_article"
+  }
+
+  validates :position, presence: true
+  validates :content_source_id, uniqueness: { scope: :content_bundle_id }
+
+  default_scope { order(position: :asc) }
+end

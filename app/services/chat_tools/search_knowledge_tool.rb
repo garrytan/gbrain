@@ -86,10 +86,26 @@ module ChatTools
       # Format results grouped by source with their global citation numbers
       results = sources_with_citations.map do |data|
         source = data[:source]
-        chunk_texts = data[:chunks].map(&:chunk_text).join("\n\n")
+
+        content = if source.tweet?
+          # Check for bundle context (thread/quote context)
+          bundle = ContentBundle.for_tweet(source)
+
+          if bundle && bundle.has_context?
+            # Return full bundle context for tweets with threads/quotes
+            bundle.formatted_context_for_ai
+          else
+            # Simple tweet - just return chunks
+            data[:chunks].map(&:chunk_text).join("\n\n")
+          end
+        else
+          # Non-tweet sources - standard chunk behavior
+          data[:chunks].map(&:chunk_text).join("\n\n")
+        end
+
         <<~RESULT
           **[#{data[:citation_num]}] #{source.title || 'Untitled'}** (#{source.source_type})
-          #{chunk_texts}
+          #{content}
         RESULT
       end
 

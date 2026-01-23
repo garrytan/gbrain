@@ -4,6 +4,78 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.6.7] - 2026-01-23
+
+### Added
+
+#### Thread & Quote Tweet Context Bundles
+- **ThreadIngestionService**: Full context capture for tweet ingestion
+  - Fetches entire self-reply threads (up to 20 tweets via conversation_id)
+  - Follows quote chains up to 3 levels deep
+  - Extracts and crawls URLs from ALL tweets in thread/quote chain
+  - Creates ContentSource relationships between related tweets
+- **ContentBundle model**: Groups related content for AI consumption
+  - `bundle_type`: single, thread, quote_thread
+  - `formatted_context`: Pre-rendered markdown for AI
+  - Links to root ContentSource and all related items
+- **ContentBundleItem model**: Tracks bundle membership with roles
+  - `role`: root, quoted, thread_item, linked_article
+  - Ordered by position for consistent display
+- **ContentBundleBuilder**: Assembles bundles from related tweets
+  - Detects thread context via conversation_id
+  - Detects quote context via parent/child relationships
+  - Gathers linked articles from all tweets in bundle
+- **ContentBundleFormatter**: Generates structured markdown for AI
+  - Tweet headers with author and engagement metrics
+  - Numbered thread positions (1/5, 2/5, etc.)
+  - Linked content summaries with titles
+  - Clear visual hierarchy with markdown separators
+
+#### Enhanced XApiService
+- Added `conversation_id` and `in_reply_to_user_id` to TWEET_FIELDS
+- `fetch_thread(conversation_id, author_id:)`: Fetches all tweets in a conversation
+- `fetch_tweets(tweet_ids)`: Batch tweet lookup (up to 100 per call)
+- `extract_all_urls(tweet)`: Extracts URLs from tweet and all referenced tweets
+
+#### ContentSource Thread Fields
+- `conversation_id`: Twitter conversation ID for thread grouping
+- `in_reply_to_tweet_id`: Parent tweet ID for reply chains
+- `thread_position`: Position within thread (1, 2, 3...)
+- `parent_content_source_id`: Self-referential FK for quote/reply relationships
+- `relationship_type`: Type of relationship (root, quoted, thread_item)
+
+### Changed
+- **XIngestionJob**: Now delegates to ThreadIngestionService for full context capture
+- **SearchKnowledgeTool**: Returns full bundle context for tweets with threads/quotes
+  - Single tweets return standard chunks
+  - Tweets with context return formatted bundle markdown
+  - AI sees complete thread + quoted content + linked articles in one response
+
+### Architecture Decisions
+
+#### Separate ContentSources with Relationships (not Combined)
+- **Decision**: Store each tweet as its own ContentSource with relationship fields, rather than combining thread content into a single source
+- **Rationale**: Enables deduplication (same tweet can appear in multiple contexts), individual embeddings per tweet, and TweetLinks work per-source
+- **Trade-off**: More records, but better data integrity and flexibility
+
+#### Thread Detection via conversation_id + Self-Reply Check
+- **Decision**: Use Twitter's conversation_id to group threads, filter by author_id for self-replies
+- **Rationale**: If `in_reply_to_user_id == author_id`, it's a self-reply (continuing their own thread). This excludes random replies from others.
+- **Limit**: Max 20 tweets per thread (most substantive threads are 3-10)
+
+#### Quote Depth Limit of 3 Levels
+- **Decision**: Follow nested quotes up to 3 levels deep
+- **Rationale**: Quote-of-quote-of-quote scenarios are rare. 3 levels captures virtually all meaningful context without risk of infinite recursion.
+
+#### Bundle Context for AI Search Results
+- **Decision**: When SearchKnowledgeTool returns a tweet that has thread/quote context, return the full formatted bundle instead of just the matching chunks
+- **Rationale**: AI needs full context to understand why Garry quoted something. A fragment like "This is great!" is meaningless without seeing what he's quoting.
+- **Benefit**: AI can cite "Matt Mahan's 3rd tweet in thread" with full understanding of the argument
+
+#### Structured Markdown Format for AI Context
+- **Decision**: Format bundles as hierarchical markdown with clear sections (root tweet, quoted thread, linked content)
+- **Rationale**: Clear visual structure helps AI parse the relationship between tweets. Numbered positions (1/5, 2/5) preserve argument flow.
+
 ## [0.6.6] - 2026-01-23
 
 ### Added

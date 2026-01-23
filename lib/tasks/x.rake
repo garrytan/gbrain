@@ -28,7 +28,7 @@ namespace :x do
     end
 
     puts "Syncing @#{username}..."
-    XIngestionJob.perform_now(account.id)
+    XIngestionJob.perform_now(account.id, verbose: true)
     puts "Done!"
   end
 
