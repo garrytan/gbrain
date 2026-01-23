@@ -1,0 +1,41 @@
+<tr id="article_crawl_<%= article_crawl.id %>" style="font-size: 12px;">
+  <td style="padding: 8px 12px; border-bottom: 1px solid #E2DFDA;">
+    <div style="max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #7A7570;" title="<%= article_crawl.url %>">
+      <%= article_crawl.url.gsub(/^https?:\/\/[^\/]+/, '') %>
+    </div>
+  </td>
+  <td style="padding: 8px 12px; border-bottom: 1px solid #E2DFDA; white-space: nowrap;">
+    <%
+      status_styles = {
+        'pending' => 'background: #E2DFDA; color: #4A4840;',
+        'fetching' => 'background: #FFF3E0; color: #E65100;',
+        'parsing' => 'background: #E3F2FD; color: #1565C0;',
+        'embedding' => 'background: #EDE7F6; color: #5E35B1;',
+        'completed' => 'background: #E8F5E9; color: #2E7D32;',
+        'failed' => 'background: #FFEBEE; color: #C62828;',
+        'skipped' => 'background: #E2DFDA; color: #9E9A94;'
+      }
+      is_active = article_crawl.fetching? || article_crawl.parsing? || article_crawl.embedding?
+    %>
+    <span style="display: inline-flex; align-items: center; padding: 2px 8px; font-size: 11px; font-weight: 500; border-radius: 3px; <%= status_styles[article_crawl.status] %>">
+      <% if is_active %>
+        <svg class="animate-spin" style="width: 10px; height: 10px; margin-right: 4px;" fill="none" viewBox="0 0 24 24">
+          <circle style="opacity: 0.25;" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+          <path style="opacity: 0.75;" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+        </svg>
+      <% end %>
+      <%= article_crawl.status %>
+    </span>
+  </td>
+  <td style="padding: 8px 12px; border-bottom: 1px solid #E2DFDA; font-size: 11px; color: #C62828; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="<%= article_crawl.error_message %>">
+    <%= article_crawl.error_message %>
+  </td>
+</tr>
+
+<style>
+  @keyframes spin {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+  }
+  .animate-spin { animation: spin 1s linear infinite; }
+</style>

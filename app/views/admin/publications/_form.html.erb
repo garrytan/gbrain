@@ -1,0 +1,218 @@
+<style>
+  .admin-form {
+    --bridge: #B04A32;
+    --bridge-dark: #8A3A28;
+    --fog: #E2DFDA;
+    --fog-dark: #C9C5C0;
+    --water: #9E9A94;
+    --earth-dark: #2F2C27;
+    --earth-mid: #4A4840;
+    --hills: #7A7570;
+  }
+  .admin-form .card {
+    background: white;
+    border: 1px solid var(--fog-dark);
+    border-radius: 6px;
+    padding: 16px;
+    margin-bottom: 16px;
+  }
+  .admin-form .card-title {
+    font-family: 'Fraunces', Georgia, serif;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--earth-dark);
+    margin-bottom: 12px;
+  }
+  .admin-form label {
+    display: block;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--hills);
+    margin-bottom: 4px;
+  }
+  .admin-form input[type="text"],
+  .admin-form input[type="url"],
+  .admin-form input[type="number"],
+  .admin-form select {
+    width: 100%;
+    padding: 8px 10px;
+    font-size: 13px;
+    border: 1px solid var(--fog-dark);
+    border-radius: 4px;
+    background: white;
+    color: var(--earth-mid);
+  }
+  .admin-form input:focus,
+  .admin-form select:focus {
+    outline: none;
+    border-color: var(--bridge);
+  }
+  .admin-form .hint {
+    font-size: 11px;
+    color: var(--water);
+    margin-top: 4px;
+  }
+  .admin-form .checkbox-label {
+    display: flex;
+    align-items: center;
+    font-size: 13px;
+    color: var(--earth-mid);
+  }
+  .admin-form .checkbox-label input {
+    margin-right: 8px;
+  }
+  .admin-form .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 8px 16px;
+    font-size: 13px;
+    font-weight: 500;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .admin-form .btn-primary { background: var(--bridge); color: white; border-color: var(--bridge); }
+  .admin-form .btn-primary:hover { background: var(--bridge-dark); border-color: var(--bridge-dark); }
+  .admin-form .btn-secondary { background: var(--fog); color: var(--earth-mid); border-color: var(--fog-dark); }
+  .admin-form .btn-secondary:hover { background: var(--fog-dark); }
+  .admin-form .error-box {
+    background: #FFEBEE;
+    border: 1px solid #FFCDD2;
+    border-radius: 6px;
+    padding: 12px;
+    color: #C62828;
+    margin-bottom: 16px;
+  }
+  .admin-form .error-box ul { margin: 8px 0 0 16px; }
+  .admin-form details {
+    background: white;
+    border: 1px solid var(--fog-dark);
+    border-radius: 6px;
+    margin-bottom: 16px;
+  }
+  .admin-form summary {
+    padding: 12px 16px;
+    font-family: 'Fraunces', Georgia, serif;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--earth-dark);
+    cursor: pointer;
+  }
+  .admin-form details[open] summary {
+    border-bottom: 1px solid var(--fog);
+  }
+  .admin-form .details-content {
+    padding: 16px;
+  }
+</style>
+
+<div class="admin-form">
+  <%= form_with model: [:admin, publication], class: "space-y-4" do |f| %>
+    <% if publication.errors.any? %>
+      <div class="error-box">
+        <div class="font-medium">Please fix the following errors:</div>
+        <ul>
+          <% publication.errors.full_messages.each do |message| %>
+            <li><%= message %></li>
+          <% end %>
+        </ul>
+      </div>
+    <% end %>
+
+    <%# Basic Info %>
+    <div class="card">
+      <div class="card-title">Basic Information</div>
+
+      <div class="grid grid-cols-2 gap-4">
+        <div>
+          <%= f.label :name %>
+          <%= f.text_field :name, placeholder: "GrowSF" %>
+        </div>
+
+        <div>
+          <%= f.label :source_type %>
+          <%= f.select :source_type, ContentSource.source_types.keys.map { |t| [t.titleize, t] } %>
+        </div>
+      </div>
+
+      <div class="mt-4">
+        <%= f.label :root_url, "Root URL" %>
+        <%= f.url_field :root_url, placeholder: "https://growsf.org/news/" %>
+        <div class="hint">The starting URL for crawling. Firecrawl will discover all linked pages from here.</div>
+      </div>
+
+      <div class="mt-4">
+        <label class="checkbox-label">
+          <%= f.check_box :active %>
+          Active (include in scheduled syncs)
+        </label>
+      </div>
+    </div>
+
+    <%# URL Filtering %>
+    <div class="card">
+      <div class="card-title">URL Filtering (Optional)</div>
+      <p class="hint mb-3">Firecrawl will discover all URLs. Use this filter to narrow down which URLs to scrape.</p>
+
+      <div>
+        <%= f.label :article_link_selector, "URL Filter Pattern" %>
+        <%= f.text_field :article_link_selector, placeholder: "/news/" %>
+        <div class="hint">Only include URLs containing this pattern. E.g., "/news/" for GrowSF articles.</div>
+      </div>
+    </div>
+
+    <%# Advanced Options %>
+    <details>
+      <summary>Advanced Options (Optional)</summary>
+      <div class="details-content">
+        <p class="hint mb-4">Legacy options for custom scraping. Firecrawl handles content extraction automatically.</p>
+
+        <div class="grid grid-cols-2 gap-4">
+          <div>
+            <%= f.label :content_selector, "Content Selector" %>
+            <%= f.text_field :content_selector, placeholder: "article, .post-content" %>
+          </div>
+
+          <div>
+            <%= f.label :title_selector, "Title Selector" %>
+            <%= f.text_field :title_selector, placeholder: "h1" %>
+          </div>
+
+          <div>
+            <%= f.label :author_selector, "Author Selector" %>
+            <%= f.text_field :author_selector, placeholder: ".author, .byline" %>
+          </div>
+
+          <div>
+            <%= f.label :date_selector, "Date Selector" %>
+            <%= f.text_field :date_selector, placeholder: "time, .date" %>
+          </div>
+
+          <div>
+            <%= f.label :pagination_pattern, "Pagination Pattern" %>
+            <%= f.text_field :pagination_pattern, placeholder: "/news/{n}/" %>
+          </div>
+
+          <div>
+            <%= f.label :crawl_delay_ms, "Crawl Delay (ms)" %>
+            <%= f.number_field :crawl_delay_ms, placeholder: "500" %>
+          </div>
+        </div>
+
+        <div class="mt-4">
+          <label class="checkbox-label">
+            <%= f.check_box :requires_js %>
+            Requires JavaScript (Firecrawl handles this automatically)
+          </label>
+        </div>
+      </div>
+    </details>
+
+    <div class="flex justify-end gap-3">
+      <%= link_to "Cancel", admin_publications_path, class: "btn btn-secondary" %>
+      <%= f.submit class: "btn btn-primary" %>
+    </div>
+  <% end %>
+</div>

@@ -63,6 +63,15 @@ Rails.application.routes.draw do
         post :sync_blog_posts
       end
     end
+    resources :publications do
+      member do
+        post :analyze
+        post :sync
+      end
+      collection do
+        post :sync_all
+      end
+    end
   end
 
   # Health check

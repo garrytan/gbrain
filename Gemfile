@@ -34,6 +34,8 @@ gem "ruby-openai"           # For embeddings (text-embedding-3-large)
 gem "neighbor"              # pgvector Rails integration
 gem "activerecord-postgis-adapter"  # PostGIS support for district boundaries
 gem "http"                  # For fetching screenshots
+gem "ferrum"                # Headless Chrome for JS-rendered pages
+gem "firecrawl"             # Web scraping API for publication crawler
 
 # Windows does not include zoneinfo files, so bundle the tzinfo-data gem
 gem "tzinfo-data", platforms: %i[ windows jruby ]

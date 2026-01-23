@@ -1,0 +1,352 @@
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Fraunces:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600&display=swap');
+
+  .admin-panel {
+    --bridge: #B04A32;
+    --bridge-dark: #8A3A28;
+    --fog: #E2DFDA;
+    --fog-dark: #C9C5C0;
+    --water: #9E9A94;
+    --earth-dark: #2F2C27;
+    --earth-mid: #4A4840;
+    --hills: #7A7570;
+    background: var(--fog);
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--earth-mid);
+  }
+  .admin-panel h1, .admin-panel h2, .admin-panel h3 {
+    font-family: 'Fraunces', Georgia, serif;
+    color: var(--earth-dark);
+  }
+  .admin-panel .card {
+    background: white;
+    border: 1px solid var(--fog-dark);
+    border-radius: 6px;
+    overflow: hidden;
+  }
+  .admin-panel .card-header {
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--fog);
+    font-weight: 500;
+  }
+  .admin-panel .card-body { padding: 16px; }
+  .admin-panel .stat-card {
+    background: white;
+    border: 1px solid var(--fog-dark);
+    border-radius: 6px;
+    padding: 14px;
+  }
+  .admin-panel .stat-value {
+    font-family: 'Fraunces', Georgia, serif;
+    font-size: 20px;
+    font-weight: 600;
+    color: var(--earth-dark);
+  }
+  .admin-panel .stat-value.success { color: #2E7D32; }
+  .admin-panel .stat-value.warning { color: #E65100; }
+  .admin-panel .stat-value.info { color: var(--bridge); }
+  .admin-panel .stat-value.danger { color: #C62828; }
+  .admin-panel .stat-label {
+    font-size: 11px;
+    color: var(--hills);
+    margin-bottom: 4px;
+  }
+  .admin-panel .text-primary { color: var(--earth-dark); }
+  .admin-panel .text-muted { color: var(--hills); }
+  .admin-panel .text-light { color: var(--water); }
+  .admin-panel .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 500;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .admin-panel .btn-primary { background: var(--bridge); color: white; border-color: var(--bridge); }
+  .admin-panel .btn-primary:hover { background: var(--bridge-dark); border-color: var(--bridge-dark); }
+  .admin-panel .btn-secondary { background: var(--fog); color: var(--earth-mid); border-color: var(--fog-dark); }
+  .admin-panel .btn-secondary:hover { background: var(--fog-dark); }
+  .admin-panel .btn-success { background: #2E7D32; color: white; border-color: #2E7D32; }
+  .admin-panel .btn-success:hover { background: #1B5E20; border-color: #1B5E20; }
+  .admin-panel .btn-warning { background: #E65100; color: white; border-color: #E65100; }
+  .admin-panel .btn-warning:hover { background: #BF360C; border-color: #BF360C; }
+  .admin-panel .badge {
+    display: inline-block;
+    padding: 3px 8px;
+    font-size: 11px;
+    font-weight: 500;
+    border-radius: 3px;
+  }
+  .admin-panel .badge-success { background: #E8F5E9; color: #2E7D32; }
+  .admin-panel .badge-warning { background: #FFF3E0; color: #E65100; }
+  .admin-panel .badge-danger { background: #FFEBEE; color: #C62828; }
+  .admin-panel .badge-neutral { background: var(--fog); color: var(--earth-mid); }
+  .admin-panel .badge-info { background: #E3F2FD; color: #1565C0; }
+  .admin-panel table { width: 100%; border-collapse: collapse; }
+  .admin-panel th {
+    padding: 8px 12px;
+    text-align: left;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--hills);
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    background: var(--fog);
+    border-bottom: 1px solid var(--fog-dark);
+  }
+  .admin-panel td {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--fog);
+  }
+  .admin-panel tr:last-child td { border-bottom: none; }
+  .admin-panel a.link { color: var(--bridge); }
+  .admin-panel a.link:hover { color: var(--bridge-dark); }
+  .admin-panel a.link-muted { color: var(--hills); }
+  .admin-panel a.link-muted:hover { color: var(--earth-mid); }
+  .admin-panel .progress-bar {
+    width: 100%;
+    height: 8px;
+    background: var(--fog);
+    border-radius: 4px;
+    overflow: hidden;
+  }
+  .admin-panel .progress-fill {
+    height: 100%;
+    border-radius: 4px;
+    transition: width 0.3s;
+  }
+  .admin-panel .progress-fill.success { background: #2E7D32; }
+  .admin-panel .progress-fill.info { background: #1565C0; }
+  .admin-panel .progress-fill.danger { background: #C62828; }
+  .admin-panel .error-box {
+    background: #FFEBEE;
+    border: 1px solid #FFCDD2;
+    border-radius: 6px;
+    padding: 12px;
+    color: #C62828;
+  }
+  .admin-panel .info-box {
+    background: white;
+    border: 1px solid var(--fog-dark);
+    border-radius: 6px;
+    padding: 12px;
+  }
+</style>
+
+<div class="admin-panel min-h-screen p-6">
+  <%# Header %>
+  <div class="flex justify-between items-center mb-4">
+    <div>
+      <h1 class="text-xl font-semibold"><%= @publication.name %></h1>
+      <div class="text-muted text-xs mt-1"><%= @publication.root_url %></div>
+    </div>
+    <div class="flex gap-2">
+      <%= button_to "Analyze", analyze_admin_publication_path(@publication), method: :post, class: "btn btn-warning", disabled: @publication.status == "analyzing" %>
+      <%= button_to "Sync Now", sync_admin_publication_path(@publication), method: :post, class: "btn btn-success", disabled: @publication.status == "crawling" %>
+      <%= link_to "Edit", edit_admin_publication_path(@publication), class: "btn btn-primary" %>
+    </div>
+  </div>
+
+  <%# Stats %>
+  <div class="grid grid-cols-5 gap-4 mb-4">
+    <div class="stat-card">
+      <div class="stat-label">Status</div>
+      <% status_class = case @publication.status
+        when 'idle' then ''
+        when 'analyzing', 'crawling' then 'warning'
+        when 'completed' then 'success'
+        when 'failed' then 'danger'
+        else ''
+        end %>
+      <div class="stat-value <%= status_class %>"><%= @publication.status&.titleize %></div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Source Type</div>
+      <div class="stat-value"><%= @publication.source_type&.titleize %></div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Total Articles</div>
+      <div class="stat-value info"><%= @publication.article_count || 0 %></div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Last Crawled</div>
+      <div class="stat-value" style="font-size: 14px;">
+        <% if @publication.last_crawled_at %>
+          <%= @publication.last_crawled_at.strftime("%b %d, %H:%M") %>
+        <% else %>
+          Never
+        <% end %>
+      </div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Active</div>
+      <div class="stat-value <%= @publication.active? ? 'success' : '' %>">
+        <%= @publication.active? ? 'Yes' : 'No' %>
+      </div>
+    </div>
+  </div>
+
+  <% if @publication.last_error.present? %>
+    <div class="error-box mb-4">
+      <div class="font-medium mb-1">Last Error</div>
+      <div class="text-sm"><%= @publication.last_error %></div>
+    </div>
+  <% end %>
+
+  <%# Analysis Results %>
+  <% if @publication.crawl_notes.present? %>
+    <div class="info-box mb-4">
+      <div class="font-medium text-primary mb-2">Analysis Results</div>
+      <div class="grid grid-cols-3 gap-4 text-sm">
+        <div>
+          <span class="text-muted">Total Discovered:</span>
+          <span class="font-medium"><%= @publication.crawl_notes["total_discovered"] || @publication.crawl_notes["sample_count"] || 0 %></span>
+        </div>
+        <div>
+          <span class="text-muted">Existing:</span>
+          <span class="font-medium"><%= @publication.crawl_notes["existing_count"] || 0 %></span>
+        </div>
+        <div>
+          <span class="text-muted">New:</span>
+          <span class="font-medium" style="color: #2E7D32;"><%= @publication.crawl_notes["new_count"] || 0 %></span>
+        </div>
+      </div>
+      <% if @publication.crawl_notes["sample_urls"].present? %>
+        <details class="mt-3">
+          <summary class="text-muted cursor-pointer">Sample URLs (<%= @publication.crawl_notes["sample_urls"].size %>)</summary>
+          <ul class="mt-2 text-xs text-muted space-y-1" style="max-height: 150px; overflow-y: auto;">
+            <% @publication.crawl_notes["sample_urls"].each do |url| %>
+              <li class="truncate"><%= url %></li>
+            <% end %>
+          </ul>
+        </details>
+      <% end %>
+    </div>
+  <% end %>
+
+  <%# Current Crawl Progress %>
+  <% if @current_crawl %>
+    <div class="card mb-4" id="current_crawl">
+      <%= turbo_stream_from "crawl_run_#{@current_crawl.id}" %>
+
+      <div class="card-header">Current Crawl</div>
+      <div class="card-body">
+        <div id="crawl_run_<%= @current_crawl.id %>_progress">
+          <%= render "admin/crawl_runs/progress", crawl_run: @current_crawl %>
+        </div>
+
+        <% if @current_crawl.article_crawls.any? %>
+          <div class="mt-4">
+            <div class="font-medium text-primary mb-2">Articles (<%= @current_crawl.article_crawls.count %>)</div>
+            <div style="max-height: 250px; overflow-y: auto;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>URL</th>
+                    <th>Status</th>
+                    <th>Error</th>
+                  </tr>
+                </thead>
+                <tbody id="article_crawls">
+                  <% @current_crawl.article_crawls.recent.limit(50).each do |ac| %>
+                    <%= render "admin/article_crawls/row", article_crawl: ac %>
+                  <% end %>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        <% end %>
+      </div>
+    </div>
+  <% end %>
+
+  <%# Recent Crawls %>
+  <% if @recent_crawls.any? %>
+    <div class="card mb-4">
+      <div class="card-header">Recent Crawl Runs</div>
+      <table>
+        <thead>
+          <tr>
+            <th>Started</th>
+            <th>Status</th>
+            <th>Progress</th>
+            <th>Duration</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @recent_crawls.each do |run| %>
+            <tr>
+              <td class="text-primary"><%= run.started_at&.strftime("%b %d, %H:%M") || "Pending" %></td>
+              <td>
+                <% status_badge = case run.status
+                  when 'pending' then 'badge-neutral'
+                  when 'discovering' then 'badge-warning'
+                  when 'crawling' then 'badge-info'
+                  when 'completed' then 'badge-success'
+                  when 'failed' then 'badge-danger'
+                  else 'badge-neutral'
+                  end %>
+                <span class="badge <%= status_badge %>"><%= run.status&.titleize %></span>
+              </td>
+              <td>
+                <span class="text-primary font-medium"><%= run.successful_articles %></span>/<%= run.total_articles %> success
+                <% if run.failed_articles > 0 %>
+                  <span class="text-danger ml-1">(<%= run.failed_articles %> failed)</span>
+                <% end %>
+                <% if run.skipped_articles > 0 %>
+                  <span class="text-light ml-1">(<%= run.skipped_articles %> skipped)</span>
+                <% end %>
+              </td>
+              <td class="text-muted"><%= run.duration_formatted || "-" %></td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+  <% end %>
+
+  <%# Recent Content Sources %>
+  <% if @recent_sources.any? %>
+    <div class="card mb-4">
+      <div class="card-header flex justify-between items-center">
+        <span>Recent Articles</span>
+        <%= link_to "View All →", admin_content_sources_path(type: @publication.source_type), class: "link text-xs" %>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>Title</th>
+            <th>Author</th>
+            <th>Chunks</th>
+            <th>Created</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @recent_sources.each do |source| %>
+            <tr>
+              <td>
+                <div class="font-medium text-primary truncate" style="max-width: 300px;">
+                  <%= link_to source.title || "Untitled", admin_content_source_path(source), class: "link" %>
+                </div>
+                <div class="text-xs text-light truncate" style="max-width: 300px;"><%= source.source_url %></div>
+              </td>
+              <td class="text-muted"><%= source.author %></td>
+              <td class="text-primary"><%= source.content_chunks.size %></td>
+              <td class="text-muted"><%= source.created_at.strftime("%b %d, %H:%M") %></td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+  <% end %>
+
+  <div class="mt-4">
+    <%= link_to "← Back to Publications", admin_publications_path, class: "link-muted text-sm" %>
+  </div>
+</div>

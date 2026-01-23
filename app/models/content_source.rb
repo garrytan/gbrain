@@ -1,4 +1,5 @@
 class ContentSource < ApplicationRecord
+  belongs_to :publication, optional: true
   has_many :content_chunks, dependent: :destroy
   has_one_attached :archived_screenshot
 

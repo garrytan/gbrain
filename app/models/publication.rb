@@ -1,0 +1,45 @@
+class Publication < ApplicationRecord
+  has_many :content_sources, dependent: :nullify
+  has_many :crawl_runs, dependent: :destroy
+
+  enum :status, {
+    idle: 0,
+    analyzing: 1,
+    crawling: 2,
+    completed: 3,
+    failed: 4
+  }
+
+  validates :name, :slug, :root_url, :source_type, presence: true
+  validates :slug, uniqueness: true
+
+  before_validation :generate_slug, on: :create
+
+  scope :active, -> { where(active: true) }
+
+  # With Firecrawl, we're always ready to crawl if we have root_url
+  def ready_to_crawl?
+    root_url.present? && active?
+  end
+
+  # URL pattern for filtering discovered URLs (optional)
+  # e.g., "/news/" for GrowSF to only include news articles
+  def url_filter_pattern
+    crawl_notes&.dig("url_filter") || article_link_selector
+  end
+
+  def current_crawl
+    crawl_runs.running.order(created_at: :desc).first
+  end
+
+  def to_s
+    name
+  end
+
+  private
+
+  def generate_slug
+    return if slug.present?
+    self.slug = name.parameterize if name.present?
+  end
+end

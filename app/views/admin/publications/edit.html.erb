@@ -1,0 +1,46 @@
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Fraunces:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600&display=swap');
+
+  .admin-panel {
+    --bridge: #B04A32;
+    --bridge-dark: #8A3A28;
+    --fog: #E2DFDA;
+    --fog-dark: #C9C5C0;
+    --water: #9E9A94;
+    --earth-dark: #2F2C27;
+    --earth-mid: #4A4840;
+    --hills: #7A7570;
+    background: var(--fog);
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--earth-mid);
+  }
+  .admin-panel h1, .admin-panel h2, .admin-panel h3 {
+    font-family: 'Fraunces', Georgia, serif;
+    color: var(--earth-dark);
+  }
+  .admin-panel a.link-muted { color: var(--hills); }
+  .admin-panel a.link-muted:hover { color: var(--earth-mid); }
+  .admin-panel .btn-danger { background: #C62828; color: white; border: none; padding: 6px 12px; font-size: 12px; font-weight: 500; border-radius: 4px; cursor: pointer; }
+  .admin-panel .btn-danger:hover { background: #B71C1C; }
+</style>
+
+<div class="admin-panel min-h-screen p-6">
+  <div class="mb-4">
+    <h1 class="text-xl font-semibold">Edit Publication</h1>
+    <p class="text-muted mt-1">Update settings for <%= @publication.name %>.</p>
+  </div>
+
+  <%= render "form", publication: @publication %>
+
+  <div class="mt-8 pt-6" style="border-top: 1px solid var(--fog-dark);">
+    <h3 class="text-sm font-medium" style="color: #C62828;">Danger Zone</h3>
+    <p class="text-xs text-muted mt-1 mb-3">This will remove the publication but keep existing content sources.</p>
+    <%= button_to "Delete Publication", admin_publication_path(@publication), method: :delete, class: "btn-danger", data: { turbo_confirm: "Are you sure? This will remove the publication but keep existing content sources." } %>
+  </div>
+
+  <div class="mt-4">
+    <%= link_to "← Back to Publications", admin_publications_path, class: "link-muted text-sm" %>
+  </div>
+</div>

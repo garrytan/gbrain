@@ -1,0 +1,140 @@
+class PublicationSyncJob < ApplicationJob
+  queue_as :default
+
+  def perform(publication_id)
+    publication = Publication.find(publication_id)
+    return unless publication.ready_to_crawl?
+
+    crawl_run = publication.crawl_runs.create!(
+      status: :discovering,
+      started_at: Time.current
+    )
+    publication.update!(status: :crawling)
+
+    begin
+      # Step 1: Discover all URLs (1 credit)
+      Rails.logger.info "[PublicationSyncJob] Discovering URLs for #{publication.name}..."
+      all_urls = FirecrawlService.discover_urls(
+        publication.root_url,
+        limit: 1000,
+        url_filter: publication.url_filter_pattern
+      )
+
+      # Step 2: Filter to only NEW URLs (saves credits!)
+      new_urls = FirecrawlService.filter_new_urls(all_urls)
+      skipped_count = all_urls.count - new_urls.count
+
+      Rails.logger.info "[PublicationSyncJob] Found #{all_urls.count} URLs, #{new_urls.count} new, #{skipped_count} skipped"
+
+      crawl_run.update!(
+        status: :crawling,
+        total_articles: new_urls.count,
+        skipped_articles: skipped_count,
+        metadata: {
+          discovered_urls: all_urls.count,
+          new_urls: new_urls.count,
+          skipped_existing: skipped_count
+        }
+      )
+      crawl_run.broadcast_progress
+
+      # Step 3: Scrape only new URLs
+      if new_urls.any?
+        # Create ArticleCrawl records upfront
+        new_urls.each do |url|
+          crawl_run.article_crawls.create!(url: url, status: :pending)
+        end
+
+        # Batch scrape for efficiency (or individual if < 10)
+        if new_urls.count >= 10
+          scrape_batch(publication, crawl_run, new_urls)
+        else
+          scrape_individually(publication, crawl_run, new_urls)
+        end
+      end
+
+      crawl_run.mark_completed!
+      Rails.logger.info "[PublicationSyncJob] Completed sync for #{publication.name}"
+
+    rescue => e
+      Rails.logger.error "[PublicationSyncJob] Failed for #{publication.name}: #{e.message}"
+      crawl_run.mark_failed!(e.message)
+      raise
+    end
+  end
+
+  private
+
+  def scrape_batch(publication, crawl_run, urls)
+    Rails.logger.info "[PublicationSyncJob] Batch scraping #{urls.count} URLs..."
+
+    FirecrawlService.batch_scrape(urls) do |article_data|
+      process_article(publication, crawl_run, article_data)
+    end
+  end
+
+  def scrape_individually(publication, crawl_run, urls)
+    Rails.logger.info "[PublicationSyncJob] Individually scraping #{urls.count} URLs..."
+
+    urls.each_with_index do |url, index|
+      article_crawl = crawl_run.article_crawls.find_by(url: url)
+      article_crawl&.update_status!(:fetching)
+
+      begin
+        article_data = FirecrawlService.scrape(url)
+        process_article(publication, crawl_run, article_data)
+      rescue => e
+        Rails.logger.error "[PublicationSyncJob] Failed to scrape #{url}: #{e.message}"
+        article_crawl&.update_status!(:failed, error: e.message)
+        crawl_run.increment_processed!(:failed)
+      end
+
+      # Small delay between individual scrapes (not needed for batch)
+      sleep 0.5 if index < urls.count - 1
+    end
+  end
+
+  def process_article(publication, crawl_run, article_data)
+    url = article_data[:url]
+    return unless url.present?
+
+    article_crawl = crawl_run.article_crawls.find_by(url: url)
+    return unless article_crawl
+
+    begin
+      article_crawl.update_status!(:parsing)
+
+      unless article_data[:content].present?
+        raise "No content extracted"
+      end
+
+      # Create content source with markdown from Firecrawl
+      source = ContentSource.create!(
+        publication: publication,
+        source_url: url,
+        source_type: publication.source_type,
+        title: article_data[:title],
+        author: article_data[:author] || publication.name,
+        raw_content: article_data[:content],
+        published_at: article_data[:published_at],
+        metadata: article_data[:metadata]
+      )
+
+      article_crawl.update!(content_source: source)
+      article_crawl.update_status!(:embedding)
+
+      # Embed into RAG (chunks the markdown)
+      ContentIngestionService.new(source).ingest
+
+      article_crawl.update_status!(:completed)
+      crawl_run.increment_processed!(:success)
+
+      Rails.logger.info "[PublicationSyncJob] Processed: #{article_data[:title]}"
+
+    rescue => e
+      Rails.logger.error "[PublicationSyncJob] Failed to process #{url}: #{e.message}"
+      article_crawl.update_status!(:failed, error: e.message)
+      crawl_run.increment_processed!(:failed)
+    end
+  end
+end

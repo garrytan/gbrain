@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_01_23_100000) do
+ActiveRecord::Schema[8.1].define(version: 2026_01_23_100007) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -52,6 +52,22 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_23_100000) do
     t.bigint "blob_id", null: false
     t.string "variation_digest", null: false
     t.index ["blob_id", "variation_digest"], name: "index_active_storage_variant_records_uniqueness", unique: true
+  end
+
+  create_table "article_crawls", force: :cascade do |t|
+    t.datetime "completed_at"
+    t.bigint "content_source_id"
+    t.bigint "crawl_run_id", null: false
+    t.datetime "created_at", null: false
+    t.text "error_message"
+    t.datetime "started_at"
+    t.integer "status", default: 0
+    t.datetime "updated_at", null: false
+    t.string "url", null: false
+    t.index ["content_source_id"], name: "index_article_crawls_on_content_source_id"
+    t.index ["crawl_run_id", "status"], name: "index_article_crawls_on_crawl_run_id_and_status"
+    t.index ["crawl_run_id"], name: "index_article_crawls_on_crawl_run_id"
+    t.index ["url"], name: "index_article_crawls_on_url"
   end
 
   create_table "ballot_measures", force: :cascade do |t|
@@ -175,14 +191,36 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_23_100000) do
     t.datetime "last_embedded_at"
     t.datetime "last_fetched_at"
     t.jsonb "metadata", default: {}
+    t.bigint "publication_id"
     t.datetime "published_at"
     t.text "raw_content"
     t.string "source_type", null: false
     t.string "source_url", null: false
     t.string "title"
     t.datetime "updated_at", null: false
+    t.index ["publication_id", "created_at"], name: "index_content_sources_on_publication_id_and_created_at"
+    t.index ["publication_id"], name: "index_content_sources_on_publication_id"
     t.index ["source_type"], name: "index_content_sources_on_source_type"
     t.index ["source_url"], name: "index_content_sources_on_source_url", unique: true
+  end
+
+  create_table "crawl_runs", force: :cascade do |t|
+    t.datetime "completed_at"
+    t.datetime "created_at", null: false
+    t.text "error_message"
+    t.integer "failed_articles", default: 0
+    t.jsonb "metadata", default: {}
+    t.integer "processed_articles", default: 0
+    t.bigint "publication_id", null: false
+    t.integer "skipped_articles", default: 0
+    t.datetime "started_at"
+    t.integer "status", default: 0
+    t.integer "successful_articles", default: 0
+    t.integer "total_articles", default: 0
+    t.datetime "updated_at", null: false
+    t.index ["created_at"], name: "index_crawl_runs_on_created_at"
+    t.index ["publication_id", "status"], name: "index_crawl_runs_on_publication_id_and_status"
+    t.index ["publication_id"], name: "index_crawl_runs_on_publication_id"
   end
 
   create_table "districts", force: :cascade do |t|
@@ -351,6 +389,33 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_23_100000) do
     t.index ["visibility"], name: "index_posts_on_visibility"
   end
 
+  create_table "publications", force: :cascade do |t|
+    t.boolean "active", default: true
+    t.integer "article_count", default: 0
+    t.string "article_link_selector"
+    t.string "author_selector"
+    t.string "content_selector"
+    t.integer "crawl_delay_ms", default: 500
+    t.jsonb "crawl_notes", default: {}
+    t.datetime "created_at", null: false
+    t.string "date_format"
+    t.string "date_selector"
+    t.datetime "last_analyzed_at"
+    t.datetime "last_crawled_at"
+    t.text "last_error"
+    t.string "name", null: false
+    t.string "pagination_pattern"
+    t.boolean "requires_js", default: false
+    t.string "root_url", null: false
+    t.string "slug", null: false
+    t.string "source_type", null: false
+    t.integer "status", default: 0
+    t.string "title_selector"
+    t.datetime "updated_at", null: false
+    t.index ["active"], name: "index_publications_on_active"
+    t.index ["slug"], name: "index_publications_on_slug", unique: true
+  end
+
   create_table "races", force: :cascade do |t|
     t.datetime "created_at", null: false
     t.bigint "district_id"
@@ -483,6 +548,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_23_100000) do
 
   add_foreign_key "active_storage_attachments", "active_storage_blobs", column: "blob_id"
   add_foreign_key "active_storage_variant_records", "active_storage_blobs", column: "blob_id"
+  add_foreign_key "article_crawls", "content_sources"
+  add_foreign_key "article_crawls", "crawl_runs"
   add_foreign_key "ballot_measures", "elections"
   add_foreign_key "ballot_measures", "jurisdictions"
   add_foreign_key "candidacies", "people"
@@ -494,6 +561,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_23_100000) do
   add_foreign_key "comments", "posts"
   add_foreign_key "comments", "users"
   add_foreign_key "content_chunks", "content_sources"
+  add_foreign_key "content_sources", "publications"
+  add_foreign_key "crawl_runs", "publications"
   add_foreign_key "districts", "jurisdictions"
   add_foreign_key "donation_receipts", "users"
   add_foreign_key "elections", "jurisdictions"

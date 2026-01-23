@@ -53,6 +53,15 @@ else
   puts "Election data already exists, skipping..."
 end
 
+# Load publications for crawling
+puts "\n=== Loading Publications ==="
+load Rails.root.join("db/seeds/publications.rb")
+
+# Load organizations
+puts "\n=== Loading Organizations ==="
+org_seed = Rails.root.join("db/seeds/organizations.rb")
+load org_seed if File.exist?(org_seed)
+
 puts "\n=== Seeding Complete ==="
 puts "Jurisdictions: #{Jurisdiction.count}"
 puts "Offices: #{Office.count}"
@@ -61,8 +70,9 @@ puts "Races: #{Race.count}"
 puts "People: #{Person.count}"
 puts "Candidacies: #{Candidacy.count}"
 puts "Ballot Measures: #{BallotMeasure.count}"
+puts "Publications: #{Publication.count}"
+puts "Organizations: #{Organization.count}"
 
 # Note: Run these commands manually after seeding:
-# rails districts:import_all    # Import district boundaries
-# rails rag:ingest_growsf       # Ingest GrowSF blog posts
-# rails rag:ingest_tweets[/path/to/twitter-archive]  # Ingest @garrytan tweets
+# rails districts:import_all       # Import district boundaries
+# rails publications:sync_all      # Crawl all publications (uses Firecrawl API credits)

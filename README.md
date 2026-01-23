@@ -84,6 +84,15 @@ openai:
   api_key: your_openai_api_key
 ```
 
+Or set environment variables in `.env` (not checked into git):
+
+```bash
+ANTHROPIC_API_KEY=sk-ant-...
+OPENAI_API_KEY=sk-...
+FIRECRAWL_API_KEY=fc-...        # For publication crawler
+CICERO_API_KEY=...              # For district lookup (optional)
+```
+
 ## Key Routes
 
 ### Public
@@ -116,6 +125,53 @@ ContentSource (article, tweet, document)
   └── ContentChunk (text chunk + embedding vector)
 ```
 
+### Publication Crawler Schema (v0.6.5)
+```
+Publication (blog/news site configuration)
+  ├── CrawlRun (tracks a sync operation)
+  │    └── ArticleCrawl (tracks individual article processing)
+  └── ContentSource (scraped articles)
+       └── ContentChunk (embedded for RAG search)
+```
+
+## Content Ingestion Architecture
+
+The publication crawler uses Firecrawl API for credit-efficient content ingestion:
+
+```
+┌─────────────────┐     ┌──────────────────┐     ┌─────────────────┐
+│   Publication   │────▶│  Firecrawl API   │────▶│  ContentSource  │
+│  (config/URLs)  │     │  (Map + Scrape)  │     │  (markdown)     │
+└─────────────────┘     └──────────────────┘     └────────┬────────┘
+                                                          │
+                        ┌──────────────────┐              │
+                        │  ContentChunk    │◀─────────────┘
+                        │  (embeddings)    │
+                        └────────┬─────────┘
+                                 │
+                        ┌────────▼─────────┐
+                        │  pgvector RAG    │
+                        │  (chat search)   │
+                        └──────────────────┘
+```
+
+### Credit Optimization
+
+Re-syncs only pay for new content:
+
+| Sync Type | API Credits |
+|-----------|-------------|
+| First sync (500 articles) | 501 (1 map + 500 scrape) |
+| Re-sync (5 new articles) | 6 (1 map + 5 scrape) |
+
+### Default Publications
+
+Seeded via `bin/rails publications:seed`:
+- **GrowSF News** - Local political news and analysis
+- **GrowSF Pulse** - Weekly summaries
+- **GrowSF Research** - Policy research
+- **SF Blueprint** - SF policy blog
+
 ## Rake Tasks
 
 ### Districts
@@ -124,9 +180,18 @@ bin/rails districts:import_all          # Import all district types
 bin/rails districts:import_sf_supervisors  # SF Supervisor districts only
 ```
 
-### RAG Content Ingestion
+### Publications (v0.6.5)
 ```bash
-bin/rails rag:ingest_growsf             # Scrape and embed GrowSF articles
+bin/rails publications:seed             # Seed default publications (GrowSF, SF Blueprint)
+bin/rails publications:list             # List all publications with article counts
+bin/rails publications:sync[slug]       # Sync a single publication (e.g., growsf-news)
+bin/rails publications:sync_all         # Sync all active publications
+bin/rails publications:analyze[slug]    # Preview URL discovery without full crawl
+```
+
+### RAG Content Ingestion (Legacy)
+```bash
+bin/rails rag:ingest_growsf             # Scrape and embed GrowSF articles (use publications:sync instead)
 bin/rails rag:ingest_tweets[/path]      # Import Twitter archive
 bin/rails rag:ingest_url[url,type]      # Ingest single URL
 ```

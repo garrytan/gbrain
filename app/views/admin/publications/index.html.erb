@@ -1,0 +1,202 @@
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Fraunces:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600&display=swap');
+
+  .admin-panel {
+    --bridge: #B04A32;
+    --bridge-dark: #8A3A28;
+    --fog: #E2DFDA;
+    --fog-dark: #C9C5C0;
+    --water: #9E9A94;
+    --earth-dark: #2F2C27;
+    --earth-mid: #4A4840;
+    --hills: #7A7570;
+    background: var(--fog);
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--earth-mid);
+  }
+  .admin-panel h1, .admin-panel h2, .admin-panel h3 {
+    font-family: 'Fraunces', Georgia, serif;
+    color: var(--earth-dark);
+  }
+  .admin-panel .card {
+    background: white;
+    border: 1px solid var(--fog-dark);
+    border-radius: 6px;
+    overflow: hidden;
+  }
+  .admin-panel .stat-card {
+    background: white;
+    border: 1px solid var(--fog-dark);
+    border-radius: 6px;
+    padding: 14px;
+  }
+  .admin-panel .stat-value {
+    font-family: 'Fraunces', Georgia, serif;
+    font-size: 24px;
+    font-weight: 600;
+    color: var(--earth-dark);
+  }
+  .admin-panel .stat-value.success { color: #2E7D32; }
+  .admin-panel .stat-value.warning { color: #E65100; }
+  .admin-panel .stat-value.info { color: var(--bridge); }
+  .admin-panel .stat-label {
+    font-size: 11px;
+    color: var(--hills);
+    margin-bottom: 4px;
+  }
+  .admin-panel .text-primary { color: var(--earth-dark); }
+  .admin-panel .text-muted { color: var(--hills); }
+  .admin-panel .text-light { color: var(--water); }
+  .admin-panel .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 500;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .admin-panel .btn-primary { background: var(--bridge); color: white; border-color: var(--bridge); }
+  .admin-panel .btn-primary:hover { background: var(--bridge-dark); border-color: var(--bridge-dark); }
+  .admin-panel .btn-secondary { background: var(--fog); color: var(--earth-mid); border-color: var(--fog-dark); }
+  .admin-panel .btn-secondary:hover { background: var(--fog-dark); }
+  .admin-panel .btn-success { background: #2E7D32; color: white; border-color: #2E7D32; }
+  .admin-panel .btn-success:hover { background: #1B5E20; border-color: #1B5E20; }
+  .admin-panel .badge {
+    display: inline-block;
+    padding: 3px 8px;
+    font-size: 11px;
+    font-weight: 500;
+    border-radius: 3px;
+  }
+  .admin-panel .badge-success { background: #E8F5E9; color: #2E7D32; }
+  .admin-panel .badge-warning { background: #FFF3E0; color: #E65100; }
+  .admin-panel .badge-danger { background: #FFEBEE; color: #C62828; }
+  .admin-panel .badge-neutral { background: var(--fog); color: var(--earth-mid); }
+  .admin-panel .badge-info { background: #E3F2FD; color: #1565C0; }
+  .admin-panel table { width: 100%; border-collapse: collapse; }
+  .admin-panel th {
+    padding: 8px 12px;
+    text-align: left;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--hills);
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    background: var(--fog);
+    border-bottom: 1px solid var(--fog-dark);
+  }
+  .admin-panel td {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--fog);
+  }
+  .admin-panel tr:last-child td { border-bottom: none; }
+  .admin-panel a.link { color: var(--bridge); }
+  .admin-panel a.link:hover { color: var(--bridge-dark); }
+  .admin-panel a.link-muted { color: var(--hills); }
+  .admin-panel a.link-muted:hover { color: var(--earth-mid); }
+</style>
+
+<div class="admin-panel min-h-screen p-6">
+  <%# Header %>
+  <div class="flex justify-between items-center mb-4">
+    <h1 class="text-xl font-semibold">Publications</h1>
+    <div class="flex gap-2">
+      <%= button_to "Sync All", sync_all_admin_publications_path, method: :post, class: "btn btn-success" %>
+      <%= link_to "Add Publication", new_admin_publication_path, class: "btn btn-primary" %>
+    </div>
+  </div>
+
+  <%# Stats %>
+  <div class="grid grid-cols-4 gap-4 mb-4">
+    <div class="stat-card">
+      <div class="stat-label">Total Publications</div>
+      <div class="stat-value"><%= @publications.count %></div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Active</div>
+      <div class="stat-value success"><%= @publications.active.count %></div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Total Articles</div>
+      <div class="stat-value info"><%= @publications.sum(:article_count) %></div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Currently Crawling</div>
+      <div class="stat-value warning"><%= @publications.where(status: [:analyzing, :crawling]).count %></div>
+    </div>
+  </div>
+
+  <% if @publications.empty? %>
+    <div class="card p-8 text-center">
+      <p class="text-light">No publications yet.</p>
+      <p class="mt-2"><%= link_to "Add your first publication", new_admin_publication_path, class: "link" %></p>
+    </div>
+  <% else %>
+    <div class="card">
+      <table>
+        <thead>
+          <tr>
+            <th>Publication</th>
+            <th>Type</th>
+            <th>Status</th>
+            <th>Articles</th>
+            <th>Last Crawled</th>
+            <th style="text-align: right;">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @publications.each do |pub| %>
+            <tr>
+              <td>
+                <div class="font-medium text-primary">
+                  <%= link_to pub.name, admin_publication_path(pub), class: "link" %>
+                </div>
+                <div class="text-xs text-light truncate" style="max-width: 250px;"><%= pub.root_url %></div>
+              </td>
+              <td>
+                <span class="badge badge-neutral"><%= pub.source_type&.titleize %></span>
+              </td>
+              <td>
+                <% status_badge = case pub.status
+                  when 'idle' then 'badge-neutral'
+                  when 'analyzing' then 'badge-warning'
+                  when 'crawling' then 'badge-info'
+                  when 'completed' then 'badge-success'
+                  when 'failed' then 'badge-danger'
+                  else 'badge-neutral'
+                  end %>
+                <span class="badge <%= status_badge %>"><%= pub.status&.titleize %></span>
+                <% unless pub.active? %>
+                  <span class="badge badge-neutral ml-1">Inactive</span>
+                <% end %>
+              </td>
+              <td class="text-primary font-medium"><%= pub.article_count || 0 %></td>
+              <td class="text-muted">
+                <% if pub.last_crawled_at %>
+                  <%= pub.last_crawled_at.strftime("%b %d, %Y %H:%M") %>
+                <% else %>
+                  <span class="text-light">Never</span>
+                <% end %>
+              </td>
+              <td style="text-align: right;">
+                <%= button_to "Analyze", analyze_admin_publication_path(pub), method: :post, class: "link-muted mr-2", style: "background: none; border: none; cursor: pointer; font-size: 13px;", disabled: pub.status == "analyzing" %>
+                <%= button_to "Sync", sync_admin_publication_path(pub), method: :post, class: "link mr-2", style: "background: none; border: none; cursor: pointer; font-size: 13px;", disabled: pub.status == "crawling" %>
+                <%= link_to "Edit", edit_admin_publication_path(pub), class: "link-muted" %>
+              </td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="mt-3 text-xs text-muted">
+      Showing <%= @publications.count %> publications
+    </div>
+  <% end %>
+</div>

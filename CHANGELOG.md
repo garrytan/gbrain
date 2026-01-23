@@ -4,6 +4,53 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.6.5] - 2026-01-23
+
+### Added
+
+#### Publication Crawler System
+- **Generalized blog/publication scraping** with Firecrawl API
+  - Admin panel for managing publications (CRUD, analyze, sync)
+  - Credit-optimized crawling: Map endpoint (1 credit) discovers URLs, then only scrapes new articles
+  - Live progress tracking via Turbo Streams
+  - Automatic chunking and embedding into RAG system
+- **New models**: Publication, CrawlRun, ArticleCrawl
+- **FirecrawlService** for all web scraping operations
+  - `discover_urls`: Uses Firecrawl Map endpoint to find all article URLs
+  - `filter_new_urls`: Filters out URLs already in ContentSource (saves API credits on re-syncs)
+  - `scrape`: Single URL scraping with markdown extraction
+  - `batch_scrape`: Batch URL scraping with progress callbacks
+- **Background jobs** for async crawling with progress updates
+  - `PublicationSyncJob`: Full sync workflow (discover → filter → scrape → embed)
+  - `PublicationAnalyzeJob`: Quick preview to estimate article count
+- **Rake tasks**:
+  - `publications:seed` - Seed default publications from db/seeds/publications.rb
+  - `publications:sync[slug]` - Sync a single publication
+  - `publications:sync_all` - Sync all active publications
+  - `publications:analyze[slug]` - Analyze URL structure without full crawl
+  - `publications:list` - List all publications with status
+- **Admin views** at `/admin/publications` with:
+  - Publication list with status, article count, last crawled time
+  - Publication detail with current crawl progress, article list
+  - Real-time updates via Turbo Streams during crawls
+- **Seeded publications**:
+  - GrowSF News (286 articles)
+  - GrowSF Pulse (11 articles)
+  - GrowSF Research (28 articles)
+  - SF Blueprint (43 articles)
+
+### Changed
+- ContentSource now optionally belongs_to Publication
+- Admin sidebar now includes Publications link
+
+### Architecture Decisions
+- **Credit optimization**: Re-syncing a publication only pays for new articles. The Map endpoint (1 credit) discovers all URLs, then we filter against existing ContentSources before scraping. A 500-article site with 5 new articles costs 6 credits instead of 500.
+- **Single job architecture**: PublicationSyncJob handles the entire workflow (discover → filter → scrape → embed) rather than spawning separate jobs per article. This simplifies progress tracking and error handling.
+- **Firecrawl over custom scrapers**: Firecrawl handles JavaScript rendering and content extraction automatically, eliminating the need for site-specific CSS selectors or headless browsers.
+
+### Dependencies Added
+- `firecrawl` gem for web scraping API
+
 ## [0.6.3] - 2026-01-23
 
 ### Changed
