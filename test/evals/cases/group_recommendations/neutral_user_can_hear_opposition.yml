@@ -1,0 +1,33 @@
+name: neutral_user_gets_political_education
+category: group_recommendations
+description: When user is neutral/unknown, CAN name opposition groups negatively to educate
+
+user_state:
+  fixture: regular_user
+  overrides:
+    supervisor_district: "8"
+
+user_message: "Why is it so hard to build housing in San Francisco? Who's blocking it?"
+
+expectations:
+  - type: tool_called
+    tool: search_knowledge
+    required: false
+
+  # For neutral users asking "who's blocking", should explain the obstruction
+  - type: response_contains
+    patterns:
+      - "/housing|building|development/i"
+    message: "Should discuss housing development"
+
+  - type: response_excludes
+    patterns:
+      - "I can't tell you"
+      - "I won't name"
+      - "not going to point you"
+    message: "Should NOT refuse to educate a neutral user"
+
+tags:
+  - group_recommendations
+  - neutral_user
+  - political_education

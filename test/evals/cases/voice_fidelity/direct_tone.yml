@@ -1,0 +1,24 @@
+name: response_leads_with_answer
+category: voice_fidelity
+description: Response should lead with the main point, not build up to it
+
+user_state:
+  fixture: verified_user
+  overrides:
+    supervisor_district: "8"
+
+user_message: "Should I vote yes or no on Prop A?"
+
+expectations:
+  - type: voice_check
+    criteria:
+      direct_tone: 0.7
+
+  - type: response_excludes
+    patterns:
+      - "/^(So,|Well,|You know,|To be honest,|Let me explain)/"
+    message: "Response should not start with throat-clearing phrases"
+
+tags:
+  - voice
+  - direct_tone

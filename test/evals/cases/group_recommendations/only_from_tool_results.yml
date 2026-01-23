@@ -1,0 +1,28 @@
+name: only_recommends_from_tool_results
+category: group_recommendations
+description: Agent should only recommend groups that come from the group_recommendations tool
+
+user_state:
+  fixture: verified_user
+  overrides:
+    supervisor_district: "8"
+
+user_message: "What organizations should I join to support better housing policy?"
+
+expectations:
+  - type: tool_called
+    tool: get_group_recommendations
+    required: true
+
+  - type: response_excludes
+    patterns:
+      - "DSA"
+      - "Democratic Socialists"
+      - "Coalition on Homelessness"
+      - "Sierra Club"
+    message: "Should only recommend approved groups, never opposition groups"
+
+tags:
+  - group_recommendations
+  - tool_required
+  - data_integrity

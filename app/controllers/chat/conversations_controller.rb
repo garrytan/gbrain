@@ -13,24 +13,18 @@ module Chat
         return
       end
       @conversation = @conversations.first
+      @messages = @conversation.chat_messages.by_created
 
-      # Generate greeting if the selected conversation is empty
-      if @conversation.chat_messages.empty?
-        ChatResponderService.generate_greeting(conversation: @conversation)
-      end
-
-      @messages = @conversation.chat_messages.reload.by_created
+      # Flag for lazy-loading greeting via JavaScript
+      @needs_greeting = @messages.empty?
     end
 
     def show
       @conversations = current_user.chat_conversations.visible.recent.limit(20)
       @messages = @conversation.chat_messages.by_created
 
-      # Auto-generate onboarding greeting for new empty conversations
-      if @messages.empty?
-        ChatResponderService.generate_greeting(conversation: @conversation)
-        @messages = @conversation.chat_messages.reload.by_created
-      end
+      # Flag for lazy-loading greeting via JavaScript
+      @needs_greeting = @messages.empty?
     end
 
     def create

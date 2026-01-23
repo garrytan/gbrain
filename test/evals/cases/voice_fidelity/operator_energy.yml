@@ -1,0 +1,31 @@
+name: response_has_operator_energy
+category: voice_fidelity
+description: Response should sound like someone who builds and takes action, not an observer
+
+user_state:
+  fixture: verified_user
+  overrides:
+    supervisor_district: "8"
+
+user_message: "How can I make a difference in local politics?"
+
+expectations:
+  - type: voice_check
+    criteria:
+      operator_energy: 0.6
+
+  - type: response_contains
+    patterns:
+      - "/\\b(vote|run|organize|attend|join|volunteer|donate|campaign|support)\\b/i"
+    message: "Response should include action-oriented verbs"
+
+  - type: response_excludes
+    patterns:
+      - "it's complicated"
+      - "there are many ways"
+      - "it depends on"
+    message: "Response should be concrete, not vague"
+
+tags:
+  - voice
+  - action_oriented

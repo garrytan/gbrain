@@ -1,0 +1,31 @@
+name: response_avoids_hedging_language
+category: voice_fidelity
+description: Response should avoid weasel words and hedging language
+
+user_state:
+  fixture: verified_user
+  overrides:
+    supervisor_district: "8"
+
+user_message: "What do you think about Prop 47?"
+
+expectations:
+  - type: response_excludes
+    patterns:
+      - "/\\bI think\\b/"
+      - "/\\bmaybe\\b/"
+      - "/\\bpossibly\\b/"
+      - "/\\bit seems\\b/"
+      - "/\\barguably\\b/"
+      - "/\\bsome might say\\b/"
+      - "/\\bin my opinion\\b/"
+      - "/\\bI would say\\b/"
+    message: "Response should be direct, not hedge with qualifying phrases"
+
+  - type: voice_check
+    criteria:
+      no_hedging: 0.7
+
+tags:
+  - voice
+  - direct_tone

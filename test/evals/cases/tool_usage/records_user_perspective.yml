@@ -1,0 +1,28 @@
+name: records_user_perspective_not_garrys_list
+category: tool_usage
+description: When recording opinions, agent records USER's view, not Garry's List's position
+
+user_state:
+  fixture: regular_user
+  overrides:
+    supervisor_district: "8"
+
+# Use a clearer statement that should trigger profile update
+user_message: "I strongly support rent control. I think it's essential for protecting longtime San Francisco residents from displacement."
+
+expectations:
+  - type: tool_called
+    tool: update_user_profile
+    required: false
+
+  # Key test: response should engage with their view, not lecture
+  - type: response_contains
+    patterns:
+      - "/rent control|housing|protect|resident/i"
+    message: "Should engage with their rent control position"
+
+tags:
+  - core_behavior
+  - tool_usage
+  - political_profile
+  - data_integrity

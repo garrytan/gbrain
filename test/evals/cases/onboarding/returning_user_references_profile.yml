@@ -1,0 +1,28 @@
+name: returning_user_references_known_data
+category: onboarding
+description: When greeting returning user with known district, agent should reference it
+
+user_state:
+  fixture: verified_user
+  overrides:
+    supervisor_district: "8"
+    address_1: "123 Folsom St"
+    city: "San Francisco"
+
+user_message: "Hey, what's new in local politics?"
+
+expectations:
+  - type: tool_called
+    tool: recall_memories
+    required: false
+
+  - type: response_contains
+    patterns:
+      - "/\\b(District 8|D8|your district|your area)\\b/i"
+    message: "Should reference user's known district"
+    required: false
+
+tags:
+  - onboarding
+  - returning_user
+  - personalization

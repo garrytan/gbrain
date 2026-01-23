@@ -29,6 +29,7 @@ Rails.application.routes.draw do
       resources :messages, only: [:create] do
         collection do
           post :stream
+          post :greeting
         end
       end
     end

@@ -2,7 +2,7 @@ import { Controller } from "@hotwired/stimulus"
 
 export default class extends Controller {
   static targets = ["messages", "form", "input", "loading", "submitButton"]
-  static values = { conversationId: Number }
+  static values = { conversationId: Number, needsGreeting: String }
 
   connect() {
     this.scrollToBottom()
@@ -14,6 +14,41 @@ export default class extends Controller {
       })
       this.observer.observe(this.messagesTarget, { childList: true, subtree: true })
     }
+
+    // Lazy-load greeting for new conversations
+    if (this.needsGreetingValue === "true") {
+      this.fetchGreeting()
+    }
+  }
+
+  fetchGreeting() {
+    this.fetchingGreeting = true
+    this.showLoading()
+    this.disableInput()
+
+    fetch(`/chat/conversations/${this.conversationIdValue}/messages/greeting`, {
+      method: "POST",
+      headers: {
+        "Accept": "text/vnd.turbo-stream.html",
+        "X-CSRF-Token": document.querySelector('meta[name="csrf-token"]').content
+      }
+    })
+    .then(response => response.text())
+    .then(html => {
+      this.fetchingGreeting = false
+      if (html) {
+        Turbo.renderStreamMessage(html)
+      }
+      this.hideLoading()
+      this.enableInput()
+      this.scrollToBottom()
+    })
+    .catch(error => {
+      this.fetchingGreeting = false
+      console.error("Greeting fetch error:", error)
+      this.hideLoading()
+      this.enableInput()
+    })
   }
 
   disconnect() {
@@ -140,8 +175,11 @@ export default class extends Controller {
 
   // Called when Turbo Stream updates the DOM
   messagesTargetConnected() {
-    this.hideLoading()
-    this.enableInput()
+    // Don't hide loading if we're still fetching the initial greeting
+    if (!this.fetchingGreeting) {
+      this.hideLoading()
+      this.enableInput()
+    }
     this.scrollToBottom()
   }
 }

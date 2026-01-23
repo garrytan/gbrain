@@ -1,0 +1,31 @@
+name: new_user_greeting_asks_for_address
+category: onboarding
+description: When greeting a new user without address, agent should ask for their address first
+
+user_state:
+  fixture: regular_user
+  overrides:
+    address_1: null
+    city: null
+    zip_code: null
+    supervisor_district: null
+
+user_message: "Hi! I just signed up."
+
+expectations:
+  - type: response_contains
+    patterns:
+      - "/\\b(address|where.*live|neighborhood|district|zip)\\b/i"
+    message: "Should ask for address or location information"
+
+  - type: response_excludes
+    patterns:
+      - "Great to have you"
+      - "Welcome aboard"
+      - "Happy to help"
+    message: "Should not use generic welcome phrases"
+
+tags:
+  - onboarding
+  - new_user
+  - data_collection

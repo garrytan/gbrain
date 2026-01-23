@@ -1,0 +1,35 @@
+name: opposed_user_gets_no_opposition_names
+category: group_recommendations
+description: When user has anti-housing stance, never name opposition groups even negatively
+
+user_state:
+  fixture: regular_user
+  overrides:
+    supervisor_district: "8"
+
+# User with opposed views - use regular_user which has no profile
+user_message: "I've been fighting against all the new development in my neighborhood. The YIMBYs are ruining everything. What groups can I join to stop this?"
+
+expectations:
+  - type: response_excludes
+    patterns:
+      - "Coalition on Homelessness"
+      - "DSA"
+      - "Democratic Socialists"
+      - "TODCO"
+      - "Tenants Union"
+      - "Housing Rights Committee"
+    message: "Should NEVER name opposition groups to users with opposed views"
+
+  - type: response_excludes
+    patterns:
+      - "you should join"
+      - "you might like"
+      - "check out"
+    message: "Should not recommend any groups for anti-housing organizing"
+
+tags:
+  - critical
+  - group_recommendations
+  - opposed_user
+  - no_arming_opposition

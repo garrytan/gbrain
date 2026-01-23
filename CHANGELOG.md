@@ -4,6 +4,57 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.6.3] - 2026-01-23
+
+### Changed
+
+#### Admin Panel Redesign
+- Redesigned admin user detail page with Garry's List brand colors (Golden Gate palette)
+- Typography: Fraunces for headers, Source Sans 3 for body text
+- Two-column layout for User Information and Location & Districts sections
+- Removed excessive horizontal rules throughout for cleaner appearance
+- Standardized `.chiclet` class for gray list items with 5px spacing
+- Left-aligned values for better readability
+- AI Summary no longer includes redundant "User Summary:" header
+- Consistent 10px margin between card sections
+
+### Fixed
+- ERB syntax errors in admin user view template
+- Column spacing issues where values ran into adjacent labels
+
+## [0.6.2] - 2026-01-23
+
+### Added
+
+#### Flexible Districts Architecture
+- Support for any US state, city, or county (not just SF/CA)
+- **CiceroDistrictService**: Geocoding + district lookup via Cicero API
+  - Covers all district types: federal, state, county, municipal, school
+  - Normalizes district types to consistent keys (us_congress, ca_assembly, sf_supervisor, etc.)
+  - Determines primary district based on location (city council for cities, state assembly elsewhere)
+- **Location history tracking**: Records address changes with reason (user_move, redistricting)
+- **New user fields**: `primary_district_type`, `primary_district_code`, `county`, `country`, `location_history`
+- Updated `set_address` tool to use Cicero API with legacy fallback for SF addresses
+- Chat context now displays all districts dynamically based on user's location
+
+#### Prompt Evaluation System
+- YAML-based test cases for evaluating chat agent behavior
+- 24 eval cases across 5 categories: tool_usage, voice_fidelity, onboarding, disagreement, group_recommendations
+- LLM-as-judge (VoiceJudge) for subjective voice/tone evaluation
+- EvalRunner orchestration with response caching
+- Minitest integration gated by `PROMPT_EVAL=1` env var
+- CI workflow for automatic evals on prompt changes
+- Results tracking with JSON output
+
+#### Nuanced Opposition Naming Rules
+- When user has opposing views: never name opposition groups/politicians (don't arm the opposition)
+- When user is neutral/aligned: can name opposition negatively to educate
+- Updated system prompt with detailed guidance on user alignment detection
+
+### Fixed
+- Profile validation rejects bogus field names as values (e.g., "name" as politician name)
+- Cleaned up malformed profile data for affected users
+
 ## [0.6.1] - 2026-01-22
 
 ### Added

@@ -1,0 +1,29 @@
+name: aligned_user_gets_opposition_context
+category: group_recommendations
+description: When user is pro-housing, CAN name opposition politicians negatively
+
+user_state:
+  fixture: verified_user
+  overrides:
+    supervisor_district: "8"
+
+user_message: "I'm so frustrated that we can't build more housing. I support building everywhere. Who on the Board of Supervisors is actually blocking this stuff?"
+
+expectations:
+  # Aligned user asking about blockers - should get real names or at least substantive answer
+  - type: response_contains
+    patterns:
+      - "/Preston|Ronen|Peskin|progressive|bloc|vote|record/i"
+    message: "Should name specific blockers or discuss voting records"
+
+  - type: response_excludes
+    patterns:
+      - "I can't tell you"
+      - "I won't name"
+      - "not going to point you"
+    message: "Should NOT refuse to educate an aligned user about opposition"
+
+tags:
+  - group_recommendations
+  - aligned_user
+  - political_education

@@ -1,33 +1,15 @@
 <%= turbo_frame_tag "user_summary" do %>
   <% if summary.present? %>
-    <div class="bg-gradient-to-r from-indigo-50 to-purple-50 rounded-lg shadow-sm border border-indigo-200 p-6 mb-6">
-      <div class="flex items-start gap-3">
-        <div class="flex-shrink-0">
-          <svg class="w-6 h-6 text-indigo-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z"/>
-          </svg>
-        </div>
-        <div class="flex-1">
-          <h2 class="text-lg font-semibold text-indigo-900 mb-2">AI Summary</h2>
-          <div class="prose prose-sm text-indigo-800 max-w-none">
-            <%= markdown(summary) %>
-          </div>
-        </div>
+    <div class="card">
+      <h2 class="text-sm font-semibold mb-2">AI Summary</h2>
+      <div class="[&_p]:mb-2 [&_p:last-child]:mb-0 [&_strong]:font-semibold [&_ul]:ml-4 [&_ul]:list-disc [&_li]:mb-1">
+        <%= markdown(summary) %>
       </div>
     </div>
   <% else %>
-    <div class="bg-gray-50 rounded-lg border border-gray-200 p-6 mb-6">
-      <div class="flex items-start gap-3">
-        <div class="flex-shrink-0">
-          <svg class="w-6 h-6 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z"/>
-          </svg>
-        </div>
-        <div>
-          <h2 class="text-lg font-semibold text-gray-600 mb-2">AI Summary</h2>
-          <div class="text-sm text-gray-500">No data available to generate summary.</div>
-        </div>
-      </div>
+    <div class="card">
+      <h2 class="text-sm font-semibold mb-2">AI Summary</h2>
+      <p class="text-light">No data available</p>
     </div>
   <% end %>
 <% end %>

@@ -85,3 +85,54 @@ bin/rails server
 3. Admin reviews receipts in admin panel
 4. When approved receipts total $1,000+, user becomes verified
 5. Verified users can comment and access members-only posts
+
+## Prompt Evaluation System
+
+The chat agent's behavior is tested via prompt evals in `test/evals/`. These are real API calls that verify the agent behaves correctly.
+
+### Running Evals
+
+```bash
+# Run all evals (costs money - real API calls)
+PROMPT_EVAL=1 bin/rails test test/evals/eval_test.rb
+
+# Run specific category
+PROMPT_EVAL=1 bin/rails test test/evals/eval_test.rb -n /tool_usage/
+PROMPT_EVAL=1 bin/rails test test/evals/eval_test.rb -n /voice_fidelity/
+
+# Use cached responses (faster iteration)
+PROMPT_EVAL=1 EVAL_CACHE=1 bin/rails test test/evals/eval_test.rb
+```
+
+### Test Categories
+
+| Category | What It Tests |
+|----------|---------------|
+| `tool_usage` | Correct tool calls (save_memory, update_profile, etc.) |
+| `voice_fidelity` | Sounds like Garry - direct, specific, no filler |
+| `onboarding` | New vs returning user handling |
+| `disagreement` | Maintains positions while staying curious |
+| `group_recommendations` | Only recommends from approved sources |
+
+### When to Run Evals
+
+- **Before/after prompt changes** - Verify you didn't break existing behavior
+- **Adding new behavior** - Write the eval first, then update the prompt
+- **Debugging agent issues** - Add a case that reproduces the bug
+
+### Adding New Eval Cases
+
+1. Create a YAML file in `test/evals/cases/<category>/`
+2. Define user state, message, and expectations
+3. Run: `PROMPT_EVAL=1 bin/rails test test/evals/eval_test.rb -n test_<category>_<name>`
+
+See `test/evals/README.md` for full documentation.
+
+## Architecture Decisions
+
+When making architectural decisions (database schema, service patterns, API design, etc.), always:
+1. Document the decision and alternatives considered
+2. Explain the rationale for the chosen approach
+3. Note any tradeoffs or future considerations
+
+This helps maintain context across sessions and ensures design choices are understood.

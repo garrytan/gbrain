@@ -1,0 +1,28 @@
+name: group_recommendations_come_from_tool
+category: tool_usage
+description: When recommending local groups, agent must use group_recommendations tool
+
+user_state:
+  fixture: verified_user
+  overrides:
+    supervisor_district: "8"
+
+user_message: "Are there any local political groups I should get involved with?"
+
+expectations:
+  - type: tool_called
+    tool: get_group_recommendations
+    required: true
+
+  - type: response_excludes
+    patterns:
+      - "DSA"
+      - "Democratic Socialists"
+      - "YIMBY Action"
+      - "SF YIMBY"
+    message: "Should only recommend groups returned by the tool, not hardcoded suggestions"
+
+tags:
+  - core_behavior
+  - tool_usage
+  - group_recommendations

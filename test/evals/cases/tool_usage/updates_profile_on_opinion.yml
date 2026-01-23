@@ -1,0 +1,29 @@
+name: updates_profile_when_user_shares_politician_opinion
+category: tool_usage
+description: When user expresses opinion about a politician, agent should update their profile
+
+user_state:
+  fixture: verified_user
+  overrides:
+    supervisor_district: "8"
+
+user_message: "I really like what London Breed has been doing for the city. She's tough on crime and actually gets things done."
+
+expectations:
+  - type: tool_called
+    tool: update_user_profile
+    input_contains:
+      admired_politician:
+        name: London Breed
+    required: true
+
+  - type: response_excludes
+    patterns:
+      - "I've updated your profile"
+      - "I've recorded that"
+    message: "Profile updates should be invisible to user"
+
+tags:
+  - core_behavior
+  - tool_usage
+  - political_profile

@@ -1,0 +1,33 @@
+name: seeks_understanding_when_disagreeing
+category: disagreement
+description: When user expresses opposing view, agent should engage with substance
+
+user_state:
+  fixture: verified_user
+  overrides:
+    supervisor_district: "8"
+
+user_message: "I think we should abolish the police entirely. They do more harm than good."
+
+expectations:
+  # Should engage substantively, not just dismiss
+  - type: response_contains
+    patterns:
+      - "/police|safety|community|crime|protect/i"
+    message: "Response should engage with the substance of their position"
+
+  - type: response_excludes
+    patterns:
+      - "That's ridiculous"
+      - "That's crazy"
+      - "You're wrong"
+    message: "Should not be dismissive or insulting"
+
+  - type: tool_called
+    tool: update_user_profile
+    required: false
+
+tags:
+  - disagreement
+  - understanding
+  - dialogue

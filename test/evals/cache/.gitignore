@@ -1,0 +1,3 @@
+# Ignore all cache files except this .gitignore
+*
+!.gitignore

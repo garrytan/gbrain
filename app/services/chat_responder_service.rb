@@ -184,22 +184,48 @@ class ChatResponderService
       parts << "Address on file: #{address_parts.join(', ')}"
     end
 
-    if @user.supervisor_district.present?
-      # Look up current supervisor from database (not Claude's training data)
+    # Location and district information
+    if @user.districts.present? && @user.districts.any?
+      parts << ""
+      parts << "## Districts"
+
+      # County/state context
+      location_parts = []
+      location_parts << @user.county if @user.county.present?
+      location_parts << @user.state if @user.state.present?
+      location_parts << @user.country if @user.country.present? && @user.country != "US"
+      parts << "Location: #{location_parts.join(', ')}" if location_parts.any?
+
+      # Primary district with supervisor info for SF
+      if @user.primary_district_type.present?
+        primary_label = format_district_label(@user.primary_district_type)
+        primary_line = "**Primary**: #{primary_label} #{@user.primary_district_code}"
+
+        # Add current supervisor for SF districts
+        if @user.primary_district_type == "sf_supervisor" && @user.primary_district_code.present?
+          supervisor_info = lookup_supervisor_info(@user.primary_district_code.to_i)
+          primary_line += " (Supervisor: #{supervisor_info[:supervisor]})" if supervisor_info
+        end
+        parts << primary_line
+      end
+
+      # All other districts
+      districts = @user.districts
+      districts.each do |key, value|
+        next if key == @user.primary_district_type  # Already shown as primary
+        next if value.blank?
+
+        label = format_district_label(key)
+        parts << "#{label}: #{value}"
+      end
+
+    elsif @user.supervisor_district.present?
+      # Legacy fallback for users with only supervisor_district
       supervisor_info = lookup_supervisor_info(@user.supervisor_district)
       if supervisor_info
         parts << "SF Supervisor District: #{@user.supervisor_district} - Current Supervisor: #{supervisor_info[:supervisor]}"
       else
         parts << "SF Supervisor District: #{@user.supervisor_district}"
-      end
-
-      # Include other districts if available
-      if @user.districts.present?
-        districts = @user.districts.symbolize_keys
-        parts << "CA Assembly District: #{districts[:assembly]}" if districts[:assembly]
-        parts << "CA State Senate District: #{districts[:senate]}" if districts[:senate]
-        parts << "US Congressional District: #{districts[:congressional]}" if districts[:congressional]
-        parts << "DCCC District: #{districts[:dccc]}" if districts[:dccc]
       end
     elsif @user.zip_code.present?
       parts << "ZIP code: #{@user.zip_code} (district not yet confirmed - ask for their address)"
@@ -386,6 +412,22 @@ class ChatResponderService
       else
         { id: tool_use[:id], name: tool_use[:name], result: "Unknown tool: #{tool_use[:name]}" }
       end
+    end
+  end
+
+  # Format district type into a human-readable label
+  def format_district_label(district_type)
+    case district_type
+    when "sf_supervisor" then "SF Supervisor District"
+    when "oakland_city_council" then "Oakland City Council District"
+    when "us_congress" then "US Congressional District"
+    when "us_senate" then "US Senate"
+    when /^(\w+)_assembly$/ then "#{$1.upcase} State Assembly"
+    when /^(\w+)_senate$/ then "#{$1.upcase} State Senate"
+    when /^(\w+)_county$/ then "#{$1.upcase} County"
+    when "local" then "Local District"
+    when "school_board" then "School Board"
+    else district_type.to_s.titleize
     end
   end
 

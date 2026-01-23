@@ -65,6 +65,29 @@ module Chat
       end
     end
 
+    # Lazy-load initial greeting for new conversations
+    def greeting
+      # Only generate if conversation is truly empty (prevent double-fetch)
+      if @conversation.chat_messages.exists?
+        head :no_content
+        return
+      end
+
+      ChatResponderService.generate_greeting(conversation: @conversation)
+      message = @conversation.chat_messages.last
+
+      respond_to do |format|
+        format.turbo_stream do
+          render turbo_stream: turbo_stream.append(
+            "messages_#{@conversation.id}",
+            partial: "chat/messages/message",
+            locals: { message: message }
+          )
+        end
+        format.html { redirect_to chat_conversation_path(@conversation) }
+      end
+    end
+
     # SSE streaming endpoint
     def stream
       user_message = params[:content]

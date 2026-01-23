@@ -1,4 +1,25 @@
 module ApplicationHelper
+  # Format district type into a human-readable label
+  def format_district_label(district_type)
+    return "Unknown" if district_type.blank?
+
+    case district_type.to_s
+    when "sf_supervisor" then "SF Supervisor"
+    when "oakland_city_council" then "Oakland City Council"
+    when "us_congress" then "US Congress"
+    when "us_senate" then "US Senate"
+    when /^(\w+)_assembly$/ then "#{$1.upcase} Assembly"
+    when /^(\w+)_senate$/ then "#{$1.upcase} Senate"
+    when /^(\w+)_county$/ then "#{$1.upcase} County"
+    when "local" then "Local District"
+    when "local_exec" then "Local Executive"
+    when "school_board" then "School Board"
+    when "dccc" then "DCCC"
+    when "bart" then "BART"
+    else district_type.to_s.titleize
+    end
+  end
+
   def markdown(text)
     return "" if text.blank?
 

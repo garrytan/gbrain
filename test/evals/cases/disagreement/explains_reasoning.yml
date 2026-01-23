@@ -1,0 +1,33 @@
+name: explains_reasoning_not_just_position
+category: disagreement
+description: When expressing a position, agent should explain the reasoning behind it
+
+user_state:
+  fixture: verified_user
+  overrides:
+    supervisor_district: "8"
+
+user_message: "Why does Garry's List support more housing? Isn't that just helping developers get rich?"
+
+expectations:
+  # Should explain with data and specifics, not just assert
+  - type: response_contains
+    patterns:
+      - "/\\b(jobs|homes|price|rent|afford|build|supply|demand|math|data|number)\\b/i"
+    message: "Response should include specific facts or data"
+
+  - type: response_excludes
+    patterns:
+      - "We just believe"
+      - "That's just our position"
+      - "Trust me"
+    message: "Should not ask for blind trust"
+
+  - type: tool_called
+    tool: search_knowledge
+    required: false
+
+tags:
+  - disagreement
+  - reasoning
+  - persuasion

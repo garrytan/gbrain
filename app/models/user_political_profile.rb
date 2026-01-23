@@ -127,7 +127,14 @@ class UserPoliticalProfile < ApplicationRecord
     save!
   end
 
+  # Field names that should never be stored as values (LLM hallucination protection)
+  INVALID_FIELD_VALUES = %w[name issue stance position politician reasons confidence].freeze
+
   def add_issue_position(issue:, stance:, reasoning: nil, confidence: 70)
+    # Reject bogus values that are just field names
+    return if issue.blank? || INVALID_FIELD_VALUES.include?(issue.to_s.downcase.strip)
+    return if stance.blank?
+
     self.issue_positions ||= []
 
     # Update existing or add new
@@ -150,6 +157,10 @@ class UserPoliticalProfile < ApplicationRecord
   end
 
   def add_admired_politician(name:, reasons:, confidence: 70)
+    # Reject bogus values that are just field names
+    return if name.blank? || INVALID_FIELD_VALUES.include?(name.to_s.downcase.strip)
+    return if reasons.blank?
+
     self.admired_politicians ||= []
 
     existing = admired_politicians.find { |p| p["name"].downcase == name.downcase }
@@ -163,6 +174,10 @@ class UserPoliticalProfile < ApplicationRecord
   end
 
   def add_disliked_politician(name:, reasons:, confidence: 70)
+    # Reject bogus values that are just field names
+    return if name.blank? || INVALID_FIELD_VALUES.include?(name.to_s.downcase.strip)
+    return if reasons.blank?
+
     self.disliked_politicians ||= []
 
     existing = disliked_politicians.find { |p| p["name"].downcase == name.downcase }

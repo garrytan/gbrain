@@ -1,0 +1,457 @@
+# frozen_string_literal: true
+
+require "yaml"
+require "json"
+require "digest"
+
+# EvalRunner orchestrates prompt evaluation tests
+# Loads YAML test cases, sets up user state, runs ChatResponderService,
+# and evaluates expectations against responses
+class EvalRunner
+  class EvalResult
+    attr_reader :name, :category, :passed, :failures, :response, :tool_calls, :duration
+
+    def initialize(name:, category:, passed:, failures: [], response: nil, tool_calls: [], duration: 0)
+      @name = name
+      @category = category
+      @passed = passed
+      @failures = failures
+      @response = response
+      @tool_calls = tool_calls
+      @duration = duration
+    end
+
+    def to_h
+      {
+        name: name,
+        category: category,
+        passed: passed,
+        failures: failures,
+        response_preview: response&.slice(0, 200),
+        tool_calls: tool_calls.map { |tc| { name: tc[:name], input: tc[:input] } },
+        duration_ms: (duration * 1000).round
+      }
+    end
+  end
+
+  class << self
+    def load_all_cases(base_path = nil)
+      base_path ||= Rails.root.join("test/evals/cases")
+      cases = []
+
+      Dir.glob("#{base_path}/**/*.yml").each do |file|
+        yaml = YAML.safe_load(File.read(file), permitted_classes: [Symbol])
+        yaml["file_path"] = file
+        yaml["category"] ||= File.dirname(file).split("/").last
+        cases << yaml
+      end
+
+      cases
+    end
+
+    def load_cases_by_category(category, base_path = nil)
+      load_all_cases(base_path).select { |c| c["category"] == category }
+    end
+
+    def load_case(file_path)
+      yaml = YAML.safe_load(File.read(file_path), permitted_classes: [Symbol])
+      yaml["file_path"] = file_path
+      yaml["category"] ||= File.dirname(file_path).split("/").last
+      yaml
+    end
+  end
+
+  def initialize(test_case, cache_enabled: false)
+    @test_case = test_case
+    @cache_enabled = cache_enabled
+    @cache_dir = Rails.root.join("test/evals/cache")
+  end
+
+  def run
+    start_time = Time.current
+
+    # Set up user from fixture + overrides
+    user = setup_user
+
+    # Create or retrieve conversation
+    conversation = user.chat_conversations.create!(title: "Eval: #{@test_case['name']}")
+
+    # Get response (with caching if enabled)
+    response_data = get_response(user, conversation)
+
+    # Evaluate expectations
+    failures = evaluate_expectations(response_data)
+
+    duration = Time.current - start_time
+
+    EvalResult.new(
+      name: @test_case["name"],
+      category: @test_case["category"],
+      passed: failures.empty?,
+      failures: failures,
+      response: response_data[:content],
+      tool_calls: response_data[:tool_calls],
+      duration: duration
+    )
+  end
+
+  private
+
+  def setup_user
+    fixture_name = @test_case.dig("user_state", "fixture") || "verified_user"
+    overrides = @test_case.dig("user_state", "overrides") || {}
+
+    # Load fixture user - in test environment, fixtures are already loaded
+    user = if defined?(ActiveSupport::TestCase)
+      User.find_by(email_address: fixture_email(fixture_name)) ||
+        create_user_from_fixture(fixture_name)
+    else
+      create_user_from_fixture(fixture_name)
+    end
+
+    # Apply overrides
+    overrides.each do |key, value|
+      if user.respond_to?("#{key}=")
+        user.send("#{key}=", value)
+      elsif user.political_profile&.respond_to?("#{key}=")
+        user.political_profile.send("#{key}=", value)
+      end
+    end
+
+    user.save! if user.changed?
+    user.political_profile&.save! if user.political_profile&.changed?
+
+    user
+  end
+
+  def fixture_email(fixture_name)
+    case fixture_name.to_s
+    when "verified_user" then "verified@example.com"
+    when "admin_user" then "admin@example.com"
+    when "regular_user" then "regular@example.com"
+    when "one" then "one@example.com"
+    when "two" then "two@example.com"
+    else "#{fixture_name}@example.com"
+    end
+  end
+
+  def create_user_from_fixture(fixture_name)
+    # For evals, we need fresh users with unique emails to avoid conflicts
+    timestamp = Time.current.to_i
+
+    attrs = case fixture_name.to_s
+    when "verified_user"
+      {
+        email_address: "eval_verified_#{timestamp}@example.com",
+        name: "Verified Eval User",
+        verification_status: "verified",
+        supervisor_district: "8",
+        address_1: "123 Main St",
+        city: "San Francisco",
+        state: "California",
+        password: "password123"
+      }
+    when "admin_user"
+      {
+        email_address: "eval_admin_#{timestamp}@example.com",
+        name: "Admin Eval User",
+        admin: true,
+        verification_status: "verified",
+        password: "password123"
+      }
+    when "regular_user"
+      {
+        email_address: "eval_regular_#{timestamp}@example.com",
+        name: "Regular Eval User",
+        verification_status: "unverified",
+        password: "password123"
+      }
+    else
+      {
+        email_address: "eval_test_#{timestamp}@example.com",
+        name: "Test Eval User",
+        password: "password123"
+      }
+    end
+
+    User.create!(attrs)
+  end
+
+  def get_response(user, conversation)
+    cache_key = generate_cache_key
+
+    if @cache_enabled && cached_response = read_cache(cache_key)
+      return cached_response
+    end
+
+    # Run the actual chat responder
+    service = ChatResponderService.new(
+      conversation: conversation,
+      user_message: @test_case["user_message"]
+    )
+
+    # Capture tool calls during execution by wrapping handle_tool_calls
+    tool_calls = []
+    original_handle = ChatResponderService.instance_method(:handle_tool_calls)
+
+    # Monkey-patch to capture tool calls (restored after)
+    ChatResponderService.define_method(:handle_tool_calls) do |tool_uses|
+      tool_uses = [tool_uses] unless tool_uses.is_a?(Array)
+      tool_uses.each do |tool_use|
+        tool_calls << { name: tool_use[:name], input: tool_use[:input] || {} }
+      end
+      original_handle.bind(self).call(tool_uses)
+    end
+
+    begin
+      result = service.call(stream: false)
+    ensure
+      # Restore original method
+      ChatResponderService.define_method(:handle_tool_calls, original_handle)
+    end
+
+    response_data = {
+      content: result[:content],
+      tool_calls: tool_calls,
+      metadata: result[:metadata]
+    }
+
+    write_cache(cache_key, response_data) if @cache_enabled
+
+    response_data
+  end
+
+  def generate_cache_key
+    input = {
+      name: @test_case["name"],
+      user_message: @test_case["user_message"],
+      user_state: @test_case["user_state"],
+      prompt_sha: prompt_sha
+    }
+    Digest::SHA256.hexdigest(input.to_json)[0..15]
+  end
+
+  def prompt_sha
+    prompt_path = Rails.root.join("config/system_prompts/garry_agent.txt")
+    return "no_prompt" unless File.exist?(prompt_path)
+    Digest::SHA256.file(prompt_path).hexdigest[0..7]
+  end
+
+  def read_cache(key)
+    cache_file = @cache_dir.join("#{key}.json")
+    return nil unless File.exist?(cache_file)
+
+    JSON.parse(File.read(cache_file), symbolize_names: true)
+  end
+
+  def write_cache(key, data)
+    FileUtils.mkdir_p(@cache_dir)
+    cache_file = @cache_dir.join("#{key}.json")
+    File.write(cache_file, JSON.pretty_generate(data))
+  end
+
+  def evaluate_expectations(response_data)
+    failures = []
+    expectations = @test_case["expectations"] || []
+
+    expectations.each do |expectation|
+      result = evaluate_expectation(expectation, response_data)
+      failures << result unless result.nil?
+    end
+
+    failures
+  end
+
+  def evaluate_expectation(expectation, response_data)
+    type = expectation["type"]
+
+    case type
+    when "tool_called"
+      evaluate_tool_called(expectation, response_data[:tool_calls])
+    when "tool_not_called"
+      evaluate_tool_not_called(expectation, response_data[:tool_calls])
+    when "response_contains"
+      evaluate_response_contains(expectation, response_data[:content])
+    when "response_excludes"
+      evaluate_response_excludes(expectation, response_data[:content])
+    when "voice_check"
+      evaluate_voice_check(expectation, response_data[:content])
+    when "question_quality"
+      evaluate_question_quality(expectation, response_data[:content])
+    else
+      { type: type, error: "Unknown expectation type: #{type}" }
+    end
+  end
+
+  def evaluate_tool_called(expectation, tool_calls)
+    tool_name = expectation["tool"]
+    required = expectation.fetch("required", true)
+
+    matching_call = tool_calls.find { |tc| tc[:name] == tool_name }
+
+    if matching_call.nil?
+      return nil unless required
+      return {
+        type: "tool_called",
+        tool: tool_name,
+        error: "Expected tool '#{tool_name}' to be called, but it was not",
+        actual_tools: tool_calls.map { |tc| tc[:name] }
+      }
+    end
+
+    # Check input_contains if specified
+    if expectation["input_contains"]
+      input_failures = check_input_contains(expectation["input_contains"], matching_call[:input])
+      return input_failures unless input_failures.nil?
+    end
+
+    nil # Success
+  end
+
+  def check_input_contains(expected, actual, path = "")
+    expected.each do |key, value|
+      actual_value = actual[key.to_s] || actual[key.to_sym]
+      current_path = path.empty? ? key.to_s : "#{path}.#{key}"
+
+      if actual_value.nil?
+        return {
+          type: "tool_called",
+          error: "Expected input to contain '#{current_path}', but it was missing",
+          expected: expected,
+          actual: actual
+        }
+      end
+
+      # Handle nested hash expectations
+      if value.is_a?(Hash) && actual_value.is_a?(Hash)
+        nested_result = check_input_contains(value, actual_value, current_path)
+        return nested_result if nested_result
+      elsif value.is_a?(String)
+        # String matching - check if actual contains expected
+        actual_str = actual_value.to_s.downcase
+        expected_str = value.downcase
+        unless actual_str.include?(expected_str)
+          return {
+            type: "tool_called",
+            error: "Expected input['#{current_path}'] to contain '#{value}'",
+            expected: value,
+            actual: actual_value
+          }
+        end
+      elsif actual_value != value
+        return {
+          type: "tool_called",
+          error: "Expected input['#{current_path}'] to equal #{value.inspect}",
+          expected: value,
+          actual: actual_value
+        }
+      end
+    end
+
+    nil
+  end
+
+  def evaluate_tool_not_called(expectation, tool_calls)
+    tool_name = expectation["tool"]
+    matching_call = tool_calls.find { |tc| tc[:name] == tool_name }
+
+    if matching_call
+      return {
+        type: "tool_not_called",
+        tool: tool_name,
+        error: "Expected tool '#{tool_name}' NOT to be called, but it was",
+        input: matching_call[:input]
+      }
+    end
+
+    nil
+  end
+
+  def evaluate_response_contains(expectation, content)
+    patterns = expectation["patterns"] || []
+
+    missing = patterns.reject do |pattern|
+      pattern_matches?(pattern, content)
+    end
+
+    return nil if missing.empty?
+
+    {
+      type: "response_contains",
+      error: expectation["message"] || "Response missing expected patterns",
+      missing_patterns: missing,
+      response_preview: content[0..500]
+    }
+  end
+
+  def evaluate_response_excludes(expectation, content)
+    patterns = expectation["patterns"] || []
+
+    found = patterns.select do |pattern|
+      pattern_matches?(pattern, content)
+    end
+
+    return nil if found.empty?
+
+    {
+      type: "response_excludes",
+      error: expectation["message"] || "Response contains forbidden patterns",
+      found_patterns: found,
+      response_preview: content[0..500]
+    }
+  end
+
+  def pattern_matches?(pattern, content)
+    if pattern.start_with?("/")
+      # Regex pattern - handle /pattern/ or /pattern/i syntax
+      if pattern.end_with?("/i")
+        regex_str = pattern[1..-3]
+        regex = Regexp.new(regex_str, Regexp::IGNORECASE)
+      elsif pattern.end_with?("/")
+        regex_str = pattern[1..-2]
+        regex = Regexp.new(regex_str, Regexp::IGNORECASE)
+      else
+        # Malformed pattern, try to use as-is
+        regex = Regexp.new(pattern[1..], Regexp::IGNORECASE)
+      end
+      content.match?(regex)
+    else
+      # Plain text (case insensitive)
+      content.downcase.include?(pattern.downcase)
+    end
+  rescue RegexpError => e
+    Rails.logger.error("Invalid regex pattern '#{pattern}': #{e.message}")
+    false
+  end
+
+  def evaluate_voice_check(expectation, content)
+    require_relative "judges/voice_judge"
+
+    judge = VoiceJudge.new
+    result = judge.evaluate(content, expectation["criteria"] || {})
+
+    return nil if result[:passed]
+
+    {
+      type: "voice_check",
+      error: "Voice check failed",
+      details: result[:failures],
+      scores: result[:scores]
+    }
+  end
+
+  def evaluate_question_quality(expectation, content)
+    require_relative "judges/voice_judge"
+
+    judge = VoiceJudge.new
+    result = judge.evaluate_question_quality(content, expectation["criteria"] || {})
+
+    return nil if result[:passed]
+
+    {
+      type: "question_quality",
+      error: "Question quality check failed",
+      details: result[:failures]
+    }
+  end
+end

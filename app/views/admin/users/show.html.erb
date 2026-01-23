@@ -1,300 +1,420 @@
-<div class="flex justify-between items-center mb-6">
-  <h1 class="text-2xl font-bold text-gray-900">User Details</h1>
-  <div class="flex space-x-2">
-    <% unless @user.admin? %>
-      <%= button_to "Impersonate", impersonate_admin_user_path(@user), method: :post, class: "bg-amber-600 hover:bg-amber-700 text-white px-4 py-2 rounded-md text-sm font-medium" %>
-    <% end %>
-    <%= link_to "Edit", edit_admin_user_path(@user), class: "bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-md text-sm font-medium" %>
-    <% if @user.verified? %>
-      <%= button_to "Revoke Verification", unverify_admin_user_path(@user), method: :post, class: "bg-red-600 hover:bg-red-700 text-white px-4 py-2 rounded-md text-sm font-medium", data: { turbo_confirm: "Are you sure you want to revoke this user's verification?" } %>
-    <% else %>
-      <%= button_to "Verify Manually", verify_admin_user_path(@user), method: :post, class: "bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded-md text-sm font-medium" %>
-    <% end %>
-  </div>
-</div>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Fraunces:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600&display=swap');
 
-<%# AI-Generated Summary (lazy loaded) %>
-<%= turbo_frame_tag "user_summary", src: summary_admin_user_path(@user), loading: :lazy do %>
-  <div class="bg-gradient-to-r from-indigo-50 to-purple-50 rounded-lg shadow-sm border border-indigo-200 p-6 mb-6">
-    <div class="flex items-start gap-3">
-      <div class="flex-shrink-0">
-        <svg class="w-6 h-6 text-indigo-400 animate-pulse" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z"/>
-        </svg>
-      </div>
-      <div>
-        <h2 class="text-lg font-semibold text-indigo-900 mb-2">AI Summary</h2>
-        <div class="text-sm text-indigo-600">Generating summary...</div>
-      </div>
+  .admin-panel {
+    --bridge: #B04A32;
+    --bridge-dark: #8A3A28;
+    --fog: #E2DFDA;
+    --fog-dark: #C9C5C0;
+    --water: #9E9A94;
+    --earth-dark: #2F2C27;
+    --earth-mid: #4A4840;
+    --hills: #7A7570;
+    background: var(--fog);
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--earth-mid);
+  }
+  .admin-panel h1, .admin-panel h2, .admin-panel h3 {
+    font-family: 'Fraunces', Georgia, serif;
+    color: var(--earth-dark);
+  }
+  .admin-panel .card {
+    background: white;
+    border: 1px solid var(--fog-dark);
+    border-radius: 6px;
+    padding: 16px;
+    margin-bottom: 10px;
+  }
+  .admin-panel .text-primary { color: var(--earth-dark); }
+  .admin-panel .text-muted { color: var(--hills); }
+  .admin-panel .text-light { color: var(--water); }
+  .admin-panel .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 500;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: all 0.15s;
+    line-height: 1.4;
+  }
+  .admin-panel .btn-primary { background: var(--bridge); color: white; border-color: var(--bridge); }
+  .admin-panel .btn-primary:hover { background: var(--bridge-dark); border-color: var(--bridge-dark); }
+  .admin-panel .btn-secondary { background: var(--earth-mid); color: white; border-color: var(--earth-mid); }
+  .admin-panel .btn-secondary:hover { background: var(--earth-dark); border-color: var(--earth-dark); }
+  .admin-panel .btn-success { background: #2E7D32; color: white; border-color: #2E7D32; }
+  .admin-panel .btn-success:hover { background: #1B5E20; border-color: #1B5E20; }
+  .admin-panel .btn-danger-outline { background: white; color: #C62828; border-color: var(--fog-dark); }
+  .admin-panel .btn-danger-outline:hover { background: #FFEBEE; }
+  .admin-panel .badge {
+    display: inline-block;
+    padding: 3px 8px;
+    font-size: 11px;
+    font-weight: 500;
+    border-radius: 3px;
+  }
+  .admin-panel .badge-success { background: #E8F5E9; color: #2E7D32; }
+  .admin-panel .badge-warning { background: #FFF3E0; color: #E65100; }
+  .admin-panel .badge-info { background: #E3F2FD; color: #1565C0; }
+  .admin-panel .badge-danger { background: #FFEBEE; color: #C62828; }
+  .admin-panel .badge-neutral { background: var(--fog); color: var(--earth-mid); }
+  .admin-panel .badge-purple { background: #F3E5F5; color: #7B1FA2; }
+  .admin-panel .badge-blue { background: #E3F2FD; color: #1565C0; }
+  .admin-panel .row {
+    display: flex;
+    align-items: center;
+    padding: 6px 0;
+    gap: 12px;
+  }
+  .admin-panel .row-label { color: var(--hills); flex-shrink: 0; width: 70px; }
+  .admin-panel .row-value { color: var(--earth-dark); }
+  .admin-panel .chiclet {
+    background: var(--fog);
+    padding: 8px 12px;
+    border-radius: 4px;
+    margin-bottom: 5px;
+  }
+  .admin-panel .chiclet:last-child { margin-bottom: 0; }
+</style>
+
+<div class="admin-panel min-h-screen p-6">
+  <%# Header %>
+  <div class="flex justify-between items-center mb-4">
+    <h1 class="text-xl font-semibold">User Details</h1>
+    <div class="flex items-center gap-2">
+      <% unless @user.admin? %>
+        <%= button_to "Impersonate", impersonate_admin_user_path(@user), method: :post, class: "btn btn-primary" %>
+      <% end %>
+      <%= link_to "Edit", edit_admin_user_path(@user), class: "btn btn-secondary" %>
+      <% if @user.verified? %>
+        <%= button_to "Revoke", unverify_admin_user_path(@user), method: :post, class: "btn btn-danger-outline", data: { turbo_confirm: "Revoke verification?" } %>
+      <% else %>
+        <%= button_to "Verify", verify_admin_user_path(@user), method: :post, class: "btn btn-success" %>
+      <% end %>
     </div>
   </div>
-<% end %>
 
-<div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-  <div class="lg:col-span-2 space-y-6">
-    <%# User Information %>
-    <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-6">
-      <h2 class="text-lg font-semibold text-gray-900 mb-4">User Information</h2>
-      <dl class="grid grid-cols-2 gap-4">
-        <div>
-          <dt class="text-sm text-gray-500">Name</dt>
-          <dd class="font-medium text-gray-900"><%= @user.name || "Not set" %></dd>
+  <%# AI Summary %>
+  <%= turbo_frame_tag "user_summary", src: summary_admin_user_path(@user), loading: :lazy do %>
+    <div class="card">
+      <h2 class="text-sm font-semibold mb-2">AI Summary</h2>
+      <p class="text-muted text-xs">Loading...</p>
+    </div>
+  <% end %>
+
+  <div class="grid grid-cols-1 lg:grid-cols-3 gap-3">
+    <div class="lg:col-span-2">
+
+      <%# User Information - Two columns %>
+      <div class="card">
+        <h2 class="text-sm font-semibold mb-3">User Information</h2>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0 32px;">
+          <div>
+            <div class="row">
+              <span class="row-label">Name</span>
+              <span class="row-value font-medium"><%= @user.name || "—" %></span>
+            </div>
+            <div class="row">
+              <span class="row-label">Email</span>
+              <span class="row-value" style="word-break: break-all;"><%= @user.email_address %></span>
+            </div>
+            <div class="row">
+              <span class="row-label">Status</span>
+              <span class="row-value">
+                <% if @user.verification_status == "verified" %>
+                  <span class="badge badge-success">Verified</span>
+                <% elsif @user.verification_status == "pending_review" %>
+                  <span class="badge badge-warning">Pending</span>
+                <% else %>
+                  <span class="badge badge-neutral">Unverified</span>
+                <% end %>
+              </span>
+            </div>
+            <div class="row">
+              <span class="row-label">Role</span>
+              <span class="row-value"><%= @user.admin? ? "Admin" : "Member" %></span>
+            </div>
+          </div>
+          <div>
+            <div class="row">
+              <span class="row-label">Provider</span>
+              <span class="row-value"><%= @user.provider&.titleize || "Email" %></span>
+            </div>
+            <div class="row">
+              <span class="row-label">Joined</span>
+              <span class="row-value"><%= @user.created_at.strftime("%d %b %Y") %></span>
+            </div>
+            <div class="row">
+              <span class="row-label">ID</span>
+              <span class="row-value text-light font-mono text-xs"><%= @user.id %></span>
+            </div>
+          </div>
         </div>
-        <div>
-          <dt class="text-sm text-gray-500">Email</dt>
-          <dd class="font-medium text-gray-900"><%= @user.email_address %></dd>
-        </div>
-        <div>
-          <dt class="text-sm text-gray-500">Status</dt>
-          <dd>
-            <% case @user.verification_status %>
-            <% when "verified" %>
-              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-green-100 text-green-800">Verified</span>
-            <% when "pending_review" %>
-              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-yellow-100 text-yellow-800">Pending Review</span>
-            <% else %>
-              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-800">Unverified</span>
+      </div>
+
+      <%# Location & Districts %>
+      <div class="card">
+        <h2 class="text-sm font-semibold mb-3">Location & Districts</h2>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0 32px;">
+          <div>
+            <div class="row">
+              <span class="row-label">Address</span>
+              <span class="row-value">
+                <% if @user.address_1.present? %>
+                  <%= @user.address_1 %><%= ", #{@user.address_2}" if @user.address_2.present? %>
+                <% else %>
+                  <span class="text-light">—</span>
+                <% end %>
+              </span>
+            </div>
+            <% if @user.city.present? %>
+              <div class="row">
+                <span class="row-label">City/State</span>
+                <span class="row-value"><%= [@user.city, @user.state].compact.join(", ") %></span>
+              </div>
             <% end %>
-          </dd>
+            <% if @user.county.present? %>
+              <div class="row">
+                <span class="row-label">County</span>
+                <span class="row-value"><%= @user.county %></span>
+              </div>
+            <% end %>
+            <% if @user.latitude && @user.longitude %>
+              <div class="row">
+                <span class="row-label">Coords</span>
+                <span class="row-value text-light font-mono text-xs"><%= "%.4f" % @user.latitude %>, <%= "%.4f" % @user.longitude %></span>
+              </div>
+            <% end %>
+          </div>
+          <div>
+            <% if @user.primary_district_type.present? %>
+              <div class="row">
+                <span class="row-label">Primary</span>
+                <span class="row-value"><span class="badge badge-info"><%= format_district_label(@user.primary_district_type) %> <%= @user.primary_district_code %></span></span>
+              </div>
+            <% end %>
+            <% if @user.districts.present? && @user.districts.any? %>
+              <% @user.districts.each do |key, value| %>
+                <% next if value.blank? %>
+                <div class="row">
+                  <span class="row-label"><%= format_district_label(key) %></span>
+                  <span class="row-value font-mono text-xs"><%= value %></span>
+                </div>
+              <% end %>
+            <% elsif @user.supervisor_district.present? %>
+              <div class="row">
+                <span class="row-label">SF Supervisor</span>
+                <span class="row-value font-mono"><%= @user.supervisor_district %></span>
+              </div>
+            <% else %>
+              <div class="py-2 text-light">No districts</div>
+            <% end %>
+          </div>
         </div>
-        <div>
-          <dt class="text-sm text-gray-500">Role</dt>
-          <dd class="font-medium text-gray-900"><%= @user.admin? ? "Admin" : "Member" %></dd>
-        </div>
-        <div>
-          <dt class="text-sm text-gray-500">Auth Provider</dt>
-          <dd class="font-medium text-gray-900"><%= @user.provider&.titleize || "Email" %></dd>
-        </div>
-        <div>
-          <dt class="text-sm text-gray-500">Joined</dt>
-          <dd class="font-medium text-gray-900"><%= @user.created_at.strftime("%B %d, %Y") %></dd>
-        </div>
-        <div>
-          <dt class="text-sm text-gray-500">District</dt>
-          <dd class="font-medium text-gray-900"><%= @user.supervisor_district || "Unknown" %></dd>
-        </div>
-        <div>
-          <dt class="text-sm text-gray-500">User ID</dt>
-          <dd class="font-medium text-gray-500 font-mono text-xs"><%= @user.id %></dd>
-        </div>
-      </dl>
-    </div>
+        <% if @user.location_history.present? && @user.location_history.any? %>
+          <details class="mt-3">
+            <summary class="text-muted text-xs cursor-pointer">Location History (<%= @user.location_history.count %>)</summary>
+            <div class="mt-2">
+              <% @user.location_history.each do |entry| %>
+                <div class="chiclet flex justify-between text-xs">
+                  <span><%= entry["address"] || "—" %> <span class="text-light">(<%= entry["reason"]&.humanize %>)</span></span>
+                  <span class="text-light"><%= entry["effective_date"] %></span>
+                </div>
+              <% end %>
+            </div>
+          </details>
+        <% end %>
+      </div>
 
-    <%# Political Profile %>
-    <% if @political_profile.present? %>
-      <div class="bg-white rounded-lg shadow-sm border border-gray-200">
-        <div class="px-6 py-4 border-b border-gray-200 flex justify-between items-center">
-          <h2 class="text-lg font-semibold text-gray-900">Political Profile</h2>
-          <span class="text-sm text-gray-500">Completeness: <%= @political_profile.completeness_score %>%</span>
-        </div>
-        <div class="px-6 py-4 space-y-4">
-          <% if @political_profile.political_origin_story.present? %>
-            <div>
-              <dt class="text-sm font-medium text-gray-500">Political Origin Story</dt>
-              <dd class="mt-1 text-gray-900"><%= @political_profile.political_origin_story %></dd>
-            </div>
-          <% end %>
-          <% if @political_profile.garrys_list_motivation.present? %>
-            <div>
-              <dt class="text-sm font-medium text-gray-500">Why They Joined Garry's List</dt>
-              <dd class="mt-1 text-gray-900"><%= @political_profile.garrys_list_motivation %></dd>
-            </div>
-          <% end %>
-          <% if @political_profile.political_goals.present? %>
-            <div>
-              <dt class="text-sm font-medium text-gray-500">Political Goals</dt>
-              <dd class="mt-1 text-gray-900"><%= @political_profile.political_goals %></dd>
-            </div>
-          <% end %>
+      <%# Political Profile %>
+      <% if @political_profile.present? %>
+        <div class="card">
+          <div class="flex justify-between items-center mb-3">
+            <h2 class="text-sm font-semibold">Political Profile</h2>
+            <span class="text-xs text-light"><%= @political_profile.completeness_score %>%</span>
+          </div>
+          <div class="space-y-3">
+            <% if @political_profile.political_origin_story.present? %>
+              <div>
+                <div class="text-muted text-xs mb-1">Origin Story</div>
+                <div><%= @political_profile.political_origin_story %></div>
+              </div>
+            <% end %>
+            <% if @political_profile.garrys_list_motivation.present? %>
+              <div>
+                <div class="text-muted text-xs mb-1">Why Garry's List</div>
+                <div><%= @political_profile.garrys_list_motivation %></div>
+              </div>
+            <% end %>
+            <% if @political_profile.political_goals.present? %>
+              <div>
+                <div class="text-muted text-xs mb-1">Political Goals</div>
+                <div><%= @political_profile.political_goals %></div>
+              </div>
+            <% end %>
+          </div>
           <% if @political_profile.issue_positions.present? && @political_profile.issue_positions.any? %>
-            <div>
-              <dt class="text-sm font-medium text-gray-500 mb-2">Issue Positions</dt>
-              <dd class="space-y-2">
+            <div class="mt-4">
+              <div class="text-muted text-xs mb-2">Issue Positions</div>
+              <div>
                 <% @political_profile.issue_positions.each do |position| %>
-                  <div class="bg-gray-50 rounded p-3">
-                    <div class="font-medium text-gray-900"><%= position['issue'] %></div>
-                    <div class="text-sm text-gray-700"><%= position['stance'] %></div>
+                  <div class="chiclet">
+                    <span class="font-medium text-primary"><%= position['issue'] %></span> — <%= position['stance'] %>
                     <% if position['reasoning'].present? %>
-                      <div class="text-xs text-gray-500 mt-1"><%= position['reasoning'] %></div>
+                      <div class="text-muted text-xs mt-1"><%= position['reasoning'] %></div>
                     <% end %>
                   </div>
                 <% end %>
-              </dd>
+              </div>
             </div>
           <% end %>
           <% if @political_profile.admired_politicians.present? && @political_profile.admired_politicians.any? %>
-            <div>
-              <dt class="text-sm font-medium text-gray-500 mb-2">Politicians They Admire</dt>
-              <dd class="flex flex-wrap gap-2">
+            <div class="mt-4">
+              <span class="text-muted text-xs">Admired:</span>
+              <span class="ml-1">
                 <% @political_profile.admired_politicians.each do |pol| %>
-                  <span class="inline-flex items-center px-3 py-1 rounded-full text-sm bg-green-100 text-green-800" title="<%= pol['reasons'] %>">
-                    <%= pol['name'] %>
-                  </span>
+                  <span class="badge badge-success mr-1" title="<%= pol['reasons'] %>"><%= pol['name'] %></span>
                 <% end %>
-              </dd>
+              </span>
             </div>
           <% end %>
           <% if @political_profile.disliked_politicians.present? && @political_profile.disliked_politicians.any? %>
-            <div>
-              <dt class="text-sm font-medium text-gray-500 mb-2">Politicians They Dislike</dt>
-              <dd class="flex flex-wrap gap-2">
+            <div class="mt-2">
+              <span class="text-muted text-xs">Disliked:</span>
+              <span class="ml-1">
                 <% @political_profile.disliked_politicians.each do |pol| %>
-                  <span class="inline-flex items-center px-3 py-1 rounded-full text-sm bg-red-100 text-red-800" title="<%= pol['reasons'] %>">
-                    <%= pol['name'] %>
-                  </span>
+                  <span class="badge badge-danger mr-1" title="<%= pol['reasons'] %>"><%= pol['name'] %></span>
                 <% end %>
-              </dd>
+              </span>
             </div>
           <% end %>
         </div>
-      </div>
-    <% end %>
+      <% end %>
 
-    <%# Chat Conversations %>
-    <div class="bg-white rounded-lg shadow-sm border border-gray-200">
-      <div class="px-6 py-4 border-b border-gray-200 flex justify-between items-center">
-        <h2 class="text-lg font-semibold text-gray-900">Chat Conversations</h2>
-        <span class="text-sm text-gray-500"><%= @conversations.count %> conversations, <%= @total_messages %> messages</span>
-      </div>
-      <% if @conversations.empty? %>
-        <div class="px-6 py-8 text-center text-gray-500">No chat conversations yet</div>
-      <% else %>
-        <div class="divide-y divide-gray-200 max-h-[600px] overflow-y-auto">
-          <% @conversations.each do |conv| %>
-            <details class="group">
-              <summary class="px-6 py-4 cursor-pointer hover:bg-gray-50 flex items-center justify-between <%= 'bg-red-50' if conv.user_deleted? %>">
-                <div>
-                  <div class="font-medium text-gray-900">
-                    <%= conv.title || "Untitled Conversation" %>
-                    <% if conv.user_deleted? %>
-                      <span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-red-100 text-red-800 ml-2">User Deleted</span>
-                    <% end %>
-                  </div>
-                  <div class="text-sm text-gray-500">
-                    <%= conv.chat_messages.count %> messages
-                    &middot;
-                    <%= conv.created_at.strftime("%b %d, %Y %l:%M %p") %>
-                    <% if conv.user_deleted? %>
-                      &middot;
-                      <span class="text-red-600">deleted <%= conv.user_deleted_at.strftime("%b %d") %></span>
-                    <% end %>
-                  </div>
-                </div>
-                <svg class="w-5 h-5 text-gray-400 group-open:rotate-180 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/>
-                </svg>
-              </summary>
-              <div class="px-6 pb-4 bg-gray-50">
-                <div class="space-y-3 max-h-96 overflow-y-auto">
+      <%# Conversations %>
+      <div class="card">
+        <div class="flex justify-between items-center mb-3">
+          <h2 class="text-sm font-semibold">Conversations</h2>
+          <span class="text-xs text-light"><%= @conversations.count %> / <%= @total_messages %> msgs</span>
+        </div>
+        <% if @conversations.empty? %>
+          <p class="text-light">No conversations yet</p>
+        <% else %>
+          <div class="max-h-72 overflow-y-auto">
+            <% @conversations.each do |conv| %>
+              <details class="chiclet <%= 'bg-red-50' if conv.user_deleted? %>">
+                <summary class="flex justify-between items-center cursor-pointer">
+                  <span>
+                    <span class="font-medium"><%= conv.title || "Untitled" %></span>
+                    <% if conv.user_deleted? %><span class="badge badge-danger ml-2">deleted</span><% end %>
+                    <span class="text-light text-xs ml-2">(<%= conv.chat_messages.count %>)</span>
+                  </span>
+                  <span class="text-light text-xs"><%= conv.created_at.strftime("%d %b") %></span>
+                </summary>
+                <div class="mt-2 max-h-48 overflow-y-auto">
                   <% conv.chat_messages.by_created.each do |msg| %>
-                    <div class="<%= msg.role == 'user' ? 'ml-8' : 'mr-8' %>">
-                      <div class="text-xs font-medium <%= msg.role == 'user' ? 'text-blue-600' : 'text-gray-600' %> mb-1">
-                        <%= msg.role == 'user' ? 'User' : 'Agent' %>
-                        <span class="text-gray-400 font-normal ml-2"><%= msg.created_at.strftime("%l:%M %p") %></span>
+                    <div class="py-2 px-3 rounded text-xs mb-1 <%= msg.role == 'user' ? 'ml-4 bg-blue-50' : 'bg-white' %>">
+                      <div class="flex justify-between mb-1">
+                        <span class="font-medium" style="color: <%= msg.role == 'user' ? '#1565C0' : 'var(--hills)' %>;"><%= msg.role == 'user' ? 'User' : 'Agent' %></span>
+                        <span class="text-light"><%= msg.created_at.strftime("%H:%M") %></span>
                       </div>
-                      <div class="text-sm text-gray-800 bg-white rounded p-3 border <%= msg.role == 'user' ? 'border-blue-200' : 'border-gray-200' %>">
-                        <%= simple_format(msg.content.truncate(500)) %>
-                      </div>
+                      <div><%= msg.content.truncate(200) %></div>
                     </div>
                   <% end %>
                 </div>
+              </details>
+            <% end %>
+          </div>
+        <% end %>
+      </div>
+
+      <%# Receipts %>
+      <div class="card">
+        <h2 class="text-sm font-semibold mb-3">Donation Receipts</h2>
+        <% if @donation_receipts.empty? %>
+          <p class="text-light">No receipts uploaded</p>
+        <% else %>
+          <div>
+            <% @donation_receipts.each do |receipt| %>
+              <div class="chiclet flex justify-between items-center">
+                <div>
+                  <span class="font-medium"><%= receipt.organization_name %></span>
+                  <span class="text-light text-xs ml-2">$<%= number_with_delimiter(receipt.amount_cents / 100.0) %> · <%= receipt.donation_date.strftime("%d %b %Y") %></span>
+                </div>
+                <% if receipt.status == "pending" %>
+                  <span class="badge badge-warning">Pending</span>
+                <% elsif receipt.status == "approved" %>
+                  <span class="badge badge-success">Approved</span>
+                <% elsif receipt.status == "rejected" %>
+                  <span class="badge badge-danger">Rejected</span>
+                <% end %>
               </div>
-            </details>
-          <% end %>
-        </div>
-      <% end %>
+            <% end %>
+          </div>
+        <% end %>
+      </div>
     </div>
 
-    <%# Donation Receipts %>
-    <div class="bg-white rounded-lg shadow-sm border border-gray-200">
-      <div class="px-6 py-4 border-b border-gray-200">
-        <h2 class="text-lg font-semibold text-gray-900">Donation Receipts</h2>
-      </div>
-      <% if @donation_receipts.empty? %>
-        <div class="px-6 py-8 text-center text-gray-500">No donation receipts submitted</div>
-      <% else %>
-        <div class="divide-y divide-gray-200">
-          <% @donation_receipts.each do |receipt| %>
-            <div class="px-6 py-4 flex items-center justify-between">
+    <%# Sidebar %>
+    <div>
+      <%# Memories - no horizontal rules %>
+      <div class="card">
+        <div class="flex justify-between items-center mb-3">
+          <h2 class="text-sm font-semibold">Memories</h2>
+          <span class="badge badge-neutral"><%= @memories.count %></span>
+        </div>
+        <% if @memories.empty? %>
+          <p class="text-light">No memories stored</p>
+        <% else %>
+          <div class="space-y-4 max-h-[500px] overflow-y-auto">
+            <% @memories.each do |memory| %>
               <div>
-                <div class="font-medium text-gray-900"><%= receipt.organization_name %></div>
-                <div class="text-sm text-gray-500">$<%= number_with_delimiter(receipt.amount_cents / 100.0) %> on <%= receipt.donation_date.strftime("%B %d, %Y") %></div>
+                <div class="flex justify-between items-center mb-1">
+                  <% badge_class = case memory.memory_type
+                     when 'insight' then 'badge-purple'
+                     when 'preference' then 'badge-blue'
+                     when 'fact' then 'badge-success'
+                     when 'correction' then 'badge-warning'
+                     else 'badge-neutral'
+                     end %>
+                  <span class="badge <%= badge_class %>"><%= memory.memory_type %></span>
+                  <span class="text-light text-xs"><%= memory.confidence %>%</span>
+                </div>
+                <div class="mb-1"><%= memory.content %></div>
+                <div class="text-light text-xs">
+                  <%= memory.created_at.strftime("%d %b") %>
+                  <% if memory.category.present? %> · <%= memory.category %><% end %>
+                  <% if memory.reinforcement_count > 1 %> · ×<%= memory.reinforcement_count %><% end %>
+                </div>
               </div>
-              <% case receipt.status %>
-              <% when "pending" %>
-                <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-yellow-100 text-yellow-800">Pending</span>
-              <% when "approved" %>
-                <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-green-100 text-green-800">Approved</span>
-              <% when "rejected" %>
-                <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-red-100 text-red-800">Rejected</span>
-              <% end %>
-            </div>
-          <% end %>
-        </div>
-      <% end %>
-    </div>
-  </div>
-
-  <div class="space-y-6">
-    <%# User Memories %>
-    <div class="bg-white rounded-lg shadow-sm border border-gray-200">
-      <div class="px-6 py-4 border-b border-gray-200">
-        <h2 class="text-lg font-semibold text-gray-900">Memories (<%= @memories.count %>)</h2>
+            <% end %>
+          </div>
+        <% end %>
       </div>
-      <% if @memories.empty? %>
-        <div class="px-6 py-8 text-center text-gray-500">No memories stored</div>
-      <% else %>
-        <div class="divide-y divide-gray-200 max-h-96 overflow-y-auto">
-          <% @memories.each do |memory| %>
-            <div class="px-6 py-3">
-              <div class="flex items-center gap-2 mb-1">
-                <% memory_class = case memory.memory_type
-                   when 'insight' then 'bg-purple-100 text-purple-800'
-                   when 'preference' then 'bg-blue-100 text-blue-800'
-                   when 'fact' then 'bg-green-100 text-green-800'
-                   when 'correction' then 'bg-orange-100 text-orange-800'
-                   else 'bg-gray-100 text-gray-800'
-                   end %>
-                <span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium <%= memory_class %>">
-                  <%= memory.memory_type %>
-                </span>
-                <% if memory.category.present? %>
-                  <span class="text-xs text-gray-500"><%= memory.category %></span>
-                <% end %>
-                <span class="text-xs text-gray-400 ml-auto"><%= memory.confidence %>%</span>
-              </div>
-              <p class="text-sm text-gray-900"><%= memory.content %></p>
-              <div class="text-xs text-gray-400 mt-1">
-                <%= memory.created_at.strftime("%b %d") %>
-                <% if memory.reinforcement_count > 1 %>
-                  &middot; reinforced <%= memory.reinforcement_count %> times
-                <% end %>
-              </div>
-            </div>
-          <% end %>
-        </div>
-      <% end %>
-    </div>
 
-    <%# Recent Comments %>
-    <div class="bg-white rounded-lg shadow-sm border border-gray-200">
-      <div class="px-6 py-4 border-b border-gray-200">
-        <h2 class="text-lg font-semibold text-gray-900">Recent Comments</h2>
+      <%# Comments - no horizontal rules %>
+      <div class="card">
+        <h2 class="text-sm font-semibold mb-3">Recent Comments</h2>
+        <% if @recent_comments.empty? %>
+          <p class="text-light">No comments yet</p>
+        <% else %>
+          <div class="space-y-3">
+            <% @recent_comments.each do |comment| %>
+              <div>
+                <div class="mb-1"><%= comment.body.truncate(100) %></div>
+                <div class="text-xs text-muted">
+                  on <%= link_to comment.post.title.truncate(30), post_path(comment.post), style: "color: var(--bridge);" %>
+                </div>
+              </div>
+            <% end %>
+          </div>
+        <% end %>
       </div>
-      <% if @recent_comments.empty? %>
-        <div class="px-6 py-8 text-center text-gray-500">No comments yet</div>
-      <% else %>
-        <div class="divide-y divide-gray-200">
-          <% @recent_comments.each do |comment| %>
-            <div class="px-6 py-4">
-              <p class="text-sm text-gray-900 line-clamp-2"><%= comment.body.truncate(100) %></p>
-              <p class="text-xs text-gray-500 mt-1">
-                on <%= link_to comment.post.title, post_path(comment.post), class: "text-blue-600 hover:text-blue-800" %>
-              </p>
-            </div>
-          <% end %>
-        </div>
-      <% end %>
     </div>
   </div>
 </div>

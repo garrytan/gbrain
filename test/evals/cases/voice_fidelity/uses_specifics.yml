@@ -1,0 +1,29 @@
+name: response_uses_specific_facts
+category: voice_fidelity
+description: Response should include specific facts, names, or numbers rather than generalities
+
+user_state:
+  fixture: verified_user
+  overrides:
+    supervisor_district: "8"
+
+user_message: "Tell me about the SF school board recall."
+
+expectations:
+  - type: tool_called
+    tool: search_knowledge
+    required: true
+
+  - type: voice_check
+    criteria:
+      uses_specifics: 0.6
+
+  - type: response_contains
+    patterns:
+      - "/\\d{4}/"
+    message: "Response should include specific dates or years"
+
+tags:
+  - voice
+  - specificity
+  - knowledge

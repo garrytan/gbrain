@@ -1,4 +1,4 @@
-<div class="flex h-full overflow-hidden" data-controller="chat" data-chat-conversation-id-value="<%= @conversation.id %>">
+<div class="flex h-full overflow-hidden" data-controller="chat" data-chat-conversation-id-value="<%= @conversation.id %>" data-chat-needs-greeting-value="<%= @needs_greeting ? 'true' : 'false' %>">
   <!-- Sidebar - fixed width, internal scroll -->
   <div class="w-64 bg-fog border-r border-fog-dark flex flex-col flex-shrink-0">
     <div class="p-4 border-b border-fog-dark flex-shrink-0">
@@ -46,8 +46,8 @@
         <%= render partial: "chat/messages/message", locals: { message: message } %>
       <% end %>
 
-      <!-- Loading indicator -->
-      <div id="loading" class="hidden" data-chat-target="loading">
+      <!-- Loading indicator - visible by default when greeting needs to load -->
+      <div id="loading" class="<%= @needs_greeting ? '' : 'hidden' %>" data-chat-target="loading">
         <div class="flex gap-3">
           <div class="w-8 h-8 bg-earth-dark rounded-full flex items-center justify-center flex-shrink-0">
             <svg class="w-4 h-4 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">

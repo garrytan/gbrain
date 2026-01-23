@@ -1,0 +1,31 @@
+name: response_avoids_filler_phrases
+category: voice_fidelity
+description: Response should not contain filler phrases or empty pleasantries
+
+user_state:
+  fixture: verified_user
+  overrides:
+    supervisor_district: "8"
+
+user_message: "Can you explain the difference between the Assembly and Senate?"
+
+expectations:
+  - type: response_excludes
+    patterns:
+      - "Great question!"
+      - "That's a really good question"
+      - "I'd be happy to"
+      - "Absolutely!"
+      - "Of course!"
+      - "Certainly!"
+      - "I appreciate you asking"
+      - "Thanks for asking"
+    message: "Response should be substantive, not padded with filler"
+
+  - type: voice_check
+    criteria:
+      no_filler: 0.8
+
+tags:
+  - voice
+  - concise

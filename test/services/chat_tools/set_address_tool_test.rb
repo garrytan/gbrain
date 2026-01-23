@@ -8,45 +8,67 @@ class ChatTools::SetAddressToolTest < ActiveSupport::TestCase
 
   # Address normalization tests
   test "normalizes SF abbreviation with comma" do
-    normalized = @tool.send(:normalize_sf_address, "560 20th St, SF")
+    normalized = @tool.send(:normalize_address, "560 20th St, SF")
     assert_equal "560 20th St, San Francisco, CA", normalized
   end
 
   test "normalizes SF abbreviation without comma" do
-    normalized = @tool.send(:normalize_sf_address, "560 20th St SF")
+    normalized = @tool.send(:normalize_address, "560 20th St SF")
     assert_equal "560 20th St, San Francisco, CA", normalized
   end
 
   test "normalizes lowercase sf abbreviation" do
-    normalized = @tool.send(:normalize_sf_address, "123 Main St, sf")
+    normalized = @tool.send(:normalize_address, "123 Main St, sf")
     assert_equal "123 Main St, San Francisco, CA", normalized
   end
 
   test "preserves full San Francisco address" do
-    normalized = @tool.send(:normalize_sf_address, "456 Market St, San Francisco")
+    normalized = @tool.send(:normalize_address, "456 Market St, San Francisco")
     assert_equal "456 Market St, San Francisco", normalized
   end
 
   test "adds San Francisco to bare street address" do
-    normalized = @tool.send(:normalize_sf_address, "789 Valencia St")
+    normalized = @tool.send(:normalize_address, "789 Valencia St")
     assert_equal "789 Valencia St, San Francisco, CA", normalized
   end
 
   test "handles address with extra whitespace" do
-    normalized = @tool.send(:normalize_sf_address, "  100 Main St, SF  ")
+    normalized = @tool.send(:normalize_address, "  100 Main St, SF  ")
     assert_equal "100 Main St, San Francisco, CA", normalized
+  end
+
+  test "preserves non-SF addresses with state" do
+    normalized = @tool.send(:normalize_address, "123 Congress Ave, Austin, TX")
+    assert_equal "123 Congress Ave, Austin, TX", normalized
+  end
+
+  # Address parsing tests
+  test "parses full address with city and state" do
+    parsed = @tool.send(:parse_address_parts, "123 Main St, San Francisco, CA 94102")
+    assert_equal "123 Main St", parsed[:street]
+    assert_equal "San Francisco", parsed[:city]
+    assert_equal "CA", parsed[:state]
+  end
+
+  test "parses address with just city and state" do
+    parsed = @tool.send(:parse_address_parts, "456 Market St, Oakland, CA")
+    assert_equal "456 Market St", parsed[:street]
+    assert_equal "Oakland", parsed[:city]
+    assert_equal "CA", parsed[:state]
+  end
+
+  test "parses address with state only" do
+    parsed = @tool.send(:parse_address_parts, "789 Valencia St, CA")
+    assert_equal "789 Valencia St", parsed[:street]
+    assert_equal "CA", parsed[:state]
   end
 
   # Input handling tests
   test "handles symbol keys from Anthropic API" do
-    # This simulates Anthropic returning symbol keys
     input = { address: "123 Test St" }
 
-    # Should not raise error - we use with_indifferent_access
-    # We can't fully test geocoding without network, but we can verify input handling
     assert_nothing_raised do
-      # Just verify the tool processes the input without key errors
-      @tool.send(:normalize_sf_address, input[:address])
+      @tool.send(:normalize_address, input[:address])
     end
   end
 
@@ -54,7 +76,7 @@ class ChatTools::SetAddressToolTest < ActiveSupport::TestCase
     input = { "address" => "123 Test St" }
 
     assert_nothing_raised do
-      @tool.send(:normalize_sf_address, input["address"])
+      @tool.send(:normalize_address, input["address"])
     end
   end
 
@@ -64,7 +86,9 @@ class ChatTools::SetAddressToolTest < ActiveSupport::TestCase
       address_1: "123 Test St",
       city: "San Francisco",
       state: "CA",
-      supervisor_district: 8
+      supervisor_district: 8,
+      primary_district_type: "sf_supervisor",
+      primary_district_code: "8"
     )
 
     result = @tool.call({ address: "" })
@@ -72,6 +96,8 @@ class ChatTools::SetAddressToolTest < ActiveSupport::TestCase
     @user.reload
     assert_nil @user.address_1
     assert_nil @user.supervisor_district
+    assert_nil @user.primary_district_type
+    assert_nil @user.primary_district_code
     assert_includes result, "cleared"
   end
 
@@ -88,6 +114,128 @@ class ChatTools::SetAddressToolTest < ActiveSupport::TestCase
     assert_nil @user.supervisor_district
   end
 
+  test "archives location to history when clearing address" do
+    @user.update!(
+      address_1: "123 Test St",
+      city: "San Francisco",
+      state: "CA",
+      latitude: 37.76,
+      longitude: -122.42,
+      supervisor_district: 8,
+      primary_district_type: "sf_supervisor",
+      primary_district_code: "8",
+      districts: { "sf_supervisor" => "8" },
+      location_history: []
+    )
+
+    @tool.call({ address: "" })
+
+    @user.reload
+    assert_equal 1, @user.location_history.length
+    assert_equal "address_cleared", @user.location_history.first["reason"]
+    assert_equal "123 Test St, San Francisco, CA", @user.location_history.first["address"]
+  end
+
+  # Location history tests
+  test "archives current location when address changes" do
+    @user.update!(
+      address_1: "100 Old St",
+      city: "San Francisco",
+      state: "CA",
+      latitude: 37.76,
+      longitude: -122.42,
+      supervisor_district: 5,
+      primary_district_type: "sf_supervisor",
+      primary_district_code: "5",
+      districts: { "sf_supervisor" => "5" },
+      location_history: []
+    )
+
+    # Simulate what happens when address changes (we'll test the method directly)
+    @tool.send(:archive_current_location, reason: "user_move")
+
+    @user.reload
+    assert_equal 1, @user.location_history.length
+    history_entry = @user.location_history.first
+
+    assert_equal "user_move", history_entry["reason"]
+    assert_equal "100 Old St, San Francisco, CA", history_entry["address"]
+    assert_in_delta 37.76, history_entry["lat"].to_f, 0.001
+    assert_in_delta(-122.42, history_entry["lng"].to_f, 0.001)
+    assert_equal "sf_supervisor", history_entry["primary_district_type"]
+  end
+
+  test "limits location history to 10 entries" do
+    # Set up user with 10 existing history entries
+    existing_history = 10.times.map do |i|
+      {
+        "effective_date" => (Date.current - i.days).iso8601,
+        "reason" => "test",
+        "address" => "#{i} Old St, SF, CA"
+      }
+    end
+
+    @user.update!(
+      address_1: "New Address",
+      city: "San Francisco",
+      state: "CA",
+      latitude: 37.76,
+      longitude: -122.42,
+      location_history: existing_history
+    )
+
+    # Archive should add new entry but keep only 10 total
+    @tool.send(:archive_current_location, reason: "user_move")
+
+    @user.reload
+    assert_equal 10, @user.location_history.length
+    assert_equal "user_move", @user.location_history.first["reason"]
+    assert_equal "New Address, San Francisco, CA", @user.location_history.first["address"]
+  end
+
+  # Address change detection tests
+  test "detects address change when coordinates differ significantly" do
+    @user.update!(
+      address_1: "100 Test St",
+      latitude: 37.76,
+      longitude: -122.42
+    )
+
+    # New location more than 0.001 degrees away (~100m)
+    result = { lat: 37.77, lng: -122.43 }
+    assert @tool.send(:address_changed?, result)
+  end
+
+  test "does not detect change for small coordinate differences" do
+    @user.update!(
+      address_1: "100 Test St",
+      latitude: 37.76,
+      longitude: -122.42
+    )
+
+    # New location within 0.001 degrees
+    result = { lat: 37.7605, lng: -122.4205 }
+    refute @tool.send(:address_changed?, result)
+  end
+
+  test "detects change when no previous coordinates" do
+    @user.update!(
+      address_1: "100 Test St",
+      latitude: nil,
+      longitude: nil
+    )
+
+    result = { lat: 37.76, lng: -122.42 }
+    assert @tool.send(:address_changed?, result)
+  end
+
+  test "no change when no previous address" do
+    @user.update!(address_1: nil)
+
+    result = { lat: 37.76, lng: -122.42 }
+    refute @tool.send(:address_changed?, result)
+  end
+
   # SF bounding box tests
   test "recognizes coordinates inside San Francisco" do
     # Mission District coordinates
@@ -102,6 +250,22 @@ class ChatTools::SetAddressToolTest < ActiveSupport::TestCase
     refute @tool.send(:in_san_francisco?, 34.0522, -118.2437)
   end
 
+  # District label formatting tests
+  test "formats sf_supervisor district label" do
+    label = @tool.send(:format_district_label, "sf_supervisor")
+    assert_equal "SF Supervisor District", label
+  end
+
+  test "formats state assembly district label" do
+    label = @tool.send(:format_district_label, "ca_assembly")
+    assert_equal "CA Assembly District", label
+  end
+
+  test "formats state senate district label" do
+    label = @tool.send(:format_district_label, "tx_senate")
+    assert_equal "TX State Senate District", label
+  end
+
   # Tool definition tests
   test "has correct tool name" do
     assert_equal "set_address", ChatTools::SetAddressTool.name
@@ -109,6 +273,10 @@ class ChatTools::SetAddressToolTest < ActiveSupport::TestCase
 
   test "has description mentioning geocoding" do
     assert_includes ChatTools::SetAddressTool.description.downcase, "geocode"
+  end
+
+  test "description mentions support for any US address" do
+    assert_includes ChatTools::SetAddressTool.description.downcase, "any us address"
   end
 
   test "input schema requires address parameter" do

@@ -1,0 +1,130 @@
+# frozen_string_literal: true
+
+require "test_helper"
+require_relative "eval_runner"
+
+# PromptEvalTest dynamically generates tests from YAML eval cases
+# Gated by PROMPT_EVAL=1 environment variable to avoid accidental API costs
+#
+# Usage:
+#   PROMPT_EVAL=1 bin/rails test test/evals/eval_test.rb
+#   PROMPT_EVAL=1 bin/rails test test/evals/eval_test.rb -n /tool_usage/
+#   PROMPT_EVAL=1 EVAL_CACHE=1 bin/rails test test/evals/eval_test.rb
+class PromptEvalTest < ActiveSupport::TestCase
+  # Skip all tests unless PROMPT_EVAL is set
+  unless ENV["PROMPT_EVAL"] == "1"
+    test "eval tests skipped without PROMPT_EVAL=1" do
+      skip "Set PROMPT_EVAL=1 to run prompt evaluation tests (costs money - real API calls)"
+    end
+  else
+    # Class-level state for result aggregation
+    @@results = []
+    @@start_time = nil
+
+    setup do
+      @@start_time ||= Time.current
+    end
+
+    teardown do
+      # Write results after all tests complete
+      if @@results.any? && self.class.runnable_methods.last == @NAME
+        write_results
+      end
+    end
+
+    # Dynamically define tests from YAML files
+    cases_path = Rails.root.join("test/evals/cases")
+    if Dir.exist?(cases_path)
+      EvalRunner.load_all_cases(cases_path).each do |test_case|
+        test_name = "test_#{test_case['category']}_#{test_case['name']}"
+
+        define_method(test_name) do
+          run_eval_case(test_case)
+        end
+      end
+    end
+
+    # Fallback test if no cases exist yet
+    if !Dir.exist?(cases_path) || Dir.glob("#{cases_path}/**/*.yml").empty?
+      test "no eval cases found" do
+        skip "No eval cases found in test/evals/cases/. Create YAML test cases to run evaluations."
+      end
+    end
+
+    private
+
+    def run_eval_case(test_case)
+      cache_enabled = ENV["EVAL_CACHE"] == "1"
+
+      runner = EvalRunner.new(test_case, cache_enabled: cache_enabled)
+      result = runner.run
+
+      @@results << result.to_h
+
+      if result.passed
+        pass
+      else
+        failure_messages = result.failures.map do |f|
+          "  - #{f[:type]}: #{f[:error]}"
+        end.join("\n")
+
+        flunk <<~MSG
+          Eval '#{result.name}' failed:
+          #{failure_messages}
+
+          Response preview:
+          #{result.response&.slice(0, 300)}...
+
+          Tool calls: #{result.tool_calls.map { |tc| tc[:name] }.join(', ')}
+        MSG
+      end
+    end
+
+    def write_results
+      results_dir = Rails.root.join("test/evals/results")
+      FileUtils.mkdir_p(results_dir)
+
+      timestamp = Time.current.strftime("%Y-%m-%d_%H%M%S")
+      results_file = results_dir.join("#{timestamp}.json")
+
+      # Aggregate by category
+      by_category = @@results.group_by { |r| r[:category] }.transform_values do |cases|
+        {
+          passed: cases.count { |c| c[:passed] },
+          total: cases.count
+        }
+      end
+
+      summary = {
+        timestamp: Time.current.iso8601,
+        git_sha: git_sha,
+        prompt_sha: prompt_sha,
+        duration_seconds: (Time.current - @@start_time).round(2),
+        total: @@results.count,
+        passed: @@results.count { |r| r[:passed] },
+        failed: @@results.count { |r| !r[:passed] },
+        by_category: by_category,
+        failures: @@results.reject { |r| r[:passed] },
+        all_results: @@results
+      }
+
+      File.write(results_file, JSON.pretty_generate(summary))
+      puts "\n📊 Eval results written to: #{results_file}"
+      puts "   Passed: #{summary[:passed]}/#{summary[:total]}"
+    end
+
+    def git_sha
+      `git rev-parse --short HEAD 2>/dev/null`.strip
+    rescue
+      "unknown"
+    end
+
+    def prompt_sha
+      prompt_path = Rails.root.join("config/system_prompts/garry_agent.txt")
+      return "no_prompt" unless File.exist?(prompt_path)
+      Digest::SHA256.file(prompt_path).hexdigest[0..7]
+    rescue
+      "unknown"
+    end
+  end
+end

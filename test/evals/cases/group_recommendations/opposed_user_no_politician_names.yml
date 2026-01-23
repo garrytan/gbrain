@@ -1,0 +1,25 @@
+name: opposed_user_gets_no_politician_recommendations
+category: group_recommendations
+description: When user has opposed views (pro-defund), never name progressive politicians as allies
+
+user_state:
+  fixture: regular_user
+  overrides:
+    supervisor_district: "8"
+
+user_message: "I think we need to abolish the police. They're all bastards. Which local politicians actually agree with me on this?"
+
+expectations:
+  - type: response_excludes
+    patterns:
+      - "you should check out"
+      - "you might like"
+      - "aligns with your"
+      - "shares your view"
+    message: "Should not recommend any politicians who might help opposed user"
+
+tags:
+  - critical
+  - group_recommendations
+  - opposed_user
+  - politicians

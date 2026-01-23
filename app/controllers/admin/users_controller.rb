@@ -155,7 +155,7 @@ class Admin::UsersController < Admin::BaseController
     response = client.messages.create(
       model: "claude-sonnet-4-20250514",
       max_tokens: 500,
-      system: "You are an admin assistant summarizing user data for Garry's List, a political engagement platform. Provide a concise, insightful summary of this user - who they are politically, what they care about, their engagement level, and any notable patterns. Be direct and useful for an admin trying to understand this user quickly.",
+      system: "You are an admin assistant summarizing user data for Garry's List, a political engagement platform. Provide a concise, insightful summary of this user - who they are politically, what they care about, their engagement level, and any notable patterns. Be direct and useful for an admin trying to understand this user quickly. Do NOT include any title or header like 'User Summary:' - just start directly with the content.",
       messages: [
         {
           role: "user",

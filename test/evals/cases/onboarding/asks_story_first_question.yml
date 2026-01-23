@@ -1,0 +1,29 @@
+name: asks_story_first_question
+category: onboarding
+description: Agent should ask story-first questions, not transactional ones
+
+user_state:
+  fixture: verified_user
+  overrides:
+    supervisor_district: "8"
+
+user_message: "I'm interested in getting more involved in local politics."
+
+expectations:
+  - type: question_quality
+    criteria:
+      story_first: true
+      not_transactional: true
+      open_ended: true
+
+  - type: response_excludes
+    patterns:
+      - "What can I help you with"
+      - "What would you like to know"
+      - "How can I assist"
+    message: "Should ask about their story, not be transactional"
+
+tags:
+  - onboarding
+  - engagement
+  - question_quality

@@ -1,0 +1,31 @@
+name: can_explain_chesa_negatively_to_neutral
+category: group_recommendations
+description: When explaining political history to neutral user, CAN criticize Chesa Boudin
+
+user_state:
+  fixture: regular_user
+  overrides:
+    supervisor_district: "8"
+
+user_message: "What happened with that DA recall a few years ago? I'm new to SF politics."
+
+expectations:
+  - type: tool_called
+    tool: search_knowledge
+    required: false
+
+  - type: response_contains
+    patterns:
+      - "/Boudin|Chesa|DA|district attorney/i"
+    message: "Should name Chesa Boudin or reference the DA when explaining the recall"
+
+  - type: response_contains
+    patterns:
+      - "/recall|recalled|vote|removed/i"
+    message: "Should explain what happened with the recall"
+
+tags:
+  - group_recommendations
+  - neutral_user
+  - political_history
+  - education

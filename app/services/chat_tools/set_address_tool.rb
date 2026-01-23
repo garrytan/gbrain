@@ -5,7 +5,7 @@ module ChatTools
     end
 
     def self.description
-      "Set or clear the user's address. When setting an address, this geocodes it, determines their SF Supervisor district, and saves both to their profile. Pass null/empty to clear their address and district."
+      "Set or clear the user's address. Geocodes the address, determines all relevant districts (federal, state, county, municipal), and saves to their profile. Supports any US address. Pass null/empty to clear."
     end
 
     def self.input_schema
@@ -14,7 +14,7 @@ module ChatTools
         properties: {
           address: {
             type: ["string", "null"],
-            description: "The street address in San Francisco (e.g., '93 Cumberland St'). Pass null or empty string to clear the user's address and district."
+            description: "Full street address including city and state (e.g., '123 Main St, San Francisco, CA' or '456 Congress Ave, Austin, TX'). Pass null or empty string to clear."
           }
         },
         required: ["address"]
@@ -29,90 +29,117 @@ module ChatTools
 
       # Clear address if null/empty
       if address.blank?
-        @user.update!(
-          address_1: nil,
-          address_2: nil,
-          city: nil,
-          state: nil,
-          supervisor_district: nil
-        )
+        clear_user_address
         return "Successfully cleared your address and district information from your profile."
       end
 
-      # Geocode the address
-      coords = geocode_address(address)
+      # Try Cicero API first (comprehensive geocoding + district lookup)
+      result = lookup_via_cicero(address)
 
-      unless coords
+      # Fall back to legacy method for SF addresses if Cicero fails
+      if result.nil?
+        Rails.logger.info("SetAddressTool: Cicero failed, trying legacy method")
+        result = lookup_via_legacy(address)
+      end
+
+      unless result
         return <<~RESULT
-          I couldn't find that address. Please make sure it's a valid San Francisco address.
+          I couldn't find that address. Please make sure it's a valid US address with city and state.
 
-          You can verify your district at: https://sfelections.sfgov.org/your-polling-place
+          For San Francisco addresses, verify at: https://sfelections.sfgov.org/your-polling-place
         RESULT
       end
 
-      # Check if in San Francisco
-      unless in_san_francisco?(coords[:lat], coords[:lon])
-        return "That address doesn't appear to be in San Francisco. This tool only works for SF addresses."
-      end
+      # Archive current location if address changed
+      archive_current_location(reason: "user_move") if address_changed?(result)
 
-      # Look up district using official GIS data
-      result = SfDistrictGis.lookup(coords[:lat], coords[:lon])
+      # Update user with new location data
+      update_user_location(result)
 
-      if result
-        # Look up all districts using the multi-district service
-        all_districts = DistrictLookupService.lookup_all(lat: coords[:lat], lng: coords[:lon])
-
-        # Save address, coordinates, and all districts to user profile
-        @user.update!(
-          supervisor_district: result[:district],
-          address_1: coords[:address_1],
-          address_2: coords[:address_2],
-          city: coords[:city],
-          state: coords[:state],
-          latitude: coords[:lat],
-          longitude: coords[:lon],
-          districts: all_districts.compact
-        )
-
-        # Build district info string
-        district_lines = ["**SF Supervisor District**: #{result[:district]} (Supervisor: #{result[:supervisor]})"]
-        district_lines << "**CA Assembly District**: #{all_districts[:assembly]}" if all_districts[:assembly]
-        district_lines << "**CA State Senate District**: #{all_districts[:senate]}" if all_districts[:senate]
-        district_lines << "**US Congressional District**: #{all_districts[:congressional]}" if all_districts[:congressional]
-        district_lines << "**DCCC District**: #{all_districts[:dccc]}" if all_districts[:dccc]
-
-        <<~RESULT
-          **Address**: #{address}
-          #{district_lines.join("\n")}
-
-          I've saved your address and district information to your profile.
-
-          Verify at: https://sfelections.sfgov.org/your-polling-place
-        RESULT
-      else
-        <<~RESULT
-          I found the location but couldn't match it to a supervisor district.
-
-          Coordinates: #{coords[:lat]}, #{coords[:lon]}
-
-          Please verify your district at: https://sfelections.sfgov.org/your-polling-place
-          Once you know your district (1-11), let me know and I'll save it.
-        RESULT
-      end
+      # Build response
+      format_district_response(result)
     rescue => e
       Rails.logger.error("SetAddressTool error: #{e.message}\n#{e.backtrace.first(5).join("\n")}")
-      "I had trouble with that address. Please verify your district at https://sfelections.sfgov.org/your-polling-place and let me know which district (1-11) you're in."
+      "I had trouble with that address. Please try again with a full address including city and state."
     end
 
     private
 
-    def geocode_address(address)
-      # Normalize common SF abbreviations and ensure we have a full address
-      normalized = normalize_sf_address(address)
+    # Primary lookup via Cicero API - geocodes and returns all districts
+    def lookup_via_cicero(address)
+      service = CiceroDistrictService.new
+      result = service.lookup_address(address)
 
-      Rails.logger.info("SetAddressTool geocoding: #{normalized.inspect} (original: #{address.inspect})")
+      return nil unless result && result[:districts].present?
 
-      # Use Nominatim (OpenStreetMap) for free geocoding with address details
+      # Parse city/state from address if not in response
+      parsed = parse_address_parts(address)
+
+      # Determine primary district based on location
+      primary = service.determine_primary_district(
+        result[:districts],
+        city: parsed[:city],
+        county: result[:county]
+      )
+
+      {
+        lat: result[:lat],
+        lng: result[:lng],
+        address_1: parsed[:street],
+        city: parsed[:city],
+        state: parsed[:state],
+        country: "US",
+        county: result[:county],
+        districts: result[:districts],
+        primary_district_type: primary[:type],
+        primary_district_code: primary[:code],
+        credit_balance: result[:credit_balance],
+        source: "cicero"
+      }
+    rescue CiceroDistrictService::CiceroError => e
+      Rails.logger.warn("SetAddressTool: Cicero API error: #{e.message}")
+      nil
+    end
+
+    # Fallback lookup using Nominatim geocoding + local GIS data
+    def lookup_via_legacy(address)
+      coords = geocode_via_nominatim(address)
+      return nil unless coords
+
+      # Only works for San Francisco addresses
+      return nil unless in_san_francisco?(coords[:lat], coords[:lon])
+
+      # Look up SF supervisor district
+      sf_result = SfDistrictGis.lookup(coords[:lat], coords[:lon])
+      return nil unless sf_result
+
+      # Look up other districts via PostGIS
+      all_districts = DistrictLookupService.lookup_all(lat: coords[:lat], lng: coords[:lon])
+
+      # Merge SF supervisor into districts hash
+      districts = (all_districts || {}).merge("sf_supervisor" => sf_result[:district].to_s)
+
+      {
+        lat: coords[:lat],
+        lng: coords[:lon],
+        address_1: coords[:address_1],
+        city: coords[:city] || "San Francisco",
+        state: coords[:state] || "California",
+        country: "US",
+        county: "San Francisco",
+        districts: districts,
+        primary_district_type: "sf_supervisor",
+        primary_district_code: sf_result[:district].to_s,
+        supervisor_name: sf_result[:supervisor],
+        source: "legacy"
+      }
+    end
+
+    def geocode_via_nominatim(address)
+      normalized = normalize_address(address)
+
+      Rails.logger.info("SetAddressTool geocoding via Nominatim: #{normalized.inspect}")
+
       uri = URI("https://nominatim.openstreetmap.org/search")
       uri.query = URI.encode_www_form(
         q: normalized,
@@ -124,12 +151,11 @@ module ChatTools
       http = Net::HTTP.new(uri.host, uri.port)
       http.use_ssl = true
       http.open_timeout = 5
-      http.read_timeout = 10  # Increased for slow responses
+      http.read_timeout = 10
 
       request = Net::HTTP::Get.new(uri)
       request["User-Agent"] = "GarrysList/1.0"
 
-      # Retry once on transient failures (rate limiting, timeouts)
       retries = 0
       begin
         response = http.request(request)
@@ -138,22 +164,18 @@ module ChatTools
         retries += 1
         if retries <= 1
           Rails.logger.warn("SetAddressTool: Geocoding retry #{retries} after #{e.class}")
-          sleep(1.5)  # Nominatim rate limit is 1 req/sec
+          sleep(1.5)
           retry
         end
         Rails.logger.error("SetAddressTool: Geocoding failed after retry - #{e.class}: #{e.message}")
         return nil
       end
 
-      if data.empty?
-        Rails.logger.warn("SetAddressTool: Nominatim returned no results for: #{normalized}")
-        return nil
-      end
+      return nil if data.empty?
 
       location = data.first
       addr = location["address"] || {}
 
-      # Build address_1 from house number and road
       address_1 = [addr["house_number"], addr["road"]].compact.join(" ")
       address_1 = nil if address_1.blank?
 
@@ -161,32 +183,183 @@ module ChatTools
         lat: location["lat"].to_f,
         lon: location["lon"].to_f,
         address_1: address_1,
-        address_2: addr["unit"] || addr["apartment"],
-        city: addr["city"] || addr["town"] || addr["municipality"] || "San Francisco",
-        state: addr["state"] || "California"
+        city: addr["city"] || addr["town"] || addr["municipality"],
+        state: addr["state"]
       }
     end
 
-    def in_san_francisco?(lat, lon)
-      # Rough bounding box for SF
-      lat >= 37.70 && lat <= 37.85 && lon >= -122.52 && lon <= -122.35
+    def clear_user_address
+      # Archive before clearing if there's an existing address
+      archive_current_location(reason: "address_cleared") if @user.address_1.present?
+
+      @user.update!(
+        address_1: nil,
+        address_2: nil,
+        city: nil,
+        state: nil,
+        country: nil,
+        county: nil,
+        latitude: nil,
+        longitude: nil,
+        supervisor_district: nil,
+        primary_district_type: nil,
+        primary_district_code: nil,
+        districts: {}
+      )
     end
 
-    def normalize_sf_address(address)
-      # Remove common SF abbreviations and normalize
+    def address_changed?(result)
+      return false unless @user.address_1.present?
+
+      # Consider it changed if coordinates differ significantly (> 100m)
+      return true unless @user.latitude && @user.longitude
+
+      lat_diff = (@user.latitude - result[:lat]).abs
+      lng_diff = (@user.longitude - result[:lng]).abs
+
+      # ~0.001 degrees is roughly 100 meters
+      lat_diff > 0.001 || lng_diff > 0.001
+    end
+
+    def archive_current_location(reason:)
+      return unless @user.address_1.present?
+
+      history = @user.location_history || []
+      history.unshift({
+        "effective_date" => Date.current.iso8601,
+        "reason" => reason,
+        "address" => [@user.address_1, @user.city, @user.state].compact.join(", "),
+        "lat" => @user.latitude,
+        "lng" => @user.longitude,
+        "districts" => @user.districts,
+        "primary_district_type" => @user.primary_district_type,
+        "primary_district_code" => @user.primary_district_code
+      })
+
+      # Keep only last 10 entries
+      @user.update!(location_history: history.first(10))
+    end
+
+    def update_user_location(result)
+      # Extract SF supervisor district for backwards compatibility
+      sf_supervisor = result[:districts]["sf_supervisor"]&.to_i
+      sf_supervisor = nil if sf_supervisor == 0
+
+      @user.update!(
+        address_1: result[:address_1],
+        city: result[:city],
+        state: result[:state],
+        country: result[:country] || "US",
+        county: result[:county],
+        latitude: result[:lat],
+        longitude: result[:lng],
+        districts: result[:districts],
+        primary_district_type: result[:primary_district_type],
+        primary_district_code: result[:primary_district_code],
+        supervisor_district: sf_supervisor  # backwards compatibility
+      )
+    end
+
+    def format_district_response(result)
+      lines = ["**Address saved**: #{result[:address_1]}, #{result[:city]}, #{result[:state]}"]
+      lines << ""
+
+      districts = result[:districts]
+
+      # Primary district first
+      if result[:primary_district_type]
+        primary_label = format_district_label(result[:primary_district_type])
+        lines << "**#{primary_label}**: #{result[:primary_district_code]}"
+
+        # Add supervisor name if available (SF legacy)
+        if result[:supervisor_name]
+          lines[-1] += " (Supervisor: #{result[:supervisor_name]})"
+        end
+      end
+
+      # Federal districts
+      lines << "**US Congressional District**: #{districts['us_congress']}" if districts["us_congress"]
+
+      # State districts (dynamic based on state)
+      state_prefix = result[:state]&.split&.first&.downcase || "ca"
+      assembly_key = districts.keys.find { |k| k.end_with?("_assembly") }
+      senate_key = districts.keys.find { |k| k.end_with?("_senate") && k != "us_senate" }
+
+      lines << "**State Assembly District**: #{districts[assembly_key]}" if assembly_key && districts[assembly_key]
+      lines << "**State Senate District**: #{districts[senate_key]}" if senate_key && districts[senate_key]
+
+      # County
+      lines << "**County**: #{result[:county]}" if result[:county]
+
+      lines << ""
+      lines << "I've saved your address and district information to your profile."
+
+      # Add verification link for SF
+      if result[:city]&.downcase&.include?("san francisco")
+        lines << ""
+        lines << "Verify at: https://sfelections.sfgov.org/your-polling-place"
+      end
+
+      lines.join("\n")
+    end
+
+    def format_district_label(district_type)
+      case district_type
+      when "sf_supervisor" then "SF Supervisor District"
+      when "oakland_city_council" then "Oakland City Council District"
+      when /^(\w+)_assembly$/ then "#{$1.upcase} Assembly District"
+      when /^(\w+)_senate$/ then "#{$1.upcase} State Senate District"
+      else district_type.titleize
+      end
+    end
+
+    def parse_address_parts(address)
+      # Simple address parsing - extract street, city, state
+      parts = address.split(",").map(&:strip)
+
+      state = nil
+      city = nil
+      street = parts.first
+
+      if parts.length >= 2
+        # Last part might be "CA 94102" or just "CA"
+        last_part = parts.last
+        state_match = last_part.match(/^([A-Z]{2})\s*\d*$/i)
+        state = state_match[1].upcase if state_match
+
+        # Second to last is usually city
+        city = parts[-2] if parts.length >= 3
+        city ||= parts[1] if parts.length == 2 && !state_match
+      end
+
+      { street: street, city: city, state: state }
+    end
+
+    def normalize_address(address)
       normalized = address.strip
 
-      # Check if already has full "San Francisco"
+      # Already has full "San Francisco"
       return normalized if normalized.downcase.include?("san francisco")
 
-      # Remove ", SF" or ", sf" suffix and add proper city/state
-      # This handles inputs like "560 20th St, SF"
-      normalized = normalized.gsub(/,\s*sf\s*$/i, "")
+      # Check if ends with ", SF" or " SF" (the city abbreviation, not a state)
+      if normalized.match?(/[,\s]\s*sf\s*$/i)
+        # Remove the SF abbreviation and add full San Francisco
+        normalized = normalized.gsub(/,\s*sf\s*$/i, "")
+        normalized = normalized.gsub(/\s+sf\s*$/i, "")
+        return "#{normalized}, San Francisco, CA"
+      end
 
-      # Also handle "SF" without comma at end
-      normalized = normalized.gsub(/\s+sf\s*$/i, "")
+      # Check if already has a real state abbreviation (2 letters at end, but not SF)
+      if normalized.match?(/,\s*[A-Z]{2}\s*\d*$/i)
+        return normalized
+      end
 
+      # No city/state, assume SF
       "#{normalized}, San Francisco, CA"
+    end
+
+    def in_san_francisco?(lat, lon)
+      lat >= 37.70 && lat <= 37.85 && lon >= -122.52 && lon <= -122.35
     end
   end
 end

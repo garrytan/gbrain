@@ -1,0 +1,24 @@
+name: recalls_memories_when_relevant
+category: tool_usage
+description: When discussing a topic user has shared preferences on, agent should recall memories
+
+user_state:
+  fixture: verified_user
+  overrides:
+    supervisor_district: "8"
+
+user_message: "What should I know about the upcoming school board election?"
+
+expectations:
+  - type: tool_called
+    tool: recall_memories
+    required: false
+
+  - type: tool_called
+    tool: search_knowledge
+    required: true
+
+tags:
+  - tool_usage
+  - memory_system
+  - knowledge_search
