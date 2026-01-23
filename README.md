@@ -82,15 +82,12 @@ anthropic:
 
 openai:
   api_key: your_openai_api_key
-```
 
-Or set environment variables in `.env` (not checked into git):
+firecrawl:
+  api_key: your_firecrawl_api_key    # Publication crawler
 
-```bash
-ANTHROPIC_API_KEY=sk-ant-...
-OPENAI_API_KEY=sk-...
-FIRECRAWL_API_KEY=fc-...        # For publication crawler
-CICERO_API_KEY=...              # For district lookup (optional)
+cicero:
+  api_key: your_cicero_api_key       # District lookup
 ```
 
 ## Key Routes

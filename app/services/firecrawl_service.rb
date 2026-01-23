@@ -77,7 +77,9 @@ class FirecrawlService
     private
 
     def api_key
-      ENV.fetch("FIRECRAWL_API_KEY") { raise Error, "FIRECRAWL_API_KEY not set" }
+      Rails.application.credentials.dig(:firecrawl, :api_key) ||
+        ENV["FIRECRAWL_API_KEY"] ||
+        raise(Error, "FIRECRAWL_API_KEY not set in credentials or ENV")
     end
 
     def normalize_result(result, fallback_url = nil)

@@ -8,7 +8,9 @@ class CiceroDistrictService
   class AuthenticationError < CiceroError; end
 
   def initialize(api_key: nil)
-    @api_key = api_key || ENV["CICERO_API_KEY"]
+    @api_key = api_key ||
+      Rails.application.credentials.dig(:cicero, :api_key) ||
+      ENV["CICERO_API_KEY"]
     raise AuthenticationError, "CICERO_API_KEY not configured" if @api_key.blank?
   end
 
