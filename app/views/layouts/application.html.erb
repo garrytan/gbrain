@@ -24,6 +24,14 @@
   </head>
 
   <body class="bg-white min-h-screen flex flex-col">
+    <% if impersonating? %>
+      <div class="bg-amber-500 text-white px-4 py-2 text-center text-sm font-medium sticky top-0 z-[100]">
+        Impersonating <%= impersonated_user.name || "User" %> (<%= impersonated_user.email_address %>) (User Id: <%= impersonated_user.id %>)
+        —
+        <%= link_to "Stop Impersonating", admin_stop_impersonating_path, method: :post, class: "underline hover:no-underline font-semibold", data: { turbo_method: :post } %>
+      </div>
+    <% end %>
+
     <!-- Navigation -->
     <nav class="bg-white sticky top-0 z-50 border-b border-fog-dark">
       <div class="max-w-6xl mx-auto px-4 sm:px-6">

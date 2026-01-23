@@ -4,6 +4,22 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.6.1] - 2026-01-22
+
+### Added
+
+#### Admin User Impersonation
+- Admins can impersonate non-admin users to see the site from their perspective
+- Amber header bar shows when impersonating with user details and "Stop Impersonating" link
+- Impersonation blocked for admin users for security
+
+#### Enhanced Admin User View
+- AI-generated user summary (lazy-loaded via Turbo Frame)
+- Full political profile display with issue positions, admired/disliked politicians
+- Chat conversation viewer with expandable message history
+- User memories display with type badges and confidence scores
+- Summary rendered as markdown for better formatting
+
 ## [0.6.0] - 2026-01-22
 
 ### Added

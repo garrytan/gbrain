@@ -3,7 +3,7 @@ module Authentication
 
   included do
     before_action :require_authentication
-    helper_method :authenticated?, :current_user
+    helper_method :authenticated?, :current_user, :impersonating?, :impersonated_user, :real_admin_user
   end
 
   class_methods do
@@ -18,7 +18,25 @@ module Authentication
     end
 
     def current_user
+      # If impersonating, return the impersonated user
+      if impersonating?
+        impersonated_user
+      else
+        Current.session&.user
+      end
+    end
+
+    def real_admin_user
+      # Always returns the actual logged-in admin, even when impersonating
       Current.session&.user
+    end
+
+    def impersonating?
+      session[:impersonated_user_id].present? && real_admin_user&.admin?
+    end
+
+    def impersonated_user
+      @impersonated_user ||= User.find_by(id: session[:impersonated_user_id]) if session[:impersonated_user_id]
     end
 
     def require_authentication
@@ -55,7 +73,8 @@ module Authentication
     end
 
     def require_admin
-      unless current_user&.admin?
+      # Use real_admin_user so admins can access admin pages even while impersonating
+      unless real_admin_user&.admin?
         redirect_to root_path, alert: "You are not authorized to access this page."
       end
     end

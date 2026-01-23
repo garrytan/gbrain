@@ -41,8 +41,11 @@ Rails.application.routes.draw do
       member do
         post :verify
         post :unverify
+        post :impersonate
+        get :summary
       end
     end
+    post "stop_impersonating", to: "users#stop_impersonating", as: :stop_impersonating
     resources :posts
     resources :donation_receipts, only: %i[index show] do
       member do

@@ -1,6 +1,9 @@
 <div class="flex justify-between items-center mb-6">
   <h1 class="text-2xl font-bold text-gray-900">User Details</h1>
   <div class="flex space-x-2">
+    <% unless @user.admin? %>
+      <%= button_to "Impersonate", impersonate_admin_user_path(@user), method: :post, class: "bg-amber-600 hover:bg-amber-700 text-white px-4 py-2 rounded-md text-sm font-medium" %>
+    <% end %>
     <%= link_to "Edit", edit_admin_user_path(@user), class: "bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-md text-sm font-medium" %>
     <% if @user.verified? %>
       <%= button_to "Revoke Verification", unverify_admin_user_path(@user), method: :post, class: "bg-red-600 hover:bg-red-700 text-white px-4 py-2 rounded-md text-sm font-medium", data: { turbo_confirm: "Are you sure you want to revoke this user's verification?" } %>
@@ -10,8 +13,26 @@
   </div>
 </div>
 
+<%# AI-Generated Summary (lazy loaded) %>
+<%= turbo_frame_tag "user_summary", src: summary_admin_user_path(@user), loading: :lazy do %>
+  <div class="bg-gradient-to-r from-indigo-50 to-purple-50 rounded-lg shadow-sm border border-indigo-200 p-6 mb-6">
+    <div class="flex items-start gap-3">
+      <div class="flex-shrink-0">
+        <svg class="w-6 h-6 text-indigo-400 animate-pulse" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z"/>
+        </svg>
+      </div>
+      <div>
+        <h2 class="text-lg font-semibold text-indigo-900 mb-2">AI Summary</h2>
+        <div class="text-sm text-indigo-600">Generating summary...</div>
+      </div>
+    </div>
+  </div>
+<% end %>
+
 <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
   <div class="lg:col-span-2 space-y-6">
+    <%# User Information %>
     <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-6">
       <h2 class="text-lg font-semibold text-gray-900 mb-4">User Information</h2>
       <dl class="grid grid-cols-2 gap-4">
@@ -48,9 +69,134 @@
           <dt class="text-sm text-gray-500">Joined</dt>
           <dd class="font-medium text-gray-900"><%= @user.created_at.strftime("%B %d, %Y") %></dd>
         </div>
+        <div>
+          <dt class="text-sm text-gray-500">District</dt>
+          <dd class="font-medium text-gray-900"><%= @user.supervisor_district || "Unknown" %></dd>
+        </div>
+        <div>
+          <dt class="text-sm text-gray-500">User ID</dt>
+          <dd class="font-medium text-gray-500 font-mono text-xs"><%= @user.id %></dd>
+        </div>
       </dl>
     </div>
 
+    <%# Political Profile %>
+    <% if @political_profile.present? %>
+      <div class="bg-white rounded-lg shadow-sm border border-gray-200">
+        <div class="px-6 py-4 border-b border-gray-200 flex justify-between items-center">
+          <h2 class="text-lg font-semibold text-gray-900">Political Profile</h2>
+          <span class="text-sm text-gray-500">Completeness: <%= @political_profile.completeness_score %>%</span>
+        </div>
+        <div class="px-6 py-4 space-y-4">
+          <% if @political_profile.political_origin_story.present? %>
+            <div>
+              <dt class="text-sm font-medium text-gray-500">Political Origin Story</dt>
+              <dd class="mt-1 text-gray-900"><%= @political_profile.political_origin_story %></dd>
+            </div>
+          <% end %>
+          <% if @political_profile.garrys_list_motivation.present? %>
+            <div>
+              <dt class="text-sm font-medium text-gray-500">Why They Joined Garry's List</dt>
+              <dd class="mt-1 text-gray-900"><%= @political_profile.garrys_list_motivation %></dd>
+            </div>
+          <% end %>
+          <% if @political_profile.political_goals.present? %>
+            <div>
+              <dt class="text-sm font-medium text-gray-500">Political Goals</dt>
+              <dd class="mt-1 text-gray-900"><%= @political_profile.political_goals %></dd>
+            </div>
+          <% end %>
+          <% if @political_profile.issue_positions.present? && @political_profile.issue_positions.any? %>
+            <div>
+              <dt class="text-sm font-medium text-gray-500 mb-2">Issue Positions</dt>
+              <dd class="space-y-2">
+                <% @political_profile.issue_positions.each do |position| %>
+                  <div class="bg-gray-50 rounded p-3">
+                    <div class="font-medium text-gray-900"><%= position['issue'] %></div>
+                    <div class="text-sm text-gray-700"><%= position['stance'] %></div>
+                    <% if position['reasoning'].present? %>
+                      <div class="text-xs text-gray-500 mt-1"><%= position['reasoning'] %></div>
+                    <% end %>
+                  </div>
+                <% end %>
+              </dd>
+            </div>
+          <% end %>
+          <% if @political_profile.admired_politicians.present? && @political_profile.admired_politicians.any? %>
+            <div>
+              <dt class="text-sm font-medium text-gray-500 mb-2">Politicians They Admire</dt>
+              <dd class="flex flex-wrap gap-2">
+                <% @political_profile.admired_politicians.each do |pol| %>
+                  <span class="inline-flex items-center px-3 py-1 rounded-full text-sm bg-green-100 text-green-800" title="<%= pol['reasons'] %>">
+                    <%= pol['name'] %>
+                  </span>
+                <% end %>
+              </dd>
+            </div>
+          <% end %>
+          <% if @political_profile.disliked_politicians.present? && @political_profile.disliked_politicians.any? %>
+            <div>
+              <dt class="text-sm font-medium text-gray-500 mb-2">Politicians They Dislike</dt>
+              <dd class="flex flex-wrap gap-2">
+                <% @political_profile.disliked_politicians.each do |pol| %>
+                  <span class="inline-flex items-center px-3 py-1 rounded-full text-sm bg-red-100 text-red-800" title="<%= pol['reasons'] %>">
+                    <%= pol['name'] %>
+                  </span>
+                <% end %>
+              </dd>
+            </div>
+          <% end %>
+        </div>
+      </div>
+    <% end %>
+
+    <%# Chat Conversations %>
+    <div class="bg-white rounded-lg shadow-sm border border-gray-200">
+      <div class="px-6 py-4 border-b border-gray-200 flex justify-between items-center">
+        <h2 class="text-lg font-semibold text-gray-900">Chat Conversations</h2>
+        <span class="text-sm text-gray-500"><%= @conversations.count %> conversations, <%= @total_messages %> messages</span>
+      </div>
+      <% if @conversations.empty? %>
+        <div class="px-6 py-8 text-center text-gray-500">No chat conversations yet</div>
+      <% else %>
+        <div class="divide-y divide-gray-200 max-h-[600px] overflow-y-auto">
+          <% @conversations.each do |conv| %>
+            <details class="group">
+              <summary class="px-6 py-4 cursor-pointer hover:bg-gray-50 flex items-center justify-between">
+                <div>
+                  <div class="font-medium text-gray-900"><%= conv.title || "Untitled Conversation" %></div>
+                  <div class="text-sm text-gray-500">
+                    <%= conv.chat_messages.count %> messages
+                    &middot;
+                    <%= conv.created_at.strftime("%b %d, %Y %l:%M %p") %>
+                  </div>
+                </div>
+                <svg class="w-5 h-5 text-gray-400 group-open:rotate-180 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/>
+                </svg>
+              </summary>
+              <div class="px-6 pb-4 bg-gray-50">
+                <div class="space-y-3 max-h-96 overflow-y-auto">
+                  <% conv.chat_messages.by_created.each do |msg| %>
+                    <div class="<%= msg.role == 'user' ? 'ml-8' : 'mr-8' %>">
+                      <div class="text-xs font-medium <%= msg.role == 'user' ? 'text-blue-600' : 'text-gray-600' %> mb-1">
+                        <%= msg.role == 'user' ? 'User' : 'Agent' %>
+                        <span class="text-gray-400 font-normal ml-2"><%= msg.created_at.strftime("%l:%M %p") %></span>
+                      </div>
+                      <div class="text-sm text-gray-800 bg-white rounded p-3 border <%= msg.role == 'user' ? 'border-blue-200' : 'border-gray-200' %>">
+                        <%= simple_format(msg.content.truncate(500)) %>
+                      </div>
+                    </div>
+                  <% end %>
+                </div>
+              </div>
+            </details>
+          <% end %>
+        </div>
+      <% end %>
+    </div>
+
+    <%# Donation Receipts %>
     <div class="bg-white rounded-lg shadow-sm border border-gray-200">
       <div class="px-6 py-4 border-b border-gray-200">
         <h2 class="text-lg font-semibold text-gray-900">Donation Receipts</h2>
@@ -81,6 +227,47 @@
   </div>
 
   <div class="space-y-6">
+    <%# User Memories %>
+    <div class="bg-white rounded-lg shadow-sm border border-gray-200">
+      <div class="px-6 py-4 border-b border-gray-200">
+        <h2 class="text-lg font-semibold text-gray-900">Memories (<%= @memories.count %>)</h2>
+      </div>
+      <% if @memories.empty? %>
+        <div class="px-6 py-8 text-center text-gray-500">No memories stored</div>
+      <% else %>
+        <div class="divide-y divide-gray-200 max-h-96 overflow-y-auto">
+          <% @memories.each do |memory| %>
+            <div class="px-6 py-3">
+              <div class="flex items-center gap-2 mb-1">
+                <% memory_class = case memory.memory_type
+                   when 'insight' then 'bg-purple-100 text-purple-800'
+                   when 'preference' then 'bg-blue-100 text-blue-800'
+                   when 'fact' then 'bg-green-100 text-green-800'
+                   when 'correction' then 'bg-orange-100 text-orange-800'
+                   else 'bg-gray-100 text-gray-800'
+                   end %>
+                <span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium <%= memory_class %>">
+                  <%= memory.memory_type %>
+                </span>
+                <% if memory.category.present? %>
+                  <span class="text-xs text-gray-500"><%= memory.category %></span>
+                <% end %>
+                <span class="text-xs text-gray-400 ml-auto"><%= memory.confidence %>%</span>
+              </div>
+              <p class="text-sm text-gray-900"><%= memory.content %></p>
+              <div class="text-xs text-gray-400 mt-1">
+                <%= memory.created_at.strftime("%b %d") %>
+                <% if memory.reinforcement_count > 1 %>
+                  &middot; reinforced <%= memory.reinforcement_count %> times
+                <% end %>
+              </div>
+            </div>
+          <% end %>
+        </div>
+      <% end %>
+    </div>
+
+    <%# Recent Comments %>
     <div class="bg-white rounded-lg shadow-sm border border-gray-200">
       <div class="px-6 py-4 border-b border-gray-200">
         <h2 class="text-lg font-semibold text-gray-900">Recent Comments</h2>
