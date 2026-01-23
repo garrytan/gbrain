@@ -5,7 +5,7 @@ module Chat
     before_action :set_conversation, only: [:show, :destroy]
 
     def index
-      @conversations = current_user.chat_conversations.recent.limit(20)
+      @conversations = current_user.chat_conversations.visible.recent.limit(20)
       if @conversations.empty?
         # Auto-create a conversation for first-time users
         @conversation = current_user.chat_conversations.create!
@@ -23,7 +23,7 @@ module Chat
     end
 
     def show
-      @conversations = current_user.chat_conversations.recent.limit(20)
+      @conversations = current_user.chat_conversations.visible.recent.limit(20)
       @messages = @conversation.chat_messages.by_created
 
       # Auto-generate onboarding greeting for new empty conversations
@@ -39,14 +39,15 @@ module Chat
     end
 
     def destroy
-      @conversation.destroy
+      @conversation.soft_delete!
       redirect_to chat_conversations_path, notice: "Conversation deleted."
     end
 
     private
 
     def set_conversation
-      @conversation = current_user.chat_conversations.find(params[:id])
+      # Users can only access their own non-deleted conversations
+      @conversation = current_user.chat_conversations.visible.find(params[:id])
     end
   end
 end

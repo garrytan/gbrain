@@ -162,13 +162,22 @@
         <div class="divide-y divide-gray-200 max-h-[600px] overflow-y-auto">
           <% @conversations.each do |conv| %>
             <details class="group">
-              <summary class="px-6 py-4 cursor-pointer hover:bg-gray-50 flex items-center justify-between">
+              <summary class="px-6 py-4 cursor-pointer hover:bg-gray-50 flex items-center justify-between <%= 'bg-red-50' if conv.user_deleted? %>">
                 <div>
-                  <div class="font-medium text-gray-900"><%= conv.title || "Untitled Conversation" %></div>
+                  <div class="font-medium text-gray-900">
+                    <%= conv.title || "Untitled Conversation" %>
+                    <% if conv.user_deleted? %>
+                      <span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-red-100 text-red-800 ml-2">User Deleted</span>
+                    <% end %>
+                  </div>
                   <div class="text-sm text-gray-500">
                     <%= conv.chat_messages.count %> messages
                     &middot;
                     <%= conv.created_at.strftime("%b %d, %Y %l:%M %p") %>
+                    <% if conv.user_deleted? %>
+                      &middot;
+                      <span class="text-red-600">deleted <%= conv.user_deleted_at.strftime("%b %d") %></span>
+                    <% end %>
                   </div>
                 </div>
                 <svg class="w-5 h-5 text-gray-400 group-open:rotate-180 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24">

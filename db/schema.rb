@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_01_23_011442) do
+ActiveRecord::Schema[8.1].define(version: 2026_01_23_053508) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -127,6 +127,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_23_011442) do
     t.integer "message_count"
     t.string "title"
     t.datetime "updated_at", null: false
+    t.datetime "user_deleted_at"
     t.bigint "user_id", null: false
     t.index ["user_id"], name: "index_chat_conversations_on_user_id"
   end

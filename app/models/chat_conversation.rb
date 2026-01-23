@@ -3,6 +3,16 @@ class ChatConversation < ApplicationRecord
   has_many :chat_messages, dependent: :destroy
 
   scope :recent, -> { order(updated_at: :desc) }
+  scope :visible, -> { where(user_deleted_at: nil) }
+  scope :user_deleted, -> { where.not(user_deleted_at: nil) }
+
+  def soft_delete!
+    update!(user_deleted_at: Time.current)
+  end
+
+  def user_deleted?
+    user_deleted_at.present?
+  end
 
   after_create :set_default_title
 
