@@ -1,0 +1,276 @@
+<style>
+  .org-form .card {
+    background: white;
+    border: 1px solid var(--fog-dark, #C9C5C0);
+    border-radius: 6px;
+    padding: 16px;
+    margin-bottom: 12px;
+  }
+  .org-form .card-title {
+    font-family: 'Fraunces', Georgia, serif;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--earth-dark, #2F2C27);
+    margin-bottom: 12px;
+  }
+  .org-form .form-label {
+    display: block;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--hills, #7A7570);
+    margin-bottom: 4px;
+  }
+  .org-form .form-input {
+    width: 100%;
+    padding: 8px 10px;
+    font-size: 13px;
+    border: 1px solid var(--fog-dark, #C9C5C0);
+    border-radius: 4px;
+    background: white;
+    color: var(--earth-dark, #2F2C27);
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+  }
+  .org-form .form-input:focus {
+    outline: none;
+    border-color: var(--bridge, #B04A32);
+    box-shadow: 0 0 0 2px rgba(176, 74, 50, 0.1);
+  }
+  .org-form .form-select {
+    width: 100%;
+    padding: 8px 10px;
+    font-size: 13px;
+    border: 1px solid var(--fog-dark, #C9C5C0);
+    border-radius: 4px;
+    background: white;
+    color: var(--earth-dark, #2F2C27);
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+  }
+  .org-form .form-hint {
+    font-size: 11px;
+    color: var(--water, #9E9A94);
+    margin-top: 4px;
+  }
+  .org-form .form-checkbox {
+    width: 16px;
+    height: 16px;
+    border: 1px solid var(--fog-dark, #C9C5C0);
+    border-radius: 3px;
+    accent-color: var(--bridge, #B04A32);
+  }
+  .org-form .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 8px 16px;
+    font-size: 13px;
+    font-weight: 500;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: all 0.15s;
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+  }
+  .org-form .btn-primary { background: var(--bridge, #B04A32); color: white; border-color: var(--bridge, #B04A32); }
+  .org-form .btn-primary:hover { background: var(--bridge-dark, #8A3A28); border-color: var(--bridge-dark, #8A3A28); }
+  .org-form .btn-secondary { background: var(--fog, #E2DFDA); color: var(--earth-mid, #4A4840); border-color: var(--fog-dark, #C9C5C0); }
+  .org-form .btn-secondary:hover { background: var(--fog-dark, #C9C5C0); }
+  .org-form .error-box {
+    background: #FFEBEE;
+    border: 1px solid #FFCDD2;
+    color: #C62828;
+    padding: 12px;
+    border-radius: 4px;
+    margin-bottom: 16px;
+    font-size: 12px;
+  }
+  .org-form .error-box ul { margin: 0; padding-left: 16px; }
+  .org-form .badge {
+    display: inline-block;
+    padding: 3px 8px;
+    font-size: 11px;
+    font-weight: 500;
+    border-radius: 3px;
+  }
+  .org-form .score-guide {
+    font-size: 11px;
+    color: var(--hills, #7A7570);
+  }
+  .org-form .score-guide li {
+    margin-bottom: 2px;
+  }
+  .org-form .score-label {
+    display: inline-block;
+    width: 60px;
+    font-weight: 500;
+  }
+</style>
+
+<div class="org-form">
+  <%= form_with model: [:admin, @organization] do |form| %>
+    <% if @organization.errors.any? %>
+      <div class="error-box">
+        <ul>
+          <% @organization.errors.full_messages.each do |message| %>
+            <li><%= message %></li>
+          <% end %>
+        </ul>
+      </div>
+    <% end %>
+
+    <%# Basic Information %>
+    <div class="card">
+      <h2 class="card-title">Basic Information</h2>
+
+      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px;">
+        <div>
+          <%= form.label :name, class: "form-label" %>
+          <%= form.text_field :name, class: "form-input", required: true %>
+        </div>
+        <div>
+          <%= form.label :slug, class: "form-label" %>
+          <%= form.text_field :slug, class: "form-input", placeholder: "Auto-generated if left blank" %>
+          <p class="form-hint">URL-friendly identifier</p>
+        </div>
+      </div>
+
+      <div style="margin-bottom: 12px;">
+        <%= form.label :description, class: "form-label" %>
+        <%= form.text_area :description, rows: 3, class: "form-input" %>
+      </div>
+
+      <div>
+        <%= form.label :mission_statement, class: "form-label" %>
+        <%= form.text_area :mission_statement, rows: 2, class: "form-input" %>
+      </div>
+    </div>
+
+    <%# GL Affinity Score %>
+    <div class="card">
+      <h2 class="card-title">GL Affinity Score</h2>
+
+      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 24px;">
+        <div>
+          <%= form.label :gl_affinity_score, class: "form-label" %>
+          <div style="display: flex; align-items: center; gap: 12px; margin-top: 4px;">
+            <%= form.number_field :gl_affinity_score, min: -100, max: 100, class: "form-input", style: "width: 80px;", id: "affinity_score_input" %>
+            <input type="range" min="-100" max="100" value="<%= @organization.gl_affinity_score %>" style="flex: 1; height: 6px; background: linear-gradient(to right, #C62828, #9E9A94, #2E7D32); border-radius: 3px; cursor: pointer;" id="affinity_score_slider">
+          </div>
+          <div id="affinity_badge" style="margin-top: 8px;"></div>
+        </div>
+
+        <div>
+          <p class="form-label">Score Guide</p>
+          <ul class="score-guide" style="list-style: none; padding: 0; margin: 4px 0 0 0;">
+            <li><span class="score-label" style="color: #2E7D32;">75-100</span> Strong ally</li>
+            <li><span class="score-label" style="color: #388E3C;">50-74</span> Aligned</li>
+            <li><span class="score-label" style="color: #E65100;">25-49</span> Weak ally</li>
+            <li><span class="score-label" style="color: #7A7570;">0-24</span> Neutral</li>
+            <li><span class="score-label" style="color: #C62828;">-1 to -49</span> Opposed</li>
+            <li><span class="score-label" style="color: #B71C1C;">-50 to -100</span> Strong opposition</li>
+          </ul>
+        </div>
+      </div>
+
+      <script>
+        const slider = document.getElementById('affinity_score_slider');
+        const input = document.getElementById('affinity_score_input');
+        const badge = document.getElementById('affinity_badge');
+
+        function updateBadge(value) {
+          let text, bg, color;
+          const v = parseInt(value);
+          if (v >= 75) { text = 'Strong Ally'; bg = '#E8F5E9'; color = '#2E7D32'; }
+          else if (v >= 50) { text = 'Aligned'; bg = '#F1F8F1'; color = '#388E3C'; }
+          else if (v >= 25) { text = 'Weak Ally'; bg = '#FFF3E0'; color = '#E65100'; }
+          else if (v >= 0) { text = 'Neutral'; bg = '#E2DFDA'; color = '#4A4840'; }
+          else if (v >= -49) { text = 'Opposed'; bg = '#FFEBEE'; color = '#C62828'; }
+          else { text = 'Strong Opposition'; bg = '#FFCDD2'; color = '#B71C1C'; }
+          badge.innerHTML = `<span class="badge" style="background: ${bg}; color: ${color};">${text}</span>`;
+        }
+
+        slider.addEventListener('input', (e) => {
+          input.value = e.target.value;
+          updateBadge(e.target.value);
+        });
+
+        input.addEventListener('input', (e) => {
+          slider.value = e.target.value;
+          updateBadge(e.target.value);
+        });
+
+        updateBadge(slider.value);
+      </script>
+    </div>
+
+    <%# Classification %>
+    <div class="card">
+      <h2 class="card-title">Classification</h2>
+
+      <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px;">
+        <div>
+          <%= form.label :region, class: "form-label" %>
+          <%= form.select :region, options_for_select([
+            ["San Francisco", "sf"],
+            ["Bay Area", "bay_area"],
+            ["California", "california"],
+            ["National", "national"]
+          ], @organization.region), { include_blank: "Select region..." }, class: "form-select" %>
+        </div>
+
+        <div>
+          <%= form.label :group_type, "Type", class: "form-label" %>
+          <%= form.select :group_type, options_for_select([
+            ["Advocacy", "advocacy"],
+            ["PAC", "pac"],
+            ["Nonprofit", "nonprofit"],
+            ["Party Club", "party_club"],
+            ["Coalition", "coalition"]
+          ], @organization.group_type), { include_blank: "Select type..." }, class: "form-select" %>
+        </div>
+
+        <div style="display: flex; align-items: center; padding-top: 20px;">
+          <label class="flex items-center gap-2 cursor-pointer">
+            <%= form.check_box :active, class: "form-checkbox" %>
+            <span style="font-size: 13px; color: var(--earth-dark, #2F2C27);">Active</span>
+          </label>
+        </div>
+      </div>
+    </div>
+
+    <%# Core Issues %>
+    <div class="card">
+      <h2 class="card-title">Core Issues</h2>
+      <p class="form-hint" style="margin-bottom: 12px;">Select the issues this organization focuses on:</p>
+
+      <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px;">
+        <% %w[housing zoning public_safety crime transit small_business education homelessness climate fiscal_responsibility endorsements democratic_party republican government_accountability affordability drug_enforcement neighborhoods parking prosecution].each do |issue| %>
+          <label class="flex items-center gap-2 cursor-pointer">
+            <%= check_box_tag "organization[core_issues][]", issue, @organization.core_issues&.include?(issue), class: "form-checkbox" %>
+            <span style="font-size: 12px; color: var(--earth-mid, #4A4840);"><%= issue.humanize %></span>
+          </label>
+        <% end %>
+      </div>
+    </div>
+
+    <%# Links %>
+    <div class="card">
+      <h2 class="card-title">Links</h2>
+
+      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+        <div>
+          <%= form.label :website_url, "Website URL", class: "form-label" %>
+          <%= form.url_field :website_url, class: "form-input", placeholder: "https://example.org" %>
+        </div>
+        <div>
+          <%= form.label :membership_url, "Membership/Join URL", class: "form-label" %>
+          <%= form.url_field :membership_url, class: "form-input", placeholder: "https://example.org/join" %>
+        </div>
+      </div>
+    </div>
+
+    <div class="flex justify-end gap-3">
+      <%= link_to "Cancel", admin_organizations_path, class: "btn btn-secondary" %>
+      <%= form.submit @organization.new_record? ? "Create Organization" : "Update Organization", class: "btn btn-primary" %>
+    </div>
+  <% end %>
+</div>

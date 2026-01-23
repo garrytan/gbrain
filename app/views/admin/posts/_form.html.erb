@@ -1,74 +1,143 @@
-<%= form_with model: [:admin, post], class: "space-y-6" do |form| %>
-  <% if post.errors.any? %>
-    <div class="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-md">
-      <ul class="list-disc list-inside">
-        <% post.errors.full_messages.each do |message| %>
-          <li><%= message %></li>
-        <% end %>
-      </ul>
-    </div>
-  <% end %>
+<style>
+  .post-form .form-label {
+    display: block;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--hills, #7A7570);
+    margin-bottom: 4px;
+  }
+  .post-form .form-input {
+    width: 100%;
+    padding: 8px 10px;
+    font-size: 13px;
+    border: 1px solid var(--fog-dark, #C9C5C0);
+    border-radius: 4px;
+    background: white;
+    color: var(--earth-dark, #2F2C27);
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+  }
+  .post-form .form-input:focus {
+    outline: none;
+    border-color: var(--bridge, #B04A32);
+    box-shadow: 0 0 0 2px rgba(176, 74, 50, 0.1);
+  }
+  .post-form .form-select {
+    width: 100%;
+    padding: 8px 10px;
+    font-size: 13px;
+    border: 1px solid var(--fog-dark, #C9C5C0);
+    border-radius: 4px;
+    background: white;
+    color: var(--earth-dark, #2F2C27);
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+  }
+  .post-form .form-hint {
+    font-size: 11px;
+    color: var(--water, #9E9A94);
+    margin-top: 4px;
+  }
+  .post-form .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 8px 16px;
+    font-size: 13px;
+    font-weight: 500;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: all 0.15s;
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+  }
+  .post-form .btn-primary { background: var(--bridge, #B04A32); color: white; border-color: var(--bridge, #B04A32); }
+  .post-form .btn-primary:hover { background: var(--bridge-dark, #8A3A28); border-color: var(--bridge-dark, #8A3A28); }
+  .post-form .btn-secondary { background: var(--fog, #E2DFDA); color: var(--earth-mid, #4A4840); border-color: var(--fog-dark, #C9C5C0); }
+  .post-form .btn-secondary:hover { background: var(--fog-dark, #C9C5C0); }
+  .post-form .error-box {
+    background: #FFEBEE;
+    border: 1px solid #FFCDD2;
+    color: #C62828;
+    padding: 12px;
+    border-radius: 4px;
+    margin-bottom: 16px;
+    font-size: 12px;
+  }
+  .post-form .error-box ul { margin: 0; padding-left: 16px; }
+</style>
 
-  <div>
-    <%= form.label :category, class: "block text-sm font-medium text-gray-700 mb-1" %>
-    <%= form.text_field :category, placeholder: "e.g. Politics, Housing, Transportation", class: "w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500" %>
-    <p class="text-sm text-gray-500 mt-1">Top-level category tag displayed above the title</p>
-  </div>
-
-  <div>
-    <%= form.label :title, class: "block text-sm font-medium text-gray-700 mb-1" %>
-    <%= form.text_field :title, class: "w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500" %>
-  </div>
-
-  <div>
-    <%= form.label :subtitle, class: "block text-sm font-medium text-gray-700 mb-1" %>
-    <%= form.text_area :subtitle, rows: 2, placeholder: "A brief summary or deck that appears below the headline", class: "w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500" %>
-  </div>
-
-  <div>
-    <%= form.label :slug, class: "block text-sm font-medium text-gray-700 mb-1" %>
-    <%= form.text_field :slug, class: "w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500" %>
-    <p class="text-sm text-gray-500 mt-1">Leave blank to auto-generate from title</p>
-  </div>
-
-  <div>
-    <%= form.label :content, class: "block text-sm font-medium text-gray-700 mb-1" %>
-    <%= form.rich_text_area :content, class: "w-full" %>
-  </div>
-
-  <div>
-    <%= form.label :featured_image, class: "block text-sm font-medium text-gray-700 mb-1" %>
-    <% if post.featured_image.attached? %>
-      <div class="mb-2">
-        <%= image_tag post.featured_image, class: "rounded-md max-w-xs" %>
+<div class="post-form">
+  <%= form_with model: [:admin, post] do |form| %>
+    <% if post.errors.any? %>
+      <div class="error-box">
+        <ul>
+          <% post.errors.full_messages.each do |message| %>
+            <li><%= message %></li>
+          <% end %>
+        </ul>
       </div>
     <% end %>
-    <%= form.file_field :featured_image, accept: "image/*", class: "w-full" %>
-  </div>
 
-  <div>
-    <%= form.label :image_caption, class: "block text-sm font-medium text-gray-700 mb-1" %>
-    <%= form.text_area :image_caption, rows: 2, placeholder: "Caption that appears next to the featured image. Include photo credit.", class: "w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500" %>
-  </div>
-
-  <div class="grid grid-cols-2 gap-4">
-    <div>
-      <%= form.label :status, class: "block text-sm font-medium text-gray-700 mb-1" %>
-      <%= form.select :status, Post::STATUSES.map { |s| [s.titleize, s] }, {}, class: "w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500" %>
+    <div style="margin-bottom: 16px;">
+      <%= form.label :category, class: "form-label" %>
+      <%= form.text_field :category, placeholder: "e.g. Politics, Housing, Transportation", class: "form-input" %>
+      <p class="form-hint">Top-level category tag displayed above the title</p>
     </div>
-    <div>
-      <%= form.label :visibility, class: "block text-sm font-medium text-gray-700 mb-1" %>
-      <%= form.select :visibility, Post::VISIBILITIES.map { |v| [v.titleize.gsub("_", " "), v] }, {}, class: "w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500" %>
+
+    <div style="margin-bottom: 16px;">
+      <%= form.label :title, class: "form-label" %>
+      <%= form.text_field :title, class: "form-input" %>
     </div>
-  </div>
 
-  <div>
-    <%= form.label :published_at, class: "block text-sm font-medium text-gray-700 mb-1" %>
-    <%= form.datetime_local_field :published_at, class: "w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500" %>
-  </div>
+    <div style="margin-bottom: 16px;">
+      <%= form.label :subtitle, class: "form-label" %>
+      <%= form.text_area :subtitle, rows: 2, placeholder: "A brief summary or deck that appears below the headline", class: "form-input" %>
+    </div>
 
-  <div class="flex space-x-4 pt-4">
-    <%= form.submit class: "bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-md text-sm font-medium cursor-pointer" %>
-    <%= link_to "Cancel", admin_posts_path, class: "bg-gray-200 hover:bg-gray-300 text-gray-700 px-4 py-2 rounded-md text-sm font-medium" %>
-  </div>
-<% end %>
+    <div style="margin-bottom: 16px;">
+      <%= form.label :slug, class: "form-label" %>
+      <%= form.text_field :slug, class: "form-input" %>
+      <p class="form-hint">Leave blank to auto-generate from title</p>
+    </div>
+
+    <div style="margin-bottom: 16px;">
+      <%= form.label :content, class: "form-label" %>
+      <%= form.rich_text_area :content %>
+    </div>
+
+    <div style="margin-bottom: 16px;">
+      <%= form.label :featured_image, class: "form-label" %>
+      <% if post.featured_image.attached? %>
+        <div style="margin-bottom: 8px;">
+          <%= image_tag post.featured_image, style: "max-width: 200px; border-radius: 4px;" %>
+        </div>
+      <% end %>
+      <%= form.file_field :featured_image, accept: "image/*" %>
+    </div>
+
+    <div style="margin-bottom: 16px;">
+      <%= form.label :image_caption, class: "form-label" %>
+      <%= form.text_area :image_caption, rows: 2, placeholder: "Caption that appears next to the featured image. Include photo credit.", class: "form-input" %>
+    </div>
+
+    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px;">
+      <div>
+        <%= form.label :status, class: "form-label" %>
+        <%= form.select :status, Post::STATUSES.map { |s| [s.titleize, s] }, {}, class: "form-select" %>
+      </div>
+      <div>
+        <%= form.label :visibility, class: "form-label" %>
+        <%= form.select :visibility, Post::VISIBILITIES.map { |v| [v.titleize.gsub("_", " "), v] }, {}, class: "form-select" %>
+      </div>
+    </div>
+
+    <div style="margin-bottom: 20px;">
+      <%= form.label :published_at, class: "form-label" %>
+      <%= form.datetime_local_field :published_at, class: "form-input" %>
+    </div>
+
+    <div class="flex gap-3">
+      <%= form.submit class: "btn btn-primary" %>
+      <%= link_to "Cancel", admin_posts_path, class: "btn btn-secondary" %>
+    </div>
+  <% end %>
+</div>

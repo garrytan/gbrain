@@ -1,35 +1,135 @@
-<h1 class="text-2xl font-bold text-gray-900 mb-6">Edit User</h1>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Fraunces:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600&display=swap');
 
-<div class="bg-white rounded-lg shadow-sm border border-gray-200 p-6 max-w-2xl">
-  <%= form_with model: [:admin, @user], class: "space-y-4" do |form| %>
-    <% if @user.errors.any? %>
-      <div class="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-md">
-        <ul class="list-disc list-inside">
-          <% @user.errors.full_messages.each do |message| %>
-            <li><%= message %></li>
-          <% end %>
-        </ul>
+  .admin-panel {
+    --bridge: #B04A32;
+    --bridge-dark: #8A3A28;
+    --fog: #E2DFDA;
+    --fog-dark: #C9C5C0;
+    --water: #9E9A94;
+    --earth-dark: #2F2C27;
+    --earth-mid: #4A4840;
+    --hills: #7A7570;
+    background: var(--fog);
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--earth-mid);
+  }
+  .admin-panel h1, .admin-panel h2, .admin-panel h3 {
+    font-family: 'Fraunces', Georgia, serif;
+    color: var(--earth-dark);
+  }
+  .admin-panel .card {
+    background: white;
+    border: 1px solid var(--fog-dark);
+    border-radius: 6px;
+    padding: 16px;
+  }
+  .admin-panel .form-label {
+    display: block;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--hills);
+    margin-bottom: 4px;
+  }
+  .admin-panel .form-input {
+    width: 100%;
+    padding: 8px 10px;
+    font-size: 13px;
+    border: 1px solid var(--fog-dark);
+    border-radius: 4px;
+    background: white;
+    color: var(--earth-dark);
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+  }
+  .admin-panel .form-input:focus {
+    outline: none;
+    border-color: var(--bridge);
+    box-shadow: 0 0 0 2px rgba(176, 74, 50, 0.1);
+  }
+  .admin-panel .form-select {
+    width: 100%;
+    padding: 8px 10px;
+    font-size: 13px;
+    border: 1px solid var(--fog-dark);
+    border-radius: 4px;
+    background: white;
+    color: var(--earth-dark);
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+  }
+  .admin-panel .form-checkbox {
+    width: 16px;
+    height: 16px;
+    border: 1px solid var(--fog-dark);
+    border-radius: 3px;
+    accent-color: var(--bridge);
+  }
+  .admin-panel .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 8px 16px;
+    font-size: 13px;
+    font-weight: 500;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: all 0.15s;
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+  }
+  .admin-panel .btn-primary { background: var(--bridge); color: white; border-color: var(--bridge); }
+  .admin-panel .btn-primary:hover { background: var(--bridge-dark); border-color: var(--bridge-dark); }
+  .admin-panel .btn-secondary { background: var(--fog); color: var(--earth-mid); border-color: var(--fog-dark); }
+  .admin-panel .btn-secondary:hover { background: var(--fog-dark); }
+  .admin-panel .error-box {
+    background: #FFEBEE;
+    border: 1px solid #FFCDD2;
+    color: #C62828;
+    padding: 12px;
+    border-radius: 4px;
+    margin-bottom: 16px;
+    font-size: 12px;
+  }
+  .admin-panel .error-box ul { margin: 0; padding-left: 16px; }
+</style>
+
+<div class="admin-panel min-h-screen p-6">
+  <h1 class="text-xl font-semibold mb-4">Edit User</h1>
+
+  <div class="card" style="max-width: 500px;">
+    <%= form_with model: [:admin, @user] do |form| %>
+      <% if @user.errors.any? %>
+        <div class="error-box">
+          <ul>
+            <% @user.errors.full_messages.each do |message| %>
+              <li><%= message %></li>
+            <% end %>
+          </ul>
+        </div>
+      <% end %>
+
+      <div style="margin-bottom: 16px;">
+        <%= form.label :name, class: "form-label" %>
+        <%= form.text_field :name, class: "form-input" %>
+      </div>
+
+      <div style="margin-bottom: 16px;">
+        <%= form.label :verification_status, "Verification Status", class: "form-label" %>
+        <%= form.select :verification_status, User::VERIFICATION_STATUSES.map { |s| [s.titleize, s] }, {}, class: "form-select" %>
+      </div>
+
+      <div style="margin-bottom: 20px;">
+        <label class="flex items-center gap-2 cursor-pointer">
+          <%= form.check_box :admin, class: "form-checkbox" %>
+          <span style="font-size: 13px; color: var(--earth-dark);">Admin</span>
+        </label>
+      </div>
+
+      <div class="flex gap-3">
+        <%= form.submit "Update User", class: "btn btn-primary" %>
+        <%= link_to "Cancel", admin_user_path(@user), class: "btn btn-secondary" %>
       </div>
     <% end %>
-
-    <div>
-      <%= form.label :name, class: "block text-sm font-medium text-gray-700 mb-1" %>
-      <%= form.text_field :name, class: "w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500" %>
-    </div>
-
-    <div>
-      <%= form.label :verification_status, "Verification Status", class: "block text-sm font-medium text-gray-700 mb-1" %>
-      <%= form.select :verification_status, User::VERIFICATION_STATUSES.map { |s| [s.titleize, s] }, {}, class: "w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500" %>
-    </div>
-
-    <div class="flex items-center">
-      <%= form.check_box :admin, class: "h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded" %>
-      <%= form.label :admin, "Admin", class: "ml-2 block text-sm text-gray-700" %>
-    </div>
-
-    <div class="flex space-x-4 pt-4">
-      <%= form.submit "Update User", class: "bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-md text-sm font-medium cursor-pointer" %>
-      <%= link_to "Cancel", admin_user_path(@user), class: "bg-gray-200 hover:bg-gray-300 text-gray-700 px-4 py-2 rounded-md text-sm font-medium" %>
-    </div>
-  <% end %>
+  </div>
 </div>

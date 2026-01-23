@@ -1,37 +1,116 @@
-<div class="flex justify-between items-center mb-6">
-  <h1 class="text-2xl font-bold text-gray-900"><%= @post.title %></h1>
-  <div class="flex space-x-2">
-    <%= link_to "Edit", edit_admin_post_path(@post), class: "bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-md text-sm font-medium" %>
-    <%= link_to "View on Site", post_path(@post), class: "bg-gray-200 hover:bg-gray-300 text-gray-700 px-4 py-2 rounded-md text-sm font-medium", target: "_blank" %>
-  </div>
-</div>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Fraunces:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600&display=swap');
 
-<div class="bg-white rounded-lg shadow-sm border border-gray-200 p-6">
-  <div class="flex items-center space-x-4 mb-6">
-    <% case @post.status %>
-    <% when "published" %>
-      <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-green-100 text-green-800">Published</span>
-    <% when "draft" %>
-      <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-yellow-100 text-yellow-800">Draft</span>
-    <% when "archived" %>
-      <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-800">Archived</span>
-    <% end %>
-    <% if @post.members_only? %>
-      <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-purple-100 text-purple-800">Members Only</span>
-    <% end %>
-    <span class="text-gray-500 text-sm">by <%= @post.author.name || @post.author.email_address %></span>
-    <% if @post.published_at %>
-      <span class="text-gray-500 text-sm">Published <%= @post.published_at.strftime("%B %d, %Y at %I:%M %p") %></span>
-    <% end %>
+  .admin-panel {
+    --bridge: #B04A32;
+    --bridge-dark: #8A3A28;
+    --fog: #E2DFDA;
+    --fog-dark: #C9C5C0;
+    --water: #9E9A94;
+    --earth-dark: #2F2C27;
+    --earth-mid: #4A4840;
+    --hills: #7A7570;
+    background: var(--fog);
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--earth-mid);
+  }
+  .admin-panel h1, .admin-panel h2, .admin-panel h3 {
+    font-family: 'Fraunces', Georgia, serif;
+    color: var(--earth-dark);
+  }
+  .admin-panel .card {
+    background: white;
+    border: 1px solid var(--fog-dark);
+    border-radius: 6px;
+    padding: 16px;
+    margin-bottom: 10px;
+  }
+  .admin-panel .text-primary { color: var(--earth-dark); }
+  .admin-panel .text-muted { color: var(--hills); }
+  .admin-panel .text-light { color: var(--water); }
+  .admin-panel .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 500;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: all 0.15s;
+    line-height: 1.4;
+  }
+  .admin-panel .btn-primary { background: var(--bridge); color: white; border-color: var(--bridge); }
+  .admin-panel .btn-primary:hover { background: var(--bridge-dark); border-color: var(--bridge-dark); }
+  .admin-panel .btn-secondary { background: var(--earth-mid); color: white; border-color: var(--earth-mid); }
+  .admin-panel .btn-secondary:hover { background: var(--earth-dark); border-color: var(--earth-dark); }
+  .admin-panel .badge {
+    display: inline-block;
+    padding: 3px 8px;
+    font-size: 11px;
+    font-weight: 500;
+    border-radius: 3px;
+  }
+  .admin-panel .badge-success { background: #E8F5E9; color: #2E7D32; }
+  .admin-panel .badge-warning { background: #FFF3E0; color: #E65100; }
+  .admin-panel .badge-neutral { background: var(--fog); color: var(--earth-mid); }
+  .admin-panel .badge-purple { background: #F3E5F5; color: #7B1FA2; }
+  .admin-panel .row {
+    display: flex;
+    align-items: center;
+    padding: 6px 0;
+    gap: 12px;
+  }
+  .admin-panel .row-label { color: var(--hills); flex-shrink: 0; width: 70px; }
+  .admin-panel .row-value { color: var(--earth-dark); }
+</style>
+
+<div class="admin-panel min-h-screen p-6">
+  <%# Header %>
+  <div class="flex justify-between items-center mb-4">
+    <h1 class="text-xl font-semibold"><%= @post.title %></h1>
+    <div class="flex items-center gap-2">
+      <%= link_to "Edit", edit_admin_post_path(@post), class: "btn btn-primary" %>
+      <%= link_to "View on Site", post_path(@post), class: "btn btn-secondary", target: "_blank" %>
+    </div>
   </div>
 
+  <%# Meta Info %>
+  <div class="card">
+    <div class="flex items-center gap-3 flex-wrap">
+      <% case @post.status %>
+      <% when "published" %>
+        <span class="badge badge-success">Published</span>
+      <% when "draft" %>
+        <span class="badge badge-warning">Draft</span>
+      <% when "archived" %>
+        <span class="badge badge-neutral">Archived</span>
+      <% end %>
+      <% if @post.members_only? %>
+        <span class="badge badge-purple">Members Only</span>
+      <% end %>
+      <span class="text-muted">by <%= @post.author.name || @post.author.email_address %></span>
+      <% if @post.published_at %>
+        <span class="text-light">· Published <%= @post.published_at.strftime("%d %b %Y at %H:%M") %></span>
+      <% end %>
+    </div>
+  </div>
+
+  <%# Featured Image %>
   <% if @post.featured_image.attached? %>
-    <div class="mb-6">
-      <%= image_tag @post.featured_image.variant(resize_to_limit: [800, 400]), class: "rounded-md" %>
+    <div class="card">
+      <%= image_tag @post.featured_image.variant(resize_to_limit: [800, 400]), class: "rounded", style: "max-width: 100%;" %>
     </div>
   <% end %>
 
-  <div class="prose max-w-none">
-    <%= @post.content %>
+  <%# Content %>
+  <div class="card">
+    <h2 class="text-sm font-semibold mb-3">Content</h2>
+    <div class="prose max-w-none" style="color: var(--earth-dark);">
+      <%= @post.content %>
+    </div>
   </div>
 </div>

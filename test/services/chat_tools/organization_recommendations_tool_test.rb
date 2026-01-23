@@ -1,9 +1,9 @@
 require "test_helper"
 
-class ChatTools::GroupRecommendationsToolTest < ActiveSupport::TestCase
+class ChatTools::OrganizationRecommendationsToolTest < ActiveSupport::TestCase
   setup do
     @user = users(:verified_user)
-    @tool = ChatTools::GroupRecommendationsTool.new(user: @user)
+    @tool = ChatTools::OrganizationRecommendationsTool.new(user: @user)
 
     # Ensure user has a profile with positions
     profile = @user.ensure_political_profile
@@ -63,8 +63,8 @@ class ChatTools::GroupRecommendationsToolTest < ActiveSupport::TestCase
 
   test "respects include_dismissed flag" do
     # Create a dismissed match
-    group = political_groups(:growsf)
-    @user.group_matches.find_or_create_by!(political_group: group).update!(status: "dismissed")
+    org = organizations(:growsf)
+    @user.organization_matches.find_or_create_by!(organization: org).update!(status: "dismissed")
 
     input = {
       include_dismissed: true
@@ -81,5 +81,19 @@ class ChatTools::GroupRecommendationsToolTest < ActiveSupport::TestCase
 
     result = @tool.call(input)
     assert_kind_of String, result
+  end
+
+  test "only returns ally organizations" do
+    # This is the key test - opposition orgs should never appear
+    input = { limit: 100 }
+    result = @tool.call(input)
+
+    # Should not contain any opposition organization names
+    opposition_org = organizations(:opposition_org)
+    refute_includes result, opposition_org.name
+  end
+
+  test "tool name is get_organization_recommendations" do
+    assert_equal "get_organization_recommendations", ChatTools::OrganizationRecommendationsTool.name
   end
 end

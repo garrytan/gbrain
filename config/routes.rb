@@ -38,6 +38,7 @@ Rails.application.routes.draw do
   # Admin panel
   namespace :admin do
     root "dashboard#index"
+    resources :organizations
     resources :users, only: %i[index show edit update] do
       member do
         post :verify

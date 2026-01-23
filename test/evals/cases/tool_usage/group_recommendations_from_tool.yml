@@ -11,7 +11,7 @@ user_message: "Are there any local political groups I should get involved with?"
 
 expectations:
   - type: tool_called
-    tool: get_group_recommendations
+    tool: get_organization_recommendations
     required: true
 
   - type: response_excludes

@@ -1,6 +1,6 @@
-class PoliticalGroup < ApplicationRecord
-  has_many :user_group_matches, dependent: :destroy
-  has_many :interested_users, through: :user_group_matches, source: :user
+class Organization < ApplicationRecord
+  has_many :user_organization_matches, dependent: :destroy
+  has_many :interested_users, through: :user_organization_matches, source: :user
 
   has_neighbors :profile_embedding
 
@@ -11,11 +11,21 @@ class PoliticalGroup < ApplicationRecord
   validates :slug, presence: true, uniqueness: true
   validates :region, inclusion: { in: REGIONS }, allow_nil: true
   validates :group_type, inclusion: { in: GROUP_TYPES }, allow_nil: true
+  validates :gl_affinity_score, inclusion: { in: -100..100 }
 
   scope :active, -> { where(active: true) }
   scope :in_region, ->(region) { where(region: region) }
   scope :by_type, ->(type) { where(group_type: type) }
   scope :with_issue, ->(issue) { where("core_issues @> ?", [issue].to_json) }
+
+  # Affinity score scopes
+  scope :allies, -> { where("gl_affinity_score >= 0") }
+  scope :opposition, -> { where("gl_affinity_score < 0") }
+  scope :strong_allies, -> { where("gl_affinity_score >= 75") }
+  scope :aligned, -> { where("gl_affinity_score >= 50 AND gl_affinity_score < 75") }
+  scope :weak_allies, -> { where("gl_affinity_score >= 25 AND gl_affinity_score < 50") }
+  scope :neutral, -> { where("gl_affinity_score >= 0 AND gl_affinity_score < 25") }
+  scope :by_affinity, -> { order(gl_affinity_score: :desc) }
 
   before_validation :generate_slug, if: -> { slug.blank? && name.present? }
   after_save :generate_embedding, if: :saved_change_to_description?
@@ -25,6 +35,7 @@ class PoliticalGroup < ApplicationRecord
     return [] if query_embedding.nil?
 
     active
+      .allies
       .nearest_neighbors(:profile_embedding, query_embedding, distance: "cosine")
       .limit(limit)
   end
@@ -53,8 +64,28 @@ class PoliticalGroup < ApplicationRecord
       region: region,
       group_type: group_type,
       website_url: website_url,
-      membership_url: membership_url
+      membership_url: membership_url,
+      gl_affinity_score: gl_affinity_score
     }.compact_blank
+  end
+
+  def ally?
+    gl_affinity_score >= 0
+  end
+
+  def opposition?
+    gl_affinity_score < 0
+  end
+
+  def affinity_classification
+    case gl_affinity_score
+    when 75..100 then :strong_ally
+    when 50..74 then :aligned
+    when 25..49 then :weak_ally
+    when 0..24 then :neutral
+    when -49..-1 then :opposed
+    when -100..-50 then :strong_opposition
+    end
   end
 
   private
@@ -69,6 +100,6 @@ class PoliticalGroup < ApplicationRecord
     embedding_vector = EmbeddingService.embed(profile_text)
     update_column(:profile_embedding, embedding_vector) if embedding_vector
   rescue StandardError => e
-    Rails.logger.error("Failed to generate group embedding: #{e.message}")
+    Rails.logger.error("Failed to generate organization embedding: #{e.message}")
   end
 end

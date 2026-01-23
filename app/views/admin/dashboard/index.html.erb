@@ -1,79 +1,137 @@
-<h1 class="text-2xl font-bold text-gray-900 mb-6">Dashboard</h1>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Fraunces:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600&display=swap');
 
-<div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
-  <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-6">
-    <div class="text-gray-500 text-sm">Total Users</div>
-    <div class="text-3xl font-bold text-gray-900"><%= @total_users %></div>
-  </div>
-  <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-6">
-    <div class="text-gray-500 text-sm">Verified Members</div>
-    <div class="text-3xl font-bold text-green-600"><%= @verified_users %></div>
-  </div>
-  <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-6">
-    <div class="text-gray-500 text-sm">Pending Reviews</div>
-    <div class="text-3xl font-bold text-yellow-600"><%= @pending_reviews %></div>
-  </div>
-  <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-6">
-    <div class="text-gray-500 text-sm">Published Posts</div>
-    <div class="text-3xl font-bold text-blue-600"><%= @published_posts %></div>
-  </div>
-</div>
+  .admin-panel {
+    --bridge: #B04A32;
+    --bridge-dark: #8A3A28;
+    --fog: #E2DFDA;
+    --fog-dark: #C9C5C0;
+    --water: #9E9A94;
+    --earth-dark: #2F2C27;
+    --earth-mid: #4A4840;
+    --hills: #7A7570;
+    background: var(--fog);
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--earth-mid);
+  }
+  .admin-panel h1, .admin-panel h2, .admin-panel h3 {
+    font-family: 'Fraunces', Georgia, serif;
+    color: var(--earth-dark);
+  }
+  .admin-panel .card {
+    background: white;
+    border: 1px solid var(--fog-dark);
+    border-radius: 6px;
+    padding: 16px;
+  }
+  .admin-panel .text-primary { color: var(--earth-dark); }
+  .admin-panel .text-muted { color: var(--hills); }
+  .admin-panel .text-light { color: var(--water); }
+  .admin-panel .badge {
+    display: inline-block;
+    padding: 3px 8px;
+    font-size: 11px;
+    font-weight: 500;
+    border-radius: 3px;
+  }
+  .admin-panel .badge-success { background: #E8F5E9; color: #2E7D32; }
+  .admin-panel .badge-warning { background: #FFF3E0; color: #E65100; }
+  .admin-panel .badge-neutral { background: var(--fog); color: var(--earth-mid); }
+  .admin-panel .stat-value {
+    font-size: 28px;
+    font-weight: 600;
+    color: var(--earth-dark);
+    font-family: 'Fraunces', Georgia, serif;
+  }
+  .admin-panel .stat-value-green { color: #2E7D32; }
+  .admin-panel .stat-value-yellow { color: #E65100; }
+  .admin-panel .stat-value-blue { color: #1565C0; }
+  .admin-panel .list-item {
+    padding: 10px 0;
+    border-bottom: 1px solid var(--fog);
+  }
+  .admin-panel .list-item:last-child { border-bottom: none; }
+  .admin-panel a.link { color: var(--bridge); }
+  .admin-panel a.link:hover { color: var(--bridge-dark); }
+</style>
 
-<div class="grid grid-cols-1 lg:grid-cols-2 gap-8">
-  <div class="bg-white rounded-lg shadow-sm border border-gray-200">
-    <div class="px-6 py-4 border-b border-gray-200">
-      <h2 class="text-lg font-semibold text-gray-900">Recent Users</h2>
+<div class="admin-panel min-h-screen p-6">
+  <h1 class="text-xl font-semibold mb-4">Dashboard</h1>
+
+  <%# Stats Cards %>
+  <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-6">
+    <div class="card">
+      <div class="text-muted text-xs mb-1">Total Users</div>
+      <div class="stat-value"><%= @total_users %></div>
     </div>
-    <div class="divide-y divide-gray-200">
+    <div class="card">
+      <div class="text-muted text-xs mb-1">Verified Members</div>
+      <div class="stat-value stat-value-green"><%= @verified_users %></div>
+    </div>
+    <div class="card">
+      <div class="text-muted text-xs mb-1">Pending Reviews</div>
+      <div class="stat-value stat-value-yellow"><%= @pending_reviews %></div>
+    </div>
+    <div class="card">
+      <div class="text-muted text-xs mb-1">Published Posts</div>
+      <div class="stat-value stat-value-blue"><%= @published_posts %></div>
+    </div>
+  </div>
+
+  <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
+    <%# Recent Users %>
+    <div class="card">
+      <div class="flex justify-between items-center mb-3">
+        <h2 class="text-sm font-semibold">Recent Users</h2>
+      </div>
       <% @recent_users.each do |user| %>
-        <div class="px-6 py-4 flex items-center justify-between">
+        <div class="list-item flex items-center justify-between">
           <div>
-            <div class="font-medium text-gray-900"><%= user.name || user.email_address %></div>
-            <div class="text-sm text-gray-500"><%= user.email_address %></div>
+            <div class="font-medium text-primary"><%= user.name || user.email_address %></div>
+            <div class="text-xs text-muted"><%= user.email_address %></div>
           </div>
-          <div class="flex items-center space-x-2">
+          <div class="flex items-center gap-2">
             <% case user.verification_status %>
             <% when "verified" %>
-              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-green-100 text-green-800">Verified</span>
+              <span class="badge badge-success">Verified</span>
             <% when "pending_review" %>
-              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-yellow-100 text-yellow-800">Pending</span>
+              <span class="badge badge-warning">Pending</span>
             <% else %>
-              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-800">Unverified</span>
+              <span class="badge badge-neutral">Unverified</span>
             <% end %>
-            <%= link_to "View", admin_user_path(user), class: "text-blue-600 hover:text-blue-800 text-sm" %>
+            <%= link_to "View", admin_user_path(user), class: "link text-xs" %>
           </div>
         </div>
       <% end %>
+      <div class="mt-3 pt-3" style="border-top: 1px solid var(--fog);">
+        <%= link_to "View all users →", admin_users_path, class: "link text-xs font-medium" %>
+      </div>
     </div>
-    <div class="px-6 py-4 border-t border-gray-200">
-      <%= link_to "View all users", admin_users_path, class: "text-blue-600 hover:text-blue-800 text-sm font-medium" %>
-    </div>
-  </div>
 
-  <div class="bg-white rounded-lg shadow-sm border border-gray-200">
-    <div class="px-6 py-4 border-b border-gray-200 flex justify-between items-center">
-      <h2 class="text-lg font-semibold text-gray-900">Pending Receipts</h2>
-      <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-yellow-100 text-yellow-800"><%= @pending_receipts %></span>
-    </div>
-    <div class="divide-y divide-gray-200">
+    <%# Pending Receipts %>
+    <div class="card">
+      <div class="flex justify-between items-center mb-3">
+        <h2 class="text-sm font-semibold">Pending Receipts</h2>
+        <span class="badge badge-warning"><%= @pending_receipts %></span>
+      </div>
       <% if @recent_receipts.empty? %>
-        <div class="px-6 py-8 text-center text-gray-500">No pending receipts</div>
+        <p class="text-light py-4 text-center">No pending receipts</p>
       <% else %>
         <% @recent_receipts.each do |receipt| %>
-          <div class="px-6 py-4 flex items-center justify-between">
+          <div class="list-item flex items-center justify-between">
             <div>
-              <div class="font-medium text-gray-900"><%= receipt.organization_name %></div>
-              <div class="text-sm text-gray-500">
-                $<%= number_with_delimiter(receipt.amount_cents / 100.0) %> by <%= receipt.user.email_address %>
-              </div>
+              <div class="font-medium text-primary"><%= receipt.organization_name %></div>
+              <div class="text-xs text-muted">$<%= number_with_delimiter(receipt.amount_cents / 100.0) %> by <%= receipt.user.email_address %></div>
             </div>
-            <%= link_to "Review", admin_donation_receipt_path(receipt), class: "text-blue-600 hover:text-blue-800 text-sm" %>
+            <%= link_to "Review", admin_donation_receipt_path(receipt), class: "link text-xs" %>
           </div>
         <% end %>
       <% end %>
-    </div>
-    <div class="px-6 py-4 border-t border-gray-200">
-      <%= link_to "View all receipts", admin_donation_receipts_path, class: "text-blue-600 hover:text-blue-800 text-sm font-medium" %>
+      <div class="mt-3 pt-3" style="border-top: 1px solid var(--fog);">
+        <%= link_to "View all receipts →", admin_donation_receipts_path, class: "link text-xs font-medium" %>
+      </div>
     </div>
   </div>
 </div>

@@ -1,8 +1,8 @@
-# User Group Matches fixtures
+# User Organization Matches fixtures
 
 growsf_match:
   user: verified_user
-  political_group: growsf
+  organization: growsf
   match_score: 0.85
   match_reasoning: "Shares interest in housing and public safety"
   matching_issues: <%= ["housing", "public_safety"].to_json %>
@@ -10,7 +10,7 @@ growsf_match:
 
 yimby_match:
   user: verified_user
-  political_group: ca_yimby
+  organization: ca_yimby
   match_score: 0.72
   match_reasoning: "Aligns on housing positions"
   matching_issues: <%= ["housing"].to_json %>

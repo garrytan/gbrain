@@ -107,12 +107,12 @@ class ChatIntegrationTest < ActionDispatch::IntegrationTest
     response = service.call(stream: false)
 
     assert response[:content].present?
-    # Should mention at least one group
-    groups = PoliticalGroup.active.pluck(:name)
-    mentioned_group = groups.any? { |g| response[:content].include?(g) }
+    # Should mention at least one organization
+    orgs = Organization.active.allies.pluck(:name)
+    mentioned_org = orgs.any? { |g| response[:content].include?(g) }
 
     puts "\n  Response: #{response[:content].truncate(300)}"
-    puts "  Mentioned a group: #{mentioned_group}"
+    puts "  Mentioned an organization: #{mentioned_org}"
   end
 
   test "chat handles candidate lookup" do

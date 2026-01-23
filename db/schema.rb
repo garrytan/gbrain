@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_01_23_073654) do
+ActiveRecord::Schema[8.1].define(version: 2026_01_23_100000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -296,6 +296,29 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_23_073654) do
     t.index ["jurisdiction_id"], name: "index_offices_on_jurisdiction_id"
   end
 
+  create_table "organizations", force: :cascade do |t|
+    t.boolean "active", default: true
+    t.jsonb "core_issues", default: []
+    t.datetime "created_at", null: false
+    t.text "description"
+    t.integer "gl_affinity_score", default: 0
+    t.string "group_type"
+    t.string "membership_url"
+    t.text "mission_statement"
+    t.string "name", null: false
+    t.jsonb "policy_positions", default: {}
+    t.vector "profile_embedding", limit: 1536
+    t.string "region"
+    t.string "slug", null: false
+    t.datetime "updated_at", null: false
+    t.string "website_url"
+    t.index ["active"], name: "index_organizations_on_active"
+    t.index ["gl_affinity_score"], name: "index_organizations_on_gl_affinity_score"
+    t.index ["profile_embedding"], name: "index_organizations_on_profile_embedding", opclass: :vector_cosine_ops, using: :hnsw
+    t.index ["region"], name: "index_organizations_on_region"
+    t.index ["slug"], name: "index_organizations_on_slug", unique: true
+  end
+
   create_table "people", force: :cascade do |t|
     t.text "bio"
     t.datetime "created_at", null: false
@@ -308,27 +331,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_23_073654) do
     t.datetime "updated_at", null: false
     t.string "website"
     t.index ["slug"], name: "index_people_on_slug", unique: true
-  end
-
-  create_table "political_groups", force: :cascade do |t|
-    t.boolean "active", default: true
-    t.jsonb "core_issues", default: []
-    t.datetime "created_at", null: false
-    t.text "description"
-    t.string "group_type"
-    t.string "membership_url"
-    t.text "mission_statement"
-    t.string "name", null: false
-    t.jsonb "policy_positions", default: {}
-    t.vector "profile_embedding", limit: 1536
-    t.string "region"
-    t.string "slug", null: false
-    t.datetime "updated_at", null: false
-    t.string "website_url"
-    t.index ["active"], name: "index_political_groups_on_active"
-    t.index ["profile_embedding"], name: "index_political_groups_on_profile_embedding", opclass: :vector_cosine_ops, using: :hnsw
-    t.index ["region"], name: "index_political_groups_on_region"
-    t.index ["slug"], name: "index_political_groups_on_slug", unique: true
   end
 
   create_table "posts", force: :cascade do |t|
@@ -396,22 +398,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_23_073654) do
     t.index ["display_order"], name: "index_team_members_on_display_order"
   end
 
-  create_table "user_group_matches", force: :cascade do |t|
-    t.datetime "created_at", null: false
-    t.text "match_reasoning"
-    t.decimal "match_score", precision: 5, scale: 4
-    t.jsonb "matching_issues", default: []
-    t.bigint "political_group_id", null: false
-    t.string "status", default: "suggested"
-    t.datetime "updated_at", null: false
-    t.bigint "user_id", null: false
-    t.index ["political_group_id"], name: "index_user_group_matches_on_political_group_id"
-    t.index ["user_id", "match_score"], name: "index_user_group_matches_on_user_id_and_match_score"
-    t.index ["user_id", "political_group_id"], name: "index_user_group_matches_on_user_id_and_political_group_id", unique: true
-    t.index ["user_id", "status"], name: "index_user_group_matches_on_user_id_and_status"
-    t.index ["user_id"], name: "index_user_group_matches_on_user_id"
-  end
-
   create_table "user_memories", force: :cascade do |t|
     t.string "category"
     t.integer "confidence", default: 50
@@ -431,6 +417,22 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_23_073654) do
     t.index ["user_id", "memory_type"], name: "index_user_memories_on_user_id_and_memory_type"
     t.index ["user_id", "superseded"], name: "index_user_memories_on_user_id_and_superseded"
     t.index ["user_id"], name: "index_user_memories_on_user_id"
+  end
+
+  create_table "user_organization_matches", force: :cascade do |t|
+    t.datetime "created_at", null: false
+    t.text "match_reasoning"
+    t.decimal "match_score", precision: 5, scale: 4
+    t.jsonb "matching_issues", default: []
+    t.bigint "organization_id", null: false
+    t.string "status", default: "suggested"
+    t.datetime "updated_at", null: false
+    t.bigint "user_id", null: false
+    t.index ["organization_id"], name: "index_user_organization_matches_on_organization_id"
+    t.index ["user_id", "match_score"], name: "index_user_organization_matches_on_user_id_and_match_score"
+    t.index ["user_id", "organization_id"], name: "index_user_organization_matches_on_user_id_and_organization_id", unique: true
+    t.index ["user_id", "status"], name: "index_user_organization_matches_on_user_id_and_status"
+    t.index ["user_id"], name: "index_user_organization_matches_on_user_id"
   end
 
   create_table "user_political_profiles", force: :cascade do |t|
@@ -507,8 +509,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_23_073654) do
   add_foreign_key "races", "offices"
   add_foreign_key "races", "races", column: "primary_race_id"
   add_foreign_key "sessions", "users"
-  add_foreign_key "user_group_matches", "political_groups"
-  add_foreign_key "user_group_matches", "users"
   add_foreign_key "user_memories", "users"
+  add_foreign_key "user_organization_matches", "organizations"
+  add_foreign_key "user_organization_matches", "users"
   add_foreign_key "user_political_profiles", "users"
 end

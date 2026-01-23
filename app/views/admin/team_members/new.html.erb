@@ -1,5 +1,37 @@
-<h1 class="text-2xl font-bold text-gray-900 mb-6">Add Team Member</h1>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Fraunces:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600&display=swap');
 
-<div class="bg-white rounded-lg shadow-sm border border-gray-200 p-6 max-w-2xl">
-  <%= render "form", team_member: @team_member %>
+  .admin-panel {
+    --bridge: #B04A32;
+    --bridge-dark: #8A3A28;
+    --fog: #E2DFDA;
+    --fog-dark: #C9C5C0;
+    --water: #9E9A94;
+    --earth-dark: #2F2C27;
+    --earth-mid: #4A4840;
+    --hills: #7A7570;
+    background: var(--fog);
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--earth-mid);
+  }
+  .admin-panel h1, .admin-panel h2, .admin-panel h3 {
+    font-family: 'Fraunces', Georgia, serif;
+    color: var(--earth-dark);
+  }
+  .admin-panel .card {
+    background: white;
+    border: 1px solid var(--fog-dark);
+    border-radius: 6px;
+    padding: 16px;
+  }
+</style>
+
+<div class="admin-panel min-h-screen p-6">
+  <h1 class="text-xl font-semibold mb-4">Add Team Member</h1>
+
+  <div class="card" style="max-width: 500px;">
+    <%= render "form", team_member: @team_member %>
+  </div>
 </div>

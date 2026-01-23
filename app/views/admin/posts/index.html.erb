@@ -1,64 +1,163 @@
-<div class="flex justify-between items-center mb-6">
-  <h1 class="text-2xl font-bold text-gray-900">Posts</h1>
-  <%= link_to "New Post", new_admin_post_path, class: "bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-md text-sm font-medium" %>
-</div>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Fraunces:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600&display=swap');
 
-<div class="bg-white rounded-lg shadow-sm border border-gray-200 overflow-hidden">
-  <table class="min-w-full divide-y divide-gray-200">
-    <thead class="bg-gray-50">
-      <tr>
-        <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Title</th>
-        <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Status</th>
-        <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Visibility</th>
-        <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Author</th>
-        <th class="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Actions</th>
-      </tr>
-    </thead>
-    <tbody class="bg-white divide-y divide-gray-200">
-      <% @posts.each do |post| %>
-        <tr>
-          <td class="px-6 py-4">
-            <div class="font-medium text-gray-900"><%= post.title %></div>
-            <div class="text-sm text-gray-500"><%= post.slug %></div>
-          </td>
-          <td class="px-6 py-4 whitespace-nowrap">
-            <% case post.status %>
-            <% when "published" %>
-              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-green-100 text-green-800">Published</span>
-            <% when "draft" %>
-              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-yellow-100 text-yellow-800">Draft</span>
-            <% when "archived" %>
-              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-800">Archived</span>
-            <% end %>
-          </td>
-          <td class="px-6 py-4 whitespace-nowrap">
-            <% if post.members_only? %>
-              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-purple-100 text-purple-800">Members Only</span>
-            <% else %>
-              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-800">Public</span>
-            <% end %>
-          </td>
-          <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
-            <%= post.author.name || post.author.email_address %>
-          </td>
-          <td class="px-6 py-4 whitespace-nowrap text-right text-sm font-medium space-x-2">
-            <%= link_to "Edit", edit_admin_post_path(post), class: "text-blue-600 hover:text-blue-900" %>
-            <%= button_to "Delete", admin_post_path(post), method: :delete, class: "text-red-600 hover:text-red-900", data: { turbo_confirm: "Are you sure?" } %>
-          </td>
-        </tr>
-      <% end %>
-    </tbody>
-  </table>
-</div>
+  .admin-panel {
+    --bridge: #B04A32;
+    --bridge-dark: #8A3A28;
+    --fog: #E2DFDA;
+    --fog-dark: #C9C5C0;
+    --water: #9E9A94;
+    --earth-dark: #2F2C27;
+    --earth-mid: #4A4840;
+    --hills: #7A7570;
+    background: var(--fog);
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--earth-mid);
+  }
+  .admin-panel h1, .admin-panel h2, .admin-panel h3 {
+    font-family: 'Fraunces', Georgia, serif;
+    color: var(--earth-dark);
+  }
+  .admin-panel .card {
+    background: white;
+    border: 1px solid var(--fog-dark);
+    border-radius: 6px;
+    overflow: hidden;
+  }
+  .admin-panel .text-primary { color: var(--earth-dark); }
+  .admin-panel .text-muted { color: var(--hills); }
+  .admin-panel .text-light { color: var(--water); }
+  .admin-panel .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 500;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .admin-panel .btn-primary { background: var(--bridge); color: white; border-color: var(--bridge); }
+  .admin-panel .btn-primary:hover { background: var(--bridge-dark); border-color: var(--bridge-dark); }
+  .admin-panel .badge {
+    display: inline-block;
+    padding: 3px 8px;
+    font-size: 11px;
+    font-weight: 500;
+    border-radius: 3px;
+  }
+  .admin-panel .badge-success { background: #E8F5E9; color: #2E7D32; }
+  .admin-panel .badge-warning { background: #FFF3E0; color: #E65100; }
+  .admin-panel .badge-neutral { background: var(--fog); color: var(--earth-mid); }
+  .admin-panel .badge-purple { background: #F3E5F5; color: #7B1FA2; }
+  .admin-panel .badge-info { background: #E3F2FD; color: #1565C0; }
+  .admin-panel table { width: 100%; border-collapse: collapse; }
+  .admin-panel th {
+    padding: 8px 12px;
+    text-align: left;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--hills);
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    background: var(--fog);
+    border-bottom: 1px solid var(--fog-dark);
+  }
+  .admin-panel td {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--fog);
+  }
+  .admin-panel tr:last-child td { border-bottom: none; }
+  .admin-panel a.link { color: var(--bridge); }
+  .admin-panel a.link:hover { color: var(--bridge-dark); }
+  .admin-panel a.link-danger { color: #C62828; }
+  .admin-panel a.link-danger:hover { color: #B71C1C; }
+  .admin-panel .pagination {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    margin-top: 16px;
+  }
+  .admin-panel .pagination a {
+    padding: 6px 12px;
+    font-size: 12px;
+    background: white;
+    border: 1px solid var(--fog-dark);
+    border-radius: 4px;
+    color: var(--earth-mid);
+  }
+  .admin-panel .pagination a:hover { background: var(--fog); }
+</style>
 
-<% if @total_pages > 1 %>
-  <div class="mt-6 flex items-center justify-center space-x-2">
-    <% if @page > 1 %>
-      <%= link_to "Previous", admin_posts_path(page: @page - 1), class: "px-3 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-md hover:bg-gray-50" %>
-    <% end %>
-    <span class="px-3 py-2 text-sm text-gray-500">Page <%= @page %> of <%= @total_pages %></span>
-    <% if @page < @total_pages %>
-      <%= link_to "Next", admin_posts_path(page: @page + 1), class: "px-3 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-md hover:bg-gray-50" %>
-    <% end %>
+<div class="admin-panel min-h-screen p-6">
+  <%# Header %>
+  <div class="flex justify-between items-center mb-4">
+    <h1 class="text-xl font-semibold">Posts</h1>
+    <%= link_to "New Post", new_admin_post_path, class: "btn btn-primary" %>
   </div>
-<% end %>
+
+  <%# Table %>
+  <div class="card">
+    <table>
+      <thead>
+        <tr>
+          <th>Title</th>
+          <th>Status</th>
+          <th>Visibility</th>
+          <th>Author</th>
+          <th style="text-align: right;">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        <% @posts.each do |post| %>
+          <tr>
+            <td>
+              <div class="font-medium text-primary"><%= post.title %></div>
+              <div class="text-xs text-light"><%= post.slug %></div>
+            </td>
+            <td>
+              <% case post.status %>
+              <% when "published" %>
+                <span class="badge badge-success">Published</span>
+              <% when "draft" %>
+                <span class="badge badge-warning">Draft</span>
+              <% when "archived" %>
+                <span class="badge badge-neutral">Archived</span>
+              <% end %>
+            </td>
+            <td>
+              <% if post.members_only? %>
+                <span class="badge badge-purple">Members Only</span>
+              <% else %>
+                <span class="badge badge-info">Public</span>
+              <% end %>
+            </td>
+            <td class="text-muted"><%= post.author.name || post.author.email_address %></td>
+            <td style="text-align: right;">
+              <%= link_to "Edit", edit_admin_post_path(post), class: "link mr-3" %>
+              <%= button_to "Delete", admin_post_path(post), method: :delete, class: "link-danger", style: "background: none; border: none; cursor: pointer; font-size: 13px;", data: { turbo_confirm: "Are you sure?" } %>
+            </td>
+          </tr>
+        <% end %>
+      </tbody>
+    </table>
+  </div>
+
+  <%# Pagination %>
+  <% if @total_pages > 1 %>
+    <div class="pagination">
+      <% if @page > 1 %>
+        <%= link_to "← Previous", admin_posts_path(page: @page - 1) %>
+      <% end %>
+      <span class="text-muted">Page <%= @page %> of <%= @total_pages %></span>
+      <% if @page < @total_pages %>
+        <%= link_to "Next →", admin_posts_path(page: @page + 1) %>
+      <% end %>
+    </div>
+  <% end %>
+</div>

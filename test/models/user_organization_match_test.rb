@@ -1,20 +1,20 @@
 require "test_helper"
 
-class UserGroupMatchTest < ActiveSupport::TestCase
+class UserOrganizationMatchTest < ActiveSupport::TestCase
   setup do
     @user = users(:verified_user)
-    @match = user_group_matches(:growsf_match)
+    @match = user_organization_matches(:growsf_match)
   end
 
-  test "belongs to user and political_group" do
+  test "belongs to user and organization" do
     assert_respond_to @match, :user
-    assert_respond_to @match, :political_group
+    assert_respond_to @match, :organization
   end
 
-  test "validates uniqueness of user and group" do
-    duplicate = UserGroupMatch.new(
+  test "validates uniqueness of user and organization" do
+    duplicate = UserOrganizationMatch.new(
       user: @match.user,
-      political_group: @match.political_group,
+      organization: @match.organization,
       match_score: 0.5
     )
     assert_not duplicate.valid?
@@ -26,19 +26,19 @@ class UserGroupMatchTest < ActiveSupport::TestCase
   end
 
   test "by_score orders by match_score descending" do
-    matches = @user.group_matches.by_score
+    matches = @user.organization_matches.by_score
     scores = matches.pluck(:match_score)
     assert_equal scores.sort.reverse, scores
   end
 
   test "suggested scope returns suggested matches" do
-    suggested = UserGroupMatch.suggested
+    suggested = UserOrganizationMatch.suggested
     assert suggested.all? { |m| m.status == "suggested" }
   end
 
   test "not_dismissed excludes dismissed matches" do
     @match.update!(status: "dismissed")
-    assert_not @user.group_matches.not_dismissed.include?(@match)
+    assert_not @user.organization_matches.not_dismissed.include?(@match)
   end
 
   test "mark_interested updates status" do
@@ -56,9 +56,9 @@ class UserGroupMatchTest < ActiveSupport::TestCase
     assert_equal "joined", @match.status
   end
 
-  test "to_recommendation_hash includes group and match info" do
+  test "to_recommendation_hash includes organization and match info" do
     hash = @match.to_recommendation_hash
-    assert hash.key?(:group)
+    assert hash.key?(:organization)
     assert hash.key?(:match_score)
     assert hash.key?(:match_reasoning)
     assert hash.key?(:status)

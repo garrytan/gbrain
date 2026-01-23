@@ -7,72 +7,175 @@
     <%= csp_meta_tag %>
 
     <link rel="icon" href="/icon.png" type="image/png">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Fraunces:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600&display=swap" rel="stylesheet">
     <%= stylesheet_link_tag :app, "data-turbo-track": "reload" %>
     <%= javascript_importmap_tags %>
+
+    <style>
+      :root {
+        --bridge: #B04A32;
+        --bridge-dark: #8A3A28;
+        --fog: #E2DFDA;
+        --fog-dark: #C9C5C0;
+        --water: #9E9A94;
+        --earth-dark: #2F2C27;
+        --earth-mid: #4A4840;
+        --hills: #7A7570;
+      }
+      .admin-sidebar {
+        background: var(--earth-dark);
+        font-family: 'Source Sans 3', -apple-system, sans-serif;
+      }
+      .admin-sidebar .brand {
+        font-family: 'Fraunces', Georgia, serif;
+        font-weight: 600;
+        color: white;
+        font-size: 18px;
+      }
+      .admin-sidebar .brand-sub {
+        color: var(--water);
+        font-size: 12px;
+        margin-left: 8px;
+      }
+      .admin-sidebar .nav-item {
+        display: flex;
+        align-items: center;
+        padding: 10px 16px;
+        color: var(--fog-dark);
+        font-size: 13px;
+        font-weight: 500;
+        transition: all 0.15s;
+        border-left: 3px solid transparent;
+      }
+      .admin-sidebar .nav-item:hover {
+        background: rgba(255,255,255,0.05);
+        color: white;
+      }
+      .admin-sidebar .nav-item.active {
+        background: rgba(255,255,255,0.08);
+        color: white;
+        border-left-color: var(--bridge);
+      }
+      .admin-sidebar .nav-item svg {
+        width: 18px;
+        height: 18px;
+        margin-right: 10px;
+        opacity: 0.7;
+      }
+      .admin-sidebar .nav-item:hover svg,
+      .admin-sidebar .nav-item.active svg {
+        opacity: 1;
+      }
+      .admin-sidebar .user-info {
+        color: var(--water);
+        font-size: 12px;
+      }
+      .admin-sidebar .back-link {
+        color: var(--fog-dark);
+        font-size: 12px;
+        transition: color 0.15s;
+      }
+      .admin-sidebar .back-link:hover {
+        color: white;
+      }
+      .admin-main {
+        background: var(--fog);
+      }
+      .admin-flash-alert {
+        background: #FFEBEE;
+        border: 1px solid #FFCDD2;
+        color: #C62828;
+        padding: 10px 14px;
+        border-radius: 6px;
+        margin-bottom: 16px;
+        font-family: 'Source Sans 3', -apple-system, sans-serif;
+        font-size: 13px;
+      }
+      .admin-flash-notice {
+        background: #E8F5E9;
+        border: 1px solid #C8E6C9;
+        color: #2E7D32;
+        padding: 10px 14px;
+        border-radius: 6px;
+        margin-bottom: 16px;
+        font-family: 'Source Sans 3', -apple-system, sans-serif;
+        font-size: 13px;
+      }
+    </style>
   </head>
 
-  <body class="bg-gray-100 min-h-screen">
+  <body class="min-h-screen" style="background: var(--fog);">
     <div class="flex">
       <!-- Sidebar -->
-      <aside class="w-64 bg-gray-900 min-h-screen fixed">
+      <aside class="admin-sidebar w-64 min-h-screen fixed">
         <div class="p-4">
-          <%= link_to "Garry's List", root_path, class: "text-xl font-bold text-white" %>
-          <span class="text-gray-400 text-sm ml-2">Admin</span>
+          <%= link_to root_path do %>
+            <span class="brand">Garry's List</span>
+            <span class="brand-sub">Admin</span>
+          <% end %>
         </div>
-        <nav class="mt-4">
-          <%= link_to admin_root_path, class: "flex items-center px-4 py-2 text-gray-300 hover:bg-gray-800 hover:text-white #{controller_name == 'dashboard' ? 'bg-gray-800 text-white' : ''}" do %>
-            <svg class="w-5 h-5 mr-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <nav class="mt-2">
+          <%= link_to admin_root_path, class: "nav-item #{controller_name == 'dashboard' ? 'active' : ''}" do %>
+            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
             </svg>
             Dashboard
           <% end %>
-          <%= link_to admin_users_path, class: "flex items-center px-4 py-2 text-gray-300 hover:bg-gray-800 hover:text-white #{controller_name == 'users' ? 'bg-gray-800 text-white' : ''}" do %>
-            <svg class="w-5 h-5 mr-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <%= link_to admin_users_path, class: "nav-item #{controller_name == 'users' ? 'active' : ''}" do %>
+            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z" />
             </svg>
             Users
           <% end %>
-          <%= link_to admin_posts_path, class: "flex items-center px-4 py-2 text-gray-300 hover:bg-gray-800 hover:text-white #{controller_name == 'posts' ? 'bg-gray-800 text-white' : ''}" do %>
-            <svg class="w-5 h-5 mr-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <%= link_to admin_posts_path, class: "nav-item #{controller_name == 'posts' ? 'active' : ''}" do %>
+            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 20H5a2 2 0 01-2-2V6a2 2 0 012-2h10a2 2 0 012 2v1m2 13a2 2 0 01-2-2V7m2 13a2 2 0 002-2V9a2 2 0 00-2-2h-2m-4-3H9M7 16h6M7 8h6v4H7V8z" />
             </svg>
             Posts
           <% end %>
-          <%= link_to admin_donation_receipts_path, class: "flex items-center px-4 py-2 text-gray-300 hover:bg-gray-800 hover:text-white #{controller_name == 'donation_receipts' ? 'bg-gray-800 text-white' : ''}" do %>
-            <svg class="w-5 h-5 mr-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <%= link_to admin_donation_receipts_path, class: "nav-item #{controller_name == 'donation_receipts' ? 'active' : ''}" do %>
+            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
             </svg>
             Receipts
           <% end %>
-          <%= link_to admin_team_members_path, class: "flex items-center px-4 py-2 text-gray-300 hover:bg-gray-800 hover:text-white #{controller_name == 'team_members' ? 'bg-gray-800 text-white' : ''}" do %>
-            <svg class="w-5 h-5 mr-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <%= link_to admin_team_members_path, class: "nav-item #{controller_name == 'team_members' ? 'active' : ''}" do %>
+            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" />
             </svg>
             Team
           <% end %>
-          <%= link_to admin_content_sources_path, class: "flex items-center px-4 py-2 text-gray-300 hover:bg-gray-800 hover:text-white #{controller_name == 'content_sources' ? 'bg-gray-800 text-white' : ''}" do %>
-            <svg class="w-5 h-5 mr-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <%= link_to admin_organizations_path, class: "nav-item #{controller_name == 'organizations' ? 'active' : ''}" do %>
+            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" />
+            </svg>
+            Organizations
+          <% end %>
+          <%= link_to admin_content_sources_path, class: "nav-item #{controller_name == 'content_sources' ? 'active' : ''}" do %>
+            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4m0 5c0 2.21-3.582 4-8 4s-8-1.79-8-4" />
             </svg>
             RAG Sources
           <% end %>
         </nav>
-        <div class="absolute bottom-0 w-64 p-4 border-t border-gray-700">
-          <div class="text-gray-400 text-sm mb-2"><%= current_user.email_address %></div>
-          <%= link_to "Back to Site", root_path, class: "text-gray-300 hover:text-white text-sm" %>
+        <div class="absolute bottom-0 w-64 p-4" style="border-top: 1px solid var(--earth-mid);">
+          <div class="user-info mb-2"><%= current_user.email_address %></div>
+          <%= link_to "← Back to Site", root_path, class: "back-link" %>
         </div>
       </aside>
 
       <!-- Main content -->
-      <main class="ml-64 flex-1 p-8">
+      <main class="admin-main ml-64 flex-1 min-h-screen">
         <% if flash[:alert] %>
-          <div class="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-md mb-6" role="alert">
+          <div class="admin-flash-alert mx-6 mt-6" role="alert">
             <%= flash[:alert] %>
           </div>
         <% end %>
 
         <% if flash[:notice] %>
-          <div class="bg-green-50 border border-green-200 text-green-700 px-4 py-3 rounded-md mb-6" role="alert">
+          <div class="admin-flash-notice mx-6 mt-6" role="alert">
             <%= flash[:notice] %>
           </div>
         <% end %>

@@ -1,4 +1,4 @@
-class GroupMatchingService
+class OrganizationMatchingService
   def initialize(user)
     @user = user
   end
@@ -7,52 +7,53 @@ class GroupMatchingService
     profile = @user.political_profile
     return [] unless profile.present?
 
-    groups = PoliticalGroup.active
+    # Only match with ally organizations (affinity score >= 0)
+    organizations = Organization.active.allies
 
-    groups.find_each do |group|
-      match = calculate_match(group, profile)
-      save_match(group, match)
+    organizations.find_each do |organization|
+      match = calculate_match(organization, profile)
+      save_match(organization, match)
     end
 
-    @user.group_matches.by_score
+    @user.organization_matches.by_score
   end
 
   private
 
-  def calculate_match(group, profile)
+  def calculate_match(organization, profile)
     scores = []
     reasoning_parts = []
     matching_issues = []
 
     # Issue alignment scoring
-    if profile.issue_positions.present? && group.core_issues.present?
+    if profile.issue_positions.present? && organization.core_issues.present?
       user_issues = profile.issue_positions.map { |p| p["issue"].downcase }
-      group_issues = group.core_issues.map(&:downcase)
+      org_issues = organization.core_issues.map(&:downcase)
 
-      overlap = user_issues & group_issues
+      overlap = user_issues & org_issues
       if overlap.any?
-        issue_score = (overlap.size.to_f / [user_issues.size, group_issues.size].min * 100).round(0)
+        issue_score = (overlap.size.to_f / [user_issues.size, org_issues.size].min * 100).round(0)
         scores << { weight: 0.4, score: issue_score }
         matching_issues.concat(overlap)
         reasoning_parts << "shares your interest in #{overlap.join(', ')}"
       end
     end
 
-    # Policy position alignment (if group has positions)
-    if profile.issue_positions.present? && group.policy_positions.present?
+    # Policy position alignment (if organization has positions)
+    if profile.issue_positions.present? && organization.policy_positions.present?
       aligned_count = 0
       total_overlap = 0
 
       profile.issue_positions.each do |pos|
         issue = pos["issue"].downcase
-        next unless group.policy_positions[issue].present?
+        next unless organization.policy_positions[issue].present?
 
         total_overlap += 1
         # Simple alignment check - could be more sophisticated
         user_stance = pos["stance"].downcase
-        group_stance = group.policy_positions[issue].downcase
+        org_stance = organization.policy_positions[issue].downcase
 
-        if stances_align?(user_stance, group_stance)
+        if stances_align?(user_stance, org_stance)
           aligned_count += 1
         end
       end
@@ -67,8 +68,8 @@ class GroupMatchingService
     end
 
     # Semantic similarity using embeddings
-    if group.profile_embedding.present?
-      semantic_score = calculate_semantic_similarity(group, profile)
+    if organization.profile_embedding.present?
+      semantic_score = calculate_semantic_similarity(organization, profile)
       if semantic_score > 0
         scores << { weight: 0.3, score: semantic_score }
         if semantic_score > 60
@@ -79,12 +80,12 @@ class GroupMatchingService
 
     # Calculate weighted average
     if scores.empty?
-      final_score = 0.3  # Base score for active groups
+      final_score = 0.3  # Base score for active organizations
       reasoning = "Limited profile data - update your profile for better matches"
     else
       total_weight = scores.sum { |s| s[:weight] }
       final_score = scores.sum { |s| s[:weight] * s[:score] / 100.0 } / total_weight
-      reasoning = reasoning_parts.any? ? "This group #{reasoning_parts.join(' and ')}" : nil
+      reasoning = reasoning_parts.any? ? "This organization #{reasoning_parts.join(' and ')}" : nil
     end
 
     {
@@ -94,20 +95,20 @@ class GroupMatchingService
     }
   end
 
-  def stances_align?(user_stance, group_stance)
+  def stances_align?(user_stance, org_stance)
     # Keywords indicating pro/support stance
     pro_keywords = %w[support pro yes favor build more increase]
     anti_keywords = %w[oppose against no anti stop less decrease]
 
     user_pro = pro_keywords.any? { |k| user_stance.include?(k) }
     user_anti = anti_keywords.any? { |k| user_stance.include?(k) }
-    group_pro = pro_keywords.any? { |k| group_stance.include?(k) }
-    group_anti = anti_keywords.any? { |k| group_stance.include?(k) }
+    org_pro = pro_keywords.any? { |k| org_stance.include?(k) }
+    org_anti = anti_keywords.any? { |k| org_stance.include?(k) }
 
-    (user_pro && group_pro) || (user_anti && group_anti)
+    (user_pro && org_pro) || (user_anti && org_anti)
   end
 
-  def calculate_semantic_similarity(group, profile)
+  def calculate_semantic_similarity(organization, profile)
     # Build user profile text
     user_profile_text = build_user_profile_text(profile)
     return 0 if user_profile_text.blank?
@@ -116,7 +117,7 @@ class GroupMatchingService
     return 0 if user_embedding.nil?
 
     # Calculate cosine similarity
-    similarity = cosine_similarity(user_embedding, group.profile_embedding)
+    similarity = cosine_similarity(user_embedding, organization.profile_embedding)
 
     # Convert to 0-100 score (similarity is -1 to 1, but usually 0 to 1 for similar content)
     ((similarity + 1) / 2 * 100).round(0)
@@ -154,8 +155,8 @@ class GroupMatchingService
     dot_product / (magnitude1 * magnitude2)
   end
 
-  def save_match(group, match_data)
-    match = @user.group_matches.find_or_initialize_by(political_group: group)
+  def save_match(organization, match_data)
+    match = @user.organization_matches.find_or_initialize_by(organization: organization)
 
     match.update!(
       match_score: match_data[:score],

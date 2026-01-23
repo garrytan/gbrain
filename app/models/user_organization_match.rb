@@ -1,11 +1,11 @@
-class UserGroupMatch < ApplicationRecord
+class UserOrganizationMatch < ApplicationRecord
   belongs_to :user
-  belongs_to :political_group
+  belongs_to :organization
 
   STATUSES = %w[suggested interested dismissed joined].freeze
 
   validates :status, inclusion: { in: STATUSES }
-  validates :user_id, uniqueness: { scope: :political_group_id }
+  validates :user_id, uniqueness: { scope: :organization_id }
 
   scope :by_score, -> { order(match_score: :desc) }
   scope :suggested, -> { where(status: "suggested") }
@@ -28,7 +28,7 @@ class UserGroupMatch < ApplicationRecord
 
   def to_recommendation_hash
     {
-      group: political_group.to_recommendation_hash,
+      organization: organization.to_recommendation_hash,
       match_score: match_score&.to_f&.round(2),
       match_reasoning: match_reasoning,
       matching_issues: matching_issues,

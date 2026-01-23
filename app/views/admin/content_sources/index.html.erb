@@ -1,102 +1,220 @@
-<div class="flex justify-between items-center mb-6">
-  <h1 class="text-2xl font-bold text-gray-900">Content Sources</h1>
-  <div class="flex gap-3">
-    <%= button_to "Sync Blog Posts", sync_blog_posts_admin_content_sources_path, method: :post, class: "bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-md text-sm font-medium" %>
-  </div>
-</div>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Fraunces:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600&display=swap');
 
-<!-- Stats cards -->
-<div class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
-  <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-4">
-    <div class="text-gray-500 text-sm">Total Sources</div>
-    <div class="text-2xl font-bold text-gray-900"><%= @stats[:total] %></div>
-  </div>
-  <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-4">
-    <div class="text-gray-500 text-sm">Total Chunks</div>
-    <div class="text-2xl font-bold text-gray-900"><%= @stats[:total_chunks] %></div>
-  </div>
-  <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-4">
-    <div class="text-gray-500 text-sm">Embedded</div>
-    <div class="text-2xl font-bold text-green-600"><%= @stats[:embedded] %></div>
-  </div>
-  <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-4">
-    <div class="text-gray-500 text-sm">Pending</div>
-    <div class="text-2xl font-bold text-yellow-600"><%= @stats[:total] - @stats[:embedded] %></div>
-  </div>
-</div>
+  .admin-panel {
+    --bridge: #B04A32;
+    --bridge-dark: #8A3A28;
+    --fog: #E2DFDA;
+    --fog-dark: #C9C5C0;
+    --water: #9E9A94;
+    --earth-dark: #2F2C27;
+    --earth-mid: #4A4840;
+    --hills: #7A7570;
+    background: var(--fog);
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--earth-mid);
+  }
+  .admin-panel h1, .admin-panel h2, .admin-panel h3 {
+    font-family: 'Fraunces', Georgia, serif;
+    color: var(--earth-dark);
+  }
+  .admin-panel .card {
+    background: white;
+    border: 1px solid var(--fog-dark);
+    border-radius: 6px;
+    overflow: hidden;
+  }
+  .admin-panel .stat-card {
+    background: white;
+    border: 1px solid var(--fog-dark);
+    border-radius: 6px;
+    padding: 12px;
+  }
+  .admin-panel .text-primary { color: var(--earth-dark); }
+  .admin-panel .text-muted { color: var(--hills); }
+  .admin-panel .text-light { color: var(--water); }
+  .admin-panel .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 500;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .admin-panel .btn-primary { background: var(--bridge); color: white; border-color: var(--bridge); }
+  .admin-panel .btn-primary:hover { background: var(--bridge-dark); border-color: var(--bridge-dark); }
+  .admin-panel .btn-tab { background: transparent; color: var(--hills); border-bottom: 2px solid transparent; border-radius: 0; padding: 8px 4px; }
+  .admin-panel .btn-tab:hover { color: var(--earth-mid); }
+  .admin-panel .btn-tab-active { color: var(--bridge); border-bottom-color: var(--bridge); }
+  .admin-panel .badge {
+    display: inline-block;
+    padding: 3px 8px;
+    font-size: 11px;
+    font-weight: 500;
+    border-radius: 3px;
+  }
+  .admin-panel .badge-success { background: #E8F5E9; color: #2E7D32; }
+  .admin-panel .badge-warning { background: #FFF3E0; color: #E65100; }
+  .admin-panel .badge-blue { background: #E3F2FD; color: #1565C0; }
+  .admin-panel .badge-sky { background: #E0F7FA; color: #00838F; }
+  .admin-panel .badge-orange { background: #FFF3E0; color: #E65100; }
+  .admin-panel .badge-green { background: #E8F5E9; color: #2E7D32; }
+  .admin-panel .badge-purple { background: #F3E5F5; color: #7B1FA2; }
+  .admin-panel .badge-neutral { background: var(--fog); color: var(--earth-mid); }
+  .admin-panel .stat-value {
+    font-size: 20px;
+    font-weight: 600;
+    color: var(--earth-dark);
+    font-family: 'Fraunces', Georgia, serif;
+  }
+  .admin-panel .stat-value-green { color: #2E7D32; }
+  .admin-panel .stat-value-yellow { color: #E65100; }
+  .admin-panel table { width: 100%; border-collapse: collapse; }
+  .admin-panel th {
+    padding: 8px 12px;
+    text-align: left;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--hills);
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    background: var(--fog);
+    border-bottom: 1px solid var(--fog-dark);
+  }
+  .admin-panel td {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--fog);
+  }
+  .admin-panel tr:last-child td { border-bottom: none; }
+  .admin-panel tr:hover { background: rgba(0,0,0,0.01); }
+  .admin-panel a.link { color: var(--bridge); }
+  .admin-panel a.link:hover { color: var(--bridge-dark); }
+  .admin-panel a.link-danger { color: #C62828; }
+  .admin-panel a.link-danger:hover { color: #B71C1C; }
+  .admin-panel .pagination {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 16px;
+  }
+  .admin-panel .pagination a {
+    padding: 6px 12px;
+    font-size: 12px;
+    background: white;
+    border: 1px solid var(--fog-dark);
+    border-radius: 4px;
+    color: var(--earth-mid);
+  }
+  .admin-panel .pagination a:hover { background: var(--fog); }
+</style>
 
-<!-- Type filter tabs -->
-<div class="mb-4 border-b border-gray-200">
-  <nav class="-mb-px flex space-x-8">
-    <%= link_to "All", admin_content_sources_path, class: "#{@source_type.blank? ? 'border-blue-500 text-blue-600' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'} whitespace-nowrap py-4 px-1 border-b-2 font-medium text-sm" %>
+<div class="admin-panel min-h-screen p-6">
+  <%# Header %>
+  <div class="flex justify-between items-center mb-4">
+    <h1 class="text-xl font-semibold">Content Sources</h1>
+    <%= button_to "Sync Blog Posts", sync_blog_posts_admin_content_sources_path, method: :post, class: "btn btn-primary" %>
+  </div>
+
+  <%# Stats Cards %>
+  <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
+    <div class="stat-card">
+      <div class="text-muted text-xs mb-1">Total Sources</div>
+      <div class="stat-value"><%= @stats[:total] %></div>
+    </div>
+    <div class="stat-card">
+      <div class="text-muted text-xs mb-1">Total Chunks</div>
+      <div class="stat-value"><%= @stats[:total_chunks] %></div>
+    </div>
+    <div class="stat-card">
+      <div class="text-muted text-xs mb-1">Embedded</div>
+      <div class="stat-value stat-value-green"><%= @stats[:embedded] %></div>
+    </div>
+    <div class="stat-card">
+      <div class="text-muted text-xs mb-1">Pending</div>
+      <div class="stat-value stat-value-yellow"><%= @stats[:total] - @stats[:embedded] %></div>
+    </div>
+  </div>
+
+  <%# Type filter tabs %>
+  <div class="mb-4 flex gap-4" style="border-bottom: 1px solid var(--fog-dark);">
+    <%= link_to "All", admin_content_sources_path, class: "btn btn-tab #{@source_type.blank? ? 'btn-tab-active' : ''}" %>
     <% @stats[:by_type].each do |type, count| %>
-      <%= link_to "#{type.titleize} (#{count})", admin_content_sources_path(type: type), class: "#{@source_type == type ? 'border-blue-500 text-blue-600' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'} whitespace-nowrap py-4 px-1 border-b-2 font-medium text-sm" %>
+      <%= link_to "#{type.titleize} (#{count})", admin_content_sources_path(type: type), class: "btn btn-tab #{@source_type == type ? 'btn-tab-active' : ''}" %>
     <% end %>
-  </nav>
-</div>
-
-<div class="bg-white rounded-lg shadow-sm border border-gray-200 overflow-hidden">
-  <table class="min-w-full divide-y divide-gray-200">
-    <thead class="bg-gray-50">
-      <tr>
-        <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Source</th>
-        <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Type</th>
-        <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Chunks</th>
-        <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Status</th>
-        <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Updated</th>
-        <th class="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Actions</th>
-      </tr>
-    </thead>
-    <tbody class="bg-white divide-y divide-gray-200">
-      <% @content_sources.each do |source| %>
-        <tr class="hover:bg-gray-50">
-          <td class="px-6 py-4">
-            <div class="text-sm font-medium text-gray-900 truncate max-w-xs">
-              <%= link_to source.title || "Untitled", admin_content_source_path(source), class: "hover:text-blue-600" %>
-            </div>
-            <div class="text-xs text-gray-500 truncate max-w-xs"><%= source.source_url %></div>
-          </td>
-          <td class="px-6 py-4 whitespace-nowrap">
-            <% type_colors = { 'blog_post' => 'bg-blue-100 text-blue-800', 'tweet' => 'bg-sky-100 text-sky-800', 'substack' => 'bg-orange-100 text-orange-800', 'growsf' => 'bg-green-100 text-green-800', 'cayimby' => 'bg-purple-100 text-purple-800' } %>
-            <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium <%= type_colors[source.source_type] || 'bg-gray-100 text-gray-800' %>">
-              <%= source.source_type&.titleize %>
-            </span>
-          </td>
-          <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
-            <%= source.content_chunks.size %>
-          </td>
-          <td class="px-6 py-4 whitespace-nowrap">
-            <% if source.embedded? %>
-              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-green-100 text-green-800">Embedded</span>
-            <% else %>
-              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-yellow-100 text-yellow-800">Pending</span>
-            <% end %>
-          </td>
-          <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
-            <%= source.updated_at.strftime("%b %d, %Y") %>
-          </td>
-          <td class="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
-            <%= link_to "View", admin_content_source_path(source), class: "text-blue-600 hover:text-blue-900 mr-3" %>
-            <%= button_to "Delete", admin_content_source_path(source), method: :delete, data: { turbo_confirm: "Are you sure you want to delete this content source? This will also delete all #{source.content_chunks.size} chunks." }, class: "text-red-600 hover:text-red-900" %>
-          </td>
-        </tr>
-      <% end %>
-    </tbody>
-  </table>
-</div>
-
-<% if @total_pages > 1 %>
-  <div class="mt-6 flex items-center justify-between">
-    <div class="text-sm text-gray-500">
-      Showing <%= (@page - 1) * @per_page + 1 %> to <%= [(@page * @per_page), @total_count].min %> of <%= @total_count %> sources
-    </div>
-    <div class="flex gap-2">
-      <% if @page > 1 %>
-        <%= link_to "Previous", admin_content_sources_path(page: @page - 1, type: @source_type), class: "px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-md hover:bg-gray-50" %>
-      <% end %>
-      <% if @page < @total_pages %>
-        <%= link_to "Next", admin_content_sources_path(page: @page + 1, type: @source_type), class: "px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-md hover:bg-gray-50" %>
-      <% end %>
-    </div>
   </div>
-<% end %>
+
+  <%# Table %>
+  <div class="card">
+    <table>
+      <thead>
+        <tr>
+          <th>Source</th>
+          <th>Type</th>
+          <th>Chunks</th>
+          <th>Status</th>
+          <th>Updated</th>
+          <th style="text-align: right;">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        <% @content_sources.each do |source| %>
+          <tr>
+            <td>
+              <div class="font-medium text-primary" style="max-width: 250px;">
+                <%= link_to (source.title || "Untitled").truncate(50), admin_content_source_path(source), class: "link" %>
+              </div>
+              <div class="text-xs text-light truncate" style="max-width: 250px;"><%= source.source_url %></div>
+            </td>
+            <td>
+              <% badge_class = case source.source_type
+                 when 'blog_post' then 'badge-blue'
+                 when 'tweet' then 'badge-sky'
+                 when 'substack' then 'badge-orange'
+                 when 'growsf' then 'badge-green'
+                 when 'cayimby' then 'badge-purple'
+                 else 'badge-neutral'
+                 end %>
+              <span class="badge <%= badge_class %>"><%= source.source_type&.titleize %></span>
+            </td>
+            <td class="text-muted"><%= source.content_chunks.size %></td>
+            <td>
+              <% if source.embedded? %>
+                <span class="badge badge-success">Embedded</span>
+              <% else %>
+                <span class="badge badge-warning">Pending</span>
+              <% end %>
+            </td>
+            <td class="text-muted"><%= source.updated_at.strftime("%d %b %Y") %></td>
+            <td style="text-align: right;">
+              <%= link_to "View", admin_content_source_path(source), class: "link mr-3" %>
+              <%= button_to "Delete", admin_content_source_path(source), method: :delete, data: { turbo_confirm: "Delete this source and all #{source.content_chunks.size} chunks?" }, class: "link-danger", style: "background: none; border: none; cursor: pointer; font-size: 13px;" %>
+            </td>
+          </tr>
+        <% end %>
+      </tbody>
+    </table>
+  </div>
+
+  <%# Pagination %>
+  <% if @total_pages > 1 %>
+    <div class="pagination">
+      <span class="text-muted text-xs">
+        Showing <%= (@page - 1) * @per_page + 1 %> to <%= [(@page * @per_page), @total_count].min %> of <%= @total_count %> sources
+      </span>
+      <div class="flex gap-2">
+        <% if @page > 1 %>
+          <%= link_to "← Previous", admin_content_sources_path(page: @page - 1, type: @source_type) %>
+        <% end %>
+        <% if @page < @total_pages %>
+          <%= link_to "Next →", admin_content_sources_path(page: @page + 1, type: @source_type) %>
+        <% end %>
+      </div>
+    </div>
+  <% end %>
+</div>

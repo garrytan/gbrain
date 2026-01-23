@@ -35,7 +35,7 @@ class ChatResponderServiceTest < ActiveSupport::TestCase
 
     # Verify the service has access to tools
     tools = ChatResponderService::TOOLS
-    assert tools.include?(ChatTools::GroupRecommendationsTool)
+    assert tools.include?(ChatTools::OrganizationRecommendationsTool)
     assert tools.include?(ChatTools::SaveMemoryTool)
     assert tools.include?(ChatTools::UpdateProfileTool)
   end

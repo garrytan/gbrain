@@ -10,8 +10,8 @@ class User < ApplicationRecord
   # Political profile and memory system
   has_one :political_profile, class_name: "UserPoliticalProfile", dependent: :destroy
   has_many :memories, class_name: "UserMemory", dependent: :destroy
-  has_many :group_matches, class_name: "UserGroupMatch", dependent: :destroy
-  has_many :matched_groups, through: :group_matches, source: :political_group
+  has_many :organization_matches, class_name: "UserOrganizationMatch", dependent: :destroy
+  has_many :matched_organizations, through: :organization_matches, source: :organization
 
   normalizes :email_address, with: ->(e) { e.strip.downcase }
 

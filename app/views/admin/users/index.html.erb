@@ -1,63 +1,160 @@
-<div class="flex justify-between items-center mb-6">
-  <h1 class="text-2xl font-bold text-gray-900">Users</h1>
-  <div class="flex space-x-2">
-    <%= link_to "All", admin_users_path, class: "px-3 py-1 rounded-md text-sm font-medium #{params[:status].blank? ? 'bg-gray-900 text-white' : 'bg-gray-200 text-gray-700 hover:bg-gray-300'}" %>
-    <%= link_to "Verified", admin_users_path(status: "verified"), class: "px-3 py-1 rounded-md text-sm font-medium #{params[:status] == 'verified' ? 'bg-gray-900 text-white' : 'bg-gray-200 text-gray-700 hover:bg-gray-300'}" %>
-    <%= link_to "Pending", admin_users_path(status: "pending_review"), class: "px-3 py-1 rounded-md text-sm font-medium #{params[:status] == 'pending_review' ? 'bg-gray-900 text-white' : 'bg-gray-200 text-gray-700 hover:bg-gray-300'}" %>
-    <%= link_to "Unverified", admin_users_path(status: "unverified"), class: "px-3 py-1 rounded-md text-sm font-medium #{params[:status] == 'unverified' ? 'bg-gray-900 text-white' : 'bg-gray-200 text-gray-700 hover:bg-gray-300'}" %>
-  </div>
-</div>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Fraunces:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600&display=swap');
 
-<div class="bg-white rounded-lg shadow-sm border border-gray-200 overflow-hidden">
-  <table class="min-w-full divide-y divide-gray-200">
-    <thead class="bg-gray-50">
-      <tr>
-        <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">User</th>
-        <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Status</th>
-        <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Joined</th>
-        <th class="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Actions</th>
-      </tr>
-    </thead>
-    <tbody class="bg-white divide-y divide-gray-200">
-      <% @users.each do |user| %>
+  .admin-panel {
+    --bridge: #B04A32;
+    --bridge-dark: #8A3A28;
+    --fog: #E2DFDA;
+    --fog-dark: #C9C5C0;
+    --water: #9E9A94;
+    --earth-dark: #2F2C27;
+    --earth-mid: #4A4840;
+    --hills: #7A7570;
+    background: var(--fog);
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--earth-mid);
+  }
+  .admin-panel h1, .admin-panel h2, .admin-panel h3 {
+    font-family: 'Fraunces', Georgia, serif;
+    color: var(--earth-dark);
+  }
+  .admin-panel .card {
+    background: white;
+    border: 1px solid var(--fog-dark);
+    border-radius: 6px;
+    overflow: hidden;
+  }
+  .admin-panel .text-primary { color: var(--earth-dark); }
+  .admin-panel .text-muted { color: var(--hills); }
+  .admin-panel .text-light { color: var(--water); }
+  .admin-panel .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 4px 10px;
+    font-size: 12px;
+    font-weight: 500;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .admin-panel .btn-tab { background: var(--fog); color: var(--earth-mid); border-color: var(--fog-dark); }
+  .admin-panel .btn-tab:hover { background: var(--fog-dark); }
+  .admin-panel .btn-tab-active { background: var(--earth-dark); color: white; border-color: var(--earth-dark); }
+  .admin-panel .badge {
+    display: inline-block;
+    padding: 3px 8px;
+    font-size: 11px;
+    font-weight: 500;
+    border-radius: 3px;
+  }
+  .admin-panel .badge-success { background: #E8F5E9; color: #2E7D32; }
+  .admin-panel .badge-warning { background: #FFF3E0; color: #E65100; }
+  .admin-panel .badge-neutral { background: var(--fog); color: var(--earth-mid); }
+  .admin-panel .badge-purple { background: #F3E5F5; color: #7B1FA2; }
+  .admin-panel table { width: 100%; border-collapse: collapse; }
+  .admin-panel th {
+    padding: 8px 12px;
+    text-align: left;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--hills);
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    background: var(--fog);
+    border-bottom: 1px solid var(--fog-dark);
+  }
+  .admin-panel td {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--fog);
+  }
+  .admin-panel tr:last-child td { border-bottom: none; }
+  .admin-panel a.link { color: var(--bridge); }
+  .admin-panel a.link:hover { color: var(--bridge-dark); }
+  .admin-panel .pagination {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    margin-top: 16px;
+  }
+  .admin-panel .pagination a {
+    padding: 6px 12px;
+    font-size: 12px;
+    background: white;
+    border: 1px solid var(--fog-dark);
+    border-radius: 4px;
+    color: var(--earth-mid);
+  }
+  .admin-panel .pagination a:hover { background: var(--fog); }
+</style>
+
+<div class="admin-panel min-h-screen p-6">
+  <%# Header %>
+  <div class="flex justify-between items-center mb-4">
+    <h1 class="text-xl font-semibold">Users</h1>
+    <div class="flex gap-1">
+      <%= link_to "All", admin_users_path, class: "btn #{params[:status].blank? ? 'btn-tab-active' : 'btn-tab'}" %>
+      <%= link_to "Verified", admin_users_path(status: "verified"), class: "btn #{params[:status] == 'verified' ? 'btn-tab-active' : 'btn-tab'}" %>
+      <%= link_to "Pending", admin_users_path(status: "pending_review"), class: "btn #{params[:status] == 'pending_review' ? 'btn-tab-active' : 'btn-tab'}" %>
+      <%= link_to "Unverified", admin_users_path(status: "unverified"), class: "btn #{params[:status] == 'unverified' ? 'btn-tab-active' : 'btn-tab'}" %>
+    </div>
+  </div>
+
+  <%# Table %>
+  <div class="card">
+    <table>
+      <thead>
         <tr>
-          <td class="px-6 py-4 whitespace-nowrap">
-            <div class="font-medium text-gray-900"><%= user.name || "No name" %></div>
-            <div class="text-sm text-gray-500"><%= user.email_address %></div>
-          </td>
-          <td class="px-6 py-4 whitespace-nowrap">
-            <% case user.verification_status %>
-            <% when "verified" %>
-              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-green-100 text-green-800">Verified</span>
-            <% when "pending_review" %>
-              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-yellow-100 text-yellow-800">Pending</span>
-            <% else %>
-              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-800">Unverified</span>
-            <% end %>
-            <% if user.admin? %>
-              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-purple-100 text-purple-800 ml-1">Admin</span>
-            <% end %>
-          </td>
-          <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
-            <%= user.created_at.strftime("%b %d, %Y") %>
-          </td>
-          <td class="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
-            <%= link_to "View", admin_user_path(user), class: "text-blue-600 hover:text-blue-900" %>
-          </td>
+          <th>User</th>
+          <th>Status</th>
+          <th>Joined</th>
+          <th style="text-align: right;">Actions</th>
         </tr>
-      <% end %>
-    </tbody>
-  </table>
-</div>
-
-<% if @total_pages > 1 %>
-  <div class="mt-6 flex items-center justify-center space-x-2">
-    <% if @page > 1 %>
-      <%= link_to "Previous", admin_users_path(page: @page - 1, status: params[:status]), class: "px-3 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-md hover:bg-gray-50" %>
-    <% end %>
-    <span class="px-3 py-2 text-sm text-gray-500">Page <%= @page %> of <%= @total_pages %></span>
-    <% if @page < @total_pages %>
-      <%= link_to "Next", admin_users_path(page: @page + 1, status: params[:status]), class: "px-3 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-md hover:bg-gray-50" %>
-    <% end %>
+      </thead>
+      <tbody>
+        <% @users.each do |user| %>
+          <tr>
+            <td>
+              <div class="font-medium text-primary"><%= user.name || "No name" %></div>
+              <div class="text-xs text-muted"><%= user.email_address %></div>
+            </td>
+            <td>
+              <% case user.verification_status %>
+              <% when "verified" %>
+                <span class="badge badge-success">Verified</span>
+              <% when "pending_review" %>
+                <span class="badge badge-warning">Pending</span>
+              <% else %>
+                <span class="badge badge-neutral">Unverified</span>
+              <% end %>
+              <% if user.admin? %>
+                <span class="badge badge-purple ml-1">Admin</span>
+              <% end %>
+            </td>
+            <td class="text-muted"><%= user.created_at.strftime("%d %b %Y") %></td>
+            <td style="text-align: right;">
+              <%= link_to "View", admin_user_path(user), class: "link" %>
+            </td>
+          </tr>
+        <% end %>
+      </tbody>
+    </table>
   </div>
-<% end %>
+
+  <%# Pagination %>
+  <% if @total_pages > 1 %>
+    <div class="pagination">
+      <% if @page > 1 %>
+        <%= link_to "← Previous", admin_users_path(page: @page - 1, status: params[:status]) %>
+      <% end %>
+      <span class="text-muted">Page <%= @page %> of <%= @total_pages %></span>
+      <% if @page < @total_pages %>
+        <%= link_to "Next →", admin_users_path(page: @page + 1, status: params[:status]) %>
+      <% end %>
+    </div>
+  <% end %>
+</div>

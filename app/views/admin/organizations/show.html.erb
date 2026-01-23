@@ -1,0 +1,250 @@
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Fraunces:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600&display=swap');
+
+  .admin-panel {
+    --bridge: #B04A32;
+    --bridge-dark: #8A3A28;
+    --fog: #E2DFDA;
+    --fog-dark: #C9C5C0;
+    --water: #9E9A94;
+    --earth-dark: #2F2C27;
+    --earth-mid: #4A4840;
+    --hills: #7A7570;
+    background: var(--fog);
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--earth-mid);
+  }
+  .admin-panel h1, .admin-panel h2, .admin-panel h3 {
+    font-family: 'Fraunces', Georgia, serif;
+    color: var(--earth-dark);
+  }
+  .admin-panel .card {
+    background: white;
+    border: 1px solid var(--fog-dark);
+    border-radius: 6px;
+    padding: 16px;
+    margin-bottom: 10px;
+  }
+  .admin-panel .text-primary { color: var(--earth-dark); }
+  .admin-panel .text-muted { color: var(--hills); }
+  .admin-panel .text-light { color: var(--water); }
+  .admin-panel .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 500;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: all 0.15s;
+    line-height: 1.4;
+  }
+  .admin-panel .btn-primary { background: var(--bridge); color: white; border-color: var(--bridge); }
+  .admin-panel .btn-primary:hover { background: var(--bridge-dark); border-color: var(--bridge-dark); }
+  .admin-panel .btn-secondary { background: var(--earth-mid); color: white; border-color: var(--earth-mid); }
+  .admin-panel .btn-secondary:hover { background: var(--earth-dark); border-color: var(--earth-dark); }
+  .admin-panel .btn-danger { background: #C62828; color: white; border-color: #C62828; }
+  .admin-panel .btn-danger:hover { background: #B71C1C; border-color: #B71C1C; }
+  .admin-panel .badge {
+    display: inline-block;
+    padding: 3px 8px;
+    font-size: 11px;
+    font-weight: 500;
+    border-radius: 3px;
+  }
+  .admin-panel .badge-success { background: #E8F5E9; color: #2E7D32; }
+  .admin-panel .badge-success-light { background: #F1F8F1; color: #388E3C; }
+  .admin-panel .badge-warning { background: #FFF3E0; color: #E65100; }
+  .admin-panel .badge-info { background: #E3F2FD; color: #1565C0; }
+  .admin-panel .badge-danger { background: #FFEBEE; color: #C62828; }
+  .admin-panel .badge-danger-dark { background: #FFCDD2; color: #B71C1C; }
+  .admin-panel .badge-neutral { background: var(--fog); color: var(--earth-mid); }
+  .admin-panel .row {
+    display: flex;
+    align-items: center;
+    padding: 6px 0;
+    gap: 12px;
+  }
+  .admin-panel .row-label { color: var(--hills); flex-shrink: 0; width: 100px; }
+  .admin-panel .row-value { color: var(--earth-dark); }
+  .admin-panel .chiclet {
+    background: var(--fog);
+    padding: 8px 12px;
+    border-radius: 4px;
+    margin-bottom: 5px;
+  }
+  .admin-panel .chiclet:last-child { margin-bottom: 0; }
+  .admin-panel .stat-value {
+    font-size: 24px;
+    font-weight: 600;
+    color: var(--earth-dark);
+    font-family: 'Fraunces', Georgia, serif;
+  }
+</style>
+
+<div class="admin-panel min-h-screen p-6">
+  <%# Header %>
+  <div class="flex justify-between items-center mb-4">
+    <div>
+      <h1 class="text-xl font-semibold"><%= @organization.name %></h1>
+      <span class="text-muted text-xs">Slug: <%= @organization.slug %></span>
+    </div>
+    <div class="flex items-center gap-2">
+      <%= link_to "Edit", edit_admin_organization_path(@organization), class: "btn btn-primary" %>
+      <%= button_to "Delete", admin_organization_path(@organization), method: :delete, class: "btn btn-danger", data: { turbo_confirm: "Are you sure you want to delete #{@organization.name}?" } %>
+    </div>
+  </div>
+
+  <div class="grid grid-cols-1 lg:grid-cols-3 gap-3">
+    <div class="lg:col-span-2">
+      <%# Overview %>
+      <div class="card">
+        <div class="flex justify-between items-start mb-3">
+          <h2 class="text-sm font-semibold">Overview</h2>
+          <div class="text-right">
+            <% badge_class = case @organization.affinity_classification
+              when :strong_ally then "badge-success"
+              when :aligned then "badge-success-light"
+              when :weak_ally then "badge-warning"
+              when :neutral then "badge-neutral"
+              when :opposed then "badge-danger"
+              when :strong_opposition then "badge-danger-dark"
+              end %>
+            <span class="badge <%= badge_class %>">GL Affinity: <%= @organization.gl_affinity_score %></span>
+            <div class="text-xs text-light mt-1"><%= @organization.affinity_classification.to_s.humanize %></div>
+          </div>
+        </div>
+
+        <% if @organization.description.present? %>
+          <div class="mb-3">
+            <div class="text-muted text-xs mb-1">Description</div>
+            <div><%= @organization.description %></div>
+          </div>
+        <% end %>
+
+        <% if @organization.mission_statement.present? %>
+          <div>
+            <div class="text-muted text-xs mb-1">Mission Statement</div>
+            <div class="italic"><%= @organization.mission_statement %></div>
+          </div>
+        <% end %>
+      </div>
+
+      <%# Classification %>
+      <div class="card">
+        <h2 class="text-sm font-semibold mb-3">Classification</h2>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0 32px;">
+          <div>
+            <div class="row">
+              <span class="row-label">Region</span>
+              <span class="row-value"><%= @organization.region&.titleize || "—" %></span>
+            </div>
+            <div class="row">
+              <span class="row-label">Type</span>
+              <span class="row-value"><%= @organization.group_type&.titleize&.gsub("_", " ") || "—" %></span>
+            </div>
+          </div>
+          <div>
+            <div class="row">
+              <span class="row-label">Status</span>
+              <span class="row-value">
+                <% if @organization.active? %>
+                  <span class="badge badge-success">Active</span>
+                <% else %>
+                  <span class="badge badge-neutral">Inactive</span>
+                <% end %>
+              </span>
+            </div>
+            <div class="row">
+              <span class="row-label">Recommendable?</span>
+              <span class="row-value">
+                <% if @organization.ally? && @organization.active? %>
+                  <span class="badge badge-success">Yes</span>
+                <% else %>
+                  <span class="badge badge-danger">No</span>
+                  <span class="text-light text-xs ml-1">
+                    <% if @organization.opposition? %>
+                      (opposition)
+                    <% elsif !@organization.active? %>
+                      (inactive)
+                    <% end %>
+                  </span>
+                <% end %>
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <%# Core Issues %>
+      <% if @organization.core_issues.present? %>
+        <div class="card">
+          <h2 class="text-sm font-semibold mb-3">Core Issues</h2>
+          <div class="flex flex-wrap gap-2">
+            <% @organization.core_issues.each do |issue| %>
+              <span class="badge badge-info"><%= issue.humanize %></span>
+            <% end %>
+          </div>
+        </div>
+      <% end %>
+
+      <%# Policy Positions %>
+      <% if @organization.policy_positions.present? && @organization.policy_positions.any? %>
+        <div class="card">
+          <h2 class="text-sm font-semibold mb-3">Policy Positions</h2>
+          <% @organization.policy_positions.each do |issue, stance| %>
+            <div class="chiclet">
+              <span class="font-medium text-primary"><%= issue.humanize %></span>
+              <div class="text-muted text-xs mt-1"><%= stance %></div>
+            </div>
+          <% end %>
+        </div>
+      <% end %>
+    </div>
+
+    <%# Sidebar %>
+    <div>
+      <%# Statistics %>
+      <div class="card">
+        <h2 class="text-sm font-semibold mb-3">Statistics</h2>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
+          <div class="text-center">
+            <div class="stat-value"><%= @matches_count %></div>
+            <div class="text-muted text-xs">Total Matches</div>
+          </div>
+          <div class="text-center">
+            <div class="stat-value"><%= @interested_users_count %></div>
+            <div class="text-muted text-xs">Interested Users</div>
+          </div>
+        </div>
+      </div>
+
+      <%# Links %>
+      <% if @organization.website_url.present? || @organization.membership_url.present? %>
+        <div class="card">
+          <h2 class="text-sm font-semibold mb-3">Links</h2>
+          <% if @organization.website_url.present? %>
+            <div class="row">
+              <span class="row-label">Website</span>
+              <span class="row-value">
+                <%= link_to @organization.website_url.truncate(30), @organization.website_url, target: "_blank", style: "color: var(--bridge);" %>
+              </span>
+            </div>
+          <% end %>
+          <% if @organization.membership_url.present? %>
+            <div class="row">
+              <span class="row-label">Join</span>
+              <span class="row-value">
+                <%= link_to @organization.membership_url.truncate(30), @organization.membership_url, target: "_blank", style: "color: var(--bridge);" %>
+              </span>
+            </div>
+          <% end %>
+        </div>
+      <% end %>
+    </div>
+  </div>
+</div>

@@ -12,7 +12,7 @@ class ChatResponderService
     ChatTools::UpdateProfileTool,
     ChatTools::SaveMemoryTool,
     ChatTools::RecallMemoriesTool,
-    ChatTools::GroupRecommendationsTool,
+    ChatTools::OrganizationRecommendationsTool,
     ChatTools::GetProfileContextTool
   ].freeze
 

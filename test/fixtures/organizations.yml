@@ -1,4 +1,4 @@
-# Political Groups fixtures
+# Organizations fixtures
 
 growsf:
   name: GrowSF
@@ -11,6 +11,7 @@ growsf:
   membership_url: "https://growsf.org/join"
   region: sf
   group_type: advocacy
+  gl_affinity_score: 100
   active: true
 
 ca_yimby:
@@ -24,11 +25,12 @@ ca_yimby:
   membership_url: "https://cayimby.org/join"
   region: california
   group_type: advocacy
+  gl_affinity_score: 90
   active: true
 
-inactive_group:
-  name: Defunct Group
-  slug: defunct-group
+inactive_org:
+  name: Defunct Organization
+  slug: defunct-org
   description: "No longer active"
   mission_statement: null
   core_issues: <%= [].to_json %>
@@ -37,4 +39,19 @@ inactive_group:
   membership_url: null
   region: sf
   group_type: advocacy
+  gl_affinity_score: 50
   active: false
+
+opposition_org:
+  name: Opposition Group
+  slug: opposition-group
+  description: "An opposition organization that should never be recommended"
+  mission_statement: null
+  core_issues: <%= ["housing"].to_json %>
+  policy_positions: <%= {}.to_json %>
+  website_url: null
+  membership_url: null
+  region: sf
+  group_type: advocacy
+  gl_affinity_score: -80
+  active: true
