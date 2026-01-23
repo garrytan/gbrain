@@ -7,7 +7,13 @@ class ChatResponderService
     ChatTools::SetUserDistrictTool,
     ChatTools::SetAddressTool,
     ChatTools::SearchKnowledgeTool,
-    ChatTools::ElectionResultsTool
+    ChatTools::ElectionResultsTool,
+    # User memory and profile tools
+    ChatTools::UpdateProfileTool,
+    ChatTools::SaveMemoryTool,
+    ChatTools::RecallMemoriesTool,
+    ChatTools::GroupRecommendationsTool,
+    ChatTools::GetProfileContextTool
   ].freeze
 
   MAX_TOOL_ITERATIONS = 5
@@ -20,6 +26,9 @@ class ChatResponderService
   end
 
   def call(stream: false, &block)
+    # Clear any previously tracked sources
+    ChatTools::SearchKnowledgeTool.clear_cited_sources!
+
     # Save user message
     @conversation.add_user_message(@user_message)
 
@@ -29,10 +38,15 @@ class ChatResponderService
     # Get response (with tool handling)
     response = get_response_with_tools(messages, stream: stream, &block)
 
-    # Save assistant response
+    # Collect cited sources from knowledge search
+    cited_source_ids = ChatTools::SearchKnowledgeTool.cited_source_ids.dup
+    ChatTools::SearchKnowledgeTool.clear_cited_sources!
+
+    # Save assistant response with cited sources
     @conversation.add_assistant_message(
       response[:content],
-      metadata: response[:metadata]
+      metadata: response[:metadata],
+      cited_source_ids: cited_source_ids
     )
 
     # Update conversation title AFTER response is saved
@@ -63,10 +77,19 @@ class ChatResponderService
 
   def generate_onboarding_greeting
     # For onboarding, we prompt the LLM to initiate the conversation
+    # Customize the prompt based on what we already know about the user
+    if @user.supervisor_district.present?
+      greeting_instruction = "[System: User just opened a new chat. They already have their address and district on file (see User Context). Welcome them back briefly and ask what they want to dig into - current races, ballot measures, candidates, or getting more involved. Don't ask for their address again.]"
+    elsif @user.address_1.present?
+      greeting_instruction = "[System: User just opened a new chat. They have an address on file but we couldn't determine their district. Welcome them and mention we have their address but need to confirm their SF Supervisor district (1-11).]"
+    else
+      greeting_instruction = "[System: User just opened the chat for the first time. Welcome them warmly, explain what you can help with, and ask for their address or nearest cross streets to determine their district.]"
+    end
+
     messages = [
       {
         role: "user",
-        content: "[System: User just opened the chat for the first time. Initiate the onboarding conversation as described in your instructions. Welcome them warmly and ask for their address to determine their district.]"
+        content: greeting_instruction
       }
     ]
 
@@ -162,7 +185,13 @@ class ChatResponderService
     end
 
     if @user.supervisor_district.present?
-      parts << "SF Supervisor District: #{@user.supervisor_district} (confirmed)"
+      # Look up current supervisor from database (not Claude's training data)
+      supervisor_info = lookup_supervisor_info(@user.supervisor_district)
+      if supervisor_info
+        parts << "SF Supervisor District: #{@user.supervisor_district} - Current Supervisor: #{supervisor_info[:supervisor]}"
+      else
+        parts << "SF Supervisor District: #{@user.supervisor_district}"
+      end
 
       # Include other districts if available
       if @user.districts.present?
@@ -180,6 +209,71 @@ class ChatResponderService
 
     parts << "Verified member: #{@user.verified? ? 'Yes' : 'No'}"
     parts << "First conversation: #{(@conversation.message_count || 0) <= 1 ? 'Yes' : 'No'}"
+
+    # Political profile context
+    profile_context = build_profile_context
+    parts << profile_context if profile_context.present?
+
+    parts.join("\n")
+  end
+
+  def build_profile_context
+    profile = @user.political_profile
+    memories = @user.memories.active.recent.limit(10)
+
+    parts = ["\n## Political Profile"]
+
+    if profile.present? && profile.completeness_score > 0
+      parts << "Profile completeness: #{profile.completeness_score}%"
+
+      if profile.profile_summary.present?
+        parts << "Summary: #{profile.profile_summary}"
+      end
+
+      if profile.political_origin_story.present?
+        parts << "Origin story: #{profile.political_origin_story}"
+      end
+
+      if profile.political_goals.present?
+        parts << "Goals: #{profile.political_goals}"
+      end
+
+      if profile.issue_positions.present? && profile.issue_positions.any?
+        positions = profile.issue_positions.map { |p| "#{p['issue']}: #{p['stance']}" }
+        parts << "Key positions: #{positions.join('; ')}"
+      end
+
+      if profile.admired_politicians.present? && profile.admired_politicians.any?
+        names = profile.admired_politicians.map { |p| p['name'] }
+        parts << "Admires: #{names.join(', ')}"
+      end
+
+      if profile.disliked_politicians.present? && profile.disliked_politicians.any?
+        names = profile.disliked_politicians.map { |p| p['name'] }
+        parts << "Dislikes: #{names.join(', ')}"
+      end
+    else
+      parts << "Profile completeness: 0% - You don't know anything about this user's political views yet."
+      parts << "This is NOT a technical issue - you just haven't learned about them yet."
+    end
+
+    # Include memories
+    if memories.any?
+      parts << "\nThings you remember about this user:"
+      memories.each do |m|
+        confidence = m.confidence >= 70 ? "" : " (uncertain)"
+        parts << "- [#{m.memory_type}] #{m.content}#{confidence}"
+      end
+    else
+      parts << "\nNo memories stored yet - save insights as you learn about them."
+    end
+
+    # Suggest next profile question if incomplete
+    if profile.blank? || profile.completeness_score < 80
+      next_q = profile&.next_question || "What got you into politics in the first place?"
+      parts << "\nSuggested question to ask (when natural): \"#{next_q}\""
+    end
+
     parts.join("\n")
   end
 
@@ -191,6 +285,7 @@ class ChatResponderService
     iterations = 0
     current_messages = messages.dup
     final_response = nil
+    accumulated_content = ""  # Accumulate text across iterations
 
     loop do
       iterations += 1
@@ -212,6 +307,9 @@ class ChatResponderService
           stream: false
         )
       end
+
+      # Accumulate any text content from this response
+      accumulated_content += response[:content] if response[:content].present?
 
       # Check if we need to handle tool calls
       if response[:tool_use].present?
@@ -257,10 +355,19 @@ class ChatResponderService
       break
     end
 
-    # Ensure we have some content to save
+    # Use accumulated content if final response is empty but we collected content earlier
     if final_response.nil? || final_response[:content].blank?
-      Rails.logger.error("ChatResponderService: Empty response from LLM")
-      { content: "I wasn't able to respond to that due to AI safety guidelines. Could you try rephrasing your question? I'm happy to discuss policy critiques and political opinions - just try a slightly different wording.", metadata: { safety_filtered: true } }
+      if accumulated_content.present?
+        # We have content from earlier in the loop - use it
+        final_response = { content: accumulated_content, metadata: final_response&.dig(:metadata) || {} }
+      else
+        # Log detailed error info for debugging
+        Rails.logger.error("ChatResponderService: Empty response from LLM - iterations: #{iterations}, user_message: #{@user_message.truncate(100)}")
+        return {
+          content: "Sorry, I ran into an unexpected issue processing your message. Could you try asking again?",
+          metadata: { error: "empty_response", iterations: iterations }
+        }
+      end
     else
       final_response
     end
@@ -280,5 +387,29 @@ class ChatResponderService
         { id: tool_use[:id], name: tool_use[:name], result: "Unknown tool: #{tool_use[:name]}" }
       end
     end
+  end
+
+  # Look up current supervisor from database (not Claude's potentially stale training data)
+  def lookup_supervisor_info(district_number)
+    return nil unless district_number.present?
+
+    # Load supervisor data from CSV
+    csv_path = Rails.root.join("db", "data", "sf_supervisor_districts.csv")
+    return nil unless File.exist?(csv_path)
+
+    CSV.foreach(csv_path, headers: true) do |row|
+      if row["sup_dist_num"].to_i == district_number.to_i
+        return {
+          district: row["sup_dist_num"].to_i,
+          supervisor: row["sup_name"],
+          name: row["sup_dist_name"]
+        }
+      end
+    end
+
+    nil
+  rescue => e
+    Rails.logger.error("Failed to lookup supervisor info: #{e.message}")
+    nil
   end
 end

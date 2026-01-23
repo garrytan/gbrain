@@ -1,0 +1,116 @@
+<div class="flex justify-between items-center mb-6">
+  <div>
+    <div class="flex items-center gap-3">
+      <%= link_to "← Back to Sources", admin_content_sources_path, class: "text-gray-500 hover:text-gray-700 text-sm" %>
+    </div>
+    <h1 class="text-2xl font-bold text-gray-900 mt-2"><%= @content_source.title || "Untitled Source" %></h1>
+  </div>
+  <div class="flex gap-3">
+    <% if @content_source.source_url.present? && !@content_source.source_url.start_with?('garryslist://') %>
+      <%= link_to "View Original", @content_source.source_url, target: "_blank", rel: "noopener", class: "bg-gray-200 hover:bg-gray-300 text-gray-700 px-4 py-2 rounded-md text-sm font-medium" %>
+    <% end %>
+    <%= button_to "Delete", admin_content_source_path(@content_source), method: :delete, data: { turbo_confirm: "Are you sure?" }, class: "bg-red-600 hover:bg-red-700 text-white px-4 py-2 rounded-md text-sm font-medium" %>
+  </div>
+</div>
+
+<div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+  <!-- Main content -->
+  <div class="lg:col-span-2 space-y-6">
+    <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-6">
+      <h2 class="text-lg font-semibold text-gray-900 mb-4">Raw Content</h2>
+      <div class="prose prose-sm max-w-none bg-gray-50 rounded-md p-4 max-h-96 overflow-y-auto">
+        <pre class="whitespace-pre-wrap text-sm text-gray-700"><%= @content_source.raw_content %></pre>
+      </div>
+    </div>
+
+    <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-6">
+      <h2 class="text-lg font-semibold text-gray-900 mb-4">Content Chunks (<%= @content_source.content_chunks.count %>)</h2>
+      <div class="space-y-4">
+        <% @content_source.content_chunks.ordered.each_with_index do |chunk, i| %>
+          <div class="border border-gray-200 rounded-md p-4">
+            <div class="flex justify-between items-start mb-2">
+              <span class="text-xs font-medium text-gray-500">Chunk #<%= i + 1 %></span>
+              <div class="flex gap-2 text-xs text-gray-500">
+                <span><%= chunk.token_count || 'N/A' %> tokens</span>
+                <% if chunk.embedding.present? %>
+                  <span class="text-green-600">Embedded</span>
+                <% else %>
+                  <span class="text-yellow-600">Not embedded</span>
+                <% end %>
+              </div>
+            </div>
+            <p class="text-sm text-gray-700 whitespace-pre-wrap"><%= chunk.chunk_text %></p>
+          </div>
+        <% end %>
+      </div>
+    </div>
+  </div>
+
+  <!-- Sidebar -->
+  <div class="space-y-6">
+    <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-6">
+      <h2 class="text-lg font-semibold text-gray-900 mb-4">Details</h2>
+      <dl class="space-y-4">
+        <div>
+          <dt class="text-sm font-medium text-gray-500">Type</dt>
+          <dd class="mt-1">
+            <% type_colors = { 'blog_post' => 'bg-blue-100 text-blue-800', 'tweet' => 'bg-sky-100 text-sky-800', 'substack' => 'bg-orange-100 text-orange-800', 'growsf' => 'bg-green-100 text-green-800', 'cayimby' => 'bg-purple-100 text-purple-800' } %>
+            <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium <%= type_colors[@content_source.source_type] || 'bg-gray-100 text-gray-800' %>">
+              <%= @content_source.source_type&.titleize %>
+            </span>
+          </dd>
+        </div>
+        <div>
+          <dt class="text-sm font-medium text-gray-500">URL</dt>
+          <dd class="mt-1 text-sm text-gray-900 break-all"><%= @content_source.source_url %></dd>
+        </div>
+        <% if @content_source.author.present? %>
+          <div>
+            <dt class="text-sm font-medium text-gray-500">Author</dt>
+            <dd class="mt-1 text-sm text-gray-900"><%= @content_source.author %></dd>
+          </div>
+        <% end %>
+        <div>
+          <dt class="text-sm font-medium text-gray-500">Status</dt>
+          <dd class="mt-1">
+            <% if @content_source.embedded? %>
+              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-green-100 text-green-800">Embedded</span>
+            <% else %>
+              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-yellow-100 text-yellow-800">Pending</span>
+            <% end %>
+          </dd>
+        </div>
+        <div>
+          <dt class="text-sm font-medium text-gray-500">Content Hash</dt>
+          <dd class="mt-1 text-sm text-gray-500 font-mono text-xs"><%= @content_source.content_hash&.truncate(20) || 'N/A' %></dd>
+        </div>
+        <div>
+          <dt class="text-sm font-medium text-gray-500">Last Fetched</dt>
+          <dd class="mt-1 text-sm text-gray-900"><%= @content_source.last_fetched_at&.strftime("%B %d, %Y at %I:%M %p") || 'Never' %></dd>
+        </div>
+        <div>
+          <dt class="text-sm font-medium text-gray-500">Last Embedded</dt>
+          <dd class="mt-1 text-sm text-gray-900"><%= @content_source.last_embedded_at&.strftime("%B %d, %Y at %I:%M %p") || 'Never' %></dd>
+        </div>
+        <div>
+          <dt class="text-sm font-medium text-gray-500">Created</dt>
+          <dd class="mt-1 text-sm text-gray-900"><%= @content_source.created_at.strftime("%B %d, %Y at %I:%M %p") %></dd>
+        </div>
+      </dl>
+    </div>
+
+    <% if @content_source.metadata.present? && @content_source.metadata.any? %>
+      <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-6">
+        <h2 class="text-lg font-semibold text-gray-900 mb-4">Metadata</h2>
+        <dl class="space-y-2">
+          <% @content_source.metadata.each do |key, value| %>
+            <div>
+              <dt class="text-sm font-medium text-gray-500"><%= key.to_s.titleize %></dt>
+              <dd class="mt-1 text-sm text-gray-900"><%= value %></dd>
+            </div>
+          <% end %>
+        </dl>
+      </div>
+    <% end %>
+  </div>
+</div>

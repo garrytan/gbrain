@@ -18,8 +18,10 @@ class District < ApplicationRecord
   scope :dccc, -> { where(district_type: "dccc") }
 
   # GIS lookup - find district containing a point
+  # boundary is geography type, so we cast the point to geography
+  # ST_Covers is preferred over ST_Contains for geography types
   scope :containing_point, ->(lat, lng) {
-    where("ST_Contains(boundary, ST_SetSRID(ST_Point(?, ?), 4326))", lng, lat)
+    where("ST_Covers(boundary, ST_SetSRID(ST_Point(?, ?), 4326)::geography)", lng, lat)
   }
 
   def to_s

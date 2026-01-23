@@ -7,3 +7,28 @@ one:
 two:
   email_address: two@example.com
   password_digest: <%= password_digest %>
+
+regular_user:
+  email_address: regular@example.com
+  password_digest: <%= password_digest %>
+  name: Regular User
+  verification_status: unverified
+  admin: false
+
+verified_user:
+  email_address: verified@example.com
+  password_digest: <%= password_digest %>
+  name: Verified User
+  verification_status: verified
+  admin: false
+  supervisor_district: 8
+  address_1: "123 Main St"
+  city: "San Francisco"
+  state: "California"
+
+admin_user:
+  email_address: admin@example.com
+  password_digest: <%= password_digest %>
+  name: Admin User
+  verification_status: verified
+  admin: true

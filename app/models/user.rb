@@ -7,6 +7,12 @@ class User < ApplicationRecord
   has_many :donation_receipts, dependent: :destroy
   has_many :chat_conversations, dependent: :destroy
 
+  # Political profile and memory system
+  has_one :political_profile, class_name: "UserPoliticalProfile", dependent: :destroy
+  has_many :memories, class_name: "UserMemory", dependent: :destroy
+  has_many :group_matches, class_name: "UserGroupMatch", dependent: :destroy
+  has_many :matched_groups, through: :group_matches, source: :political_group
+
   normalizes :email_address, with: ->(e) { e.strip.downcase }
 
   validates :email_address, presence: true, uniqueness: true, format: { with: URI::MailTo::EMAIL_REGEXP }
@@ -57,6 +63,10 @@ class User < ApplicationRecord
 
   def needs_password?
     password_digest.blank? && provider.blank?
+  end
+
+  def ensure_political_profile
+    political_profile || create_political_profile!
   end
 
   private

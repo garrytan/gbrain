@@ -13,6 +13,13 @@ module Chat
         return
       end
       @conversation = @conversations.first
+
+      # Generate greeting if the selected conversation is empty
+      if @conversation.chat_messages.empty?
+        ChatResponderService.generate_greeting(conversation: @conversation)
+      end
+
+      @messages = @conversation.chat_messages.reload.by_created
     end
 
     def show

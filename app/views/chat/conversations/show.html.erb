@@ -41,7 +41,7 @@
     </div>
 
     <!-- Messages - THIS is the only thing that scrolls -->
-    <div id="messages" class="flex-1 overflow-y-auto p-6 space-y-4 min-h-0" data-chat-target="messages">
+    <div id="messages_<%= @conversation.id %>" class="flex-1 overflow-y-auto p-6 space-y-4 min-h-0" data-chat-target="messages">
       <% @messages.each do |message| %>
         <%= render partial: "chat/messages/message", locals: { message: message } %>
       <% end %>
@@ -67,7 +67,7 @@
 
     <!-- Input - pinned at bottom -->
     <div class="border-t border-fog-dark p-4 bg-white flex-shrink-0">
-      <div id="message_form">
+      <div id="message_form_<%= @conversation.id %>">
         <%= render partial: "chat/messages/form", locals: { conversation: @conversation } %>
       </div>
     </div>

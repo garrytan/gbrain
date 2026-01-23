@@ -21,4 +21,16 @@ class ChatMessage < ApplicationRecord
   def to_api_format
     { role: role, content: content }
   end
+
+  # Get cited ContentSource records, preserving the order they were cited
+  def cited_sources
+    return ContentSource.none if cited_source_ids.blank?
+    # Preserve order by fetching and sorting by the original array order
+    sources = ContentSource.where(id: cited_source_ids).index_by(&:id)
+    cited_source_ids.map { |id| sources[id] }.compact
+  end
+
+  def has_citations?
+    cited_source_ids.present? && cited_source_ids.any?
+  end
 end

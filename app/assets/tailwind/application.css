@@ -95,6 +95,15 @@
   color: var(--color-earth);
 }
 
+/* Chat messages need tighter spacing than blog posts */
+.chat-message.prose p {
+  margin-bottom: 0.75rem !important;
+}
+
+.chat-message.prose p:last-child {
+  margin-bottom: 0 !important;
+}
+
 .trix-content a,
 .prose a {
   color: var(--color-bridge);

@@ -27,12 +27,12 @@ module Chat
 
           response = service.call(stream: false)
 
-          # Build turbo stream updates
+          # Build turbo stream updates (scoped to conversation to prevent cross-window issues)
           streams = [
-            turbo_stream.append("messages", partial: "chat/messages/message", locals: {
+            turbo_stream.append("messages_#{@conversation.id}", partial: "chat/messages/message", locals: {
               message: @conversation.chat_messages.where(role: "assistant").last
             }),
-            turbo_stream.replace("message_form", partial: "chat/messages/form", locals: {
+            turbo_stream.replace("message_form_#{@conversation.id}", partial: "chat/messages/form", locals: {
               conversation: @conversation
             })
           ]

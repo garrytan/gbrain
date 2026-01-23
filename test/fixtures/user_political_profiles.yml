@@ -1,0 +1,25 @@
+# User Political Profiles fixtures
+
+empty_profile:
+  user: regular_user
+  political_origin_story: null
+  garrys_list_motivation: null
+  political_goals: null
+  issue_positions: []
+  admired_politicians: []
+  disliked_politicians: []
+  profile_summary: null
+  completeness_score: 0
+  questions_asked: []
+
+complete_profile:
+  user: verified_user
+  political_origin_story: "Got into politics after seeing SF decline"
+  garrys_list_motivation: "Want to make a difference locally"
+  political_goals: "Help elect pragmatic candidates"
+  issue_positions: <%= [{"issue" => "housing", "stance" => "pro-building", "reasoning" => "supply helps affordability", "confidence" => 80}].to_json %>
+  admired_politicians: <%= [{"name" => "Scott Wiener", "reasons" => "Gets things done on housing", "confidence" => 75}].to_json %>
+  disliked_politicians: <%= [{"name" => "Dean Preston", "reasons" => "Blocks housing", "confidence" => 85}].to_json %>
+  profile_summary: "A pragmatic voter focused on housing and public safety"
+  completeness_score: 85
+  questions_asked: <%= ["political_origin_story", "issue_positions"].to_json %>

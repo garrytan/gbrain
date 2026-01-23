@@ -50,6 +50,12 @@
             </svg>
             Team
           <% end %>
+          <%= link_to admin_content_sources_path, class: "flex items-center px-4 py-2 text-gray-300 hover:bg-gray-800 hover:text-white #{controller_name == 'content_sources' ? 'bg-gray-800 text-white' : ''}" do %>
+            <svg class="w-5 h-5 mr-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4m0 5c0 2.21-3.582 4-8 4s-8-1.79-8-4" />
+            </svg>
+            RAG Sources
+          <% end %>
         </nav>
         <div class="absolute bottom-0 w-64 p-4 border-t border-gray-700">
           <div class="text-gray-400 text-sm mb-2"><%= current_user.email_address %></div>

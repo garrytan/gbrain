@@ -14,8 +14,13 @@ class ChatConversation < ApplicationRecord
     chat_messages.create!(role: "user", content: content)
   end
 
-  def add_assistant_message(content, metadata: {})
-    chat_messages.create!(role: "assistant", content: content, metadata: metadata)
+  def add_assistant_message(content, metadata: {}, cited_source_ids: [])
+    chat_messages.create!(
+      role: "assistant",
+      content: content,
+      metadata: metadata,
+      cited_source_ids: cited_source_ids
+    )
   end
 
   def generate_title_from_first_message

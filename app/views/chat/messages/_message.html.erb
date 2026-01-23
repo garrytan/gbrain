@@ -11,13 +11,35 @@
     </div>
   <% end %>
 
-  <div class="max-w-[70%] <%= message.user? ? 'bg-bridge text-white rounded-2xl rounded-tr-none' : 'bg-fog text-earth-dark rounded-2xl rounded-tl-none' %> px-3 py-2">
-    <div class="chat-message prose prose-sm <%= message.user? ? 'prose-invert' : '' %> max-w-none leading-snug">
-      <% if message.user? %>
-        <%= simple_format(message.content, {}, wrapper_tag: "div") %>
-      <% else %>
-        <%= markdown(message.content) %>
-      <% end %>
+  <div class="max-w-[70%]">
+    <div class="<%= message.user? ? 'bg-bridge text-white rounded-2xl rounded-tr-none' : 'bg-fog text-earth-dark rounded-2xl rounded-tl-none' %> px-3 py-2">
+      <div class="chat-message prose prose-sm <%= message.user? ? 'prose-invert' : '' %> max-w-none leading-snug">
+        <% if message.user? %>
+          <%= simple_format(message.content, {}, wrapper_tag: "div") %>
+        <% else %>
+          <%= markdown_with_citations(message.content, message.cited_sources) %>
+        <% end %>
+      </div>
     </div>
+    <% if message.assistant? && message.has_citations? %>
+      <div class="mt-2 text-xs text-hills space-y-0.5">
+        <% message.cited_sources.each_with_index do |source, i| %>
+          <% url = source.source_url.start_with?('garryslist://') ? post_path(source.source_url.split('/').last) : source.source_url %>
+          <% is_internal = source.source_url.start_with?('garryslist://') %>
+          <% domain = is_internal ? "garryslist.org" : URI.parse(source.source_url).host.sub(/^www\./, '') rescue source.source_url %>
+          <% domain_base = domain.sub(/\.(com|org|net|io|co|news)$/, '') %>
+          <%# Clean title: remove trailing site attribution that matches domain or contains TLDs %>
+          <% raw_title = source.title || source.source_type.titleize %>
+          <% clean_title = raw_title.sub(/\s*[\|\-–—]\s*[^|\-–—]*$/i, '') if raw_title =~ /[\|\-–—]\s*[^|\-–—]*#{Regexp.escape(domain_base)}/i || raw_title =~ /[\|\-–—]\s*[^|\-–—]*\.(com|org|net|io)\b/i %>
+          <% clean_title ||= raw_title %>
+          <% clean_title = clean_title.sub(/\s*[\|\-–—]\s*$/, '').strip %>
+          <div id="footnote_<%= message.id %>_<%= i + 1 %>">
+            <sup class="text-water font-medium"><%= i + 1 %></sup>
+            <%= clean_title %>
+            (<%= link_to domain, url, target: is_internal ? "_self" : "_blank", rel: is_internal ? nil : "noopener", class: "text-water hover:underline" %>)
+          </div>
+        <% end %>
+      </div>
+    <% end %>
   </div>
 </div>

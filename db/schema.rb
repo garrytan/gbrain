@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_01_22_100012) do
+ActiveRecord::Schema[8.1].define(version: 2026_01_23_011442) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -133,6 +133,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_22_100012) do
 
   create_table "chat_messages", force: :cascade do |t|
     t.bigint "chat_conversation_id", null: false
+    t.jsonb "cited_source_ids", default: []
     t.text "content"
     t.datetime "created_at", null: false
     t.jsonb "metadata"
@@ -308,6 +309,27 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_22_100012) do
     t.index ["slug"], name: "index_people_on_slug", unique: true
   end
 
+  create_table "political_groups", force: :cascade do |t|
+    t.boolean "active", default: true
+    t.jsonb "core_issues", default: []
+    t.datetime "created_at", null: false
+    t.text "description"
+    t.string "group_type"
+    t.string "membership_url"
+    t.text "mission_statement"
+    t.string "name", null: false
+    t.jsonb "policy_positions", default: {}
+    t.vector "profile_embedding", limit: 1536
+    t.string "region"
+    t.string "slug", null: false
+    t.datetime "updated_at", null: false
+    t.string "website_url"
+    t.index ["active"], name: "index_political_groups_on_active"
+    t.index ["profile_embedding"], name: "index_political_groups_on_profile_embedding", opclass: :vector_cosine_ops, using: :hnsw
+    t.index ["region"], name: "index_political_groups_on_region"
+    t.index ["slug"], name: "index_political_groups_on_slug", unique: true
+  end
+
   create_table "posts", force: :cascade do |t|
     t.bigint "author_id", null: false
     t.string "category"
@@ -373,6 +395,60 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_22_100012) do
     t.index ["display_order"], name: "index_team_members_on_display_order"
   end
 
+  create_table "user_group_matches", force: :cascade do |t|
+    t.datetime "created_at", null: false
+    t.text "match_reasoning"
+    t.decimal "match_score", precision: 5, scale: 4
+    t.jsonb "matching_issues", default: []
+    t.bigint "political_group_id", null: false
+    t.string "status", default: "suggested"
+    t.datetime "updated_at", null: false
+    t.bigint "user_id", null: false
+    t.index ["political_group_id"], name: "index_user_group_matches_on_political_group_id"
+    t.index ["user_id", "match_score"], name: "index_user_group_matches_on_user_id_and_match_score"
+    t.index ["user_id", "political_group_id"], name: "index_user_group_matches_on_user_id_and_political_group_id", unique: true
+    t.index ["user_id", "status"], name: "index_user_group_matches_on_user_id_and_status"
+    t.index ["user_id"], name: "index_user_group_matches_on_user_id"
+  end
+
+  create_table "user_memories", force: :cascade do |t|
+    t.string "category"
+    t.integer "confidence", default: 50
+    t.text "content", null: false
+    t.datetime "created_at", null: false
+    t.vector "embedding", limit: 1536
+    t.datetime "last_reinforced_at"
+    t.string "memory_type", null: false
+    t.integer "reinforcement_count", default: 1
+    t.text "source_context"
+    t.boolean "superseded", default: false
+    t.bigint "superseded_by_id"
+    t.datetime "updated_at", null: false
+    t.bigint "user_id", null: false
+    t.index ["embedding"], name: "index_user_memories_on_embedding", opclass: :vector_cosine_ops, using: :hnsw
+    t.index ["user_id", "category"], name: "index_user_memories_on_user_id_and_category"
+    t.index ["user_id", "memory_type"], name: "index_user_memories_on_user_id_and_memory_type"
+    t.index ["user_id", "superseded"], name: "index_user_memories_on_user_id_and_superseded"
+    t.index ["user_id"], name: "index_user_memories_on_user_id"
+  end
+
+  create_table "user_political_profiles", force: :cascade do |t|
+    t.jsonb "admired_politicians", default: []
+    t.integer "completeness_score", default: 0
+    t.datetime "created_at", null: false
+    t.jsonb "disliked_politicians", default: []
+    t.text "garrys_list_motivation"
+    t.jsonb "issue_positions", default: []
+    t.text "political_goals"
+    t.text "political_origin_story"
+    t.text "profile_summary"
+    t.jsonb "questions_asked", default: []
+    t.datetime "summary_updated_at"
+    t.datetime "updated_at", null: false
+    t.bigint "user_id", null: false
+    t.index ["user_id"], name: "index_user_political_profiles_on_user_id", unique: true
+  end
+
   create_table "users", force: :cascade do |t|
     t.string "address_1"
     t.string "address_2"
@@ -424,4 +500,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_22_100012) do
   add_foreign_key "races", "offices"
   add_foreign_key "races", "races", column: "primary_race_id"
   add_foreign_key "sessions", "users"
+  add_foreign_key "user_group_matches", "political_groups"
+  add_foreign_key "user_group_matches", "users"
+  add_foreign_key "user_memories", "users"
+  add_foreign_key "user_political_profiles", "users"
 end

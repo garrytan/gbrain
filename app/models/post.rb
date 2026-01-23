@@ -22,6 +22,10 @@ class Post < ApplicationRecord
 
   before_validation :generate_slug, on: :create, if: -> { slug.blank? && title.present? }
 
+  # Sync to RAG when published, remove when unpublished/destroyed
+  after_save :sync_to_rag, if: :should_sync_to_rag?
+  after_destroy :remove_from_rag
+
   def published?
     status == "published"
   end
@@ -57,5 +61,30 @@ class Post < ApplicationRecord
 
   def generate_slug
     self.slug = title.parameterize
+  end
+
+  def should_sync_to_rag?
+    # Sync if:
+    # 1. Status changed (publishing/unpublishing)
+    # 2. Post is published and title changed
+    # 3. Post is published (content hash check in service will skip if unchanged)
+    saved_change_to_status? || (published? && saved_change_to_title?) || published?
+  end
+
+  def sync_to_rag
+    if published?
+      BlogPostRagService.sync_post(self)
+    else
+      # Unpublished - remove from RAG
+      BlogPostRagService.new(self).remove
+    end
+  rescue => e
+    Rails.logger.error("Post#sync_to_rag failed: #{e.message}")
+  end
+
+  def remove_from_rag
+    BlogPostRagService.new(self).remove
+  rescue => e
+    Rails.logger.error("Post#remove_from_rag failed: #{e.message}")
   end
 end

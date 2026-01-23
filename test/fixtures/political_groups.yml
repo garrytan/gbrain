@@ -1,0 +1,40 @@
+# Political Groups fixtures
+
+growsf:
+  name: GrowSF
+  slug: growsf
+  description: "Pro-housing, pro-transit advocacy group"
+  mission_statement: "Make SF the best city it can be"
+  core_issues: <%= ["housing", "public_safety", "small_business"].to_json %>
+  policy_positions: <%= {"housing" => "Build more at all levels"}.to_json %>
+  website_url: "https://growsf.org"
+  membership_url: "https://growsf.org/join"
+  region: sf
+  group_type: advocacy
+  active: true
+
+ca_yimby:
+  name: California YIMBY
+  slug: ca-yimby
+  description: "Statewide pro-housing organization"
+  mission_statement: "Make housing abundant"
+  core_issues: <%= ["housing", "zoning", "transit"].to_json %>
+  policy_positions: <%= {"housing" => "Legalize housing near transit"}.to_json %>
+  website_url: "https://cayimby.org"
+  membership_url: "https://cayimby.org/join"
+  region: california
+  group_type: advocacy
+  active: true
+
+inactive_group:
+  name: Defunct Group
+  slug: defunct-group
+  description: "No longer active"
+  mission_statement: null
+  core_issues: <%= [].to_json %>
+  policy_positions: <%= {}.to_json %>
+  website_url: null
+  membership_url: null
+  region: sf
+  group_type: advocacy
+  active: false

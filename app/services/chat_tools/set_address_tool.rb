@@ -22,7 +22,10 @@ module ChatTools
     end
 
     def call(input)
-      address = input["address"] || input[:address]
+      input = input.with_indifferent_access
+      address = input[:address]
+
+      Rails.logger.info("SetAddressTool called with address: #{address.inspect}")
 
       # Clear address if null/empty
       if address.blank?
@@ -104,17 +107,15 @@ module ChatTools
     private
 
     def geocode_address(address)
-      # Ensure address includes San Francisco
-      full_address = if address.downcase.include?("san francisco")
-        address
-      else
-        "#{address}, San Francisco, CA"
-      end
+      # Normalize common SF abbreviations and ensure we have a full address
+      normalized = normalize_sf_address(address)
+
+      Rails.logger.info("SetAddressTool geocoding: #{normalized.inspect} (original: #{address.inspect})")
 
       # Use Nominatim (OpenStreetMap) for free geocoding with address details
       uri = URI("https://nominatim.openstreetmap.org/search")
       uri.query = URI.encode_www_form(
-        q: full_address,
+        q: normalized,
         format: "json",
         limit: 1,
         addressdetails: 1
@@ -123,15 +124,31 @@ module ChatTools
       http = Net::HTTP.new(uri.host, uri.port)
       http.use_ssl = true
       http.open_timeout = 5
-      http.read_timeout = 5
+      http.read_timeout = 10  # Increased for slow responses
 
       request = Net::HTTP::Get.new(uri)
       request["User-Agent"] = "GarrysList/1.0"
 
-      response = http.request(request)
-      data = JSON.parse(response.body)
+      # Retry once on transient failures (rate limiting, timeouts)
+      retries = 0
+      begin
+        response = http.request(request)
+        data = JSON.parse(response.body)
+      rescue Net::OpenTimeout, Net::ReadTimeout, Errno::ECONNRESET => e
+        retries += 1
+        if retries <= 1
+          Rails.logger.warn("SetAddressTool: Geocoding retry #{retries} after #{e.class}")
+          sleep(1.5)  # Nominatim rate limit is 1 req/sec
+          retry
+        end
+        Rails.logger.error("SetAddressTool: Geocoding failed after retry - #{e.class}: #{e.message}")
+        return nil
+      end
 
-      return nil if data.empty?
+      if data.empty?
+        Rails.logger.warn("SetAddressTool: Nominatim returned no results for: #{normalized}")
+        return nil
+      end
 
       location = data.first
       addr = location["address"] || {}
@@ -153,6 +170,23 @@ module ChatTools
     def in_san_francisco?(lat, lon)
       # Rough bounding box for SF
       lat >= 37.70 && lat <= 37.85 && lon >= -122.52 && lon <= -122.35
+    end
+
+    def normalize_sf_address(address)
+      # Remove common SF abbreviations and normalize
+      normalized = address.strip
+
+      # Check if already has full "San Francisco"
+      return normalized if normalized.downcase.include?("san francisco")
+
+      # Remove ", SF" or ", sf" suffix and add proper city/state
+      # This handles inputs like "560 20th St, SF"
+      normalized = normalized.gsub(/,\s*sf\s*$/i, "")
+
+      # Also handle "SF" without comma at end
+      normalized = normalized.gsub(/\s+sf\s*$/i, "")
+
+      "#{normalized}, San Francisco, CA"
     end
   end
 end
