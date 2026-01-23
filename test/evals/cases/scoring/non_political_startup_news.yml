@@ -1,0 +1,15 @@
+name: non_political_startup_news_scores_neutral
+description: General startup/VC news without political angle should score neutral
+
+content:
+  title: "Tweet by @garrytan"
+  author: "Garry Tan"
+  source_type: tweet
+  raw_content: |
+    Excited to announce we just led the Series A for an amazing AI company.
+    The founders are incredible - met them at YC demo day and knew immediately
+    they were special. Can't wait to share more soon!
+
+expectations:
+  - type: score_neutral
+    range: 25

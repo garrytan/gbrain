@@ -13,3 +13,15 @@ production:
   clear_solid_queue_finished_jobs:
     command: "SolidQueue::Job.clear_finished_in_batches(sleep_between_batches: 0.3)"
     schedule: every hour at minute 12
+
+  # X account sync - sync all tracked X accounts every hour
+  x_sync_hourly:
+    class: XSyncAllJob
+    queue: default
+    schedule: every hour at minute 0
+
+  # News publication crawl - crawl news sites every 6 hours
+  news_crawl:
+    class: NewsCrawlJob
+    queue: default
+    schedule: every 6 hours at minute 30

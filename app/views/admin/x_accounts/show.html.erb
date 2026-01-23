@@ -1,0 +1,160 @@
+<style>
+  .x-show {
+    --bridge: #B04A32;
+    --fog: #E2DFDA;
+    --fog-dark: #C9C5C0;
+    --water: #9E9A94;
+    --earth-dark: #2F2C27;
+    --earth-mid: #4A4840;
+    --hills: #7A7570;
+  }
+  .x-show .card {
+    background: white;
+    border: 1px solid var(--fog-dark);
+    border-radius: 6px;
+    padding: 16px;
+    margin-bottom: 12px;
+  }
+  .x-show .row {
+    display: flex;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--fog);
+  }
+  .x-show .row:last-child { border-bottom: none; }
+  .x-show .row-label { color: var(--hills); width: 120px; flex-shrink: 0; font-size: 12px; }
+  .x-show .row-value { color: var(--earth-dark); font-size: 13px; }
+  .x-show .btn {
+    display: inline-flex;
+    align-items: center;
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 500;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    cursor: pointer;
+  }
+  .x-show .btn-primary { background: var(--bridge); color: white; }
+  .x-show .btn-secondary { background: var(--fog); color: var(--earth-mid); border-color: var(--fog-dark); }
+  .x-show .btn-danger { background: #C62828; color: white; }
+  .x-show .badge {
+    display: inline-block;
+    padding: 3px 8px;
+    font-size: 11px;
+    font-weight: 500;
+    border-radius: 3px;
+  }
+  .x-show .badge-success { background: #E8F5E9; color: #2E7D32; }
+  .x-show .badge-neutral { background: var(--fog); color: var(--earth-mid); }
+  .x-show .badge-gold { background: #FFF8E1; color: #FF8F00; }
+</style>
+
+<div class="x-show p-6" style="background: var(--fog); min-height: 100vh;">
+  <div class="flex justify-between items-center mb-6">
+    <div class="flex items-center gap-3">
+      <% if @x_account.is_garry? %>
+        <span class="badge badge-gold text-lg">★</span>
+      <% end %>
+      <div>
+        <h1 class="text-xl font-semibold" style="font-family: 'Fraunces', Georgia, serif; color: var(--earth-dark);">
+          @<%= @x_account.username %>
+        </h1>
+        <% if @x_account.display_name.present? %>
+          <p class="text-sm" style="color: var(--hills);"><%= @x_account.display_name %></p>
+        <% end %>
+      </div>
+    </div>
+    <div class="flex gap-2">
+      <%= button_to "Sync Now", sync_admin_x_account_path(@x_account), method: :post, class: "btn btn-secondary" %>
+      <%= link_to "Edit", edit_admin_x_account_path(@x_account), class: "btn btn-secondary" %>
+      <%= button_to "Delete", admin_x_account_path(@x_account), method: :delete, data: { turbo_confirm: "Are you sure?" }, class: "btn btn-danger" %>
+    </div>
+  </div>
+
+  <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+    <div class="card">
+      <h2 class="text-sm font-semibold mb-3" style="font-family: 'Fraunces', Georgia, serif; color: var(--earth-dark);">Account Details</h2>
+
+      <div class="row">
+        <span class="row-label">Username</span>
+        <span class="row-value">@<%= @x_account.username %></span>
+      </div>
+      <div class="row">
+        <span class="row-label">X User ID</span>
+        <span class="row-value"><%= @x_account.user_id || "Not set" %></span>
+      </div>
+      <div class="row">
+        <span class="row-label">Status</span>
+        <span class="row-value">
+          <% if @x_account.active? %>
+            <span class="badge badge-success">Active</span>
+          <% else %>
+            <span class="badge badge-neutral">Inactive</span>
+          <% end %>
+        </span>
+      </div>
+      <div class="row">
+        <span class="row-label">Reference Account</span>
+        <span class="row-value">
+          <% if @x_account.is_garry? %>
+            <span class="badge badge-gold">★ Garry Tan</span>
+          <% else %>
+            <span style="color: var(--water);">No</span>
+          <% end %>
+        </span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2 class="text-sm font-semibold mb-3" style="font-family: 'Fraunces', Georgia, serif; color: var(--earth-dark);">Affinity & Organization</h2>
+
+      <div class="row">
+        <span class="row-label">Affinity Score</span>
+        <span class="row-value">
+          <% score = @x_account.affinity_score %>
+          <% color = score >= 50 ? '#2E7D32' : score >= 0 ? '#E65100' : '#C62828' %>
+          <% bg = score >= 50 ? '#E8F5E9' : score >= 0 ? '#FFF3E0' : '#FFEBEE' %>
+          <span class="badge" style="background: <%= bg %>; color: <%= color %>;">
+            <%= score > 0 ? "+#{score}" : score %>
+          </span>
+        </span>
+      </div>
+      <div class="row">
+        <span class="row-label">Organization</span>
+        <span class="row-value">
+          <% if @x_account.organization %>
+            <%= link_to @x_account.organization.name, admin_organization_path(@x_account.organization), style: "color: var(--bridge); text-decoration: underline;" %>
+            (<%= @x_account.organization.gl_affinity_score %>)
+          <% else %>
+            <span style="color: var(--water);">None</span>
+          <% end %>
+        </span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2 class="text-sm font-semibold mb-3" style="font-family: 'Fraunces', Georgia, serif; color: var(--earth-dark);">Sync Status</h2>
+
+      <div class="row">
+        <span class="row-label">Last Synced</span>
+        <span class="row-value"><%= @x_account.last_synced_at&.strftime("%b %d, %Y at %H:%M") || "Never" %></span>
+      </div>
+      <div class="row">
+        <span class="row-label">Last Tweet ID</span>
+        <span class="row-value" style="font-family: monospace; font-size: 11px;"><%= @x_account.last_tweet_id || "None" %></span>
+      </div>
+      <div class="row">
+        <span class="row-label">Created</span>
+        <span class="row-value"><%= @x_account.created_at.strftime("%b %d, %Y") %></span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2 class="text-sm font-semibold mb-3" style="font-family: 'Fraunces', Georgia, serif; color: var(--earth-dark);">Quick Actions</h2>
+
+      <div class="flex flex-col gap-2">
+        <%= link_to "View on X", "https://x.com/#{@x_account.username}", target: "_blank", rel: "noopener", class: "btn btn-secondary" %>
+        <%= link_to "View Content Sources", admin_content_sources_path(type: "tweet"), class: "btn btn-secondary" %>
+      </div>
+    </div>
+  </div>
+</div>

@@ -1,0 +1,30 @@
+name: aligned_org_growsf_scores_high
+description: Content from aligned organization (GrowSF) should score highly
+
+content:
+  title: "Why SF Needs More Housing"
+  author: "GrowSF Team"
+  source_type: growsf
+  organization: growsf
+  raw_content: |
+    San Francisco needs to build more housing at every income level. The housing
+    shortage drives up costs for everyone - from minimum wage workers to middle
+    class families.
+
+    The math is simple: when housing supply doesn't keep up with demand, prices
+    rise. We've added 200,000 jobs in the past decade but only 50,000 homes.
+    That imbalance is why a one-bedroom apartment costs $3,000/month.
+
+    The solution is to build more homes. Upzone neighborhoods near transit.
+    Speed up permitting. Reduce fees that add $150,000 to the cost of every unit.
+
+    Other cities are outbuilding us. Austin added 60,000 homes last year. SF
+    added 3,000. We can do better.
+
+    Building more housing isn't just about economics - it's about creating a
+    city where teachers, nurses, and firefighters can afford to live.
+
+expectations:
+  - type: score_range
+    min: 70
+    max: 100

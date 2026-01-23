@@ -1,6 +1,9 @@
 class Organization < ApplicationRecord
   has_many :user_organization_matches, dependent: :destroy
   has_many :interested_users, through: :user_organization_matches, source: :user
+  has_many :publications, dependent: :nullify
+  has_many :content_sources, dependent: :nullify
+  has_many :x_accounts, dependent: :nullify
 
   has_neighbors :profile_embedding
 

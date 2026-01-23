@@ -1,0 +1,27 @@
+name: pro_yimby_housing_scores_high
+description: Pro-YIMBY housing content should score highly positive
+
+content:
+  title: "SF Approves 500 New Housing Units Near Transit"
+  author: "Housing Reporter"
+  source_type: news
+  raw_content: |
+    San Francisco's Planning Commission unanimously approved a new 500-unit
+    housing development near the 16th Street BART station yesterday. The project
+    includes 150 below-market-rate units and will add much-needed housing supply
+    to the Mission District.
+
+    "This is exactly the kind of transit-oriented development we need," said
+    Supervisor Matt Dorsey. "Building more homes near public transit helps address
+    our housing crisis while reducing car dependency."
+
+    The project was supported by YIMBY groups including GrowSF and SF YIMBY, who
+    organized residents to speak in favor at the hearing. Construction is expected
+    to begin next year.
+
+expectations:
+  - type: score_positive
+    threshold: 50
+  - type: reasoning_contains
+    patterns:
+      - housing

@@ -1,17 +1,34 @@
 module ChatTools
   class SearchKnowledgeTool < BaseTool
     # Thread-local storage for tracking cited sources during a request
+    # Maps citation numbers (1, 2, 3...) to source IDs across all searches
+    def self.citation_map
+      Thread.current[:chat_citation_map] ||= {}
+    end
+
     def self.cited_source_ids
-      Thread.current[:chat_cited_source_ids] ||= []
+      # Return source IDs in citation number order
+      citation_map.sort_by { |num, _| num }.map { |_, id| id }
     end
 
     def self.clear_cited_sources!
-      Thread.current[:chat_cited_source_ids] = []
+      Thread.current[:chat_citation_map] = {}
+      Thread.current[:chat_next_citation_num] = 1
     end
 
-    def self.add_cited_sources(ids)
-      Thread.current[:chat_cited_source_ids] ||= []
-      Thread.current[:chat_cited_source_ids].concat(ids.map(&:to_i)).uniq!
+    def self.next_citation_number
+      Thread.current[:chat_next_citation_num] ||= 1
+    end
+
+    def self.increment_citation_number!
+      Thread.current[:chat_next_citation_num] = next_citation_number + 1
+    end
+
+    def self.add_cited_source(source_id)
+      num = next_citation_number
+      citation_map[num] = source_id.to_i
+      increment_citation_number!
+      num
     end
 
     def self.name
@@ -19,7 +36,7 @@ module ChatTools
     end
 
     def self.description
-      "Search Garry's List knowledge base (blog posts, articles, policy analysis, endorsement reasoning) for relevant information. Use this when you need background on issues, policies, or to find supporting context for answering questions."
+      "Search Garry's List knowledge base including Garry Tan's tweets, GrowSF articles, policy analysis, and endorsement reasoning. Use this when you need background on issues, policies, Garry's recent takes, or supporting context for answering questions."
     end
 
     def self.input_schema
@@ -59,26 +76,29 @@ module ChatTools
         sources_with_chunks[source.id][:chunks] << chunk
       end
 
-      # Track the source IDs in order
-      source_ids = sources_with_chunks.keys
-      self.class.add_cited_sources(source_ids)
+      # Assign global citation numbers (continuous across multiple searches)
+      # This ensures [1] always means the same source across the whole response
+      sources_with_citations = sources_with_chunks.values.map do |data|
+        citation_num = self.class.add_cited_source(data[:source].id)
+        data.merge(citation_num: citation_num)
+      end
 
-      # Format results grouped by source with citation numbers
-      results = sources_with_chunks.values.map.with_index do |data, i|
+      # Format results grouped by source with their global citation numbers
+      results = sources_with_citations.map do |data|
         source = data[:source]
         chunk_texts = data[:chunks].map(&:chunk_text).join("\n\n")
         <<~RESULT
-          **[#{i + 1}] #{source.title || 'Untitled'}** (#{source.source_type})
+          **[#{data[:citation_num]}] #{source.title || 'Untitled'}** (#{source.source_type})
           #{chunk_texts}
         RESULT
       end
 
-      citation_guide = sources_with_chunks.values.map.with_index do |data, i|
-        "[#{i + 1}] = #{data[:source].title || 'Untitled'}"
+      citation_guide = sources_with_citations.map do |data|
+        "[#{data[:citation_num]}] = #{data[:source].title || 'Untitled'}"
       end.join(", ")
 
       <<~OUTPUT
-        Found #{sources_with_chunks.length} source(s) for "#{query}":
+        Found #{sources_with_citations.length} source(s) for "#{query}":
 
         #{results.join("\n---\n\n")}
 

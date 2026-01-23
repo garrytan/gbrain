@@ -111,6 +111,7 @@ class PublicationSyncJob < ApplicationJob
       # Create content source with markdown from Firecrawl
       source = ContentSource.create!(
         publication: publication,
+        organization: publication.organization,
         source_url: url,
         source_type: publication.source_type,
         title: article_data[:title],
@@ -125,6 +126,15 @@ class PublicationSyncJob < ApplicationJob
 
       # Embed into RAG (chunks the markdown)
       ContentIngestionService.new(source).ingest
+
+      # Score content for affinity if it has an organization
+      if source.effective_organization.present?
+        begin
+          AffinityScoreAgent.new(source).score!
+        rescue => e
+          Rails.logger.warn "[PublicationSyncJob] Failed to score #{url}: #{e.message}"
+        end
+      end
 
       article_crawl.update_status!(:completed)
       crawl_run.increment_processed!(:success)

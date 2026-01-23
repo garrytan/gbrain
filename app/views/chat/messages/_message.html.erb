@@ -21,25 +21,29 @@
         <% end %>
       </div>
     </div>
+    <%# Only show footnotes that were actually cited, with renumbered citations %>
     <% if message.assistant? && message.has_citations? %>
-      <div class="mt-2 text-xs text-hills space-y-0.5">
-        <% message.cited_sources.each_with_index do |source, i| %>
-          <% url = source.source_url.start_with?('garryslist://') ? post_path(source.source_url.split('/').last) : source.source_url %>
-          <% is_internal = source.source_url.start_with?('garryslist://') %>
-          <% domain = is_internal ? "garryslist.org" : URI.parse(source.source_url).host.sub(/^www\./, '') rescue source.source_url %>
-          <% domain_base = domain.sub(/\.(com|org|net|io|co|news)$/, '') %>
-          <%# Clean title: remove trailing site attribution that matches domain or contains TLDs %>
-          <% raw_title = source.title || source.source_type.titleize %>
-          <% clean_title = raw_title.sub(/\s*[\|\-–—]\s*[^|\-–—]*$/i, '') if raw_title =~ /[\|\-–—]\s*[^|\-–—]*#{Regexp.escape(domain_base)}/i || raw_title =~ /[\|\-–—]\s*[^|\-–—]*\.(com|org|net|io)\b/i %>
-          <% clean_title ||= raw_title %>
-          <% clean_title = clean_title.sub(/\s*[\|\-–—]\s*$/, '').strip %>
-          <div id="footnote_<%= message.id %>_<%= i + 1 %>">
-            <sup class="text-water font-medium"><%= i + 1 %></sup>
-            <%= clean_title %>
-            (<%= link_to domain, url, target: is_internal ? "_self" : "_blank", rel: is_internal ? nil : "noopener", class: "text-water hover:underline" %>)
-          </div>
-        <% end %>
-      </div>
+      <% cited_sources = cited_sources_with_numbers(message.cited_sources) %>
+      <% if cited_sources.any? %>
+        <div class="mt-2 text-xs text-hills space-y-0.5">
+          <% cited_sources.each do |display_num, source| %>
+            <% url = source.source_url.start_with?('garryslist://') ? post_path(source.source_url.split('/').last) : source.source_url %>
+            <% is_internal = source.source_url.start_with?('garryslist://') %>
+            <% domain = is_internal ? "garryslist.org" : URI.parse(source.source_url).host.sub(/^www\./, '') rescue source.source_url %>
+            <% domain_base = domain.sub(/\.(com|org|net|io|co|news)$/, '') %>
+            <%# Clean title: remove trailing site attribution that matches domain or contains TLDs %>
+            <% raw_title = source.title || source.source_type.titleize %>
+            <% clean_title = raw_title.sub(/\s*[\|\-–—]\s*[^|\-–—]*$/i, '') if raw_title =~ /[\|\-–—]\s*[^|\-–—]*#{Regexp.escape(domain_base)}/i || raw_title =~ /[\|\-–—]\s*[^|\-–—]*\.(com|org|net|io)\b/i %>
+            <% clean_title ||= raw_title %>
+            <% clean_title = clean_title.sub(/\s*[\|\-–—]\s*$/, '').strip %>
+            <div id="footnote_<%= message.id %>_<%= display_num %>">
+              <sup class="text-water font-medium"><%= display_num %></sup>
+              <%= clean_title %>
+              (<%= link_to domain, url, target: is_internal ? "_self" : "_blank", rel: is_internal ? nil : "noopener", class: "text-water hover:underline" %>)
+            </div>
+          <% end %>
+        </div>
+      <% end %>
     <% end %>
   </div>
 </div>

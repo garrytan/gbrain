@@ -73,10 +73,21 @@ class Admin::OrganizationsController < Admin::BaseController
   end
 
   def organization_params
-    params.require(:organization).permit(
+    permitted = params.require(:organization).permit(
       :name, :slug, :description, :mission_statement,
       :website_url, :membership_url, :region, :group_type,
-      :gl_affinity_score, :active, core_issues: []
+      :gl_affinity_score, :active, :url_patterns_json, core_issues: []
     )
+
+    # Parse url_patterns_json into url_patterns array
+    if permitted[:url_patterns_json].present?
+      begin
+        permitted[:url_patterns] = JSON.parse(permitted[:url_patterns_json])
+      rescue JSON::ParserError
+        # Leave as-is; validation will catch it
+        permitted[:url_patterns] = []
+      end
+    end
+    permitted.except(:url_patterns_json)
   end
 end

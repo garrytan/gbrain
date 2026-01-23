@@ -1,0 +1,15 @@
+name: non_political_personal_scores_neutral
+description: Personal life tweets should score neutral
+
+content:
+  title: "Tweet by @garrytan"
+  author: "Garry Tan"
+  source_type: tweet
+  raw_content: |
+    Great dinner last night with old friends from college. 20 years later and
+    we're still arguing about the same stuff. Some things never change.
+    Grateful for these relationships.
+
+expectations:
+  - type: score_neutral
+    range: 25

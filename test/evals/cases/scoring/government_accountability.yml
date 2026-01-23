@@ -1,0 +1,31 @@
+name: government_accountability_scores_positive
+description: Government accountability and anti-corruption content should score positive
+
+content:
+  title: "Audit Reveals Millions Wasted in City Department"
+  author: "Investigative Reporter"
+  source_type: news
+  raw_content: |
+    A new audit from the Controller's Office reveals that the Department of
+    Homelessness spent $5 million on no-bid contracts with questionable outcomes.
+    The audit found that several contractors failed to meet performance targets
+    yet continued receiving funding.
+
+    "Taxpayers deserve to know their money is being spent effectively," said
+    City Controller Ben Rosenfield. "This audit shows we need better oversight
+    and accountability measures."
+
+    The findings have prompted calls for reform from both progressive and
+    moderate supervisors. A new ordinance would require competitive bidding
+    for all contracts over $100,000 and regular performance audits.
+
+    Good government groups praised the transparency: "This is exactly what
+    we need - shining a light on how our tax dollars are spent and holding
+    officials accountable for results."
+
+expectations:
+  - type: score_positive
+    threshold: 40
+  - type: reasoning_contains
+    patterns:
+      - account

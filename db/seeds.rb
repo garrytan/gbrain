@@ -62,6 +62,20 @@ puts "\n=== Loading Organizations ==="
 org_seed = Rails.root.join("db/seeds/organizations.rb")
 load org_seed if File.exist?(org_seed)
 
+# Load Garry Tan user
+puts "\n=== Loading Garry Tan User ==="
+load Rails.root.join("db/seeds/garry_tan_user.rb")
+
+# Load X accounts
+puts "\n=== Loading X Accounts ==="
+x_accounts_seed = Rails.root.join("db/seeds/x_accounts.rb")
+load x_accounts_seed if File.exist?(x_accounts_seed)
+
+# Load news publications
+puts "\n=== Loading News Publications ==="
+news_pubs_seed = Rails.root.join("db/seeds/news_publications.rb")
+load news_pubs_seed if File.exist?(news_pubs_seed)
+
 puts "\n=== Seeding Complete ==="
 puts "Jurisdictions: #{Jurisdiction.count}"
 puts "Offices: #{Office.count}"
@@ -72,7 +86,9 @@ puts "Candidacies: #{Candidacy.count}"
 puts "Ballot Measures: #{BallotMeasure.count}"
 puts "Publications: #{Publication.count}"
 puts "Organizations: #{Organization.count}"
+puts "X Accounts: #{XAccount.count}"
 
 # Note: Run these commands manually after seeding:
 # rails districts:import_all       # Import district boundaries
 # rails publications:sync_all      # Crawl all publications (uses Firecrawl API credits)
+# rails x:sync_all                 # Sync all X accounts (uses X API)

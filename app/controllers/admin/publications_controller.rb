@@ -67,7 +67,7 @@ class Admin::PublicationsController < Admin::BaseController
 
   def publication_params
     params.require(:publication).permit(
-      :name, :root_url, :source_type, :active,
+      :name, :root_url, :source_type, :active, :organization_id,
       :pagination_pattern, :article_link_selector, :content_selector,
       :title_selector, :author_selector, :date_selector, :date_format,
       :requires_js, :crawl_delay_ms

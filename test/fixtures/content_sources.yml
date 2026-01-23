@@ -1,0 +1,81 @@
+# Content Sources fixtures
+
+garry_tweet:
+  source_url: "https://x.com/garrytan/status/123456789"
+  source_type: tweet
+  title: "Tweet by @garrytan"
+  author: Garry Tan
+  raw_content: "Building the future of San Francisco. YIMBY forever!"
+  published_at: <%= 1.day.ago %>
+  organization: null
+  affinity_score: 85
+  affinity_reasoning: "Pro-YIMBY, pro-SF development sentiment"
+  scored_at: <%= 1.day.ago %>
+  metadata: <%= { tweet_id: "123456789", author_username: "garrytan", tweet_type: "original" }.to_json %>
+
+growsf_article:
+  source_url: "https://growsf.org/news/housing-wins"
+  source_type: growsf
+  title: "Housing Wins in SF"
+  author: GrowSF
+  raw_content: "San Francisco approved 500 new units this month. This is great progress for housing affordability."
+  published_at: <%= 2.days.ago %>
+  organization: growsf
+  publication: growsf_pub
+  affinity_score: 95
+  affinity_reasoning: "Pro-housing content from aligned organization"
+  scored_at: <%= 2.days.ago %>
+  metadata: <%= {}.to_json %>
+
+growsf_article_2:
+  source_url: "https://growsf.org/news/transit-update"
+  source_type: growsf
+  title: "Transit Update"
+  author: GrowSF
+  raw_content: "MUNI improvements are on track."
+  published_at: <%= 4.days.ago %>
+  organization: growsf
+  publication: growsf_pub
+  affinity_score: 90
+  affinity_reasoning: "Pro-transit content"
+  scored_at: <%= 4.days.ago %>
+  metadata: <%= {}.to_json %>
+
+unscored_article:
+  source_url: "https://example.com/article"
+  source_type: blog_post
+  title: "Some Article"
+  author: Unknown
+  raw_content: "This is an article that has not been scored yet."
+  published_at: <%= 3.days.ago %>
+  organization: null
+  affinity_score: null
+  affinity_reasoning: null
+  scored_at: null
+  metadata: <%= {}.to_json %>
+
+news_article:
+  source_url: "https://sfstandard.com/politics/housing-debate"
+  source_type: news
+  title: "Housing Debate Continues"
+  author: SF Standard
+  raw_content: "The debate over housing policy continues at City Hall."
+  published_at: <%= 1.week.ago %>
+  organization: null
+  affinity_score: 50
+  affinity_reasoning: "Neutral news coverage"
+  scored_at: <%= 1.week.ago %>
+  metadata: <%= {}.to_json %>
+
+opposition_tweet:
+  source_url: "https://x.com/oppositionuser/status/999888777"
+  source_type: tweet
+  title: "Tweet by @oppositionuser"
+  author: Opposition User
+  raw_content: "Stop all development! No more housing!"
+  published_at: <%= 5.days.ago %>
+  organization: opposition_org
+  affinity_score: -75
+  affinity_reasoning: "Anti-housing, anti-development stance"
+  scored_at: <%= 5.days.ago %>
+  metadata: <%= { tweet_id: "999888777", author_username: "oppositionuser", tweet_type: "original" }.to_json %>

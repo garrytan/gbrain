@@ -1,4 +1,6 @@
 class User < ApplicationRecord
+  GARRY_TAN_EMAIL = "garry@garryslist.org".freeze
+
   has_secure_password validations: false
 
   has_many :sessions, dependent: :destroy
@@ -25,6 +27,14 @@ class User < ApplicationRecord
   scope :admins, -> { where(admin: true) }
   scope :verified, -> { where(verification_status: "verified") }
   scope :pending_review, -> { where(verification_status: "pending_review") }
+
+  def self.garry_tan
+    find_by(email_address: GARRY_TAN_EMAIL)
+  end
+
+  def garry_tan?
+    email_address == GARRY_TAN_EMAIL
+  end
 
   def verified?
     verification_status == "verified"

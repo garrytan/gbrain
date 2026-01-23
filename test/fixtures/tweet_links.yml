@@ -1,0 +1,25 @@
+# Tweet Links fixtures
+
+garry_to_growsf:
+  tweet: garry_tweet
+  linked_content: growsf_article
+  x_account: garrytan
+  sentiment: 1  # positive
+  commentary: "Great news for housing!"
+  sentiment_confidence: 0.95
+
+growsf_to_article:
+  tweet: garry_tweet
+  linked_content: news_article
+  x_account: growsf
+  sentiment: 0  # neutral
+  commentary: "Sharing for awareness"
+  sentiment_confidence: 0.7
+
+opposition_dunk:
+  tweet: opposition_tweet
+  linked_content: growsf_article
+  x_account: opposition_account
+  sentiment: -1  # negative
+  commentary: "This is terrible policy"
+  sentiment_confidence: 0.9

@@ -1,0 +1,56 @@
+# X Accounts fixtures
+
+garrytan:
+  username: garrytan
+  user_id: "11768582"
+  display_name: Garry Tan
+  organization: null
+  is_garry: true
+  active: true
+  last_tweet_id: null
+  last_synced_at: null
+  metadata: <%= {}.to_json %>
+
+growsf:
+  username: growsf
+  user_id: "123456789"
+  display_name: GrowSF
+  organization: growsf
+  is_garry: false
+  active: true
+  last_tweet_id: "999888777"
+  last_synced_at: <%= 1.day.ago %>
+  metadata: <%= {}.to_json %>
+
+cayimby:
+  username: cayimby
+  user_id: "987654321"
+  display_name: CA YIMBY
+  organization: ca_yimby
+  is_garry: false
+  active: true
+  last_tweet_id: null
+  last_synced_at: null
+  metadata: <%= {}.to_json %>
+
+inactive_account:
+  username: inactiveuser
+  user_id: "111222333"
+  display_name: Inactive User
+  organization: null
+  is_garry: false
+  active: false
+  last_tweet_id: null
+  last_synced_at: null
+  metadata: <%= {}.to_json %>
+
+opposition_account:
+  username: oppositionuser
+  user_id: "444555666"
+  display_name: Opposition User
+  organization: opposition_org
+  is_garry: false
+  active: true
+  last_tweet_id: null
+  last_synced_at: null
+  metadata: <%= {}.to_json %>

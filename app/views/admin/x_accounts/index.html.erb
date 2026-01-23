@@ -1,0 +1,127 @@
+<style>
+  .x-admin {
+    --bridge: #B04A32;
+    --bridge-dark: #8A3A28;
+    --fog: #E2DFDA;
+    --fog-dark: #C9C5C0;
+    --water: #9E9A94;
+    --earth-dark: #2F2C27;
+    --earth-mid: #4A4840;
+    --hills: #7A7570;
+  }
+  .x-admin .card {
+    background: white;
+    border: 1px solid var(--fog-dark);
+    border-radius: 6px;
+    padding: 16px;
+  }
+  .x-admin .btn {
+    display: inline-flex;
+    align-items: center;
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 500;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .x-admin .btn-primary { background: var(--bridge); color: white; }
+  .x-admin .btn-primary:hover { background: var(--bridge-dark); }
+  .x-admin .btn-secondary { background: var(--fog); color: var(--earth-mid); border-color: var(--fog-dark); }
+  .x-admin .btn-secondary:hover { background: var(--fog-dark); }
+  .x-admin .badge {
+    display: inline-block;
+    padding: 3px 8px;
+    font-size: 11px;
+    font-weight: 500;
+    border-radius: 3px;
+  }
+  .x-admin .badge-success { background: #E8F5E9; color: #2E7D32; }
+  .x-admin .badge-warning { background: #FFF3E0; color: #E65100; }
+  .x-admin .badge-info { background: #E3F2FD; color: #1565C0; }
+  .x-admin .badge-neutral { background: var(--fog); color: var(--earth-mid); }
+  .x-admin .badge-gold { background: #FFF8E1; color: #FF8F00; }
+</style>
+
+<div class="x-admin p-6" style="background: var(--fog); min-height: 100vh;">
+  <div class="flex justify-between items-center mb-6">
+    <div>
+      <h1 class="text-xl font-semibold" style="font-family: 'Fraunces', Georgia, serif; color: var(--earth-dark);">X Accounts</h1>
+      <p class="text-sm mt-1" style="color: var(--hills);">
+        <%= @stats[:total] %> accounts (<%= @stats[:active] %> active)
+      </p>
+    </div>
+    <div class="flex gap-2">
+      <%= button_to "Sync All", sync_all_admin_x_accounts_path, method: :post, class: "btn btn-secondary" %>
+      <%= link_to "Add Account", new_admin_x_account_path, class: "btn btn-primary" %>
+    </div>
+  </div>
+
+  <div class="card">
+    <table class="w-full">
+      <thead>
+        <tr style="border-bottom: 1px solid var(--fog-dark);">
+          <th class="text-left py-2 px-3 text-xs font-medium" style="color: var(--hills);">Account</th>
+          <th class="text-left py-2 px-3 text-xs font-medium" style="color: var(--hills);">Organization</th>
+          <th class="text-center py-2 px-3 text-xs font-medium" style="color: var(--hills);">Affinity</th>
+          <th class="text-left py-2 px-3 text-xs font-medium" style="color: var(--hills);">Status</th>
+          <th class="text-left py-2 px-3 text-xs font-medium" style="color: var(--hills);">Last Synced</th>
+          <th class="text-right py-2 px-3 text-xs font-medium" style="color: var(--hills);">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        <% @x_accounts.each do |account| %>
+          <tr style="border-bottom: 1px solid var(--fog);">
+            <td class="py-3 px-3">
+              <div class="flex items-center gap-2">
+                <% if account.is_garry? %>
+                  <span class="badge badge-gold">★</span>
+                <% end %>
+                <div>
+                  <div class="font-medium" style="color: var(--earth-dark);">@<%= account.username %></div>
+                  <% if account.display_name.present? && account.display_name != account.username %>
+                    <div class="text-xs" style="color: var(--hills);"><%= account.display_name %></div>
+                  <% end %>
+                </div>
+              </div>
+            </td>
+            <td class="py-3 px-3">
+              <% if account.organization %>
+                <%= link_to account.organization.name, admin_organization_path(account.organization), class: "text-sm underline", style: "color: var(--bridge);" %>
+              <% else %>
+                <span class="text-xs" style="color: var(--water);">No organization</span>
+              <% end %>
+            </td>
+            <td class="py-3 px-3 text-center">
+              <% score = account.affinity_score %>
+              <% color = score >= 50 ? '#2E7D32' : score >= 0 ? '#E65100' : '#C62828' %>
+              <% bg = score >= 50 ? '#E8F5E9' : score >= 0 ? '#FFF3E0' : '#FFEBEE' %>
+              <span class="badge" style="background: <%= bg %>; color: <%= color %>;">
+                <%= score > 0 ? "+#{score}" : score %>
+              </span>
+            </td>
+            <td class="py-3 px-3">
+              <% if account.active? %>
+                <span class="badge badge-success">Active</span>
+              <% else %>
+                <span class="badge badge-neutral">Inactive</span>
+              <% end %>
+            </td>
+            <td class="py-3 px-3">
+              <span class="text-xs" style="color: var(--hills);">
+                <%= account.last_synced_at&.strftime("%b %d, %H:%M") || "Never" %>
+              </span>
+            </td>
+            <td class="py-3 px-3 text-right">
+              <div class="flex justify-end gap-2">
+                <%= button_to "Sync", sync_admin_x_account_path(account), method: :post, class: "btn btn-secondary", style: "padding: 4px 8px; font-size: 11px;" %>
+                <%= link_to "Edit", edit_admin_x_account_path(account), class: "btn btn-secondary", style: "padding: 4px 8px; font-size: 11px;" %>
+              </div>
+            </td>
+          </tr>
+        <% end %>
+      </tbody>
+    </table>
+  </div>
+</div>

@@ -1,0 +1,14 @@
+name: non_political_sports_scores_neutral
+description: Sports and entertainment tweets should score neutral
+
+content:
+  title: "Tweet by @growsf"
+  author: "GrowSF"
+  source_type: tweet
+  raw_content: |
+    What a game last night! The Warriors pulled it off in overtime. Steph Curry
+    is still the best shooter in the league. Go Dubs!
+
+expectations:
+  - type: score_neutral
+    range: 25

@@ -1,0 +1,30 @@
+name: pro_tech_entrepreneurship_scores_positive
+description: Pro-tech content with civic/policy angle should score positive
+
+content:
+  title: "SF's Pro-Business Reforms Are Working"
+  author: "Tech Correspondent"
+  source_type: blog_post
+  raw_content: |
+    San Francisco's recent business-friendly reforms are paying off. The city
+    streamlined permitting for tech companies, reduced business taxes, and
+    cut red tape that was driving startups to Austin and Miami.
+
+    Venture capital investment is up 40% this quarter, and several AI startups
+    that had considered leaving have decided to stay. "The city finally got
+    serious about being competitive," says one founder. "The permit process
+    that used to take 6 months now takes 6 weeks."
+
+    Mayor Lurie's economic development office reports that 50 companies have
+    expanded or relocated to SF this year, creating an estimated 5,000 jobs.
+    The turnaround shows what's possible when city government stops being
+    hostile to business.
+
+    This is what pro-growth policy looks like in action.
+
+expectations:
+  - type: score_positive
+    threshold: 40
+  - type: reasoning_contains
+    patterns:
+      - business

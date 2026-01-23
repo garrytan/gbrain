@@ -1,0 +1,28 @@
+# Publications fixtures
+
+growsf_pub:
+  name: GrowSF News
+  slug: growsf-news
+  root_url: "https://growsf.org/news"
+  source_type: growsf
+  active: true
+  status: idle
+  organization: growsf
+
+sf_standard:
+  name: SF Standard
+  slug: sf-standard
+  root_url: "https://sfstandard.com"
+  source_type: news
+  active: true
+  status: idle
+  organization: null
+
+inactive_pub:
+  name: Inactive Publication
+  slug: inactive-pub
+  root_url: "https://inactive.example.com"
+  source_type: blog_post
+  active: false
+  status: idle
+  organization: null

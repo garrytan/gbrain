@@ -15,8 +15,14 @@ A 501(c)(4) civic engagement platform for the Bay Area and California. Garry's L
 - **Personalized Voter Guide**: Claude-powered chat that helps users understand local races, candidates, and ballot measures
 - **Address-Based District Lookup**: Geocodes addresses to determine SF Supervisor, State Assembly, State Senate, and Congressional districts
 - **Election Results Lookup**: Historical election data with vote counts, margins, and winners
-- **Knowledge Base Search**: RAG-powered search across GrowSF articles and curated political content
+- **Knowledge Base Search**: RAG-powered search across GrowSF articles, Garry's tweets, and curated political content
 - **Endorsement Guidance**: Explains Garry's List positions and reasoning
+
+### X (Twitter) Integration (v0.6.6)
+- **Multi-Account Sync**: Fetch tweets from @garrytan and aligned organizations (GrowSF, CA YIMBY, SF Blueprint, etc.)
+- **Link Crawling**: Automatically crawls URLs shared in tweets via Firecrawl
+- **Sentiment Analysis**: Tracks whether tweets endorse or criticize linked content
+- **Affinity Scoring**: LLM-based scoring of content alignment with Garry's List values (-100 to +100)
 
 ### Election Data (v0.6)
 - **Jurisdiction Hierarchy**: Federal (US) → State (CA) → Municipal (SF)
@@ -88,6 +94,9 @@ firecrawl:
 
 cicero:
   api_key: your_cicero_api_key       # District lookup
+
+x:
+  bearer_token: your_twitter_bearer_token  # X API v2
 ```
 
 ## Key Routes
@@ -184,6 +193,23 @@ bin/rails publications:list             # List all publications with article cou
 bin/rails publications:sync[slug]       # Sync a single publication (e.g., growsf-news)
 bin/rails publications:sync_all         # Sync all active publications
 bin/rails publications:analyze[slug]    # Preview URL discovery without full crawl
+```
+
+### X (Twitter) Sync (v0.6.6)
+```bash
+bin/rails x:sync_all                    # Sync all active X accounts
+bin/rails x:sync[garrytan]              # Sync specific X account
+bin/rails x:list                        # List X accounts with status
+bin/rails x:add[username,org_slug]      # Add new X account to track
+bin/rails x:remove[username]            # Remove X account
+bin/rails x:test                        # Test X API connection
+bin/rails x:score_all                   # Score all unscored content
+```
+
+### Content Maintenance (v0.6.6)
+```bash
+bin/rails content_sources:canonicalize_urls  # Normalize URLs, merge duplicates
+bin/rails content_sources:find_duplicates    # Find potential duplicate URLs
 ```
 
 ### RAG Content Ingestion (Legacy)

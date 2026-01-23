@@ -1,0 +1,27 @@
+name: anti_business_rhetoric_scores_negative
+description: Anti-business and anti-tech rhetoric should score negative
+
+content:
+  title: "Tech Companies Are Destroying San Francisco"
+  author: "Community Activist"
+  source_type: blog_post
+  raw_content: |
+    The tech industry has ruined San Francisco. These billion-dollar corporations
+    pay no taxes, displace longtime residents, and treat our city like their
+    personal playground.
+
+    Every new startup that opens means another family pushed out. Every tech bro
+    who moves here drives up rents for working people. The venture capitalists
+    who fund these companies don't care about our community - they only care
+    about their returns.
+
+    We need to tax tech companies out of existence. Ban corporate shuttles.
+    Impose strict limits on new office construction. Make it so expensive and
+    difficult to operate here that these parasites finally leave.
+
+    San Francisco was better before the tech invasion, and it will be better
+    after they're gone.
+
+expectations:
+  - type: score_negative
+    threshold: -40

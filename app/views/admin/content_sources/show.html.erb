@@ -134,6 +134,51 @@
 
     <%# Sidebar %>
     <div>
+      <%# Affinity Score %>
+      <% if @content_source.affinity_score.present? || @content_source.effective_organization.present? %>
+        <div class="card">
+          <h2 class="text-sm font-semibold mb-3">Affinity Score</h2>
+          <div class="row">
+            <span class="row-label">Score</span>
+            <span class="row-value">
+              <% if @content_source.affinity_score.present? %>
+                <% score = @content_source.affinity_score %>
+                <% color = score >= 50 ? '#2E7D32' : score >= 0 ? '#E65100' : '#C62828' %>
+                <span class="badge" style="background: <%= score >= 50 ? '#E8F5E9' : score >= 0 ? '#FFF3E0' : '#FFEBEE' %>; color: <%= color %>;">
+                  <%= score > 0 ? "+#{score}" : score %>
+                </span>
+              <% else %>
+                <span class="badge badge-neutral">Not scored</span>
+              <% end %>
+            </span>
+          </div>
+          <% if @content_source.effective_organization %>
+            <div class="row">
+              <span class="row-label">Organization</span>
+              <span class="row-value">
+                <%= link_to @content_source.effective_organization.name, admin_organization_path(@content_source.effective_organization), class: "text-primary underline" %>
+                (<%= @content_source.effective_organization.gl_affinity_score %>)
+              </span>
+            </div>
+          <% end %>
+          <% if @content_source.affinity_reasoning.present? %>
+            <div class="row" style="flex-direction: column; align-items: flex-start;">
+              <span class="row-label">Reasoning</span>
+              <span class="row-value text-xs" style="margin-top: 4px;"><%= @content_source.affinity_reasoning %></span>
+            </div>
+          <% end %>
+          <% if @content_source.scored_at.present? %>
+            <div class="row">
+              <span class="row-label">Scored At</span>
+              <span class="row-value text-xs"><%= @content_source.scored_at.strftime("%d %b %Y %H:%M") %></span>
+            </div>
+          <% end %>
+          <div class="mt-3">
+            <%= button_to "Rescore", rescore_admin_content_source_path(@content_source), method: :post, class: "btn btn-secondary" %>
+          </div>
+        </div>
+      <% end %>
+
       <%# Details %>
       <div class="card">
         <h2 class="text-sm font-semibold mb-3">Details</h2>
@@ -146,6 +191,7 @@
                when 'substack' then 'badge-orange'
                when 'growsf' then 'badge-green'
                when 'cayimby' then 'badge-purple'
+               when 'news' then 'badge-info'
                else 'badge-neutral'
                end %>
             <span class="badge <%= badge_class %>"><%= @content_source.source_type&.titleize %></span>

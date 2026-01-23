@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_01_23_100007) do
+ActiveRecord::Schema[8.1].define(version: 2026_01_23_175238) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -185,19 +185,25 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_23_100007) do
   end
 
   create_table "content_sources", force: :cascade do |t|
+    t.text "affinity_reasoning"
+    t.integer "affinity_score"
     t.string "author"
     t.string "content_hash"
     t.datetime "created_at", null: false
     t.datetime "last_embedded_at"
     t.datetime "last_fetched_at"
     t.jsonb "metadata", default: {}
+    t.bigint "organization_id"
     t.bigint "publication_id"
     t.datetime "published_at"
     t.text "raw_content"
+    t.datetime "scored_at"
     t.string "source_type", null: false
     t.string "source_url", null: false
     t.string "title"
     t.datetime "updated_at", null: false
+    t.index ["affinity_score"], name: "index_content_sources_on_affinity_score"
+    t.index ["organization_id"], name: "index_content_sources_on_organization_id"
     t.index ["publication_id", "created_at"], name: "index_content_sources_on_publication_id_and_created_at"
     t.index ["publication_id"], name: "index_content_sources_on_publication_id"
     t.index ["source_type"], name: "index_content_sources_on_source_type"
@@ -349,6 +355,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_23_100007) do
     t.string "region"
     t.string "slug", null: false
     t.datetime "updated_at", null: false
+    t.jsonb "url_patterns", default: []
     t.string "website_url"
     t.index ["active"], name: "index_organizations_on_active"
     t.index ["gl_affinity_score"], name: "index_organizations_on_gl_affinity_score"
@@ -404,6 +411,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_23_100007) do
     t.datetime "last_crawled_at"
     t.text "last_error"
     t.string "name", null: false
+    t.bigint "organization_id"
     t.string "pagination_pattern"
     t.boolean "requires_js", default: false
     t.string "root_url", null: false
@@ -413,6 +421,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_23_100007) do
     t.string "title_selector"
     t.datetime "updated_at", null: false
     t.index ["active"], name: "index_publications_on_active"
+    t.index ["organization_id"], name: "index_publications_on_organization_id"
     t.index ["slug"], name: "index_publications_on_slug", unique: true
   end
 
@@ -461,6 +470,21 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_23_100007) do
     t.string "title", null: false
     t.datetime "updated_at", null: false
     t.index ["display_order"], name: "index_team_members_on_display_order"
+  end
+
+  create_table "tweet_links", force: :cascade do |t|
+    t.text "commentary"
+    t.datetime "created_at", null: false
+    t.bigint "linked_content_id", null: false
+    t.integer "sentiment", default: 0
+    t.float "sentiment_confidence"
+    t.bigint "tweet_id", null: false
+    t.datetime "updated_at", null: false
+    t.bigint "x_account_id", null: false
+    t.index ["linked_content_id", "x_account_id"], name: "index_tweet_links_on_linked_content_id_and_x_account_id", unique: true
+    t.index ["linked_content_id"], name: "index_tweet_links_on_linked_content_id"
+    t.index ["tweet_id"], name: "index_tweet_links_on_tweet_id"
+    t.index ["x_account_id"], name: "index_tweet_links_on_x_account_id"
   end
 
   create_table "user_memories", force: :cascade do |t|
@@ -546,6 +570,24 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_23_100007) do
     t.index ["provider", "uid"], name: "index_users_on_provider_and_uid", unique: true, where: "((provider IS NOT NULL) AND (uid IS NOT NULL))"
   end
 
+  create_table "x_accounts", force: :cascade do |t|
+    t.boolean "active", default: true
+    t.datetime "created_at", null: false
+    t.string "display_name"
+    t.boolean "is_garry", default: false
+    t.datetime "last_synced_at"
+    t.string "last_tweet_id"
+    t.jsonb "metadata", default: {}
+    t.bigint "organization_id"
+    t.datetime "updated_at", null: false
+    t.string "user_id"
+    t.string "username", null: false
+    t.index ["active"], name: "index_x_accounts_on_active"
+    t.index ["is_garry"], name: "index_x_accounts_on_is_garry"
+    t.index ["organization_id"], name: "index_x_accounts_on_organization_id"
+    t.index ["username"], name: "index_x_accounts_on_username", unique: true
+  end
+
   add_foreign_key "active_storage_attachments", "active_storage_blobs", column: "blob_id"
   add_foreign_key "active_storage_variant_records", "active_storage_blobs", column: "blob_id"
   add_foreign_key "article_crawls", "content_sources"
@@ -561,6 +603,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_23_100007) do
   add_foreign_key "comments", "posts"
   add_foreign_key "comments", "users"
   add_foreign_key "content_chunks", "content_sources"
+  add_foreign_key "content_sources", "organizations"
   add_foreign_key "content_sources", "publications"
   add_foreign_key "crawl_runs", "publications"
   add_foreign_key "districts", "jurisdictions"
@@ -572,14 +615,19 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_23_100007) do
   add_foreign_key "jurisdictions", "jurisdictions", column: "parent_id"
   add_foreign_key "offices", "jurisdictions"
   add_foreign_key "posts", "users", column: "author_id"
+  add_foreign_key "publications", "organizations"
   add_foreign_key "races", "candidates", column: "gl_endorsed_candidate_id"
   add_foreign_key "races", "districts"
   add_foreign_key "races", "elections"
   add_foreign_key "races", "offices"
   add_foreign_key "races", "races", column: "primary_race_id"
   add_foreign_key "sessions", "users"
+  add_foreign_key "tweet_links", "content_sources", column: "linked_content_id"
+  add_foreign_key "tweet_links", "content_sources", column: "tweet_id"
+  add_foreign_key "tweet_links", "x_accounts"
   add_foreign_key "user_memories", "users"
   add_foreign_key "user_organization_matches", "organizations"
   add_foreign_key "user_organization_matches", "users"
   add_foreign_key "user_political_profiles", "users"
+  add_foreign_key "x_accounts", "organizations"
 end

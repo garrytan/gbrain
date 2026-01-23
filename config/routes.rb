@@ -62,6 +62,17 @@ Rails.application.routes.draw do
       collection do
         post :sync_blog_posts
       end
+      member do
+        post :rescore
+      end
+    end
+    resources :x_accounts do
+      collection do
+        post :sync_all
+      end
+      member do
+        post :sync
+      end
     end
     resources :publications do
       member do

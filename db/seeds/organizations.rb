@@ -48,7 +48,10 @@ organizations = [
     membership_url: "https://growsf.org/join",
     region: "sf",
     group_type: "advocacy",
-    gl_affinity_score: 100
+    gl_affinity_score: 100,
+    url_patterns: [
+      { "type" => "domain", "pattern" => "growsf.org" }
+    ]
   },
   {
     name: "Friends of Lowell Foundation",
@@ -175,7 +178,10 @@ organizations = [
     membership_url: "https://cayimby.org/join",
     region: "california",
     group_type: "advocacy",
-    gl_affinity_score: 90
+    gl_affinity_score: 90,
+    url_patterns: [
+      { "type" => "domain", "pattern" => "cayimby.org" }
+    ]
   },
   {
     name: "Families for San Francisco",
@@ -528,10 +534,13 @@ puts "Creating/updating organizations..."
 
 organizations.each do |org_data|
   org = Organization.find_or_initialize_by(slug: org_data[:slug])
-  org.assign_attributes(org_data.except(:core_issues))
+  org.assign_attributes(org_data.except(:core_issues, :url_patterns))
 
   # Handle core_issues separately to ensure it's set correctly
   org.core_issues = org_data[:core_issues] || []
+
+  # Handle url_patterns separately
+  org.url_patterns = org_data[:url_patterns] || []
 
   if org.save
     affinity_label = case org.gl_affinity_score

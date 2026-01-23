@@ -1,0 +1,123 @@
+<style>
+  .x-form {
+    --bridge: #B04A32;
+    --bridge-dark: #8A3A28;
+    --fog: #E2DFDA;
+    --fog-dark: #C9C5C0;
+    --water: #9E9A94;
+    --earth-dark: #2F2C27;
+    --earth-mid: #4A4840;
+    --hills: #7A7570;
+  }
+  .x-form .card {
+    background: white;
+    border: 1px solid var(--fog-dark);
+    border-radius: 6px;
+    padding: 16px;
+    margin-bottom: 16px;
+  }
+  .x-form label {
+    display: block;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--hills);
+    margin-bottom: 4px;
+  }
+  .x-form input[type="text"],
+  .x-form select {
+    width: 100%;
+    padding: 8px 10px;
+    font-size: 13px;
+    border: 1px solid var(--fog-dark);
+    border-radius: 4px;
+    background: white;
+    color: var(--earth-mid);
+  }
+  .x-form input:focus,
+  .x-form select:focus {
+    outline: none;
+    border-color: var(--bridge);
+  }
+  .x-form .hint {
+    font-size: 11px;
+    color: var(--water);
+    margin-top: 4px;
+  }
+  .x-form .btn {
+    display: inline-flex;
+    align-items: center;
+    padding: 8px 16px;
+    font-size: 13px;
+    font-weight: 500;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    cursor: pointer;
+  }
+  .x-form .btn-primary { background: var(--bridge); color: white; }
+  .x-form .btn-primary:hover { background: var(--bridge-dark); }
+  .x-form .btn-secondary { background: var(--fog); color: var(--earth-mid); border-color: var(--fog-dark); }
+  .x-form .error-box {
+    background: #FFEBEE;
+    border: 1px solid #FFCDD2;
+    border-radius: 6px;
+    padding: 12px;
+    color: #C62828;
+    margin-bottom: 16px;
+  }
+</style>
+
+<div class="x-form">
+  <%= form_with model: [:admin, x_account] do |f| %>
+    <% if x_account.errors.any? %>
+      <div class="error-box">
+        <ul class="list-disc list-inside">
+          <% x_account.errors.full_messages.each do |message| %>
+            <li><%= message %></li>
+          <% end %>
+        </ul>
+      </div>
+    <% end %>
+
+    <div class="card">
+      <h2 class="text-sm font-semibold mb-4" style="font-family: 'Fraunces', Georgia, serif; color: var(--earth-dark);">Account Details</h2>
+
+      <div class="grid grid-cols-2 gap-4">
+        <div>
+          <%= f.label :username %>
+          <%= f.text_field :username, placeholder: "garrytan", autocomplete: "off" %>
+          <div class="hint">X/Twitter username (without @)</div>
+        </div>
+
+        <div>
+          <%= f.label :display_name %>
+          <%= f.text_field :display_name, placeholder: "Garry Tan" %>
+          <div class="hint">Display name (auto-filled from X API)</div>
+        </div>
+      </div>
+
+      <div class="mt-4">
+        <%= f.label :organization_id, "Organization" %>
+        <%= f.collection_select :organization_id, Organization.allies.order(:name), :id, :name,
+            { include_blank: "-- None --" }, {} %>
+        <div class="hint">Link to an organization to inherit its affinity score</div>
+      </div>
+
+      <div class="mt-4 flex gap-6">
+        <label class="flex items-center gap-2 cursor-pointer">
+          <%= f.check_box :active %>
+          <span style="font-size: 13px; color: var(--earth-mid);">Active</span>
+        </label>
+
+        <label class="flex items-center gap-2 cursor-pointer">
+          <%= f.check_box :is_garry %>
+          <span style="font-size: 13px; color: var(--earth-mid);">★ Is Garry Tan (reference account)</span>
+        </label>
+      </div>
+    </div>
+
+    <div class="flex justify-end gap-3">
+      <%= link_to "Cancel", admin_x_accounts_path, class: "btn btn-secondary" %>
+      <%= f.submit class: "btn btn-primary" %>
+    </div>
+  <% end %>
+</div>

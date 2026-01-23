@@ -34,4 +34,17 @@ class Admin::ContentSourcesController < Admin::BaseController
     redirect_to admin_content_sources_path,
       notice: "Blog posts synced: #{results[:synced]} new, #{results[:skipped]} skipped, #{results[:failed]} failed"
   end
+
+  def rescore
+    @content_source = ContentSource.find(params[:id])
+
+    begin
+      result = AffinityScoreAgent.new(@content_source).score!
+      redirect_to admin_content_source_path(@content_source),
+        notice: "Content rescored: #{result[:score]}"
+    rescue => e
+      redirect_to admin_content_source_path(@content_source),
+        alert: "Failed to rescore: #{e.message}"
+    end
+  end
 end

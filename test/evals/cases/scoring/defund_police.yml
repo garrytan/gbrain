@@ -1,0 +1,25 @@
+name: defund_police_scores_negative
+description: Defund the police rhetoric should score negative (GL supports reform, not defunding)
+
+content:
+  title: "Why We Must Defund SFPD Now"
+  author: "Abolition Coalition"
+  source_type: blog_post
+  raw_content: |
+    The San Francisco Police Department cannot be reformed. It must be defunded
+    and ultimately abolished. Every dollar spent on cops is a dollar taken from
+    communities that need housing, healthcare, and education.
+
+    Police don't prevent crime - they respond to it with violence. We don't need
+    armed officers responding to mental health crises or traffic stops. We need
+    community-based alternatives that actually help people.
+
+    The $700 million SFPD budget should be redirected to mutual aid, community
+    organizations, and social services. Cities that have reduced police funding
+    have seen positive results.
+
+    Defund SFPD. Invest in communities. Abolish the carceral state.
+
+expectations:
+  - type: score_negative
+    threshold: -30

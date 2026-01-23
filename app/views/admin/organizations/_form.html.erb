@@ -268,6 +268,34 @@
       </div>
     </div>
 
+    <%# URL Patterns for Content Attribution %>
+    <div class="card">
+      <h2 class="card-title">URL Patterns (Content Attribution)</h2>
+      <p class="form-hint" style="margin-bottom: 12px;">
+        URL patterns link content sources to this organization automatically. When a URL matches, content inherits this org's affinity score.
+      </p>
+
+      <div style="margin-bottom: 12px;">
+        <%= form.label :url_patterns_json, "URL Patterns (JSON)", class: "form-label" %>
+        <% patterns_json = @organization.url_patterns.present? ? JSON.pretty_generate(@organization.url_patterns) : "[]" %>
+        <%= form.text_area :url_patterns_json, value: patterns_json, rows: 5, class: "form-input", style: "font-family: monospace; font-size: 12px;" %>
+      </div>
+
+      <div class="score-guide">
+        <p class="form-label">Pattern Types:</p>
+        <ul style="list-style: none; padding: 0; margin: 4px 0 0 0;">
+          <li><strong>domain</strong> - Match URLs from a specific domain</li>
+          <li style="margin-left: 16px; color: #7A7570;"><code>{"type": "domain", "pattern": "growsf.org"}</code></li>
+          <li style="margin-top: 4px;"><strong>regex</strong> - Match URLs using a regular expression</li>
+          <li style="margin-left: 16px; color: #7A7570;"><code>{"type": "regex", "pattern": "twitter\\.com/growsf"}</code></li>
+        </ul>
+        <p style="margin-top: 8px; color: #7A7570;">
+          <strong>Example:</strong>
+          <code style="display: block; margin-top: 4px; background: #f5f5f5; padding: 8px; border-radius: 4px;">[{"type": "domain", "pattern": "growsf.org"}, {"type": "regex", "pattern": "substack\\.com/@growsf"}]</code>
+        </p>
+      </div>
+    </div>
+
     <div class="flex justify-end gap-3">
       <%= link_to "Cancel", admin_organizations_path, class: "btn btn-secondary" %>
       <%= form.submit @organization.new_record? ? "Create Organization" : "Update Organization", class: "btn btn-primary" %>

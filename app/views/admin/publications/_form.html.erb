@@ -138,6 +138,20 @@
       </div>
 
       <div class="mt-4">
+        <%= f.label :organization_id, "Organization (for affinity scoring)" %>
+        <%= f.collection_select :organization_id, Organization.order(:name), :id, :name,
+            { include_blank: "-- None (neutral) --", prompt: false },
+            { class: "w-full" } %>
+        <div class="hint">Link to an organization to inherit its affinity score. Content from this publication will be weighted by the org's GL Affinity Score.</div>
+        <% if publication.organization.present? %>
+          <div class="mt-2 text-sm text-gray-600">
+            Current org affinity: <strong><%= publication.organization.gl_affinity_score %></strong>
+            (<%= publication.organization.affinity_classification %>)
+          </div>
+        <% end %>
+      </div>
+
+      <div class="mt-4">
         <%= f.label :root_url, "Root URL" %>
         <%= f.url_field :root_url, placeholder: "https://growsf.org/news/" %>
         <div class="hint">The starting URL for crawling. Firecrawl will discover all linked pages from here.</div>

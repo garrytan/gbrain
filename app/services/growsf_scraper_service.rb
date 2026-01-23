@@ -83,8 +83,8 @@ class GrowsfScraperService
       article_urls.each_with_index do |article_url, index|
         full_url = article_url.start_with?("http") ? article_url : "#{BASE_URL}#{article_url}"
 
-        # Check if already exists
-        if ContentSource.exists?(source_url: full_url)
+        # Check if already exists (using canonicalized URL)
+        if ContentSource.url_exists?(full_url)
           results[:skipped] += 1
           next
         end

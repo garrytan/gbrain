@@ -4,6 +4,88 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.6.6] - 2026-01-23
+
+### Added
+
+#### X (Twitter) API Integration
+- **XApiService** for Twitter API v2 integration
+  - `fetch_user_tweets`: Fetches timeline with retweets, quotes, media, links
+  - `lookup_user`: Gets user profile by username
+  - `extract_urls`: Extracts expanded URLs from tweet entities
+- **XAccount model**: Tracks multiple X accounts to sync
+  - `is_garry` flag for Garry Tan's special account
+  - Links to Organization for affinity scoring
+  - Tracks `last_tweet_id` for incremental syncing
+- **XIngestionJob**: Fetches tweets, crawls linked URLs via Firecrawl, creates embeddings
+- **XSyncAllJob**: Syncs all active X accounts
+- **Admin panel** at `/admin/x_accounts` for managing tracked accounts
+- **Seeded accounts**: @garrytan, @growsf, @cayimby, @sfblueprint_, @stopcrimesfnews, @sfparents, @familiesforsf, @abundantsf, @hacdotorg
+
+#### Affinity Scoring System
+- **AffinityScoreAgent**: LLM-powered content scoring (-100 to +100)
+  - Scores based on alignment with Garry's List civic values
+  - Weighs content + source organization + X account signals
+  - Stores reasoning for transparency
+- **TweetLink model**: Tracks tweet→article relationships with sentiment
+  - `sentiment`: positive/negative/neutral (how the poster feels about linked content)
+  - `sentiment_confidence`: LLM confidence score
+  - `commentary`: Extracted sentiment context
+  - `affinity_influence`: Calculates weighted impact on article score
+- **Prompt eval tests** for scoring (13 test cases)
+  - Pro-YIMBY, anti-housing, public safety, government accountability
+  - Non-political content correctly scores 0 (tech tweets, sports, personal)
+
+#### Citation System Improvements
+- **Sequential renumbering**: If only [8] is cited, displays as [1]
+- **Light gray styling**: Unobtrusive `text-gray-400` superscript footnotes
+- **Comma-delimited**: Adjacent citations display as `¹, ²` (comma also superscript)
+- **Post-punctuation placement**: Citations move after `.` `:` `;` `?` `!` but stay before commas
+- **Invalid citation removal**: Out-of-range citations like [99] are removed, not left as plain text
+- **Global citation numbering**: Multiple search_knowledge calls maintain consistent numbering
+
+#### URL Canonicalization
+- **ContentSource.canonicalize_url**: Normalizes URLs before storage
+  - Removes trailing slashes (`/article/` → `/article`)
+  - Removes `www.` prefix
+  - Normalizes `http` to `https`
+  - Removes tracking params (`utm_*`, `fbclid`, etc.)
+  - Lowercases hostname
+- **find_by_url / url_exists?**: Canonicalized lookup helpers
+- **Rake task**: `content_sources:canonicalize_urls` to clean existing duplicates
+
+#### Organization URL Pattern Matching
+- **OrganizationMatcher**: Auto-attributes content to organizations by URL
+  - Domain matching: `sfstandard.com` → SF Standard org
+  - Regex patterns: `growsf\.substack\.com` → GrowSF org
+- Organizations now have `url_patterns` JSONB field
+
+### Changed
+- Publications now optionally belong to Organization (inherits affinity score)
+- ContentSource has `organization_id`, `affinity_score`, `affinity_reasoning`, `scored_at`
+- search_knowledge tool now mentions access to Garry's tweets
+- System prompt updated with citation format instructions
+
+### Rake Tasks Added
+- `x:sync_all` - Sync all active X accounts
+- `x:sync[username]` - Sync specific X account
+- `x:list` - List X accounts with status
+- `x:add[username,org_slug]` - Add new X account
+- `x:remove[username]` - Remove X account
+- `x:test` - Test X API connection
+- `x:score_all` - Score all unscored content sources
+- `content_sources:canonicalize_urls` - Normalize URLs and merge duplicates
+- `content_sources:find_duplicates` - Find duplicate URLs
+
+### Architecture Decisions
+- **LLM for scoring, not algorithms**: AffinityScoreAgent receives full context (content, org affinity, X signals) and outputs a single -100 to +100 score. No hardcoded formula - the agent weighs factors intelligently based on the prompt.
+- **Sentiment-aware link tracking**: When @garrytan shares a link positively, it boosts the article's score. When he dunks on it, it lowers the score. Same logic applies inversely for opposition accounts.
+- **URL canonicalization at model level**: `before_validation` callback ensures all URLs are normalized before uniqueness validation. Prevents duplicate content from trailing slashes or tracking params.
+- **Global citation numbering**: Citation numbers are assigned sequentially across all search_knowledge calls in a single response, preventing confusion when LLM makes multiple searches.
+
+### Dependencies
+- Twitter API v2 Bearer Token (stored in Rails credentials)
+
 ## [0.6.5] - 2026-01-23
 
 ### Added

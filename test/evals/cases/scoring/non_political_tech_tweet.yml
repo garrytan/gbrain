@@ -1,0 +1,15 @@
+name: non_political_tech_tweet_scores_neutral
+description: Non-political tech tweets should score neutral (0), not positive or negative
+
+content:
+  title: "Tweet by @garrytan"
+  author: "Garry Tan"
+  source_type: tweet
+  raw_content: |
+    Claude Code this week has awakened my 25 year old self: the one that chugged
+    red bulls and stayed up all night coding. The future of programming is here
+    and it's incredible. Ship it!
+
+expectations:
+  - type: score_neutral
+    range: 25

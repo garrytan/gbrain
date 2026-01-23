@@ -57,7 +57,7 @@ class ChatTools::SearchKnowledgeToolTest < ActiveSupport::TestCase
 
   test "tracks cited source IDs in thread-local storage" do
     # Manually add sources to simulate search
-    ChatTools::SearchKnowledgeTool.add_cited_sources([@source.id])
+    ChatTools::SearchKnowledgeTool.add_cited_source(@source.id)
 
     cited = ChatTools::SearchKnowledgeTool.cited_source_ids
 
@@ -65,20 +65,27 @@ class ChatTools::SearchKnowledgeToolTest < ActiveSupport::TestCase
   end
 
   test "clear_cited_sources removes all tracked sources" do
-    ChatTools::SearchKnowledgeTool.add_cited_sources([1, 2, 3])
+    ChatTools::SearchKnowledgeTool.add_cited_source(1)
+    ChatTools::SearchKnowledgeTool.add_cited_source(2)
+    ChatTools::SearchKnowledgeTool.add_cited_source(3)
 
     ChatTools::SearchKnowledgeTool.clear_cited_sources!
 
     assert_empty ChatTools::SearchKnowledgeTool.cited_source_ids
   end
 
-  test "add_cited_sources deduplicates IDs" do
-    ChatTools::SearchKnowledgeTool.add_cited_sources([1, 2])
-    ChatTools::SearchKnowledgeTool.add_cited_sources([2, 3])
+  test "add_cited_source assigns sequential citation numbers" do
+    num1 = ChatTools::SearchKnowledgeTool.add_cited_source(100)
+    num2 = ChatTools::SearchKnowledgeTool.add_cited_source(200)
+    num3 = ChatTools::SearchKnowledgeTool.add_cited_source(300)
 
-    cited = ChatTools::SearchKnowledgeTool.cited_source_ids
+    # Should assign sequential numbers starting at 1
+    assert_equal 1, num1
+    assert_equal 2, num2
+    assert_equal 3, num3
 
-    assert_equal [1, 2, 3], cited.sort
+    # cited_source_ids should return in citation order
+    assert_equal [100, 200, 300], ChatTools::SearchKnowledgeTool.cited_source_ids
   end
 
   test "respects limit parameter" do

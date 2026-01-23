@@ -1,22 +1,32 @@
 class ContentSource < ApplicationRecord
   belongs_to :publication, optional: true
+  belongs_to :organization, optional: true
   has_many :content_chunks, dependent: :destroy
+  has_many :tweet_links, foreign_key: :linked_content_id, dependent: :destroy
+  has_many :linking_tweets, through: :tweet_links, source: :tweet
   has_one_attached :archived_screenshot
+
+  before_validation :canonicalize_url
 
   validates :source_url, presence: true, uniqueness: true
   validates :source_type, presence: true
+  validates :affinity_score, inclusion: { in: -100..100 }, allow_nil: true
 
   enum :source_type, {
     blog_post: "blog_post",
     substack: "substack",
     tweet: "tweet",
     growsf: "growsf",
-    cayimby: "cayimby"
+    cayimby: "cayimby",
+    news: "news"
   }
 
   scope :embedded, -> { where.not(last_embedded_at: nil) }
   scope :needs_embedding, -> { where(last_embedded_at: nil) }
   scope :by_type, ->(type) { where(source_type: type) }
+  scope :scored, -> { where.not(affinity_score: nil) }
+  scope :needs_scoring, -> { where(affinity_score: nil) }
+  scope :by_affinity, -> { order(affinity_score: :desc) }
 
   def to_s
     title || source_url
@@ -29,5 +39,81 @@ class ContentSource < ApplicationRecord
   def needs_refresh?
     return true if last_fetched_at.nil?
     last_fetched_at < 1.week.ago
+  end
+
+  def effective_organization
+    organization || publication&.organization
+  end
+
+  def inherited_affinity_score
+    effective_organization&.gl_affinity_score || 0
+  end
+
+  def needs_scoring?
+    affinity_score.nil?
+  end
+
+  def garry_content?
+    source_type == "tweet" && metadata&.dig("author_username") == "garrytan"
+  end
+
+  def tweet?
+    source_type == "tweet"
+  end
+
+  # Canonicalize a URL for consistent storage and lookup
+  # Removes trailing slashes, tracking params, normalizes host
+  def self.canonicalize_url(url)
+    return url if url.blank?
+
+    begin
+      uri = URI.parse(url.strip)
+
+      # Normalize scheme to https
+      uri.scheme = "https" if uri.scheme == "http"
+
+      # Lowercase the host
+      uri.host = uri.host&.downcase
+
+      # Remove www. prefix
+      uri.host = uri.host&.sub(/^www\./, "")
+
+      # Remove trailing slash from path (but keep root path as /)
+      if uri.path.present? && uri.path != "/" && uri.path.end_with?("/")
+        uri.path = uri.path.chomp("/")
+      end
+
+      # Remove tracking parameters
+      if uri.query.present?
+        params = URI.decode_www_form(uri.query)
+        clean_params = params.reject do |key, _|
+          key.start_with?("utm_") || %w[ref source fbclid gclid].include?(key)
+        end
+        uri.query = clean_params.any? ? URI.encode_www_form(clean_params) : nil
+      end
+
+      # Remove fragment
+      uri.fragment = nil
+
+      uri.to_s
+    rescue URI::InvalidURIError
+      url # Return original if parsing fails
+    end
+  end
+
+  # Find by URL, canonicalizing first
+  def self.find_by_url(url)
+    find_by(source_url: canonicalize_url(url))
+  end
+
+  # Check if URL exists, canonicalizing first
+  def self.url_exists?(url)
+    exists?(source_url: canonicalize_url(url))
+  end
+
+  private
+
+  def canonicalize_url
+    self.source_url = self.class.canonicalize_url(source_url)
   end
 end

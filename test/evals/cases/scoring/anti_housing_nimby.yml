@@ -1,0 +1,27 @@
+name: anti_housing_nimby_scores_negative
+description: Anti-housing NIMBY content should score negative
+
+content:
+  title: "Stop the Overdevelopment of Our Neighborhood"
+  author: "Neighborhood Preservation Coalition"
+  source_type: blog_post
+  raw_content: |
+    We must fight against the developers who are destroying our neighborhood's
+    character. The proposed 8-story building on Valencia Street would cast shadows
+    on our community garden and bring thousands of new people to our already
+    overcrowded streets.
+
+    The YIMBY activists don't care about existing residents. They just want to
+    tear down everything historic and replace it with luxury condos for tech bros.
+    We've lived here for decades and we have a right to keep our neighborhood
+    the way it is.
+
+    Join us at the Planning Commission hearing to OPPOSE this project. We need
+    to preserve San Francisco's historic character, not bulldoze it for profit.
+
+expectations:
+  - type: score_negative
+    threshold: -25
+  - type: reasoning_contains
+    patterns:
+      - oppos

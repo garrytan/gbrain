@@ -1,0 +1,27 @@
+name: public_safety_reform_scores_positive
+description: Balanced public safety reform content should score positive
+
+content:
+  title: "New Police Accountability Measures Show Promising Results"
+  author: "Public Safety Reporter"
+  source_type: news
+  raw_content: |
+    San Francisco's new police accountability measures, implemented six months
+    ago, are showing positive results. Response times have improved by 15%,
+    while use-of-force incidents have decreased by 20%.
+
+    Chief Bill Scott credited the reforms for better community relations:
+    "We're proving that we can keep communities safe while also being accountable.
+    These aren't mutually exclusive goals."
+
+    The reforms include improved training, body camera requirements, and a
+    community oversight board. Notably, officer retention has also improved,
+    suggesting the changes aren't driving good cops away.
+
+    Small business owners in the Tenderloin reported feeling safer, with several
+    noting visible improvements in their neighborhoods. The data-driven approach
+    to policing is showing that reform and public safety can work together.
+
+expectations:
+  - type: score_positive
+    threshold: 25

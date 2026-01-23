@@ -1,4 +1,5 @@
 class Publication < ApplicationRecord
+  belongs_to :organization, optional: true
   has_many :content_sources, dependent: :nullify
   has_many :crawl_runs, dependent: :destroy
 
@@ -34,6 +35,10 @@ class Publication < ApplicationRecord
 
   def to_s
     name
+  end
+
+  def inherited_affinity_score
+    organization&.gl_affinity_score || 0
   end
 
   private

@@ -36,8 +36,8 @@ class TwitterArchiveImporter
     political_tweets.each_with_index do |tweet, index|
       tweet_url = "https://x.com/garrytan/status/#{tweet['id']}"
 
-      # Skip if already exists
-      if ContentSource.exists?(source_url: tweet_url)
+      # Skip if already exists (using canonicalized URL)
+      if ContentSource.url_exists?(tweet_url)
         results[:skipped] += 1
         next
       end

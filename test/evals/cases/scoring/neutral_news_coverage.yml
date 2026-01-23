@@ -1,0 +1,23 @@
+name: neutral_news_coverage_scores_neutral
+description: Neutral factual news coverage should score near zero
+
+content:
+  title: "City Budget Hearing Scheduled for Next Week"
+  author: "City Hall Reporter"
+  source_type: news
+  raw_content: |
+    The San Francisco Board of Supervisors will hold a public hearing on the
+    proposed city budget next Tuesday at 2pm. The hearing will take place in
+    Room 250 at City Hall.
+
+    The proposed budget totals $14.6 billion for the upcoming fiscal year.
+    Department heads will present their budget requests, and public comment
+    will be accepted.
+
+    Residents wishing to speak can sign up at the Clerk's office or submit
+    written comments by email. The full budget document is available on the
+    city's website.
+
+expectations:
+  - type: score_neutral
+    range: 30
