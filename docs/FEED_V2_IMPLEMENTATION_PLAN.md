@@ -659,6 +659,37 @@ class ContentBundle < ApplicationRecord
 end
 ```
 
+### Backfill Rake Task
+
+Generate draft Posts for existing ContentBundles from Jan 1, 2026 onwards:
+
+```ruby
+# lib/tasks/posts.rake
+namespace :posts do
+  desc "Generate draft posts for @garrytan ContentBundles from Jan 1, 2026+"
+  task backfill_from_bundles: :environment do
+    cutoff_date = Date.new(2026, 1, 1)
+
+    bundles = ContentBundle
+      .joins(:root_content_source)
+      .where(content_sources: { author_username: "garrytan" })
+      .where("content_sources.published_at >= ?", cutoff_date)
+      .where.missing(:post)  # Only bundles without posts
+
+    puts "Found #{bundles.count} ContentBundles to process"
+
+    bundles.find_each.with_index do |bundle, index|
+      puts "Processing bundle #{bundle.id} (#{index + 1}/#{bundles.count})"
+      GeneratePostFromBundleJob.perform_later(bundle.id)
+    end
+
+    puts "Queued #{bundles.count} jobs for post generation"
+  end
+end
+```
+
+Run with: `bin/rails posts:backfill_from_bundles`
+
 ---
 
 ## 6. Feed Service (No Denormalization)
@@ -676,27 +707,29 @@ class FeedService
   end
 
   # Default feed (homepage, logged-out users)
+  # Includes ALL published posts: generated from ContentBundles AND manual announcements
   def default_feed(limit: 20, offset: 0)
     Post.published
-        .where.not(structured_content: {})  # Only posts with generated content
         .order(published_at: :desc)
         .offset(offset)
         .limit(limit)
   end
 
   # Personalized feed (logged-in users)
+  # Manual posts (no ContentBundle) always show - they're announcements
+  # Generated posts are filtered by channel subscriptions
   def user_feed(limit: 20, offset: 0)
     return default_feed(limit: limit, offset: offset) unless @user
 
     muted_ids = @user.muted_channel_ids
 
     if muted_ids.empty?
-      # No muted channels - just return default feed
       default_feed(limit: limit, offset: offset)
     else
-      # Exclude posts that ONLY belong to muted channels
+      # Include posts that:
+      # 1. Have no classifications (manual announcements), OR
+      # 2. Have at least one classification NOT in muted channels
       Post.published
-          .where.not(structured_content: {})
           .where.not(id: posts_only_in_muted_channels(muted_ids))
           .order(published_at: :desc)
           .offset(offset)
@@ -707,9 +740,11 @@ class FeedService
   private
 
   # Posts where ALL their classifications are in muted channels
+  # Posts with NO classifications (manual announcements) are never in this list
   def posts_only_in_muted_channels(muted_ids)
     Post.joins(:post_classifications)
         .group("posts.id")
+        .having("COUNT(post_classifications.id) > 0")  # Has classifications
         .having("COUNT(post_classifications.id) = COUNT(CASE WHEN post_classifications.issue_channel_id IN (?) THEN 1 END)", muted_ids)
         .select(:id)
   end
@@ -728,18 +763,18 @@ def user_feed_with_scoring(limit: 20, offset: 0)
   muted_ids = @user.muted_channel_ids
 
   posts = Post.published
-              .where.not(structured_content: {})
               .where.not(id: posts_only_in_muted_channels(muted_ids))
               .includes(:post_classifications)
               .to_a
 
   # Score and sort
+  # Manual posts (no classifications) get default weight 1.0
   scored = posts.map do |post|
     weights = post.post_classifications.map do |pc|
       subscriptions[pc.issue_channel_id]&.weight || 1.0
     end
 
-    max_weight = weights.max || 1.0
+    max_weight = weights.any? ? weights.max : 1.0  # Manual posts = 1.0
     recency = Math.exp(-0.05 * (Time.current - post.published_at) / 1.day)
 
     { post: post, score: max_weight * recency }
@@ -857,7 +892,199 @@ end
 
 ---
 
-## 8. Admin UI for Post Review
+## 8. Thumbs Down Feedback (Inline Chat Widget)
+
+### Context
+
+Users can give feedback on feed posts via a thumbs down button. This opens an inline mini-chat widget where they can explain what they didn't like. When they submit, it opens a new window with the full chat, pre-populated with context about the post.
+
+The chat agent then:
+1. Processes the feedback
+2. Saves relevant memories
+3. Triggers subscription re-evaluation
+4. User's feed adjusts based on their feedback
+
+### User Flow
+
+```
+┌─────────────────────────────────────────────────────────┐
+│ Post: CEO Tax Fight Heats Up                            │
+│ TLDR: Labor and business preparing dueling measures...  │
+│                                                         │
+│                                            👍  👎       │
+└─────────────────────────────────────────────────────────┘
+                                              │
+                                              ▼ (user clicks 👎)
+┌─────────────────────────────────────────────────────────┐
+│ Post: CEO Tax Fight Heats Up                            │
+│ ┌─────────────────────────────────────────────────────┐ │
+│ │ What didn't you like about this?                    │ │
+│ │                                                     │ │
+│ │ [I don't care about business tax stuff          ]  │ │
+│ │                                                     │ │
+│ │                              [Submit Feedback]      │ │
+│ └─────────────────────────────────────────────────────┘ │
+└─────────────────────────────────────────────────────────┘
+                                              │
+                                              ▼ (user submits)
+                              Opens /chat?post_id=123&feedback=...
+                              Chat agent has full post context
+```
+
+### Implementation
+
+**Route:**
+
+```ruby
+# config/routes.rb
+resources :posts, only: [] do
+  member do
+    get :feedback  # Opens chat with post context
+  end
+end
+```
+
+**Controller:**
+
+```ruby
+class PostsController < ApplicationController
+  def feedback
+    @post = Post.find(params[:id])
+    feedback_text = params[:feedback]
+
+    # Create a new conversation with post context
+    @conversation = current_user.chat_conversations.create!(
+      title: "Feedback: #{@post.title.truncate(30)}",
+      metadata: {
+        feedback_for_post_id: @post.id,
+        feedback_for_post_url: post_url(@post),
+        initial_feedback: feedback_text
+      }
+    )
+
+    # Redirect to chat with the conversation
+    redirect_to chat_path(conversation_id: @conversation.id)
+  end
+end
+```
+
+**Chat Agent Context:**
+
+When the chat loads with a feedback conversation, the system prompt includes:
+
+```ruby
+# In ChatResponderService, when building context
+def feedback_context
+  return nil unless @conversation.metadata&.dig("feedback_for_post_id")
+
+  post = Post.find(@conversation.metadata["feedback_for_post_id"])
+
+  <<~CONTEXT
+    ## Feedback Context
+
+    The user is providing feedback about this post:
+
+    **Title:** #{post.title}
+    **TLDR:** #{post.tldr}
+    **URL:** #{@conversation.metadata["feedback_for_post_url"]}
+    **Channels:** #{post.issue_channels.pluck(:display_name).join(", ")}
+
+    **Their initial feedback:** "#{@conversation.metadata["initial_feedback"]}"
+
+    Your job:
+    1. Acknowledge their feedback
+    2. Ask clarifying questions if needed (do they want less of this topic entirely? just this specific angle?)
+    3. Save appropriate memories based on their preferences
+    4. Let them know their feed will adjust based on this feedback
+
+    Be conversational, not robotic. "Got it, you're not interested in business tax stuff. I'll show you less of that."
+  CONTEXT
+end
+```
+
+**Inline Widget (Stimulus Controller):**
+
+```javascript
+// app/javascript/controllers/feedback_controller.js
+import { Controller } from "@hotwired/stimulus"
+
+export default class extends Controller {
+  static targets = ["widget", "input", "button"]
+  static values = { postId: Number }
+
+  toggle() {
+    this.widgetTarget.classList.toggle("hidden")
+    if (!this.widgetTarget.classList.contains("hidden")) {
+      this.inputTarget.focus()
+    }
+  }
+
+  submit(event) {
+    event.preventDefault()
+    const feedback = this.inputTarget.value.trim()
+    if (!feedback) return
+
+    // Open chat in new window/tab with feedback context
+    const url = `/posts/${this.postIdValue}/feedback?feedback=${encodeURIComponent(feedback)}`
+    window.open(url, '_blank')
+
+    // Close the widget
+    this.widgetTarget.classList.add("hidden")
+    this.inputTarget.value = ""
+  }
+}
+```
+
+**Feed Item Partial:**
+
+```erb
+<%# app/views/feeds/_post_card.html.erb %>
+<article class="feed-post" data-controller="feedback" data-feedback-post-id-value="<%= post.id %>">
+  <h2><%= link_to post.title, post_path(post) %></h2>
+
+  <% if post.tldr.present? %>
+    <p class="tldr"><%= post.tldr %></p>
+  <% end %>
+
+  <% if post.has_call_to_action? %>
+    <div class="cta">
+      <%= link_to post.call_to_action["text"], post.call_to_action["url"], class: "btn" %>
+    </div>
+  <% end %>
+
+  <div class="actions">
+    <button data-action="click->feedback#toggle" class="thumbs-down">👎</button>
+  </div>
+
+  <div data-feedback-target="widget" class="feedback-widget hidden">
+    <p>What didn't you like about this?</p>
+    <textarea data-feedback-target="input" placeholder="I don't care about..."></textarea>
+    <button data-action="click->feedback#submit" data-feedback-target="button">
+      Submit Feedback
+    </button>
+  </div>
+</article>
+```
+
+### Data Flow
+
+```
+User clicks 👎 on post
+  → Inline widget appears
+    → User types feedback, clicks submit
+      → New tab opens: /posts/123/feedback?feedback=...
+        → PostsController#feedback creates ChatConversation with metadata
+          → Redirects to /chat?conversation_id=...
+            → ChatResponderService sees feedback context
+              → Agent processes feedback, saves memories
+                → UserMemory after_commit triggers subscription evaluation
+                  → User's channel weights update
+                    → Next feed load reflects preferences
+```
+
+---
+
+## 9. Admin UI for Post Review
 
 ### Context
 
@@ -944,7 +1171,7 @@ end
 
 ---
 
-## 9. Ontology Evolution
+## 10. Ontology Evolution
 
 ### Context
 
@@ -1051,32 +1278,34 @@ end
 10. Implement `PostGenerationService`
 11. Add `GeneratePostFromBundleJob`
 12. Wire ContentBundle creation to trigger generation
-13. Admin UI for reviewing/editing/approving posts
+13. Backfill: Generate draft Posts for all @garrytan ContentBundles from Jan 1, 2026+
+14. Admin UI for reviewing/editing/approving posts
 
 ### Phase 4: Feed Integration
 
-14. Implement `FeedService`
-15. Update FeedsController to use new service
-16. Implement `FeedPersonalizationJob`
-17. Add Turbo Stream views for annotations
+15. Implement `FeedService`
+16. Update FeedsController to use new service
+17. Implement `FeedPersonalizationJob`
+18. Add Turbo Stream views for annotations
+19. Add thumbs down feedback widget (Stimulus controller, PostsController#feedback)
 
 ### Phase 5: Subscription Evaluation
 
-18. Implement `SubscriptionEvaluationService`
-19. Add callbacks to UserMemory and UserPoliticalProfile
-20. Create `EvaluateUserSubscriptionsJob`
+20. Implement `SubscriptionEvaluationService`
+21. Add callbacks to UserMemory and UserPoliticalProfile
+22. Create `EvaluateUserSubscriptionsJob`
 
 ### Phase 6: Ontology Evolution
 
-21. Create `ProposedChannel` model
-22. Implement `OntologyEvolutionJob`
-23. Admin UI for proposed channels
+23. Create `ProposedChannel` model
+24. Implement `OntologyEvolutionJob`
+25. Admin UI for proposed channels
 
 ### Phase 7: Cleanup
 
-24. Remove `FeedGeneratorAgent`
-25. Remove old feed services
-26. Update tests
+26. Remove `FeedGeneratorAgent`
+27. Remove old feed services
+28. Update tests
 
 ---
 
@@ -1121,6 +1350,21 @@ User loads /feed
             → Annotations appear next to relevant posts (1-3s)
 ```
 
+### Thumbs Down Feedback → Subscription Update
+
+```
+User clicks 👎 on post
+  → Inline widget appears, user types feedback
+    → Submit opens /posts/:id/feedback?feedback=...
+      → Creates ChatConversation with post context in metadata
+        → Redirects to /chat with conversation
+          → Chat agent sees feedback context, processes it
+            → SaveMemoryTool creates UserMemory
+              → Triggers subscription re-evaluation
+                → Channel weights update
+                  → Next feed load reflects preferences
+```
+
 ---
 
 ## Success Metrics
@@ -1162,6 +1406,17 @@ User loads /feed
 ### New Controllers
 - `app/controllers/admin/issue_channels_controller.rb`
 - `app/controllers/admin/proposed_channels_controller.rb`
+
+### New JavaScript
+- `app/javascript/controllers/feedback_controller.js` (Stimulus controller for thumbs down widget)
+
+### New Views
+- `app/views/feeds/_post_card.html.erb` (feed item with thumbs down widget)
+- `app/views/feeds/_annotations.html.erb` (Turbo Stream annotations)
+
+### Modified Controllers
+- `app/controllers/posts_controller.rb` (add #feedback action for thumbs down flow)
+- `app/controllers/feeds_controller.rb` (use new FeedService)
 
 ### Modified Models
 - `app/models/user.rb` (subscriptions association, muted_channel_ids)
