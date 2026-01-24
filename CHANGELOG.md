@@ -4,6 +4,39 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.7.0] - 2026-01-23
+
+### Added
+
+#### Homepage Chat Widget
+- **Blurred chat preview**: Visitors see a blurred chat interface as a teaser
+- **Email/ZIP modal overlay**: Simple form captures email and ZIP code to start chatting
+- **Instant chat access**: Modal fades, blur lifts, user can chat immediately
+- **Passwordless onboarding**: Users created with just email + ZIP (no password required initially)
+- **HomeChatController**: Handles email/ZIP signup and deferred password setup
+
+#### Signup Modal After 2 Messages
+- **Gated chat flow**: After 2nd user message, popup requires account completion
+- **Password or OAuth**: Users can set password + name OR continue with Google OAuth
+- **Conversation preserved**: Full chat history maintained through signup flow
+- **Stimulus integration**: chat_controller.js intercepts form submissions to trigger modal
+
+#### Verification Page Redesign
+- **Two-column layout**: Explanation text on left, upload form on right (matches login/registration pages)
+- **Approved organizations list**: Shows orgs with affinity score 50+ that have donate links
+- **Direct donate buttons**: Link to each organization's donation/membership page
+- **Domain display**: Shows org website domain with clickable link
+
+#### Organization Updates
+- **SF Democratic County Central Committee**: Added ActBlue donate link
+- **United Democratic Club**: New org (affinity 90) with donate link
+- **Friends of Lowell Foundation**: Adjusted to affinity 99
+
+### Changed
+- Header only shows user name if present (no longer shows email prefix as fallback)
+- Chat messages use smaller fonts (13px for AI replies, text-sm for user messages)
+- Chat widget height reduced to 420px with smaller avatars
+
 ## [0.6.7] - 2026-01-23
 
 ### Added

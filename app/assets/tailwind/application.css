@@ -104,6 +104,18 @@
   margin-bottom: 0 !important;
 }
 
+/* Smaller chat messages for homepage widget */
+.chat-message-small p {
+  margin-bottom: 10px !important;
+  font-size: 13px !important;
+  line-height: 1.4 !important;
+  color: var(--color-earth-dark);
+}
+
+.chat-message-small p:last-child {
+  margin-bottom: 0 !important;
+}
+
 .trix-content a,
 .prose a {
   color: var(--color-bridge);

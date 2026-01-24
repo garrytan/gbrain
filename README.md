@@ -11,7 +11,10 @@ A 501(c)(4) civic engagement platform for the Bay Area and California. Garry's L
 - **Comments**: Verified members can comment on posts
 - **Admin Panel**: Manage users, posts, donation receipts, and team members
 
-### AI Chat Assistant (v0.6)
+### AI Chat Assistant (v0.7)
+- **Homepage Chat Widget**: Blurred chat preview with email/ZIP modal for instant onboarding
+- **Passwordless Start**: Users begin chatting with just email + ZIP code
+- **Gated Signup Flow**: After 2 messages, prompts for password or Google OAuth to continue
 - **Personalized Voter Guide**: Claude-powered chat that helps users understand local races, candidates, and ballot measures
 - **Address-Based District Lookup**: Geocodes addresses to determine SF Supervisor, State Assembly, State Senate, and Congressional districts
 - **Election Results Lookup**: Historical election data with vote counts, margins, and winners

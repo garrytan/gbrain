@@ -14,6 +14,10 @@ Rails.application.routes.draw do
   get "join", to: "pages#join"
   get "team", to: "team#index"
 
+  # Home chat (email capture + instant chat start)
+  post "start-chat", to: "home_chat#start", as: :home_chat_start
+  post "complete-signup", to: "home_chat#complete_signup", as: :complete_signup
+
   # Verification
   resource :verification, only: %i[show create]
 

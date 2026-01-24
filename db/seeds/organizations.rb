@@ -66,7 +66,7 @@ organizations = [
     membership_url: "https://friendsoflowell.org",
     region: "sf",
     group_type: "advocacy",
-    gl_affinity_score: 100
+    gl_affinity_score: 99
   },
   {
     name: "Stop Crime SF",
@@ -266,10 +266,25 @@ organizations = [
       "democratic_party" => "Support Democratic candidates and values"
     },
     website_url: "https://www.sfdemocrats.org",
-    membership_url: nil,
+    membership_url: "https://secure.actblue.com/donate/san-francisco-democratic-party--federal-account-1",
     region: "sf",
     group_type: "party_club",
     gl_affinity_score: 60
+  },
+  {
+    name: "United Democratic Club",
+    slug: "united-democratic-club",
+    description: "A moderate Democratic club in San Francisco focused on pragmatic solutions and civic engagement.",
+    mission_statement: "Unite Democrats around pragmatic, common-sense solutions for San Francisco.",
+    core_issues: %w[democratic_party housing public_safety],
+    policy_positions: {
+      "democratic_party" => "Moderate Democratic values with focus on results"
+    },
+    website_url: "https://www.uniteddems.org",
+    membership_url: "https://www.uniteddems.org/donate",
+    region: "sf",
+    group_type: "party_club",
+    gl_affinity_score: 90
   },
   {
     name: "ConnectedSF",

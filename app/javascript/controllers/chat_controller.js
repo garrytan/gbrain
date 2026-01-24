@@ -4,6 +4,9 @@ export default class extends Controller {
   static targets = ["messages", "form", "input", "loading", "submitButton"]
   static values = { conversationId: Number, needsGreeting: String }
 
+  // Track user message count for signup gating
+  userMessageCount = 0
+
   connect() {
     this.scrollToBottom()
 
@@ -62,6 +65,18 @@ export default class extends Controller {
 
     const content = this.inputTarget.value.trim()
     if (!content) return
+
+    // Check if signup is required (home page chat flow)
+    const homeChatContainer = this.element.closest('[data-home-chat-needs-password-value]')
+    if (homeChatContainer) {
+      const needsPassword = homeChatContainer.dataset.homeChatNeedsPasswordValue === 'true'
+      if (needsPassword && this.userMessageCount >= 1) {
+        // Show signup modal instead of sending message
+        this.showSignupModal()
+        return
+      }
+      this.userMessageCount++
+    }
 
     // Show user message immediately
     this.appendUserMessage(content)
@@ -171,6 +186,17 @@ export default class extends Controller {
     const div = document.createElement('div')
     div.textContent = text
     return div.innerHTML
+  }
+
+  showSignupModal() {
+    const modal = document.getElementById('complete-signup-modal')
+    if (modal) {
+      modal.classList.remove('hidden')
+      this.disableInput()
+      if (this.hasInputTarget) {
+        this.inputTarget.placeholder = "Complete signup to continue chatting..."
+      }
+    }
   }
 
   // Called when Turbo Stream updates the DOM

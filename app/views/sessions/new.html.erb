@@ -1,48 +1,85 @@
-<div class="max-w-md mx-auto">
-  <h1 class="text-3xl font-bold text-gray-900 mb-6 text-center">Sign in</h1>
+<% content_for :suppress_flash, true %>
 
-  <%= form_with url: session_url, class: "bg-white rounded-lg shadow-sm border border-gray-200 p-6" do |form| %>
-    <div class="mb-4">
-      <%= form.label :email_address, "Email", class: "block text-sm font-medium text-gray-700 mb-1" %>
-      <%= form.email_field :email_address, required: true, autofocus: true, autocomplete: "username", value: params[:email_address], class: "w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500", placeholder: "you@example.com" %>
-    </div>
+<div class="max-w-6xl mx-auto px-4 sm:px-6 py-8">
+  <div class="flex flex-col md:flex-row md:gap-24">
 
-    <div class="mb-4">
-      <%= form.label :password, class: "block text-sm font-medium text-gray-700 mb-1" %>
-      <%= form.password_field :password, required: true, autocomplete: "current-password", maxlength: 72, class: "w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500", placeholder: "Your password" %>
-    </div>
+    <%# Left column: Welcome message %>
+    <div class="md:w-5/12 mb-8 md:mb-0">
+      <h2 class="font-display text-3xl text-earth-dark mb-6">Welcome back!</h2>
 
-    <div class="flex items-center justify-between mb-6">
-      <%= link_to "Forgot password?", new_password_path, class: "text-sm text-blue-600 hover:text-blue-800" %>
-    </div>
+      <div class="text-earth leading-relaxed">
+        <p class="mb-6">
+          <strong class="text-earth-dark">Your personalized civic guide.</strong>
+          We help you cut through the noise and understand what's actually happening in California politics. Get clear, actionable information about candidates, ballot measures, and local issues tailored to your address and your values.
+        </p>
 
-    <%= form.submit "Sign in", class: "w-full bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-md font-medium cursor-pointer" %>
-  <% end %>
+        <p class="mb-6">
+          <strong class="text-earth-dark">Connect with leaders who share your vision.</strong>
+          Discover politicians, community organizations, and civic groups working to make California a better place to live, work, and raise a family. We'll help you find the people and causes that align with your priorities.
+        </p>
 
-  <div class="mt-6">
-    <div class="relative">
-      <div class="absolute inset-0 flex items-center">
-        <div class="w-full border-t border-gray-300"></div>
-      </div>
-      <div class="relative flex justify-center text-sm">
-        <span class="px-2 bg-gray-50 text-gray-500">Or continue with</span>
+        <p>
+          <strong class="text-earth-dark">Stay informed, make an impact.</strong>
+          From local school board races to statewide propositions, we keep you up to date on what matters. Join a community of engaged citizens committed to building a California that works for everyone.
+        </p>
       </div>
     </div>
 
-    <div class="mt-6">
-      <%= link_to oauth_google_path, class: "w-full flex items-center justify-center px-4 py-2 border border-gray-300 rounded-md shadow-sm bg-white text-sm font-medium text-gray-700 hover:bg-gray-50" do %>
-        <svg class="w-5 h-5 mr-2" viewBox="0 0 24 24">
-          <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
-          <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
-          <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/>
-          <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/>
-        </svg>
-        Sign in with Google
-      <% end %>
+    <%# Right column: Sign in form %>
+    <div class="md:w-5/12 md:border-l md:border-fog-dark md:pl-24 pb-12">
+      <div class="max-w-sm">
+        <% if flash[:alert] || flash[:notice] %>
+          <div class="relative bg-white border border-fog-dark rounded-lg px-4 py-3 shadow-sm mb-6">
+            <div class="absolute -top-2 left-6 w-0 h-0 border-l-8 border-r-8 border-b-8 border-transparent border-b-fog-dark"></div>
+            <div class="absolute -top-[6px] left-6 w-0 h-0 border-l-8 border-r-8 border-b-8 border-transparent border-b-white"></div>
+            <p class="text-sm text-earth-dark"><%= flash[:alert] || flash[:notice] %></p>
+          </div>
+        <% end %>
+
+        <h1 class="font-display text-2xl font-medium text-earth-dark mb-6">Sign in</h1>
+
+        <%= form_with url: session_url do |form| %>
+          <div class="mb-4">
+            <%= form.label :email_address, "Email", class: "block text-sm font-medium text-earth mb-1" %>
+            <%= form.email_field :email_address, required: true, autofocus: true, autocomplete: "username", value: params[:email_address], class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge", placeholder: "you@example.com" %>
+          </div>
+
+          <div class="mb-4">
+            <%= form.label :password, class: "block text-sm font-medium text-earth mb-1" %>
+            <%= form.password_field :password, required: true, autocomplete: "current-password", maxlength: 72, class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge", placeholder: "Your password" %>
+          </div>
+
+          <div class="mb-5">
+            <%= link_to "Forgot password?", new_password_path, class: "text-sm text-bridge hover:text-bridge-dark" %>
+          </div>
+
+          <%= form.submit "Sign in", class: "w-full bg-bridge hover:bg-bridge-dark text-white px-4 py-2.5 rounded-md font-medium cursor-pointer transition-colors" %>
+        <% end %>
+
+        <div class="relative my-6">
+          <div class="absolute inset-0 flex items-center">
+            <div class="w-full border-t border-fog-dark"></div>
+          </div>
+          <div class="relative flex justify-center text-sm">
+            <span class="px-3 bg-white text-hills">or</span>
+          </div>
+        </div>
+
+        <%= link_to oauth_google_path, class: "w-full flex items-center justify-center gap-2 px-4 py-2.5 border border-fog-dark rounded-md bg-white text-sm font-medium text-earth hover:bg-fog/50 transition-colors" do %>
+          <svg class="w-5 h-5" viewBox="0 0 24 24">
+            <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
+            <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
+            <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/>
+            <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/>
+          </svg>
+          Sign in with Google
+        <% end %>
+
+        <p class="mt-6 text-sm text-hills">
+          Don't have an account? <%= link_to "Sign up", new_registration_path, class: "text-bridge hover:text-bridge-dark font-medium" %>
+        </p>
+      </div>
     </div>
+
   </div>
-
-  <p class="mt-6 text-center text-sm text-gray-500">
-    Don't have an account? <%= link_to "Sign up", new_registration_path, class: "text-blue-600 hover:text-blue-800 font-medium" %>
-  </p>
 </div>

@@ -1,24 +1,74 @@
-<!-- Hero with earth tones gradient -->
+<!-- Hero with Chat Widget -->
 <div class="bg-gradient-to-br from-earth-dark via-earth to-earth-light">
-  <div class="max-w-6xl mx-auto px-4 sm:px-6 py-12 sm:py-16">
-    <div class="max-w-3xl">
-      <h1 class="text-4xl sm:text-5xl font-display font-light text-white tracking-tight leading-tight">
-        Building a better California, together.
-      </h1>
-      <p class="mt-6 text-xl text-fog leading-relaxed">
-        Garry's List is a community of engaged citizens working to make the Bay Area and California a better place to live, work, and raise a family.
-      </p>
-      <% unless authenticated? %>
-        <p class="mt-10 text-sm"><span class="text-fog-dark">Want to fix California?</span> <span class="text-hills">Get personal updates from Garry on what we need to do to create prosperity for every Californian.</span></p>
-        <%= form_with url: capture_email_path, method: :post, class: "mt-4" do |f| %>
-          <div class="flex flex-col sm:flex-row gap-3 max-w-lg">
-            <%= f.email_field :email, placeholder: "Enter your email", required: true, class: "flex-1 px-4 py-3 rounded-lg bg-white text-earth-dark placeholder-hills focus:outline-none focus:ring-2 focus:ring-bridge shadow-lg" %>
-            <%= f.submit "Join Garry's List", class: "bg-bridge hover:bg-bridge-dark text-white px-6 py-3 rounded-lg font-semibold transition-colors cursor-pointer shadow-lg" %>
+  <div class="max-w-6xl mx-auto px-4 sm:px-6 py-8 sm:py-10">
+    <div class="grid lg:grid-cols-[2fr_3fr] gap-8 items-start">
+      <!-- Left side: Headline and description -->
+      <div class="lg:pt-4" style="padding-right: 40px;">
+        <h1 class="text-4xl sm:text-5xl font-display font-light text-white tracking-tight leading-tight">
+          Building a better California, together.
+        </h1>
+        <p class="mt-4 text-lg text-fog leading-relaxed">
+          Garry's List is a community of engaged citizens working to make the Bay Area and California a better place to live, work, and raise a family.
+        </p>
+      </div>
+
+      <!-- Right side: Chat Widget (blurred for logged-out users) -->
+      <div class="relative">
+        <!-- Chat container (blurred when logged out) -->
+        <div id="chat-container"<% unless authenticated? %> style="filter: blur(1px); pointer-events: none; user-select: none;"<% end %>>
+          <%= render partial: "chat/widget", locals: {
+            conversation: @conversation,
+            messages: @messages || [],
+            needs_greeting: @needs_greeting || false,
+            demo_mode: !authenticated?
+          } %>
+        </div>
+
+        <!-- Dark translucent overlay + modal (only for logged-out users) -->
+        <% unless authenticated? %>
+          <div id="chat-modal" class="absolute inset-0 flex items-center justify-center rounded-xl" style="background: rgba(0, 0, 0, 0.7);">
+            <div class="bg-white rounded-xl shadow-sm p-6 sm:p-8 max-w-sm w-full mx-4">
+              <div class="text-center mb-6">
+                <div class="w-14 h-14 bg-earth-dark rounded-full flex items-center justify-center mx-auto mb-4">
+                  <svg class="w-8 h-8 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z"/>
+                  </svg>
+                </div>
+                <h2 class="text-xl font-display font-semibold text-earth-dark">Say Hi to Your Political AI</h2>
+                <p class="text-sm text-hills mt-1">Get personalized info about your ballot</p>
+              </div>
+
+              <div id="home-chat-error"></div>
+
+              <%= form_with url: home_chat_start_path, class: "space-y-4", data: { turbo_stream: true } do |f| %>
+                <div>
+                  <label for="email" class="sr-only">Email</label>
+                  <%= f.email_field :email,
+                      placeholder: "Your email",
+                      required: true,
+                      autocomplete: "email",
+                      class: "w-full px-4 py-3 border border-fog-dark rounded-lg focus:outline-none focus:ring-2 focus:ring-bridge focus:border-transparent text-earth-dark placeholder-hills" %>
+                </div>
+                <div>
+                  <label for="zip_code" class="sr-only">ZIP Code</label>
+                  <%= f.text_field :zip_code,
+                      placeholder: "ZIP code",
+                      required: true,
+                      pattern: "\\d{5}(-\\d{4})?",
+                      inputmode: "numeric",
+                      maxlength: 10,
+                      class: "w-full px-4 py-3 border border-fog-dark rounded-lg focus:outline-none focus:ring-2 focus:ring-bridge focus:border-transparent text-earth-dark placeholder-hills" %>
+                </div>
+                <%= f.submit "Start Chatting",
+                    class: "w-full bg-bridge hover:bg-bridge-dark text-white text-lg font-bold py-4 rounded-lg cursor-pointer transition-colors shadow-lg" %>
+              <% end %>
+
+              <p class="text-xs text-hills text-center mt-4">
+                Already have an account? <%= link_to "Log in", new_session_path, class: "text-bridge hover:underline" %>
+              </p>
+            </div>
           </div>
         <% end %>
-      <% end %>
-      <div class="mt-6">
-        <%= link_to "Read Our Blog →", posts_path, class: "text-fog hover:text-white font-medium transition-colors" %>
       </div>
     </div>
   </div>
@@ -54,22 +104,23 @@
 <!-- How it works -->
 <div class="bg-fog">
   <div class="max-w-6xl mx-auto px-4 sm:px-6 py-10">
-    <h2 class="text-2xl font-display font-light text-earth-dark mb-6">How it works</h2>
+    <h2 class="text-2xl font-display font-light text-earth-dark mb-2">Your Personal Political AI</h2>
+    <p class="text-earth mb-6">Cut through the noise. Get clear answers about California politics tailored to you.</p>
     <div class="grid md:grid-cols-3 gap-6">
       <div class="bg-white rounded-xl p-6 shadow-sm border border-fog-dark">
         <div class="w-12 h-12 bg-earth-dark rounded-xl flex items-center justify-center text-white font-bold text-lg mb-4">1</div>
-        <h3 class="text-lg font-display text-earth-dark mb-2">Create an account</h3>
-        <p class="text-earth">Sign up with your email or Google account to join our community of civic-minded Californians.</p>
+        <h3 class="text-lg font-display text-earth-dark mb-2">Tell us where you live</h3>
+        <p class="text-earth">Sign up and share your address. We'll figure out your districts — from City Council to Congress — so everything is personalized to your ballot.</p>
       </div>
       <div class="bg-white rounded-xl p-6 shadow-sm border border-fog-dark">
         <div class="w-12 h-12 bg-earth-dark rounded-xl flex items-center justify-center text-white font-bold text-lg mb-4">2</div>
-        <h3 class="text-lg font-display text-earth-dark mb-2">Get verified</h3>
-        <p class="text-earth">Upload receipts showing $500+ in donations to approved civic organizations to become a verified member.</p>
+        <h3 class="text-lg font-display text-earth-dark mb-2">Chat with your AI guide</h3>
+        <p class="text-earth">Ask anything — who's running, what a ballot measure means, which candidates align with your values. Get straight answers, not political spin.</p>
       </div>
       <div class="bg-white rounded-xl p-6 shadow-sm border border-fog-dark">
         <div class="w-12 h-12 bg-earth-dark rounded-xl flex items-center justify-center text-white font-bold text-lg mb-4">3</div>
-        <h3 class="text-lg font-display text-earth-dark mb-2">Engage & discuss</h3>
-        <p class="text-earth">Access exclusive content, participate in discussions, and connect with fellow engaged citizens.</p>
+        <h3 class="text-lg font-display text-earth-dark mb-2">Take real action</h3>
+        <p class="text-earth">Don't just get mad — get organized. Connect with people who care about what you care about, join community groups, and turn your frustration into real political change.</p>
       </div>
     </div>
   </div>
@@ -107,22 +158,6 @@
           </article>
         <% end %>
       </div>
-    </div>
-  </div>
-<% end %>
-
-<!-- CTA -->
-<% unless authenticated? %>
-  <div class="bg-gradient-to-br from-bridge via-bridge to-bridge-dark">
-    <div class="max-w-6xl mx-auto px-4 sm:px-6 py-16 text-left">
-      <h2 class="text-3xl font-display font-light text-white mb-4">Ready to get involved?</h2>
-      <p class="text-xl text-fog mb-8 max-w-2xl">Join Garry's List and become part of a community working to make the Bay Area and California better.</p>
-      <%= form_with url: capture_email_path, method: :post do |f| %>
-        <div class="flex flex-col sm:flex-row gap-3 max-w-lg">
-          <%= f.email_field :email, placeholder: "Enter your email", required: true, class: "flex-1 px-4 py-3 rounded-lg bg-white text-earth-dark placeholder-hills focus:outline-none focus:ring-2 focus:ring-white shadow-lg" %>
-          <%= f.submit "Join Now", class: "bg-white text-bridge hover:bg-fog px-8 py-3 rounded-lg font-semibold transition-colors cursor-pointer shadow-lg" %>
-        </div>
-      <% end %>
     </div>
   </div>
 <% end %>

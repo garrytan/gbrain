@@ -4,6 +4,7 @@ class VerificationsController < ApplicationController
     @donation_receipt = DonationReceipt.new
     @total_approved = current_user.donation_receipts.approved.sum(:amount_cents)
     @amount_needed = [50_000 - @total_approved, 0].max
+    @approved_organizations = Organization.active.where("gl_affinity_score >= 50").by_affinity
   end
 
   def create

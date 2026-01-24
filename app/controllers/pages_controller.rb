@@ -4,6 +4,13 @@ class PagesController < ApplicationController
 
   def home
     @recent_posts = Post.published.public_posts.by_published_at.limit(3)
+
+    # Load or create conversation for authenticated users
+    if authenticated? && current_user
+      @conversation = current_user.chat_conversations.first_or_create!
+      @messages = @conversation.chat_messages.by_created
+      @needs_greeting = @messages.empty?
+    end
   end
 
   def join
