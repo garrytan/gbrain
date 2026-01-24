@@ -500,11 +500,185 @@ end
 
 ---
 
-## 5. Post Generation Pipeline
+## 5. Post Worthiness Evaluation
 
 ### Context
 
-When a new @garrytan political tweet is ingested, we create a ContentBundle and auto-generate a Post using Opus 4.5.
+Not every ContentBundle should become a Post. Before generating, we run an LLM eval to determine if the content is:
+- Politically relevant (not personal, tech, or off-topic)
+- Substantive enough to warrant a full post
+- Not just a low-value retweet or minor reply
+
+This keeps the feed high-signal and prevents noise.
+
+### ContentBundle Fields
+
+```ruby
+class AddPostWorthinessToContentBundles < ActiveRecord::Migration[7.1]
+  def change
+    add_column :content_bundles, :post_worthy, :boolean
+    add_column :content_bundles, :post_worthy_reasoning, :text
+    add_column :content_bundles, :evaluated_at, :datetime
+
+    add_index :content_bundles, :post_worthy
+    add_index :content_bundles, [:post_worthy, :evaluated_at]
+  end
+end
+```
+
+### Evaluation Service
+
+```ruby
+class PostWorthinessEvaluator
+  HAIKU_MODEL = "claude-3-5-haiku-20241022"
+
+  def initialize(content_bundle)
+    @bundle = content_bundle
+  end
+
+  def evaluate!
+    result = evaluate_with_llm
+
+    @bundle.update!(
+      post_worthy: result[:worthy],
+      post_worthy_reasoning: result[:reasoning],
+      evaluated_at: Time.current
+    )
+
+    result[:worthy]
+  end
+
+  private
+
+  def evaluate_with_llm
+    prompt = <<~PROMPT
+      Evaluate whether this content should become a blog post on Garry's List, a civic engagement platform for Bay Area politics.
+
+      ## Content
+
+      #{@bundle.formatted_context}
+
+      ## Criteria for a Post-Worthy Item
+
+      INCLUDE (post_worthy: true):
+      - Political commentary on SF/Bay Area/California issues
+      - Takes on local politicians, policies, ballot measures
+      - Calls to action (email supervisors, attend meetings, vote)
+      - Substantive threads explaining political situations
+      - Endorsements or critiques of political figures/orgs
+
+      EXCLUDE (post_worthy: false):
+      - Personal/lifestyle content (food, travel, family)
+      - Tech/startup content (YC, investing, company news)
+      - Simple retweets without meaningful commentary
+      - Minor replies or acknowledgments
+      - National politics without local angle
+      - Jokes or memes without substance
+
+      ## Output
+
+      Return JSON only:
+      ```json
+      {
+        "worthy": true,
+        "reasoning": "Thread about Prop M tax implications with call to action for business owners"
+      }
+      ```
+
+      or
+
+      ```json
+      {
+        "worthy": false,
+        "reasoning": "Personal tweet about restaurant recommendation"
+      }
+      ```
+    PROMPT
+
+    response = Anthropic::Client.new.messages.create(
+      model: HAIKU_MODEL,
+      max_tokens: 256,
+      messages: [{ role: "user", content: prompt }]
+    )
+
+    JSON.parse(response.content.first.text, symbolize_names: true)
+  end
+end
+```
+
+### Evaluation Job
+
+```ruby
+class EvaluatePostWorthinessJob < ApplicationJob
+  queue_as :default
+
+  def perform(content_bundle_id)
+    bundle = ContentBundle.find(content_bundle_id)
+
+    # Skip if already evaluated
+    return if bundle.evaluated_at.present?
+
+    # Skip if not from @garrytan
+    return unless bundle.root_content_source&.author_username == "garrytan"
+
+    is_worthy = PostWorthinessEvaluator.new(bundle).evaluate!
+
+    # Only generate post if worthy
+    GeneratePostFromBundleJob.perform_later(bundle.id) if is_worthy
+  end
+end
+```
+
+### Updated ContentBundle Callback
+
+```ruby
+class ContentBundle < ApplicationRecord
+  has_one :post
+
+  after_create :queue_worthiness_evaluation
+
+  scope :worthy, -> { where(post_worthy: true) }
+  scope :not_worthy, -> { where(post_worthy: false) }
+  scope :unevaluated, -> { where(post_worthy: nil) }
+
+  private
+
+  def queue_worthiness_evaluation
+    # Only evaluate Garry's content
+    return unless root_content_source&.author_username == "garrytan"
+
+    EvaluatePostWorthinessJob.perform_later(id)
+  end
+end
+```
+
+### Updated Flow
+
+```
+ContentBundle created
+    ↓
+EvaluatePostWorthinessJob
+    ↓
+PostWorthinessEvaluator (Haiku - fast, cheap)
+    ↓
+  worthy: true  → GeneratePostFromBundleJob (Opus - expensive)
+  worthy: false → Stop, no post created
+```
+
+### Admin Visibility
+
+In admin, show ContentBundles with their worthiness status:
+- Filter by: all, worthy, not-worthy, unevaluated
+- Show reasoning for why something was/wasn't post-worthy
+- Allow manual override: "Generate post anyway" for edge cases
+
+---
+
+## 6. Post Generation Pipeline
+
+### Context
+
+When a ContentBundle passes the worthiness evaluation, we generate a Post using Opus 4.5.
 
 ### Generation Service
 
@@ -692,7 +866,7 @@ Run with: `bin/rails posts:backfill_from_bundles`
 
 ---
 
-## 6. Feed Service (No Denormalization)
+## 7. Feed Service (No Denormalization)
 
 ### Context
 
@@ -788,7 +962,7 @@ end
 
 ---
 
-## 7. Async Personalization Annotations
+## 8. Async Personalization Annotations
 
 ### Context
 
@@ -892,7 +1066,7 @@ end
 
 ---
 
-## 8. Thumbs Down Feedback (Inline Chat Widget)
+## 9. Thumbs Down Feedback (Inline Chat Widget)
 
 ### Context
 
@@ -1084,7 +1258,7 @@ User clicks 👎 on post
 
 ---
 
-## 9. Admin UI for Post Review
+## 10. Admin UI for Post Review
 
 ### Context
 
@@ -1171,7 +1345,7 @@ end
 
 ---
 
-## 10. Ontology Evolution
+## 11. Ontology Evolution
 
 ### Context
 
@@ -1273,39 +1447,42 @@ end
 8. Classify all existing ContentSources into channels
 9. Create default subscriptions for existing users
 
-### Phase 3: Generation Pipeline
+### Phase 3: Worthiness Evaluation & Generation Pipeline
 
-10. Implement `PostGenerationService`
-11. Add `GeneratePostFromBundleJob`
-12. Wire ContentBundle creation to trigger generation
-13. Backfill: Generate draft Posts for all @garrytan ContentBundles from Jan 1, 2026+
-14. Admin UI for reviewing/editing/approving posts
+10. Add `post_worthy`, `post_worthy_reasoning`, `evaluated_at` to ContentBundle
+11. Implement `PostWorthinessEvaluator` (Haiku-based)
+12. Add `EvaluatePostWorthinessJob`
+13. Implement `PostGenerationService` (Opus-based)
+14. Add `GeneratePostFromBundleJob`
+15. Wire ContentBundle creation to trigger worthiness evaluation → generation
+16. Backfill: Evaluate and generate Posts for @garrytan ContentBundles from Jan 1, 2026+
+17. Admin UI for reviewing/editing/approving posts
 
 ### Phase 4: Feed Integration
 
-15. Implement `FeedService`
-16. Update FeedsController to use new service
-17. Implement `FeedPersonalizationJob`
-18. Add Turbo Stream views for annotations
-19. Add thumbs down feedback widget (Stimulus controller, PostsController#feedback)
+18. Implement `FeedService`
+19. Update FeedsController to use new service
+20. Implement `FeedPersonalizationJob`
+21. Add Turbo Stream views for annotations
+22. Add thumbs down feedback widget (Stimulus controller, PostsController#feedback)
 
 ### Phase 5: Subscription Evaluation
 
-20. Implement `SubscriptionEvaluationService`
-21. Add callbacks to UserMemory and UserPoliticalProfile
-22. Create `EvaluateUserSubscriptionsJob`
+23. Implement `SubscriptionEvaluationService`
+24. Add callbacks to UserMemory and UserPoliticalProfile
+25. Create `EvaluateUserSubscriptionsJob`
 
 ### Phase 6: Ontology Evolution
 
-23. Create `ProposedChannel` model
-24. Implement `OntologyEvolutionJob`
-25. Admin UI for proposed channels
+26. Create `ProposedChannel` model
+27. Implement `OntologyEvolutionJob`
+28. Admin UI for proposed channels
 
 ### Phase 7: Cleanup
 
-26. Remove `FeedGeneratorAgent`
-27. Remove old feed services
-28. Update tests
+29. Remove `FeedGeneratorAgent`
+30. Remove old feed services
+31. Update tests
 
 ---
 
@@ -1317,13 +1494,16 @@ end
 @garrytan tweets
   → XIngestionJob creates ContentSource
     → ThreadIngestionService creates ContentBundle
-      → after_create triggers GeneratePostFromBundleJob
-        → PostGenerationService calls Opus 4.5
-          → Post created (status: draft, generation_status: generated)
-            → Post inherits classifications from ContentBundle
-              → Admin reviews in /admin/posts/pending_review
-                → Admin approves → Post.status = published
-                  → Appears in feeds
+      → after_create triggers EvaluatePostWorthinessJob
+        → PostWorthinessEvaluator (Haiku) determines if post-worthy
+          → worthy: false → Stop, ContentBundle marked as not worthy
+          → worthy: true → GeneratePostFromBundleJob triggered
+            → PostGenerationService (Opus) creates Post
+              → Post created (status: draft, generation_status: generated)
+                → Post inherits classifications from ContentBundle
+                  → Admin reviews in /admin/posts/pending_review
+                    → Admin approves → Post.status = published
+                      → Appears in feeds
 ```
 
 ### User Context → Subscriptions
@@ -1390,7 +1570,8 @@ User clicks 👎 on post
 
 ### New Services
 - `app/services/feed_service.rb`
-- `app/services/post_generation_service.rb`
+- `app/services/post_worthiness_evaluator.rb` (Haiku - determines if ContentBundle is post-worthy)
+- `app/services/post_generation_service.rb` (Opus - generates Post from worthy ContentBundle)
 - `app/services/subscription_evaluation_service.rb`
 - `app/services/tweet_classifier_service.rb`
 - `app/services/ontology_bootstrap_service.rb`
@@ -1398,6 +1579,7 @@ User clicks 👎 on post
 - `app/services/channel_suggestion_service.rb`
 
 ### New Jobs
+- `app/jobs/evaluate_post_worthiness_job.rb`
 - `app/jobs/generate_post_from_bundle_job.rb`
 - `app/jobs/evaluate_user_subscriptions_job.rb`
 - `app/jobs/feed_personalization_job.rb`
@@ -1421,7 +1603,7 @@ User clicks 👎 on post
 ### Modified Models
 - `app/models/user.rb` (subscriptions association, muted_channel_ids)
 - `app/models/post.rb` (content_bundle, structured_content, generation_status)
-- `app/models/content_bundle.rb` (has_one :post, queue generation)
+- `app/models/content_bundle.rb` (has_one :post, post_worthy fields, queue worthiness evaluation)
 - `app/models/user_memory.rb` (callback to trigger evaluation)
 - `app/models/user_political_profile.rb` (callback to trigger evaluation)
 
