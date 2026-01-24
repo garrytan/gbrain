@@ -1,0 +1,9 @@
+<div id="load_more_container" class="mt-6">
+  <% if has_more %>
+    <%= button_to "Load More",
+        load_more_feed_path(offset: offset),
+        method: :post,
+        class: "w-full py-3 text-center text-earth hover:text-earth-dark font-medium bg-white rounded-xl border border-fog-dark hover:border-water transition-colors",
+        data: { turbo_stream: true } %>
+  <% end %>
+</div>

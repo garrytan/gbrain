@@ -126,38 +126,53 @@
   </div>
 </div>
 
-<!-- Recent posts -->
-<% if @recent_posts.any? %>
-  <div class="bg-white">
-    <div class="max-w-6xl mx-auto px-4 sm:px-6 py-16">
-      <div class="flex justify-between items-center mb-10">
-        <h2 class="text-2xl font-display font-light text-earth-dark">Latest posts</h2>
-        <%= link_to "View all →", posts_path, class: "text-earth hover:text-earth-dark font-medium" %>
+<!-- The Feed -->
+<section class="bg-white py-16">
+  <div class="max-w-4xl mx-auto px-4 sm:px-6">
+    <div class="flex justify-between items-center mb-8">
+      <div>
+        <h2 class="text-2xl font-display font-light text-earth-dark">The Feed</h2>
+        <p class="text-hills mt-1">What's happening in California politics</p>
       </div>
-      <div class="grid md:grid-cols-3 gap-8">
-        <% @recent_posts.each do |post| %>
-          <article class="bg-white rounded-xl border border-fog-dark overflow-hidden hover:shadow-lg transition-shadow">
-            <% if post.featured_image.attached? %>
-              <div class="aspect-video overflow-hidden">
-                <%= image_tag post.featured_image.variant(resize_to_fill: [600, 340]), class: "w-full h-full object-cover" %>
-              </div>
-            <% else %>
-              <div class="aspect-video bg-gradient-to-br from-fog to-fog-dark flex items-center justify-center">
-                <svg class="w-12 h-12 text-water" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M19 20H5a2 2 0 01-2-2V6a2 2 0 012-2h10a2 2 0 012 2v1m2 13a2 2 0 01-2-2V7m2 13a2 2 0 002-2V9a2 2 0 00-2-2h-2m-4-3H9M7 16h6M7 8h6v4H7V8z"/></svg>
-              </div>
-            <% end %>
-            <div class="p-5">
-              <div class="text-sm text-hills mb-2">
-                <%= post.published_at&.strftime("%B %d, %Y") %>
-              </div>
-              <h3 class="font-semibold text-earth-dark mb-2 leading-snug">
-                <%= link_to post.title, post_path(post), class: "hover:text-earth" %>
-              </h3>
-              <p class="text-sm text-earth line-clamp-2"><%= post.content.to_plain_text.truncate(100) %></p>
-            </div>
-          </article>
+      <%= link_to "View all posts", posts_path, class: "text-earth hover:text-earth-dark font-medium text-sm" %>
+    </div>
+
+    <% if @feed.present? && @feed.any? %>
+      <div class="space-y-6">
+        <% @feed.each do |item| %>
+          <%= render "feeds/feed_item", item: item %>
         <% end %>
       </div>
-    </div>
+    <% else %>
+      <!-- Fallback to recent posts if feed is empty -->
+      <% if @recent_posts.present? && @recent_posts.any? %>
+        <div class="grid md:grid-cols-3 gap-8">
+          <% @recent_posts.each do |post| %>
+            <article class="bg-white rounded-xl border border-fog-dark overflow-hidden hover:shadow-lg transition-shadow">
+              <% if post.featured_image.attached? %>
+                <div class="aspect-video overflow-hidden">
+                  <%= image_tag post.featured_image.variant(resize_to_fill: [600, 340]), class: "w-full h-full object-cover" %>
+                </div>
+              <% else %>
+                <div class="aspect-video bg-gradient-to-br from-fog to-fog-dark flex items-center justify-center">
+                  <svg class="w-12 h-12 text-water" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M19 20H5a2 2 0 01-2-2V6a2 2 0 012-2h10a2 2 0 012 2v1m2 13a2 2 0 01-2-2V7m2 13a2 2 0 002-2V9a2 2 0 00-2-2h-2m-4-3H9M7 16h6M7 8h6v4H7V8z"/></svg>
+                </div>
+              <% end %>
+              <div class="p-5">
+                <div class="text-sm text-hills mb-2">
+                  <%= post.published_at&.strftime("%B %d, %Y") %>
+                </div>
+                <h3 class="font-semibold text-earth-dark mb-2 leading-snug">
+                  <%= link_to post.title, post_path(post), class: "hover:text-earth" %>
+                </h3>
+                <p class="text-sm text-earth line-clamp-2"><%= post.content.to_plain_text.truncate(100) %></p>
+              </div>
+            </article>
+          <% end %>
+        </div>
+      <% else %>
+        <p class="text-center text-hills py-8">Check back soon for updates.</p>
+      <% end %>
+    <% end %>
   </div>
-<% end %>
+</section>

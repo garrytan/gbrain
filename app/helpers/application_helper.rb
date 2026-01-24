@@ -73,14 +73,13 @@ module ApplicationHelper
       end
 
       # Second pass: convert [n] to superscript with renumbered citations
-      # Style: light gray, unobtrusive
+      # Style: subtle gray, no links - just plain text superscript
       # Invalid citations (out of range) are removed entirely
       html = html.gsub(/\[(\d+)\]/) do |match|
         num = $1.to_i
         if num > 0 && num <= sources.length && @citation_display_map[num]
           display_num = @citation_display_map[num]
-          title = ERB::Util.html_escape(sources[num - 1]&.title)
-          "{{CITE_START}}<sup class=\"text-gray-400\"><a href=\"#\" class=\"hover:text-gray-600\" title=\"#{title}\">#{display_num}</a></sup>{{CITE_END}}"
+          "{{CITE_START}}<sup class=\"text-hills\">#{display_num}</sup>{{CITE_END}}"
         else
           "" # Remove invalid citations (out of range)
         end
@@ -88,7 +87,7 @@ module ApplicationHelper
 
       # Third pass: comma-delimit adjacent citations (comma in its own sup, not nested)
       # Each citation already has <sup>...</sup>, so just insert comma between them
-      html = html.gsub(/\{\{CITE_END\}\}\{\{CITE_START\}\}/, "<sup class=\"text-gray-400\">, </sup>")
+      html = html.gsub(/\{\{CITE_END\}\}\{\{CITE_START\}\}/, "<sup class=\"text-hills\">, </sup>")
 
       # Remove markers
       html = html.gsub(/\{\{CITE_START\}\}/, "").gsub(/\{\{CITE_END\}\}/, "")

@@ -1,0 +1,6 @@
+<% case item[:type] %>
+<% when "explainer" %>
+  <%= render "feeds/explainer", item: item %>
+<% when "blog_post" %>
+  <%= render "feeds/blog_post_card", item: item %>
+<% end %>

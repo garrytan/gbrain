@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_01_23_210912) do
+ActiveRecord::Schema[8.1].define(version: 2026_01_24_025529) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -187,10 +187,15 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_23_210912) do
     t.string "bundle_type", null: false
     t.datetime "context_generated_at"
     t.datetime "created_at", null: false
+    t.string "display_headline"
+    t.boolean "feed_eligible", default: true
     t.text "formatted_context"
     t.jsonb "metadata", default: {}
+    t.string "primary_author"
+    t.datetime "published_at"
     t.bigint "root_content_source_id", null: false
     t.datetime "updated_at", null: false
+    t.index ["feed_eligible", "published_at"], name: "index_content_bundles_on_feed_eligible_and_published_at"
     t.index ["root_content_source_id"], name: "index_content_bundles_on_root_content_source_id"
   end
 

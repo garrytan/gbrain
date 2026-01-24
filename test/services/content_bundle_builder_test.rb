@@ -6,15 +6,38 @@ class ContentBundleBuilderTest < ActiveSupport::TestCase
     @growsf_article = content_sources(:growsf_article)
   end
 
-  test "returns nil for non-tweet sources" do
+  test "creates bundle for article sources" do
     builder = ContentBundleBuilder.new(@growsf_article)
-    assert_nil builder.build
+    bundle = builder.build
+
+    assert_not_nil bundle
+    assert_equal :single, bundle.bundle_type.to_sym
+    assert bundle.feed_eligible
+  end
+
+  test "creates bundle for blog posts" do
+    source = content_sources(:unscored_article)
+    builder = ContentBundleBuilder.new(source)
+    bundle = builder.build
+
+    assert_not_nil bundle
+    assert_equal :single, bundle.bundle_type.to_sym
+  end
+
+  test "creates bundle for news articles" do
+    source = content_sources(:news_article)
+    builder = ContentBundleBuilder.new(source)
+    bundle = builder.build
+
+    assert_not_nil bundle
+    assert_equal :single, bundle.bundle_type.to_sym
   end
 
   test "returns existing bundle if one exists for the tweet" do
     bundle = ContentBundle.create!(
       root_content_source: @garry_tweet,
-      bundle_type: :single
+      bundle_type: :single,
+      feed_eligible: true
     )
     ContentBundleItem.create!(
       content_bundle: bundle,
@@ -29,7 +52,7 @@ class ContentBundleBuilderTest < ActiveSupport::TestCase
     assert_equal bundle.id, result.id
   end
 
-  test "returns nil for single tweet without context" do
+  test "creates bundle for single tweet (needed for feed)" do
     # A simple tweet with no thread or quoted content
     simple_tweet = ContentSource.create!(
       source_url: "https://x.com/testuser/status/999",
@@ -42,8 +65,18 @@ class ContentBundleBuilderTest < ActiveSupport::TestCase
     builder = ContentBundleBuilder.new(simple_tweet)
     result = builder.build
 
-    # Should be nil because it's just a single tweet with no context
-    assert_nil result
+    # Should now create a bundle for feed display
+    assert_not_nil result
+    assert_equal :single, result.bundle_type.to_sym
+    assert result.feed_eligible
+  end
+
+  test "sets feed metadata on bundle" do
+    bundle = ContentBundleBuilder.new(@garry_tweet).build
+
+    assert bundle.feed_eligible
+    assert_equal "garrytan", bundle.primary_author
+    assert_not_nil bundle.published_at
   end
 
   test "builds thread bundle for tweet with conversation_id and siblings" do

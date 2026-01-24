@@ -1,0 +1,40 @@
+<div class="min-h-screen bg-fog">
+  <div class="max-w-3xl mx-auto px-4 sm:px-6 py-8">
+    <div class="flex justify-between items-center mb-8">
+      <div>
+        <h1 class="text-2xl font-display font-light text-earth-dark">Your Feed</h1>
+        <p class="text-hills mt-1">Content picked for you</p>
+      </div>
+    </div>
+
+    <div id="feed_items" class="space-y-6">
+      <% @feed.first(10).each do |item| %>
+        <%= render "feeds/feed_item", item: item %>
+      <% end %>
+    </div>
+
+    <%= render "feeds/load_more_button", offset: 10, has_more: @feed.length > 10 %>
+
+    <% if @feed.empty? %>
+      <div class="bg-white rounded-xl p-8 text-center">
+        <p class="text-earth mb-4">No new content today.</p>
+        <p class="text-hills text-sm">
+          <%= link_to "Chat with Garry", chat_path, class: "text-bridge underline" %>
+          to tell us more about what you care about.
+        </p>
+      </div>
+    <% end %>
+
+    <% if @feed.length < 5 && Current.user&.memories&.count.to_i < 3 %>
+      <div class="mt-8 bg-bridge/10 border border-bridge/20 rounded-xl p-6">
+        <p class="text-earth">
+          <strong>Want more personalized content?</strong><br>
+          <span class="text-hills">
+            <%= link_to "Chat with Garry", chat_path, class: "text-bridge underline" %>
+            to tell us about your political interests.
+          </span>
+        </p>
+      </div>
+    <% end %>
+  </div>
+</div>

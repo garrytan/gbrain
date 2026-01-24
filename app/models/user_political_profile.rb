@@ -130,6 +130,57 @@ class UserPoliticalProfile < ApplicationRecord
   # Field names that should never be stored as values (LLM hallucination protection)
   INVALID_FIELD_VALUES = %w[name issue stance position politician reasons confidence].freeze
 
+  # Normalize issue names to canonical forms to prevent duplicates
+  # Maps variations to a canonical issue name
+  ISSUE_ALIASES = {
+    # Business/taxes
+    "ceo tax" => "business_taxes",
+    "ceo_tax" => "business_taxes",
+    "business tax" => "business_taxes",
+    "business_tax" => "business_taxes",
+    "business taxes" => "business_taxes",
+    "business_taxes" => "business_taxes",
+    "business policy" => "business_taxes",
+    "business_policy" => "business_taxes",
+    "corporate tax" => "business_taxes",
+    "prop m" => "business_taxes",
+    "gross receipts tax" => "business_taxes",
+    "grt" => "business_taxes",
+    # Housing
+    "housing" => "housing",
+    "housing policy" => "housing",
+    "housing_policy" => "housing",
+    "yimby" => "housing",
+    "nimby" => "housing",
+    "development" => "housing",
+    "building" => "housing",
+    "rent" => "housing",
+    "rent control" => "housing",
+    # Public safety
+    "crime" => "public_safety",
+    "safety" => "public_safety",
+    "public safety" => "public_safety",
+    "public_safety" => "public_safety",
+    "police" => "public_safety",
+    "policing" => "public_safety",
+    # Homelessness
+    "homelessness" => "homelessness",
+    "homeless" => "homelessness",
+    "encampments" => "homelessness",
+    "tents" => "homelessness",
+    # Transit
+    "transit" => "transit",
+    "transportation" => "transit",
+    "muni" => "transit",
+    "bart" => "transit"
+  }.freeze
+
+  def normalize_issue_name(issue)
+    return issue if issue.blank?
+    normalized = issue.to_s.downcase.strip
+    ISSUE_ALIASES[normalized] || normalized
+  end
+
   def add_issue_position(issue:, stance:, reasoning: nil, confidence: 70)
     # Reject bogus values that are just field names
     return if issue.blank? || INVALID_FIELD_VALUES.include?(issue.to_s.downcase.strip)
@@ -137,13 +188,22 @@ class UserPoliticalProfile < ApplicationRecord
 
     self.issue_positions ||= []
 
-    # Update existing or add new
-    existing = issue_positions.find { |p| p["issue"] == issue }
+    # Normalize the issue name to prevent duplicates
+    normalized_issue = normalize_issue_name(issue)
+
+    # Update existing or add new (check both normalized and original)
+    existing = issue_positions.find { |p|
+      normalize_issue_name(p["issue"]) == normalized_issue
+    }
+
     if existing
+      # Update existing position - merge reasoning, keep best stance description
       existing["stance"] = stance
-      existing["reasoning"] = reasoning if reasoning
+      existing["reasoning"] = [existing["reasoning"], reasoning].compact.uniq.join("; ") if reasoning.present?
       existing["confidence"] = [existing["confidence"].to_i, confidence].max
       existing["updated_at"] = Time.current.iso8601
+      # Keep the more descriptive issue name
+      existing["issue"] = issue if issue.length > existing["issue"].length
     else
       issue_positions << {
         "issue" => issue,

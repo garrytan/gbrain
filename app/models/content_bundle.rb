@@ -11,9 +11,18 @@ class ContentBundle < ApplicationRecord
 
   validates :bundle_type, presence: true
 
+  scope :feed_eligible, -> { where(feed_eligible: true) }
+  scope :by_published_at, -> { order(published_at: :desc) }
+  scope :recent, ->(since = 48.hours.ago) { where("published_at > ?", since) }
+
   # Find or create a bundle for a tweet
   def self.for_tweet(content_source)
-    return nil unless content_source.tweet?
+    for_source(content_source)
+  end
+
+  # Find or create a bundle for any feedable content source
+  def self.for_source(content_source)
+    return nil unless content_source.source_type.in?(ContentBundleBuilder::FEEDABLE_SOURCE_TYPES)
 
     # Check for existing bundle
     existing = joins(:content_bundle_items)
@@ -22,7 +31,7 @@ class ContentBundle < ApplicationRecord
 
     return existing if existing
 
-    # Build a new bundle if the tweet has thread or quote context
+    # Build a new bundle
     ContentBundleBuilder.new(content_source).build
   end
 

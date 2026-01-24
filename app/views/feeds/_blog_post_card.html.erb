@@ -1,0 +1,30 @@
+<% post = item[:post] %>
+<% if post.present? %>
+  <article class="bg-white rounded-xl border border-fog-dark overflow-hidden hover:shadow-lg transition-shadow">
+    <% if post.featured_image.attached? %>
+      <div class="aspect-video overflow-hidden">
+        <%= image_tag post.featured_image.variant(resize_to_fill: [600, 340]), class: "w-full h-full object-cover" %>
+      </div>
+    <% end %>
+    <div class="p-6">
+      <div class="flex items-center gap-2 mb-2">
+        <span class="inline-flex items-center px-2 py-1 text-xs font-medium text-bridge bg-bridge/10 rounded-full">
+          Blog Post
+        </span>
+        <span class="text-hills text-sm">
+          <%= post.published_at&.strftime("%B %d, %Y") %>
+        </span>
+      </div>
+      <h3 class="text-lg font-display font-semibold text-earth-dark mb-2">
+        <%= link_to post.title, post_path(post), class: "hover:text-earth" %>
+      </h3>
+      <p class="text-earth text-sm line-clamp-2">
+        <%= item[:excerpt] || post.content.to_plain_text.truncate(150) %>
+      </p>
+      <div class="mt-4">
+        <%= link_to "Read more", post_path(post), class: "text-bridge hover:text-bridge-dark font-medium text-sm inline-flex items-center gap-1" %>
+        <span class="text-bridge">&rarr;</span>
+      </div>
+    </div>
+  </article>
+<% end %>

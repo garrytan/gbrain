@@ -6,6 +6,7 @@ class ChatResponderService
     ChatTools::MyBallotTool,
     ChatTools::SetUserDistrictTool,
     ChatTools::SetAddressTool,
+    ChatTools::SetNameTool,
     ChatTools::SearchKnowledgeTool,
     ChatTools::ElectionResultsTool,
     # User memory and profile tools

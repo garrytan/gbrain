@@ -61,6 +61,12 @@ Garry's List is a 501(c)(4) civic engagement platform for the Bay Area and Calif
 - Arbitrary values like `h-[174px]` require `bin/rails tailwindcss:build`
 - For logo sizing, inline styles work more reliably than Tailwind classes
 
+### Design Preferences
+- **Horizontal rules**: Keep subtle/low contrast (use fog-dark color with opacity)
+- **Chat citations**: Footnote numbers should be plain text (no link colors), just subtle gray superscripts
+- **Chat font sizes**: Homepage widget uses 14px, full /chat page uses 16px
+- **Nav links**: All nav links should be same color (earth), no special colors for Chat or Get Verified
+
 ## Common Tasks
 
 ### Rebuild Tailwind CSS

@@ -38,6 +38,13 @@
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
+
+  /* Subtle horizontal rules */
+  hr {
+    border-color: var(--color-fog-dark);
+    border-top-width: 1px;
+    opacity: 0.6;
+  }
 }
 
 /* ActionText/Trix content styling - outside @layer to override trix-content * reset */

@@ -3,13 +3,17 @@ class PagesController < ApplicationController
   rate_limit to: 10, within: 3.minutes, only: :capture_email, with: -> { redirect_to root_path, alert: "Try again later." }
 
   def home
-    @recent_posts = Post.published.public_posts.by_published_at.limit(3)
-
-    # Load or create conversation for authenticated users
     if authenticated? && current_user
+      # Logged-in users see personalized feed
+      @feed = UserFeedService.new(current_user).cached_feed
       @conversation = current_user.chat_conversations.first_or_create!
       @messages = @conversation.chat_messages.by_created
       @needs_greeting = @messages.empty?
+      render :feed
+    else
+      # Anonymous users see default feed on homepage
+      @feed = DefaultFeedService.cached_feed
+      @recent_posts = Post.published.public_posts.by_published_at.limit(3)
     end
   end
 

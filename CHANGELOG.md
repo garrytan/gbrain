@@ -4,6 +4,52 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.7.1] - 2026-01-24
+
+### Added
+
+#### LLM-Powered Personalized Feed
+- **FeedGeneratorAgent**: Claude Haiku-powered feed generation with tool use
+  - Calls `get_garry_tweets` to fetch @garrytan's recent political content (30-day window)
+  - Calls `get_user_profile` to understand user's memories, issue positions, and political preferences
+  - Calls `search_recent_content` for semantic search matching user interests (180-day window)
+  - Calls `get_recent_blog_posts` to include Garry's List blog content
+- **Personalized explainers**: 4-6 sentence explanations that reference user's specific memories and issue positions
+  - Example: "You mentioned being upset about the CEO tax - well, the Prop M compromise is unraveling..."
+- **UserFeedService**: Per-user feed caching (1 hour TTL) with invalidation on profile/memory changes
+- **DefaultFeedService**: Anonymous visitor feed caching (4 hours TTL)
+- **FeedsController**: Turbo Stream "Load More" pagination (10 items per batch)
+- **Feed views**: Explainer cards with tweet embeds, blog post cards, CTA detection, relevance tags
+
+#### Feed Tools Module
+- `FeedTools::GetGarryTweetsTool`: Fetches @garrytan tweets with ContentBundle context
+- `FeedTools::SearchRecentContentTool`: Semantic search across all content types
+- `FeedTools::GetUserProfileTool`: Returns user's political profile and memories for personalization
+- `FeedTools::GetRecentBlogPostsTool`: Fetches published Garry's List blog posts
+
+#### Chat Agent Improvements
+- **SetNameTool**: Immediately saves user's name when shared (like SetAddressTool)
+- **Issue position normalization**: ISSUE_ALIASES mapping prevents duplicates ("CEO tax" → "business_taxes")
+- **Enhanced politician recording**: More explicit triggers for admired/disliked politician detection
+- **Feed cache invalidation**: SaveMemoryTool and UpdateProfileTool now invalidate user's feed cache
+
+#### UI Improvements
+- **Unified navigation**: Consistent navbar across chat and main layouts (Feed, Chat on left; Blog, Team on right)
+- **Twitter embeds**: Proper widget.js integration with Turbo event listeners, x.com→twitter.com URL conversion
+- **Subtle HRs**: Reduced contrast (fog-dark at 60% opacity)
+- **Citation styling**: Footnote numbers as plain text superscripts (not links)
+- **Feed date display**: Shows published date below headline
+- **Tag formatting**: Titleized tags with underscores converted to spaces ("sf_development" → "Sf Development")
+
+### Changed
+- Chat font sizes: 14px for homepage widget, 16px for full /chat page (consistent for AI and user)
+- Feed time windows increased: Garry tweets 30 days (was 48 hours), content search 180 days (was 7 days)
+- Chat and Get Verified nav links changed from red (bridge) to earth color
+
+### Fixed
+- Tweet embeds loading with 0 height (added fallback content in blockquote)
+- Feed showing only 4-5 items (LLM now prompted more emphatically, blog post padding as fallback)
+
 ## [0.7.0] - 2026-01-23
 
 ### Added

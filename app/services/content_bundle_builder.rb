@@ -1,13 +1,15 @@
 class ContentBundleBuilder
+  FEEDABLE_SOURCE_TYPES = %w[tweet blog_post news substack growsf cayimby].freeze
+
   attr_reader :root_source
 
   def initialize(root_source)
     @root_source = root_source
   end
 
-  # Build a ContentBundle for a tweet, gathering all related context
+  # Build a ContentBundle for any feedable content, gathering all related context
   def build
-    return nil unless root_source.tweet?
+    return nil unless feedable_source?
 
     # Check if bundle already exists
     existing = ContentBundle.joins(:content_bundle_items)
@@ -19,14 +21,15 @@ class ContentBundleBuilder
     bundle_type = determine_bundle_type
     sources_with_roles = gather_related_sources
 
-    # Skip if it's just a single tweet with no context
-    return nil if bundle_type == :single && sources_with_roles.length == 1
-
-    # Create the bundle
+    # Create the bundle (always create, even for singles - needed for feed)
     bundle = ContentBundle.create!(
       root_content_source: root_source,
       bundle_type: bundle_type,
-      metadata: build_metadata(sources_with_roles)
+      metadata: build_metadata(sources_with_roles),
+      feed_eligible: true,
+      display_headline: root_source.title,
+      primary_author: extract_primary_author,
+      published_at: root_source.published_at
     )
 
     # Add items with positions
@@ -39,15 +42,30 @@ class ContentBundleBuilder
       )
     end
 
-    # Generate the formatted context
-    bundle.formatted_context_for_ai
+    # Generate the formatted context for tweets with context
+    bundle.formatted_context_for_ai if root_source.tweet? && bundle.has_context?
 
     bundle
   end
 
   private
 
+  def feedable_source?
+    root_source.source_type.in?(FEEDABLE_SOURCE_TYPES)
+  end
+
+  def extract_primary_author
+    if root_source.tweet?
+      root_source.metadata&.dig("author_username")
+    else
+      root_source.author || root_source.metadata&.dig("author")
+    end
+  end
+
   def determine_bundle_type
+    # Non-tweets are always single bundles
+    return :single unless root_source.tweet?
+
     has_thread = root_source.conversation_id.present? &&
                  ContentSource.in_conversation(root_source.conversation_id).count > 1
     has_quoted = root_source.child_content_sources.where(relationship_type: "quoted").exists? ||
@@ -65,6 +83,9 @@ class ContentBundleBuilder
   end
 
   def gather_related_sources
+    # For non-tweets, just return the root source
+    return [[root_source, :root]] unless root_source.tweet?
+
     sources = []
 
     # 1. Add root tweet

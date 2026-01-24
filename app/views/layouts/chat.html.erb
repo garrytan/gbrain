@@ -22,6 +22,8 @@
     <%= stylesheet_link_tag :app, "data-turbo-track": "reload" %>
     <%= javascript_importmap_tags %>
     <style>
+      /* Full chat page uses 16px font */
+      .chat-message { font-size: 16px; line-height: 1.5; }
       .chat-message p, .chat-message ul, .chat-message ol, .chat-message li { margin-top: 0.375rem; margin-bottom: 0.375rem; }
       .chat-message > *:first-child { margin-top: 0; }
       .chat-message > *:last-child { margin-bottom: 0; }
@@ -29,7 +31,7 @@
   </head>
 
   <body class="h-full flex flex-col">
-    <!-- Minimal Navigation -->
+    <!-- Navigation (consistent with main layout) -->
     <nav class="bg-white border-b border-fog-dark shrink-0">
       <div class="px-4 h-12 flex justify-between items-center">
         <div class="flex items-center gap-6">
@@ -37,17 +39,27 @@
             <%= image_tag "logo.png", alt: "Garry's List", class: "h-8" %>
           <% end %>
           <div class="hidden sm:flex items-center gap-4 text-sm">
-            <%= link_to "Blog", posts_path, class: "text-hills hover:text-earth" %>
-            <%= link_to "Team", team_path, class: "text-hills hover:text-earth" %>
+            <%= link_to "Feed", root_path, class: "text-earth hover:text-earth-dark font-medium" %>
+            <%= link_to "Chat", chat_path, class: "text-earth hover:text-earth-dark font-medium", data: { turbo: false } %>
           </div>
         </div>
         <div class="flex items-center gap-3 text-sm">
+          <div class="hidden sm:flex items-center gap-3">
+            <%= link_to "Blog", posts_path, class: "text-hills hover:text-earth" %>
+            <%= link_to "Team", team_path, class: "text-hills hover:text-earth" %>
+          </div>
+          <% if current_user.admin? %>
+            <%= link_to "Admin", admin_root_path, class: "text-earth hover:text-earth-dark font-medium" %>
+          <% end %>
           <% if current_user.verified? %>
             <span class="inline-flex items-center gap-1 text-xs font-medium text-bridge">
               <svg class="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd"/></svg>
               Verified
             </span>
+          <% else %>
+            <%= link_to "Get Verified", verification_path, class: "text-earth hover:text-earth-dark font-medium" %>
           <% end %>
+          <span class="text-fog-dark">|</span>
           <span class="text-earth-dark font-medium"><%= current_user.name || current_user.email_address.split('@').first %></span>
           <%= button_to "Log out", session_path, method: :delete, class: "text-hills hover:text-earth" %>
         </div>

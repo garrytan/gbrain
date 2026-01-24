@@ -21,6 +21,29 @@
 
     <%= stylesheet_link_tag :app, "data-turbo-track": "reload" %>
     <%= javascript_importmap_tags %>
+
+    <!-- Twitter Embedded Tweets -->
+    <script async src="https://platform.twitter.com/widgets.js" charset="utf-8"></script>
+    <script>
+      // Re-render Twitter embeds after Turbo navigations
+      document.addEventListener('turbo:load', function() {
+        if (typeof twttr !== 'undefined' && twttr.widgets) {
+          twttr.widgets.load();
+        }
+      });
+      document.addEventListener('turbo:render', function() {
+        if (typeof twttr !== 'undefined' && twttr.widgets) {
+          twttr.widgets.load();
+        }
+      });
+    </script>
+    <style>
+      /* Homepage widget uses smaller 14px font */
+      .chat-message { font-size: 14px; line-height: 1.4; }
+      .chat-message p, .chat-message ul, .chat-message ol, .chat-message li { margin-top: 0.25rem; margin-bottom: 0.25rem; }
+      .chat-message > *:first-child { margin-top: 0; }
+      .chat-message > *:last-child { margin-bottom: 0; }
+    </style>
   </head>
 
   <body class="bg-white min-h-screen flex flex-col">
@@ -41,14 +64,17 @@
               <%= image_tag "logo.png", alt: "Garry's List", style: "height: 80px; width: auto;" %>
             <% end %>
             <div class="hidden sm:flex items-center gap-6">
-              <%= link_to "Blog", posts_path, class: "text-earth hover:text-earth-dark text-sm font-medium" %>
-              <%= link_to "Team", team_path, class: "text-earth hover:text-earth-dark text-sm font-medium" %>
               <% if authenticated? %>
-                <%= link_to "Chat", chat_path, class: "text-bridge hover:text-bridge-dark text-sm font-medium", data: { turbo: false } %>
+                <%= link_to "Feed", root_path, class: "text-earth hover:text-earth-dark text-sm font-medium" %>
+                <%= link_to "Chat", chat_path, class: "text-earth hover:text-earth-dark text-sm font-medium", data: { turbo: false } %>
               <% end %>
             </div>
           </div>
           <div class="flex items-center gap-4">
+            <div class="hidden sm:flex items-center gap-4">
+              <%= link_to "Blog", posts_path, class: "text-hills hover:text-earth text-sm" %>
+              <%= link_to "Team", team_path, class: "text-hills hover:text-earth text-sm" %>
+            </div>
             <% if authenticated? %>
               <% if current_user.admin? %>
                 <%= link_to "Admin", admin_root_path, class: "text-earth hover:text-earth-dark text-sm font-medium" %>
@@ -59,7 +85,7 @@
                   Verified
                 </span>
               <% else %>
-                <%= link_to "Get Verified", verification_path, class: "text-bridge hover:text-bridge-dark text-sm font-medium" %>
+                <%= link_to "Get Verified", verification_path, class: "text-earth hover:text-earth-dark text-sm font-medium" %>
               <% end %>
               <% if current_user.name.present? %>
                 <span class="text-fog-dark">|</span>

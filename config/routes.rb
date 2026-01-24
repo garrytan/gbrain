@@ -14,6 +14,9 @@ Rails.application.routes.draw do
   get "join", to: "pages#join"
   get "team", to: "team#index"
 
+  # Feed
+  post "feed/load_more", to: "feeds#load_more", as: :load_more_feed
+
   # Home chat (email capture + instant chat start)
   post "start-chat", to: "home_chat#start", as: :home_chat_start
   post "complete-signup", to: "home_chat#complete_signup", as: :complete_signup

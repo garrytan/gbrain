@@ -11,6 +11,14 @@ A 501(c)(4) civic engagement platform for the Bay Area and California. Garry's L
 - **Comments**: Verified members can comment on posts
 - **Admin Panel**: Manage users, posts, donation receipts, and team members
 
+### LLM-Powered Personalized Feed (v0.7.1)
+- **AI-Generated Feed**: Claude Haiku generates personalized feed items based on user's political profile
+- **Personalized Explainers**: 4-6 sentence explanations that reference user's specific memories and issue positions
+- **Content Matching**: Semantic search finds content matching user's interests (housing, public safety, business taxes, etc.)
+- **@garrytan Integration**: Always includes Garry's recent political tweets with context
+- **Smart Caching**: 1-hour per-user cache, automatically invalidated when profile/memories change
+- **Load More Pagination**: Turbo Stream-powered infinite scroll
+
 ### AI Chat Assistant (v0.7)
 - **Homepage Chat Widget**: Blurred chat preview with email/ZIP modal for instant onboarding
 - **Passwordless Start**: Users begin chatting with just email + ZIP code
