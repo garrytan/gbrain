@@ -30,7 +30,9 @@ Tracked tasks and future work for Garry's List.
 - [ ] Feed ranking algorithm
 
 ### X API Sync Improvements
-- [ ] **Sync parity with archive importer** - Update ongoing X API sync to capture media, download article images, run OCR, etc. (same as archive pipeline)
+- [x] **Sync parity with archive importer** - X API sync now captures tweet media, downloads article og:images, runs OCR (v0.7.3)
+- [x] **Repost handling** - Reposts create ContentSource for original tweet, establish relationship, score content
+- [ ] Backfill media for existing sources: `bin/rails content_sources:backfill_media`
 - [ ] Test with new tweets on @garrytan account
 
 ### Analytics & Reports

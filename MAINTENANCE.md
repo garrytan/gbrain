@@ -7,13 +7,22 @@ Operational tasks, troubleshooting, and ongoing maintenance. For initial setup, 
 ### X (Twitter) Sync
 ```bash
 bin/rails x:sync_all                    # Sync all active X accounts
-bin/rails x:sync[garrytan]              # Sync specific account
+bin/rails x:sync[garrytan]              # Sync specific account (Basic tier, last 7 days)
+bin/rails 'x:full_sync[garrytan,2026-01-01]'  # Pro tier full archive since date
+bin/rails 'x:cleanup_non_political[garrytan,2026-01-01]'  # Remove non-political tweets
 bin/rails x:list                        # List accounts with status
 bin/rails x:add[username,org_slug]      # Add new account to track
 bin/rails x:remove[username]            # Remove account
 bin/rails x:test                        # Test API connection
 bin/rails x:score_all                   # Score all unscored content
 ```
+
+**Pro tier features** (`x:full_sync`):
+- Full archive search (no 7-day limit)
+- Pagination (fetches all tweets, not just 100)
+- Politics filter (only imports civic/political content for @garrytan)
+- Media download + OCR
+- Repost handling (creates sources for original tweets)
 
 ### Publications Sync
 ```bash

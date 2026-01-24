@@ -70,13 +70,19 @@ class ContentBundleBuilder
                  ContentSource.in_conversation(root_source.conversation_id).count > 1
     has_quoted = root_source.child_content_sources.where(relationship_type: "quoted").exists? ||
                  root_source.parent_content_source&.relationship_type == "quoted"
+    has_reposted = root_source.child_content_sources.where(relationship_type: "reposted").exists? ||
+                   root_source.relationship_type == "reposted"
 
     if has_quoted && has_thread
       :quote_thread
+    elsif has_reposted && has_thread
+      :repost_thread
     elsif has_thread
       :thread
     elsif has_quoted
       :quote_thread
+    elsif has_reposted
+      :repost
     else
       :single
     end
@@ -96,9 +102,27 @@ class ContentBundleBuilder
       add_quoted_chain(root_source.parent_content_source, sources)
     end
 
+    # 2b. Add reposted content (what the root is reposting)
+    if root_source.relationship_type == "reposted" && root_source.parent_content_source
+      sources << [root_source.parent_content_source, :reposted]
+      # Also add the reposted tweet's thread if it has one
+      reposted = root_source.parent_content_source
+      if reposted.conversation_id.present?
+        thread_items = ContentSource.in_conversation(reposted.conversation_id)
+          .thread_ordered
+          .where.not(id: reposted.id)
+        thread_items.each { |item| sources << [item, :thread_item] }
+      end
+    end
+
     # 3. Add content that quotes the root
     root_source.child_content_sources.where(relationship_type: "quoted").each do |quoted|
       sources << [quoted, :quoted]
+    end
+
+    # 3b. Add content that reposts the root
+    root_source.child_content_sources.where(relationship_type: "reposted").each do |reposted|
+      sources << [reposted, :reposted]
     end
 
     # 4. Add thread items (same conversation)

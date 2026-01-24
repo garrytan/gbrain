@@ -27,6 +27,10 @@ class ThreadIngestionService
     quoted_count = process_quoted_tweets(tweet, primary_source, depth: 0)
     log "      Quoted tweets: #{quoted_count}" if quoted_count > 0
 
+    # 2b. Process reposts - create source for original tweet and link
+    repost_count = process_reposts(tweet, primary_source)
+    log "      Reposted tweets: #{repost_count}" if repost_count > 0
+
     # 3. If primary tweet is part of a thread, fetch the full thread
     if tweet["conversation_id"] && is_thread_starter_or_continuation?(tweet)
       thread_count = fetch_and_process_thread(tweet["conversation_id"], tweet["author_id"], primary_source)
@@ -63,6 +67,15 @@ class ThreadIngestionService
       # Update with thread info if needed
       update_thread_info(existing, tweet, role, parent)
       collect_urls_from_tweet(tweet, existing)
+
+      # Process media if missing (idempotent - skips if already has media)
+      if existing.content_media.empty? && tweet["_media_includes"]
+        ContentMediaProcessor.process(existing, context: {
+          x_api_media: tweet["_media_includes"],
+          tweet_data: tweet
+        }, verbose: @verbose)
+      end
+
       return existing
     end
 
@@ -107,6 +120,14 @@ class ThreadIngestionService
     # Ingest content
     ContentIngestionService.new(tweet_source).ingest
 
+    # Process media (download attachments, run OCR)
+    if tweet["_media_includes"]
+      ContentMediaProcessor.process(tweet_source, context: {
+        x_api_media: tweet["_media_includes"],
+        tweet_data: tweet
+      }, verbose: @verbose)
+    end
+
     # Score if it's Garry's original content
     if tweet_type == :original && author_username == "garrytan"
       AffinityScoreAgent.new(tweet_source).score!
@@ -120,6 +141,38 @@ class ThreadIngestionService
     Rails.logger.error "[ThreadIngestion] Failed to process tweet #{tweet_id}: #{e.message}"
     Rails.logger.error e.backtrace.first(5).join("\n")
     nil
+  end
+
+  def process_reposts(tweet, reposting_source)
+    repost_refs = tweet["referenced_tweets"]&.select { |r| r["type"] == "retweeted" }
+    return 0 if repost_refs.blank?
+
+    count = 0
+    repost_refs.each do |ref|
+      reposted_tweet = ref["tweet"]
+      next unless reposted_tweet
+
+      # Create ContentSource for the original tweet
+      reposted_source = process_single_tweet(reposted_tweet, role: :reposted, parent: reposting_source)
+      next unless reposted_source
+      count += 1
+
+      # Process the original tweet's thread if it has one
+      if reposted_tweet["conversation_id"]
+        author_id = reposted_tweet["author_id"]
+        fetch_and_process_thread(reposted_tweet["conversation_id"], author_id, reposted_source)
+      end
+
+      # Process any quotes within the reposted tweet
+      process_quoted_tweets(reposted_tweet, reposted_source, depth: 0)
+
+      # Score the original - a repost from Garry is an endorsement
+      reposted_author = reposted_tweet.dig("author", "username")
+      if reposted_author != "garrytan" && reposted_source.affinity_score.nil?
+        AffinityScoreAgent.new(reposted_source).score!
+      end
+    end
+    count
   end
 
   def process_quoted_tweets(tweet, parent_source, depth:)
@@ -217,6 +270,12 @@ class ThreadIngestionService
 
     if existing_source
       create_tweet_link(tweet_source, existing_source)
+
+      # Process og:image if missing (idempotent)
+      if existing_source.content_media.empty?
+        ContentMediaProcessor.process(existing_source, verbose: @verbose)
+      end
+
       return existing_source
     end
 
@@ -243,6 +302,10 @@ class ThreadIngestionService
       )
 
       ContentIngestionService.new(linked_source).ingest
+
+      # Download og:image and run OCR
+      ContentMediaProcessor.process(linked_source, verbose: @verbose)
+
       create_tweet_link(tweet_source, linked_source)
       AffinityScoreAgent.new(linked_source).score!
 

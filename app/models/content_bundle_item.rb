@@ -5,6 +5,7 @@ class ContentBundleItem < ApplicationRecord
   enum :role, {
     root: "root",
     quoted: "quoted",
+    reposted: "reposted",
     thread_item: "thread_item",
     linked_article: "linked_article"
   }

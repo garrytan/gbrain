@@ -6,7 +6,9 @@ class ContentBundle < ApplicationRecord
   enum :bundle_type, {
     single: "single",
     thread: "thread",
-    quote_thread: "quote_thread"
+    quote_thread: "quote_thread",
+    repost: "repost",
+    repost_thread: "repost_thread"
   }
 
   validates :bundle_type, presence: true
@@ -54,6 +56,6 @@ class ContentBundle < ApplicationRecord
 
   # Check if bundle has meaningful context beyond a single tweet
   def has_context?
-    thread? || quote_thread? || content_bundle_items.count > 1
+    thread? || quote_thread? || repost? || repost_thread? || content_bundle_items.count > 1
   end
 end

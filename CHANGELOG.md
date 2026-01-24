@@ -4,6 +4,51 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.7.3] - 2026-01-24
+
+### Added
+
+#### X API Sync Parity with Archive Import
+- **Pro tier full archive search**: `search_user_tweets` method fetches ALL tweets (not just 100) using `tweets/search/all` endpoint with pagination
+- **Politics filter for X API sync**: `x:full_sync` applies PoliticsFilterService to @garrytan tweets, only imports political/civic content
+- **Media processing for X API sync**: ThreadIngestionService now calls ContentMediaProcessor for tweet media + OCR
+- **Repost handling**: Creates ContentSource for original tweet and establishes parent/child relationship
+- **New bundle types**: `repost` and `repost_thread` for content that reposts other tweets
+- **New bundle item role**: `reposted` for the original tweet being reposted
+
+#### ContentMediaProcessor (Unified Media Service)
+- **Single service for all media**: Handles tweet attachments (archive + X API) and article og:images
+- **S3 upload**: Downloads media and uploads to garryslist-public bucket
+- **OCR integration**: Automatically queues images for text extraction via Claude Vision
+- **Context-aware**: Accepts context hash for archive paths OR X API media includes
+
+#### New Rake Tasks
+- `x:full_sync[username,since_date,skip_filter]` - Pro tier full archive sync with politics filter
+- `x:cleanup_non_political[username,since_date]` - Remove non-political tweets from database
+- `x:score_all` - Score all unscored content sources with AffinityScoreAgent
+- `content_sources:backfill_media` - Add media to tweets missing it
+- `content_sources:refetch_tweet_media[username,since_date]` - Re-fetch media via X API
+- `content_sources:integrity_check[username,since_date]` - Check for missing media/bundles
+
+### Changed
+- **XApiService**: Added MEDIA_FIELDS constant, all endpoints now request media expansions
+- **ThreadIngestionService**: Processes media for new AND existing tweets, handles reposts
+- **ContentBundle enum**: Added `repost`, `repost_thread` bundle types
+- **ContentBundleItem enum**: Added `reposted` role
+- **ContentBundleBuilder**: Detects reposts and builds appropriate bundle types
+
+### Architecture Decisions
+
+#### Unified Media Processing
+- **Decision**: Single ContentMediaProcessor handles all media (tweet attachments from archive OR X API, article og:images, OCR)
+- **Rationale**: Eliminates duplicate code between archive import and X API sync pipelines
+- **Benefit**: X API sync now has full parity with archive import for media handling
+
+#### Politics Filter for X API Sync
+- **Decision**: Apply same PoliticsFilterService to X API sync as archive import
+- **Rationale**: Only @garrytan's political/civic tweets should be in the system
+- **Implementation**: Filter runs before ingestion in x:full_sync, cleanup task removes existing non-political tweets
+
 ## [0.7.2] - 2026-01-24
 
 ### Added

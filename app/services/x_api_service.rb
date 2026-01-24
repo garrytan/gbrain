@@ -30,6 +30,17 @@ class XApiService
     public_metrics
   ].freeze
 
+  MEDIA_FIELDS = %w[
+    media_key
+    type
+    url
+    preview_image_url
+    width
+    height
+    alt_text
+    variants
+  ].freeze
+
   class ApiError < StandardError
     attr_reader :response
 
@@ -55,7 +66,71 @@ class XApiService
     response["data"]
   end
 
-  # Fetch recent tweets from a user's timeline
+  # Full archive search (Pro tier) - fetch all tweets from a user within a date range
+  # Returns tweets in reverse chronological order (newest first)
+  # Handles pagination automatically, yielding batches of tweets
+  def search_user_tweets(username:, start_time: nil, end_time: nil, max_tweets: nil)
+    all_tweets = []
+    next_token = nil
+    batch_count = 0
+
+    loop do
+      batch_count += 1
+      Rails.logger.info "[XApiService] Fetching batch #{batch_count}..."
+
+      uri = URI("#{BASE_URL}/tweets/search/all")
+
+      query = "from:#{username} -is:retweet"
+
+      params = {
+        "query" => query,
+        "max_results" => 100,  # Max per request
+        "tweet.fields" => TWEET_FIELDS.join(","),
+        "expansions" => TWEET_EXPANSIONS.join(","),
+        "user.fields" => USER_FIELDS.join(","),
+        "media.fields" => MEDIA_FIELDS.join(","),
+        "sort_order" => "recency"
+      }
+
+      # Date filters (ISO 8601 format)
+      # Note: end_time must be at least 10 seconds before request time
+      params["start_time"] = start_time.iso8601 if start_time
+      if end_time
+        params["end_time"] = (end_time - 30.seconds).iso8601
+      end
+      params["next_token"] = next_token if next_token
+
+      uri.query = URI.encode_www_form(params)
+
+      response = make_request(uri)
+      tweets = response["data"] || []
+      includes = response["includes"] || {}
+
+      break if tweets.empty?
+
+      # Enrich tweets with expanded data
+      enriched = tweets.map { |tweet| enrich_tweet(tweet, includes) }
+      all_tweets.concat(enriched)
+
+      # Check if we've hit the max
+      if max_tweets && all_tweets.length >= max_tweets
+        all_tweets = all_tweets.first(max_tweets)
+        break
+      end
+
+      # Check for more pages
+      next_token = response.dig("meta", "next_token")
+      break unless next_token
+
+      # Rate limit protection
+      sleep(1)
+    end
+
+    Rails.logger.info "[XApiService] Fetched #{all_tweets.length} tweets total"
+    all_tweets
+  end
+
+  # Fetch recent tweets from a user's timeline (Basic tier, last 7 days only)
   def fetch_user_tweets(username: nil, user_id: nil, max_results: 100, since_id: nil)
     raise ArgumentError, "Must provide username or user_id" if username.blank? && user_id.blank?
 
@@ -72,7 +147,8 @@ class XApiService
       "max_results" => [max_results, 100].min,  # API max is 100
       "tweet.fields" => TWEET_FIELDS.join(","),
       "expansions" => TWEET_EXPANSIONS.join(","),
-      "user.fields" => USER_FIELDS.join(",")
+      "user.fields" => USER_FIELDS.join(","),
+      "media.fields" => MEDIA_FIELDS.join(",")
     }
     params["since_id"] = since_id if since_id.present?
 
@@ -82,7 +158,7 @@ class XApiService
     tweets = response["data"] || []
     includes = response["includes"] || {}
 
-    # Enrich tweets with expanded data
+    # Enrich tweets with expanded data (including media)
     tweets.map { |tweet| enrich_tweet(tweet, includes) }
   end
 
@@ -92,7 +168,8 @@ class XApiService
     uri.query = URI.encode_www_form(
       "tweet.fields" => TWEET_FIELDS.join(","),
       "expansions" => TWEET_EXPANSIONS.join(","),
-      "user.fields" => USER_FIELDS.join(",")
+      "user.fields" => USER_FIELDS.join(","),
+      "media.fields" => MEDIA_FIELDS.join(",")
     )
 
     response = make_request(uri)
@@ -142,6 +219,7 @@ class XApiService
       "tweet.fields" => TWEET_FIELDS.join(","),
       "expansions" => TWEET_EXPANSIONS.join(","),
       "user.fields" => USER_FIELDS.join(","),
+      "media.fields" => MEDIA_FIELDS.join(","),
       "sort_order" => "recency"
     }
 
@@ -168,7 +246,8 @@ class XApiService
       "ids" => tweet_ids.join(","),
       "tweet.fields" => TWEET_FIELDS.join(","),
       "expansions" => TWEET_EXPANSIONS.join(","),
-      "user.fields" => USER_FIELDS.join(",")
+      "user.fields" => USER_FIELDS.join(","),
+      "media.fields" => MEDIA_FIELDS.join(",")
     )
 
     response = make_request(uri)
@@ -235,6 +314,11 @@ class XApiService
           end
         end
       end
+    end
+
+    # Add media data - attach the full includes for downstream processing
+    if includes["media"]&.any?
+      tweet["_media_includes"] = includes["media"]
     end
 
     tweet

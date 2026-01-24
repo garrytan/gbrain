@@ -35,10 +35,12 @@ Garry's List is a 501(c)(4) civic engagement platform for the Bay Area and Calif
 - Custom registration flow (RegistrationsController)
 
 ### Key Services
-- `XApiService` - Twitter API v2 client (fetch_user_tweets, fetch_thread, extract_urls)
-- `ThreadIngestionService` - Full context tweet ingestion (threads, quotes, URL crawling)
-- `ContentBundleBuilder` - Assembles bundles from related tweets
+- `XApiService` - Twitter API v2 client (fetch_user_tweets, fetch_thread, search_user_tweets for Pro tier)
+- `ThreadIngestionService` - Full context tweet ingestion (threads, quotes, reposts, URL crawling, media)
+- `ContentMediaProcessor` - Unified media handling (tweet attachments, article og:images, OCR)
+- `ContentBundleBuilder` - Assembles bundles from related tweets (threads, quotes, reposts)
 - `ContentBundleFormatter` - Generates structured markdown for AI
+- `PoliticsFilterService` - LLM classification for political/civic content
 - `FirecrawlService` - Web scraping via Firecrawl API
 - `AffinityScoreAgent` - LLM-based content scoring (-100 to +100)
 
