@@ -6,204 +6,270 @@ Garry's List is a 501(c)(4) civic engagement platform centered around Garry Tan'
 
 ### What We Built (v0.7.1)
 
-We implemented an LLM-powered personalized feed using Claude Haiku. The `FeedGeneratorAgent` makes tool calls to fetch Garry's tweets, search content, and get user profiles, then generates personalized "explainer" paragraphs for each feed item that reference the user's specific memories and issue positions.
+We implemented an LLM-powered personalized feed using Claude Haiku. The `FeedGeneratorAgent` makes tool calls to fetch Garry's tweets, search content, and get user profiles, then generates personalized "explainer" paragraphs for each feed item.
 
 ### Why It Failed
 
-- **Latency**: Feed loads need to return in <200ms. Haiku API calls take 500-2000ms minimum, even with caching.
-- **Cost**: LLM generation per-user doesn't scale. At 10K users with 1-hour cache TTL, we'd be making thousands of Haiku calls per day.
-- **Complexity**: Cache invalidation on profile changes, cold start latency, unpredictable generation quality.
+- **Latency**: Feed loads need to return in <200ms. Haiku API calls take 500-2000ms minimum.
+- **Cost**: LLM generation per-user doesn't scale.
+- **Complexity**: Cache invalidation, cold start latency, unpredictable quality.
 
 ### The New Approach
 
-Replace LLM-generated feeds with a **channel subscription model**:
-
-1. Garry's tweets are classified into **issue channels** derived from his ontology
-2. Users are subscribed to all channels by default (full firehose of Garry's voice)
-3. **User's memories and political profile drive subscriptions** - when we learn something new about them, an LLM evaluates their full context and recalculates channel weights
-4. Feed generation becomes a simple weighted query - no LLM in the hot path
-5. New issue channels **emerge organically** from Garry's tweets via weekly clustering
-6. **Async personalization**: After feed loads, one LLM call generates annotations for high-relevance items (appears in 1-3 seconds)
+1. **ContentBundle → Post pipeline**: When @garrytan posts political content, we create a ContentBundle and auto-generate a Post (TLDR + CTA + explainer) using Opus 4.5
+2. **Admin approval flow**: Generated Posts are drafts that admin reviews/edits/approves
+3. **Channel-based subscriptions**: Posts inherit issue channel classifications; users subscribe to channels
+4. **Simple filtered feeds**: No denormalization - just filtered queries based on user's channel subscriptions
+5. **Async personalization**: After feed loads, one LLM call adds relevant annotations
 
 ---
 
-## Existing User Context Models
+## Architecture Overview
 
-The system already captures rich user context through two models:
+```
+@garrytan political tweet
+        ↓
+ContentBundle created (thread, quotes, linked articles)
+        ↓
+Opus 4.5 generates Post (draft)
+  - TLDR (1-2 sentences)
+  - Call to Action (if applicable)
+  - Explainer (full breakdown)
+        ↓
+Admin reviews in /admin/posts
+  - Edit content
+  - Adjust classifications
+  - Approve → status: published
+        ↓
+Post appears in feeds
+  - Default feed: all published posts, reverse chrono
+  - User feed: filtered by channel subscriptions
+        ↓
+Async personalization (1-3s)
+  - LLM generates annotations using user's memories/profile
+  - "Your supervisor voted against this" / "You mentioned caring about this"
+```
+
+---
+
+## Existing Models (Reference)
+
+### ContentBundle
+
+Groups related content for AI consumption:
+
+```ruby
+class ContentBundle < ApplicationRecord
+  # bundle_type: single, thread, quote_thread
+  # formatted_context: Pre-rendered markdown for AI
+
+  belongs_to :root_content_source, class_name: "ContentSource"
+  has_many :content_bundle_items
+  has_many :content_sources, through: :content_bundle_items
+end
+```
 
 ### UserMemory
 
-Stores discrete memories about users learned through chat:
+Discrete memories learned through chat:
 
 ```ruby
 class UserMemory < ApplicationRecord
   MEMORY_TYPES = %w[insight preference fact correction]
   CATEGORIES = %w[issue politician group personal behavior]
 
-  # Fields: content, memory_type, category, confidence (0-100)
-  # Has embeddings for similarity search
-  # Tracks reinforcement and superseding
+  # content, memory_type, category, confidence (0-100)
 end
 ```
-
-**Examples:**
-- `[issue/preference]` "Strongly opposes the CEO tax, calls it anti-business"
-- `[politician/insight]` "Admires Matt Mahan's approach to homelessness"
-- `[personal/fact]` "Works in tech, lives in the Mission"
-- `[group/preference]` "Supports GrowSF but skeptical of YIMBY Action"
 
 ### UserPoliticalProfile
 
-Structured political profile with typed fields:
+Structured political profile:
 
 ```ruby
 class UserPoliticalProfile < ApplicationRecord
-  # political_origin_story: text - What got them into politics
-  # garrys_list_motivation: text - Why they're here
-  # political_goals: text - Vote smart vs get involved
-  # issue_positions: jsonb - [{issue, stance, reasoning, confidence}]
-  # admired_politicians: jsonb - [{name, reasons, confidence}]
-  # disliked_politicians: jsonb - [{name, reasons, confidence}]
-  # completeness_score: integer (0-100)
+  # political_origin_story, garrys_list_motivation, political_goals
+  # issue_positions: jsonb [{issue, stance, reasoning, confidence}]
+  # admired_politicians: jsonb [{name, reasons, confidence}]
+  # disliked_politicians: jsonb [{name, reasons, confidence}]
 end
 ```
-
-**These models are the source of truth for personalization.** Channel subscriptions should be derived from them, not managed separately.
 
 ---
 
-## 1. Ontology Bootstrap
+## 1. Post Model Enhancement
 
 ### Context
 
-We need to establish the initial set of **issue channels** - the categories of political topics Garry talks about. This is derived from Garry's X archive (being ingested separately). Examples: housing/YIMBY, business taxes, public safety, schools, homelessness, downtown revitalization, state politics, etc.
+The existing `Post` model handles blog content. We enhance it to:
+- Link to a source `ContentBundle`
+- Store structured content (TLDR, CTA, explainer) as JSON
+- Have its own channel classifications (inherited from ContentBundle, then editable)
 
-### Implementation
-
-**Step 1: Extract candidate issues from Garry's political tweets**
-
-- Run an LLM pass to extract issue tags from each tweet (batched)
-- Prompt: "What political issue(s) does this tweet discuss? Return as tags."
-
-**Step 2: Cluster and deduplicate**
-
-- Aggregate all extracted tags, count frequency
-- Use LLM to merge synonyms/related tags:
-  - "CEO tax", "business taxes", "Prop M" → `business_taxes`
-  - "housing", "YIMBY", "building permits" → `housing`
-  - "crime", "police", "public safety", "DA" → `public_safety`
-
-**Step 3: Create canonical channels**
-
-- Aim for 15-25 channels (not too granular, not too broad)
-- Each channel gets:
-  - `name`: machine-readable slug (e.g., `business_taxes`)
-  - `display_name`: human-readable (e.g., "Business Taxes & Prop M")
-  - `description`: 1-2 sentence explanation
-  - `keywords`: array of related terms for matching
-  - `embedding`: vector embedding for similarity matching
-
-### Model
+### Migration
 
 ```ruby
-class IssueChannel < ApplicationRecord
-  # name: string (slug, unique)
-  # display_name: string
-  # description: text
-  # keywords: jsonb (array of strings)
-  # embedding: vector (1536 dimensions)
-  # is_active: boolean (default true)
-  # tweet_count: integer (counter cache)
+class EnhancePostsForFeed < ActiveRecord::Migration[7.1]
+  def change
+    add_reference :posts, :content_bundle, foreign_key: true, null: true
 
-  has_many :content_classifications
-  has_many :content_sources, through: :content_classifications
-  has_many :user_channel_subscriptions
+    add_column :posts, :structured_content, :jsonb, default: {}, null: false
+    # Structure:
+    # {
+    #   "tldr": "One-two sentence summary",
+    #   "call_to_action": {
+    #     "type": "email|attend|sign|call|share",
+    #     "text": "Email your supervisor",
+    #     "url": "mailto:...",
+    #     "deadline": "2024-02-01"
+    #   },
+    #   "explainer": "Full markdown breakdown..."
+    # }
+
+    add_column :posts, :generation_status, :string, default: "manual", null: false
+    # Values: manual (old posts), generating, generated, edited, failed
+
+    add_column :posts, :generated_at, :datetime
+    add_column :posts, :approved_at, :datetime
+    add_column :posts, :approved_by_id, :bigint
+
+    add_index :posts, :content_bundle_id
+    add_index :posts, :generation_status
+    add_index :posts, [:status, :published_at]  # For feed queries
+  end
 end
 ```
 
-### Output
-
-- 15-25 `IssueChannel` records representing Garry's political ontology
-- Ready for tweet classification
-
----
-
-## 2. Content Classification
-
-### Context
-
-Every Garry tweet needs to be classified into one or more issue channels with a confidence score. This enables feed filtering and powers the subscription system.
-
-### Model
+### Model Updates
 
 ```ruby
-class ContentClassification < ApplicationRecord
-  # content_source_id: bigint
-  # issue_channel_id: bigint
-  # confidence: float (0.0 - 1.0)
-  # classified_at: datetime
-  # classification_method: string ("llm", "embedding_similarity", "keyword_match")
+class Post < ApplicationRecord
+  belongs_to :content_bundle, optional: true  # Optional for legacy posts
+  belongs_to :approved_by, class_name: "User", optional: true
 
-  belongs_to :content_source
-  belongs_to :issue_channel
+  has_many :post_classifications, dependent: :destroy
+  has_many :issue_channels, through: :post_classifications
 
-  scope :high_confidence, -> { where("confidence >= 0.7") }
-  scope :orphaned, -> { where("confidence < 0.6") }
-end
-```
+  enum :generation_status, {
+    manual: "manual",           # Legacy posts, manually created
+    generating: "generating",   # Opus currently generating
+    generated: "generated",     # Generated, awaiting review
+    edited: "edited",           # Admin has edited the generated content
+    failed: "failed"            # Generation failed
+  }, prefix: true
 
-### Classification Service
+  scope :pending_review, -> { where(generation_status: [:generated, :edited], status: :draft) }
+  scope :feed_published, -> { published.order(published_at: :desc) }
 
-```ruby
-class TweetClassifierService
-  CONFIDENCE_THRESHOLD = 0.7
-  ORPHAN_THRESHOLD = 0.6
+  # Structured content accessors
+  def tldr
+    structured_content["tldr"]
+  end
 
-  def classify(content_source)
-    # Generate embedding for tweet content
-    tweet_embedding = EmbeddingService.embed(content_source.content)
+  def call_to_action
+    structured_content["call_to_action"]
+  end
 
-    # Compare against all active channel embeddings
-    IssueChannel.active.find_each do |channel|
-      similarity = cosine_similarity(tweet_embedding, channel.embedding)
+  def explainer
+    structured_content["explainer"]
+  end
 
-      if similarity >= CONFIDENCE_THRESHOLD
-        ContentClassification.create!(
-          content_source: content_source,
-          issue_channel: channel,
-          confidence: similarity,
-          classification_method: "embedding_similarity"
-        )
-      end
-    end
+  def has_call_to_action?
+    call_to_action.present? && call_to_action["text"].present?
+  end
 
-    # Flag as orphan if no classifications above threshold
-    if content_source.content_classifications.empty?
-      content_source.update!(needs_ontology_review: true)
+  # Copy classifications from ContentBundle on first save
+  after_create :inherit_classifications, if: :content_bundle
+
+  private
+
+  def inherit_classifications
+    content_bundle.content_classifications.find_each do |cc|
+      post_classifications.create!(
+        issue_channel: cc.issue_channel,
+        confidence: cc.confidence,
+        inherited: true
+      )
     end
   end
 end
 ```
 
-### On Ingest
+### PostClassification Model
 
-- Run classification automatically for new Garry tweets
-- Tweets with no classification above 0.6 are flagged as orphans for ontology evolution
+```ruby
+class PostClassification < ApplicationRecord
+  # post_id: bigint
+  # issue_channel_id: bigint
+  # confidence: float (0.0 - 1.0)
+  # inherited: boolean (true if copied from ContentBundle)
+
+  belongs_to :post
+  belongs_to :issue_channel
+
+  scope :high_confidence, -> { where("confidence >= 0.7") }
+end
+```
 
 ---
 
-## 3. User Channel Subscriptions (Memory & Profile Driven)
+## 2. IssueChannel Model
 
 ### Context
 
-This is the critical integration point. User channel subscriptions are **derived from their memories and political profile**, not managed as a separate data structure.
+Issue channels represent the political topics in Garry's ontology. They're bootstrapped from his tweet archive and evolve over time.
 
-When anything changes about what we know about a user:
-- New memory saved
-- Memory reinforced or superseded
-- Political profile updated (issue position, politician, etc.)
+### Model
 
-...we trigger an **LLM evaluation** that recalculates their channel weights based on their full context.
+```ruby
+class IssueChannel < ApplicationRecord
+  # name: string (slug, unique) - e.g., "business_taxes"
+  # display_name: string - e.g., "Business Taxes & Prop M"
+  # description: text
+  # keywords: jsonb (array of strings for matching)
+  # embedding: vector (1536 dimensions)
+  # is_active: boolean (default true)
+  # position: integer (for ordering in UI)
+
+  has_many :content_classifications
+  has_many :post_classifications
+  has_many :user_channel_subscriptions
+
+  scope :active, -> { where(is_active: true) }
+  scope :ordered, -> { order(position: :asc, display_name: :asc) }
+end
+```
+
+### Migration
+
+```ruby
+class CreateIssueChannels < ActiveRecord::Migration[7.1]
+  def change
+    create_table :issue_channels do |t|
+      t.string :name, null: false
+      t.string :display_name, null: false
+      t.text :description
+      t.jsonb :keywords, default: [], null: false
+      t.vector :embedding, limit: 1536
+      t.boolean :is_active, default: true, null: false
+      t.integer :position, default: 0, null: false
+
+      t.timestamps
+    end
+
+    add_index :issue_channels, :name, unique: true
+    add_index :issue_channels, :is_active
+  end
+end
+```
+
+---
+
+## 3. User Channel Subscriptions
+
+### Context
+
+Users subscribe to channels with weights. Subscriptions are derived from their memories and political profile via LLM evaluation.
 
 ### Model
 
@@ -211,48 +277,93 @@ When anything changes about what we know about a user:
 class UserChannelSubscription < ApplicationRecord
   # user_id: bigint
   # issue_channel_id: bigint
-  # weight: float (default 1.0)
+  # weight: float
   #   - 0.0 = muted (never show)
   #   - 0.5 = reduced
   #   - 1.0 = normal (default)
-  #   - 2.0 = boosted (show prominently)
+  #   - 2.0 = boosted
   # derived_from: string ("default", "llm_evaluation", "explicit_feedback")
-  # reasoning: text (LLM's explanation for this weight)
+  # reasoning: text (LLM's explanation)
   # evaluated_at: datetime
 
   belongs_to :user
   belongs_to :issue_channel
 
+  scope :muted, -> { where(weight: 0.0) }
   scope :boosted, -> { where("weight > 1.0") }
-  scope :muted, -> { where("weight = 0.0") }
   scope :active, -> { where("weight > 0.0") }
+
+  def muted?
+    weight == 0.0
+  end
+
+  def boosted?
+    weight > 1.0
+  end
 end
 ```
 
-### Subscription Evaluation Service
+### User Model Additions
 
-This is the core logic that translates user context into channel weights:
+```ruby
+class User < ApplicationRecord
+  has_many :user_channel_subscriptions, dependent: :destroy
+  has_many :subscribed_channels, through: :user_channel_subscriptions, source: :issue_channel
+
+  after_create :create_default_subscriptions
+
+  def muted_channel_ids
+    user_channel_subscriptions.muted.pluck(:issue_channel_id)
+  end
+
+  def boosted_channel_ids
+    user_channel_subscriptions.boosted.pluck(:issue_channel_id)
+  end
+
+  def subscription_for(channel)
+    user_channel_subscriptions.find_by(issue_channel: channel)
+  end
+
+  private
+
+  def create_default_subscriptions
+    IssueChannel.active.find_each do |channel|
+      user_channel_subscriptions.create!(
+        issue_channel: channel,
+        weight: 1.0,
+        derived_from: "default",
+        reasoning: "Default subscription for new user"
+      )
+    end
+  end
+end
+```
+
+---
+
+## 4. Subscription Evaluation Service
+
+### Context
+
+When user context changes (new memory, profile update), we re-evaluate their channel subscriptions using an LLM.
+
+### Implementation
 
 ```ruby
 class SubscriptionEvaluationService
   def initialize(user)
     @user = user
     @profile = user.political_profile
-    @memories = user.memories.active.high_confidence
+    @memories = user.memories.where(superseded: false).where("confidence >= 50")
   end
 
   def evaluate!
-    # Build context for LLM
     context = build_user_context
     channels = IssueChannel.active.pluck(:id, :name, :display_name, :description)
 
-    # Ask LLM to evaluate channel relevance
     response = evaluate_with_llm(context, channels)
-
-    # Update subscriptions based on LLM response
     apply_weights(response[:channel_weights])
 
-    # Log the evaluation
     @user.update!(subscriptions_evaluated_at: Time.current)
   end
 
@@ -260,32 +371,65 @@ class SubscriptionEvaluationService
 
   def build_user_context
     {
-      # From UserPoliticalProfile
       origin_story: @profile&.political_origin_story,
       motivation: @profile&.garrys_list_motivation,
       goals: @profile&.political_goals,
       issue_positions: @profile&.issue_positions || [],
       admired_politicians: @profile&.admired_politicians || [],
       disliked_politicians: @profile&.disliked_politicians || [],
-
-      # From UserMemory
-      memories: @memories.map do |m|
-        {
-          content: m.content,
-          category: m.category,
-          type: m.memory_type,
-          confidence: m.confidence
-        }
-      end,
-
-      # Location context
+      memories: @memories.map { |m|
+        { content: m.content, category: m.category, type: m.memory_type, confidence: m.confidence }
+      },
       address: @user.full_address,
       districts: @user.districts
     }
   end
 
   def evaluate_with_llm(context, channels)
-    prompt = build_evaluation_prompt(context, channels)
+    prompt = <<~PROMPT
+      Evaluate this user's interest in political issue channels.
+
+      ## User Context
+
+      **Political Origin Story:** #{context[:origin_story] || "Unknown"}
+      **Why They Joined:** #{context[:motivation] || "Unknown"}
+      **Goals:** #{context[:goals] || "Unknown"}
+
+      **Issue Positions:**
+      #{context[:issue_positions].map { |p| "- #{p['issue']}: #{p['stance']} (#{p['confidence']}% confident)" }.join("\n")}
+
+      **Politicians They Admire:**
+      #{context[:admired_politicians].map { |p| "- #{p['name']}: #{p['reasons']}" }.join("\n")}
+
+      **Politicians They Dislike:**
+      #{context[:disliked_politicians].map { |p| "- #{p['name']}: #{p['reasons']}" }.join("\n")}
+
+      **Memories:**
+      #{context[:memories].map { |m| "- [#{m[:category]}] #{m[:content]}" }.join("\n")}
+
+      **Location:** #{context[:address] || "Unknown"}
+      **Districts:** #{context[:districts]&.join(", ") || "Unknown"}
+
+      ## Available Channels
+
+      #{channels.map { |id, name, display, desc| "- ID #{id}: #{display} (#{name}) - #{desc}" }.join("\n")}
+
+      ## Task
+
+      Assign weights based on their expressed interests:
+      - 2.0 = BOOST: Strong interest, core to their political identity
+      - 1.0 = NORMAL: No strong signal
+      - 0.5 = REDUCE: Less interested
+      - 0.0 = MUTE: Explicitly disinterested or conflicts with values
+
+      Return JSON only:
+      {
+        "channel_weights": [
+          {"channel_id": 1, "weight": 2.0, "reasoning": "User opposes CEO tax"},
+          {"channel_id": 2, "weight": 1.0, "reasoning": "No strong signal"}
+        ]
+      }
+    PROMPT
 
     response = Anthropic::Client.new.messages.create(
       model: "claude-3-5-haiku-20241022",
@@ -293,80 +437,18 @@ class SubscriptionEvaluationService
       messages: [{ role: "user", content: prompt }]
     )
 
-    parse_evaluation_response(response)
-  end
-
-  def build_evaluation_prompt(context, channels)
-    <<~PROMPT
-      You are evaluating a user's interest in political issue channels for a personalized feed.
-
-      ## User Context
-
-      **Political Origin Story:**
-      #{context[:origin_story] || "Unknown"}
-
-      **Why They Joined:**
-      #{context[:motivation] || "Unknown"}
-
-      **Goals:**
-      #{context[:goals] || "Unknown"}
-
-      **Issue Positions:**
-      #{format_issue_positions(context[:issue_positions])}
-
-      **Politicians They Admire:**
-      #{format_politicians(context[:admired_politicians])}
-
-      **Politicians They Dislike:**
-      #{format_politicians(context[:disliked_politicians])}
-
-      **Memories/Insights:**
-      #{format_memories(context[:memories])}
-
-      **Location:**
-      #{context[:address] || "Unknown"}
-      Districts: #{context[:districts]&.join(", ") || "Unknown"}
-
-      ## Available Channels
-
-      #{format_channels(channels)}
-
-      ## Task
-
-      Based on this user's context, assign a weight to each channel:
-      - 2.0 = BOOST: User has expressed strong interest, this is core to their political identity
-      - 1.0 = NORMAL: Default, no strong signal either way
-      - 0.5 = REDUCE: User seems less interested, but don't hide entirely
-      - 0.0 = MUTE: User has explicitly expressed disinterest or this conflicts with their values
-
-      Consider:
-      - Their stated issue positions (strongest signal)
-      - Politicians they follow/admire often indicate issue interests
-      - Their origin story and goals reveal underlying motivations
-      - Memories categorized as "issue" are direct signals
-      - Location affects relevance of local vs state issues
-
-      Return JSON only:
-      {
-        "channel_weights": [
-          {"channel_id": 1, "weight": 2.0, "reasoning": "User explicitly mentioned caring about housing"},
-          {"channel_id": 2, "weight": 1.0, "reasoning": "No strong signal"},
-          {"channel_id": 3, "weight": 0.0, "reasoning": "User said they don't care about state politics"}
-        ]
-      }
-    PROMPT
+    JSON.parse(response.content.first.text, symbolize_names: true)
   end
 
   def apply_weights(channel_weights)
     channel_weights.each do |cw|
-      subscription = UserChannelSubscription.find_or_initialize_by(
-        user: @user,
-        issue_channel_id: cw["channel_id"]
+      subscription = @user.user_channel_subscriptions.find_or_initialize_by(
+        issue_channel_id: cw[:channel_id]
       )
 
       subscription.update!(
-        weight: cw["weight"],
-        reasoning: cw["reasoning"],
+        weight: cw[:weight],
+        reasoning: cw[:reasoning],
         derived_from: "llm_evaluation",
         evaluated_at: Time.current
       )
@@ -377,8 +459,6 @@ end
 
 ### Triggering Evaluation
 
-Evaluation happens when user context changes. Add callbacks to the source models:
-
 ```ruby
 # In UserMemory
 class UserMemory < ApplicationRecord
@@ -387,8 +467,7 @@ class UserMemory < ApplicationRecord
   private
 
   def trigger_subscription_evaluation
-    return if superseded? # Don't re-evaluate for old memories
-
+    return if superseded?
     EvaluateUserSubscriptionsJob.perform_later(user_id)
   end
 end
@@ -403,160 +482,282 @@ class UserPoliticalProfile < ApplicationRecord
     EvaluateUserSubscriptionsJob.perform_later(user_id)
   end
 end
-```
 
-### Debouncing
-
-Multiple rapid changes shouldn't trigger multiple evaluations:
-
-```ruby
+# Job with debouncing
 class EvaluateUserSubscriptionsJob < ApplicationJob
   queue_as :default
 
-  # Debounce: only run if no evaluation in last 5 minutes
   def perform(user_id)
     user = User.find(user_id)
 
-    # Skip if recently evaluated
-    if user.subscriptions_evaluated_at && user.subscriptions_evaluated_at > 5.minutes.ago
-      Rails.logger.info("[SubscriptionEval] Skipping user #{user_id}, recently evaluated")
-      return
-    end
+    # Skip if evaluated in last 5 minutes
+    return if user.subscriptions_evaluated_at&.> 5.minutes.ago
 
     SubscriptionEvaluationService.new(user).evaluate!
   end
 end
 ```
 
-### Default Subscriptions for New Users
-
-Users without any context get all channels at weight 1.0:
-
-```ruby
-# In User model
-after_create :create_default_subscriptions
-
-private
-
-def create_default_subscriptions
-  IssueChannel.active.find_each do |channel|
-    user_channel_subscriptions.create!(
-      issue_channel: channel,
-      weight: 1.0,
-      derived_from: "default",
-      reasoning: "Default subscription for new user"
-    )
-  end
-end
-```
-
 ---
 
-## 4. Feed Generation (No LLM in Hot Path)
+## 5. Post Generation Pipeline
 
 ### Context
 
-Feed generation must be <200ms with no LLM calls. We use the pre-computed channel weights to score and rank tweets.
+When a new @garrytan political tweet is ingested, we create a ContentBundle and auto-generate a Post using Opus 4.5.
 
-### Scoring Algorithm
-
-```ruby
-def compute_score(tweet)
-  classifications = tweet.content_classifications
-  return 1.0 if classifications.empty? # Unclassified tweets show at default weight
-
-  weights = classifications.map do |c|
-    @subscriptions[c.issue_channel_id]&.weight || 1.0
-  end
-
-  # Mute is absolute - if ANY channel is muted, hide the tweet entirely
-  return 0.0 if weights.any?(&:zero?)
-
-  # Otherwise boost wins - show prominently if any channel is boosted
-  weights.max
-end
-```
-
-**Rationale:** If someone muted `business_taxes`, they don't want to see CEO tax tweets even if also tagged `housing`. Muting is respected absolutely. But if any channel is boosted, the tweet surfaces prominently.
-
-### Feed Service
+### Generation Service
 
 ```ruby
-class FeedService
-  def initialize(user)
-    @user = user
-    @subscriptions = user.user_channel_subscriptions
-                         .includes(:issue_channel)
-                         .index_by(&:issue_channel_id)
+class PostGenerationService
+  OPUS_MODEL = "claude-opus-4-5-20251101"
+
+  def initialize(content_bundle)
+    @bundle = content_bundle
   end
 
-  def generate(limit: 20, offset: 0)
-    tweets = ContentSource.garry_tweets
-                          .where("published_at > ?", 30.days.ago)
-                          .includes(:content_classifications)
+  def generate!
+    # Create draft post
+    post = Post.create!(
+      content_bundle: @bundle,
+      author: User.garry_tan,
+      title: "Draft: #{@bundle.root_content_source.content.truncate(50)}",
+      status: :draft,
+      generation_status: :generating,
+      visibility: :public
+    )
 
-    scored_tweets = tweets.map do |tweet|
-      score = compute_score(tweet)
-      { tweet: tweet, score: score }
+    begin
+      structured = generate_with_opus
+
+      post.update!(
+        title: structured[:title],
+        structured_content: {
+          "tldr" => structured[:tldr],
+          "call_to_action" => structured[:call_to_action],
+          "explainer" => structured[:explainer]
+        },
+        generation_status: :generated,
+        generated_at: Time.current
+      )
+    rescue => e
+      post.update!(generation_status: :failed)
+      Rails.logger.error("[PostGeneration] Failed for bundle #{@bundle.id}: #{e.message}")
+      raise
     end
 
-    scored_tweets
-      .reject { |t| t[:score] == 0 }
-      .sort_by { |t| -t[:score] * recency_factor(t[:tweet].published_at) }
-      .slice(offset, limit)
-      .map { |t| t[:tweet] }
+    post
   end
 
   private
 
-  def compute_score(tweet)
-    # ... as above
+  def generate_with_opus
+    prompt = build_prompt
+
+    response = Anthropic::Client.new.messages.create(
+      model: OPUS_MODEL,
+      max_tokens: 4096,
+      messages: [{ role: "user", content: prompt }]
+    )
+
+    JSON.parse(response.content.first.text, symbolize_names: true)
   end
 
-  def recency_factor(published_at)
-    days_old = (Time.current - published_at) / 1.day
-    Math.exp(-0.05 * days_old)
+  def build_prompt
+    <<~PROMPT
+      Generate a blog post from this political content for Garry's List, a civic engagement platform.
+
+      ## Source Content
+
+      #{@bundle.formatted_context}
+
+      ## Instructions
+
+      Create a post with:
+
+      1. **Title**: Punchy, informative headline (5-10 words)
+
+      2. **TLDR**: 1-2 sentence summary that captures the key point. Be direct and specific.
+
+      3. **Call to Action** (if applicable): If there's something readers should DO (email, attend, sign, call, share), extract it. Include:
+         - type: email|attend|sign|call|share
+         - text: The action in imperative form ("Email your supervisor")
+         - url: Link if available
+         - deadline: Date if mentioned
+         Set to null if no clear action.
+
+      4. **Explainer**: Full breakdown (3-6 paragraphs) that:
+         - Explains what's happening and why it matters
+         - Provides context a Bay Area resident needs
+         - References specific people, orgs, or policies mentioned
+         - Maintains Garry's voice: direct, informed, occasionally spicy
+
+      ## Voice
+
+      Write like a knowledgeable friend explaining local politics - not a news anchor, not a pundit.
+      Be substantive. Avoid vague phrases like "this is important." Explain WHY it's important.
+
+      ## Output
+
+      Return valid JSON only:
+      ```json
+      {
+        "title": "...",
+        "tldr": "...",
+        "call_to_action": {
+          "type": "email",
+          "text": "Email the Board of Supervisors",
+          "url": "mailto:...",
+          "deadline": "2024-02-15"
+        },
+        "explainer": "Full markdown text..."
+      }
+      ```
+
+      Set call_to_action to null if no action applies.
+    PROMPT
   end
 end
 ```
 
-### Performance
+### Generation Job
 
-- Single DB query for tweets + classifications (eager loaded)
-- Single DB query for user subscriptions (cached)
-- Pure Ruby scoring - no external calls
-- Expected response: <50ms
+```ruby
+class GeneratePostFromBundleJob < ApplicationJob
+  queue_as :default
+
+  def perform(content_bundle_id)
+    bundle = ContentBundle.find(content_bundle_id)
+
+    # Skip if post already exists
+    return if bundle.post.present?
+
+    # Skip if not from @garrytan
+    return unless bundle.root_content_source.author_username == "garrytan"
+
+    PostGenerationService.new(bundle).generate!
+  end
+end
+```
+
+### Trigger on ContentBundle Creation
+
+```ruby
+class ContentBundle < ApplicationRecord
+  has_one :post
+
+  after_create :queue_post_generation
+
+  private
+
+  def queue_post_generation
+    # Only generate for Garry's political content
+    return unless root_content_source&.author_username == "garrytan"
+
+    GeneratePostFromBundleJob.perform_later(id)
+  end
+end
+```
 
 ---
 
-## 5. Async Personalization Annotations
+## 6. Feed Service (No Denormalization)
 
 ### Context
 
-While the feed loads instantly (<200ms), we enhance it with personalized annotations that appear 1-3 seconds later. These reference the user's specific memories and profile to explain why items matter to them.
+Feeds are simple filtered queries. No `UserFeedItem` records - just query Posts filtered by user's channel subscriptions.
 
-### UI Layout
+### Implementation
 
+```ruby
+class FeedService
+  def initialize(user = nil)
+    @user = user
+  end
+
+  # Default feed (homepage, logged-out users)
+  def default_feed(limit: 20, offset: 0)
+    Post.published
+        .where.not(structured_content: {})  # Only posts with generated content
+        .order(published_at: :desc)
+        .offset(offset)
+        .limit(limit)
+  end
+
+  # Personalized feed (logged-in users)
+  def user_feed(limit: 20, offset: 0)
+    return default_feed(limit: limit, offset: offset) unless @user
+
+    muted_ids = @user.muted_channel_ids
+
+    if muted_ids.empty?
+      # No muted channels - just return default feed
+      default_feed(limit: limit, offset: offset)
+    else
+      # Exclude posts that ONLY belong to muted channels
+      Post.published
+          .where.not(structured_content: {})
+          .where.not(id: posts_only_in_muted_channels(muted_ids))
+          .order(published_at: :desc)
+          .offset(offset)
+          .limit(limit)
+    end
+  end
+
+  private
+
+  # Posts where ALL their classifications are in muted channels
+  def posts_only_in_muted_channels(muted_ids)
+    Post.joins(:post_classifications)
+        .group("posts.id")
+        .having("COUNT(post_classifications.id) = COUNT(CASE WHEN post_classifications.issue_channel_id IN (?) THEN 1 END)", muted_ids)
+        .select(:id)
+  end
+end
 ```
-┌─────────────────────────────────────┬──────────────────────────────┐
-│ [Tweet about CEO tax]               │ "You mentioned being upset   │
-│ @garrytan · 2h                      │  about Prop M - this is the  │
-│ The CEO tax compromise is falling   │  latest on that fight."      │
-│ apart...                            │                              │
-├─────────────────────────────────────┼──────────────────────────────┤
-│ [Tweet about housing]               │                              │
-│ @garrytan · 5h                      │  (no annotation - not        │
-│ Great news on permit reform...      │   particularly personal)     │
-├─────────────────────────────────────┼──────────────────────────────┤
-│ [Tweet about District 7]            │ "This is your supervisor     │
-│ @garrytan · 8h                      │  district - you said you     │
-│ D7 supervisor race heating up...    │  wanted to get more involved"│
-└─────────────────────────────────────┴──────────────────────────────┘
+
+### Scoring for Boosted Channels (Optional Enhancement)
+
+If you want boosted channels to affect ordering:
+
+```ruby
+def user_feed_with_scoring(limit: 20, offset: 0)
+  return default_feed(limit: limit, offset: offset) unless @user
+
+  subscriptions = @user.user_channel_subscriptions.index_by(&:issue_channel_id)
+  muted_ids = @user.muted_channel_ids
+
+  posts = Post.published
+              .where.not(structured_content: {})
+              .where.not(id: posts_only_in_muted_channels(muted_ids))
+              .includes(:post_classifications)
+              .to_a
+
+  # Score and sort
+  scored = posts.map do |post|
+    weights = post.post_classifications.map do |pc|
+      subscriptions[pc.issue_channel_id]&.weight || 1.0
+    end
+
+    max_weight = weights.max || 1.0
+    recency = Math.exp(-0.05 * (Time.current - post.published_at) / 1.day)
+
+    { post: post, score: max_weight * recency }
+  end
+
+  scored.sort_by { |s| -s[:score] }
+        .slice(offset, limit)
+        .map { |s| s[:post] }
+end
 ```
 
-- Only SOME items get annotations (where user context adds value)
-- One LLM call per feed load (not per item)
-- Delivered via Turbo Streams after initial render
+---
+
+## 7. Async Personalization Annotations
+
+### Context
+
+After feed loads (<200ms), we fire one LLM call to generate personalized annotations for relevant posts. These appear 1-3 seconds later via Turbo Streams.
 
 ### Implementation
 
@@ -564,21 +765,13 @@ While the feed loads instantly (<200ms), we enhance it with personalized annotat
 class FeedPersonalizationJob < ApplicationJob
   queue_as :default
 
-  def perform(user_id, feed_item_ids)
+  def perform(user_id, post_ids)
     user = User.find(user_id)
-    items = ContentSource.where(id: feed_item_ids)
+    posts = Post.where(id: post_ids).includes(:post_classifications, :issue_channels)
     profile = user.political_profile
-    memories = user.memories.active.recent.limit(20)
+    memories = user.memories.where(superseded: false).recent.limit(20)
 
-    prompt = build_prompt(user, profile, memories, items)
-
-    response = Anthropic::Client.new.messages.create(
-      model: "claude-3-5-haiku-20241022",
-      max_tokens: 1024,
-      messages: [{ role: "user", content: prompt }]
-    )
-
-    annotations = parse_annotations(response)
+    annotations = generate_annotations(user, profile, memories, posts)
 
     Turbo::StreamsChannel.broadcast_update_to(
       "feed_#{user_id}",
@@ -590,165 +783,187 @@ class FeedPersonalizationJob < ApplicationJob
 
   private
 
-  def build_prompt(user, profile, memories, items)
-    <<~PROMPT
-      Generate personalized annotations for feed items based on user context.
+  def generate_annotations(user, profile, memories, posts)
+    prompt = <<~PROMPT
+      Generate personalized annotations for feed posts.
 
       ## User Context
 
       **Issue Positions:**
-      #{profile&.issue_positions&.map { |p| "- #{p['issue']}: #{p['stance']}" }&.join("\n") || "None recorded"}
+      #{profile&.issue_positions&.map { |p| "- #{p['issue']}: #{p['stance']}" }&.join("\n") || "None"}
 
-      **Politicians They Care About:**
-      Admired: #{profile&.admired_politicians&.map { |p| p['name'] }&.join(", ") || "None"}
-      Disliked: #{profile&.disliked_politicians&.map { |p| p['name'] }&.join(", ") || "None"}
+      **Politicians They Admire:**
+      #{profile&.admired_politicians&.map { |p| "- #{p['name']}" }&.join(", ") || "None"}
 
-      **Recent Memories:**
+      **Politicians They Dislike:**
+      #{profile&.disliked_politicians&.map { |p| "- #{p['name']}" }&.join(", ") || "None"}
+
+      **Memories:**
       #{memories.map { |m| "- [#{m.category}] #{m.content}" }.join("\n")}
 
-      **Location:**
-      #{user.full_address}
+      **Location:** #{user.full_address || "Unknown"}
+      **Districts:** #{user.districts&.join(", ") || "Unknown"}
 
-      ## Feed Items
+      ## Posts
 
-      #{items.map.with_index { |item, i| "#{i + 1}. [ID: #{item.id}] #{item.content}" }.join("\n\n")}
+      #{posts.map { |p| "ID #{p.id}: #{p.title}\nTLDR: #{p.tldr}\nChannels: #{p.issue_channels.pluck(:display_name).join(", ")}" }.join("\n\n")}
 
       ## Task
 
-      For items where the user's context creates a meaningful personal connection, write a 1-2 sentence annotation.
+      For posts where user context creates a meaningful connection, write 1-2 sentence annotations.
 
-      DO NOT annotate items where:
-      - There's no clear connection to their stated interests
-      - The connection would be generic ("relevant to your interest in politics")
+      Reference specific things we know:
+      - "You mentioned opposing the CEO tax - here's the latest"
+      - "This affects District 7, where you live"
+      - "Matt Mahan, who you admire, is involved"
+      - "This relates to your concern about police staffing"
 
-      DO annotate items where:
-      - It directly relates to an issue position they hold
-      - It mentions a politician they've expressed opinions about
-      - It affects their specific district/location
-      - It connects to a specific memory we have about them
+      DO NOT annotate if connection is generic. Most posts should NOT have annotations.
 
-      Return JSON only:
+      Return JSON:
       {
         "annotations": [
-          {"item_id": 123, "text": "You've been tracking the CEO tax fight - here's the latest."},
-          {"item_id": 456, "text": "This is about Matt Mahan, who you mentioned admiring."}
+          {"post_id": 123, "text": "..."}
         ]
       }
-
-      Most items should NOT have annotations. Be selective.
     PROMPT
+
+    response = Anthropic::Client.new.messages.create(
+      model: "claude-3-5-haiku-20241022",
+      max_tokens: 1024,
+      messages: [{ role: "user", content: prompt }]
+    )
+
+    JSON.parse(response.content.first.text, symbolize_names: true)[:annotations]
   end
 end
 ```
 
----
-
-## 6. Thumbs Down Feedback Loop
-
-### Context
-
-Users can give explicit feedback on feed items via thumbs down. This opens a mini-chat to understand why, which then flows back into their memories and triggers subscription re-evaluation.
-
-### Flow
-
-```
-[Feed Item: CEO tax tweet]
-                          👎 ← user clicks
-
-Modal opens:
-"What didn't you like about this post?"
-
-User types: "I don't care about business tax stuff"
-
-→ ChatResponderService processes this as a message
-→ SaveMemoryTool saves: [issue/preference] "Not interested in business tax content"
-→ after_commit triggers EvaluateUserSubscriptionsJob
-→ SubscriptionEvaluationService runs
-→ business_taxes channel weight → 0.0 (muted)
-→ "Got it, I'll show you less about business taxes."
-```
-
-### Implementation
+### Controller Integration
 
 ```ruby
-# In FeedsController
-def thumbs_down
-  @feed_item = ContentSource.find(params[:id])
-  @conversation = current_user.chat_conversations.create!(
-    title: "Feed feedback",
-    metadata: { feedback_for_content_source_id: @feed_item.id }
-  )
+class FeedsController < ApplicationController
+  def show
+    feed_service = FeedService.new(current_user)
+    @posts = current_user ? feed_service.user_feed : feed_service.default_feed
 
-  # Render modal with chat interface
-  respond_to do |format|
-    format.turbo_stream
-  end
-end
-```
-
-The chat handles the rest naturally - it saves memories, updates profile, and subscriptions get re-evaluated automatically via the callbacks.
-
----
-
-## 7. Ontology Evolution
-
-### Context
-
-Garry tweets about new issues over time. We detect emerging topics by clustering "orphan" tweets (those that don't classify well into existing channels).
-
-### Weekly Job
-
-```ruby
-class OntologyEvolutionJob < ApplicationJob
-  queue_as :low
-
-  ORPHAN_THRESHOLD = 0.6
-  MIN_CLUSTER_SIZE = 5
-  LOOKBACK_DAYS = 30
-
-  def perform
-    # Find Garry's recent tweets that didn't classify well
-    orphans = ContentSource.garry_tweets
-                           .where("published_at > ?", LOOKBACK_DAYS.days.ago)
-                           .where(needs_ontology_review: true)
-
-    return if orphans.count < MIN_CLUSTER_SIZE
-
-    # Cluster by embedding similarity
-    clusters = EmbeddingClusterer.cluster(orphans, min_size: MIN_CLUSTER_SIZE)
-
-    clusters.each do |cluster|
-      next if cluster.size < MIN_CLUSTER_SIZE
-
-      # Ask LLM to name the cluster
-      suggestion = ChannelSuggestionService.suggest(cluster)
-
-      ProposedChannel.create!(
-        suggested_name: suggestion[:name],
-        suggested_display_name: suggestion[:display_name],
-        suggested_description: suggestion[:description],
-        sample_tweet_ids: cluster.pluck(:id).first(10),
-        status: :pending
-      )
+    # Trigger async personalization for logged-in users
+    if current_user && @posts.any?
+      FeedPersonalizationJob.perform_later(current_user.id, @posts.map(&:id))
     end
   end
 end
 ```
 
-### Proposed Channel Model
+---
+
+## 8. Admin UI for Post Review
+
+### Context
+
+Admin reviews generated posts, can edit content, and approves for publication.
+
+### Routes
+
+```ruby
+# config/routes.rb
+namespace :admin do
+  resources :posts do
+    member do
+      patch :approve
+      patch :reject
+      post :regenerate
+    end
+    collection do
+      get :pending_review
+    end
+  end
+
+  resources :issue_channels
+end
+```
+
+### Controller
+
+```ruby
+class Admin::PostsController < Admin::BaseController
+  def pending_review
+    @posts = Post.pending_review.includes(:content_bundle).order(generated_at: :desc)
+  end
+
+  def edit
+    @post = Post.find(params[:id])
+  end
+
+  def update
+    @post = Post.find(params[:id])
+
+    if @post.update(post_params)
+      @post.update!(generation_status: :edited) if @post.generation_status_generated?
+      redirect_to admin_post_path(@post), notice: "Post updated"
+    else
+      render :edit
+    end
+  end
+
+  def approve
+    @post = Post.find(params[:id])
+    @post.update!(
+      status: :published,
+      published_at: Time.current,
+      approved_at: Time.current,
+      approved_by: current_user
+    )
+    redirect_to admin_posts_pending_review_path, notice: "Post published!"
+  end
+
+  def reject
+    @post = Post.find(params[:id])
+    @post.update!(status: :archived)
+    redirect_to admin_posts_pending_review_path, notice: "Post archived"
+  end
+
+  def regenerate
+    @post = Post.find(params[:id])
+    PostGenerationService.new(@post.content_bundle).generate!
+    redirect_to edit_admin_post_path(@post), notice: "Post regenerated"
+  end
+
+  private
+
+  def post_params
+    params.require(:post).permit(
+      :title,
+      :visibility,
+      structured_content: [:tldr, :explainer, call_to_action: [:type, :text, :url, :deadline]],
+      post_classification_ids: []
+    )
+  end
+end
+```
+
+---
+
+## 9. Ontology Evolution
+
+### Context
+
+New issues emerge from Garry's tweets. Weekly job clusters orphan content and proposes new channels.
+
+### ProposedChannel Model
 
 ```ruby
 class ProposedChannel < ApplicationRecord
   # suggested_name: string
   # suggested_display_name: string
   # suggested_description: text
-  # sample_tweet_ids: jsonb
+  # sample_content_source_ids: jsonb
   # status: string (pending, approved, dismissed)
   # reviewed_at: datetime
   # reviewed_by_id: bigint
   # created_issue_channel_id: bigint
 
-  enum status: { pending: "pending", approved: "approved", dismissed: "dismissed" }
+  enum :status, { pending: "pending", approved: "approved", dismissed: "dismissed" }
 
   def approve!(admin_user)
     channel = IssueChannel.create!(
@@ -756,11 +971,6 @@ class ProposedChannel < ApplicationRecord
       display_name: suggested_display_name,
       description: suggested_description
     )
-
-    # Reclassify the sample tweets
-    ContentSource.where(id: sample_tweet_ids).find_each do |tweet|
-      TweetClassifierService.new.classify(tweet)
-    end
 
     # Create default subscriptions for all users
     User.find_each do |user|
@@ -777,113 +987,138 @@ class ProposedChannel < ApplicationRecord
       reviewed_by_id: admin_user.id,
       created_issue_channel_id: channel.id
     )
+
+    channel
+  end
+end
+```
+
+### Weekly Evolution Job
+
+```ruby
+class OntologyEvolutionJob < ApplicationJob
+  queue_as :low
+
+  MIN_CLUSTER_SIZE = 5
+  LOOKBACK_DAYS = 30
+
+  def perform
+    # Find Garry's recent content without strong classifications
+    orphans = ContentSource.garry_tweets
+                           .where("published_at > ?", LOOKBACK_DAYS.days.ago)
+                           .where(needs_ontology_review: true)
+
+    return if orphans.count < MIN_CLUSTER_SIZE
+
+    clusters = EmbeddingClusterer.cluster(orphans, min_size: MIN_CLUSTER_SIZE)
+
+    clusters.each do |cluster|
+      suggestion = ChannelSuggestionService.suggest(cluster)
+
+      ProposedChannel.create!(
+        suggested_name: suggestion[:name],
+        suggested_display_name: suggestion[:display_name],
+        suggested_description: suggestion[:description],
+        sample_content_source_ids: cluster.pluck(:id).first(10),
+        status: :pending
+      )
+    end
   end
 end
 ```
 
 ---
 
-## 8. Admin UI
-
-### Issue Channels (`/admin/issue_channels`)
-
-- List all channels with tweet counts, active status
-- Edit channel name, description, keywords
-- Merge channels (reassign classifications)
-- Archive/activate channels
-
-### Proposed Channels (`/admin/proposed_channels`)
-
-- List pending proposals with sample tweets
-- Approve (creates channel, reclassifies tweets, creates subscriptions)
-- Dismiss (marks as rejected)
-- Edit suggestion before approving
-
-### User Subscriptions (in `/admin/users/:id`)
-
-- Table showing all channel subscriptions with weights
-- Show reasoning from LLM evaluation
-- Show when last evaluated
-- Manual override capability (sets `derived_from: "admin_override"`)
-
----
-
 ## Migration Plan
 
-### Phase 1: Ontology & Classification
+### Phase 1: Models & Infrastructure
 
 1. Create `IssueChannel` model and migration
 2. Create `ContentClassification` model and migration
-3. Bootstrap initial ontology from Garry's tweets (LLM extraction)
-4. Classify all existing Garry tweets
-
-### Phase 2: Subscription System
-
+3. Create `PostClassification` model and migration
+4. Enhance `Post` model (add content_bundle_id, structured_content, generation_status)
 5. Create `UserChannelSubscription` model and migration
 6. Add `subscriptions_evaluated_at` to User
-7. Implement `SubscriptionEvaluationService`
-8. Add callbacks to `UserMemory` and `UserPoliticalProfile`
-9. Create `EvaluateUserSubscriptionsJob`
-10. Create default subscriptions for existing users
 
-### Phase 3: Feed Generation
+### Phase 2: Ontology Bootstrap
 
-11. Implement new `FeedService` with weighted scoring
-12. Update `FeedsController` to use new service
-13. Add async personalization job and Turbo Stream views
+7. Bootstrap initial ontology from Garry's X archive (15-25 channels)
+8. Classify all existing ContentSources into channels
+9. Create default subscriptions for existing users
 
-### Phase 4: Feedback & Evolution
+### Phase 3: Generation Pipeline
 
-14. Implement thumbs down feedback flow
-15. Create `ProposedChannel` model
-16. Implement `OntologyEvolutionJob`
-17. Admin UI for channels and proposals
+10. Implement `PostGenerationService`
+11. Add `GeneratePostFromBundleJob`
+12. Wire ContentBundle creation to trigger generation
+13. Admin UI for reviewing/editing/approving posts
 
-### Phase 5: Cleanup
+### Phase 4: Feed Integration
 
-18. Remove `FeedGeneratorAgent`
-19. Remove old feed caching services
-20. Update tests
+14. Implement `FeedService`
+15. Update FeedsController to use new service
+16. Implement `FeedPersonalizationJob`
+17. Add Turbo Stream views for annotations
+
+### Phase 5: Subscription Evaluation
+
+18. Implement `SubscriptionEvaluationService`
+19. Add callbacks to UserMemory and UserPoliticalProfile
+20. Create `EvaluateUserSubscriptionsJob`
+
+### Phase 6: Ontology Evolution
+
+21. Create `ProposedChannel` model
+22. Implement `OntologyEvolutionJob`
+23. Admin UI for proposed channels
+
+### Phase 7: Cleanup
+
+24. Remove `FeedGeneratorAgent`
+25. Remove old feed services
+26. Update tests
 
 ---
 
-## Key Integration Points
+## Key Data Flows
 
-### Memory → Subscriptions
+### New Tweet → Published Post
 
 ```
-User says something in chat
+@garrytan tweets
+  → XIngestionJob creates ContentSource
+    → ThreadIngestionService creates ContentBundle
+      → after_create triggers GeneratePostFromBundleJob
+        → PostGenerationService calls Opus 4.5
+          → Post created (status: draft, generation_status: generated)
+            → Post inherits classifications from ContentBundle
+              → Admin reviews in /admin/posts/pending_review
+                → Admin approves → Post.status = published
+                  → Appears in feeds
+```
+
+### User Context → Subscriptions
+
+```
+User chats
   → SaveMemoryTool creates UserMemory
-    → after_commit callback
-      → EvaluateUserSubscriptionsJob.perform_later
-        → SubscriptionEvaluationService reads all memories + profile
-          → LLM evaluates channel weights
-            → UserChannelSubscription records updated
+    → after_commit triggers EvaluateUserSubscriptionsJob
+      → SubscriptionEvaluationService reads memories + profile
+        → LLM evaluates channel weights
+          → UserChannelSubscription records updated
+            → Next feed load reflects new preferences
 ```
 
-### Profile → Subscriptions
-
-```
-User shares political view in chat
-  → UpdateProfileTool updates UserPoliticalProfile
-    → after_commit callback
-      → EvaluateUserSubscriptionsJob.perform_later
-        → (same flow as above)
-```
-
-### Feed Load
+### Feed Load → Personalized Annotations
 
 ```
 User loads /feed
-  → FeedService.new(user).generate
-    → Query tweets + classifications (eager loaded)
-    → Query user subscriptions (single query)
-    → Score each tweet by channel weights
-    → Return sorted, filtered list
-  → Render feed (<200ms)
-  → FeedPersonalizationJob.perform_later
-    → LLM generates annotations using memories + profile
-    → Turbo Stream updates (1-3s later)
+  → FeedService.user_feed queries Posts filtered by subscriptions
+    → Response in <200ms
+      → FeedPersonalizationJob.perform_later
+        → LLM generates annotations from memories/profile
+          → Turbo Stream broadcasts to "feed_#{user_id}"
+            → Annotations appear next to relevant posts (1-3s)
 ```
 
 ---
@@ -893,67 +1128,50 @@ User loads /feed
 | Metric | Current (v0.7.1) | Target (v2) |
 |--------|------------------|-------------|
 | Feed latency (p99) | 1-3 seconds | <200ms |
-| Cost per feed load | ~$0.01-0.02 | $0 (async: ~$0.002) |
+| Cost per feed load | ~$0.01-0.02 | $0 (query only) |
+| Annotation latency | N/A | 1-3 seconds async |
+| Post generation cost | N/A | ~$0.10 per post (Opus) |
 | Subscription eval cost | N/A | ~$0.005 per profile change |
-| Ontology coverage | N/A | <5% orphaned tweets |
 
 ---
 
-## Files to Create/Modify
+## Files Summary
 
-### New Files
+### New Models
+- `app/models/issue_channel.rb`
+- `app/models/content_classification.rb`
+- `app/models/post_classification.rb`
+- `app/models/user_channel_subscription.rb`
+- `app/models/proposed_channel.rb`
 
-```
-app/models/issue_channel.rb
-app/models/content_classification.rb
-app/models/user_channel_subscription.rb
-app/models/proposed_channel.rb
+### New Services
+- `app/services/feed_service.rb`
+- `app/services/post_generation_service.rb`
+- `app/services/subscription_evaluation_service.rb`
+- `app/services/tweet_classifier_service.rb`
+- `app/services/ontology_bootstrap_service.rb`
+- `app/services/embedding_clusterer.rb`
+- `app/services/channel_suggestion_service.rb`
 
-app/services/feed_service.rb
-app/services/tweet_classifier_service.rb
-app/services/ontology_bootstrap_service.rb
-app/services/subscription_evaluation_service.rb
-app/services/embedding_clusterer.rb
-app/services/channel_suggestion_service.rb
+### New Jobs
+- `app/jobs/generate_post_from_bundle_job.rb`
+- `app/jobs/evaluate_user_subscriptions_job.rb`
+- `app/jobs/feed_personalization_job.rb`
+- `app/jobs/ontology_evolution_job.rb`
 
-app/jobs/evaluate_user_subscriptions_job.rb
-app/jobs/feed_personalization_job.rb
-app/jobs/ontology_evolution_job.rb
-app/jobs/classify_tweet_job.rb
+### New Controllers
+- `app/controllers/admin/issue_channels_controller.rb`
+- `app/controllers/admin/proposed_channels_controller.rb`
 
-app/controllers/admin/issue_channels_controller.rb
-app/controllers/admin/proposed_channels_controller.rb
+### Modified Models
+- `app/models/user.rb` (subscriptions association, muted_channel_ids)
+- `app/models/post.rb` (content_bundle, structured_content, generation_status)
+- `app/models/content_bundle.rb` (has_one :post, queue generation)
+- `app/models/user_memory.rb` (callback to trigger evaluation)
+- `app/models/user_political_profile.rb` (callback to trigger evaluation)
 
-app/views/admin/issue_channels/*
-app/views/admin/proposed_channels/*
-app/views/feeds/_annotations.html.erb
-app/views/feeds/_thumbs_down_modal.html.erb
-
-db/migrate/XXXXXX_create_issue_channels.rb
-db/migrate/XXXXXX_create_content_classifications.rb
-db/migrate/XXXXXX_create_user_channel_subscriptions.rb
-db/migrate/XXXXXX_create_proposed_channels.rb
-db/migrate/XXXXXX_add_subscriptions_evaluated_at_to_users.rb
-db/migrate/XXXXXX_add_needs_ontology_review_to_content_sources.rb
-```
-
-### Modified Files
-
-```
-app/models/user.rb (add association, callback for default subscriptions)
-app/models/user_memory.rb (add callback to trigger subscription evaluation)
-app/models/user_political_profile.rb (add callback to trigger subscription evaluation)
-app/controllers/feeds_controller.rb (use new FeedService, add thumbs_down action)
-app/views/pages/feed.html.erb (add annotation column, thumbs down UI)
-config/routes.rb (admin routes, thumbs_down route)
-app/views/layouts/admin.html.erb (sidebar links)
-```
-
-### Deprecated Files (Phase 5)
-
-```
-app/services/feed_generator_agent.rb
-app/services/user_feed_service.rb
-app/services/default_feed_service.rb
-app/services/feed_tools/*.rb
-```
+### Deprecated (Phase 7)
+- `app/services/feed_generator_agent.rb`
+- `app/services/user_feed_service.rb`
+- `app/services/default_feed_service.rb`
+- `app/services/feed_tools/*.rb`
