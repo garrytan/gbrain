@@ -2,6 +2,15 @@
 
 A 501(c)(4) civic engagement platform for the Bay Area and California. Garry's List is a community of engaged citizens working to make California a better place to live, work, raise a family, and vote.
 
+## Documentation
+
+| Doc | Purpose |
+|-----|---------|
+| **README.md** (this file) | Setup, architecture, getting started |
+| **CLAUDE.md** | Context for Claude Code - project conventions, working style |
+| **MAINTENANCE.md** | Operational tasks, troubleshooting, rake task reference |
+| **data_science/** | Data science project documentation |
+
 ## Features
 
 ### Core Platform
@@ -78,6 +87,12 @@ bin/rails db:seed
 
 # Ingest GrowSF articles for RAG (requires OpenAI API key)
 bin/rails rag:ingest_growsf
+
+# Load @garrytan tweet seeds (sources + bundles)
+bin/rails runner "load 'db/seeds/garrytan_tweets.rb'"
+
+# Regenerate all embeddings (not committed due to size - requires OpenAI API key)
+bin/rails runner "ContentSource.find_each { |s| ContentIngestionService.new(s).ingest if s.content_chunks.empty? }"
 
 # Build Tailwind CSS
 bin/rails tailwindcss:build
@@ -241,51 +256,25 @@ Seeded via `bin/rails publications:seed`:
 - **GrowSF Research** - Policy research
 - **SF Blueprint** - SF policy blog
 
-## Rake Tasks
+## Rake Tasks (Setup)
 
-### Districts
+These tasks are for initial setup. See `MAINTENANCE.md` for ongoing operational tasks.
+
 ```bash
-bin/rails districts:import_all          # Import all district types
-bin/rails districts:import_sf_supervisors  # SF Supervisor districts only
+# Database & Districts
+bin/rails db:create db:migrate db:seed  # Full database setup
+bin/rails districts:import_all          # Import district boundaries (PostGIS)
+
+# Initial Content
+bin/rails publications:seed             # Seed default publications config
+bin/rails publications:sync_all         # Initial sync of all publications
+
+# Twitter Archive Import (one-time)
+bin/rails "twitter_archive:import[/path/to/archive]"  # Full import pipeline
+bin/rails twitter_archive:verify        # Check import results
 ```
 
-### Publications (v0.6.5)
-```bash
-bin/rails publications:seed             # Seed default publications (GrowSF, SF Blueprint)
-bin/rails publications:list             # List all publications with article counts
-bin/rails publications:sync[slug]       # Sync a single publication (e.g., growsf-news)
-bin/rails publications:sync_all         # Sync all active publications
-bin/rails publications:analyze[slug]    # Preview URL discovery without full crawl
-```
-
-### X (Twitter) Sync (v0.6.6)
-```bash
-bin/rails x:sync_all                    # Sync all active X accounts
-bin/rails x:sync[garrytan]              # Sync specific X account
-bin/rails x:list                        # List X accounts with status
-bin/rails x:add[username,org_slug]      # Add new X account to track
-bin/rails x:remove[username]            # Remove X account
-bin/rails x:test                        # Test X API connection
-bin/rails x:score_all                   # Score all unscored content
-```
-
-### Content Maintenance (v0.6.6)
-```bash
-bin/rails content_sources:canonicalize_urls  # Normalize URLs, merge duplicates
-bin/rails content_sources:find_duplicates    # Find potential duplicate URLs
-```
-
-### RAG Content Ingestion (Legacy)
-```bash
-bin/rails rag:ingest_growsf             # Scrape and embed GrowSF articles (use publications:sync instead)
-bin/rails rag:ingest_tweets[/path]      # Import Twitter archive
-bin/rails rag:ingest_url[url,type]      # Ingest single URL
-```
-
-### Endorsements
-```bash
-bin/rails endorsements:add[name,race,date,status,reasoning]
-```
+For ongoing sync tasks, troubleshooting, and operational commands, see `MAINTENANCE.md`.
 
 ## Chat Tools
 

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_01_24_025529) do
+ActiveRecord::Schema[8.1].define(version: 2026_01_24_205423) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -210,6 +210,24 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_24_025529) do
     t.datetime "updated_at", null: false
     t.index ["content_source_id"], name: "index_content_chunks_on_content_source_id"
     t.index ["embedding"], name: "index_content_chunks_on_embedding", opclass: :vector_cosine_ops, using: :hnsw
+  end
+
+  create_table "content_media", force: :cascade do |t|
+    t.bigint "content_source_id", null: false
+    t.datetime "created_at", null: false
+    t.text "extracted_text"
+    t.string "media_type", null: false
+    t.jsonb "metadata", default: {}
+    t.datetime "ocr_completed_at"
+    t.string "original_url"
+    t.integer "position", default: 0, null: false
+    t.string "s3_key"
+    t.string "source_id"
+    t.datetime "updated_at", null: false
+    t.index ["content_source_id", "position"], name: "index_content_media_on_content_source_id_and_position"
+    t.index ["content_source_id"], name: "index_content_media_on_content_source_id"
+    t.index ["media_type"], name: "index_content_media_on_media_type"
+    t.index ["source_id"], name: "index_content_media_on_source_id"
   end
 
   create_table "content_sources", force: :cascade do |t|
@@ -641,6 +659,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_24_025529) do
   add_foreign_key "content_bundle_items", "content_sources"
   add_foreign_key "content_bundles", "content_sources", column: "root_content_source_id"
   add_foreign_key "content_chunks", "content_sources"
+  add_foreign_key "content_media", "content_sources"
   add_foreign_key "content_sources", "content_sources", column: "parent_content_source_id"
   add_foreign_key "content_sources", "organizations"
   add_foreign_key "content_sources", "publications"

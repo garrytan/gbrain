@@ -23,11 +23,29 @@ namespace :content_sources do
 
         puts "  Merging duplicate: #{duplicate.source_url} -> #{keeper.source_url}"
 
-        # Transfer all foreign key relationships
-        TweetLink.where(linked_content_id: duplicate.id).update_all(linked_content_id: keeper.id)
-        TweetLink.where(tweet_id: duplicate.id).update_all(tweet_id: keeper.id)
-        ArticleCrawl.where(content_source_id: duplicate.id).update_all(content_source_id: keeper.id)
+        # Transfer all foreign key relationships (avoiding unique constraint violations)
+        TweetLink.where(linked_content_id: duplicate.id).find_each do |link|
+          existing = TweetLink.find_by(linked_content_id: keeper.id, x_account_id: link.x_account_id)
+          if existing
+            link.destroy  # Already have this link to keeper
+          else
+            link.update_column(:linked_content_id, keeper.id)
+          end
+        end
+
+        TweetLink.where(tweet_id: duplicate.id).find_each do |link|
+          existing = TweetLink.find_by(tweet_id: keeper.id, linked_content_id: link.linked_content_id)
+          if existing
+            link.destroy
+          else
+            link.update_column(:tweet_id, keeper.id)
+          end
+        end
+
+        ArticleCrawl.where(content_source_id: duplicate.id).update_all(content_source_id: keeper.id) rescue nil
         ContentChunk.where(content_source_id: duplicate.id).destroy_all  # Delete chunks, keeper has its own
+        ContentBundleItem.where(content_source_id: duplicate.id).destroy_all  # Delete bundle items
+        ContentMedia.where(content_source_id: duplicate.id).destroy_all  # Delete media
 
         # Delete duplicate
         duplicate.destroy

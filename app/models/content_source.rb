@@ -9,6 +9,7 @@ class ContentSource < ApplicationRecord
   has_many :linking_tweets, through: :tweet_links, source: :tweet
   has_many :content_bundle_items, dependent: :destroy
   has_many :content_bundles, through: :content_bundle_items
+  has_many :content_media, class_name: "ContentMedia", dependent: :destroy
   has_one_attached :archived_screenshot
 
   before_validation :canonicalize_url
@@ -115,7 +116,18 @@ class ContentSource < ApplicationRecord
       if uri.query.present?
         params = URI.decode_www_form(uri.query)
         clean_params = params.reject do |key, _|
-          key.start_with?("utm_") || %w[ref source fbclid gclid].include?(key)
+          # UTM parameters (Google Analytics campaign tracking)
+          key.start_with?("utm_") ||
+          # Click IDs from ad platforms
+          %w[fbclid gclid dclid msclkid yclid twclid li_fat_id igshid].include?(key) ||
+          # Social/referral tracking
+          %w[ref source taid].include?(key) ||
+          # Session/visitor IDs
+          %w[sid ss st_rid].include?(key) ||
+          # Mailchimp
+          key.start_with?("mc_") ||
+          # Google Analytics client IDs
+          %w[_ga _gl _gid].include?(key)
         end
         uri.query = clean_params.any? ? URI.encode_www_form(clean_params) : nil
       end

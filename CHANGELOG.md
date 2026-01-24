@@ -4,6 +4,63 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.7.2] - 2026-01-24
+
+### Added
+
+#### Twitter Archive Import Pipeline
+- **Full archive import**: Imports tweets.js + note-tweet.js from Twitter data export
+- **Account-agnostic design**: Extracts username, user_id, display_name from archive's account.js
+- **Politics filter**: LLM classification (Claude Sonnet) filters to political/civic content only (43% of tweets)
+- **Thread enrichment**: Fetches conversation_id from X API for thread context (82% coverage)
+- **Quote tweet fetching**: Retrieves quoted tweet content and their threads
+- **URL crawling**: Firecrawl integration for linked articles (535 URLs)
+- **Media import**: Downloads tweet media to S3 (834 files)
+- **Article images**: Downloads og:image from crawled articles (113 images)
+- **OCR processing**: Claude Vision extracts text from images (~675 processed)
+- **Bundle building**: Creates ContentBundles for threads and singles (625 bundles)
+- **Seed export**: Generates reproducible db/seeds for deployment
+
+#### Archive Import Services
+- `TwitterArchiveImportService`: Parse tweets.js with date/engagement filters
+- `NoteTweetImportService`: Parse note-tweet.js (long-form Twitter Notes)
+- `TwitterArchiveIngestionService`: Create ContentSources (parameterized for any account)
+- `PoliticsFilterService`: LLM-based political content classification
+- `ArchiveContextEnricher`: Fetch thread context via X API
+- `ArchiveQuoteFetcher`: Fetch quoted tweet content
+- `ArchiveUrlCrawler`: Crawl linked URLs via Firecrawl
+- `ArchiveMediaImporter`: Import tweet media to S3
+- `ArticleImageDownloader`: Download article og:images
+- `MediaTextExtractor`: OCR on images via Claude Vision
+- `ArchiveBundleBuilder`: Build ContentBundles for threads
+- `GarryTweetSeedExporter`: Export to seed files (accepts username param)
+- `ArchiveImportLogger`: Progress tracking with ETA calculations
+
+#### ContentMedia Model
+- New model for storing media files (images, videos, GIFs) associated with ContentSources
+- S3 integration via ActiveStorage (garryslist-public bucket)
+- OCR text extraction stored in `extracted_text` field
+- Supports tweet attachments and article featured images
+
+#### Graceful Shutdown Pattern
+- `GracefulShutdown` concern for long-running batch jobs
+- Kill file support: `touch tmp/.kill.{job_name}` stops specific job
+- Global kill: `touch tmp/.kill` stops all jobs
+- Jobs complete current item before clean exit
+
+#### Documentation
+- `data_science/garrys_tweets/README.md`: Full project documentation
+- `MAINTENANCE.md`: Operational tasks and troubleshooting
+- `TODOS.md`: Task tracking
+
+### Changed
+- Seed files structure: embeddings (content_chunks.json) gitignored due to size (121MB)
+- New deployments regenerate embeddings via `ContentIngestionService`
+
+### Architecture Decisions
+- **Code in Rails locations, docs in data_science/**: Rake tasks stay in `lib/tasks/` for autoloading, documentation in `data_science/` folder
+- **Seed files without embeddings**: Sources + bundles committed (~5MB), embeddings regenerated on deployment
+
 ## [0.7.1] - 2026-01-24
 
 ### Added

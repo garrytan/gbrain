@@ -36,3 +36,9 @@
 
 /app/assets/builds/*
 !/app/assets/builds/.keep
+
+# SQLite databases
+/db/*.sqlite3
+
+# Large seed files (embeddings) - regenerate with ContentIngestionService
+/db/seeds/*/content_chunks.json

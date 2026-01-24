@@ -86,3 +86,4 @@ group :test do
 end
 gem "redcarpet"
 gem "csv"
+gem 'aws-sdk-s3'

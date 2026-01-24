@@ -99,6 +99,22 @@ bin/rails server
 - Logo: `app/assets/images/logo.png`
 - Tailwind config: `app/assets/tailwind/application.css`
 - Routes: `config/routes.rb`
+- Data science projects: `data_science/` - Each project gets a folder with README, logs reference, decisions
+- Maintenance docs: `MAINTENANCE.md` - Rake tasks, troubleshooting, recovery procedures
+
+### Data Science Convention
+- **Code stays in Rails locations** (`lib/tasks/`, `app/services/`) for autoloading
+- **Documentation lives in `data_science/`** with project READMEs
+- Example: `twitter_archive:*` rake tasks are in `lib/tasks/twitter_archive.rake` but documented in `data_science/garrys_tweets/README.md`
+
+### Seed Files & Embeddings
+- **Tweet seeds** are in `db/seeds/garrytan_tweets/` (sources + bundles committed, ~5MB)
+- **Embeddings (content_chunks.json)** are NOT committed (121MB) - gitignored
+- **On new deployments**, load seeds then regenerate ALL embeddings:
+  ```bash
+  bin/rails runner "load 'db/seeds/garrytan_tweets.rb'"
+  bin/rails runner "ContentSource.find_each { |s| ContentIngestionService.new(s).ingest if s.content_chunks.empty? }"
+  ```
 
 ## Verification Flow
 
@@ -175,3 +191,96 @@ This helps maintain context across sessions and ensures design choices are under
 - `app/services/content_bundle_formatter.rb` - Markdown formatting
 - `app/models/content_bundle.rb` - Bundle model with `for_tweet()` finder
 - `app/services/chat_tools/search_knowledge_tool.rb` - Returns bundle context
+
+## Working Style with Garry
+
+### Communication
+- **Just do it** - Don't explain what you're about to do, just do it. Garry will interrupt if something's wrong.
+- **No over-confirmation** - Don't ask "should I proceed?" or "is this okay?" - execute and show results.
+- **Be direct** - Skip the preamble and caveats.
+
+### Batch Processing & Long-Running Tasks
+
+**Core Principles:**
+1. **Interruptible** - Computer shutdown, network loss, or manual stop should never corrupt data
+2. **Re-runnable** - Running the same task again should skip completed work and continue
+3. **Observable** - Always know what's happening and what's left
+
+**Log Format Standard:**
+```
+[2026-01-24 21:17:23] [TaskName] [ID/total] (pct%) ETA: Xm Ys - description (max 100 chars)
+```
+Example:
+```
+[2026-01-24 21:17:23] [OCR] [42/914] (4.6%) ETA: 118m 25s - Extracted 623 chars from media 735
+```
+
+**Graceful Shutdown Pattern:**
+- Include `GracefulShutdown` concern in long-running services
+- Define `kill_file_name` for a short, memorable name (e.g., "ocr", "crawler")
+- Check `should_stop?` at the start of each iteration loop
+- Task finishes current item, logs status, cleans up kill file, and exits
+
+**Kill files:**
+- Job-specific: `touch tmp/.kill.ocr` (stops only OCR)
+- Global: `touch tmp/.kill` (stops ALL jobs)
+
+**Current job names:**
+| Job | Kill Command |
+|-----|-------------|
+| OCR | `touch tmp/.kill.ocr` |
+| Thread Enricher | `touch tmp/.kill.enricher` |
+| Quote Fetcher | `touch tmp/.kill.quotes` |
+| URL Crawler | `touch tmp/.kill.crawler` |
+| Article Images | `touch tmp/.kill.images` |
+| Media Import | `touch tmp/.kill.media_import` |
+
+```ruby
+class MyLongRunningService
+  include GracefulShutdown
+
+  def kill_file_name; "my_task"; end  # -> tmp/.kill.my_task
+
+  def process_all
+    cleanup_kill_file
+    items = find_items_to_process
+    log "[MyTask] #{kill_file_instructions}"
+
+    items.find_each.with_index do |item, index|
+      if should_stop?
+        log_shutdown(->(msg) { log(msg) })
+        report_shutdown(processed: @stats[:done], remaining: total - index, log_method: ->(msg) { log(msg) })
+        return @stats
+      end
+
+      process_item(item)
+    end
+  end
+end
+```
+
+**Idempotent Design:**
+- Query for "items needing work" rather than "all items" (e.g., `where(ocr_completed_at: nil)`)
+- Check existence before creating (e.g., `return if ContentSource.url_exists?(url)`)
+- Use `find_or_create_by` or check-then-create patterns
+- Store completion timestamps on records (`ocr_completed_at`, `crawled_at`, etc.)
+
+**File Logging:**
+- Always log to files in `log/` directory, not just stdout
+- Use pattern: `log/twitter_archive/stage_name.log`
+- Flush after each write so tailing works
+- Include progress.json for machine-readable state
+
+### Rate Limits & External APIs
+- **Don't just accept constraints** - Push back on rate limits. Upgrade tiers if the math makes sense ($5k for 50 hours saved).
+- **Smart retry logic** - Use exponential backoff for transient errors, but wait for actual reset time when rate limited.
+- **Calculate time estimates** - Before starting a batch job, estimate total time so Garry can decide if it's worth it.
+
+### Code Preferences
+- **Staged pipelines** - Break complex imports into stages (filter → import → enrich → crawl → bundle → export) that can run independently.
+- **Standalone tasks** - Each stage should have its own rake task for re-running without repeating earlier stages.
+- **Progress persistence** - Write progress to JSON files so crashed jobs can report what was completed.
+
+### Decision Making
+- **Document architecture decisions** in CLAUDE.md with rationale and tradeoffs.
+- **Update this section** when learning new preferences about how Garry likes to work.
