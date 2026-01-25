@@ -3,36 +3,61 @@
     <div class="flex justify-between items-center mb-8">
       <div>
         <h1 class="text-2xl font-display font-light text-earth-dark">Your Feed</h1>
-        <p class="text-hills mt-1">Content picked for you</p>
+        <p class="text-hills mt-1">Latest from Garry's List</p>
       </div>
     </div>
 
+    <%# Pending posts for admin review %>
+    <% if @pending_posts.present? && @pending_posts.any? %>
+      <div class="mb-8">
+        <div class="flex items-center gap-2 mb-4">
+          <span class="inline-flex items-center justify-center w-6 h-6 rounded-full bg-bridge text-white text-xs font-bold"><%= @pending_posts.count %></span>
+          <h2 class="text-lg font-display text-earth-dark">Pending Review</h2>
+        </div>
+        <div class="space-y-6">
+          <% @pending_posts.each do |post| %>
+            <div class="relative">
+              <div class="absolute -left-3 top-0 bottom-0 w-1 bg-bridge rounded-full"></div>
+              <%= render "feeds/post_card", post: post %>
+              <div class="mt-3 flex items-center gap-4 pl-4">
+                <%= link_to "Edit", edit_admin_post_path(post), class: "text-sm text-earth hover:text-earth-dark font-medium" %>
+                <%= button_to approve_admin_post_path(post), method: :patch, form: { class: "inline" } do %>
+                  <span class="inline-flex items-center gap-1.5 px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold rounded-lg shadow-sm transition-colors">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/>
+                    </svg>
+                    Approve
+                  </span>
+                <% end %>
+                <%= button_to reject_admin_post_path(post), method: :patch, form: { class: "inline" } do %>
+                  <span class="inline-flex items-center gap-1.5 px-4 py-1.5 bg-earth-dark/60 hover:bg-earth-dark text-white text-sm font-semibold rounded-lg shadow-sm transition-colors">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+                    </svg>
+                    Reject
+                  </span>
+                <% end %>
+              </div>
+            </div>
+          <% end %>
+        </div>
+      </div>
+      <hr class="border-fog-dark mb-8">
+    <% end %>
+
     <div id="feed_items" class="space-y-6">
-      <% @feed.first(10).each do |item| %>
-        <%= render "feeds/feed_item", item: item %>
+      <% @posts.first(10).each do |post| %>
+        <%= render "feeds/post_card", post: post %>
       <% end %>
     </div>
 
-    <%= render "feeds/load_more_button", offset: 10, has_more: @feed.length > 10 %>
+    <%= render "feeds/load_more_button", offset: 10, has_more: @posts.length > 10 %>
 
-    <% if @feed.empty? %>
+    <% if @posts.empty? %>
       <div class="bg-white rounded-xl p-8 text-center">
-        <p class="text-earth mb-4">No new content today.</p>
+        <p class="text-earth mb-4">No posts yet.</p>
         <p class="text-hills text-sm">
-          <%= link_to "Chat with Garry", chat_path, class: "text-bridge underline" %>
-          to tell us more about what you care about.
-        </p>
-      </div>
-    <% end %>
-
-    <% if @feed.length < 5 && Current.user&.memories&.count.to_i < 3 %>
-      <div class="mt-8 bg-bridge/10 border border-bridge/20 rounded-xl p-6">
-        <p class="text-earth">
-          <strong>Want more personalized content?</strong><br>
-          <span class="text-hills">
-            <%= link_to "Chat with Garry", chat_path, class: "text-bridge underline" %>
-            to tell us about your political interests.
-          </span>
+          Check back soon for the latest on Bay Area politics.
         </p>
       </div>
     <% end %>

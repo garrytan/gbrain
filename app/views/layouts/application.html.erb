@@ -23,17 +23,23 @@
     <%= javascript_importmap_tags %>
 
     <!-- Twitter Embedded Tweets -->
-    <script async src="https://platform.twitter.com/widgets.js" charset="utf-8"></script>
     <script>
+      window.twttr = (function(d, s, id) {
+        var js, fjs = d.getElementsByTagName(s)[0], t = window.twttr || {};
+        if (d.getElementById(id)) return t;
+        js = d.createElement(s);
+        js.id = id;
+        js.src = "https://platform.twitter.com/widgets.js";
+        fjs.parentNode.insertBefore(js, fjs);
+        t._e = [];
+        t.ready = function(f) { t._e.push(f); };
+        return t;
+      }(document, "script", "twitter-wjs"));
+
       // Re-render Twitter embeds after Turbo navigations
       document.addEventListener('turbo:load', function() {
-        if (typeof twttr !== 'undefined' && twttr.widgets) {
-          twttr.widgets.load();
-        }
-      });
-      document.addEventListener('turbo:render', function() {
-        if (typeof twttr !== 'undefined' && twttr.widgets) {
-          twttr.widgets.load();
+        if (window.twttr && window.twttr.widgets) {
+          window.twttr.widgets.load();
         }
       });
     </script>
@@ -43,6 +49,16 @@
       .chat-message p, .chat-message ul, .chat-message ol, .chat-message li { margin-top: 0.25rem; margin-bottom: 0.25rem; }
       .chat-message > *:first-child { margin-top: 0; }
       .chat-message > *:last-child { margin-bottom: 0; }
+
+      /* Flash message speech bubble animation */
+      @keyframes bounce-in {
+        0% { opacity: 0; transform: scale(0.8) translateY(-10px); }
+        50% { transform: scale(1.02) translateY(2px); }
+        100% { opacity: 1; transform: scale(1) translateY(0); }
+      }
+      .animate-bounce-in {
+        animation: bounce-in 0.3s ease-out forwards;
+      }
     </style>
   </head>
 
@@ -60,9 +76,28 @@
       <div class="max-w-6xl mx-auto px-4 sm:px-6">
         <div class="flex justify-between items-center py-2">
           <div class="flex items-center gap-8">
-            <%= link_to root_path, class: "flex items-center" do %>
-              <%= image_tag "logo.png", alt: "Garry's List", style: "height: 80px; width: auto;" %>
-            <% end %>
+            <div class="relative">
+              <%= link_to root_path, class: "flex items-center" do %>
+                <%= image_tag "logo.png", alt: "Garry's List", style: "height: 80px; width: auto;" %>
+              <% end %>
+              <% unless content_for?(:suppress_flash) %>
+                <% if flash[:alert] || flash[:notice] %>
+                  <%# Speech bubble coming from the logo %>
+                  <div class="absolute left-4 top-full mt-2 z-50 animate-bounce-in" data-controller="dismissable">
+                    <div class="relative bg-bridge text-white rounded-xl px-5 py-3 shadow-lg whitespace-nowrap flex items-center gap-3">
+                      <%# Triangle pointer pointing up toward logo %>
+                      <div class="absolute -top-[10px] left-8 w-0 h-0 border-l-[10px] border-r-[10px] border-b-[10px] border-transparent border-b-bridge"></div>
+                      <p class="text-base font-semibold"><%= flash[:alert] || flash[:notice] %></p>
+                      <button type="button" data-action="click->dismissable#dismiss" class="ml-2 hover:bg-white/20 rounded-full p-1 transition-colors">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+                        </svg>
+                      </button>
+                    </div>
+                  </div>
+                <% end %>
+              <% end %>
+            </div>
             <div class="hidden sm:flex items-center gap-6">
               <% if authenticated? %>
                 <%= link_to "Feed", root_path, class: "text-earth hover:text-earth-dark text-sm font-medium" %>
@@ -101,23 +136,6 @@
       </div>
     </nav>
 
-    <% unless content_for?(:suppress_flash) %>
-      <% if flash[:alert] %>
-        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-4">
-          <div class="bg-bridge/10 border border-bridge/20 text-bridge-dark px-4 py-3 rounded-md" role="alert">
-            <%= flash[:alert] %>
-          </div>
-        </div>
-      <% end %>
-
-      <% if flash[:notice] %>
-        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-4">
-          <div class="bg-fog border border-fog-dark text-earth-dark px-4 py-3 rounded-md" role="alert">
-            <%= flash[:notice] %>
-          </div>
-        </div>
-      <% end %>
-    <% end %>
 
     <main class="flex-grow">
       <%= yield %>
