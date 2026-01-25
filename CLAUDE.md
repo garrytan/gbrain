@@ -49,6 +49,17 @@ Garry's List is a 501(c)(4) civic engagement platform for the Bay Area and Calif
 - `FirecrawlService` - Web scraping via Firecrawl API
 - `AffinityScoreAgent` - LLM-based content scoring (-100 to +100)
 - `ChannelClassificationService` - Two-pass classifier (keywords then Haiku LLM) for content channels
+- `BlogPostRagService` - Syncs published Posts to RAG as ContentSources (v0.9)
+- `SyncPostToRagJob` - Async job for Post→RAG sync with concurrency guard (v0.9)
+
+### RAG Sync Warning: Avoid Recursive Crawling
+When syncing content to RAG (Posts, articles, etc.), **never follow links within the content**. This prevents infinite loops where:
+1. Post A links to Post B
+2. Syncing Post A tries to crawl Post B
+3. Post B links back to Post A
+4. Infinite loop
+
+The BlogPostRagService extracts plain text only - it does NOT follow links within Post content. If you add new RAG services, follow this pattern.
 
 ## Design System
 
@@ -176,6 +187,61 @@ PROMPT_EVAL=1 EVAL_CACHE=1 bin/rails test test/evals/eval_test.rb
 
 See `test/evals/README.md` for full documentation.
 
+### Test Fixtures for Knowledge-Dependent Evals
+
+**CRITICAL**: Never use development database content for evals. Always create test fixtures.
+
+Evals that test search/RAG behavior need deterministic fixtures:
+
+1. **Add content to `test/fixtures/content_sources.yml`** - Use simplified versions of real content
+2. **Generate embeddings**: `bin/rails test:generate_chunk_fixtures`
+3. **Update eval queries** to match fixture content exactly
+
+**Why fixtures matter:**
+- Development DB content changes constantly
+- Evals must be reproducible and deterministic
+- Test database has no embeddings unless you create fixtures
+- Fixtures let you control exactly what the search returns
+
+**Example workflow:**
+```bash
+# 1. Add content source fixture with specific searchable terms
+# 2. Generate embeddings (commits to content_chunks.yml)
+bin/rails test:generate_chunk_fixtures
+
+# 3. Write eval case that queries for those specific terms
+# 4. Run the eval
+PROMPT_EVAL=1 bin/rails test test/evals/eval_test.rb -n /rich_embeds/
+```
+
+**Finding good fixture content:**
+- Look at development DB for representative examples
+- Simplify to essential searchable terms
+- Keep content short but distinctive enough for vector search
+
+### Running Evals Properly
+
+Due to non-deterministic LLM calls and judges:
+
+1. **Always use verbose logging**: `EVAL_VERBOSE=1`
+2. **Run in background**: Use `run_in_background: true` with Task tool or `&` in bash
+3. **Monitor and report progress**: Tail the output, explain what's happening, share your analysis of failures
+
+```bash
+# Run evals in background with verbose output
+PROMPT_EVAL=1 EVAL_VERBOSE=1 bin/rails test test/evals/eval_test.rb -n /category/ &
+
+# Monitor progress
+tail -f /path/to/output
+```
+
+When monitoring evals, report:
+- Which test is running
+- What tool calls the agent made
+- What the search returned
+- Whether the response met expectations
+- Your analysis of any failures and potential fixes
+
 ## Architecture Decisions
 
 When making architectural decisions (database schema, service patterns, API design, etc.), always:
@@ -220,6 +286,20 @@ This helps maintain context across sessions and ensures design choices are under
 - `app/jobs/generate_post_from_bundle_job.rb` - Background post generation
 - `app/jobs/evaluate_post_worthiness_job.rb` - Worthiness check job
 - `config/recurring.yml` - Solid Queue cron configuration
+
+### Rich Chat Embeds (v0.9.1)
+
+**Tweet Embeds** - Chat responses can include `{{tweet:URL}}` syntax which renders as embedded tweets using Twitter's widgets.js. Tweets are scaled to 60% via CSS transform with JS-based margin adjustment to eliminate whitespace.
+
+**Link Cards** - Chat responses can include `{{card:URL}}` syntax which renders as compact link preview cards with og:image, title, and domain. Titles are cleaned to remove site attribution (e.g., "| GrowSF.org").
+
+**Auto-embed Detection** - Plain Twitter/X URLs on their own line are automatically converted to tweet embeds.
+
+**Key Files:**
+- `app/helpers/application_helper.rb` - `markdown_with_chat_embeds()` handles embed syntax
+- `app/views/shared/_link_card.html.erb` - Compact link card partial
+- `app/views/layouts/chat.html.erb` - Twitter widgets.js and embed CSS
+- `app/javascript/controllers/chat_controller.js` - Tweet height adjustment after render
 
 ## Working Style with Garry
 

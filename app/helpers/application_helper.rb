@@ -40,6 +40,181 @@ module ApplicationHelper
     markdown.render(text).html_safe
   end
 
+  # Render markdown with tweet embeds
+  # Converts {{tweet:URL}} to Twitter/X embed blockquotes
+  def markdown_with_embeds(text)
+    return "" if text.blank?
+
+    # Extract tweet placeholders before markdown processing (autolink mangles them)
+    tweet_urls = []
+    protected = text.gsub(/\{\{tweet:(https?:\/\/(?:twitter\.com|x\.com)\/\w+\/status\/\d+[^}]*)\}\}/) do |_match|
+      tweet_urls << $1
+      "TWEET_EMBED_PLACEHOLDER_#{tweet_urls.length - 1}"
+    end
+
+    # Render markdown
+    html = markdown(protected)
+
+    # Replace placeholders with actual Twitter embeds
+    tweet_urls.each_with_index do |url, idx|
+      # Normalize x.com to twitter.com for embeds (widgets.js may expect twitter.com)
+      normalized_url = url.gsub("x.com", "twitter.com")
+      escaped_url = ERB::Util.html_escape(normalized_url)
+      embed_html = %(<blockquote class="twitter-tweet" data-conversation="none"><a href="#{escaped_url}">#{escaped_url}</a></blockquote>)
+      placeholder = "TWEET_EMBED_PLACEHOLDER_#{idx}"
+      # Remove surrounding <p> tags if the placeholder is alone in a paragraph
+      html = html.gsub(/<p>\s*#{placeholder}\s*<\/p>/, embed_html)
+      # Also handle inline placeholder (shouldn't happen but just in case)
+      html = html.gsub(placeholder, embed_html)
+    end
+
+    # Mark that we need Twitter widgets script
+    @needs_twitter_widgets = tweet_urls.any?
+
+    html.html_safe
+  end
+
+  def needs_twitter_widgets?
+    @needs_twitter_widgets == true
+  end
+
+  # Render markdown with embedded tweets, link cards, and citations for chat
+  # Handles:
+  #   {{tweet:URL}} → Twitter embed blockquote
+  #   {{card:URL}} → Link preview card with og:image
+  #   Plain Twitter URLs on their own line → Auto-embedded
+  #   [n] → Superscript citation links
+  def markdown_with_chat_embeds(text, sources)
+    return "" if text.blank?
+
+    # First, convert plain Twitter/X URLs on their own line to embed syntax
+    # This catches cases where LLM outputs raw URLs instead of {{tweet:URL}}
+    # Add blank lines around to ensure proper paragraph breaks in markdown
+    processed = text.gsub(/^(https?:\/\/(?:twitter\.com|x\.com)\/\w+\/status\/\d+\S*)\s*$/m) do |_match|
+      "\n{{tweet:#{$1}}}\n"
+    end
+
+    # Extract tweet placeholders before markdown processing (autolink mangles them)
+    tweet_urls = []
+    protected = processed.gsub(/\{\{tweet:(https?:\/\/(?:twitter\.com|x\.com)\/\w+\/status\/\d+[^}]*)\}\}/) do |_match|
+      tweet_urls << $1
+      "TWEET_EMBED_PLACEHOLDER_#{tweet_urls.length - 1}"
+    end
+
+    # Extract card placeholders
+    card_urls = []
+    protected = protected.gsub(/\{\{card:(https?:\/\/[^}]+)\}\}/) do |_match|
+      card_urls << $1
+      "CARD_EMBED_PLACEHOLDER_#{card_urls.length - 1}"
+    end
+
+    # Process citations using the existing helper (which renders markdown internally)
+    html = markdown_with_citations(protected, sources)
+
+    # Replace tweet placeholders with actual Twitter embeds
+    tweet_urls.each_with_index do |url, idx|
+      normalized_url = url.gsub("x.com", "twitter.com")
+      escaped_url = ERB::Util.html_escape(normalized_url)
+      # Twitter widget will replace this blockquote with the embed
+      # data-width makes it smaller, data-conversation="none" hides thread, data-cards="hidden" hides media
+      embed_html = %(<div class="tweet-embed-wrapper my-2"><blockquote class="twitter-tweet" data-width="500" data-conversation="none" data-cards="hidden"><a href="#{escaped_url}">#{escaped_url}</a></blockquote></div>)
+      placeholder = "TWEET_EMBED_PLACEHOLDER_#{idx}"
+      # Remove surrounding <p> tags if the placeholder is alone in a paragraph
+      html = html.gsub(/<p>\s*#{placeholder}\s*<\/p>/, embed_html)
+      html = html.gsub(placeholder, embed_html)
+    end
+
+    # Replace card placeholders with link cards
+    card_urls.each_with_index do |url, idx|
+      card_html = render_link_card(url)
+      placeholder = "CARD_EMBED_PLACEHOLDER_#{idx}"
+      # Remove surrounding <p> tags if the placeholder is alone in a paragraph
+      html = html.gsub(/<p>\s*#{placeholder}\s*<\/p>/, card_html)
+      html = html.gsub(placeholder, card_html)
+    end
+
+    # Mark that we need Twitter widgets script if we have tweets
+    @needs_twitter_widgets = tweet_urls.any?
+
+    html.html_safe
+  end
+
+  # Render a link card for a URL
+  # Looks up ContentSource for og:image metadata
+  def render_link_card(url)
+    # Try to find the ContentSource for this URL
+    source = ContentSource.find_by_url(url)
+
+    # Get og:image from ContentMedia or metadata
+    og_image_url = nil
+    if source
+      # Check for ContentMedia with og_image or featured_image
+      media = source.content_media.find_by("metadata->>'og_image' = ?", "true") ||
+              source.content_media.find_by("metadata->>'featured_image' = ?", "true") ||
+              source.content_media.photos.first
+
+      if media&.file&.attached?
+        og_image_url = Rails.application.routes.url_helpers.rails_blob_url(media.file, host: default_url_host)
+      elsif source.metadata
+        og_image_url = source.metadata["ogImage"] || source.metadata["og:image"]
+      end
+    end
+
+    raw_title = source&.title || extract_title_from_url(url)
+    domain = extract_domain(url)
+    title = clean_title_for_display(raw_title, domain)
+
+    # Use the _link_card partial
+    ApplicationController.render(
+      partial: "shared/link_card",
+      locals: { url: url, title: title, domain: domain, og_image_url: og_image_url }
+    )
+  rescue => e
+    Rails.logger.error("render_link_card error for #{url}: #{e.message}")
+    # Fallback to simple link
+    %(<a href="#{ERB::Util.html_escape(url)}" target="_blank" rel="noopener" class="text-water hover:underline">#{ERB::Util.html_escape(url)}</a>)
+  end
+
+  def default_url_host
+    Rails.env.production? ? "garryslist.org" : "localhost:3000"
+  end
+
+  def extract_title_from_url(url)
+    uri = URI.parse(url)
+    # Extract last path segment and humanize
+    path = uri.path.to_s.split("/").last
+    return uri.host if path.blank?
+    path.gsub(/[-_]/, " ").gsub(/\.\w+$/, "").titleize.truncate(60)
+  rescue
+    url.truncate(60)
+  end
+
+  def extract_domain(url)
+    URI.parse(url).host&.sub(/^www\./, "") || url
+  rescue
+    url
+  end
+
+  # Clean title by removing site attribution (e.g., "Title | GrowSF.org" → "Title")
+  def clean_title_for_display(raw_title, domain = nil)
+    return raw_title if raw_title.blank?
+
+    # Get domain base for matching (e.g., "growsf" from "growsf.org")
+    domain_base = domain&.sub(/\.(com|org|net|io|co|news)$/, "")
+
+    # Remove trailing site attribution that matches domain or contains TLDs
+    # Matches: " | GrowSF.org", " - SF Chronicle", " — Example.com"
+    clean = raw_title
+    if domain_base && raw_title =~ /[\|\-–—]\s*[^|\-–—]*#{Regexp.escape(domain_base)}/i
+      clean = raw_title.sub(/\s*[\|\-–—]\s*[^|\-–—]*$/i, "")
+    elsif raw_title =~ /[\|\-–—]\s*[^|\-–—]*\.(com|org|net|io|news)\b/i
+      clean = raw_title.sub(/\s*[\|\-–—]\s*[^|\-–—]*$/i, "")
+    end
+
+    # Clean up any trailing separators
+    clean.sub(/\s*[\|\-–—]\s*$/, "").strip
+  end
+
   # Render markdown and convert [1], [2] etc. to superscript citation links
   # Renumbers citations sequentially (e.g., if only [8] is used, it becomes [1])
   # Also tracks which citations are actually used for the footnotes

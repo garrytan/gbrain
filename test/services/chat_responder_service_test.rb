@@ -116,4 +116,100 @@ class ChatResponderServiceTest < ActiveSupport::TestCase
     # Service should be configured correctly
     assert_respond_to service, :call
   end
+
+  # Greeting tests for SF vs non-SF users
+  test "user_in_sf? returns true for San Francisco" do
+    @user.update!(city: "San Francisco")
+    service = ChatResponderService.new(conversation: @conversation, user_message: "hi")
+
+    assert service.send(:user_in_sf?)
+  end
+
+  test "user_in_sf? returns true for SF abbreviation" do
+    @user.update!(city: "SF")
+    service = ChatResponderService.new(conversation: @conversation, user_message: "hi")
+
+    assert service.send(:user_in_sf?)
+  end
+
+  test "user_in_sf? returns false for Los Angeles" do
+    @user.update!(city: "Los Angeles")
+    service = ChatResponderService.new(conversation: @conversation, user_message: "hi")
+
+    refute service.send(:user_in_sf?)
+  end
+
+  test "user_in_sf? returns false for nil city" do
+    @user.update!(city: nil)
+    service = ChatResponderService.new(conversation: @conversation, user_message: "hi")
+
+    refute service.send(:user_in_sf?)
+  end
+
+  test "greeting instruction for SF user with address but no district asks for cross streets" do
+    @user.update!(
+      address_1: "123 Market St",
+      city: "San Francisco",
+      state: "California",
+      supervisor_district: nil,
+      primary_district_type: nil,
+      primary_district_code: nil
+    )
+
+    service = ChatResponderService.new(conversation: @conversation, user_message: "hi")
+    instruction = service.send(:build_greeting_instruction)
+
+    assert_includes instruction, "couldn't determine their supervisor district"
+    assert_includes instruction, "cross streets"
+  end
+
+  test "greeting instruction for non-SF user with address does not ask for district" do
+    @user.update!(
+      address_1: "1071 Vine St",
+      city: "Los Angeles",
+      state: "California",
+      supervisor_district: nil,
+      primary_district_type: nil,
+      primary_district_code: nil
+    )
+
+    service = ChatResponderService.new(conversation: @conversation, user_message: "hi")
+    instruction = service.send(:build_greeting_instruction)
+
+    assert_includes instruction, "outside San Francisco"
+    assert_includes instruction, "what brought them"
+    # Should explicitly tell agent NOT to ask about districts
+    assert_includes instruction, "Don't ask about districts"
+    refute_includes instruction, "cross streets"
+  end
+
+  test "greeting instruction for user with district does not ask for address" do
+    @user.update!(
+      address_1: "123 Market St",
+      city: "San Francisco",
+      state: "California",
+      supervisor_district: "6"
+    )
+
+    service = ChatResponderService.new(conversation: @conversation, user_message: "hi")
+    instruction = service.send(:build_greeting_instruction)
+
+    assert_includes instruction, "district on file"
+    refute_includes instruction, "cross streets"
+  end
+
+  test "greeting instruction for new user with no address asks for address" do
+    @user.update!(
+      address_1: nil,
+      city: nil,
+      supervisor_district: nil,
+      primary_district_type: nil,
+      primary_district_code: nil
+    )
+
+    service = ChatResponderService.new(conversation: @conversation, user_message: "hi")
+    instruction = service.send(:build_greeting_instruction)
+
+    assert_includes instruction, "address or nearest cross streets"
+  end
 end

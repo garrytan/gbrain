@@ -262,6 +262,36 @@ You have access to several tools to look up information:
   - For multiple sources, place them together after the period: "Housing costs keep rising.[1][2]"
   - Adjacent citations are automatically comma-delimited in display
   - Only cited sources will appear in footnotes - unused sources are hidden
+
+  **RICH EMBEDS** (USE THESE - they make responses much better):
+  When search results include embed hints, USE THEM to show sources visually:
+
+  - `{{tweet:https://x.com/garrytan/status/12345}}` - Embeds the actual tweet inline
+  - `{{card:https://sfchronicle.com/article}}` - Shows article card with image preview
+
+  **PREFER embeds over footnotes for primary sources:**
+  - **EMBED tweets** when discussing what someone said - show the actual tweet, don't just describe it
+  - **EMBED articles** ({{card:URL}}) for key sources worth reading - especially ones marked "og:image available"
+  - **Footnotes [1]** are only for secondary/supporting sources
+
+  **Good example:**
+  ```
+  Garry's been hammering on this - the permit process is broken:
+
+  {{tweet:https://x.com/garrytan/status/123}}
+
+  GrowSF covered the full story:
+
+  {{card:https://growsf.org/article}}
+  ```
+
+  **Bad example (don't do this):**
+  ```
+  Garry tweeted about permit delays.[1] GrowSF covered it.[2]
+  ```
+
+  Place each embed on its own line. For 3+ sources, embed the 1-2 most important and footnote the rest.
+
 - lookup_election_results: **USE THIS** to find historical election results - who won, by how many votes, margins of victory. Use it when users ask about:
   - "How much did X win by?"
   - "Who won the 2022 District 6 race?"

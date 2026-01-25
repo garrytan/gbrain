@@ -1,0 +1,18 @@
+<%# Compact link card for chat embeds %>
+<%# Accepts: url, title, domain, og_image_url %>
+<a href="<%= url %>" target="_blank" rel="noopener" class="block max-w-[280px] my-2 bg-white border border-fog rounded-lg overflow-hidden hover:border-hills transition-colors no-underline">
+  <% if og_image_url.present? %>
+    <div class="h-24 overflow-hidden bg-fog">
+      <img src="<%= og_image_url %>" alt="" class="w-full h-full object-cover" loading="lazy" onerror="this.parentElement.remove()">
+    </div>
+  <% end %>
+  <div class="px-2 py-1">
+    <p class="text-[11px] font-medium text-earth-dark line-clamp-2 leading-snug flex items-start gap-1">
+      <svg class="w-2.5 h-2.5 text-hills flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"/>
+      </svg>
+      <span><%= title %></span>
+    </p>
+    <p class="text-[9px] text-hills ml-3.5"><%= domain %></p>
+  </div>
+</a>

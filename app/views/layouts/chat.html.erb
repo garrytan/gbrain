@@ -21,12 +21,37 @@
 
     <%= stylesheet_link_tag :app, "data-turbo-track": "reload" %>
     <%= javascript_importmap_tags %>
+    <!-- Twitter Embedded Tweets -->
+    <script>
+      window.twttr = (function(d, s, id) {
+        var js, fjs = d.getElementsByTagName(s)[0], t = window.twttr || {};
+        if (d.getElementById(id)) return t;
+        js = d.createElement(s);
+        js.id = id;
+        js.src = "https://platform.twitter.com/widgets.js";
+        fjs.parentNode.insertBefore(js, fjs);
+        t._e = [];
+        t.ready = function(f) { t._e.push(f); };
+        return t;
+      }(document, "script", "twitter-wjs"));
+    </script>
     <style>
       /* Full chat page uses 16px font */
       .chat-message { font-size: 16px; line-height: 1.5; }
       .chat-message p, .chat-message ul, .chat-message ol, .chat-message li { margin-top: 0.375rem; margin-bottom: 0.375rem; }
       .chat-message > *:first-child { margin-top: 0; }
       .chat-message > *:last-child { margin-bottom: 0; }
+
+      /* Scale down Twitter embeds to 60% - JS sets exact margin after render */
+      .tweet-embed-wrapper {
+        overflow: visible;
+        padding: 0;
+      }
+      .tweet-embed-wrapper .twitter-tweet-rendered {
+        transform: scale(0.6);
+        transform-origin: top left;
+        /* Negative margin is set by JS based on actual iframe height */
+      }
     </style>
   </head>
 

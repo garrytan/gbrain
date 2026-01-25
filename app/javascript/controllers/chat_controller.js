@@ -28,6 +28,9 @@ export default class extends Controller {
     if (this.needsGreetingValue === "true") {
       this.fetchGreeting()
     }
+
+    // Adjust any existing tweet embeds on page load
+    this.pollForRenderedTweets()
   }
 
   // Check sessionStorage for pending message from signup flow
@@ -65,6 +68,7 @@ export default class extends Controller {
         this.hideLoading()
         this.enableInput()
         this.scrollToBottom()
+        this.reloadTwitterWidgets()
       })
       .catch(error => {
         console.error("Chat error:", error)
@@ -97,6 +101,7 @@ export default class extends Controller {
       this.hideLoading()
       this.enableInput()
       this.scrollToBottom()
+      this.reloadTwitterWidgets()
     })
     .catch(error => {
       this.fetchingGreeting = false
@@ -155,6 +160,7 @@ export default class extends Controller {
       this.hideLoading()
       this.enableInput()
       this.scrollToBottom()
+      this.reloadTwitterWidgets()
     })
     .catch(error => {
       console.error("Chat error:", error)
@@ -240,6 +246,80 @@ export default class extends Controller {
     return div.innerHTML
   }
 
+  // Reload Twitter widgets after Turbo Stream updates
+  reloadTwitterWidgets() {
+    const loadWidgets = () => {
+      const target = this.hasMessagesTarget ? this.messagesTarget : document.body
+      const blockquotes = target.querySelectorAll('blockquote.twitter-tweet')
+      if (blockquotes.length === 0) return
+
+      console.log('[Twitter] Loading widgets for', blockquotes.length, 'tweets')
+      window.twttr.widgets.load(target)
+
+      // Poll for rendered iframes and adjust heights
+      this.pollForRenderedTweets()
+    }
+
+    // If twttr is ready, use it
+    if (window.twttr && window.twttr.widgets) {
+      setTimeout(loadWidgets, 100)
+    } else if (window.twttr && window.twttr.ready) {
+      window.twttr.ready(loadWidgets)
+    } else {
+      // twttr not loaded at all - poll for it
+      console.log('[Twitter] Waiting for twttr to load...')
+      let attempts = 0
+      const checkTwttr = setInterval(() => {
+        attempts++
+        if (window.twttr && window.twttr.widgets) {
+          clearInterval(checkTwttr)
+          loadWidgets()
+        } else if (attempts > 50) {
+          clearInterval(checkTwttr)
+          console.log('[Twitter] Gave up waiting for twttr')
+        }
+      }, 100)
+    }
+  }
+
+  // Poll for rendered tweet iframes and adjust wrapper heights
+  pollForRenderedTweets() {
+    const scale = 0.6
+    let attempts = 0
+
+    const checkAndAdjust = () => {
+      attempts++
+      const wrappers = document.querySelectorAll('.tweet-embed-wrapper')
+      let allAdjusted = true
+
+      wrappers.forEach(wrapper => {
+        if (wrapper.dataset.heightAdjusted) return
+
+        // Try multiple selectors - Twitter iframe might have different classes
+        const iframe = wrapper.querySelector('iframe.twitter-tweet-rendered') ||
+                       wrapper.querySelector('.twitter-tweet-rendered') ||
+                       wrapper.querySelector('iframe')
+        if (iframe && iframe.offsetHeight > 0) {
+          // Calculate how much space is wasted by scaling (40% of original height)
+          const wastedSpace = iframe.offsetHeight * (1 - scale)
+          iframe.style.marginBottom = `-${wastedSpace}px`
+          wrapper.dataset.heightAdjusted = 'true'
+          console.log('[Twitter] Adjusted margin:', iframe.offsetHeight, 'wasted:', wastedSpace)
+        } else {
+          allAdjusted = false
+        }
+      })
+
+      // Keep polling until all tweets are adjusted or timeout
+      if (!allAdjusted && attempts < 50) {
+        setTimeout(checkAndAdjust, 200)
+      }
+    }
+
+    // Start polling after a short delay
+    setTimeout(checkAndAdjust, 500)
+  }
+
   showSignupModal() {
     const modal = document.getElementById('complete-signup-modal')
     if (modal) {
@@ -311,6 +391,7 @@ export default class extends Controller {
         this.hideLoading()
         this.enableInput()
         this.scrollToBottom()
+        this.reloadTwitterWidgets()
       })
       .catch(error => {
         console.error("Chat error:", error)

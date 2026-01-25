@@ -77,15 +77,7 @@ class ChatResponderService
   private
 
   def generate_onboarding_greeting
-    # For onboarding, we prompt the LLM to initiate the conversation
-    # Customize the prompt based on what we already know about the user
-    if @user.supervisor_district.present? || (@user.primary_district_type.present? && @user.primary_district_code.present?)
-      greeting_instruction = "[System: User just opened a new chat. They already have their address and district on file (see User Context). Welcome them back briefly with their district info, then ask ONE specific question to learn about them (what brought them here, what issues matter to them, etc.). End with a **bold question**.]"
-    elsif @user.address_1.present?
-      greeting_instruction = "[System: User just opened a new chat. They have an address on file but we couldn't determine their district. Welcome them and ask them to confirm their district or provide a more specific address. End with a **bold question**.]"
-    else
-      greeting_instruction = "[System: User just opened the chat for the first time. Give a brief welcome (2-3 sentences about what you can help with), then ask for their address or nearest cross streets. ONE question only - don't also ask what brought them here yet. End with: **What's your address or nearest cross streets?**]"
-    end
+    greeting_instruction = build_greeting_instruction
 
     messages = [
       {
@@ -454,5 +446,27 @@ class ChatResponderService
   rescue => e
     Rails.logger.error("Failed to lookup supervisor info: #{e.message}")
     nil
+  end
+
+  # Check if user is in San Francisco (where we need district info)
+  def user_in_sf?
+    return false unless @user.city.present?
+    @user.city.downcase.include?("san francisco") || @user.city.downcase == "sf"
+  end
+
+  # Build the greeting instruction based on user state
+  # Extracted for testability
+  def build_greeting_instruction
+    if @user.supervisor_district.present? || (@user.primary_district_type.present? && @user.primary_district_code.present?)
+      "[System: User just opened a new chat. They already have their address and district on file (see User Context). Welcome them back briefly with their district info, then ask ONE specific question to learn about them (what brought them here, what issues matter to them, etc.). End with a **bold question**.]"
+    elsif @user.address_1.present? && user_in_sf?
+      # User in SF with address but no district - we need their district for local races
+      "[System: User just opened a new chat. They're in San Francisco but we couldn't determine their supervisor district from their address. Welcome them briefly and ask for their nearest cross streets or a more specific address so we can figure out their district. End with a **bold question**.]"
+    elsif @user.address_1.present?
+      # User outside SF with address - don't obsess over districts
+      "[System: User just opened a new chat. They have an address on file (see User Context) but they're outside San Francisco. Welcome them briefly, acknowledge their location, and ask what brought them to Garry's List or what issues they care about. Don't ask about districts or addresses - just engage with them. End with a **bold question**.]"
+    else
+      "[System: User just opened the chat for the first time. Give a brief welcome (2-3 sentences about what you can help with), then ask for their address or nearest cross streets. ONE question only - don't also ask what brought them here yet. End with: **What's your address or nearest cross streets?**]"
+    end
   end
 end

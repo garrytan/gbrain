@@ -12,14 +12,14 @@
   <% end %>
 
   <div class="max-w-[75%]">
-    <div class="<%= message.user? ? 'bg-bridge text-white rounded-2xl rounded-tr-none' : 'bg-fog text-earth-dark rounded-2xl rounded-tl-none' %> px-2.5 py-1.5">
+    <div class="<%= message.user? ? 'bg-bridge text-white rounded-2xl rounded-tr-none' : 'bg-fog text-earth-dark rounded-2xl rounded-tl-none' %> px-3 py-3">
       <% if message.user? %>
         <div class="chat-message">
           <%= simple_format(message.content, {}, wrapper_tag: "div") %>
         </div>
       <% else %>
         <div class="chat-message">
-          <%= markdown_with_citations(message.content, message.cited_sources) %>
+          <%= markdown_with_chat_embeds(message.content, message.cited_sources) %>
         </div>
       <% end %>
     </div>
