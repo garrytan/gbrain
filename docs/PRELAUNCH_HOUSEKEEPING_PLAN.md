@@ -163,14 +163,17 @@ config.action_mailer.resend_settings = {
 ### Legal Pages
 
 - [ ] `/terms` - Terms of Service
-- [ ] `/privacy` - Privacy Policy
+- [ ] `/privacy` - Privacy Policy (provided by Garry - attach to site)
 - [ ] Footer links to both
 
-Content notes for 501(c)(4):
-- Clarify non-partisan civic engagement mission
-- Note that membership verification requires donation receipts
-- Standard data collection/usage disclosures
-- California-specific privacy rights (CCPA)
+**Required Footer Text:**
+```
+Paid for by Garry's List, a 501(c)(4) non-profit organization.
+```
+
+**Contact Email:**
+- [ ] Set up `info@garryslist.org` as catch-all (Garry + Forrest monitor)
+- Required for privacy policy contact info
 
 ### Error Pages
 
