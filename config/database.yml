@@ -88,6 +88,7 @@ production:
   primary: &primary_production
     <<: *default
     url: <%= ENV["DATABASE_URL"] %>
+    adapter: postgis
   cache:
     <<: *primary_production
     url: <%= ENV.fetch("CACHE_DATABASE_URL") { ENV["DATABASE_URL"]&.sub(/\/[^\/]+$/, "/garryslist_cache") } %>
