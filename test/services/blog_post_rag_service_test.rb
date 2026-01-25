@@ -144,7 +144,7 @@ class BlogPostRagServiceTest < ActiveSupport::TestCase
     assert chunks.length > 1, "Should create multiple chunks for long content"
     chunks.each do |chunk|
       word_count = chunk.split.length
-      assert word_count <= BlogPostRagService::CHUNK_SIZE + 10, "Chunks should not exceed chunk size significantly"
+      assert word_count <= AppConstants.chunk_size + 10, "Chunks should not exceed chunk size significantly"
     end
   end
 

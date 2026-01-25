@@ -1,0 +1,84 @@
+# Centralized configuration constants
+# Access via: AppConstants.chunk_size, AppConstants.chunking[:chunk_size], etc.
+#
+# WHY CENTRALIZE?
+# - Single source of truth for magic numbers
+# - Easy to tune without hunting through code
+# - Documents what each value does and where it's used
+
+# Shared defaults across all environments
+default: &default
+  # ===========================================================================
+  # EMBEDDING/RAG SYSTEM - Text chunking for vector search
+  # ===========================================================================
+  # Used by: ContentIngestionService, BlogPostRagService
+  #
+  # When we ingest articles/tweets into the RAG system, we split text into
+  # overlapping chunks. Each chunk gets an embedding vector for similarity search.
+  #
+  # chunk_size: How many words per chunk. Larger = more context but less precise
+  #             matching. 300 words ≈ ~400 tokens, fits well in embedding models.
+  #
+  # chunk_overlap: Words shared between adjacent chunks. Prevents cutting off
+  #                important context at chunk boundaries. 50 words = ~17% overlap.
+  #
+  chunking:
+    chunk_size: 300
+    chunk_overlap: 50
+
+  # ===========================================================================
+  # LLM BATCH PROCESSING - How many items to send per API call
+  # ===========================================================================
+  # Used by: XPostClassifierService, PoliticsFilterService
+  #
+  # When classifying tweets with Claude, we batch multiple items per call to
+  # reduce API overhead. Trade-off: larger batches = fewer calls but higher
+  # latency per call and risk of hitting token limits.
+  #
+  # classifier_batch_size: Tweets per call when classifying political content.
+  #                        15 tweets ≈ 3-4k tokens input, well under 200k limit.
+  #
+  batch_processing:
+    classifier_batch_size: 15
+    default_batch_size: 100
+
+  # ===========================================================================
+  # RATE LIMITING - Backoff for external API calls
+  # ===========================================================================
+  # Used by: XApiService, FirecrawlService, and any external API integration
+  #
+  # When hitting rate limits or transient errors, we retry with exponential
+  # backoff: delay = base_delay * (backoff_multiplier ^ attempt)
+  #
+  # default_delay: Base wait time between API calls (seconds)
+  # max_retries: How many times to retry before giving up
+  # backoff_multiplier: Exponential factor for retry delays (2 = double each time)
+  #
+  rate_limiting:
+    default_delay: 1.0
+    max_retries: 3
+    backoff_multiplier: 2
+
+  # ===========================================================================
+  # LLM MODELS - Reference only, use AnthropicAdapter::MODEL_* in code
+  # ===========================================================================
+  # Canonical source is AnthropicAdapter constants. These are here for
+  # documentation and easy reference when checking model versions.
+  #
+  # opus: Most capable, used for complex generation (blog posts, nuanced analysis)
+  # sonnet: Balanced speed/quality, used for most classification and chat
+  # haiku: Fastest/cheapest, used for quick checks (worthiness, summarization)
+  #
+  models:
+    opus: "claude-opus-4-5-20251101"
+    sonnet: "claude-sonnet-4-20250514"
+    haiku: "claude-haiku-4-5-20251001"
+
+development:
+  <<: *default
+
+test:
+  <<: *default
+
+production:
+  <<: *default

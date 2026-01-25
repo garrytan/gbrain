@@ -42,8 +42,6 @@ class PoliticsFilterService
     }
   PROMPT
 
-  BATCH_SIZE = 10  # Process tweets in batches for efficiency
-
   attr_reader :verbose
 
   def initialize(verbose: false)

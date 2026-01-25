@@ -1,7 +1,4 @@
 class ContentIngestionService
-  CHUNK_SIZE = 300      # words
-  CHUNK_OVERLAP = 50    # words
-
   def initialize(source)
     @source = source
   end
@@ -75,9 +72,9 @@ class ContentIngestionService
     start_idx = 0
 
     while start_idx < words.length
-      end_idx = [start_idx + CHUNK_SIZE, words.length].min
+      end_idx = [start_idx + AppConstants.chunk_size, words.length].min
       chunks << words[start_idx...end_idx].join(" ")
-      start_idx += (CHUNK_SIZE - CHUNK_OVERLAP)
+      start_idx += (AppConstants.chunk_size - AppConstants.chunk_overlap)
     end
 
     chunks

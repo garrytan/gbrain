@@ -1,8 +1,6 @@
-# Batch classifies unclassified XPosts (15 per LLM call)
+# Batch classifies unclassified XPosts using centralized batch size
 # This is the main optimization - 15x faster than 1 tweet/call
 class XPostClassifierService
-  BATCH_SIZE = 15
-
   SYSTEM_PROMPT = <<~PROMPT
     You are classifying tweets for Garry's List, a civic engagement platform focused on Bay Area and California politics.
 
@@ -28,11 +26,12 @@ class XPostClassifierService
     total = pending.count
     return { total: 0, worthy: 0, not_worthy: 0 } if total == 0
 
-    log "Classifying #{total} tweets in batches of #{BATCH_SIZE}..."
+    batch_size = AppConstants.batch_processing[:classifier_batch_size]
+    log "Classifying #{total} tweets in batches of #{batch_size}..."
 
     stats = { total: total, worthy: 0, not_worthy: 0, batches: 0 }
 
-    pending.find_in_batches(batch_size: BATCH_SIZE) do |batch|
+    pending.find_in_batches(batch_size: batch_size) do |batch|
       stats[:batches] += 1
       results = classify_batch(batch)
 
