@@ -79,12 +79,12 @@ class ChatResponderService
   def generate_onboarding_greeting
     # For onboarding, we prompt the LLM to initiate the conversation
     # Customize the prompt based on what we already know about the user
-    if @user.supervisor_district.present?
-      greeting_instruction = "[System: User just opened a new chat. They already have their address and district on file (see User Context). Welcome them back briefly and ask what they want to dig into - current races, ballot measures, candidates, or getting more involved. Don't ask for their address again.]"
+    if @user.supervisor_district.present? || (@user.primary_district_type.present? && @user.primary_district_code.present?)
+      greeting_instruction = "[System: User just opened a new chat. They already have their address and district on file (see User Context). Welcome them back briefly with their district info, then ask ONE specific question to learn about them (what brought them here, what issues matter to them, etc.). End with a **bold question**.]"
     elsif @user.address_1.present?
-      greeting_instruction = "[System: User just opened a new chat. They have an address on file but we couldn't determine their district. Welcome them and mention we have their address but need to confirm their SF Supervisor district (1-11).]"
+      greeting_instruction = "[System: User just opened a new chat. They have an address on file but we couldn't determine their district. Welcome them and ask them to confirm their district or provide a more specific address. End with a **bold question**.]"
     else
-      greeting_instruction = "[System: User just opened the chat for the first time. Welcome them warmly, explain what you can help with, and ask for their address or nearest cross streets to determine their district.]"
+      greeting_instruction = "[System: User just opened the chat for the first time. Give a brief welcome (2-3 sentences about what you can help with), then ask for their address or nearest cross streets. ONE question only - don't also ask what brought them here yet. End with: **What's your address or nearest cross streets?**]"
     end
 
     messages = [

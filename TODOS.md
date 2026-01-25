@@ -4,12 +4,6 @@ Tracked tasks and future work for Garry's List.
 
 ## In Progress
 
-### Homepage Chat Bug
-- [ ] **Data loss on 2nd user input during signup** - When a new user chats from homepage, their 2nd message gets lost during account creation modal. Need to:
-  - Record the user's message before showing modal
-  - Get LLM chat response in background while modal is open
-  - After account creation completes, drop user back into chat with the response ready
-
 ### Media Processing
 - [x] ContentMedia model
 - [x] S3 upload (garryslist-public bucket)
@@ -24,31 +18,52 @@ Tracked tasks and future work for Garry's List.
 
 ## Future Work
 
+### Permalink Slugs
+- [ ] **Polymorphic permalink model** - Create `Permalink` model that stores slugs pointing to various objects (Posts, etc.)
+  - `slug` (unique), `permalinkable_type`, `permalinkable_id`
+  - Auto-delete when parent object is deleted (`dependent: :destroy`)
+  - When a Post slug changes, old slug becomes a Permalink that redirects
+  - Lookup: try Post.find_by(slug:), then Permalink.find_by(slug:)&.permalinkable
+  - Prevents broken links when post titles/slugs change
+
+### Attribution Improvement
+- [ ] **Recursive article crawling** - Crawl links within linked articles (e.g., GrowSF links to SF Chronicle → crawl SF Chronicle too)
+  - Depth limit of 1-2 hops
+  - Skip social media, PDFs initially
+  - Store as additional linked_articles on the bundle
+- [ ] **Two-tier attribution in prompt** - Explicitly tell LLM which sources have full content vs. just URLs
+  - "FULL CONTENT: [list]" vs "URL ONLY: [list]"
+  - Can cite specific facts only from full content sources
+- [ ] **Post-generation claim verification** - Use Haiku to verify citations
+  - Extract all `[claim](url)` pairs from generated body
+  - For URLs we don't have content for, verify claim matches reality
+  - Flag or strip misattributed claims
+- [ ] **Admin review flags** - Show warnings in admin UI for posts citing un-crawled sources
+  - List URLs referenced that we don't have content for
+  - Admin can verify before publishing
+
 ### Personalized Feed (v0.8)
 - [ ] Topic ontology for tweets (housing, crime, education, etc.)
 - [ ] User interest matching
 - [ ] Feed ranking algorithm
 
-### X API Sync Improvements
-- [x] **Sync parity with archive importer** - X API sync now captures tweet media, downloads article og:images, runs OCR (v0.7.3)
-- [x] **Repost handling** - Reposts create ContentSource for original tweet, establish relationship, score content
-- [ ] Backfill media for existing sources: `bin/rails content_sources:backfill_media`
-- [ ] Test with new tweets on @garrytan account
-
 ### Analytics & Reports
 - [x] **frequent_reposts.md** - Top 30 quoted accounts with samples (Susan Reynolds, T Wolf, SF Standard lead)
 - [x] **frequent_article_posts.md** - Top sources: SF Chronicle (83), SF Standard (79), SF Examiner (8)
-
-### Content Enhancements
-- [ ] Article thumbnail extraction
-- [ ] Content freshness scoring
-- [ ] (Maybe) Parse article HTML for embedded infographics, download and OCR them
 
 ### Cleanup
 - [x] Delete orphaned S3 files in garryslist-public bucket (480 files deleted)
 - [x] URL canonicalization expanded (taid, sid, ss, st_rid, mc_*, click IDs) - 28 URLs updated, 3 duplicates merged
 
 ## Completed
+
+### Homepage Chat & Address Handling (v0.8.1)
+- [x] **Fix 2nd message data loss during signup** - Message now sent in background while modal open, response rendered after signup completes
+- [x] **Cross streets support** - SetAddressTool now handles "Cumberland & Dolores" style inputs
+- [x] **International addresses** - Gracefully handles non-US addresses (stores location without district info)
+- [x] **Bold question in greeting** - First message now asks ONE bold question for address only
+- [x] **X API Sync Improvements** - Backfill media, test with new tweets
+- [x] **Content Enhancements** - Article thumbnails, freshness scoring
 
 ### Twitter Archive Import (v0.7.2)
 - [x] Politics filter (LLM classification)

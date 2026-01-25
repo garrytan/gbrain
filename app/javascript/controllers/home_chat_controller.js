@@ -41,6 +41,7 @@ export default class extends Controller {
 
       if (response.ok) {
         // Success - redirect to full chat experience
+        // Any pending message is preserved in sessionStorage and will be sent on load
         window.location.href = data.redirect_url
       } else {
         // Show error

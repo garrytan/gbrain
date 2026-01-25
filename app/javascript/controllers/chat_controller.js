@@ -7,6 +7,9 @@ export default class extends Controller {
   // Track user message count for signup gating
   userMessageCount = 0
 
+  // Store pending message content while signup modal is open
+  pendingMessageContent = null
+
   connect() {
     this.scrollToBottom()
 
@@ -18,9 +21,58 @@ export default class extends Controller {
       this.observer.observe(this.messagesTarget, { childList: true, subtree: true })
     }
 
+    // Check for pending message from signup flow (stored in sessionStorage)
+    this.checkPendingMessage()
+
     // Lazy-load greeting for new conversations
     if (this.needsGreetingValue === "true") {
       this.fetchGreeting()
+    }
+  }
+
+  // Check sessionStorage for pending message from signup flow
+  checkPendingMessage() {
+    const pending = sessionStorage.getItem('pendingChatMessage')
+    if (!pending) return
+
+    try {
+      const { content, conversationId } = JSON.parse(pending)
+
+      // Only process if this is the right conversation
+      if (conversationId !== this.conversationIdValue) return
+
+      // Clear from storage first to prevent double-send
+      sessionStorage.removeItem('pendingChatMessage')
+
+      // Show the user's message and send it
+      this.appendUserMessage(content)
+      this.showLoading()
+      this.disableInput()
+
+      const formData = new FormData(this.formTarget)
+      formData.set("content", content)
+
+      fetch(this.formTarget.action, {
+        method: "POST",
+        body: formData,
+        headers: {
+          "Accept": "text/vnd.turbo-stream.html"
+        }
+      })
+      .then(response => response.text())
+      .then(html => {
+        Turbo.renderStreamMessage(html)
+        this.hideLoading()
+        this.enableInput()
+        this.scrollToBottom()
+      })
+      .catch(error => {
+        console.error("Chat error:", error)
+        this.hideLoading()
+        this.enableInput()
+      })
+    } catch (e) {
+      sessionStorage.removeItem('pendingChatMessage')
     }
   }
 
@@ -71,8 +123,8 @@ export default class extends Controller {
     if (homeChatContainer) {
       const needsPassword = homeChatContainer.dataset.homeChatNeedsPasswordValue === 'true'
       if (needsPassword && this.userMessageCount >= 1) {
-        // Show signup modal instead of sending message
-        this.showSignupModal()
+        // Send message in background, then show signup modal
+        this.sendMessageWithSignupGate(content)
         return
       }
       this.userMessageCount++
@@ -196,6 +248,81 @@ export default class extends Controller {
       if (this.hasInputTarget) {
         this.inputTarget.placeholder = "Complete signup to continue chatting..."
       }
+    }
+  }
+
+  // Store message and show signup modal - message will be sent after signup
+  sendMessageWithSignupGate(content) {
+    // Store the message content - will be sent after signup completes
+    this.pendingMessageContent = content
+
+    // Also store in sessionStorage as backup (in case of redirect/refresh)
+    sessionStorage.setItem('pendingChatMessage', JSON.stringify({
+      content: content,
+      conversationId: this.conversationIdValue
+    }))
+
+    // Show user message immediately in the UI
+    this.appendUserMessage(content)
+
+    // Clear input
+    this.inputTarget.value = ""
+
+    // Show signup modal
+    this.showSignupModal()
+  }
+
+  // Called after signup completes - send the pending message
+  completePendingMessage() {
+    const modal = document.getElementById('complete-signup-modal')
+    if (modal) {
+      modal.classList.add('hidden')
+    }
+
+    // Update needsPassword so future messages go through normally
+    const homeChatContainer = this.element.closest('[data-home-chat-needs-password-value]')
+    if (homeChatContainer) {
+      homeChatContainer.dataset.homeChatNeedsPasswordValue = 'false'
+    }
+
+    // Now send the pending message
+    if (this.pendingMessageContent) {
+      const content = this.pendingMessageContent
+      this.pendingMessageContent = null
+      sessionStorage.removeItem('pendingChatMessage')  // Clear backup
+
+      // Show loading and send
+      this.showLoading()
+      this.disableInput()
+
+      const formData = new FormData(this.formTarget)
+      formData.set("content", content)
+
+      fetch(this.formTarget.action, {
+        method: "POST",
+        body: formData,
+        headers: {
+          "Accept": "text/vnd.turbo-stream.html"
+        }
+      })
+      .then(response => response.text())
+      .then(html => {
+        Turbo.renderStreamMessage(html)
+        this.hideLoading()
+        this.enableInput()
+        this.scrollToBottom()
+      })
+      .catch(error => {
+        console.error("Chat error:", error)
+        this.hideLoading()
+        this.enableInput()
+      })
+    } else {
+      this.enableInput()
+    }
+
+    if (this.hasInputTarget) {
+      this.inputTarget.placeholder = "Type a message..."
     }
   }
 

@@ -5,7 +5,7 @@ module ChatTools
     end
 
     def self.description
-      "Set or clear the user's address. Geocodes the address, determines all relevant districts (federal, state, county, municipal), and saves to their profile. Supports any US address. Pass null/empty to clear."
+      "Set or clear the user's address. Accepts street addresses OR cross streets (e.g., 'Cumberland & Dolores'). Geocodes and determines relevant districts. Supports US addresses (full district lookup) and international addresses (stores location without district info). Pass null/empty to clear."
     end
 
     def self.input_schema
@@ -14,7 +14,7 @@ module ChatTools
         properties: {
           address: {
             type: ["string", "null"],
-            description: "Full street address including city and state (e.g., '123 Main St, San Francisco, CA' or '456 Congress Ave, Austin, TX'). Pass null or empty string to clear."
+            description: "Street address OR cross streets with city/state. Examples: '123 Main St, San Francisco, CA', 'Cumberland & Dolores, SF', 'Market and Castro'. Pass null or empty string to clear."
           }
         },
         required: ["address"]
@@ -33,7 +33,7 @@ module ChatTools
         return "Successfully cleared your address and district information from your profile."
       end
 
-      # Try Cicero API first (comprehensive geocoding + district lookup)
+      # Try Cicero API first (comprehensive geocoding + district lookup for US)
       result = lookup_via_cicero(address)
 
       # Fall back to legacy method for SF addresses if Cicero fails
@@ -42,11 +42,17 @@ module ChatTools
         result = lookup_via_legacy(address)
       end
 
+      # Fall back to basic geocoding for non-US or unrecognized addresses
+      if result.nil?
+        Rails.logger.info("SetAddressTool: Trying basic geocoding for possibly non-US address")
+        result = lookup_via_basic_geocoding(address)
+      end
+
       unless result
         return <<~RESULT
-          I couldn't find that address. Please make sure it's a valid US address with city and state.
+          I couldn't find that address. Please try including the city and country.
 
-          For San Francisco addresses, verify at: https://sfelections.sfgov.org/your-polling-place
+          Example: "123 Main St, San Francisco, CA" or "10 Downing Street, London, UK"
         RESULT
       end
 
@@ -135,6 +141,32 @@ module ChatTools
       }
     end
 
+    # Basic geocoding fallback for non-US or unrecognized addresses
+    # Stores location without district information
+    def lookup_via_basic_geocoding(address)
+      coords = geocode_via_nominatim(address)
+      return nil unless coords
+
+      # Determine country from Nominatim response
+      country = coords[:country_code]&.upcase || "US"
+      is_us = country == "US"
+
+      {
+        lat: coords[:lat],
+        lng: coords[:lon],
+        address_1: coords[:address_1],
+        city: coords[:city],
+        state: coords[:state],
+        country: country,
+        county: coords[:county],
+        districts: {},  # No district lookup for non-US
+        primary_district_type: nil,
+        primary_district_code: nil,
+        source: "basic_geocoding",
+        is_international: !is_us
+      }
+    end
+
     def geocode_via_nominatim(address)
       normalized = normalize_address(address)
 
@@ -184,7 +216,9 @@ module ChatTools
         lon: location["lon"].to_f,
         address_1: address_1,
         city: addr["city"] || addr["town"] || addr["municipality"],
-        state: addr["state"]
+        state: addr["state"],
+        county: addr["county"],
+        country_code: addr["country_code"]
       }
     end
 
@@ -261,10 +295,27 @@ module ChatTools
     end
 
     def format_district_response(result)
-      lines = ["**Address saved**: #{result[:address_1]}, #{result[:city]}, #{result[:state]}"]
+      # Build address display - handle cross streets and partial addresses
+      address_parts = [result[:address_1], result[:city], result[:state]].compact
+      address_parts << result[:country] if result[:country] && result[:country] != "US"
+      address_display = address_parts.join(", ")
+
+      lines = ["**Location saved**: #{address_display}"]
       lines << ""
 
-      districts = result[:districts]
+      districts = result[:districts] || {}
+
+      # Check if this is an international address with no district info
+      if result[:is_international] || (districts.empty? && result[:country] != "US")
+        lines << "I've saved your location. Since you're outside the US, I can't look up your electoral districts, but I can still help you understand US politics and what's happening in places like San Francisco."
+        return lines.join("\n")
+      end
+
+      # Check if we have any district info at all
+      if districts.empty?
+        lines << "I've saved your location but couldn't determine your specific districts. If you're in the US, try providing a full street address with city and state."
+        return lines.join("\n")
+      end
 
       # Primary district first
       if result[:primary_district_type]
@@ -292,7 +343,7 @@ module ChatTools
       lines << "**County**: #{result[:county]}" if result[:county]
 
       lines << ""
-      lines << "I've saved your address and district information to your profile."
+      lines << "I've saved your location and district information."
 
       # Add verification link for SF
       if result[:city]&.downcase&.include?("san francisco")
@@ -338,6 +389,27 @@ module ChatTools
     def normalize_address(address)
       normalized = address.strip
 
+      # Detect cross street patterns: "X & Y", "X and Y", "X / Y", "X at Y"
+      cross_street_match = normalized.match(/^([^&\/]+?)\s*(?:&|and|\/|at)\s*([^,]+)/i)
+      if cross_street_match
+        street1 = normalize_street_name(cross_street_match[1].strip)
+        street2 = normalize_street_name(cross_street_match[2].strip)
+
+        # Check if city/state already specified after the cross streets
+        remainder = normalized.sub(cross_street_match[0], "").strip
+        remainder = remainder.sub(/^,\s*/, "")  # Remove leading comma
+
+        if remainder.present? && remainder.downcase.include?("san francisco")
+          return "#{street1} & #{street2}, #{remainder}"
+        elsif remainder.match?(/,\s*[A-Z]{2}\s*\d*$/i)
+          return "#{street1} & #{street2}, #{remainder}"
+        elsif remainder.downcase == "sf" || remainder.blank?
+          return "#{street1} & #{street2}, San Francisco, CA"
+        else
+          return "#{street1} & #{street2}, #{remainder}"
+        end
+      end
+
       # Already has full "San Francisco"
       return normalized if normalized.downcase.include?("san francisco")
 
@@ -356,6 +428,16 @@ module ChatTools
 
       # No city/state, assume SF
       "#{normalized}, San Francisco, CA"
+    end
+
+    # Expand common street abbreviations for better geocoding
+    def normalize_street_name(street)
+      street = street.strip
+      # Don't add "Street" if it already has a suffix
+      return street if street.match?(/\b(st|street|ave|avenue|blvd|boulevard|dr|drive|rd|road|way|pl|place|ct|court|ln|lane|ter|terrace)\b/i)
+
+      # For bare street names, append "Street" to help geocoder
+      "#{street} Street"
     end
 
     def in_san_francisco?(lat, lon)

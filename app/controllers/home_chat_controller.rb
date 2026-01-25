@@ -59,7 +59,6 @@ class HomeChatController < ApplicationController
 
     name = params[:name]&.strip
     password = params[:password]
-    password_confirmation = params[:password_confirmation]
 
     if name.blank?
       render json: { error: "Please enter your name." }, status: :unprocessable_entity
@@ -71,15 +70,9 @@ class HomeChatController < ApplicationController
       return
     end
 
-    if password != password_confirmation
-      render json: { error: "Passwords don't match." }, status: :unprocessable_entity
-      return
-    end
-
     current_user.completing_signup!
     current_user.name = name
     current_user.password = password
-    current_user.password_confirmation = password_confirmation
 
     if current_user.save
       # Redirect to their existing conversation to preserve context

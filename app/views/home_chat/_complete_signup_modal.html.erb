@@ -25,15 +25,7 @@
         </div>
         <div>
           <%= f.password_field :password,
-              placeholder: "Choose a password",
-              required: true,
-              minlength: 8,
-              autocomplete: "new-password",
-              class: "w-full px-3 py-2.5 text-sm border border-fog-dark rounded-lg focus:outline-none focus:ring-2 focus:ring-bridge focus:border-transparent text-earth-dark placeholder-hills" %>
-        </div>
-        <div>
-          <%= f.password_field :password_confirmation,
-              placeholder: "Confirm password",
+              placeholder: "Choose a password (8+ characters)",
               required: true,
               minlength: 8,
               autocomplete: "new-password",
