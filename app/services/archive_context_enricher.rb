@@ -2,6 +2,8 @@
 # Used for replies and quote tweets that need full context
 class ArchiveContextEnricher
   include GracefulShutdown
+  include BatchProcessor
+  include RetryWithBackoff
 
   def kill_file_name; "enricher"; end
   # X API rate limits (requests per 15 min window):
@@ -10,7 +12,6 @@ class ArchiveContextEnricher
   # - Pro ($5k/mo): ~900 requests → 1 per 1 sec
   RATE_LIMIT_DELAY = 1.0  # seconds between API calls (for Pro tier)
   BASIC_TIER_DELAY = 10.0  # seconds between API calls (for Basic tier)
-  MAX_RETRIES = 3
 
   attr_reader :verbose, :delay
 
@@ -27,9 +28,10 @@ class ArchiveContextEnricher
   # Enrich all archive tweets that need context
   def enrich_all
     cleanup_kill_file
+    setup_batch_logging
+
     archive_tweets = find_tweets_needing_enrichment
     total = archive_tweets.count
-    @start_time = Time.current
 
     log "[Enricher] Found #{total} tweets needing enrichment"
     log "[Enricher] #{kill_file_instructions}"
@@ -41,45 +43,28 @@ class ArchiveContextEnricher
         return @stats
       end
 
-      current = index + 1
-      pct = ((current.to_f / total) * 100).round(1)
-      elapsed = Time.current - @start_time
-      rate = current > 0 ? (elapsed / current) : 0
-      eta_seconds = rate > 0 ? ((total - current) * rate).to_i : 0
-      eta = format_duration(eta_seconds)
-
-      log "[Enricher] [#{current}/#{total}] (#{pct}%) ETA: #{eta} - #{source.metadata['tweet_id']}"
+      log_batch_progress("Enricher", index, total, extra: source.metadata["tweet_id"])
       enrich_tweet_with_retry(source)
       sleep(@delay)
     end
 
-    elapsed = Time.current - @start_time
-    log "[Enricher] Complete in #{format_duration(elapsed.to_i)}: #{@stats[:enriched]} enriched, #{@stats[:skipped]} skipped, #{@stats[:failed]} failed"
+    log_batch_complete("Enricher", total, stats: @stats)
     @stats
   end
 
   # Enrich with automatic rate limit handling
-  def enrich_tweet_with_retry(source, retries: 0)
-    enrich_tweet(source)
-  rescue XApiService::ApiError => e
-    if e.message.include?("Rate limited") && retries < MAX_RETRIES
-      # Wait for actual reset time if available, otherwise exponential backoff
-      reset_wait = parse_rate_limit_reset(e)
-      if reset_wait && reset_wait > 0 && reset_wait < 900  # max 15 min
-        log "[Enricher] Rate limited. Waiting #{reset_wait}s for window reset..."
-        sleep(reset_wait + 2)  # buffer
-      else
-        # Fallback exponential backoff
-        wait_time = [2 ** (retries + 1), 30].min
-        log "[Enricher] Rate limited. Backoff #{wait_time}s (attempt #{retries + 1}/#{MAX_RETRIES})..."
-        sleep(wait_time)
-      end
-      enrich_tweet_with_retry(source, retries: retries + 1)
-    else
-      log "[Enricher] API error for #{source.metadata['tweet_id']}: #{e.message}"
-      @stats[:failed] += 1
-      nil
+  def enrich_tweet_with_retry(source)
+    with_retry(
+      max_attempts: 3,
+      retryable_errors: [XApiService::ApiError],
+      on_retry: ->(e, attempt, delay) { log "[Enricher] Retry #{attempt}, waiting #{delay.round}s: #{e.message}" }
+    ) do
+      enrich_tweet(source)
     end
+  rescue XApiService::ApiError => e
+    log "[Enricher] API error for #{source.metadata['tweet_id']}: #{e.message}"
+    @stats[:failed] += 1
+    nil
   end
 
   # Enrich a single tweet with X API context
@@ -125,39 +110,6 @@ class ArchiveContextEnricher
   end
 
   private
-
-  def format_duration(seconds)
-    return "0s" if seconds <= 0
-    hours = (seconds / 3600).to_i
-    minutes = ((seconds % 3600) / 60).to_i
-    secs = (seconds % 60).to_i
-    parts = []
-    parts << "#{hours}h" if hours > 0
-    parts << "#{minutes}m" if minutes > 0
-    parts << "#{secs}s" if secs > 0 || parts.empty?
-    parts.join(" ")
-  end
-
-  def parse_rate_limit_reset(error)
-    # Try to extract reset time from error message like "Reset at: 1769236282"
-    if error.message =~ /Reset at: (\d+)/
-      reset_timestamp = $1.to_i
-      wait_seconds = reset_timestamp - Time.now.to_i
-      return [wait_seconds, 1].max  # At least 1 second
-    end
-
-    # Try to get from response header
-    if error.respond_to?(:response) && error.response
-      reset_header = error.response["x-rate-limit-reset"]
-      if reset_header
-        reset_timestamp = reset_header.to_i
-        wait_seconds = reset_timestamp - Time.now.to_i
-        return [wait_seconds, 1].max
-      end
-    end
-
-    nil  # Couldn't parse, caller will use default
-  end
 
   def find_tweets_needing_enrichment
     # Find archive tweets that are replies or quotes without full context

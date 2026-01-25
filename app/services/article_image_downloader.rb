@@ -1,7 +1,10 @@
 class ArticleImageDownloader
   include GracefulShutdown
+  include BatchProcessor
 
   def kill_file_name; "images"; end
+
+  attr_reader :verbose
 
   # Downloads og:image from articles and stores as ContentMedia
 
@@ -13,6 +16,8 @@ class ArticleImageDownloader
 
   def download_all
     cleanup_kill_file
+    setup_batch_logging
+
     articles = ContentSource.where(source_type: :news)
       .where.not(id: ContentMedia.select(:content_source_id))
 
@@ -20,7 +25,6 @@ class ArticleImageDownloader
     log "[ArticleImages] Found #{total} articles without images"
     log "[ArticleImages] #{kill_file_instructions}"
 
-    start_time = Time.current
     articles.find_each.with_index do |article, index|
       if should_stop?
         log_shutdown(->(msg) { log(msg) })
@@ -31,16 +35,13 @@ class ArticleImageDownloader
       download_image(article)
 
       if (index + 1) % 50 == 0 || index == total - 1
-        elapsed = Time.current - start_time
-        rate = (index + 1) / elapsed
-        remaining = (total - index - 1) / rate rescue 0
-        log "[ArticleImages] [#{index + 1}/#{total}] (#{((index + 1) * 100.0 / total).round(1)}%) ETA: #{format_duration(remaining)}"
+        log_batch_progress("ArticleImages", index, total)
       end
 
       sleep(0.5)  # Be nice to image servers
     end
 
-    log "[ArticleImages] Complete! Downloaded: #{@stats[:downloaded]}, Skipped: #{@stats[:skipped]}, No image: #{@stats[:no_image]}, Failed: #{@stats[:failed]}"
+    log_batch_complete("ArticleImages", total, stats: @stats)
     @stats
   end
 
@@ -170,13 +171,6 @@ class ArticleImageDownloader
     end
   rescue
     "image/jpeg"
-  end
-
-  def format_duration(seconds)
-    return "0s" if seconds <= 0
-    minutes = (seconds / 60).to_i
-    secs = (seconds % 60).to_i
-    minutes > 0 ? "#{minutes}m #{secs}s" : "#{secs}s"
   end
 
   def log(message)

@@ -275,8 +275,8 @@ class ChatTools::SetAddressToolTest < ActiveSupport::TestCase
     assert_includes ChatTools::SetAddressTool.description.downcase, "geocode"
   end
 
-  test "description mentions support for any US address" do
-    assert_includes ChatTools::SetAddressTool.description.downcase, "any us address"
+  test "description mentions support for US addresses" do
+    assert_includes ChatTools::SetAddressTool.description.downcase, "us addresses"
   end
 
   test "input schema requires address parameter" do

@@ -1,0 +1,104 @@
+# Shared concern for parsing LLM JSON responses
+# Handles markdown code block stripping and JSON parsing
+#
+# Usage:
+#   class MyService
+#     include LlmResponseParser
+#
+#     def process_response(content)
+#       result = parse_llm_json(content)
+#       # result is parsed hash or default value on failure
+#     end
+#
+#     # Or use as class method:
+#     def self.class_method_example(content)
+#       LlmResponseParser.parse_json(content)
+#     end
+#   end
+module LlmResponseParser
+  extend ActiveSupport::Concern
+
+  # Module-level method for use outside of instances
+  def self.parse_json(content, default: {}, symbolize_keys: true)
+    return default if content.blank?
+
+    json_str = content
+      .gsub(/\A```json\s*/i, "")
+      .gsub(/\A```\s*/i, "")
+      .gsub(/\s*```\z/i, "")
+      .strip
+
+    JSON.parse(json_str, symbolize_names: symbolize_keys)
+  rescue JSON::ParserError => e
+    Rails.logger.error("[LlmResponseParser] JSON parse failed: #{e.message}") if defined?(Rails)
+    default
+  end
+
+  # Parse JSON from LLM response, handling markdown code blocks
+  # @param content [String] raw LLM response content
+  # @param default [Object] value to return on parse failure (default: {})
+  # @param symbolize_keys [Boolean] whether to symbolize hash keys (default: true)
+  # @return [Hash, Array, Object] parsed JSON or default value
+  def parse_llm_json(content, default: {}, symbolize_keys: true)
+    return default if content.blank?
+
+    # Strip markdown code block wrappers
+    json_str = strip_markdown_code_block(content)
+
+    JSON.parse(json_str, symbolize_names: symbolize_keys)
+  rescue JSON::ParserError => e
+    log_parse_error(content, e) if respond_to?(:log_parse_error, true)
+    Rails.logger.error("[LlmResponseParser] JSON parse failed: #{e.message}") if defined?(Rails)
+    default
+  end
+
+  # Parse JSON and extract specific fields with type coercion
+  # @param content [String] raw LLM response content
+  # @param fields [Hash] field definitions { name: { type: :integer, default: 0 } }
+  # @return [Hash] extracted and coerced fields
+  def parse_llm_json_fields(content, fields)
+    parsed = parse_llm_json(content, default: nil)
+    return fields.transform_values { |f| f[:default] } if parsed.nil?
+
+    result = {}
+    fields.each do |name, config|
+      raw_value = parsed[name] || parsed[name.to_s]
+      result[name] = coerce_field_value(raw_value, config[:type], config[:default])
+    end
+    result
+  end
+
+  private
+
+  # Strip markdown code block wrappers from content
+  # Handles ```json, ```, and leading/trailing whitespace
+  def strip_markdown_code_block(content)
+    content
+      .gsub(/\A```json\s*/i, "")  # Opening ```json
+      .gsub(/\A```\s*/i, "")       # Opening ``` (no language)
+      .gsub(/\s*```\z/i, "")       # Closing ```
+      .strip
+  end
+
+  # Coerce value to expected type
+  def coerce_field_value(value, type, default)
+    return default if value.nil?
+
+    case type
+    when :integer
+      value.to_i
+    when :float
+      value.to_f
+    when :string
+      value.to_s
+    when :boolean
+      value == true || value == "true"
+    when :array
+      Array(value)
+    else
+      value
+    end
+  rescue
+    default
+  end
+end

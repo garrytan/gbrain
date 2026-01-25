@@ -3,10 +3,11 @@
 # Uses ThreadIngestionService to get full context (thread + links) for quoted tweets
 class ArchiveQuoteFetcher
   include GracefulShutdown
+  include BatchProcessor
+  include RetryWithBackoff
 
   def kill_file_name; "quotes"; end
   RATE_LIMIT_DELAY = 1.0
-  MAX_RETRIES = 3
 
   attr_reader :verbose, :stats
 
@@ -21,9 +22,10 @@ class ArchiveQuoteFetcher
 
   def fetch_all
     cleanup_kill_file
+    setup_batch_logging
+
     quotes = find_quotes_needing_fetch
     total = quotes.count
-    @start_time = Time.current
 
     log "[QuoteFetcher] Found #{total} quote tweets needing quoted content"
     log "[QuoteFetcher] #{kill_file_instructions}"
@@ -35,13 +37,7 @@ class ArchiveQuoteFetcher
         return @stats
       end
 
-      current = index + 1
-      pct = ((current.to_f / total) * 100).round(1)
-      elapsed = Time.current - @start_time
-      rate = current > 0 ? (elapsed / current) : 0
-      eta = format_duration(((total - current) * rate).to_i)
-
-      log "[QuoteFetcher] [#{current}/#{total}] (#{pct}%) ETA: #{eta} - #{source.metadata['tweet_id']}"
+      log_batch_progress("QuoteFetcher", index, total, extra: source.metadata["tweet_id"])
       fetch_quoted_tweet_with_retry(source)
       sleep(RATE_LIMIT_DELAY)
     end
@@ -49,8 +45,7 @@ class ArchiveQuoteFetcher
     # Crawl all collected URLs from quoted tweets
     crawl_collected_urls
 
-    elapsed = Time.current - @start_time
-    log "[QuoteFetcher] Complete in #{format_duration(elapsed.to_i)}: #{@stats.inspect}"
+    log_batch_complete("QuoteFetcher", total, stats: @stats)
     @stats
   end
 
@@ -63,24 +58,17 @@ class ArchiveQuoteFetcher
       .where(parent_content_source_id: nil)
   end
 
-  def fetch_quoted_tweet_with_retry(source, retries: 0)
-    fetch_quoted_tweet(source)
-  rescue XApiService::ApiError => e
-    if e.message.include?("Rate limited") && retries < MAX_RETRIES
-      reset_wait = parse_rate_limit_reset(e)
-      if reset_wait && reset_wait > 0 && reset_wait < 900
-        log "[QuoteFetcher] Rate limited. Waiting #{reset_wait}s for window reset..."
-        sleep(reset_wait + 2)
-      else
-        wait_time = [2 ** (retries + 1), 30].min
-        log "[QuoteFetcher] Rate limited. Backoff #{wait_time}s..."
-        sleep(wait_time)
-      end
-      fetch_quoted_tweet_with_retry(source, retries: retries + 1)
-    else
-      log "[QuoteFetcher] API error for #{source.metadata['tweet_id']}: #{e.message}"
-      @stats[:failed] += 1
+  def fetch_quoted_tweet_with_retry(source)
+    with_retry(
+      max_attempts: 3,
+      retryable_errors: [XApiService::ApiError],
+      on_retry: ->(e, attempt, delay) { log "[QuoteFetcher] Retry #{attempt}, waiting #{delay.round}s: #{e.message}" }
+    ) do
+      fetch_quoted_tweet(source)
     end
+  rescue XApiService::ApiError => e
+    log "[QuoteFetcher] API error for #{source.metadata['tweet_id']}: #{e.message}"
+    @stats[:failed] += 1
   end
 
   def fetch_quoted_tweet(source)
@@ -329,25 +317,6 @@ class ArchiveQuoteFetcher
   def extract_tweet_id_from_url(url)
     match = url.match(%r{/status/(\d+)})
     match&.[](1)
-  end
-
-  def parse_rate_limit_reset(error)
-    if error.message =~ /Reset at: (\d+)/
-      reset_timestamp = $1.to_i
-      [reset_timestamp - Time.now.to_i, 1].max
-    end
-  end
-
-  def format_duration(seconds)
-    return "0s" if seconds <= 0
-    hours = (seconds / 3600).to_i
-    minutes = ((seconds % 3600) / 60).to_i
-    secs = (seconds % 60).to_i
-    parts = []
-    parts << "#{hours}h" if hours > 0
-    parts << "#{minutes}m" if minutes > 0
-    parts << "#{secs}s" if secs > 0 || parts.empty?
-    parts.join(" ")
   end
 
   def log(message)

@@ -1,4 +1,6 @@
 class AffinityScoreAgent
+  include LlmResponseParser
+
   SYSTEM_PROMPT = <<~PROMPT.freeze
     You are the Affinity Score Agent for Garry's List, a CIVIC ENGAGEMENT platform
     focused on San Francisco and Bay Area politics.
@@ -180,22 +182,15 @@ class AffinityScoreAgent
   end
 
   def parse_score_response(content)
-    # Extract JSON from response (handle markdown code blocks)
-    json_str = content.gsub(/```json\n?/, "").gsub(/```\n?/, "").strip
-
-    parsed = JSON.parse(json_str)
+    parsed = parse_llm_json(content, default: { "score" => 0, "reasoning" => "Failed to parse LLM response" }, symbolize_keys: false)
     score = parsed["score"].to_i.clamp(-100, 100)
     reasoning = parsed["reasoning"].to_s
 
     { score: score, reasoning: reasoning }
-  rescue JSON::ParserError => e
-    Rails.logger.error("Failed to parse affinity score response: #{content}")
-    { score: 0, reasoning: "Failed to parse LLM response: #{e.message}" }
   end
 
   def self.parse_sentiment_response(content)
-    json_str = content.gsub(/```json\n?/, "").gsub(/```\n?/, "").strip
-    parsed = JSON.parse(json_str)
+    parsed = LlmResponseParser.parse_json(content, default: { "sentiment" => "neutral", "confidence" => 0.5, "commentary" => "Parse error" }, symbolize_keys: false)
 
     sentiment = case parsed["sentiment"].to_s.downcase
     when "positive" then :positive
@@ -208,8 +203,5 @@ class AffinityScoreAgent
       confidence: parsed["confidence"].to_f.clamp(0.0, 1.0),
       commentary: parsed["commentary"].to_s
     }
-  rescue JSON::ParserError => e
-    Rails.logger.error("Failed to parse sentiment response: #{content}")
-    { sentiment: :neutral, confidence: 0.5, commentary: "Parse error" }
   end
 end

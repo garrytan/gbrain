@@ -9,6 +9,8 @@
 # Stop gracefully: touch tmp/.kill.classifier
 class ChannelClassificationService
   include GracefulShutdown
+  include BatchProcessor
+  include LlmResponseParser
 
   MODEL_HAIKU = "claude-3-5-haiku-20241022"
 
@@ -82,8 +84,7 @@ class ChannelClassificationService
   # Batch classify all unclassified @garrytan bundles
   def classify_all
     cleanup_kill_file
-    @start_time = Time.current
-    setup_log_file
+    setup_batch_logging("channels/classifier")
 
     bundles = unclassified_garry_bundles
     total = bundles.count
@@ -104,7 +105,7 @@ class ChannelClassificationService
     log_final_stats(total)
     @stats
   ensure
-    close_log_file
+    teardown_batch_logging
   end
 
   private
@@ -123,18 +124,12 @@ class ChannelClassificationService
     text = build_classification_text(bundle)
     result = classify_source(source, text)
 
-    pct = ((index + 1).to_f / total * 100).round(1)
-    elapsed = Time.current - @start_time
-    rate = (index + 1) / elapsed
-    remaining = (total - index - 1) / rate
-    eta = format_duration(remaining)
-
     channel_names = result[:channels].map(&:name).join(", ")
     method = result[:method]
-    log "[#{timestamp}] [Classifier] [#{index + 1}/#{total}] (#{pct}%) ETA: #{eta} - #{method}: #{channel_names.truncate(50)}"
+    log_batch_progress("Classifier", index, total, extra: "#{method}: #{channel_names.truncate(50)}")
   rescue => e
     @stats[:errors] += 1
-    log "[#{timestamp}] [Classifier] [#{index + 1}/#{total}] ERROR: #{e.message}"
+    log "[Classifier] [#{index + 1}/#{total}] ERROR: #{e.message}"
   end
 
   def build_classification_text(bundle)
@@ -202,14 +197,9 @@ class ChannelClassificationService
   end
 
   def parse_llm_response(content)
-    json_str = content.gsub(/```json\n?/, "").gsub(/```\n?/, "").strip
-    parsed = JSON.parse(json_str)
-
+    parsed = parse_llm_json(content, default: { "channels" => [] }, symbolize_keys: false)
     channel_names = Array(parsed["channels"])
     Channel.where(name: channel_names).to_a
-  rescue JSON::ParserError => e
-    Rails.logger.error("[Classifier] Failed to parse LLM response: #{content}")
-    []
   end
 
   def save_classifications(source, channels, method, reasoning = nil)
@@ -224,7 +214,7 @@ class ChannelClassificationService
   end
 
   def log_final_stats(total)
-    elapsed = Time.current - @start_time
+    elapsed = @batch_start_time ? Time.current - @batch_start_time : 0
     log ""
     log "[Classifier] Classification complete!"
     log "  Total: #{total}"
@@ -235,32 +225,11 @@ class ChannelClassificationService
     log "  Time: #{format_duration(elapsed)}"
   end
 
-  def setup_log_file
-    log_dir = Rails.root.join("log", "channels")
-    FileUtils.mkdir_p(log_dir)
-    @log_file = File.open(log_dir.join("classifier.log"), "a")
-  end
-
-  def close_log_file
-    @log_file&.close
-  end
-
   def log(message)
     puts message if verbose
     $stdout.flush if verbose
-    @log_file&.puts(message)
-    @log_file&.flush
+    @batch_log_file&.puts(message)
+    @batch_log_file&.flush
     Rails.logger.info(message)
-  end
-
-  def timestamp
-    Time.current.strftime("%Y-%m-%d %H:%M:%S")
-  end
-
-  def format_duration(seconds)
-    return "0s" if seconds <= 0
-    mins = (seconds / 60).floor
-    secs = (seconds % 60).round
-    mins > 0 ? "#{mins}m #{secs}s" : "#{secs}s"
   end
 end

@@ -1,6 +1,7 @@
 # Uses Claude Sonnet 4.5 to classify tweets as political/civic or not
 # Filters out YC, personal, tech startup, and random content
 class PoliticsFilterService
+  include LlmResponseParser
   SYSTEM_PROMPT = <<~PROMPT.freeze
     You are a content classifier for Garry's List, a CIVIC ENGAGEMENT platform
     focused on San Francisco and Bay Area politics.
@@ -180,19 +181,15 @@ class PoliticsFilterService
   private
 
   def parse_response(content)
-    # Extract JSON from response (handle markdown code blocks)
-    json_str = content.gsub(/```json\n?/, "").gsub(/```\n?/, "").strip
+    # Default to including on parse error to avoid losing content
+    default = { "is_political" => true, "category" => "parse_error", "reason" => "Failed to parse" }
+    parsed = parse_llm_json(content, default: default, symbolize_keys: false)
 
-    parsed = JSON.parse(json_str)
     {
       is_political: parsed["is_political"] == true,
       category: parsed["category"].to_s,
       reason: parsed["reason"].to_s
     }
-  rescue JSON::ParserError => e
-    Rails.logger.error("Failed to parse politics filter response: #{content}")
-    # Default to including on parse error
-    { is_political: true, category: "parse_error", reason: e.message }
   end
 
   def log(message)

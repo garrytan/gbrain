@@ -1,7 +1,11 @@
 class MediaTextExtractor
   include GracefulShutdown
+  include BatchProcessor
+  include LlmResponseParser
 
   def kill_file_name; @worker_id ? "ocr.#{@worker_id}" : "ocr"; end
+
+  attr_reader :verbose
 
   # Uses Claude Vision API to extract text from images
 
@@ -16,6 +20,7 @@ class MediaTextExtractor
 
   def extract_all
     cleanup_kill_file  # Clear any stale kill file from previous run
+    setup_batch_logging
 
     # Get IDs and partition for parallel workers
     all_ids = ContentMedia.needs_ocr.pluck(:id)
@@ -35,7 +40,6 @@ class MediaTextExtractor
     log "[OCR]#{worker_label} Starting text extraction for #{total} images..."
     log "[OCR]#{worker_label} #{kill_file_instructions}"
 
-    start_time = Time.current
     media_needing_ocr.find_each.with_index do |media, index|
       # Check for graceful shutdown request
       if should_stop?
@@ -47,16 +51,13 @@ class MediaTextExtractor
       extract_text(media)
 
       if (index + 1) % 10 == 0 || index == total - 1
-        elapsed = Time.current - start_time
-        rate = (index + 1) / elapsed
-        remaining = (total - index - 1) / rate
-        log "[OCR] [#{index + 1}/#{total}] (#{((index + 1) * 100.0 / total).round(1)}%) ETA: #{format_duration(remaining)} - Text found: #{@stats[:with_text]}"
+        log_batch_progress("OCR", index, total, extra: "Text found: #{@stats[:with_text]}")
       end
 
       # Tier 3: 2,000 RPM - no delay needed, API call time is the bottleneck
     end
 
-    log "[OCR] Complete! Processed: #{@stats[:processed]}, With text: #{@stats[:with_text]}, Skipped: #{@stats[:skipped]}, Failed: #{@stats[:failed]}"
+    log_batch_complete("OCR", total, stats: @stats)
     @stats
   end
 
@@ -119,8 +120,8 @@ class MediaTextExtractor
 
     raw_response = response.content.first.text.strip
 
-    # Parse JSON response
-    parsed = parse_json_response(raw_response)
+    # Parse JSON response using LlmResponseParser concern
+    parsed = parse_llm_json(raw_response, default: { visual_description: nil, extracted_text: raw_response })
     visual_desc = parsed[:visual_description]
     extracted_text = parsed[:extracted_text]
 
@@ -148,27 +149,6 @@ class MediaTextExtractor
   def skip(media, reason)
     log "[OCR] Skipping media #{media.id}: #{reason}"
     @stats[:skipped] += 1
-  end
-
-  def parse_json_response(raw)
-    # Try to extract JSON from response (may have markdown wrapper)
-    json_str = raw.gsub(/\A```json\s*/, "").gsub(/\s*```\z/, "").strip
-    parsed = JSON.parse(json_str, symbolize_names: true)
-    {
-      visual_description: parsed[:visual_description],
-      extracted_text: parsed[:extracted_text]
-    }
-  rescue JSON::ParserError => e
-    log "[OCR] JSON parse failed, treating as raw text: #{e.message}"
-    # Fallback: treat entire response as extracted text (backwards compat)
-    { visual_description: nil, extracted_text: raw }
-  end
-
-  def format_duration(seconds)
-    return "0s" if seconds <= 0
-    minutes = (seconds / 60).to_i
-    secs = (seconds % 60).to_i
-    minutes > 0 ? "#{minutes}m #{secs}s" : "#{secs}s"
   end
 
   def log(message)

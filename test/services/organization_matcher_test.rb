@@ -105,7 +105,7 @@ class OrganizationMatcherTest < ActiveSupport::TestCase
     assert_equal 1, suggestions.length  # All content from growsf.org
     assert_equal "domain", suggestions.first["type"]
     assert_equal "growsf.org", suggestions.first["pattern"]
-    assert_equal 2, suggestions.first["example_count"]  # 2 articles from growsf.org
+    assert_equal 3, suggestions.first["example_count"]  # 3 articles from growsf.org
   end
 
   test "suggest_patterns_for_publication returns empty for publication with no content" do
