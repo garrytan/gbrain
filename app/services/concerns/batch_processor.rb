@@ -95,10 +95,14 @@ module BatchProcessor
 
   # Set up batch processing state
   # @param log_name [String] name for log file (without .log extension)
-  def setup_batch_logging(log_name = nil)
+  # @param log_file [IO] optional existing file handle to use instead of creating new
+  def setup_batch_logging(log_name = nil, log_file: nil)
     @batch_start_time = Time.current
 
-    if log_name
+    if log_file
+      # Use existing file handle (e.g., from service constructor)
+      @batch_log_file = log_file
+    elsif log_name
       log_dir = Rails.root.join("log")
       FileUtils.mkdir_p(log_dir)
       @batch_log_file = File.open(log_dir.join("#{log_name}.log"), "a")

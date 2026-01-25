@@ -16,7 +16,7 @@ class ArticleImageDownloader
 
   def download_all
     cleanup_kill_file
-    setup_batch_logging
+    setup_batch_logging(log_file: @log_file)
 
     articles = ContentSource.where(source_type: :news)
       .where.not(id: ContentMedia.select(:content_source_id))

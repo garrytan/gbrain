@@ -20,7 +20,7 @@ class MediaTextExtractor
 
   def extract_all
     cleanup_kill_file  # Clear any stale kill file from previous run
-    setup_batch_logging
+    setup_batch_logging(log_file: @log_file)
 
     # Get IDs and partition for parallel workers
     all_ids = ContentMedia.needs_ocr.pluck(:id)
