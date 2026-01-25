@@ -20,7 +20,7 @@ Central hub for user settings. Clean, simple layout.
 
 **Privacy Section**
 - [ ] Public profile toggle ("Show my profile on the site")
-  - If off: name/avatar hidden from public comments, not in member directory
+  - If off: cannot leave comments (no anonymous commenting allowed)
 
 **Email Preferences Section**
 - [ ] Email frequency: Off / Daily / Weekly
@@ -357,6 +357,8 @@ Suggested sequence:
 
 5. **Email provider?** ✅ Resend (YC W23) instead of Postmark
 
+6. **Profile visibility scope?** ✅ If hidden, user cannot leave comments. No anonymous commenting.
+
 ## Open Questions
 
-1. **Profile visibility scope?** Just hide from comments, or also from any member directory?
+(None currently)
