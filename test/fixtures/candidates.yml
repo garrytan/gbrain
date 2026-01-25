@@ -1,21 +1,61 @@
-# Read about fixtures at https://api.rubyonrails.org/classes/ActiveRecord/FixtureSet.html
+# Candidates fixtures for testing
 
-one:
-  race: one
-  name: MyString
-  party: MyString
-  gl_endorsement: 1
-  endorsement_reasoning: MyText
-  positions: 
-  bio_summary: MyText
-  campaign_url: MyString
+daniel_lurie:
+  race: sf_mayor_2024
+  name: Daniel Lurie
+  party: Democratic
+  gl_endorsement: endorsed
+  endorsement_reasoning: Daniel Lurie brings fresh leadership and a track record of solving problems. He founded Tipping Point Community and has shown he can get results.
+  positions:
+    housing: pro-building
+    public_safety: reform
+  bio_summary: Nonprofit leader and philanthropist who founded Tipping Point Community.
+  campaign_url: https://daniellurie.com
 
-two:
-  race: two
-  name: MyString
-  party: MyString
-  gl_endorsement: 1
-  endorsement_reasoning: MyText
-  positions: 
-  bio_summary: MyText
-  campaign_url: MyString
+mark_farrell:
+  race: sf_mayor_2024
+  name: Mark Farrell
+  party: Democratic
+  gl_endorsement: not_endorsed
+  endorsement_reasoning:
+  positions:
+    housing: moderate
+    public_safety: tough
+  bio_summary: Former SF Supervisor and interim Mayor.
+  campaign_url: https://markfarrell.com
+
+london_breed:
+  race: sf_mayor_2024
+  name: London Breed
+  party: Democratic
+  gl_endorsement: not_endorsed
+  endorsement_reasoning:
+  positions:
+    housing: moderate
+    public_safety: moderate
+  bio_summary: Current Mayor of San Francisco.
+  campaign_url: https://londonbreed.com
+
+matt_dorsey:
+  race: sf_d6_2024
+  name: Matt Dorsey
+  party: Democratic
+  gl_endorsement: endorsed
+  endorsement_reasoning: Matt Dorsey has been a strong voice for public safety and accountability in District 6.
+  positions:
+    housing: pro-building
+    public_safety: reform
+  bio_summary: Appointed Supervisor for District 6, former communications director for SFPD.
+  campaign_url: https://mattdorsey.com
+
+rafael_mandelman:
+  race: sf_d8_2024
+  name: Rafael Mandelman
+  party: Democratic
+  gl_endorsement: endorsed
+  endorsement_reasoning: Rafael Mandelman has been a pragmatic moderate voice on the Board.
+  positions:
+    housing: pro-building
+    public_safety: reform
+  bio_summary: Current Supervisor for District 8.
+  campaign_url: https://rafaelmandelman.com

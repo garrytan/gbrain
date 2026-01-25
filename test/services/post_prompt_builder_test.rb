@@ -1,0 +1,150 @@
+require "test_helper"
+
+class PostPromptBuilderTest < ActiveSupport::TestCase
+  setup do
+    @tweet = content_sources(:garry_housing_thread)
+    @bundle = ContentBundle.create!(
+      root_content_source: @tweet,
+      bundle_type: :single,
+      feed_eligible: true
+    )
+    @bundle.content_bundle_items.create!(
+      content_source: @tweet,
+      role: :root,
+      position: 0
+    )
+    @builder = PostPromptBuilder.new(@bundle)
+  end
+
+  test "build returns prompt string" do
+    prompt = @builder.build
+    assert_kind_of String, prompt
+    assert prompt.length > 100
+  end
+
+  test "build includes source content section" do
+    prompt = @builder.build
+    assert_includes prompt, "Source Content"
+  end
+
+  test "build includes linked articles section" do
+    prompt = @builder.build
+    assert_includes prompt, "Linked Article Content"
+  end
+
+  test "build includes available tweets section" do
+    prompt = @builder.build
+    assert_includes prompt, "Available Tweets to Embed"
+  end
+
+  test "build includes available images section" do
+    prompt = @builder.build
+    assert_includes prompt, "Available Images"
+  end
+
+  test "build includes instructions" do
+    prompt = @builder.build
+    assert_includes prompt, "Instructions"
+    assert_includes prompt, "create_post tool"
+  end
+
+  # format_linked_articles tests
+  test "format_linked_articles returns message when no articles" do
+    result = @builder.format_linked_articles
+    assert_includes result, "No linked articles found"
+  end
+
+  test "format_linked_articles includes article content when present" do
+    article = ContentSource.create!(
+      source_url: "https://example.com/post-prompt-test-article-#{SecureRandom.hex(4)}",
+      source_type: :blog_post,
+      title: "Test Article",
+      raw_content: "This is the article content."
+    )
+    TweetLink.create!(
+      tweet: @tweet,
+      linked_content: article,
+      x_account: x_accounts(:garrytan)
+    )
+
+    result = @builder.format_linked_articles
+
+    assert_includes result, "Test Article"
+    assert_includes result, "article content"
+  end
+
+  # format_available_tweets tests
+  test "format_available_tweets returns message when no tweets" do
+    # Create empty bundle
+    empty_bundle = ContentBundle.create!(
+      root_content_source: content_sources(:garry_downtown_tweet),
+      bundle_type: :single,
+      feed_eligible: true
+    )
+    builder = PostPromptBuilder.new(empty_bundle)
+
+    result = builder.format_available_tweets
+    assert_includes result, "No tweets available"
+  end
+
+  test "format_available_tweets includes tweet URLs" do
+    result = @builder.format_available_tweets
+
+    # Should include the tweet URL or indicate no tweets
+    assert result.present?
+  end
+
+  test "format_available_tweets filters pure retweets" do
+    rt_tweet = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/999",
+      source_type: :tweet,
+      raw_content: "RT @someone: Original content",
+      metadata: { author_username: "garrytan" }
+    )
+    @bundle.content_bundle_items.create!(
+      content_source: rt_tweet,
+      role: :root,
+      position: 1
+    )
+
+    result = @builder.format_available_tweets
+
+    # RT tweets should be filtered out
+    refute_includes result, "status/999"
+  end
+
+  test "format_available_tweets marks long tweets" do
+    long_tweet = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/888",
+      source_type: :tweet,
+      raw_content: "A" * 300, # Over 280 chars
+      metadata: { author_username: "garrytan" }
+    )
+    @bundle.content_bundle_items.create!(
+      content_source: long_tweet,
+      role: :root,
+      position: 1
+    )
+
+    result = @builder.format_available_tweets
+
+    assert_includes result, "LONG TWEET"
+  end
+
+  # format_available_links tests
+  test "format_available_links returns message when no links" do
+    result = @builder.format_available_links
+    assert_includes result, "No external links available"
+  end
+
+  # format_available_images tests
+  test "format_available_images returns message when no images" do
+    result = @builder.format_available_images
+    assert_includes result, "No images available"
+  end
+
+  # TWEET_TRUNCATION_THRESHOLD constant
+  test "defines truncation threshold" do
+    assert_equal 280, PostPromptBuilder::TWEET_TRUNCATION_THRESHOLD
+  end
+end

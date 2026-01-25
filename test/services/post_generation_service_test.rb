@@ -34,8 +34,8 @@ class PostGenerationServiceTest < ActiveSupport::TestCase
     bundle.content_bundle_items.create!(content_source: garry_rt, role: :root, position: 0)
     bundle.content_bundle_items.create!(content_source: original_tweet, role: :reposted, position: 1)
 
-    service = PostGenerationService.new(bundle)
-    available_tweets = service.send(:format_available_tweets)
+    prompt_builder = PostPromptBuilder.new(bundle)
+    available_tweets = prompt_builder.format_available_tweets
 
     # Should include the original tweet
     assert_includes available_tweets, "incitafusio"
@@ -78,8 +78,8 @@ class PostGenerationServiceTest < ActiveSupport::TestCase
     bundle.content_bundle_items.create!(content_source: garry_quote, role: :root, position: 0)
     bundle.content_bundle_items.create!(content_source: quoted_tweet, role: :quoted, position: 1)
 
-    service = PostGenerationService.new(bundle)
-    available_tweets = service.send(:format_available_tweets)
+    prompt_builder = PostPromptBuilder.new(bundle)
+    available_tweets = prompt_builder.format_available_tweets
 
     # Should include BOTH tweets since quote tweet has real commentary
     assert_includes available_tweets, "https://x.com/garrytan/status/444444"

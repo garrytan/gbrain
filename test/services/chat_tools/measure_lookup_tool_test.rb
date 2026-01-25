@@ -1,0 +1,75 @@
+require "test_helper"
+
+class ChatTools::MeasureLookupToolTest < ActiveSupport::TestCase
+  setup do
+    @user = users(:verified_user)
+    @tool = ChatTools::MeasureLookupTool.new(user: @user)
+  end
+
+  test "has correct tool name" do
+    assert_equal "lookup_measure", ChatTools::MeasureLookupTool.name
+  end
+
+  test "has description mentioning ballot measure" do
+    description = ChatTools::MeasureLookupTool.description
+    assert description.present?
+    assert_includes description.downcase, "ballot measure"
+  end
+
+  test "input schema requires identifier" do
+    schema = ChatTools::MeasureLookupTool.input_schema
+    assert_includes schema[:required], "identifier"
+  end
+
+  test "finds measure by identifier" do
+    result = @tool.call({ "identifier" => "Prop A" })
+    assert_includes result, "Prop A"
+    assert_includes result, "Affordable Housing Bond"
+  end
+
+  test "finds measure by title" do
+    result = @tool.call({ "identifier" => "Housing Bond" })
+    assert_includes result, "Prop A"
+  end
+
+  test "returns no measures message when not found" do
+    result = @tool.call({ "identifier" => "Prop Z" })
+    assert_includes result, "No ballot measures found"
+  end
+
+  test "shows YES position" do
+    result = @tool.call({ "identifier" => "Prop A" })
+    assert_includes result, "VOTE YES"
+  end
+
+  test "shows NO position" do
+    result = @tool.call({ "identifier" => "Prop C" })
+    assert_includes result, "Prop C"
+    assert_includes result, "VOTE NO"
+  end
+
+  test "shows no position for neutral measures" do
+    result = @tool.call({ "identifier" => "Prop D" })
+    assert_includes result, "No position"
+  end
+
+  test "includes reasoning when present" do
+    result = @tool.call({ "identifier" => "Prop A" })
+    assert_includes result, "affordable housing"
+  end
+
+  test "includes plain english summary when present" do
+    result = @tool.call({ "identifier" => "Prop A" })
+    assert_includes result, "What it does:"
+  end
+
+  test "includes official summary when present" do
+    result = @tool.call({ "identifier" => "Prop A" })
+    assert_includes result, "Official summary:"
+  end
+
+  test "case insensitive search" do
+    result = @tool.call({ "identifier" => "prop a" })
+    assert_includes result, "Prop A"
+  end
+end

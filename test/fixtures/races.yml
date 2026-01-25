@@ -1,15 +1,29 @@
-# Read about fixtures at https://api.rubyonrails.org/classes/ActiveRecord/FixtureSet.html
+# Races fixtures for testing
 
-one:
-  election: one
-  name: MyString
-  jurisdiction: MyString
-  district_type: MyString
-  district_number: 1
+sf_mayor_2024:
+  election: november_2024
+  name: Mayor
+  jurisdiction: San Francisco
+  district_type: citywide
+  district_number:
 
-two:
-  election: two
-  name: MyString
-  jurisdiction: MyString
-  district_type: MyString
-  district_number: 1
+sf_d6_2024:
+  election: november_2024
+  name: Supervisor District 6
+  jurisdiction: San Francisco
+  district_type: supervisor
+  district_number: 6
+
+sf_d8_2024:
+  election: november_2024
+  name: Supervisor District 8
+  jurisdiction: San Francisco
+  district_type: supervisor
+  district_number: 8
+
+sf_mayor_2022:
+  election: november_2022
+  name: Mayor
+  jurisdiction: San Francisco
+  district_type: citywide
+  district_number:

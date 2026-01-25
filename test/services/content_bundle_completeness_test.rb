@@ -182,8 +182,8 @@ class ContentBundleCompletenessTest < ActiveSupport::TestCase
     TweetLink.create!(tweet: tweet, linked_content: article, x_account: @x_account)
 
     bundle = ContentBundleBuilder.new(tweet).build
-    service = PostGenerationService.new(bundle)
-    linked_articles_text = service.send(:format_linked_articles)
+    prompt_builder = PostPromptBuilder.new(bundle)
+    linked_articles_text = prompt_builder.format_linked_articles
 
     # Should include article title and full text
     assert_includes linked_articles_text, "Detailed Article"
@@ -213,8 +213,8 @@ class ContentBundleCompletenessTest < ActiveSupport::TestCase
     bundle.content_bundle_items.create!(content_source: original, role: :reposted, position: 1)
     bundle.content_bundle_items.create!(content_source: original_2, role: :thread_item, position: 2)
 
-    service = PostGenerationService.new(bundle)
-    available_tweets = service.send(:format_available_tweets)
+    prompt_builder = PostPromptBuilder.new(bundle)
+    available_tweets = prompt_builder.format_available_tweets
 
     # Should NOT include the RT
     refute_includes available_tweets, "x.com/garrytan/status/921"
@@ -271,14 +271,14 @@ class ContentBundleCompletenessTest < ActiveSupport::TestCase
     assert_includes image_urls, "https://pbs.twimg.com/media/evidence.jpg", "Missing tweet image"
     assert_includes image_urls, "https://news.com/scandal-featured.jpg", "Missing article og:image"
 
-    # Verify service gets article text
-    service = PostGenerationService.new(bundle)
-    linked_text = service.send(:format_linked_articles)
+    # Verify prompt builder gets article text
+    prompt_builder = PostPromptBuilder.new(bundle)
+    linked_text = prompt_builder.format_linked_articles
     assert_includes linked_text, "The Scandal Exposed"
     assert_includes linked_text, "Full investigative article"
 
     # Verify RT is filtered from available tweets
-    available_tweets = service.send(:format_available_tweets)
+    available_tweets = prompt_builder.format_available_tweets
     refute_includes available_tweets, "garrytan/status/1021"
     assert_includes available_tweets, "reporter/status/1011"
     assert_includes available_tweets, "reporter/status/1012"

@@ -1,15 +1,22 @@
-# Read about fixtures at https://api.rubyonrails.org/classes/ActiveRecord/FixtureSet.html
+# Elections fixtures for testing
 
-one:
-  date: 2026-01-21
-  name: MyString
-  jurisdiction: MyString
-  registration_deadline: 2026-01-21
-  early_voting_start: 2026-01-21
+november_2024:
+  date: 2024-11-05
+  name: November 2024 General Election
+  jurisdiction: San Francisco
+  registration_deadline: 2024-10-21
+  early_voting_start: 2024-10-07
 
-two:
-  date: 2026-01-21
-  name: MyString
-  jurisdiction: MyString
-  registration_deadline: 2026-01-21
-  early_voting_start: 2026-01-21
+march_2024:
+  date: 2024-03-05
+  name: March 2024 Primary
+  jurisdiction: San Francisco
+  registration_deadline: 2024-02-20
+  early_voting_start: 2024-02-05
+
+november_2022:
+  date: 2022-11-08
+  name: November 2022 General Election
+  jurisdiction: San Francisco
+  registration_deadline: 2022-10-24
+  early_voting_start: 2022-10-10

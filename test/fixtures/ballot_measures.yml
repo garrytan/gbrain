@@ -1,19 +1,37 @@
-# Read about fixtures at https://api.rubyonrails.org/classes/ActiveRecord/FixtureSet.html
+# Ballot Measures fixtures for testing
 
-one:
-  election: one
+prop_a_2024:
+  election: november_2024
   identifier: Prop A
   title: Affordable Housing Bond
   official_summary: Authorizes $300 million in bonds to fund affordable housing construction and preservation.
-  gl_position: 1
+  gl_position: "yes"
   gl_reasoning: More affordable housing is critical. This bond funds construction of units for teachers, nurses, and working families.
   plain_english_summary: A $300 million bond to build more affordable housing in San Francisco.
 
-two:
-  election: two
+prop_b_2024:
+  election: november_2024
   identifier: Prop B
   title: Police Staffing Minimum
   official_summary: Establishes minimum staffing levels for SFPD based on population.
-  gl_position: 1
+  gl_position: "yes"
   gl_reasoning: SFPD is critically understaffed. This ensures the city maintains adequate police levels.
   plain_english_summary: Sets a minimum number of police officers the city must employ.
+
+prop_c_2024:
+  election: november_2024
+  identifier: Prop C
+  title: Business Tax Increase
+  official_summary: Increases gross receipts tax on businesses with over $50 million in revenue.
+  gl_position: "no"
+  gl_reasoning: San Francisco already has high business taxes. This will drive more companies out of the city.
+  plain_english_summary: Raises taxes on large businesses operating in San Francisco.
+
+prop_d_2024:
+  election: november_2024
+  identifier: Prop D
+  title: City Commission Reform
+  official_summary: Reduces the number of city commissions and streamlines city government.
+  gl_position: no_position
+  gl_reasoning:
+  plain_english_summary: Changes how city commissions are organized and staffed.

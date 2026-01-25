@@ -50,13 +50,8 @@ class ChatResponderServiceTest < ActiveSupport::TestCase
       political_origin_story: "Housing crisis got me involved"
     )
 
-    service = ChatResponderService.new(
-      conversation: @conversation,
-      user_message: "Hello"
-    )
-
-    # Access private method for testing
-    context = service.send(:build_user_context)
+    context_builder = ChatContextBuilder.new(user: @user, conversation: @conversation)
+    context = context_builder.build_user_context
 
     assert_includes context, "Current date"
     assert_includes context, "Political Profile"
@@ -69,12 +64,8 @@ class ChatResponderServiceTest < ActiveSupport::TestCase
       confidence: 80
     )
 
-    service = ChatResponderService.new(
-      conversation: @conversation,
-      user_message: "Hello"
-    )
-
-    context = service.send(:build_profile_context)
+    context_builder = ChatContextBuilder.new(user: @user, conversation: @conversation)
+    context = context_builder.build_profile_context
 
     assert_includes context, "District 8"
   end
@@ -83,12 +74,8 @@ class ChatResponderServiceTest < ActiveSupport::TestCase
     @user.political_profile&.destroy
     @user.reload
 
-    service = ChatResponderService.new(
-      conversation: @conversation,
-      user_message: "Hello"
-    )
-
-    context = service.send(:build_profile_context)
+    context_builder = ChatContextBuilder.new(user: @user, conversation: @conversation)
+    context = context_builder.build_profile_context
 
     assert_includes context, "NOT a technical issue"
     assert_includes context, "haven't learned about them yet"
@@ -120,30 +107,30 @@ class ChatResponderServiceTest < ActiveSupport::TestCase
   # Greeting tests for SF vs non-SF users
   test "user_in_sf? returns true for San Francisco" do
     @user.update!(city: "San Francisco")
-    service = ChatResponderService.new(conversation: @conversation, user_message: "hi")
+    context_builder = ChatContextBuilder.new(user: @user, conversation: @conversation)
 
-    assert service.send(:user_in_sf?)
+    assert context_builder.user_in_sf?
   end
 
   test "user_in_sf? returns true for SF abbreviation" do
     @user.update!(city: "SF")
-    service = ChatResponderService.new(conversation: @conversation, user_message: "hi")
+    context_builder = ChatContextBuilder.new(user: @user, conversation: @conversation)
 
-    assert service.send(:user_in_sf?)
+    assert context_builder.user_in_sf?
   end
 
   test "user_in_sf? returns false for Los Angeles" do
     @user.update!(city: "Los Angeles")
-    service = ChatResponderService.new(conversation: @conversation, user_message: "hi")
+    context_builder = ChatContextBuilder.new(user: @user, conversation: @conversation)
 
-    refute service.send(:user_in_sf?)
+    refute context_builder.user_in_sf?
   end
 
   test "user_in_sf? returns false for nil city" do
     @user.update!(city: nil)
-    service = ChatResponderService.new(conversation: @conversation, user_message: "hi")
+    context_builder = ChatContextBuilder.new(user: @user, conversation: @conversation)
 
-    refute service.send(:user_in_sf?)
+    refute context_builder.user_in_sf?
   end
 
   test "greeting instruction for SF user with address but no district asks for cross streets" do
@@ -156,8 +143,8 @@ class ChatResponderServiceTest < ActiveSupport::TestCase
       primary_district_code: nil
     )
 
-    service = ChatResponderService.new(conversation: @conversation, user_message: "hi")
-    instruction = service.send(:build_greeting_instruction)
+    context_builder = ChatContextBuilder.new(user: @user, conversation: @conversation)
+    instruction = context_builder.build_greeting_instruction
 
     assert_includes instruction, "couldn't determine their supervisor district"
     assert_includes instruction, "cross streets"
@@ -173,8 +160,8 @@ class ChatResponderServiceTest < ActiveSupport::TestCase
       primary_district_code: nil
     )
 
-    service = ChatResponderService.new(conversation: @conversation, user_message: "hi")
-    instruction = service.send(:build_greeting_instruction)
+    context_builder = ChatContextBuilder.new(user: @user, conversation: @conversation)
+    instruction = context_builder.build_greeting_instruction
 
     assert_includes instruction, "outside San Francisco"
     assert_includes instruction, "what brought them"
@@ -191,8 +178,8 @@ class ChatResponderServiceTest < ActiveSupport::TestCase
       supervisor_district: "6"
     )
 
-    service = ChatResponderService.new(conversation: @conversation, user_message: "hi")
-    instruction = service.send(:build_greeting_instruction)
+    context_builder = ChatContextBuilder.new(user: @user, conversation: @conversation)
+    instruction = context_builder.build_greeting_instruction
 
     assert_includes instruction, "district on file"
     refute_includes instruction, "cross streets"
@@ -207,8 +194,8 @@ class ChatResponderServiceTest < ActiveSupport::TestCase
       primary_district_code: nil
     )
 
-    service = ChatResponderService.new(conversation: @conversation, user_message: "hi")
-    instruction = service.send(:build_greeting_instruction)
+    context_builder = ChatContextBuilder.new(user: @user, conversation: @conversation)
+    instruction = context_builder.build_greeting_instruction
 
     assert_includes instruction, "address or nearest cross streets"
   end

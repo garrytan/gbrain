@@ -29,7 +29,7 @@ module ChatTools
       name = input["name"]
       race_filter = input["race"]
 
-      candidates = Candidate.where("name ILIKE ?", "%#{name}%")
+      candidates = Candidate.where("candidates.name ILIKE ?", "%#{name}%")
       candidates = candidates.joins(:race).where("races.name ILIKE ?", "%#{race_filter}%") if race_filter.present?
 
       if candidates.empty?

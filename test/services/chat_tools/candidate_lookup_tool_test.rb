@@ -1,0 +1,81 @@
+require "test_helper"
+
+class ChatTools::CandidateLookupToolTest < ActiveSupport::TestCase
+  setup do
+    @user = users(:verified_user)
+    @tool = ChatTools::CandidateLookupTool.new(user: @user)
+  end
+
+  test "has correct tool name" do
+    assert_equal "lookup_candidate", ChatTools::CandidateLookupTool.name
+  end
+
+  test "has description" do
+    description = ChatTools::CandidateLookupTool.description
+    assert description.present?
+    assert_includes description.downcase, "candidate"
+  end
+
+  test "input schema requires name" do
+    schema = ChatTools::CandidateLookupTool.input_schema
+    assert_includes schema[:required], "name"
+  end
+
+  test "input schema has optional race parameter" do
+    schema = ChatTools::CandidateLookupTool.input_schema
+    assert schema[:properties].key?(:race)
+  end
+
+  test "finds candidate by name" do
+    result = @tool.call({ "name" => "Daniel Lurie" })
+    assert_includes result, "Daniel Lurie"
+    assert_includes result, "Mayor"
+  end
+
+  test "finds candidate by partial name" do
+    result = @tool.call({ "name" => "Lurie" })
+    assert_includes result, "Daniel Lurie"
+  end
+
+  test "returns no candidates message when not found" do
+    result = @tool.call({ "name" => "Nonexistent Person" })
+    assert_includes result, "No candidates found"
+  end
+
+  test "filters by race when provided" do
+    result = @tool.call({ "name" => "Daniel", "race" => "Mayor" })
+    assert_includes result, "Daniel Lurie"
+    assert_includes result, "Mayor"
+  end
+
+  test "shows endorsement status" do
+    result = @tool.call({ "name" => "Daniel Lurie" })
+    assert_includes result, "ENDORSED"
+  end
+
+  test "shows not endorsed status" do
+    result = @tool.call({ "name" => "Mark Farrell" })
+    assert_includes result, "Not Endorsed"
+  end
+
+  test "includes endorsement reasoning when present" do
+    result = @tool.call({ "name" => "Daniel Lurie" })
+    assert_includes result, "Why:"
+    assert_includes result, "Tipping Point"
+  end
+
+  test "includes campaign URL when present" do
+    result = @tool.call({ "name" => "Daniel Lurie" })
+    assert_includes result, "daniellurie.com"
+  end
+
+  test "includes bio summary when present" do
+    result = @tool.call({ "name" => "Daniel Lurie" })
+    assert_includes result, "Bio:"
+  end
+
+  test "case insensitive search" do
+    result = @tool.call({ "name" => "daniel lurie" })
+    assert_includes result, "Daniel Lurie"
+  end
+end

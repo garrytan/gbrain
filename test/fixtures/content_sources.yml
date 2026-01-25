@@ -13,6 +13,32 @@ garry_tweet:
   scored_at: <%= 1.day.ago %>
   metadata: <%= { tweet_id: "123456789", author_username: "garrytan", tweet_type: "original" }.to_json %>
 
+garry_housing_thread:
+  source_url: "https://x.com/garrytan/status/987654321"
+  source_type: tweet
+  title: "Tweet by @garrytan"
+  author: Garry Tan
+  raw_content: "San Francisco needs more housing. We've been blocking development for decades and it's time for change. Here's a thread on why YIMBY policies work..."
+  published_at: <%= 2.days.ago %>
+  organization: null
+  affinity_score: 90
+  affinity_reasoning: "Strong pro-housing advocacy thread"
+  scored_at: <%= 2.days.ago %>
+  metadata: <%= { tweet_id: "987654321", author_username: "garrytan", tweet_type: "original", is_thread_root: true }.to_json %>
+
+garry_downtown_tweet:
+  source_url: "https://x.com/garrytan/status/555666777"
+  source_type: tweet
+  title: "Tweet by @garrytan"
+  author: Garry Tan
+  raw_content: "Downtown SF is coming back. More businesses are opening, more people are returning. This is what happens when you focus on safety and livability."
+  published_at: <%= 3.days.ago %>
+  organization: null
+  affinity_score: 85
+  affinity_reasoning: "Pro-downtown revitalization"
+  scored_at: <%= 3.days.ago %>
+  metadata: <%= { tweet_id: "555666777", author_username: "garrytan", tweet_type: "original" }.to_json %>
+
 growsf_article:
   source_url: "https://growsf.org/news/housing-wins"
   source_type: growsf

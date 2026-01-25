@@ -292,115 +292,14 @@ class ThreadIngestionService
   end
 
   def collect_urls_from_tweet(tweet, source)
-    urls = x_api_service.extract_all_urls(tweet)
-    urls.each do |url|
-      @urls_to_crawl << { url: url, tweet_source: source }
-    end
+    link_creator = TweetLinkCreator.new(x_account: x_account)
+    collected = link_creator.collect_urls(tweet, source, x_api_service)
+    @urls_to_crawl.concat(collected)
   end
 
   def crawl_all_urls(primary_source)
-    @urls_to_crawl.uniq { |item| item[:url] }.each do |item|
-      crawl_linked_url(item[:url], item[:tweet_source])
-    end
-  end
-
-  def crawl_linked_url(url, tweet_source)
-    # Check if we already have this URL
-    existing_source = ContentSource.find_by_url(url)
-
-    if existing_source
-      log "      [URL] CACHED: #{url.truncate(60)}"
-      create_tweet_link(tweet_source, existing_source)
-
-      # Process body images if never done (backfill for old articles)
-      if existing_source.body_images_processed_at.nil? && existing_source.raw_content.present?
-        log "      Processing article body images: #{existing_source.source_url.truncate(50)}"
-        ContentMediaProcessor.process(existing_source, verbose: @verbose)
-        existing_source.update!(body_images_processed_at: Time.current)
-      end
-
-      return existing_source
-    end
-
-    log "      [URL] CRAWLING: #{url.truncate(60)}"
-    Rails.logger.info "[ThreadIngestion] Crawling linked URL: #{url}"
-
-    begin
-      article_data = FirecrawlService.scrape(url)
-
-      unless article_data[:content].present?
-        log "      [URL] NO CONTENT: #{url.truncate(60)}"
-        return nil
-      end
-
-      org = OrganizationMatcher.find_for_url(url)
-
-      linked_source = ContentSource.create!(
-        source_url: url,
-        source_type: determine_source_type(url),
-        title: article_data[:title],
-        author: article_data[:author],
-        raw_content: article_data[:content],
-        published_at: article_data[:published_at],
-        organization: org,
-        metadata: article_data[:metadata].merge(
-          linked_from_tweet: tweet_source.id,
-          crawled_via: "x_thread_link"
-        )
-      )
-
-      log "      [URL] CREATED: #{linked_source.title&.truncate(40) || 'untitled'} (#{article_data[:content].length} chars)"
-
-      ContentIngestionService.new(linked_source).ingest
-
-      # Download og:image and body images, run OCR
-      ContentMediaProcessor.process(linked_source, verbose: @verbose)
-      linked_source.update!(body_images_processed_at: Time.current)
-
-      create_tweet_link(tweet_source, linked_source)
-      AffinityScoreAgent.new(linked_source).score!
-
-      linked_source
-    rescue FirecrawlService::Error => e
-      log "      [URL] FIRECRAWL ERROR: #{e.message.truncate(60)}"
-      Rails.logger.error "[ThreadIngestion] Failed to crawl #{url}: #{e.message}"
-      nil
-    rescue => e
-      log "      [URL] ERROR: #{e.message.truncate(60)}"
-      Rails.logger.error "[ThreadIngestion] Unexpected error crawling #{url}: #{e.message}"
-      nil
-    end
-  end
-
-  def create_tweet_link(tweet_source, linked_source)
-    # Check if link already exists for this x_account + linked_content
-    # (uniqueness is scoped to those two fields, not tweet)
-    existing = TweetLink.find_by(linked_content: linked_source, x_account: x_account)
-    if existing
-      # Update the tweet reference if this is a newer/different tweet
-      existing.update(tweet: tweet_source) if existing.tweet_id != tweet_source.id
-      return existing
-    end
-
-    sentiment_result = AffinityScoreAgent.analyze_tweet_sentiment(
-      tweet_text: tweet_source.raw_content,
-      article_title: linked_source.title || linked_source.source_url,
-      username: x_account.username
-    )
-
-    TweetLink.create!(
-      tweet: tweet_source,
-      linked_content: linked_source,
-      x_account: x_account,
-      sentiment: sentiment_result[:sentiment],
-      commentary: sentiment_result[:commentary],
-      sentiment_confidence: sentiment_result[:confidence]
-    )
-
-    # Re-score linked content if it already has a score
-    if linked_source.affinity_score.present?
-      AffinityScoreAgent.new(linked_source).score!
-    end
+    url_crawler = TweetUrlCrawler.new(x_account: x_account, verbose: @verbose)
+    url_crawler.crawl_all(@urls_to_crawl, primary_source)
   end
 
   def update_thread_info(source, tweet, role, parent)
@@ -472,22 +371,6 @@ class ThreadIngestionService
     end
 
     parts.join
-  end
-
-  def determine_source_type(url)
-    uri = URI.parse(url)
-    host = uri.host.to_s.downcase
-
-    if host.include?("substack.com")
-      :substack
-    elsif host.include?("sfstandard.com") || host.include?("sfexaminer.com") ||
-          host.include?("sfchronicle.com") || host.include?("missionlocal.org")
-      :news
-    else
-      :blog_post
-    end
-  rescue URI::InvalidURIError
-    :blog_post
   end
 
   def log(message)
