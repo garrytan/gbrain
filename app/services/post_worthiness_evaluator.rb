@@ -1,11 +1,27 @@
 class PostWorthinessEvaluator
   HAIKU_MODEL = "claude-3-5-haiku-20241022"
 
+  # Engagement thresholds for replies to be considered remarkable
+  # (replies below these thresholds are auto-rejected)
+  REMARKABLE_LIKES = 1000
+  REMARKABLE_RETWEETS = 500
+  REMARKABLE_QUOTES = 100
+
   def initialize(content_bundle)
     @bundle = content_bundle
   end
 
   def evaluate!
+    # Fast-reject replies without remarkable engagement
+    if reply_tweet? && !remarkable_engagement?
+      @bundle.update!(
+        post_worthy: false,
+        post_worthy_reasoning: "Reply without remarkable engagement (needs #{REMARKABLE_LIKES}+ likes, #{REMARKABLE_RETWEETS}+ RTs, or #{REMARKABLE_QUOTES}+ quotes)",
+        worthiness_evaluated_at: Time.current
+      )
+      return false
+    end
+
     result = evaluate_with_tool_use
 
     @bundle.update!(
@@ -78,5 +94,36 @@ class PostWorthinessEvaluator
 
       Use the evaluate_worthiness tool to return your assessment.
     PROMPT
+  end
+
+  # Check if the root tweet is a reply to someone else
+  def reply_tweet?
+    root_source = @bundle.root_content_source
+    return false unless root_source
+
+    # Check XPost first (has raw API data)
+    xpost = XPost.find_by(tweet_id: root_source.source_url&.split("/")&.last)
+    if xpost
+      return xpost.raw_api_response["in_reply_to_user_id"].present?
+    end
+
+    # Fallback: check ContentSource metadata
+    root_source.metadata&.dig("in_reply_to_user_id").present?
+  end
+
+  # Check if the tweet has remarkable engagement (viral reply)
+  def remarkable_engagement?
+    root_source = @bundle.root_content_source
+    return false unless root_source
+
+    xpost = XPost.find_by(tweet_id: root_source.source_url&.split("/")&.last)
+    return false unless xpost
+
+    metrics = xpost.raw_api_response["public_metrics"] || {}
+    likes = metrics["like_count"].to_i
+    retweets = metrics["retweet_count"].to_i
+    quotes = metrics["quote_count"].to_i
+
+    likes >= REMARKABLE_LIKES || retweets >= REMARKABLE_RETWEETS || quotes >= REMARKABLE_QUOTES
   end
 end

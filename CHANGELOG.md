@@ -4,6 +4,52 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.9.2] - 2026-01-25
+
+### Added
+
+#### Reply Filtering for Post Generation
+- **PostWorthinessEvaluator reply detection**: Auto-rejects replies without remarkable engagement
+  - Replies (tweets with `in_reply_to_user_id`) are filtered before LLM evaluation
+  - Remarkable engagement thresholds: 1000+ likes, 500+ retweets, or 100+ quote tweets
+  - Original tweets always proceed to full LLM evaluation
+- **Test coverage**: 8 new tests for reply detection and engagement thresholds
+
+### Fixed
+- **Duplicate posts per conversation**: Posts were being generated for multiple tweets in the same X conversation
+  - Cleaned up 85 duplicate posts from conversations
+  - Now only root tweets (or remarkably engaged replies) become posts
+- **Pre-2026 posts removed**: Deleted 23 posts with display_date before Jan 1, 2026
+
+### Architecture Decisions
+
+#### Reply vs Original Tweet Handling
+- **Decision**: Replies are auto-rejected unless engagement is remarkable (1000+ likes, 500+ RTs, 100+ quotes)
+- **Rationale**: Garry's replies to others in a conversation are context-dependent and rarely standalone post-worthy. Original tweets are his primary voice.
+- **Implementation**: `PostWorthinessEvaluator#reply_tweet?` checks XPost raw_api_response for `in_reply_to_user_id`
+
+#### One Post Per Conversation
+- **Decision**: Each X conversation should produce at most one post (from the root or most engaged tweet)
+- **Rationale**: Multiple tweets in a conversation (Garry replying to different people about Flock cameras) shouldn't each become separate blog posts
+- **Cleanup**: Marked 85 bundles as not-worthy where conversation already has a post
+
+## [0.9.1] - 2026-01-25
+
+### Added
+
+#### Rich Chat Embeds
+- **Tweet embeds**: `{{tweet:URL}}` syntax renders embedded tweets using Twitter widgets.js
+- **Link cards**: `{{card:URL}}` syntax renders compact link preview cards with og:image
+- **Auto-embed detection**: Plain Twitter/X URLs on their own line auto-convert to tweet embeds
+
+## [0.9.0] - 2026-01-25
+
+### Added
+
+#### Blog Post RAG Sync
+- **BlogPostRagService**: Syncs published Posts to RAG as ContentSources
+- **SyncPostToRagJob**: Async job for Post→RAG sync with concurrency guard
+
 ## [0.8.0] - 2026-01-25
 
 ### Added

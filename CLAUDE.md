@@ -44,7 +44,7 @@ Garry's List is a 501(c)(4) civic engagement platform for the Bay Area and Calif
 - `ContentBundleBuilder` - Assembles bundles from related tweets (threads, quotes, reposts, linked articles)
 - `ContentBundleFormatter` - Generates structured markdown for AI
 - `PostGenerationService` - Claude Opus generates blog posts from bundles (v0.8)
-- `PostWorthinessEvaluator` - Filters bundles for political/civic relevance (v0.8)
+- `PostWorthinessEvaluator` - Filters bundles for political/civic relevance (v0.8), auto-rejects replies without remarkable engagement (v0.9.2)
 - `PoliticsFilterService` - LLM classification for political/civic content
 - `FirecrawlService` - Web scraping via Firecrawl API
 - `AffinityScoreAgent` - LLM-based content scoring (-100 to +100)
@@ -270,7 +270,94 @@ This helps maintain context across sessions and ensures design choices are under
 
 ### Automated Post Generation (v0.8.0)
 
-**Hourly X Sync Pipeline** - Solid Queue cron job triggers full pipeline: X sync → bundle creation → worthiness evaluation → post generation. Only active X accounts are synced (currently just @garrytan).
+**X Sync Pipeline - IMPORTANT: Posts are created at the END, not during sync**
+
+The full sync pipeline runs in **sequential phases**:
+
+```
+Phase 1: FILTER (takes ~10 min for 600 tweets)
+   └── Each tweet classified by LLM as political/civic or not
+   └── Non-political tweets excluded
+   └── Must complete before Phase 2 starts
+
+Phase 2: INGEST (processes only political tweets)
+   └── For each tweet:
+       ├── Create ContentSource record
+       ├── Fetch thread context (self-replies)
+       ├── Fetch quoted tweets
+       ├── Fetch reposted tweets (with fallback if expansion missing)
+       ├── Crawl linked URLs → download article + body images + OCR
+       └── Create ContentBundle (AFTER all downloads complete)
+
+Phase 3: GENERATE POSTS (runs after ALL tweets ingested)
+   └── For each unevaluated bundle:
+       ├── PostWorthinessEvaluator checks civic relevance
+       └── If worthy → PostGenerationService creates draft post
+```
+
+**Why sequential?** The filter must complete first to know which tweets to process. Posts are batched at the end because bundle creation depends on all related content being downloaded first.
+
+**Two Sync Modes:**
+
+| | `rake x:debug` (BACKFILL/DEBUG) | Hourly Cron (`XIngestionJob`) |
+|---|---|---|
+| **Use case** | Backfill from a date, debugging | Production - runs automatically |
+| **Fetches** | ALL tweets since specified date | Only NEW tweets since `last_tweet_id` |
+| **Politics filter** | Yes - batch classifies (15/call) | Yes - same filter for @garrytan |
+| **Speed** | Slow but verbose logging | Fast (only new tweets) |
+
+**Why filter before ingesting?** Saves resources by not downloading articles, images, and running OCR for non-political tweets (~60% of content).
+
+**Rake Tasks:**
+- `rake x:debug[2026-01-01]` - Full pipeline with verbose logging (see flags below)
+- `rake x:cron` - Trigger incremental sync manually
+- `rake x:stats` - Show XPost statistics
+- `rake x:fetch[2026-01-01]` - Fetch only (no classify/ingest)
+- `rake x:classify` - Classify only
+- `rake x:reclassify` - Clear and re-classify all tweets
+- `rake posts:backfill` - Evaluate + generate posts for unevaluated bundles
+
+**Debug Pipeline (`x:debug`) - For manual runs with verbose logging:**
+
+```bash
+# Basic usage - full pipeline
+bin/rails "x:debug[2026-01-01]"
+
+# Skip stages 1-2 (X API fetch + classification) - use cached XPosts
+skip_fetch=true bin/rails "x:debug[2026-01-01]"
+
+# Full reingest - DELETE processed data and re-create from scratch
+# Only affects tweets >= since_date (preserves archive)
+# Soft-deletes ContentMedia, hard-deletes Sources/Bundles/Chunks
+full_reingest=true bin/rails "x:debug[2026-01-01]"
+
+# Combine flags - re-ingest without hitting X API
+skip_fetch=true full_reingest=true bin/rails "x:debug[2026-01-01]"
+```
+
+| Flag | What it does |
+|------|-------------|
+| `skip_fetch=true` | Skip Stage 1-2 (uses cached XPosts, no X API calls) |
+| `full_reingest=true` | Delete all processed data >= since_date and re-ingest from scratch |
+
+**What `full_reingest` deletes:**
+- ContentMedia → **soft-deleted** (can restore, S3 files stay)
+- ContentSources → hard-deleted (re-crawled via Firecrawl)
+- ContentChunks → hard-deleted (re-generated embeddings)
+- ContentBundles → hard-deleted (re-built relationships)
+- Posts linked to bundles → hard-deleted (re-generated)
+
+**What `full_reingest` preserves:**
+- XPosts with `raw_api_response` (source data from X API)
+- S3 files (orphaned but not deleted)
+- Archive data (tweets before since_date)
+
+**Hourly Cron Job** (`XSyncAllJob` → `XIngestionJob`) - PRODUCTION:
+- Fetches only new tweets since last sync
+- Applies politics filter (for @garrytan) - saves on article/image downloads
+- Ingests political tweets with full context
+- Creates bundles
+- Evaluates worthiness + generates draft posts
 
 **PostGenerationService** - Claude Opus generates full blog posts from content bundles. Uses tool_use to return structured content (title, subtitle, tldr, body, call_to_action, related_links, featured_image_index).
 
@@ -283,8 +370,8 @@ This helps maintain context across sessions and ensures design choices are under
 **Key Files:**
 - `app/services/post_generation_service.rb` - Opus-powered post generation
 - `app/services/post_worthiness_evaluator.rb` - Filters bundles for civic relevance
-- `app/jobs/generate_post_from_bundle_job.rb` - Background post generation
-- `app/jobs/evaluate_post_worthiness_job.rb` - Worthiness check job
+- `app/jobs/x_ingestion_job.rb` - Hourly sync + post generation
+- `lib/tasks/x.rake` - Manual sync tasks
 - `config/recurring.yml` - Solid Queue cron configuration
 
 ### Rich Chat Embeds (v0.9.1)
@@ -326,6 +413,37 @@ Example:
 ```
 [2026-01-24 21:17:23] [OCR] [42/914] (4.6%) ETA: 118m 25s - Extracted 623 chars from media 735
 ```
+
+**Rake Task File Logging:**
+- Log to `log/<task_name>.log` (gitignored, overwrites each run)
+- Write to both stdout AND file for visibility
+- Use `file.sync = true` for auto-flush (no buffering)
+- Example pattern:
+```ruby
+log_file = Rails.root.join("log", "x_debug.log")
+file = File.open(log_file, "w")
+file.sync = true
+
+log = ->(msg) {
+  line = "[#{Time.current.strftime('%H:%M:%S')}] #{msg}"
+  puts line
+  $stdout.flush
+  file.puts line
+}
+```
+
+**X Rake Tasks:**
+| Task | Parameter | Description |
+|------|-----------|-------------|
+| `x:debug[DATE]` | since_date (e.g., 2026-01-01) | Full pipeline with verbose logging |
+| `x:fetch[DATE]` | since_date | Fetch tweets only (no classify/ingest) |
+| `x:reeval_worthiness[DATE]` | before_date | Re-evaluate worthiness for bundles before date |
+| `x:classify` | none | Classify pending tweets only |
+| `x:reclassify` | none | Clear and re-classify ALL tweets |
+| `x:cron` | none | Incremental sync (what hourly job runs) |
+| `x:stats` | none | Show XPost statistics |
+| `x:list` | none | List X accounts |
+| `x:test` | none | Test X API connection |
 
 **Graceful Shutdown Pattern:**
 - Include `GracefulShutdown` concern in long-running services
