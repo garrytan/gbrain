@@ -4,10 +4,17 @@ require "yaml"
 require "json"
 require "digest"
 
-# EvalRunner orchestrates prompt evaluation tests
+# Force immediate output (no buffering) so progress is visible in real-time
+$stdout.sync = true
+
+# ChatEvalRunner orchestrates prompt evaluation tests for chat interactions
 # Loads YAML test cases, sets up user state, runs ChatResponderService,
 # and evaluates expectations against responses
-class EvalRunner
+#
+# Related runners:
+# - ScoringEvalRunner for AffinityScoreAgent tests
+# - PostGenerationEvalRunner for PostGenerationService tests
+class ChatEvalRunner
   class EvalResult
     attr_reader :name, :category, :passed, :failures, :response, :tool_calls, :duration
 
@@ -189,6 +196,8 @@ class EvalRunner
     puts "\n  Running eval: #{@test_case['name']}" if verbose
     puts "  User message: #{@test_case['user_message']}" if verbose
 
+    api_start_time = Time.current
+
     # Run the actual chat responder
     service = ChatResponderService.new(
       conversation: conversation,
@@ -228,8 +237,11 @@ class EvalRunner
       ChatResponderService.define_method(:handle_tool_calls, original_handle)
     end
 
+    api_duration = Time.current - api_start_time
+
     if verbose
       puts "  [RESPONSE] #{result[:content].to_s.truncate(300)}"
+      puts "  [TIMING] API call: #{format_duration(api_duration)}"
     end
 
     response_data = {
@@ -450,8 +462,15 @@ class EvalRunner
   def evaluate_voice_check(expectation, content)
     require_relative "judges/voice_judge"
 
+    verbose = ENV["EVAL_VERBOSE"] == "1"
+    judge_start = Time.current
+
     judge = VoiceJudge.new
     result = judge.evaluate(content, expectation["criteria"] || {})
+
+    if verbose
+      puts "  [TIMING] Voice judge: #{format_duration(Time.current - judge_start)}"
+    end
 
     return nil if result[:passed]
 
@@ -466,8 +485,15 @@ class EvalRunner
   def evaluate_question_quality(expectation, content)
     require_relative "judges/voice_judge"
 
+    verbose = ENV["EVAL_VERBOSE"] == "1"
+    judge_start = Time.current
+
     judge = VoiceJudge.new
     result = judge.evaluate_question_quality(content, expectation["criteria"] || {})
+
+    if verbose
+      puts "  [TIMING] Question quality judge: #{format_duration(Time.current - judge_start)}"
+    end
 
     return nil if result[:passed]
 
@@ -476,5 +502,17 @@ class EvalRunner
       error: "Question quality check failed",
       details: result[:failures]
     }
+  end
+
+  def format_duration(seconds)
+    if seconds >= 60
+      mins = (seconds / 60).floor
+      secs = (seconds % 60).round(1)
+      "#{mins}m #{secs}s"
+    elsif seconds >= 1
+      "#{seconds.round(2)}s"
+    else
+      "#{(seconds * 1000).round}ms"
+    end
   end
 end

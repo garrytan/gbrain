@@ -1,16 +1,27 @@
 # frozen_string_literal: true
 
 require "test_helper"
-require_relative "eval_runner"
+require_relative "chat_eval_runner"
 
-# PromptEvalTest dynamically generates tests from YAML eval cases
+# ChatEvalTest tests the chat agent (ChatResponderService) behavior
 # Gated by PROMPT_EVAL=1 environment variable to avoid accidental API costs
 #
 # Usage:
-#   PROMPT_EVAL=1 bin/rails test test/evals/eval_test.rb
-#   PROMPT_EVAL=1 bin/rails test test/evals/eval_test.rb -n /tool_usage/
-#   PROMPT_EVAL=1 EVAL_CACHE=1 bin/rails test test/evals/eval_test.rb
-class PromptEvalTest < ActiveSupport::TestCase
+#   PROMPT_EVAL=1 bin/rails test test/evals/chat_eval_test.rb
+#   PROMPT_EVAL=1 bin/rails test test/evals/chat_eval_test.rb -n /tool_usage/
+#   PROMPT_EVAL=1 EVAL_CACHE=1 bin/rails test test/evals/chat_eval_test.rb
+#
+# Related test files:
+#   - scoring_eval_test.rb - tests AffinityScoreAgent
+#   - post_generation_eval_test.rb - tests PostGenerationService
+class ChatEvalTest < ActiveSupport::TestCase
+  # Force immediate output (no buffering) so progress is visible in real-time
+  $stdout.sync = true
+
+  # LLM evals are I/O bound (waiting on API), so parallelize aggressively
+  # threshold: 0 means always parallelize, workers: 8 for concurrent API calls
+  parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 8).to_i, threshold: 0)
+
   # Skip all tests unless PROMPT_EVAL is set
   unless ENV["PROMPT_EVAL"] == "1"
     test "eval tests skipped without PROMPT_EVAL=1" do
@@ -33,9 +44,15 @@ class PromptEvalTest < ActiveSupport::TestCase
     end
 
     # Dynamically define tests from YAML files
+    # Exclude scoring and post_generation - they have their own test files
+    EXCLUDED_CATEGORIES = %w[scoring post_generation].freeze
+
     cases_path = Rails.root.join("test/evals/cases")
     if Dir.exist?(cases_path)
-      EvalRunner.load_all_cases(cases_path).each do |test_case|
+      ChatEvalRunner.load_all_cases(cases_path).each do |test_case|
+        # Skip categories that have their own dedicated test files
+        next if EXCLUDED_CATEGORIES.include?(test_case["category"])
+
         test_name = "test_#{test_case['category']}_#{test_case['name']}"
 
         define_method(test_name) do
@@ -56,13 +73,13 @@ class PromptEvalTest < ActiveSupport::TestCase
     def run_eval_case(test_case)
       cache_enabled = ENV["EVAL_CACHE"] == "1"
 
-      runner = EvalRunner.new(test_case, cache_enabled: cache_enabled)
+      runner = ChatEvalRunner.new(test_case, cache_enabled: cache_enabled)
       result = runner.run
 
       @@results << result.to_h
 
       if result.passed
-        puts "\n  PASSED: #{result.name}"
+        puts "\n  PASSED: #{result.name} (#{format_duration(result.duration)})"
         pass
       else
         failure_messages = result.failures.map do |f|
@@ -76,7 +93,7 @@ class PromptEvalTest < ActiveSupport::TestCase
         end.join("\n")
 
         flunk <<~MSG
-          Eval '#{result.name}' failed:
+          Eval '#{result.name}' failed (#{format_duration(result.duration)}):
           #{failure_messages}
 
           Full response:
@@ -133,6 +150,18 @@ class PromptEvalTest < ActiveSupport::TestCase
       Digest::SHA256.file(prompt_path).hexdigest[0..7]
     rescue
       "unknown"
+    end
+
+    def format_duration(seconds)
+      if seconds >= 60
+        mins = (seconds / 60).floor
+        secs = (seconds % 60).round(1)
+        "#{mins}m #{secs}s"
+      elsif seconds >= 1
+        "#{seconds.round(2)}s"
+      else
+        "#{(seconds * 1000).round}ms"
+      end
     end
   end
 end

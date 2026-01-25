@@ -12,6 +12,12 @@ require_relative "fixtures/bundle_fixture_loader"
 #   PROMPT_EVAL=1 EVAL_CACHE=1 bin/rails test test/evals/post_generation_eval_test.rb
 #   PROMPT_EVAL=1 bin/rails test test/evals/post_generation_eval_test.rb -n /thread_with_articles/
 class PostGenerationEvalTest < ActiveSupport::TestCase
+  # Force immediate output (no buffering) so progress is visible in real-time
+  $stdout.sync = true
+
+  # LLM evals are I/O bound (waiting on API), so parallelize aggressively
+  parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 8).to_i, threshold: 0)
+
   # Map bundle IDs to fixture names
   BUNDLE_FIXTURES = {
     1069 => "bundle_1069"

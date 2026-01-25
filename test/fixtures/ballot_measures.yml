@@ -2,18 +2,18 @@
 
 one:
   election: one
-  identifier: MyString
-  title: MyString
-  official_summary: MyText
+  identifier: Prop A
+  title: Affordable Housing Bond
+  official_summary: Authorizes $300 million in bonds to fund affordable housing construction and preservation.
   gl_position: 1
-  gl_reasoning: MyText
-  plain_english_summary: MyText
+  gl_reasoning: More affordable housing is critical. This bond funds construction of units for teachers, nurses, and working families.
+  plain_english_summary: A $300 million bond to build more affordable housing in San Francisco.
 
 two:
   election: two
-  identifier: MyString
-  title: MyString
-  official_summary: MyText
+  identifier: Prop B
+  title: Police Staffing Minimum
+  official_summary: Establishes minimum staffing levels for SFPD based on population.
   gl_position: 1
-  gl_reasoning: MyText
-  plain_english_summary: MyText
+  gl_reasoning: SFPD is critically understaffed. This ensures the city maintains adequate police levels.
+  plain_english_summary: Sets a minimum number of police officers the city must employ.

@@ -10,6 +10,12 @@ require_relative "scoring_eval_runner"
 #   PROMPT_EVAL=1 bin/rails test test/evals/scoring_eval_test.rb
 #   PROMPT_EVAL=1 EVAL_CACHE=1 bin/rails test test/evals/scoring_eval_test.rb
 class ScoringEvalTest < ActiveSupport::TestCase
+  # Force immediate output (no buffering) so progress is visible in real-time
+  $stdout.sync = true
+
+  # LLM evals are I/O bound (waiting on API), so parallelize aggressively
+  parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 8).to_i, threshold: 0)
+
   # Skip all tests unless PROMPT_EVAL is set
   unless ENV["PROMPT_EVAL"] == "1"
     test "scoring eval tests skipped without PROMPT_EVAL=1" do

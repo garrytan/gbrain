@@ -12,8 +12,6 @@ class ChannelClassificationService
   include BatchProcessor
   include LlmResponseParser
 
-  MODEL_HAIKU = "claude-3-5-haiku-20241022"
-
   SYSTEM_PROMPT = <<~PROMPT.freeze
     You are a content classifier for Garry's List, a civic engagement platform focused on San Francisco and Bay Area politics.
 
@@ -64,6 +62,7 @@ class ChannelClassificationService
     @stats = { keyword: 0, llm: 0, uncategorized: 0, skipped: 0, errors: 0 }
     @log_file = nil
     @start_time = nil
+    @llm = LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_HAIKU))
   end
 
   def kill_file_name
@@ -174,9 +173,6 @@ class ChannelClassificationService
   end
 
   def classify_with_llm(text)
-    adapter = AnthropicAdapter.new(model: MODEL_HAIKU)
-    llm = LlmClient.new(adapter: adapter)
-
     prompt = <<~PROMPT
       Classify this tweet into the appropriate channels:
 
@@ -185,7 +181,7 @@ class ChannelClassificationService
       Which channels does this belong to?
     PROMPT
 
-    response = llm.chat(
+    response = @llm.chat(
       messages: [{ role: :user, content: prompt }],
       system: SYSTEM_PROMPT
     )
