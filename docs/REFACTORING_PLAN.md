@@ -108,94 +108,111 @@ Migrate all services to use `LlmClient.new(adapter: AnthropicAdapter.new(model: 
 
 ---
 
-## Phase 3: Extract Configuration Constants
+## Phase 3: Extract Configuration Constants ✅ COMPLETE
 
-### 3.1 Create Centralized Constants
+**Created**: `config/constants.yml` + `config/initializers/constants.rb`
 
-**Create** `config/constants.yml`:
+Access via `AppConstants.chunk_size`, `AppConstants.batch_processing[:classifier_batch_size]`, etc.
 
-```yaml
-batch_processing:
-  chunk_size: 300
-  chunk_overlap: 50
-  batch_size: 10
+**What was centralized**:
+- Chunking: `chunk_size` (300), `chunk_overlap` (50) - used by ContentIngestionService, BlogPostRagService
+- Batch processing: `classifier_batch_size` (15) - used by XPostClassifierService
+- Rate limiting: `default_delay`, `max_retries`, `backoff_multiplier` - documented for future use
+- Models: Reference only (canonical source remains AnthropicAdapter::MODEL_*)
 
-rate_limiting:
-  default_delay: 1.0
-  max_retries: 3
-  backoff_base: 2
-
-models:
-  opus: "claude-opus-4-5-20251101"
-  sonnet: "claude-sonnet-4-20250514"
-  haiku: "claude-haiku-4-20250514"
-```
-
-**Files to update**:
-- `content_ingestion_service.rb` (CHUNK_SIZE)
-- `blog_post_rag_service.rb` (CHUNK_SIZE)
-- `archive_url_crawler.rb` (RATE_LIMIT_DELAY)
-- `archive_quote_fetcher.rb` (MAX_RETRIES, RATE_LIMIT_DELAY)
-- All services with hardcoded model strings
+**Files updated**:
+- `content_ingestion_service.rb` - now uses `AppConstants.chunk_size`
+- `blog_post_rag_service.rb` - now uses `AppConstants.chunk_size`
+- `x_post_classifier_service.rb` - now uses `AppConstants.batch_processing[:classifier_batch_size]`
+- `politics_filter_service.rb` - removed unused `BATCH_SIZE` constant (dead code)
 
 ---
 
 ## Phase 4: Break Up Large Services
 
-### 4.1 `PostGenerationService` (444 lines)
+**Priority order based on complexity and value:**
+
+### 4.1 `ThreadIngestionService` (522 lines) - HIGH PRIORITY
+
+**Current responsibilities** (does 5 different jobs):
+- Tweet processing and ContentSource creation
+- Thread fetching via X API
+- Quote/repost handling
+- URL crawling via Firecrawl
+- TweetLink creation
+
+**Methods to extract**:
+
+| New Class | Methods to Move | Lines |
+|-----------|-----------------|-------|
+| `TweetUrlCrawler` | `crawl_linked_url`, `crawl_all_urls`, `determine_source_type` | ~80 |
+| `TweetLinkCreator` | `create_tweet_link`, `collect_urls_from_tweet` | ~40 |
+
+**Keep in ThreadIngestionService**: `ingest_tweet_with_context`, `process_single_tweet`, `process_reposts`, `process_quoted_tweets`, `fetch_and_process_thread`, thread-related helpers
+
+**Target**: ThreadIngestionService ~350 lines (orchestration + tweet processing)
+
+---
+
+### 4.2 `PostGenerationService` (443 lines) - MEDIUM PRIORITY
 
 **Current responsibilities**:
-- Prompt building (117 lines)
-- Image formatting (50 lines)
-- Article formatting (25 lines)
+- Prompt building (120 lines in `prompt` method)
+- Content formatters (4 methods, ~150 lines total)
 - LLM call orchestration
-- Response parsing
+- Post creation and image attachment
 
-**Extract**:
-| New Class | Responsibility |
-|-----------|---------------|
-| `PostGenerationPromptBuilder` | Build the full prompt from bundle |
-| `PostGenerationImageFormatter` | Format available images for prompt |
-| `PostGenerationArticleFormatter` | Format linked articles for prompt |
+**Methods to extract**:
 
-**Target**: `PostGenerationService` becomes ~150 lines of orchestration.
+| New Class | Methods to Move | Lines |
+|-----------|-----------------|-------|
+| `PostPromptBuilder` | `prompt`, `format_linked_articles`, `format_available_tweets`, `format_available_links`, `format_available_images` | ~250 |
 
----
+**Keep in PostGenerationService**: `generate!`, `generate_with_tool_use`, `generation_tool`, `inherit_classifications`, `unique_slug`, `attach_featured_image`
 
-### 4.2 `ChatResponderService` (472 lines)
-
-**Current responsibilities**:
-- System prompt building
-- Tool registration
-- Message iteration loop
-- Response formatting
-
-**Extract**:
-| New Class | Responsibility |
-|-----------|---------------|
-| `ChatToolExecutor` | Execute tools, handle errors |
-| `ChatSystemPromptBuilder` | Build system prompt with user context |
-
-**Target**: `ChatResponderService` becomes ~200 lines.
+**Target**: PostGenerationService ~150 lines (orchestration only)
 
 ---
 
-### 4.3 `ThreadIngestionService` (436 lines)
+### 4.3 `ChatResponderService` (472 lines) - MEDIUM PRIORITY
 
 **Current responsibilities**:
-- Tweet processing
-- Thread fetching
-- Quote fetching
-- URL crawling
-- Bundle building
+- System prompt loading
+- User context building (77 lines)
+- Profile context building (60 lines)
+- Tool execution loop
+- Message handling
 
-**Extract**:
-| New Class | Responsibility |
-|-----------|---------------|
-| `TweetUrlExtractor` | Extract and validate URLs from tweets |
-| `ThreadFetcher` | Fetch thread context via X API |
+**Methods to extract**:
 
-**Target**: `ThreadIngestionService` becomes ~250 lines.
+| New Class | Methods to Move | Lines |
+|-----------|-----------------|-------|
+| `ChatContextBuilder` | `build_user_context`, `build_profile_context`, `build_greeting_instruction` | ~150 |
+
+**Keep in ChatResponderService**: `call`, `build_messages`, `build_system_prompt`, `get_response_with_tools`, `handle_tool_calls`, tool definitions
+
+**Target**: ChatResponderService ~300 lines
+
+---
+
+### 4.4 `ContentMediaProcessor` (510 lines) - LOW PRIORITY
+
+**Why low priority**: Already cohesive - all methods relate to media processing. Long but focused on one domain.
+
+**Skip unless**: You need to add tests and can't isolate behavior, or modifications become painful.
+
+---
+
+### Execution approach
+
+For each extraction:
+1. Create new file in `app/services/`
+2. Move methods (cut/paste)
+3. Add `initialize` that accepts needed dependencies
+4. Update original service to instantiate and call new class
+5. Run tests: `bin/rails test`
+
+**Time estimate**: ~10-15 min per extraction, ~45 min total for 4.1-4.3
 
 ---
 
