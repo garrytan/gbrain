@@ -175,6 +175,16 @@ Paid for by Garry's List, a 501(c)(4) non-profit organization.
 - [ ] Set up `info@garryslist.org` as catch-all (Garry + Forrest monitor)
 - Required for privacy policy contact info
 
+**Mailing Address (for legal docs):**
+```
+560 20th St
+San Francisco, CA 94107
+```
+
+**Legal Doc Placeholders to Replace:**
+- `[contact email]` / `[Insert Contact Email]` → `info@garryslist.org`
+- `[Insert Address]` → `560 20th St, San Francisco, CA 94107`
+
 ### Error Pages
 
 - [ ] `public/404.html` - styled "Page not found"
