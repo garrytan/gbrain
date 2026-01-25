@@ -127,41 +127,38 @@ config.prelaunch_mode = ENV['PRELAUNCH_MODE'] == 'true'
 
 ### Invite Code Strategy
 
-**Option A: Single shared code**
-- Set `INVITE_CODE=bearish2026` in env
+**Decision: Single shared code** ✅
+- Set `INVITE_CODE=xxx` in env
 - Share with early users
 - Simple, good enough for soft launch
 
-**Option B: Individual codes**
-- InviteCode model with `code`, `uses`, `max_uses`, `expires_at`
-- Admin can generate codes
-- Track who used what code
-- Better for controlled rollout
-
-Recommendation: Start with Option A, add Option B if you want tracking.
+(Future: If tracking is needed, add InviteCode model with `code`, `uses`, `max_uses`, `expires_at`)
 
 ## 3. Launch Hygiene
 
 ### Email Delivery
 
-**Provider: Postmark** (recommended for transactional)
-- [ ] Create Postmark account
+**Provider: Resend** (YC W23)
+- [ ] Create Resend account
 - [ ] Add DNS records (SPF, DKIM)
 - [ ] Configure Action Mailer for production
 
 ```ruby
+# Gemfile
+gem 'resend'
+
 # config/environments/production.rb
-config.action_mailer.delivery_method = :postmark
-config.action_mailer.postmark_settings = {
-  api_token: Rails.application.credentials.dig(:postmark, :api_token)
+config.action_mailer.delivery_method = :resend
+config.action_mailer.resend_settings = {
+  api_key: Rails.application.credentials.dig(:resend, :api_key)
 }
 ```
 
 **Emails Needed**
 - [ ] Password reset (already exists from Rails auth)
-- [ ] Email verification (if implementing)
+- [ ] Email verification (required before commenting/members-only access)
 - [ ] Welcome email (optional)
-- [ ] Daily/weekly digest (future, based on email_frequency)
+- [ ] Daily/weekly digest (newest un-emailed Posts, based on email_frequency)
 
 ### Legal Pages
 
@@ -262,8 +259,8 @@ x_api:
   bearer_token: xxx
 
 # Email
-postmark:
-  api_token: xxx
+resend:
+  api_key: xxx
 
 # OAuth
 google:
@@ -315,7 +312,6 @@ These can wait but should be on the radar:
 - [ ] **New Relic / Scout** - APM for performance
 - [ ] **Automated backups verification** - test restore process
 - [ ] **SEO meta tags** - og:image, description per page
-- [ ] **Email verification flow** - verify email before commenting
 - [ ] **Download my data** - GDPR/CCPA compliance
 - [ ] **Admin audit log** - track admin actions
 
@@ -335,27 +331,32 @@ Suggested sequence:
 7. Cookie-based access
 
 ### Week 3: Polish
-8. Email delivery setup (Postmark)
-9. Legal pages (Terms, Privacy)
-10. Error pages, favicon
-11. Rate limiting
-12. Health check endpoint
+8. Email delivery setup (Resend)
+9. Email verification flow
+10. Legal pages (Terms, Privacy)
+11. Error pages, favicon
+12. Rate limiting
+13. Health check endpoint
 
 ### Week 4: Deploy
-13. Heroku setup
-14. Production credentials
-15. DNS / domain setup
-16. Test everything
-17. Soft launch with invite codes
+14. Heroku setup
+15. Production credentials
+16. DNS / domain setup
+17. Test everything
+18. Soft launch with invite codes
+
+## Decisions (Resolved)
+
+1. **Email verification?** ✅ Yes, require email verification before commenting/members-only access
+
+2. **Invite code tracking?** ✅ Single shared code via ENV var for now - simple approach
+
+3. **Soft delete policy?** ✅ Soft delete only, never hard delete. All user data (users, comments, memories, profiles, etc.) uses `deleted_at` column. All queries must respect soft delete - add tests to verify.
+
+4. **Email digest content?** ✅ Newest Posts that haven't been emailed yet to that user. Track `last_digest_sent_at` on user and `emailed_at` or similar on posts/user join.
+
+5. **Email provider?** ✅ Resend (YC W23) instead of Postmark
 
 ## Open Questions
 
-1. **Email verification?** Required before commenting, or trust Google OAuth?
-
-2. **Profile visibility scope?** Just hide from comments, or also from any member directory?
-
-3. **Invite code tracking?** Worth building the InviteCode model, or just use a single shared code?
-
-4. **Soft delete grace period?** 30 days before hard delete? Or keep forever?
-
-5. **Email digest content?** What goes in daily/weekly emails? New posts? Activity on their comments?
+1. **Profile visibility scope?** Just hide from comments, or also from any member directory?
