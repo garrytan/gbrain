@@ -1,0 +1,24 @@
+# Post fixtures
+
+published_post:
+  title: "Published Test Post"
+  slug: "published-test-post"
+  author: admin_user
+  status: published
+  visibility: public
+  published_at: <%= 1.day.ago %>
+
+members_only_post:
+  title: "Members Only Post"
+  slug: "members-only-post"
+  author: admin_user
+  status: published
+  visibility: members_only
+  published_at: <%= 2.days.ago %>
+
+draft_post:
+  title: "Draft Post"
+  slug: "draft-post"
+  author: admin_user
+  status: draft
+  visibility: public

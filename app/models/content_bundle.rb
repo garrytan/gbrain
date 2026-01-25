@@ -13,6 +13,8 @@ class ContentBundle < ApplicationRecord
 
   validates :bundle_type, presence: true
 
+  after_create_commit :queue_classification
+
   scope :feed_eligible, -> { where(feed_eligible: true) }
   scope :by_published_at, -> { order(published_at: :desc) }
   scope :recent, ->(since = 48.hours.ago) { where("published_at > ?", since) }
@@ -57,5 +59,12 @@ class ContentBundle < ApplicationRecord
   # Check if bundle has meaningful context beyond a single tweet
   def has_context?
     thread? || quote_thread? || repost? || repost_thread? || content_bundle_items.count > 1
+  end
+
+  private
+
+  def queue_classification
+    return unless root_content_source&.metadata&.dig("author_username") == "garrytan"
+    ClassifyContentJob.perform_later(id)
   end
 end

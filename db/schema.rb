@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_01_24_205423) do
+ActiveRecord::Schema[8.1].define(version: 2026_01_25_001435) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -138,6 +138,24 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_24_205423) do
     t.index ["race_id"], name: "index_candidates_on_race_id"
   end
 
+  create_table "channels", force: :cascade do |t|
+    t.string "channel_type", null: false
+    t.datetime "created_at", null: false
+    t.text "description"
+    t.string "display_name", null: false
+    t.vector "embedding", limit: 1536
+    t.boolean "is_active", default: true
+    t.jsonb "keywords", default: []
+    t.jsonb "metadata", default: {}
+    t.string "name", null: false
+    t.integer "position", default: 0
+    t.datetime "updated_at", null: false
+    t.index ["channel_type"], name: "index_channels_on_channel_type"
+    t.index ["embedding"], name: "index_channels_on_embedding", opclass: :vector_cosine_ops, using: :hnsw
+    t.index ["is_active"], name: "index_channels_on_is_active"
+    t.index ["name"], name: "index_channels_on_name", unique: true
+  end
+
   create_table "chat_conversations", force: :cascade do |t|
     t.datetime "created_at", null: false
     t.integer "message_count"
@@ -212,6 +230,20 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_24_205423) do
     t.index ["embedding"], name: "index_content_chunks_on_embedding", opclass: :vector_cosine_ops, using: :hnsw
   end
 
+  create_table "content_classifications", force: :cascade do |t|
+    t.bigint "channel_id", null: false
+    t.string "classification_source", null: false
+    t.float "confidence", default: 1.0, null: false
+    t.bigint "content_source_id", null: false
+    t.datetime "created_at", null: false
+    t.text "reasoning"
+    t.datetime "updated_at", null: false
+    t.index ["channel_id"], name: "index_content_classifications_on_channel_id"
+    t.index ["classification_source"], name: "index_content_classifications_on_classification_source"
+    t.index ["content_source_id", "channel_id"], name: "idx_content_class_unique", unique: true
+    t.index ["content_source_id"], name: "index_content_classifications_on_content_source_id"
+  end
+
   create_table "content_media", force: :cascade do |t|
     t.bigint "content_source_id", null: false
     t.datetime "created_at", null: false
@@ -234,6 +266,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_24_205423) do
     t.text "affinity_reasoning"
     t.integer "affinity_score"
     t.string "author"
+    t.datetime "classified_at"
     t.string "content_hash"
     t.string "conversation_id"
     t.datetime "created_at", null: false
@@ -254,6 +287,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_24_205423) do
     t.string "title"
     t.datetime "updated_at", null: false
     t.index ["affinity_score"], name: "index_content_sources_on_affinity_score"
+    t.index ["classified_at"], name: "index_content_sources_on_classified_at"
     t.index ["conversation_id"], name: "index_content_sources_on_conversation_id"
     t.index ["organization_id"], name: "index_content_sources_on_organization_id"
     t.index ["parent_content_source_id"], name: "index_content_sources_on_parent_content_source_id"
@@ -431,9 +465,22 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_24_205423) do
     t.index ["slug"], name: "index_people_on_slug", unique: true
   end
 
+  create_table "post_classifications", force: :cascade do |t|
+    t.bigint "channel_id", null: false
+    t.float "confidence", default: 1.0, null: false
+    t.datetime "created_at", null: false
+    t.boolean "inherited", default: true
+    t.bigint "post_id", null: false
+    t.datetime "updated_at", null: false
+    t.index ["channel_id"], name: "index_post_classifications_on_channel_id"
+    t.index ["post_id", "channel_id"], name: "idx_post_class_unique", unique: true
+    t.index ["post_id"], name: "index_post_classifications_on_post_id"
+  end
+
   create_table "posts", force: :cascade do |t|
     t.bigint "author_id", null: false
     t.string "category"
+    t.bigint "content_bundle_id"
     t.datetime "created_at", null: false
     t.text "image_caption"
     t.datetime "published_at"
@@ -444,6 +491,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_24_205423) do
     t.datetime "updated_at", null: false
     t.string "visibility", default: "public", null: false
     t.index ["author_id"], name: "index_posts_on_author_id"
+    t.index ["content_bundle_id"], name: "index_posts_on_content_bundle_id"
     t.index ["slug"], name: "index_posts_on_slug", unique: true
     t.index ["status"], name: "index_posts_on_status"
     t.index ["visibility"], name: "index_posts_on_visibility"
@@ -659,6 +707,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_24_205423) do
   add_foreign_key "content_bundle_items", "content_sources"
   add_foreign_key "content_bundles", "content_sources", column: "root_content_source_id"
   add_foreign_key "content_chunks", "content_sources"
+  add_foreign_key "content_classifications", "channels"
+  add_foreign_key "content_classifications", "content_sources"
   add_foreign_key "content_media", "content_sources"
   add_foreign_key "content_sources", "content_sources", column: "parent_content_source_id"
   add_foreign_key "content_sources", "organizations"
@@ -672,6 +722,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_24_205423) do
   add_foreign_key "incumbents", "people"
   add_foreign_key "jurisdictions", "jurisdictions", column: "parent_id"
   add_foreign_key "offices", "jurisdictions"
+  add_foreign_key "post_classifications", "channels"
+  add_foreign_key "post_classifications", "posts"
+  add_foreign_key "posts", "content_bundles"
   add_foreign_key "posts", "users", column: "author_id"
   add_foreign_key "publications", "organizations"
   add_foreign_key "races", "candidates", column: "gl_endorsed_candidate_id"

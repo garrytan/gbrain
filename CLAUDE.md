@@ -21,6 +21,9 @@ Garry's List is a 501(c)(4) civic engagement platform for the Bay Area and Calif
 - `ContentBundleItem` - Bundle membership with role (root, quoted, thread_item, linked_article)
 - `XAccount` - Tracked X/Twitter accounts with organization links
 - `TweetLink` - Tweet→article relationships with sentiment analysis
+- `Channel` - Content classification ontology (types: issue, race, proposition, politician)
+- `ContentClassification` - Maps ContentSource → Channel with confidence and method
+- `PostClassification` - Maps Post → Channel (inherited from bundles or manual)
 
 ### Key Controllers
 - `PagesController` - Homepage, team page
@@ -43,6 +46,7 @@ Garry's List is a 501(c)(4) civic engagement platform for the Bay Area and Calif
 - `PoliticsFilterService` - LLM classification for political/civic content
 - `FirecrawlService` - Web scraping via Firecrawl API
 - `AffinityScoreAgent` - LLM-based content scoring (-100 to +100)
+- `ChannelClassificationService` - Two-pass classifier (keywords then Haiku LLM) for content channels
 
 ## Design System
 
@@ -236,6 +240,7 @@ Example:
 | URL Crawler | `touch tmp/.kill.crawler` |
 | Article Images | `touch tmp/.kill.images` |
 | Media Import | `touch tmp/.kill.media_import` |
+| Channel Classifier | `touch tmp/.kill.classifier` |
 
 ```ruby
 class MyLongRunningService

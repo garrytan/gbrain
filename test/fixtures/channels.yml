@@ -1,0 +1,71 @@
+# Channel fixtures
+
+housing:
+  channel_type: issue
+  name: housing
+  display_name: "Housing & YIMBY"
+  description: "Housing policy, zoning reform, YIMBY movement"
+  keywords: <%= ["housing", "yimby", "nimby", "zoning"].to_json %>
+  metadata: <%= {}.to_json %>
+  is_active: true
+  position: 1
+
+public_safety:
+  channel_type: issue
+  name: public_safety
+  display_name: "Public Safety & Policing"
+  description: "Crime, law enforcement, SFPD"
+  keywords: <%= ["crime", "police", "sfpd", "theft"].to_json %>
+  metadata: <%= {}.to_json %>
+  is_active: true
+  position: 2
+
+criminal_justice:
+  channel_type: issue
+  name: criminal_justice
+  display_name: "Criminal Justice"
+  description: "District Attorney, prosecution policy"
+  keywords: <%= ["da", "boudin", "jenkins", "prosecution"].to_json %>
+  metadata: <%= {}.to_json %>
+  is_active: true
+  position: 3
+
+uncategorized:
+  channel_type: issue
+  name: uncategorized
+  display_name: "Uncategorized"
+  description: "Content that doesn't fit other categories"
+  keywords: <%= [].to_json %>
+  metadata: <%= {}.to_json %>
+  is_active: true
+  position: 100
+
+inactive_channel:
+  channel_type: issue
+  name: inactive_channel
+  display_name: "Inactive Channel"
+  description: "This channel is not active"
+  keywords: <%= ["inactive"].to_json %>
+  metadata: <%= {}.to_json %>
+  is_active: false
+  position: 99
+
+sf_mayor_2024:
+  channel_type: race
+  name: sf_mayor_2024
+  display_name: "SF Mayor 2024"
+  description: "San Francisco Mayoral Election - November 2024"
+  keywords: <%= ["sf mayor", "lurie", "breed", "farrell"].to_json %>
+  metadata: <%= { election_date: "2024-11-05", office: "mayor", jurisdiction: "sf" }.to_json %>
+  is_active: true
+  position: 1
+
+sf_prop_m_2024:
+  channel_type: proposition
+  name: sf_prop_m_2024
+  display_name: "SF Prop M (2024)"
+  description: "San Francisco Proposition M - Business Tax Reform"
+  keywords: <%= ["prop m", "proposition m"].to_json %>
+  metadata: <%= { election_date: "2024-11-05", jurisdiction: "sf", number: "M" }.to_json %>
+  is_active: true
+  position: 1

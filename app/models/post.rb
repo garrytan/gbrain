@@ -1,6 +1,9 @@
 class Post < ApplicationRecord
   belongs_to :author, class_name: "User"
+  belongs_to :content_bundle, optional: true
   has_many :comments, dependent: :destroy
+  has_many :post_classifications, dependent: :destroy
+  has_many :channels, through: :post_classifications
   has_rich_text :content
   has_one_attached :featured_image
 
@@ -21,6 +24,9 @@ class Post < ApplicationRecord
   scope :by_published_at, -> { order(published_at: :desc) }
 
   before_validation :generate_slug, on: :create, if: -> { slug.blank? && title.present? }
+
+  # Inherit classifications from ContentBundle when Post is created from a bundle
+  after_create :inherit_classifications, if: :content_bundle
 
   # Sync to RAG when published, remove when unpublished/destroyed
   after_save :sync_to_rag, if: :should_sync_to_rag?
@@ -86,5 +92,17 @@ class Post < ApplicationRecord
     BlogPostRagService.new(self).remove
   rescue => e
     Rails.logger.error("Post#remove_from_rag failed: #{e.message}")
+  end
+
+  def inherit_classifications
+    return unless content_bundle&.root_content_source
+
+    content_bundle.root_content_source.content_classifications.each do |cc|
+      post_classifications.create!(
+        channel: cc.channel,
+        confidence: cc.confidence,
+        inherited: true
+      )
+    end
   end
 end

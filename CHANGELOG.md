@@ -4,6 +4,70 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.7.4] - 2026-01-25
+
+### Added
+
+#### Channel Classification System (Content Ontology)
+- **Channel model**: Unified classification system for content with types: issue, race, proposition, politician
+  - 22 issue channels (housing, public_safety, criminal_justice, merit_excellence, etc.)
+  - 3 proposition channels (SF Prop M, CA Prop 36, CA Prop 47)
+  - 2 race channels (SF Mayor 2024, SF DA 2024)
+  - Keyword matching for fast classification
+  - Vector embeddings for semantic similarity (pgvector)
+  - Metadata support for election dates, jurisdictions, office types
+- **ContentClassification model**: Maps ContentSource to Channel with confidence scores
+  - Classification sources: keyword, llm, manual
+  - Reasoning field for transparency
+  - Unique constraint on (content_source_id, channel_id)
+- **PostClassification model**: Maps Post to Channel
+  - Supports inheritance from ContentBundle when posts are created from bundles
+  - Scopes: auto_inherited, manually_assigned
+- **ChannelClassificationService**: Two-pass classifier with graceful shutdown
+  - Pass 1: Fast keyword matching (free, ~6 seconds for 639 bundles)
+  - Pass 2: LLM fallback with Claude Haiku (~$0.002/bundle)
+  - Fallback to "uncategorized" channel if no matches
+  - Standard log format with ETA
+  - Kill file: `touch tmp/.kill.classifier`
+- **ClassifyContentJob**: Background job for real-time classification of new @garrytan bundles
+- **ContentBundle callback**: Auto-queues classification when bundle created
+
+#### New Rake Tasks
+- `channels:seed` - Seed all channels from db/seeds/channels.rb
+- `channels:generate_embeddings` - Generate embeddings for semantic search
+- `channels:classify` - Batch classify all unclassified @garrytan bundles
+- `channels:stats` - Show channel coverage statistics
+- `channels:preview[channel_name]` - Preview keyword matches for a channel
+- `channels:reclassify` - Reset and re-run all classifications
+
+### Changed
+- ContentSource: Added `classified_at` timestamp, `channels` association, classification scopes
+- ContentBundle: Added `after_create_commit :queue_classification` callback
+- Post: Added `content_bundle` association, `channels` association, classification inheritance
+- CLAUDE.md: Added Channel models, ChannelClassificationService, classifier kill file
+
+### Classification Results (639 bundles)
+- Keyword matches: 484 (76%)
+- LLM classified: 46 (7%)
+- Uncategorized: 109 (17%)
+- Top channels: Criminal Justice (261), Public Safety (94), Housing (88), Merit & Excellence (82), SF Mayor 2024 (81)
+
+### Architecture Decisions
+
+#### Unified Channel Model (not separate IssueChannel, RaceChannel, etc.)
+- **Decision**: Single `Channel` model with `channel_type` enum instead of separate models
+- **Rationale**: Simpler schema, easier queries, same classification logic applies to all types
+- **Benefit**: Feed V2 `UserChannelSubscription` can reference any channel type
+
+#### Two-Pass Classification (Keywords then LLM)
+- **Decision**: Try keyword matching first, only use LLM when keywords don't match
+- **Rationale**: Keywords are free and fast. Haiku is cheap but adds latency and cost.
+- **Result**: 76% keyword match rate, LLM only needed for 7% of content
+
+#### Uncategorized Fallback Channel
+- **Decision**: Always assign at least one channel (uncategorized if nothing else matches)
+- **Rationale**: Ensures 100% classification coverage, makes feed filtering simpler
+
 ## [0.7.3] - 2026-01-24
 
 ### Added
