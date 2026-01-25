@@ -19,7 +19,7 @@ class XPostClassifierService
 
   def initialize(verbose: false)
     @verbose = verbose
-    @client = Anthropic::Client.new(api_key: Rails.application.credentials.dig(:anthropic, :api_key))
+    @llm = LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_SONNET))
   end
 
   # Classify all unclassified eligible XPosts
@@ -66,12 +66,10 @@ class XPostClassifierService
       "[#{i + 1}] @#{xpost.author_username}: #{xpost.text.truncate(280)}"
     end.join("\n\n")
 
-    response = @client.messages.create(
-      model: "claude-sonnet-4-20250514",
-      max_tokens: 2000,
+    response = @llm.chat(
       system: SYSTEM_PROMPT,
       messages: [{
-        role: "user",
+        role: :user,
         content: "Classify these #{batch.size} tweets:\n\n#{tweets_text}\n\nReturn JSON: [{\"index\": 1, \"is_worthy\": true, \"category\": \"...\", \"reasoning\": \"...\"}, ...]"
       }]
     )
@@ -83,7 +81,7 @@ class XPostClassifierService
   end
 
   def parse_results(response, expected_count)
-    text = response.content.first&.text || ""
+    text = response[:content] || ""
     json_match = text.match(/\[[\s\S]*\]/)
     return Array.new(expected_count) { nil } unless json_match
 

@@ -1,6 +1,4 @@
 class PostWorthinessEvaluator
-  HAIKU_MODEL = "claude-3-5-haiku-20241022"
-
   # Engagement thresholds for replies to be considered remarkable
   # (replies below these thresholds are auto-rejected)
   REMARKABLE_LIKES = 1000
@@ -9,6 +7,7 @@ class PostWorthinessEvaluator
 
   def initialize(content_bundle)
     @bundle = content_bundle
+    @llm = LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_HAIKU))
   end
 
   def evaluate!
@@ -36,20 +35,18 @@ class PostWorthinessEvaluator
   private
 
   def evaluate_with_tool_use
-    client = Anthropic::Client.new(api_key: Rails.application.credentials.anthropic[:api_key])
-    response = client.messages.create(
-      model: HAIKU_MODEL,
-      max_tokens: 256,
+    response = @llm.chat(
+      messages: [{ role: :user, content: prompt }],
       tools: [worthiness_tool],
-      tool_choice: { type: "tool", name: "evaluate_worthiness" },
-      messages: [{ role: "user", content: prompt }]
+      tool_choice: { type: "tool", name: "evaluate_worthiness" }
     )
 
-    # Extract tool use result
-    tool_use = response.content.find { |c| c.type.to_s == "tool_use" }
-    # Input may be a hash or have an accessor
-    input = tool_use.input.is_a?(Hash) ? tool_use.input : tool_use.input.to_h
-    input.symbolize_keys
+    # Extract tool use result from LlmClient response
+    tool_use = response[:tool_use]&.first
+    return { worthy: false, reasoning: "No tool response" } unless tool_use
+
+    input = tool_use[:input]
+    input.is_a?(Hash) ? input.symbolize_keys : input.to_h.symbolize_keys
   end
 
   def worthiness_tool

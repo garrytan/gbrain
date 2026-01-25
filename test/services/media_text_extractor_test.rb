@@ -30,10 +30,11 @@ class MediaTextExtractorTest < ActiveSupport::TestCase
     assert_equal 0, stats[:with_text]
   end
 
-  test "initializes with Anthropic client" do
+  test "initializes with LlmClient" do
     service = MediaTextExtractor.new(verbose: false)
-    client = service.instance_variable_get(:@client)
-    assert_not_nil client
+    llm = service.instance_variable_get(:@llm)
+    assert_not_nil llm
+    assert_kind_of LlmClient, llm
   end
 
   # Worker ID tests

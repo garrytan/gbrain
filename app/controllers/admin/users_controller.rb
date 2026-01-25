@@ -151,20 +151,14 @@ class Admin::UsersController < Admin::BaseController
     end
 
     # Generate summary using Claude
-    client = Anthropic::Client.new(api_key: Rails.application.credentials.dig(:anthropic, :api_key))
-    response = client.messages.create(
-      model: "claude-sonnet-4-20250514",
-      max_tokens: 500,
+    llm = LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_SONNET))
+    response = llm.chat(
+      messages: [{ role: :user, content: "Summarize this user for an admin:\n\n#{context_parts.join("\n")}" }],
       system: "You are an admin assistant summarizing user data for Garry's List, a political engagement platform. Provide a concise, insightful summary of this user - who they are politically, what they care about, their engagement level, and any notable patterns. Be direct and useful for an admin trying to understand this user quickly. Do NOT include any title or header like 'User Summary:' - just start directly with the content.",
-      messages: [
-        {
-          role: "user",
-          content: "Summarize this user for an admin:\n\n#{context_parts.join("\n")}"
-        }
-      ]
+      max_tokens: 500
     )
 
-    response.content.first.text
+    response[:content]
   rescue => e
     Rails.logger.error("Failed to generate user summary: #{e.message}")
     nil

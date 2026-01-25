@@ -211,14 +211,12 @@ class ContentMediaProcessor
       If no images are worth processing, return: []
     PROMPT
 
-    client = Anthropic::Client.new(api_key: Rails.application.credentials.dig(:anthropic, :api_key))
-    response = client.messages.create(
-      model: "claude-sonnet-4-20250514",
-      max_tokens: 1000,
-      messages: [{ role: "user", content: prompt }]
+    llm = LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_SONNET))
+    response = llm.chat(
+      messages: [{ role: :user, content: prompt }]
     )
 
-    text = response.content.first&.text || ""
+    text = response[:content] || ""
     log "  LLM response: #{text.gsub(/\s+/, ' ').truncate(200)}"
 
     json_match = text.match(/\[[\s\S]*\]/m)

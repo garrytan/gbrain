@@ -71,18 +71,14 @@ class ProfileSummaryService
   end
 
   def call_llm(prompt)
-    client = Anthropic::Client.new
+    llm = LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_SONNET))
 
-    response = client.messages.create(
-      model: "claude-sonnet-4-20250514",
-      max_tokens: 200,
-      messages: [
-        { role: "user", content: prompt }
-      ],
+    response = llm.chat(
+      messages: [{ role: :user, content: prompt }],
       system: "You are summarizing a user's political profile for use as context in future conversations. Be concise, accurate, and capture their key motivations and positions."
     )
 
-    response.content.first&.text
+    response[:content]
   rescue StandardError => e
     Rails.logger.error("ProfileSummaryService LLM error: #{e.message}")
     nil

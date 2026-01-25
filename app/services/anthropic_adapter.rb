@@ -1,6 +1,7 @@
 class AnthropicAdapter
   MODEL_SONNET = "claude-sonnet-4-20250514"
   MODEL_OPUS = "claude-opus-4-5-20251101"
+  MODEL_HAIKU = "claude-haiku-4-5-20251001"
   MAX_TOKENS = 4096
 
   def initialize(model: nil)
@@ -15,8 +16,8 @@ class AnthropicAdapter
     new(model: model)
   end
 
-  def chat(messages:, system: nil, tools: nil, stream: false, &block)
-    params = build_params(messages: messages, system: system, tools: tools)
+  def chat(messages:, system: nil, tools: nil, tool_choice: nil, max_tokens: nil, stream: false, &block)
+    params = build_params(messages: messages, system: system, tools: tools, tool_choice: tool_choice, max_tokens: max_tokens)
 
     if stream && block_given?
       stream_response(params, &block)
@@ -27,15 +28,16 @@ class AnthropicAdapter
 
   private
 
-  def build_params(messages:, system:, tools:)
+  def build_params(messages:, system:, tools:, tool_choice: nil, max_tokens: nil)
     params = {
       model: @model,
-      max_tokens: MAX_TOKENS,
+      max_tokens: max_tokens || MAX_TOKENS,
       messages: format_messages(messages)
     }
 
     params[:system] = system if system.present?
     params[:tools] = format_tools(tools) if tools.present?
+    params[:tool_choice] = tool_choice if tool_choice.present?
 
     params
   end

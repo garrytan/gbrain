@@ -1,8 +1,7 @@
 class PostGenerationService
-  OPUS_MODEL = "claude-opus-4-5-20251101"
-
   def initialize(content_bundle)
     @bundle = content_bundle
+    @llm = LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_OPUS))
   end
 
   def generate!
@@ -54,19 +53,19 @@ class PostGenerationService
   private
 
   def generate_with_tool_use
-    client = Anthropic::Client.new(api_key: Rails.application.credentials.anthropic[:api_key])
-    response = client.messages.create(
-      model: OPUS_MODEL,
-      max_tokens: 16384,
+    response = @llm.chat(
+      messages: [{ role: :user, content: prompt }],
       tools: [generation_tool],
       tool_choice: { type: "tool", name: "create_post" },
-      messages: [{ role: "user", content: prompt }]
+      max_tokens: 16384
     )
 
-    tool_use = response.content.find { |c| c.type.to_s == "tool_use" }
-    # Input may be a hash or have an accessor
-    input = tool_use.input.is_a?(Hash) ? tool_use.input : tool_use.input.to_h
-    input.deep_symbolize_keys
+    # Extract tool use result from LlmClient response
+    tool_use = response[:tool_use]&.first
+    raise "No tool response from LLM" unless tool_use
+
+    input = tool_use[:input]
+    input.is_a?(Hash) ? input.deep_symbolize_keys : input.to_h.deep_symbolize_keys
   end
 
   def generation_tool

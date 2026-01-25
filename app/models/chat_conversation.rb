@@ -50,20 +50,14 @@ class ChatConversation < ApplicationRecord
 
     conversation_sample = messages.join("\n").truncate(500)
 
-    client = Anthropic::Client.new(api_key: Rails.application.credentials.dig(:anthropic, :api_key))
-    response = client.messages.create(
-      model: "claude-3-5-haiku-20241022",
-      max_tokens: 30,
+    llm = LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_HAIKU))
+    response = llm.chat(
+      messages: [{ role: :user, content: "Generate a 3-6 word title for this conversation:\n\n#{conversation_sample}" }],
       system: "You generate short titles for conversations. Output ONLY the title, nothing else. No quotes, no explanation.",
-      messages: [
-        {
-          role: "user",
-          content: "Generate a 3-6 word title for this conversation:\n\n#{conversation_sample}"
-        }
-      ]
+      max_tokens: 30
     )
 
-    new_title = response.content.first.text.strip.truncate(50)
+    new_title = response[:content].strip.truncate(50)
     update(title: new_title) if new_title.present?
     new_title
   rescue => e

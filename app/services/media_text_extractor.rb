@@ -14,7 +14,7 @@ class MediaTextExtractor
     @log_file = log_file
     @worker_id = worker_id
     @total_workers = total_workers
-    @client = Anthropic::Client.new(api_key: Rails.application.credentials.dig(:anthropic, :api_key))
+    @llm = LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_SONNET))
     @stats = { processed: 0, skipped: 0, failed: 0, with_text: 0 }
   end
 
@@ -76,13 +76,11 @@ class MediaTextExtractor
 
     base64_image = Base64.strict_encode64(image_data)
 
-    # Call Claude Vision
-    response = @client.messages.create(
-      model: "claude-sonnet-4-20250514",
-      max_tokens: 2000,
+    # Call Claude Vision via LlmClient
+    response = @llm.chat(
       messages: [
         {
-          role: "user",
+          role: :user,
           content: [
             {
               type: "image",
@@ -118,7 +116,7 @@ class MediaTextExtractor
       ]
     )
 
-    raw_response = response.content.first.text.strip
+    raw_response = response[:content].strip
 
     # Parse JSON response using LlmResponseParser concern
     parsed = parse_llm_json(raw_response, default: { visual_description: nil, extracted_text: raw_response })
