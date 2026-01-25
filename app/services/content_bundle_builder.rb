@@ -120,9 +120,17 @@ class ContentBundleBuilder
       sources << [quoted, :quoted]
     end
 
-    # 3b. Add content that reposts the root
+    # 3b. Add content that reposts the root (and its thread)
     root_source.child_content_sources.where(relationship_type: "reposted").each do |reposted|
       sources << [reposted, :reposted]
+
+      # Also add the reposted tweet's thread if it has one
+      if reposted.conversation_id.present?
+        thread_items = ContentSource.in_conversation(reposted.conversation_id)
+          .thread_ordered
+          .where.not(id: reposted.id)
+        thread_items.each { |item| sources << [item, :thread_item] }
+      end
     end
 
     # 4. Add thread items (same conversation)
@@ -138,8 +146,8 @@ class ContentBundleBuilder
 
     # 5. Add linked articles (from all tweets in the bundle)
     tweet_ids = sources.select { |s, r| s.tweet? }.map { |s, _| s.id }
-    linked_articles = ContentSource.joins(:linking_tweets)
-      .where(content_sources: { id: tweet_ids })
+    linked_articles = ContentSource.joins(:tweet_links)
+      .where(tweet_links: { tweet_id: tweet_ids })
       .where.not(source_type: :tweet)
       .distinct
 

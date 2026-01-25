@@ -41,8 +41,10 @@ Garry's List is a 501(c)(4) civic engagement platform for the Bay Area and Calif
 - `XApiService` - Twitter API v2 client (fetch_user_tweets, fetch_thread, search_user_tweets for Pro tier)
 - `ThreadIngestionService` - Full context tweet ingestion (threads, quotes, reposts, URL crawling, media)
 - `ContentMediaProcessor` - Unified media handling (tweet attachments, article og:images, OCR)
-- `ContentBundleBuilder` - Assembles bundles from related tweets (threads, quotes, reposts)
+- `ContentBundleBuilder` - Assembles bundles from related tweets (threads, quotes, reposts, linked articles)
 - `ContentBundleFormatter` - Generates structured markdown for AI
+- `PostGenerationService` - Claude Opus generates blog posts from bundles (v0.8)
+- `PostWorthinessEvaluator` - Filters bundles for political/civic relevance (v0.8)
 - `PoliticsFilterService` - LLM classification for political/civic content
 - `FirecrawlService` - Web scraping via Firecrawl API
 - `AffinityScoreAgent` - LLM-based content scoring (-100 to +100)
@@ -72,6 +74,8 @@ Garry's List is a 501(c)(4) civic engagement platform for the Bay Area and Calif
 - **Chat citations**: Footnote numbers should be plain text (no link colors), just subtle gray superscripts
 - **Chat font sizes**: Homepage widget uses 14px, full /chat page uses 16px
 - **Nav links**: All nav links should be same color (earth), no special colors for Chat or Get Verified
+- **Avoid boxes**: Don't wrap content in bordered boxes/cards unless absolutely necessary. Prefer open layouts.
+- **Left align**: Prefer left-aligned text over centered text. Center alignment should be rare.
 
 ## Common Tasks
 
@@ -198,12 +202,34 @@ This helps maintain context across sessions and ensures design choices are under
 - `app/models/content_bundle.rb` - Bundle model with `for_tweet()` finder
 - `app/services/chat_tools/search_knowledge_tool.rb` - Returns bundle context
 
+### Automated Post Generation (v0.8.0)
+
+**Hourly X Sync Pipeline** - Solid Queue cron job triggers full pipeline: X sync → bundle creation → worthiness evaluation → post generation. Only active X accounts are synced (currently just @garrytan).
+
+**PostGenerationService** - Claude Opus generates full blog posts from content bundles. Uses tool_use to return structured content (title, subtitle, tldr, body, call_to_action, related_links, featured_image_index).
+
+**Pure RT Filtering** - Tweets starting with "RT @" are filtered from available embeds since they're redundant with the original. Quote tweets (where Garry adds commentary) are kept.
+
+**Thread Gathering for Reposts** - When Garry retweets a thread, ContentBundleBuilder now gathers all thread items from the reposted content, not just the root tweet.
+
+**Linked Articles Query Fix** - ContentBundleBuilder section 5 now correctly queries `tweet_links.tweet_id IN (tweet_ids)` instead of `content_sources.id IN (tweet_ids)`.
+
+**Key Files:**
+- `app/services/post_generation_service.rb` - Opus-powered post generation
+- `app/services/post_worthiness_evaluator.rb` - Filters bundles for civic relevance
+- `app/jobs/generate_post_from_bundle_job.rb` - Background post generation
+- `app/jobs/evaluate_post_worthiness_job.rb` - Worthiness check job
+- `config/recurring.yml` - Solid Queue cron configuration
+
 ## Working Style with Garry
 
 ### Communication
 - **Just do it** - Don't explain what you're about to do, just do it. Garry will interrupt if something's wrong.
 - **No over-confirmation** - Don't ask "should I proceed?" or "is this okay?" - execute and show results.
 - **Be direct** - Skip the preamble and caveats.
+
+### UX Preferences
+- **Stay in context** - After taking an action (delete, approve, reject, etc.), redirect back to where the user was, not to a default page. Use `redirect_back fallback_location:` or pass page/context params through forms.
 
 ### Batch Processing & Long-Running Tasks
 
@@ -287,6 +313,11 @@ end
 - **Staged pipelines** - Break complex imports into stages (filter → import → enrich → crawl → bundle → export) that can run independently.
 - **Standalone tasks** - Each stage should have its own rake task for re-running without repeating earlier stages.
 - **Progress persistence** - Write progress to JSON files so crashed jobs can report what was completed.
+
+### Testing
+- **Always verify tests pass** - When writing tests, you're not done until all tests pass. Run the tests and confirm they work.
+- **Test before committing** - Run the relevant test suite before updating changelog, architecture docs, or writing commits.
+- **Eval tests for AI services** - Services that use LLM calls (PostGenerationService, AffinityScoreAgent, etc.) should have eval tests in `test/evals/`. Run with `PROMPT_EVAL=1`.
 
 ### Decision Making
 - **Document architecture decisions** in CLAUDE.md with rationale and tradeoffs.

@@ -8,7 +8,9 @@ A 501(c)(4) civic engagement platform for the Bay Area and California. Garry's L
 |-----|---------|
 | **README.md** (this file) | Setup, architecture, getting started |
 | **CLAUDE.md** | Context for Claude Code - project conventions, working style |
-| **MAINTENANCE.md** | Operational tasks, troubleshooting, rake task reference |
+| **MAINTENANCE.md** | Operational tasks, cron jobs, troubleshooting, rake tasks |
+| **TESTING.md** | Test categories, running tests, writing new tests |
+| **CHANGELOG.md** | Version history and release notes |
 | **data_science/** | Data science project documentation |
 
 ## Features
@@ -19,6 +21,18 @@ A 501(c)(4) civic engagement platform for the Bay Area and California. Garry's L
 - **Blog/CMS**: Public and members-only posts with rich text content
 - **Comments**: Verified members can comment on posts
 - **Admin Panel**: Manage users, posts, donation receipts, and team members
+
+### Automated Post Generation (v0.8)
+- **Hourly X Sync Pipeline**: Solid Queue cron job syncs @garrytan tweets every hour
+- **Content Bundle Assembly**: Gathers full context - threads, quotes, linked articles, images
+- **Worthiness Evaluation**: LLM filters bundles for political/civic relevance
+- **AI Post Generation**: Claude Opus generates full blog posts from worthy bundles
+  - Punchy activist-style headlines
+  - Tweet embeds with smart handling of long tweets
+  - Inline citations from crawled articles
+  - Featured image selection
+  - Call-to-action generation
+- **Draft Review**: Posts created as drafts for human review before publishing
 
 ### LLM-Powered Personalized Feed (v0.7.1)
 - **AI-Generated Feed**: Claude Haiku generates personalized feed items based on user's political profile

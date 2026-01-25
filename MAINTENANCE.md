@@ -2,6 +2,76 @@
 
 Operational tasks, troubleshooting, and ongoing maintenance. For initial setup, see `README.md`.
 
+## Cron Jobs (Solid Queue)
+
+Recurring tasks are defined in `config/recurring.yml` and managed by Solid Queue.
+
+| Job | Schedule | Description |
+|-----|----------|-------------|
+| `XSyncAllJob` | Every hour at :00 | Sync all active X accounts |
+| `NewsCrawlJob` | Every 6 hours at :30 | Crawl news publication RSS feeds |
+| `SolidQueue::Job.clear_finished_in_batches` | Every hour at :12 | Clean up completed jobs |
+
+### X Sync Pipeline
+
+The hourly sync triggers a full content pipeline:
+
+```
+XSyncAllJob (hourly)
+    ↓
+XIngestionJob (per active XAccount)
+    ↓
+ThreadIngestionService.ingest_tweet_with_context()
+  - Creates ContentSources for tweets
+  - Fetches thread/quote/repost context
+  - Crawls URLs via Firecrawl
+  - Downloads media + OCR
+  - Creates ContentBundle
+    ↓
+ContentBundle callbacks (after_create_commit)
+  - ClassifyContentJob (channel classification)
+  - EvaluatePostWorthinessJob (if @garrytan)
+    ↓
+EvaluatePostWorthinessJob (if worthy)
+    ↓
+GeneratePostFromBundleJob
+  - PostGenerationService.generate!
+  - Creates draft Post with featured image
+```
+
+### Managing Active Accounts
+
+Only **active** X accounts are synced. Currently only @garrytan is active:
+
+```bash
+# List accounts with status
+bin/rails runner "XAccount.pluck(:username, :active).each { |u, a| puts \"#{u}: #{a}\" }"
+
+# Activate/deactivate an account
+bin/rails runner "XAccount.find_by(username: 'garrytan').update!(active: true)"
+bin/rails runner "XAccount.find_by(username: 'growsf').update!(active: false)"
+```
+
+### Manual Sync
+
+```bash
+# Sync all active accounts now
+bin/rails runner "XSyncAllJob.perform_now"
+
+# Sync specific account with verbose output
+bin/rails runner "XIngestionJob.perform_now(XAccount.find_by(username: 'garrytan').id, verbose: true)"
+```
+
+### Viewing Scheduled Jobs
+
+```bash
+# Check recurring task schedule
+bin/rails runner "puts YAML.load_file('config/recurring.yml')['production'].keys"
+
+# Check pending jobs
+bin/rails runner "puts SolidQueue::Job.where(finished_at: nil).count"
+```
+
 ## Rake Tasks
 
 ### X (Twitter) Sync

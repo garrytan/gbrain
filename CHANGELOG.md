@@ -4,6 +4,56 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.8.0] - 2026-01-25
+
+### Added
+
+#### Automated Post Generation Pipeline
+- **Full hourly sync pipeline**: X sync → Bundle creation → Worthiness evaluation → Post generation
+- **PostGenerationService**: Claude Opus generates full blog posts from content bundles
+  - Punchy, activist-style headlines and subtitles
+  - Tweet embeds with proper handling of long tweets (280+ chars)
+  - Inline citations from crawled articles
+  - Featured image selection from bundle media
+  - Call-to-action generation (share, sign, attend, etc.)
+- **PostWorthinessEvaluator**: Filters bundles for political/civic relevance before generating posts
+- **GeneratePostFromBundleJob**: Background job triggered by worthiness evaluation
+
+#### Comprehensive Content Bundle System
+- **Thread gathering for reposts**: When Garry retweets a thread, bundle now includes all thread tweets
+- **Linked article gathering**: Fixed query to properly find articles linked from bundle tweets
+- **Full context for AI**: Post generation receives all tweets, articles, images, and og:images
+
+#### Solid Queue Cron Jobs
+- **Hourly X sync**: `XSyncAllJob` runs every hour at :00
+- **News crawl**: `NewsCrawlJob` runs every 6 hours at :30
+- **Queue cleanup**: Clears finished jobs every hour at :12
+
+### Fixed
+- **ContentBundleBuilder linked_articles query**: Was filtering on wrong column (`content_sources.id` instead of `tweet_links.tweet_id`)
+- **Thread items for reposted content**: Section 3b now gathers thread items for reposted tweets
+- **Duplicate tweet embeds**: Pure RTs filtered from available tweets (quote tweets with commentary kept)
+- **Removed broken recurring task**: Deleted `default_feed_refresh` reference to deleted job class
+
+### New Test Coverage
+- **PostGenerationService tests**: RT filtering, quote tweet handling
+- **ContentBundleCompletenessTest**: 10 comprehensive tests for bundle content gathering
+  - Thread tweets, quote tweets, linked articles, media from all sources
+  - OG images from articles, full article text
+  - Complex multi-source scenarios
+
+### Architecture Decisions
+
+#### Pure RT Filtering (not Quote Tweets)
+- **Decision**: Filter tweets starting with "RT @" from available embeds
+- **Rationale**: Pure RTs are redundant - same content as original. Quote tweets have Garry's commentary.
+- **Implementation**: `format_available_tweets` rejects `raw_content.start_with?("RT @")`
+
+#### Thread Gathering for Reposted Children
+- **Decision**: When bundle root has reposted children, gather their thread items too
+- **Rationale**: Garry retweets threads, not just individual tweets. Full context matters.
+- **Implementation**: Section 3b in ContentBundleBuilder now mirrors section 2b thread logic
+
 ## [0.7.4] - 2026-01-25
 
 ### Added

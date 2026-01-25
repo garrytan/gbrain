@@ -25,9 +25,3 @@ production:
     class: NewsCrawlJob
     queue: default
     schedule: every 6 hours at minute 30
-
-  # Default feed refresh - refresh the anonymous user feed every 4 hours
-  default_feed_refresh:
-    class: RefreshDefaultFeedJob
-    queue: default
-    schedule: every 4 hours at minute 15
