@@ -1,8 +1,16 @@
 # Refactoring & Cleanup Plan
 
 **Created**: 2026-01-25
-**Status**: Planning
+**Status**: Phase 3 Complete
 **Goal**: DRY up codebase, improve test coverage, consolidate patterns
+
+## Progress
+- [x] Phase 1: Extract Shared Concerns (BatchProcessor, LlmResponseParser)
+- [x] Phase 2: Standardize LLM Client (all services use LlmClient)
+- [x] Phase 3: Centralize Config (config/constants.yml + AppConstants)
+- [ ] Phase 4: Break Up Large Services (4 services over 300 lines)
+- [x] Phase 5: Unit Tests (569 tests passing)
+- [x] Phase 6: Eval Tests (26/26 chat evals passing)
 
 ---
 
