@@ -213,6 +213,19 @@ get '/health', to: proc { [200, {}, ['ok']] }
 
 Heroku and monitoring services hit this to verify the app is running.
 
+### Analytics
+
+**PostHog** for product analytics:
+- [ ] Create PostHog account
+- [ ] Add PostHog JS snippet to application layout
+- [ ] Configure key events (signup, verification, chat usage)
+
+```ruby
+# Add to credentials
+posthog:
+  api_key: xxx
+```
+
 ## 4. Infrastructure & Security
 
 ### Rate Limiting
@@ -273,6 +286,10 @@ x_api:
 
 # Email
 resend:
+  api_key: xxx
+
+# Analytics
+posthog:
   api_key: xxx
 
 # OAuth
