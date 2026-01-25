@@ -109,29 +109,175 @@ Same pattern as above. Both try to crawl, both try to create.
 
 **Optimization:** Before crawling, check `url_exists?`. This is already done but there's still a race window. The rescue handles it.
 
-### Scenario 3: Two tweets are in the same thread
+### Scenario 3: Two tweets are in the same thread (THE HARD ONE)
 
 Tweet A is tweet #1 in a thread, Tweet B is tweet #5 in the same thread. Both trigger `fetch_and_process_thread()`.
 
-**Current behavior:** Both fetch the full thread, both try to create all tweets.
+```
+Job A (tweet 1)                      Job B (tweet 5)
+      │                                    │
+      ▼                                    ▼
+ Create tweet 1                       Create tweet 5
+      │                                    │
+      ▼                                    ▼
+ Fetch thread → 1,2,3,4,5             Fetch thread → 1,2,3,4,5
+      │                                    │
+      ▼                                    ▼
+ Create 2,3,4,5 (wins)                Create 1,2,3,4 (loses, finds existing)
+      │                                    │
+      ▼                                    ▼
+ Crawl URLs (still running...)        Crawl URLs (maybe same URLs?)
+      │                                    │
+      ▼                                    ▼
+ Build bundle (INCOMPLETE?)           Build bundle (ALSO INCOMPLETE?)
+      │                                    │
+      ▼                                    ▼
+ Generate post???                     Generate post???
+```
 
-**Mitigation:**
-1. Same rescue pattern on creates
-2. Existing records get updated with thread_position if missing
-3. No wasted work except the duplicate API call
+**The problem is NOT the record creation.** The rescue pattern handles that fine.
 
-**Optimization:** Could add a lock around thread processing per `conversation_id`:
+**The problem is bundle completion:**
+1. Both jobs build bundles before all URLs are crawled
+2. Both jobs might trigger post generation
+3. A job that "loses" a race doesn't know if the "winner" is still working
+
+**This is the core question: Who owns the bundle, and when is it "done"?**
+
+#### Option A: Conversation-Level Locking
+
+Only one job can work on a `conversation_id` at a time. Others wait or skip entirely.
 
 ```ruby
-def with_thread_lock(conversation_id)
-  Rails.cache.fetch("thread_lock:#{conversation_id}", expires_in: 5.minutes, race_condition_ttl: 10.seconds) do
-    yield
-    true
+def with_conversation_lock(conversation_id)
+  lock_key = "conversation:#{conversation_id}"
+
+  # Try to acquire lock
+  acquired = Rails.cache.write(lock_key, Process.pid, unless_exist: true, expires_in: 10.minutes)
+
+  if acquired
+    begin
+      yield
+    ensure
+      Rails.cache.delete(lock_key)
+    end
+  else
+    # Another job owns this conversation - skip
+    Rails.logger.info "Skipping conversation #{conversation_id} - another job is processing"
+    nil
   end
 end
 ```
 
-But this adds complexity. Duplicate API calls are cheap compared to the simplicity benefit.
+**Pro:** Clean ownership. No duplicate work.
+**Con:** If Garry tweets 5 times in a thread, 4 jobs skip entirely. Need retry logic.
+
+#### Option B: Two-Phase Pipeline (Ingest vs Bundle)
+
+Separate "ingest content" from "build bundle + generate post":
+
+```
+Phase 1: TweetIngestionJob (parallel, races are fine)
+    └── Creates ContentSources only
+    └── Marks root tweet: needs_bundling_at = Time.current
+
+Phase 2: BundleBuildJob (single worker, runs periodically)
+    └── Finds tweets where needs_bundling_at < 2.minutes.ago (stability window)
+    └── Builds bundles
+    └── Triggers post generation
+```
+
+**Pro:** Bundles only built after content has "settled". No races on bundle building.
+**Con:** Adds latency (must wait for stability window). More moving parts.
+
+#### Option C: Bundle Ownership with Retry
+
+When a job hits a race condition, it checks if someone else owns the bundle:
+
+```ruby
+def maybe_build_bundle(root_source)
+  bundle = root_source.content_bundle
+
+  if bundle.nil?
+    # First job to finish - build the bundle
+    bundle = ContentBundleBuilder.new(root_source).build
+    bundle.update!(built_by_job_id: job_id, built_at: Time.current)
+    return bundle
+  end
+
+  if bundle.built_at > 30.seconds.ago
+    # Another job just built this - skip, let them handle post generation
+    Rails.logger.info "Bundle recently built by another job, skipping"
+    return nil
+  end
+
+  # Bundle exists but is old - rebuild to pick up any new content
+  bundle = ContentBundleBuilder.new(root_source).rebuild!
+  bundle
+end
+```
+
+**Pro:** Handles races dynamically. Later jobs can "top up" incomplete bundles.
+**Con:** Complex state machine. "30 seconds" is arbitrary.
+
+#### Option D: Deduplicate at Queue Time (Recommended)
+
+Before queueing TweetIngestionJobs, group tweets by `conversation_id`:
+
+```ruby
+def perform(x_account_id)
+  tweets = fetch_tweets(x_account_id)
+
+  # Group by conversation
+  by_conversation = tweets.group_by { |t| t["conversation_id"] || t["id"] }
+
+  by_conversation.each do |conversation_id, conversation_tweets|
+    # Queue ONE job per conversation, passing all tweets
+    ConversationIngestionJob.perform_later(
+      x_account_id,
+      conversation_id,
+      conversation_tweets
+    )
+  end
+end
+```
+
+Now each job processes a complete conversation. No races within a conversation.
+
+**Pro:** Clean. Each conversation processed atomically.
+**Con:** If a thread spans multiple sync windows, tweets from different syncs go to different jobs. Need conversation-level dedup anyway.
+
+#### Decision: Option A + D Hybrid
+
+1. **At queue time:** Group by conversation_id, queue one job per conversation
+2. **At job time:** Acquire conversation lock before processing
+3. **If lock fails:** Requeue with 30s delay (exponential backoff)
+4. **Bundle building:** Only happens once, at end of the "winner" job
+
+```ruby
+class ConversationIngestionJob < ApplicationJob
+  queue_as :tweet_ingestion
+
+  def perform(x_account_id, conversation_id, tweets)
+    with_conversation_lock(conversation_id) do
+      # Process all tweets in this conversation
+      tweets.each { |t| process_tweet(t) }
+
+      # Build bundle once, at the end
+      root = find_root_tweet(conversation_id)
+      bundle = ContentBundleBuilder.new(root).build
+
+      # Generate post if worthy
+      if PostWorthinessEvaluator.worthy?(bundle)
+        GeneratePostFromBundleJob.perform_later(bundle.id)
+      end
+    end
+  rescue ConversationLocked
+    # Another job has this conversation - retry later
+    self.class.set(wait: 30.seconds).perform_later(x_account_id, conversation_id, tweets)
+  end
+end
+```
 
 ### Scenario 4: Duplicate media downloads
 
@@ -220,33 +366,146 @@ X API has rate limits. If we queue 100 TweetIngestionJobs, they'll all try to fe
 - `tweet_ingestion.urls_crawled` - Firecrawl calls per tree
 - `tweet_ingestion.race_condition_rescues` - RecordNotUnique catches
 
-## Decision: Start Simple
+## The Deeper Problem: Cross-Job Bundle Completion
 
-**Recommendation:** Implement Phase 1 only.
+The race condition on record creation is solved by unique indexes + rescue.
 
-The biggest win is parallelizing across tweet trees. 10 tweets with 5 workers = ~5x speedup. The race conditions are already handled at the database level with unique indexes.
+But there's a harder problem: **when is a bundle "done"?**
 
-Phase 2 and 3 add complexity for diminishing returns. The "loser" in a race condition just does a find instead of a create - minimal wasted work.
+### Scenario: Incomplete Bundle
 
-## Code Changes Summary
+```
+Job A starts processing tweet 1 (thread starter)
+Job A creates tweets 1, 2, 3
+Job A starts crawling URL from tweet 2 (slow - 10s)
+                                            Job B starts processing tweet 2
+                                            Job B finds tweets 1, 2, 3 already exist
+                                            Job B has no URLs to crawl (Job A already collected them)
+                                            Job B builds bundle
+                                            Job B: "bundle is worthy!"
+                                            Job B triggers post generation ← PROBLEM: URL not crawled yet
+Job A finishes crawling URL
+Job A builds bundle (but post already queued?)
+```
 
-### New: `app/jobs/tweet_ingestion_job.rb`
+The post gets generated with an incomplete bundle.
+
+### Scenario: Duplicate Posts
+
+```
+Job A builds bundle, bundle is worthy, queues GeneratePostFromBundleJob(bundle_1)
+Job B builds bundle, bundle is worthy, queues GeneratePostFromBundleJob(bundle_1)
+```
+
+Two post generation jobs for the same bundle. Race to create the Post.
+
+### Mitigation: Post Generation Dedup
+
+GeneratePostFromBundleJob should check if a Post already exists for this bundle:
 
 ```ruby
-class TweetIngestionJob < ApplicationJob
+class GeneratePostFromBundleJob < ApplicationJob
+  def perform(bundle_id)
+    bundle = ContentBundle.find(bundle_id)
+
+    # Dedup: skip if post already exists
+    return if Post.exists?(content_bundle_id: bundle_id)
+
+    # Or use a lock
+    Post.transaction do
+      return if Post.exists?(content_bundle_id: bundle_id)
+      PostGenerationService.new(bundle).generate!
+    end
+  end
+end
+```
+
+This doesn't solve incomplete bundles, but it prevents duplicate posts.
+
+### Mitigation: Stability Window
+
+Don't generate posts immediately. Wait for the bundle to "settle":
+
+```ruby
+class ContentBundle < ApplicationRecord
+  def ready_for_post_generation?
+    # Bundle hasn't been modified in 2 minutes
+    updated_at < 2.minutes.ago
+  end
+end
+
+# In TweetIngestionJob, instead of immediate post generation:
+if bundle && PostWorthinessEvaluator.worthy?(bundle)
+  # Schedule for later, after bundle has settled
+  GeneratePostFromBundleJob.set(wait: 2.minutes).perform_later(bundle.id)
+end
+```
+
+The job runs 2 minutes later and checks if the bundle is still the same.
+
+## Decision: Hybrid Approach
+
+**Recommendation:** Conversation-level coordination + stability window.
+
+1. **Group by conversation at queue time** - One job per conversation_id
+2. **Conversation lock at runtime** - Prevent parallel processing of same conversation
+3. **Stability window for post generation** - Wait 2 min before generating posts
+4. **Post generation dedup** - Check for existing Post before generating
+
+## Code Changes Summary (Revised)
+
+### New: `app/jobs/conversation_ingestion_job.rb`
+
+```ruby
+class ConversationIngestionJob < ApplicationJob
   queue_as :tweet_ingestion
 
-  def perform(x_account_id, tweet_data)
-    x_account = XAccount.find(x_account_id)
-    service = ThreadIngestionService.new(x_account)
+  LOCK_TTL = 10.minutes
+  RETRY_DELAY = 30.seconds
 
-    source = service.ingest_tweet_with_context(tweet_data)
-    return unless source
+  def perform(x_account_id, conversation_id, tweets)
+    @x_account = XAccount.find(x_account_id)
+    @conversation_id = conversation_id
 
-    # Evaluate and potentially generate post
-    bundle = source.content_bundle
-    if bundle && PostWorthinessEvaluator.worthy?(bundle)
-      GeneratePostFromBundleJob.perform_later(bundle.id)
+    with_conversation_lock do
+      service = ThreadIngestionService.new(@x_account)
+      root_source = nil
+
+      # Process all tweets in this conversation
+      tweets.each do |tweet|
+        source = service.ingest_tweet_with_context(tweet)
+        root_source ||= source  # First one processed is the root
+      end
+
+      return unless root_source
+
+      # Build bundle ONCE at the end
+      bundle = ContentBundleBuilder.new(root_source).build
+
+      # Schedule post generation with stability delay
+      if bundle && PostWorthinessEvaluator.worthy?(bundle)
+        GeneratePostFromBundleJob.set(wait: 2.minutes).perform_later(bundle.id)
+      end
+    end
+  end
+
+  private
+
+  def with_conversation_lock
+    lock_key = "conversation_lock:#{@conversation_id}"
+
+    acquired = Rails.cache.write(lock_key, job_id, unless_exist: true, expires_in: LOCK_TTL)
+
+    if acquired
+      begin
+        yield
+      ensure
+        Rails.cache.delete(lock_key)
+      end
+    else
+      # Another job owns this conversation - retry later
+      Rails.logger.info "[ConversationIngestionJob] Conversation #{@conversation_id} locked, retrying in #{RETRY_DELAY}"
+      self.class.set(wait: RETRY_DELAY).perform_later(@x_account.id, @conversation_id, tweets)
     end
   end
 end
@@ -256,43 +515,120 @@ end
 
 ```ruby
 def perform(x_account_id)
-  # ... fetch tweets ...
+  x_account = XAccount.find(x_account_id)
+  tweets = fetch_tweets(x_account)
 
-  tweets.each do |tweet|
-    TweetIngestionJob.perform_later(x_account_id, tweet)
+  # Group tweets by conversation
+  # Standalone tweets use their own ID as "conversation"
+  by_conversation = tweets.group_by { |t| t["conversation_id"] || t["id"] }
+
+  by_conversation.each do |conversation_id, conversation_tweets|
+    ConversationIngestionJob.perform_later(
+      x_account_id,
+      conversation_id,
+      conversation_tweets
+    )
   end
 
-  # Update last_tweet_id immediately (don't wait for jobs)
-  x_account.update!(
-    last_tweet_id: tweets.first["id"],
-    last_synced_at: Time.current
-  )
+  # Update cursor immediately
+  if tweets.any?
+    x_account.update!(
+      last_tweet_id: tweets.first["id"],
+      last_synced_at: Time.current
+    )
+  end
+end
+```
+
+### Modified: `app/jobs/generate_post_from_bundle_job.rb`
+
+```ruby
+class GeneratePostFromBundleJob < ApplicationJob
+  queue_as :post_generation
+
+  def perform(bundle_id)
+    bundle = ContentBundle.find(bundle_id)
+
+    # Dedup: skip if post already exists for this bundle
+    if Post.exists?(content_bundle_id: bundle_id)
+      Rails.logger.info "[GeneratePostFromBundleJob] Post already exists for bundle #{bundle_id}"
+      return
+    end
+
+    # Check bundle hasn't been modified since we were queued (stability check)
+    if bundle.updated_at > 1.minute.ago
+      Rails.logger.info "[GeneratePostFromBundleJob] Bundle #{bundle_id} still being modified, requeueing"
+      self.class.set(wait: 1.minute).perform_later(bundle_id)
+      return
+    end
+
+    PostGenerationService.new(bundle).generate!
+  end
 end
 ```
 
 ### Modified: `app/services/thread_ingestion_service.rb`
 
+Add RecordNotUnique rescues (still needed for cross-conversation races):
+
 ```ruby
 def process_single_tweet(tweet, role:, parent:)
-  # ... existing code ...
+  # ... existing find_by_url check ...
 
   tweet_source = ContentSource.create!(...)
+  # ... rest of method ...
 rescue ActiveRecord::RecordNotUnique
   # Another job created this tweet, find and return it
-  ContentSource.find_by_url(tweet_url)
+  ContentSource.find_by_url(tweet_url).tap do |existing|
+    update_thread_info(existing, tweet, role, parent) if existing
+  end
 end
 
 def crawl_linked_url(url, tweet_source)
-  # ... existing code ...
+  # ... existing url_exists check ...
 
   linked_source = ContentSource.create!(...)
+  # ... rest of method ...
 rescue ActiveRecord::RecordNotUnique
-  # Another job crawled this URL, find and use it
-  existing = ContentSource.find_by_url(url)
-  create_tweet_link(tweet_source, existing) if existing
-  existing
+  # Another job crawled this URL, find and link it
+  ContentSource.find_by_url(url).tap do |existing|
+    create_tweet_link(tweet_source, existing) if existing
+  end
 end
 ```
+
+## Edge Case: New Tweet in Existing Conversation
+
+What happens when Garry adds tweet #6 to a thread that was already processed?
+
+```
+Hour 1: Sync fetches tweets 1-5, conversation processed, bundle built, post generated
+Hour 2: Sync fetches tweet 6 (new addition to thread)
+```
+
+**Current behavior:** Tweet 6 gets processed, ThreadIngestionService fetches the thread again, finds tweets 1-5 exist, updates thread_position for tweet 6, builds a NEW bundle.
+
+**Problem:** The old Post was generated from the old bundle. Now there's a new bundle with more content.
+
+**Options:**
+
+1. **Rebuild and regenerate** - Detect that bundle changed significantly, regenerate the post
+2. **Append mode** - Update the existing Post with new content (dangerous - could break published post)
+3. **New post** - Generate a separate post for tweet 6 if it's worthy on its own
+4. **Human review** - Flag for review: "Thread updated since post was generated"
+
+**Recommendation:** Option 4 for now. Add `bundle_version` to Post, compare on regeneration, flag if different. Let humans decide if the new content warrants an update.
+
+```ruby
+class Post < ApplicationRecord
+  def bundle_outdated?
+    return false unless content_bundle
+    content_bundle.updated_at > created_at
+  end
+end
+```
+
+This is a v2 concern. For now, accept that posts represent a point-in-time snapshot.
 
 ## Open Questions
 
