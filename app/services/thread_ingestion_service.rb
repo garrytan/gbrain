@@ -1,6 +1,8 @@
 class ThreadIngestionService
   MAX_THREAD_TWEETS = 20
   MAX_QUOTE_DEPTH = 3
+  MAX_API_RETRIES = 3
+  API_DELAY = 1.0  # seconds between API calls (3,500/hr = ~1/sec)
 
   attr_reader :x_account, :x_api_service, :processed_tweet_ids
 
@@ -16,6 +18,9 @@ class ThreadIngestionService
   def ingest_tweet_with_context(tweet)
     tweet_id = tweet["id"]
     return nil if processed_tweet_ids.include?(tweet_id)
+
+    # Reset URL list for each new tweet (prevents accumulation across calls)
+    @urls_to_crawl = []
 
     log "    Processing tweet #{tweet_id}..."
 
@@ -150,6 +155,17 @@ class ThreadIngestionService
     count = 0
     repost_refs.each do |ref|
       reposted_tweet = ref["tweet"]
+
+      if reposted_tweet.present?
+        # Cache the expanded tweet data
+        XPost.retrieve_from_data(reposted_tweet)
+      elsif ref["id"].present?
+        # Fetch missing expansion via XPost cache
+        log "      Fetching reposted tweet #{ref['id']} (expansion missing)"
+        xpost = XPost.retrieve(ref["id"])
+        reposted_tweet = xpost&.raw_api_response
+      end
+
       next unless reposted_tweet
 
       # Create ContentSource for the original tweet
@@ -184,6 +200,17 @@ class ThreadIngestionService
     count = 0
     quoted_refs.each do |ref|
       quoted_tweet = ref["tweet"]
+
+      if quoted_tweet.present?
+        # Cache the expanded tweet data
+        XPost.retrieve_from_data(quoted_tweet)
+      elsif ref["id"].present?
+        # Fetch missing expansion via XPost cache
+        log "      Fetching quoted tweet #{ref['id']} (expansion missing)"
+        xpost = XPost.retrieve(ref["id"])
+        quoted_tweet = xpost&.raw_api_response
+      end
+
       next unless quoted_tweet
 
       # Process the quoted tweet
@@ -203,7 +230,7 @@ class ThreadIngestionService
     count
   end
 
-  def fetch_and_process_thread(conversation_id, author_id, anchor_source)
+  def fetch_and_process_thread(conversation_id, author_id, anchor_source, retries: 0)
     return 0 if conversation_id.blank?
 
     # Check if we already have thread tweets for this conversation
@@ -218,9 +245,15 @@ class ThreadIngestionService
         author_id: author_id,
         max_results: MAX_THREAD_TWEETS
       )
+      sleep(API_DELAY)  # Rate limit: don't hammer the API
 
       return 0 if thread_tweets.empty?
       log "      Found #{thread_tweets.count} tweets in thread"
+
+      # Cache all thread tweets to XPost
+      thread_tweets.each do |tweet_data|
+        XPost.retrieve_from_data(tweet_data)
+      end
 
       # Sort by created_at to establish thread position
       sorted_tweets = thread_tweets.sort_by { |t| Time.parse(t["created_at"]) }
@@ -246,8 +279,15 @@ class ThreadIngestionService
 
       count
     rescue XApiService::ApiError => e
-      log "      ERROR fetching thread: #{e.message}"
-      0
+      if e.message.include?("Rate limited") && retries < MAX_API_RETRIES
+        wait_time = parse_rate_limit_reset(e)
+        log "      Rate limited. Waiting #{wait_time}s for reset..."
+        sleep(wait_time)
+        fetch_and_process_thread(conversation_id, author_id, anchor_source, retries: retries + 1)
+      else
+        log "      ERROR fetching thread: #{e.message}"
+        0
+      end
     end
   end
 
@@ -269,21 +309,29 @@ class ThreadIngestionService
     existing_source = ContentSource.find_by_url(url)
 
     if existing_source
+      log "      [URL] CACHED: #{url.truncate(60)}"
       create_tweet_link(tweet_source, existing_source)
 
-      # Process og:image if missing (idempotent)
-      if existing_source.content_media.empty?
+      # Process body images if never done (backfill for old articles)
+      if existing_source.body_images_processed_at.nil? && existing_source.raw_content.present?
+        log "      Processing article body images: #{existing_source.source_url.truncate(50)}"
         ContentMediaProcessor.process(existing_source, verbose: @verbose)
+        existing_source.update!(body_images_processed_at: Time.current)
       end
 
       return existing_source
     end
 
+    log "      [URL] CRAWLING: #{url.truncate(60)}"
     Rails.logger.info "[ThreadIngestion] Crawling linked URL: #{url}"
 
     begin
       article_data = FirecrawlService.scrape(url)
-      return nil unless article_data[:content].present?
+
+      unless article_data[:content].present?
+        log "      [URL] NO CONTENT: #{url.truncate(60)}"
+        return nil
+      end
 
       org = OrganizationMatcher.find_for_url(url)
 
@@ -301,40 +349,53 @@ class ThreadIngestionService
         )
       )
 
+      log "      [URL] CREATED: #{linked_source.title&.truncate(40) || 'untitled'} (#{article_data[:content].length} chars)"
+
       ContentIngestionService.new(linked_source).ingest
 
-      # Download og:image and run OCR
+      # Download og:image and body images, run OCR
       ContentMediaProcessor.process(linked_source, verbose: @verbose)
+      linked_source.update!(body_images_processed_at: Time.current)
 
       create_tweet_link(tweet_source, linked_source)
       AffinityScoreAgent.new(linked_source).score!
 
       linked_source
     rescue FirecrawlService::Error => e
+      log "      [URL] FIRECRAWL ERROR: #{e.message.truncate(60)}"
       Rails.logger.error "[ThreadIngestion] Failed to crawl #{url}: #{e.message}"
       nil
     rescue => e
+      log "      [URL] ERROR: #{e.message.truncate(60)}"
       Rails.logger.error "[ThreadIngestion] Unexpected error crawling #{url}: #{e.message}"
       nil
     end
   end
 
   def create_tweet_link(tweet_source, linked_source)
+    # Check if link already exists for this x_account + linked_content
+    # (uniqueness is scoped to those two fields, not tweet)
+    existing = TweetLink.find_by(linked_content: linked_source, x_account: x_account)
+    if existing
+      # Update the tweet reference if this is a newer/different tweet
+      existing.update(tweet: tweet_source) if existing.tweet_id != tweet_source.id
+      return existing
+    end
+
     sentiment_result = AffinityScoreAgent.analyze_tweet_sentiment(
       tweet_text: tweet_source.raw_content,
       article_title: linked_source.title || linked_source.source_url,
       username: x_account.username
     )
 
-    TweetLink.find_or_create_by!(
+    TweetLink.create!(
       tweet: tweet_source,
       linked_content: linked_source,
-      x_account: x_account
-    ) do |link|
-      link.sentiment = sentiment_result[:sentiment]
-      link.commentary = sentiment_result[:commentary]
-      link.sentiment_confidence = sentiment_result[:confidence]
-    end
+      x_account: x_account,
+      sentiment: sentiment_result[:sentiment],
+      commentary: sentiment_result[:commentary],
+      sentiment_confidence: sentiment_result[:confidence]
+    )
 
     # Re-score linked content if it already has a score
     if linked_source.affinity_score.present?
@@ -389,20 +450,23 @@ class ThreadIngestionService
 
   def build_tweet_content(tweet, tweet_type)
     parts = []
-    parts << tweet["text"]
+    # Use full text from note_tweet for long tweets
+    parts << x_api_service.full_text(tweet)
 
     if tweet_type == :quote && tweet["referenced_tweets"]
       quoted = tweet["referenced_tweets"].find { |r| r["type"] == "quoted" }
       if quoted && quoted["tweet"]
         quoted_author = quoted.dig("tweet", "author", "username") || "unknown"
-        quoted_text = quoted.dig("tweet", "text") || ""
+        # Use full text for quoted tweets too
+        quoted_text = x_api_service.full_text(quoted["tweet"])
         parts << "\n\n[Quoting @#{quoted_author}]:\n#{quoted_text}"
       end
     elsif tweet_type == :retweet && tweet["referenced_tweets"]
       retweeted = tweet["referenced_tweets"].find { |r| r["type"] == "retweeted" }
       if retweeted && retweeted["tweet"]
         rt_author = retweeted.dig("tweet", "author", "username") || "unknown"
-        rt_text = retweeted.dig("tweet", "text") || ""
+        # Use full text for retweeted tweets too
+        rt_text = x_api_service.full_text(retweeted["tweet"])
         parts << "\n\n[Reposted from @#{rt_author}]:\n#{rt_text}"
       end
     end
@@ -432,5 +496,27 @@ class ThreadIngestionService
       $stdout.flush
     end
     Rails.logger.info "[ThreadIngestion] #{message}"
+  end
+
+  def parse_rate_limit_reset(error)
+    # Extract reset time from error message like "Reset at: 1769342529"
+    if error.message =~ /Reset at: (\d+)/
+      reset_timestamp = $1.to_i
+      wait_seconds = reset_timestamp - Time.now.to_i
+      return [wait_seconds + 2, 5].max  # At least 5s, with 2s buffer
+    end
+
+    # Try to get from response header
+    if error.respond_to?(:response) && error.response
+      reset_header = error.response["x-rate-limit-reset"]
+      if reset_header
+        reset_timestamp = reset_header.to_i
+        wait_seconds = reset_timestamp - Time.now.to_i
+        return [wait_seconds + 2, 5].max
+      end
+    end
+
+    # Fallback: 60 seconds
+    60
   end
 end

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_01_25_001435) do
+ActiveRecord::Schema[8.1].define(version: 2026_01_25_200004) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -209,11 +209,15 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_25_001435) do
     t.boolean "feed_eligible", default: true
     t.text "formatted_context"
     t.jsonb "metadata", default: {}
+    t.boolean "post_worthy"
+    t.text "post_worthy_reasoning"
     t.string "primary_author"
     t.datetime "published_at"
     t.bigint "root_content_source_id", null: false
     t.datetime "updated_at", null: false
+    t.datetime "worthiness_evaluated_at"
     t.index ["feed_eligible", "published_at"], name: "index_content_bundles_on_feed_eligible_and_published_at"
+    t.index ["post_worthy"], name: "index_content_bundles_on_post_worthy"
     t.index ["root_content_source_id"], name: "index_content_bundles_on_root_content_source_id"
   end
 
@@ -245,8 +249,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_25_001435) do
   end
 
   create_table "content_media", force: :cascade do |t|
+    t.string "content_hash"
     t.bigint "content_source_id", null: false
     t.datetime "created_at", null: false
+    t.datetime "deleted_at"
+    t.bigint "duplicate_of_id"
     t.text "extracted_text"
     t.string "media_type", null: false
     t.jsonb "metadata", default: {}
@@ -255,17 +262,23 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_25_001435) do
     t.integer "position", default: 0, null: false
     t.string "s3_key"
     t.string "source_id"
+    t.bigint "thumbnail_id"
     t.datetime "updated_at", null: false
+    t.text "visual_description"
+    t.index ["content_hash"], name: "index_content_media_on_content_hash"
     t.index ["content_source_id", "position"], name: "index_content_media_on_content_source_id_and_position"
     t.index ["content_source_id"], name: "index_content_media_on_content_source_id"
+    t.index ["deleted_at"], name: "idx_content_media_not_deleted", where: "(deleted_at IS NULL)"
     t.index ["media_type"], name: "index_content_media_on_media_type"
     t.index ["source_id"], name: "index_content_media_on_source_id"
+    t.index ["thumbnail_id"], name: "index_content_media_on_thumbnail_id"
   end
 
   create_table "content_sources", force: :cascade do |t|
     t.text "affinity_reasoning"
     t.integer "affinity_score"
     t.string "author"
+    t.datetime "body_images_processed_at"
     t.datetime "classified_at"
     t.string "content_hash"
     t.string "conversation_id"
@@ -478,21 +491,30 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_25_001435) do
   end
 
   create_table "posts", force: :cascade do |t|
+    t.datetime "approved_at"
+    t.bigint "approved_by_id"
     t.bigint "author_id", null: false
     t.string "category"
     t.bigint "content_bundle_id"
     t.datetime "created_at", null: false
+    t.datetime "display_date"
+    t.datetime "generated_at"
+    t.string "generation_status", default: "manual", null: false
     t.text "image_caption"
     t.datetime "published_at"
     t.string "slug", null: false
     t.string "status", default: "draft", null: false
+    t.jsonb "structured_content", default: {}, null: false
     t.text "subtitle"
     t.string "title", null: false
     t.datetime "updated_at", null: false
     t.string "visibility", default: "public", null: false
+    t.index ["approved_by_id"], name: "index_posts_on_approved_by_id"
     t.index ["author_id"], name: "index_posts_on_author_id"
     t.index ["content_bundle_id"], name: "index_posts_on_content_bundle_id"
+    t.index ["generation_status"], name: "index_posts_on_generation_status"
     t.index ["slug"], name: "index_posts_on_slug", unique: true
+    t.index ["status", "published_at"], name: "index_posts_on_status_and_published_at"
     t.index ["status"], name: "index_posts_on_status"
     t.index ["visibility"], name: "index_posts_on_visibility"
   end
@@ -689,6 +711,44 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_25_001435) do
     t.index ["username"], name: "index_x_accounts_on_username", unique: true
   end
 
+  create_table "x_posts", force: :cascade do |t|
+    t.string "author_id"
+    t.string "author_username", null: false
+    t.datetime "bundle_created_at"
+    t.string "classification_category"
+    t.text "classification_reasoning"
+    t.datetime "classified_at"
+    t.bigint "content_bundle_id"
+    t.bigint "content_source_id"
+    t.string "conversation_id"
+    t.datetime "created_at", null: false
+    t.boolean "garrylist_worthy"
+    t.bigint "in_reply_to_id"
+    t.datetime "post_generated_at"
+    t.bigint "post_id"
+    t.bigint "quoted_id"
+    t.jsonb "raw_api_response", default: {}, null: false
+    t.bigint "reposted_id"
+    t.text "text", null: false
+    t.string "tweet_id", null: false
+    t.datetime "tweeted_at", null: false
+    t.datetime "updated_at", null: false
+    t.bigint "x_account_id"
+    t.index ["author_username", "tweeted_at"], name: "index_x_posts_on_author_username_and_tweeted_at"
+    t.index ["content_bundle_id"], name: "index_x_posts_on_content_bundle_id"
+    t.index ["content_source_id"], name: "index_x_posts_on_content_source_id"
+    t.index ["conversation_id"], name: "index_x_posts_on_conversation_id"
+    t.index ["garrylist_worthy", "content_bundle_id"], name: "idx_worthy_needs_bundle", where: "((garrylist_worthy = true) AND (content_bundle_id IS NULL))"
+    t.index ["in_reply_to_id"], name: "index_x_posts_on_in_reply_to_id"
+    t.index ["post_id"], name: "index_x_posts_on_post_id"
+    t.index ["quoted_id"], name: "index_x_posts_on_quoted_id"
+    t.index ["reposted_id"], name: "index_x_posts_on_reposted_id"
+    t.index ["tweet_id"], name: "index_x_posts_on_tweet_id", unique: true
+    t.index ["x_account_id", "classified_at"], name: "idx_eligible_unclassified", where: "(x_account_id IS NOT NULL)"
+    t.index ["x_account_id", "tweeted_at"], name: "index_x_posts_on_x_account_id_and_tweeted_at"
+    t.index ["x_account_id"], name: "index_x_posts_on_x_account_id"
+  end
+
   add_foreign_key "active_storage_attachments", "active_storage_blobs", column: "blob_id"
   add_foreign_key "active_storage_variant_records", "active_storage_blobs", column: "blob_id"
   add_foreign_key "article_crawls", "content_sources"
@@ -709,6 +769,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_25_001435) do
   add_foreign_key "content_chunks", "content_sources"
   add_foreign_key "content_classifications", "channels"
   add_foreign_key "content_classifications", "content_sources"
+  add_foreign_key "content_media", "content_media", column: "duplicate_of_id"
+  add_foreign_key "content_media", "content_media", column: "thumbnail_id"
   add_foreign_key "content_media", "content_sources"
   add_foreign_key "content_sources", "content_sources", column: "parent_content_source_id"
   add_foreign_key "content_sources", "organizations"
@@ -741,4 +803,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_25_001435) do
   add_foreign_key "user_organization_matches", "users"
   add_foreign_key "user_political_profiles", "users"
   add_foreign_key "x_accounts", "organizations"
+  add_foreign_key "x_posts", "content_bundles"
+  add_foreign_key "x_posts", "content_sources"
+  add_foreign_key "x_posts", "posts"
+  add_foreign_key "x_posts", "x_accounts"
+  add_foreign_key "x_posts", "x_posts", column: "in_reply_to_id"
+  add_foreign_key "x_posts", "x_posts", column: "quoted_id"
+  add_foreign_key "x_posts", "x_posts", column: "reposted_id"
 end

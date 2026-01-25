@@ -55,7 +55,16 @@ Rails.application.routes.draw do
       end
     end
     post "stop_impersonating", to: "users#stop_impersonating", as: :stop_impersonating
-    resources :posts
+    resources :posts do
+      member do
+        patch :approve
+        patch :reject
+        post :regenerate
+      end
+      collection do
+        get :pending
+      end
+    end
     resources :donation_receipts, only: %i[index show] do
       member do
         post :approve

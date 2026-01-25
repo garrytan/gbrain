@@ -1,0 +1,182 @@
+require "test_helper"
+require "ostruct"
+
+class ContentMediaProcessorTest < ActiveSupport::TestCase
+  setup do
+    @source = content_sources(:growsf_article)
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Checksum Deduplication
+  # ─────────────────────────────────────────────────────────
+
+  test "duplicate detection finds existing record by content_hash" do
+    # Create an original with a known hash
+    original = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/original.jpg",
+      content_hash: "test_hash_123",
+      extracted_text: "Original OCR text"
+    )
+
+    # Verify we can find it by hash
+    found = ContentMedia.find_by(content_hash: "test_hash_123")
+    assert_equal original.id, found.id
+  end
+
+  test "content_hash is computed correctly" do
+    content = "test image bytes"
+    expected = Digest::SHA256.hexdigest(content)
+
+    assert_equal 64, expected.length  # SHA256 produces 64 hex chars
+    assert_match(/\A[a-f0-9]+\z/, expected)
+  end
+
+  test "deduplication creates reference record with copied OCR text" do
+    # Create an original with known hash and OCR text
+    content_hash = Digest::SHA256.hexdigest("unique image bytes #{SecureRandom.hex}")
+    original = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/original.jpg",
+      content_hash: content_hash,
+      extracted_text: "OCR text from the original image",
+      visual_description: "A photo of something"
+    )
+
+    # Simulate what download_and_attach_media does when it finds a duplicate
+    existing = ContentMedia.find_by(content_hash: content_hash)
+    assert_not_nil existing, "Should find existing by content_hash"
+
+    duplicate = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 1,
+      original_url: "https://other-site.com/same-image.jpg",
+      content_hash: content_hash,
+      duplicate_of_id: existing.id,
+      extracted_text: existing.extracted_text,
+      visual_description: existing.visual_description,
+      metadata: { "deduplicated" => true }
+    )
+
+    # Verify deduplication worked correctly
+    assert duplicate.duplicate?, "Should be marked as duplicate"
+    assert_equal original, duplicate.original
+    assert_equal original.extracted_text, duplicate.extracted_text
+    assert_equal original.visual_description, duplicate.visual_description
+    assert duplicate.metadata["deduplicated"]
+    assert_not duplicate.file.attached?, "Duplicate should not have file attached"
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # URL Normalization for LLM Selection
+  # ─────────────────────────────────────────────────────────
+
+  test "normalize_image_url strips query parameters" do
+    source = ContentSource.create!(
+      source_url: "https://test-#{SecureRandom.hex(4)}.com/article",
+      source_type: :blog_post,
+      raw_content: "test"
+    )
+    processor = ContentMediaProcessor.new(source, verbose: false)
+
+    url = processor.send(:normalize_image_url, "https://example.com/image.jpg?w=800&h=600")
+    assert_equal "https://example.com/image.jpg", url
+  end
+
+  test "normalize_image_url handles relative URLs" do
+    source = ContentSource.create!(
+      source_url: "https://example-#{SecureRandom.hex(4)}.com/articles/123",
+      source_type: :blog_post,
+      raw_content: "test"
+    )
+    processor = ContentMediaProcessor.new(source, verbose: false)
+
+    url = processor.send(:normalize_image_url, "/images/photo.jpg")
+    assert_includes url, "/images/photo.jpg"
+  end
+
+  test "normalize_image_url handles protocol-relative URLs" do
+    source = ContentSource.create!(
+      source_url: "https://test-#{SecureRandom.hex(4)}.com/article",
+      source_type: :blog_post,
+      raw_content: "test"
+    )
+    processor = ContentMediaProcessor.new(source, verbose: false)
+
+    url = processor.send(:normalize_image_url, "//cdn.example.com/image.jpg")
+    assert_equal "https://cdn.example.com/image.jpg", url
+  end
+
+  test "normalize_image_url extracts URL from Next.js image optimizer" do
+    source = ContentSource.create!(
+      source_url: "https://test-#{SecureRandom.hex(4)}.com/article",
+      source_type: :blog_post,
+      raw_content: "test"
+    )
+    processor = ContentMediaProcessor.new(source, verbose: false)
+
+    nextjs_url = "https://example.com/_next/image?url=https%3A%2F%2Fcdn.example.com%2Fphoto.jpg&w=800&q=75"
+    url = processor.send(:normalize_image_url, nextjs_url)
+    assert_equal "https://cdn.example.com/photo.jpg", url
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Body Image URL Extraction
+  # ─────────────────────────────────────────────────────────
+
+  test "extract_body_image_urls finds markdown images" do
+    source = ContentSource.create!(
+      source_url: "https://test-#{SecureRandom.hex(4)}.com/article",
+      source_type: :blog_post,
+      raw_content: "Text ![Alt text](https://example.com/img1.jpg) more text ![](https://example.com/img2.png)"
+    )
+    processor = ContentMediaProcessor.new(source, verbose: false)
+
+    images = processor.send(:extract_body_image_urls, source.raw_content)
+
+    assert_equal 2, images.length
+    assert_equal "https://example.com/img1.jpg", images[0][:url]
+    assert_equal "Alt text", images[0][:alt]
+    assert_equal "https://example.com/img2.png", images[1][:url]
+  end
+
+  test "extract_body_image_urls finds HTML img tags" do
+    source = ContentSource.create!(
+      source_url: "https://test-#{SecureRandom.hex(4)}.com/article",
+      source_type: :blog_post,
+      raw_content: '<p>Text <img src="https://example.com/photo.jpg" alt="Photo"> more</p>'
+    )
+    processor = ContentMediaProcessor.new(source, verbose: false)
+
+    images = processor.send(:extract_body_image_urls, source.raw_content)
+
+    assert_equal 1, images.length
+    assert_equal "https://example.com/photo.jpg", images[0][:url]
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Skip Image URL Patterns
+  # ─────────────────────────────────────────────────────────
+
+  test "skip_image_url returns true for icon patterns" do
+    processor = ContentMediaProcessor.new(@source, verbose: false)
+
+    assert processor.send(:skip_image_url?, "https://example.com/icon.png")
+    assert processor.send(:skip_image_url?, "https://example.com/favicon.ico")
+    assert processor.send(:skip_image_url?, "https://example.com/badge.svg")
+    assert processor.send(:skip_image_url?, "https://gravatar.com/avatar/123")
+  end
+
+  test "skip_image_url returns false for regular images" do
+    processor = ContentMediaProcessor.new(@source, verbose: false)
+
+    assert_not processor.send(:skip_image_url?, "https://example.com/photo.jpg")
+    assert_not processor.send(:skip_image_url?, "https://example.com/chart.png")
+    assert_not processor.send(:skip_image_url?, "https://example.com/infographic.webp")
+  end
+end

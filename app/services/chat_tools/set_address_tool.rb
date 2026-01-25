@@ -33,8 +33,14 @@ module ChatTools
         return "Successfully cleared your address and district information from your profile."
       end
 
-      # Try Cicero API first (comprehensive geocoding + district lookup for US)
-      result = lookup_via_cicero(address)
+      # Try Google Maps geocoding first (most reliable)
+      result = lookup_via_google_maps(address)
+
+      # Fall back to Cicero API (comprehensive geocoding + district lookup for US)
+      if result.nil?
+        Rails.logger.info("SetAddressTool: Google Maps failed, trying Cicero")
+        result = lookup_via_cicero(address)
+      end
 
       # Fall back to legacy method for SF addresses if Cicero fails
       if result.nil?
@@ -44,7 +50,7 @@ module ChatTools
 
       # Fall back to basic geocoding for non-US or unrecognized addresses
       if result.nil?
-        Rails.logger.info("SetAddressTool: Trying basic geocoding for possibly non-US address")
+        Rails.logger.info("SetAddressTool: Trying Nominatim for possibly non-US address")
         result = lookup_via_basic_geocoding(address)
       end
 
@@ -71,7 +77,144 @@ module ChatTools
 
     private
 
-    # Primary lookup via Cicero API - geocodes and returns all districts
+    # Primary lookup via Google Maps Geocoding API - most reliable
+    def lookup_via_google_maps(address)
+      api_key = Rails.application.credentials.dig(:google, :maps_api_key)
+      return nil unless api_key.present?
+
+      coords = geocode_via_google_maps(address, api_key)
+      return nil unless coords
+
+      Rails.logger.info("SetAddressTool: Google Maps geocoded to #{coords[:lat]}, #{coords[:lng]}")
+
+      # Now look up districts using the coordinates
+      districts = lookup_districts_for_coords(coords[:lat], coords[:lng])
+
+      # Determine if US address
+      is_us = coords[:country_code] == "US"
+
+      # Determine primary district
+      primary = determine_primary_district(districts, city: coords[:city], county: coords[:county])
+
+      {
+        lat: coords[:lat],
+        lng: coords[:lng],
+        address_1: coords[:address_1],
+        city: coords[:city],
+        state: coords[:state],
+        country: coords[:country_code] || "US",
+        county: coords[:county],
+        districts: districts,
+        primary_district_type: primary[:type],
+        primary_district_code: primary[:code],
+        source: "google_maps",
+        is_international: !is_us
+      }
+    rescue => e
+      Rails.logger.warn("SetAddressTool: Google Maps error: #{e.message}")
+      nil
+    end
+
+    def geocode_via_google_maps(address, api_key)
+      normalized = normalize_address(address)
+
+      uri = URI("https://maps.googleapis.com/maps/api/geocode/json")
+      uri.query = URI.encode_www_form(
+        address: normalized,
+        key: api_key
+      )
+
+      http = Net::HTTP.new(uri.host, uri.port)
+      http.use_ssl = true
+      http.open_timeout = 5
+      http.read_timeout = 10
+
+      request = Net::HTTP::Get.new(uri)
+      response = http.request(request)
+      data = JSON.parse(response.body)
+
+      if data["status"] != "OK" || data["results"].empty?
+        Rails.logger.warn("SetAddressTool: Google Maps status: #{data['status']}")
+        return nil
+      end
+
+      result = data["results"].first
+      location = result["geometry"]["location"]
+      components = result["address_components"]
+
+      # Extract address components
+      get_component = ->(type) {
+        comp = components.find { |c| c["types"].include?(type) }
+        comp&.dig("long_name")
+      }
+      get_component_short = ->(type) {
+        comp = components.find { |c| c["types"].include?(type) }
+        comp&.dig("short_name")
+      }
+
+      street_number = get_component.call("street_number")
+      route = get_component.call("route")
+      address_1 = [street_number, route].compact.join(" ")
+      address_1 = nil if address_1.blank?
+
+      {
+        lat: location["lat"],
+        lng: location["lng"],
+        address_1: address_1,
+        city: get_component.call("locality") || get_component.call("sublocality"),
+        state: get_component.call("administrative_area_level_1"),
+        county: get_component.call("administrative_area_level_2"),
+        country_code: get_component_short.call("country")
+      }
+    end
+
+    # Look up districts for coordinates using Cicero or local GIS
+    def lookup_districts_for_coords(lat, lng)
+      districts = {}
+
+      # Try Cicero first for comprehensive district lookup
+      begin
+        service = CiceroDistrictService.new
+        cicero_result = service.lookup_coordinates(lat, lng)
+        districts = cicero_result[:districts] if cicero_result
+      rescue => e
+        Rails.logger.warn("SetAddressTool: Cicero coord lookup failed: #{e.message}")
+      end
+
+      # Fall back to local GIS if Cicero didn't return districts
+      if districts.empty?
+        # SF supervisor district
+        if in_san_francisco?(lat, lng)
+          sf_result = SfDistrictGis.lookup(lat, lng)
+          districts["sf_supervisor"] = sf_result[:district].to_s if sf_result
+        end
+
+        # Other districts via PostGIS
+        local_districts = DistrictLookupService.lookup_all(lat: lat, lng: lng)
+        districts.merge!(local_districts.stringify_keys) if local_districts
+      end
+
+      districts
+    end
+
+    def determine_primary_district(districts, city:, county:)
+      return { type: nil, code: nil } if districts.blank?
+
+      # Priority order based on location
+      if city&.downcase&.include?("san francisco") && districts["sf_supervisor"]
+        { type: "sf_supervisor", code: districts["sf_supervisor"] }
+      elsif city&.downcase&.include?("oakland") && districts["oakland_city_council"]
+        { type: "oakland_city_council", code: districts["oakland_city_council"] }
+      elsif districts["us_congress"]
+        { type: "us_congress", code: districts["us_congress"] }
+      else
+        # Return first available district
+        type = districts.keys.first
+        { type: type, code: districts[type] }
+      end
+    end
+
+    # Lookup via Cicero API - geocodes and returns all districts
     def lookup_via_cicero(address)
       service = CiceroDistrictService.new
       result = service.lookup_address(address)

@@ -38,7 +38,7 @@ class VoiceJudge
 
   def initialize(model: "claude-sonnet-4-20250514")
     @model = model
-    @client = Anthropic::Client.new
+    @client = Anthropic::Client.new(api_key: Rails.application.credentials.anthropic[:api_key])
   end
 
   def evaluate(content, criteria = {})

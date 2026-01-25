@@ -87,18 +87,16 @@ test:
 production:
   primary: &primary_production
     <<: *default
-    database: garryslist_production
-    username: garryslist
-    password: <%= ENV["GARRYSLIST_DATABASE_PASSWORD"] %>
+    url: <%= ENV["DATABASE_URL"] %>
   cache:
     <<: *primary_production
-    database: garryslist_production_cache
+    url: <%= ENV.fetch("CACHE_DATABASE_URL") { ENV["DATABASE_URL"]&.sub(/\/[^\/]+$/, "/garryslist_cache") } %>
     migrations_paths: db/cache_migrate
   queue:
     <<: *primary_production
-    database: garryslist_production_queue
+    url: <%= ENV.fetch("QUEUE_DATABASE_URL") { ENV["DATABASE_URL"]&.sub(/\/[^\/]+$/, "/garryslist_queue") } %>
     migrations_paths: db/queue_migrate
   cable:
     <<: *primary_production
-    database: garryslist_production_cable
+    url: <%= ENV.fetch("CABLE_DATABASE_URL") { ENV["DATABASE_URL"]&.sub(/\/[^\/]+$/, "/garryslist_cable") } %>
     migrations_paths: db/cable_migrate

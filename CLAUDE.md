@@ -388,6 +388,44 @@ skip_fetch=true full_reingest=true bin/rails "x:debug[2026-01-01]"
 - `app/views/layouts/chat.html.erb` - Twitter widgets.js and embed CSS
 - `app/javascript/controllers/chat_controller.js` - Tweet height adjustment after render
 
+### Fly.io Deployment (v0.9.3)
+
+**Infrastructure:**
+- **Fly.io** - Rails app with web + worker processes (Solid Queue)
+- **Fly Postgres** - PostGIS-enabled database with separate DBs for cache/queue/cable
+- **AWS S3** - Image storage (existing bucket: `garryslist-public`)
+- **CloudFront** - CDN for images (optional, set `CLOUDFRONT_HOST` env var)
+
+**Key Files:**
+- `fly.toml` - Fly.io configuration (processes, health checks, VM size)
+- `Dockerfile` - Production image with PostGIS client libs
+- `config/database.yml` - Uses `DATABASE_URL` with derived URLs for cache/queue/cable
+- `config/environments/production.rb` - Active Storage set to `:amazon`
+
+**CloudFront URL Helper:**
+- `Post#featured_image_url(size)` returns CDN URLs in production, nil in development
+- Views use `post.featured_image_url(:card) || post.featured_image.variant(:card)` pattern
+
+**Deployment:**
+```bash
+fly deploy                    # Deploy app
+fly ssh console              # SSH into running container
+fly logs                     # Tail logs
+fly postgres connect -a garryslist-db  # Connect to database
+```
+
+**Tweet Embeds** - Chat responses can include `{{tweet:URL}}` syntax which renders as embedded tweets using Twitter's widgets.js. Tweets are scaled to 60% via CSS transform with JS-based margin adjustment to eliminate whitespace.
+
+**Link Cards** - Chat responses can include `{{card:URL}}` syntax which renders as compact link preview cards with og:image, title, and domain. Titles are cleaned to remove site attribution (e.g., "| GrowSF.org").
+
+**Auto-embed Detection** - Plain Twitter/X URLs on their own line are automatically converted to tweet embeds.
+
+**Key Files:**
+- `app/helpers/application_helper.rb` - `markdown_with_chat_embeds()` handles embed syntax
+- `app/views/shared/_link_card.html.erb` - Compact link card partial
+- `app/views/layouts/chat.html.erb` - Twitter widgets.js and embed CSS
+- `app/javascript/controllers/chat_controller.js` - Tweet height adjustment after render
+
 ## Working Style with Garry
 
 ### Communication

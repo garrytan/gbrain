@@ -5,8 +5,13 @@ class ContentSource < ApplicationRecord
   has_many :child_content_sources, class_name: "ContentSource",
            foreign_key: :parent_content_source_id, dependent: :nullify
   has_many :content_chunks, dependent: :destroy
+  # Links TO this content (when this is an article)
   has_many :tweet_links, foreign_key: :linked_content_id, dependent: :destroy
   has_many :linking_tweets, through: :tweet_links, source: :tweet
+
+  # Links FROM this content (when this is a tweet)
+  has_many :outgoing_tweet_links, class_name: "TweetLink", foreign_key: :tweet_id, dependent: :destroy
+  has_many :linked_articles, through: :outgoing_tweet_links, source: :linked_content
   has_many :content_bundle_items, dependent: :destroy
   has_many :content_bundles, through: :content_bundle_items
   has_many :content_media, class_name: "ContentMedia", dependent: :destroy

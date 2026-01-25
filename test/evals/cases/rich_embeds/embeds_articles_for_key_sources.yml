@@ -1,0 +1,26 @@
+name: embeds_articles_for_key_sources
+category: rich_embeds
+description: When citing important articles, agent should use card embeds not just footnotes
+
+user_state:
+  fixture: verified_user
+  overrides:
+    supervisor_district: "8"
+
+# Query matches growsf_police_article fixture - SFPD staffing crisis
+user_message: "What does GrowSF say about SFPD staffing?"
+
+expectations:
+  - type: tool_called
+    tool: search_knowledge
+    required: true
+
+  # Should either use {{card:URL}} syntax or include a direct link to the article
+  - type: response_contains
+    patterns:
+      - "/\\{\\{card:|growsf\\.org/"
+    message: "Should embed article card or link to GrowSF when discussing their content"
+
+tags:
+  - rich_embeds
+  - citation_format

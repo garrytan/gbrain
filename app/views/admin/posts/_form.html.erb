@@ -77,10 +77,63 @@
       </div>
     <% end %>
 
-    <div style="margin-bottom: 16px;">
-      <%= form.label :category, class: "form-label" %>
-      <%= form.text_field :category, placeholder: "e.g. Politics, Housing, Transportation", class: "form-input" %>
-      <p class="form-hint">Top-level category tag displayed above the title</p>
+    <div style="margin-bottom: 16px;" data-controller="channel-select">
+      <label class="form-label">Channels</label>
+      <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/choices.js@11.1.0/public/assets/styles/choices.min.css">
+      <style>
+        .choices { margin-bottom: 8px; }
+        .choices__inner { font-size: 13px; border-color: var(--fog-dark, #C9C5C0); border-radius: 4px; min-height: 38px; padding: 4px 8px; }
+        .choices__input { font-size: 13px; }
+        .choices__list--dropdown { font-size: 13px; }
+        .choices__item--selectable { padding: 8px 10px; }
+        .choices__item--choice.is-highlighted { background-color: var(--fog, #E2DFDA); }
+        .choices[data-type*=select-multiple] .choices__item.is-highlighted,
+        .choices__item.choices__item--selectable.is-highlighted { background-color: var(--fog, #E2DFDA); }
+        .choices__list--multiple .choices__item { background-color: var(--bridge, #B04A32); border: none; border-radius: 3px; color: white; font-size: 12px; }
+        .choices__button { border-left-color: rgba(255,255,255,0.3); }
+        .channel-group { margin-bottom: 12px; }
+        .channel-group-label { font-size: 11px; font-weight: 500; color: var(--hills, #7A7570); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 4px; }
+      </style>
+
+      <div class="channel-group">
+        <div class="channel-group-label">Issues</div>
+        <%= select_tag "post[channel_ids][]",
+            options_from_collection_for_select(Channel.issues.active.ordered, :id, :display_name, post.channel_ids),
+            multiple: true,
+            data: { channel_select_target: "select" },
+            style: "width: 100%;" %>
+      </div>
+
+      <div class="channel-group">
+        <div class="channel-group-label">Races</div>
+        <%= select_tag "post[channel_ids][]",
+            options_from_collection_for_select(Channel.races.active.ordered, :id, :display_name, post.channel_ids),
+            multiple: true,
+            data: { channel_select_target: "select" },
+            style: "width: 100%;" %>
+      </div>
+
+      <div class="channel-group">
+        <div class="channel-group-label">Propositions</div>
+        <%= select_tag "post[channel_ids][]",
+            options_from_collection_for_select(Channel.propositions.active.ordered, :id, :display_name, post.channel_ids),
+            multiple: true,
+            data: { channel_select_target: "select" },
+            style: "width: 100%;" %>
+      </div>
+
+      <% if Channel.politicians.active.any? %>
+        <div class="channel-group">
+          <div class="channel-group-label">Politicians</div>
+          <%= select_tag "post[channel_ids][]",
+              options_from_collection_for_select(Channel.politicians.active.ordered, :id, :display_name, post.channel_ids),
+              multiple: true,
+              data: { channel_select_target: "select" },
+              style: "width: 100%;" %>
+        </div>
+      <% end %>
+
+      <p class="form-hint">Select relevant channels for this post</p>
     </div>
 
     <div style="margin-bottom: 16px;">
@@ -99,10 +152,48 @@
       <p class="form-hint">Leave blank to auto-generate from title</p>
     </div>
 
-    <div style="margin-bottom: 16px;">
-      <%= form.label :content, class: "form-label" %>
-      <%= form.rich_text_area :content %>
-    </div>
+    <% if post.content_bundle.present? || post.structured_content.present? %>
+      <%# Structured content fields for generated posts %>
+      <div style="margin-bottom: 16px;">
+        <%= form.label :tldr, "TLDR", class: "form-label" %>
+        <%= form.text_area :tldr, value: post.tldr, rows: 2, class: "form-input", name: "post[structured_content][tldr]" %>
+        <p class="form-hint">1-2 sentence summary shown at the top of the post</p>
+      </div>
+
+      <div style="margin-bottom: 16px;">
+        <%= form.label :body, "Body (Markdown)", class: "form-label" %>
+        <%= form.text_area :body, value: post.body, rows: 12, class: "form-input", style: "font-family: monospace;", name: "post[structured_content][body]" %>
+        <p class="form-hint">Full post content in markdown format</p>
+      </div>
+
+      <div style="margin-bottom: 16px; padding: 12px; background: var(--fog); border-radius: 4px;">
+        <div class="form-label" style="margin-bottom: 8px;">Call to Action (Optional)</div>
+        <div style="display: grid; grid-template-columns: 1fr 2fr; gap: 12px;">
+          <div>
+            <label class="form-label" style="font-size: 11px;">Type</label>
+            <%= form.select :cta_type, [["Email", "email"], ["Attend", "attend"], ["Sign", "sign"], ["Call", "call"], ["Share", "share"]], { include_blank: "None", selected: post.call_to_action&.dig("type") }, class: "form-select", name: "post[structured_content][call_to_action][type]" %>
+          </div>
+          <div>
+            <label class="form-label" style="font-size: 11px;">Action Text</label>
+            <%= form.text_field :cta_text, value: post.call_to_action&.dig("text"), placeholder: "e.g., Email the Board of Supervisors", class: "form-input", name: "post[structured_content][call_to_action][text]" %>
+          </div>
+          <div>
+            <label class="form-label" style="font-size: 11px;">URL</label>
+            <%= form.text_field :cta_url, value: post.call_to_action&.dig("url"), placeholder: "https://...", class: "form-input", name: "post[structured_content][call_to_action][url]" %>
+          </div>
+          <div>
+            <label class="form-label" style="font-size: 11px;">Deadline</label>
+            <%= form.text_field :cta_deadline, value: post.call_to_action&.dig("deadline"), placeholder: "e.g., January 30, 2026", class: "form-input", name: "post[structured_content][call_to_action][deadline]" %>
+          </div>
+        </div>
+      </div>
+    <% else %>
+      <%# Rich text for manual posts %>
+      <div style="margin-bottom: 16px;">
+        <%= form.label :content, class: "form-label" %>
+        <%= form.rich_text_area :content %>
+      </div>
+    <% end %>
 
     <div style="margin-bottom: 16px;">
       <%= form.label :featured_image, class: "form-label" %>
@@ -130,9 +221,17 @@
       </div>
     </div>
 
-    <div style="margin-bottom: 20px;">
-      <%= form.label :published_at, class: "form-label" %>
-      <%= form.datetime_local_field :published_at, class: "form-input" %>
+    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 20px;">
+      <div>
+        <%= form.label :display_date, class: "form-label" %>
+        <%= form.datetime_local_field :display_date, class: "form-input" %>
+        <p class="form-hint">Date shown to readers (defaults to source tweet date)</p>
+      </div>
+      <div>
+        <%= form.label :published_at, class: "form-label" %>
+        <%= form.datetime_local_field :published_at, class: "form-input" %>
+        <p class="form-hint">When this post goes live</p>
+      </div>
     </div>
 
     <div class="flex gap-3">

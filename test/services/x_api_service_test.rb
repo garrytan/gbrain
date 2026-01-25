@@ -78,6 +78,89 @@ class XApiServiceTest < ActiveSupport::TestCase
     assert_equal 1, urls.count
   end
 
+  # Long tweet (note_tweet) handling
+  test "extract_urls prefers note_tweet entities for long tweets" do
+    # Long tweets have URLs in note_tweet.entities.urls, not in entities.urls
+    tweet = {
+      "text" => "Truncated text that ends abruptly without the URL...",
+      "entities" => {},  # Empty for truncated tweets
+      "note_tweet" => {
+        "text" => "Full text of the long tweet with the URL https://t.co/abc123",
+        "entities" => {
+          "urls" => [
+            {
+              "url" => "https://t.co/abc123",
+              "expanded_url" => "https://www.pacificresearch.org/article",
+              "display_url" => "pacificresearch.org/article"
+            }
+          ]
+        }
+      }
+    }
+
+    urls = @service.extract_urls(tweet)
+    assert_equal 1, urls.count
+    assert_equal "https://www.pacificresearch.org/article", urls.first
+  end
+
+  test "extract_urls falls back to regular entities when no note_tweet" do
+    tweet = {
+      "text" => "Short tweet with link https://t.co/xyz",
+      "entities" => {
+        "urls" => [
+          { "expanded_url" => "https://example.com/short-tweet-link" }
+        ]
+      }
+    }
+
+    urls = @service.extract_urls(tweet)
+    assert_equal 1, urls.count
+    assert_equal "https://example.com/short-tweet-link", urls.first
+  end
+
+  test "extract_urls handles note_tweet with empty entities" do
+    tweet = {
+      "text" => "Long tweet without URLs",
+      "entities" => {},
+      "note_tweet" => {
+        "text" => "This is a long tweet but it has no URLs in it at all",
+        "entities" => {}
+      }
+    }
+
+    urls = @service.extract_urls(tweet)
+    assert_equal [], urls
+  end
+
+  # full_text method
+  test "full_text returns note_tweet text for long tweets" do
+    tweet = {
+      "text" => "Truncated at 280 chars...",
+      "note_tweet" => {
+        "text" => "This is the full text of a long tweet that exceeds 280 characters and contains important information that would otherwise be lost."
+      }
+    }
+
+    assert_equal tweet["note_tweet"]["text"], @service.full_text(tweet)
+  end
+
+  test "full_text returns regular text when no note_tweet" do
+    tweet = {
+      "text" => "Short tweet under 280 chars"
+    }
+
+    assert_equal "Short tweet under 280 chars", @service.full_text(tweet)
+  end
+
+  test "full_text handles nil note_tweet gracefully" do
+    tweet = {
+      "text" => "Regular tweet",
+      "note_tweet" => nil
+    }
+
+    assert_equal "Regular tweet", @service.full_text(tweet)
+  end
+
   # Note: Testing actual API calls would require mocking or VCR
   # These tests focus on the utility methods
 

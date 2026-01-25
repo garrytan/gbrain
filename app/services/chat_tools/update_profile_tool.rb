@@ -118,9 +118,6 @@ module ChatTools
       profile.update_completeness_score!
 
       if updates.any?
-        # Invalidate feed cache so next feed load reflects profile changes
-        UserFeedService.invalidate_cache(user)
-
         "Profile updated: #{updates.join(', ')}. Completeness: #{profile.completeness_score}%"
       else
         "No profile updates made - provide field/value or structured data"

@@ -1,6 +1,7 @@
 class XAccount < ApplicationRecord
   belongs_to :organization, optional: true
   has_many :tweet_links, dependent: :destroy
+  has_many :x_posts, dependent: :destroy
 
   validates :username, presence: true, uniqueness: true
 

@@ -102,7 +102,7 @@
   <%# Featured Image %>
   <% if @post.featured_image.attached? %>
     <div class="card">
-      <%= image_tag @post.featured_image.variant(resize_to_limit: [800, 400]), class: "rounded", style: "max-width: 100%;" %>
+      <%= image_tag @post.featured_image_url(:card) || @post.featured_image.variant(:card), class: "rounded", style: "max-width: 100%;" %>
     </div>
   <% end %>
 

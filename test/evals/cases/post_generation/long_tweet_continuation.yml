@@ -1,0 +1,43 @@
+name: long_tweet_continuation
+description: |
+  Tests that when embedding a long tweet (>280 chars), the generated post
+  continues the thought immediately after the embed to surface content
+  hidden behind Twitter's "Show more" link.
+
+# Create ephemeral bundle with a long tweet
+content:
+  tweets:
+    - role: root
+      author_username: garrytan
+      raw_content: |
+        Larry and Sergey can't stay in California since the wealth tax as written would confiscate 50% of their Alphabet shares.
+
+        Each own ~3% of Alphabet's stock, worth about $120 billion each at today's ~$4 trillion market cap.
+
+        But because their shares have 10x voting power, the wealth tax would force them to liquidate half their holdings just to pay the tax bill. This wouldn't just cost them money—it would strip them of control over the company they built.
+
+        That's the real threat: California's wealth tax is designed to destroy founder control.
+
+expectations:
+  - type: has_title
+
+  - type: has_tldr
+
+  # Must embed the tweet
+  - type: body_contains
+    patterns:
+      - "{{tweet:"
+
+  # After the embed, should continue with key points from the truncated portion
+  # The "10x voting power" and "control" points are hidden behind Show more
+  - type: body_contains
+    patterns:
+      - "/voting power|control|strip.*control|lose.*control/i"
+
+  # Quality check - specifically test that long tweets are handled well
+  # Note: uses_article_facts is auto-skipped when no linked articles present
+  - type: quality_check
+    criteria:
+      no_embed_repetition: 0.7
+      voice_fidelity: 0.6
+      valid_structure: 0.8

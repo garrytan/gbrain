@@ -2,6 +2,40 @@
 
 Operational tasks, troubleshooting, and ongoing maintenance. For initial setup, see `README.md`.
 
+## Deployment (Fly.io)
+
+### Deploy
+```bash
+fly deploy                    # Deploy app (builds Docker image)
+fly status                    # Check app status
+fly logs                      # Tail logs (web + worker)
+```
+
+### Database
+```bash
+fly postgres connect -a garryslist-db   # Connect to Postgres (psql)
+fly ssh console -C "bin/rails db:migrate"  # Run migrations
+fly ssh console -C "bin/rails console"     # Rails console
+```
+
+### Secrets
+```bash
+fly secrets list              # List all secrets
+fly secrets set KEY=value     # Set a secret
+```
+
+Required secrets:
+- `RAILS_MASTER_KEY` - From `config/master.key`
+- `DATABASE_URL` - Auto-set by `fly postgres attach`
+- `CLOUDFRONT_HOST` - Optional, e.g. `d1234abcd.cloudfront.net`
+
+### Scaling
+```bash
+fly scale show                # Current scale
+fly scale count web=2         # Scale web processes
+fly scale vm shared-cpu-2x    # Upgrade VM size
+```
+
 ## Cron Jobs (Solid Queue)
 
 Recurring tasks are defined in `config/recurring.yml` and managed by Solid Queue.
@@ -76,23 +110,35 @@ bin/rails runner "puts SolidQueue::Job.where(finished_at: nil).count"
 
 ### X (Twitter) Sync
 ```bash
-bin/rails x:sync_all                    # Sync all active X accounts
-bin/rails x:sync[garrytan]              # Sync specific account (Basic tier, last 7 days)
-bin/rails 'x:full_sync[garrytan,2026-01-01]'  # Pro tier full archive since date
-bin/rails 'x:cleanup_non_political[garrytan,2026-01-01]'  # Remove non-political tweets
 bin/rails x:list                        # List accounts with status
-bin/rails x:add[username,org_slug]      # Add new account to track
-bin/rails x:remove[username]            # Remove account
-bin/rails x:test                        # Test API connection
-bin/rails x:score_all                   # Score all unscored content
+bin/rails x:test                        # Test X API connection
+bin/rails x:stats                       # Show XPost cache statistics
+bin/rails x:cron                        # Trigger incremental sync (what hourly job runs)
+bin/rails 'x:debug[2026-01-01]'         # Full pipeline with verbose logging
+bin/rails 'x:fetch[2026-01-01]'         # Fetch tweets only (no classify/ingest)
+bin/rails x:classify                    # Classify pending tweets only
+bin/rails x:reclassify                  # Re-classify ALL tweets (clears previous results)
 ```
 
-**Pro tier features** (`x:full_sync`):
-- Full archive search (no 7-day limit)
-- Pagination (fetches all tweets, not just 100)
-- Politics filter (only imports civic/political content for @garrytan)
+**Debug pipeline flags** (`x:debug`):
+```bash
+# Skip X API fetch, use cached XPosts
+skip_fetch=true bin/rails 'x:debug[2026-01-01]'
+
+# Full reingest - delete processed data and re-create from scratch
+# Only affects tweets >= since_date (preserves archive)
+full_reingest=true bin/rails 'x:debug[2026-01-01]'
+
+# Combine flags
+skip_fetch=true full_reingest=true bin/rails 'x:debug[2026-01-01]'
+```
+
+**Pipeline features**:
+- XPost cache layer (never fetch same tweet twice)
+- Batch classification (15 tweets per LLM call)
+- Politics filter (only imports civic/political content)
 - Media download + OCR
-- Repost handling (creates sources for original tweets)
+- Rate limit handling (1 req/sec, auto-retry on 429)
 
 ### Publications Sync
 ```bash

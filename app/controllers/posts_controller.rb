@@ -2,7 +2,7 @@ class PostsController < ApplicationController
   allow_unauthenticated_access
 
   def index
-    posts = Post.published.by_published_at.includes(:author)
+    posts = Post.published.order(Arel.sql("COALESCE(display_date, published_at) DESC")).includes(:author)
 
     if params[:filter] == "members" && (current_user&.verified? || current_user&.admin?)
       posts = posts.members_only
@@ -18,7 +18,12 @@ class PostsController < ApplicationController
   end
 
   def show
-    @post = Post.published.find_by!(slug: params[:id])
+    # Admins can view any post, others can only view published
+    @post = if current_user&.admin?
+      Post.find_by!(slug: params[:id])
+    else
+      Post.published.find_by!(slug: params[:id])
+    end
 
     unless @post.visible_to?(current_user)
       redirect_to verification_path, alert: "This post is only available to verified members."

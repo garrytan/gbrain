@@ -43,7 +43,7 @@ class ApplicationHelperTest < ActionView::TestCase
   # markdown_with_citations tests
   MockSource = Struct.new(:title, :source_url, :source_type)
 
-  test "markdown_with_citations converts citations to superscript links" do
+  test "markdown_with_citations converts citations to superscript text" do
     sources = [
       MockSource.new("Article One", "https://example.com/1", "news"),
       MockSource.new("Article Two", "https://example.com/2", "news")
@@ -51,9 +51,8 @@ class ApplicationHelperTest < ActionView::TestCase
     result = markdown_with_citations("This is a fact[1].", sources)
 
     assert_includes result, "<sup"
-    assert_includes result, "text-gray-400"  # Light gray styling
-    assert_includes result, 'title="Article One"'
-    assert_includes result, ">1</a>"
+    assert_includes result, "text-hills"  # Subtle gray styling
+    assert_includes result, ">1</sup>"
   end
 
   test "markdown_with_citations tracks used citations" do
@@ -78,8 +77,8 @@ class ApplicationHelperTest < ActionView::TestCase
 
     # Comma should be present between adjacent citations (inside sup for styling)
     assert_includes result, ", "
-    assert_includes result, ">1</a>"
-    assert_includes result, ">2</a>"
+    assert_includes result, ">1</sup>"
+    assert_includes result, ">2</sup>"
   end
 
   test "markdown_with_citations moves citations from before punctuation to after" do
@@ -106,7 +105,7 @@ class ApplicationHelperTest < ActionView::TestCase
     result = markdown_with_citations("First point[1], and second point.", sources)
 
     # Citation should stay BEFORE the comma
-    assert_match(/>1<\/a><\/sup>,/, result)
+    assert_match(/>1<\/sup>,/, result)
   end
 
   test "markdown_with_citations removes invalid citation numbers" do
@@ -125,12 +124,13 @@ class ApplicationHelperTest < ActionView::TestCase
     assert_equal "", markdown_with_citations("", [])
   end
 
-  test "markdown_with_citations escapes HTML in titles" do
-    sources = [MockSource.new("<script>alert('xss')</script>", "https://example.com/1", "news")]
+  test "markdown_with_citations produces valid superscript citations" do
+    sources = [MockSource.new("Article One", "https://example.com/1", "news")]
     result = markdown_with_citations("Test[1].", sources)
 
-    refute_includes result, "<script>"
-    assert_includes result, "&lt;script&gt;"
+    # Verify it produces valid superscript markup
+    assert_includes result, "<sup"
+    assert_includes result, ">1</sup>"
   end
 
   test "markdown_with_citations renumbers citations sequentially" do
@@ -140,10 +140,10 @@ class ApplicationHelperTest < ActionView::TestCase
     result = markdown_with_citations("First fact.[3] Second fact.[8]", sources)
 
     # Should display as 1 and 2, not 3 and 8
-    assert_includes result, ">1</a>"
-    assert_includes result, ">2</a>"
-    refute_includes result, ">3</a>"
-    refute_includes result, ">8</a>"
+    assert_includes result, ">1</sup>"
+    assert_includes result, ">2</sup>"
+    refute_includes result, ">3</sup>"
+    refute_includes result, ">8</sup>"
   end
 
   test "cited_sources_with_numbers returns sources in display order" do

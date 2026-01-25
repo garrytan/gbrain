@@ -39,19 +39,55 @@ class ContentBundleFormatter
     parts.compact.join("\n\n---\n\n")
   end
 
+  # Get all images across all sources in bundle (for image selection)
+  # Includes images from tweets, video thumbnails, AND linked articles
+  def all_bundle_images
+    images = []
+
+    # Images from tweets in the bundle
+    bundle.content_sources.each do |source|
+      # Photos
+      source.content_media.photos.each do |img|
+        images << img
+      end
+
+      # Video thumbnails (use the thumbnail ContentMedia, not the video itself)
+      source.content_media.videos.each do |video|
+        images << video.thumbnail if video.thumbnail.present?
+      end
+
+      # Images from linked articles (og:images)
+      source.linked_articles.each do |article|
+        article.content_media.photos.each do |img|
+          images << img
+        end
+
+        # Video thumbnails from linked articles too
+        article.content_media.videos.each do |video|
+          images << video.thumbnail if video.thumbnail.present?
+        end
+      end
+    end
+
+    images
+  end
+
   private
 
   def format_root_tweet(source)
     metrics = source.metadata&.dig("public_metrics") || {}
     username = source.metadata&.dig("author_username") || "unknown"
+    images = format_images(source)
 
-    <<~TWEET
-      ## Tweet by @#{username}
-      #{source.raw_content}
-
-      Posted: #{format_date(source.published_at)}
-      Engagement: #{format_metrics(metrics)}
-    TWEET
+    parts = [
+      "## Tweet by @#{username}",
+      source.raw_content,
+      "",
+      "Posted: #{format_date(source.published_at)}",
+      "Engagement: #{format_metrics(metrics)}"
+    ]
+    parts << "\nImages: #{images}" if images.present?
+    parts.join("\n")
   end
 
   def format_quoted_section(quoted_items, thread_items)
@@ -203,5 +239,35 @@ class ContentBundleFormatter
     else
       first_para
     end
+  end
+
+  def format_images(source)
+    images = source.content_media.photos
+    return nil if images.empty?
+
+    images.map.with_index do |img, idx|
+      parts = ["[Image #{idx}]"]
+
+      # Dimensions (safely check file)
+      begin
+        if img.file.attached? && img.file.analyzed?
+          w = img.file.metadata[:width]
+          h = img.file.metadata[:height]
+          parts << "#{w}x#{h}" if w && h
+        end
+      rescue => e
+        # S3 not configured, skip dimensions
+      end
+
+      # URL - prefer original_url
+      parts << img.original_url if img.original_url.present?
+
+      # OCR text
+      if img.extracted_text.present?
+        parts << "OCR: \"#{img.extracted_text.truncate(300)}\""
+      end
+
+      parts.join(" | ")
+    end.join("\n")
   end
 end

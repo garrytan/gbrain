@@ -1,0 +1,26 @@
+name: embeds_tweets_when_discussing_content
+category: rich_embeds
+description: When search returns tweets with embed hints, agent should use them
+
+user_state:
+  fixture: verified_user
+  overrides:
+    supervisor_district: "8"
+
+# Query matches la_fire_permits_tweet fixture - LA fire permits rebuilding
+user_message: "What has been said about LA fire permits and rebuilding?"
+
+expectations:
+  - type: tool_called
+    tool: search_knowledge
+    required: true
+
+  # Either embed syntax OR a twitter URL on its own line (which gets auto-embedded)
+  - type: response_contains
+    patterns:
+      - "/\\{\\{tweet:|https:\\/\\/(x\\.com|twitter\\.com)\\/\\w+\\/status\\//"
+    message: "Should embed or link to at least one tweet when search returns tweet sources"
+
+tags:
+  - rich_embeds
+  - citation_format

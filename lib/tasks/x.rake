@@ -1,348 +1,606 @@
 namespace :x do
-  desc "Sync all active X accounts"
-  task sync_all: :environment do
-    puts "Syncing all active X accounts..."
-    XSyncAllJob.perform_now
-    puts "Done!"
-  end
+  # ============================================================
+  # DEBUG TASK - Full verbose pipeline for manual runs
+  #
+  # Parameters:
+  #   since_date  - Date to fetch tweets from (default: 2026-01-01)
+  #
+  # Environment variables:
+  #   skip_fetch=true      - Skip stages 1-2 (API fetch + classification)
+  #   full_reingest=true   - DELETE and re-create all stage 3 data (soft deletes media)
+  #                          Only affects tweets >= since_date (preserves archive)
+  #
+  # Examples:
+  #   bin/rails "x:debug[2026-01-01]"                           # Full pipeline
+  #   skip_fetch=true bin/rails "x:debug[2026-01-01]"          # Skip API, run stages 3-4
+  #   full_reingest=true bin/rails "x:debug[2026-01-01]"       # Delete & re-ingest from date
+  #   skip_fetch=true full_reingest=true bin/rails x:debug     # Re-ingest only, skip API
+  # ============================================================
 
-  desc "Sync a specific X account by username"
-  task :sync, [:username] => :environment do |_task, args|
-    username = args[:username]&.downcase&.gsub("@", "")
-
-    if username.blank?
-      puts "Usage: rails x:sync[username]"
-      puts "Example: rails x:sync[garrytan]"
-      exit 1
-    end
-
-    account = XAccount.find_by(username: username)
-
-    unless account
-      puts "X account @#{username} not found. Available accounts:"
-      XAccount.all.each do |acc|
-        status = acc.active? ? "active" : "inactive"
-        puts "  @#{acc.username} (#{status})"
-      end
-      exit 1
-    end
-
-    puts "Syncing @#{username}..."
-    XIngestionJob.perform_now(account.id, verbose: true)
-    puts "Done!"
-  end
-
-  desc "List all X accounts and their sync status"
-  task list: :environment do
-    puts "X Accounts:"
-    puts "-" * 60
-
-    XAccount.all.order(:username).each do |account|
-      status = account.active? ? "✓" : "○"
-      garry = account.is_garry? ? " ⭐" : ""
-      affinity = account.affinity_score
-      org = account.organization&.name || "No org"
-      synced = account.last_synced_at&.strftime("%Y-%m-%d %H:%M") || "never"
-
-      puts "#{status} @#{account.username}#{garry}"
-      puts "    Affinity: #{affinity} | Org: #{org}"
-      puts "    Last synced: #{synced}"
-      puts ""
-    end
-
-    puts "-" * 60
-    puts "Total: #{XAccount.count} accounts (#{XAccount.active.count} active)"
-  end
-
-  desc "Add a new X account to track"
-  task :add, [:username, :org_slug] => :environment do |_task, args|
-    username = args[:username]&.downcase&.gsub("@", "")
-    org_slug = args[:org_slug]
-
-    if username.blank?
-      puts "Usage: rails x:add[username,org_slug]"
-      puts "Example: rails x:add[growsf,growsf]"
-      exit 1
-    end
-
-    org = org_slug.present? ? Organization.find_by(slug: org_slug) : nil
-    if org_slug.present? && org.nil?
-      puts "Organization '#{org_slug}' not found."
-      exit 1
-    end
-
-    account = XAccount.find_or_initialize_by(username: username)
-    account.organization = org
-    account.active = true
-
-    # Try to lookup the user to get display name
-    begin
-      service = XApiService.new
-      user_data = service.lookup_user(username)
-      if user_data
-        account.user_id = user_data["id"]
-        account.display_name = user_data["name"]
-      end
-    rescue => e
-      puts "Warning: Could not lookup user info: #{e.message}"
-    end
-
-    if account.save
-      puts "✓ Added @#{username}"
-      puts "  Organization: #{org&.name || 'None'}"
-      puts "  Affinity: #{account.affinity_score}"
-    else
-      puts "✗ Failed to add @#{username}: #{account.errors.full_messages.join(', ')}"
-    end
-  end
-
-  desc "Remove an X account from tracking"
-  task :remove, [:username] => :environment do |_task, args|
-    username = args[:username]&.downcase&.gsub("@", "")
-
-    if username.blank?
-      puts "Usage: rails x:remove[username]"
-      exit 1
-    end
-
-    account = XAccount.find_by(username: username)
-
-    unless account
-      puts "X account @#{username} not found."
-      exit 1
-    end
-
-    if account.destroy
-      puts "✓ Removed @#{username}"
-    else
-      puts "✗ Failed to remove @#{username}"
-    end
-  end
-
-  desc "Full archive sync (Pro tier) - fetch ALL tweets since a date"
-  task :full_sync, [:username, :since_date, :skip_filter] => :environment do |_task, args|
-    username = args[:username]&.downcase&.gsub("@", "")
+  desc "DEBUG: Full pipeline with verbose logging"
+  task :debug, [:since_date] => :environment do |_task, args|
     since_date = args[:since_date] ? Date.parse(args[:since_date]) : Date.new(2026, 1, 1)
-    skip_filter = args[:skip_filter] == "true"
+    skip_fetch = ENV["skip_fetch"] == "true" || ENV["SKIP_FETCH"] == "true"
+    full_reingest = ENV["full_reingest"] == "true" || ENV["FULL_REINGEST"] == "true"
+    account = XAccount.find_by!(username: "garrytan")
 
-    if username.blank?
-      puts "Usage: rails 'x:full_sync[username,2026-01-01]'"
-      puts "Example: rails 'x:full_sync[garrytan,2026-01-01]'"
-      puts "Add 'true' as 3rd arg to skip politics filter"
-      exit 1
-    end
+    # Log ALL output (including service puts) to file AND stdout
+    log_file = Rails.root.join("log", "x_debug.log")
+    file = File.open(log_file, "w")
+    file.sync = true
 
-    account = XAccount.find_by(username: username)
-    unless account
-      puts "X account @#{username} not found."
-      exit 1
-    end
+    # Tee: write to both original stdout and file
+    original_stdout = $stdout
+    $stdout = Class.new do
+      def initialize(file, original)
+        @file = file
+        @original = original
+      end
+      def write(str)
+        @file.write(str)
+        @original.write(str)
+      end
+      def flush
+        @file.flush
+        @original.flush
+      end
+    end.new(file, original_stdout)
 
-    puts "=" * 60
-    puts "Full Archive Sync for @#{username}"
-    puts "Since: #{since_date}"
-    puts "Politics filter: #{skip_filter ? 'OFF' : 'ON'}"
-    puts "=" * 60
-    puts ""
+    at_exit { $stdout = original_stdout; file.close }
 
-    x_api = XApiService.new
+    log = ->(msg) {
+      puts "[#{Time.current.strftime('%H:%M:%S')}] #{msg}"
+    }
 
-    # Fetch all tweets using full archive search (Pro tier)
-    puts "Fetching tweets from X API (full archive search)..."
-    start_time = since_date.beginning_of_day
+    log.call "Log file: #{log_file}"
 
-    tweets = x_api.search_user_tweets(
-      username: username,
-      start_time: start_time
-    )
+    log.call "=" * 70
+    log.call "DEBUG PIPELINE: @garrytan"
+    log.call "Since: #{since_date}"
+    log.call "Skip fetch: #{skip_fetch}"
+    log.call "Full reingest: #{full_reingest}"
+    log.call "Processing: NEWEST FIRST"
+    log.call "=" * 70
 
-    puts "Found #{tweets.count} tweets from X API"
+    # ============================================================
+    # FULL REINGEST: Delete processed data and start fresh
+    # Only affects tweets >= since_date (preserves archive)
+    # ============================================================
+    if full_reingest
+      log.call ""
+      log.call "FULL REINGEST MODE: Deleting processed data since #{since_date}..."
+      log.call "-" * 50
+      log.call "⚠️  This will soft-delete ContentMedia and hard-delete ContentSources/Bundles"
+      log.call ""
 
-    if tweets.empty?
-      puts "No tweets found in date range."
-      exit 0
-    end
+      # Find worthy XPosts in date range
+      worthy_xposts = XPost.worthy
+        .where(x_account: account)
+        .where("tweeted_at >= ?", since_date.beginning_of_day)
 
-    # Apply politics filter (for Garry's account)
-    if !skip_filter && username == "garrytan"
-      puts "\nApplying politics filter..."
-      politics_filter = PoliticsFilterService.new(verbose: true)
+      log.call "Found #{worthy_xposts.count} worthy tweets since #{since_date}"
 
-      # Convert to format expected by filter
-      tweets_for_filter = tweets.map do |t|
-        { "full_text" => t["text"], "id_str" => t["id"], "_original" => t }
+      # Collect IDs before clearing references
+      source_ids = worthy_xposts.where.not(content_source_id: nil).pluck(:content_source_id).uniq
+      bundle_ids = worthy_xposts.where.not(content_bundle_id: nil).pluck(:content_bundle_id).uniq
+
+      log.call "  ContentSources to delete: #{source_ids.count}"
+      log.call "  ContentBundles to delete: #{bundle_ids.count}"
+
+      # 1. Clear XPost references first (so foreign keys don't block deletes)
+      log.call "Clearing XPost references..."
+      worthy_xposts.update_all(
+        content_bundle_id: nil,
+        content_source_id: nil,
+        bundle_created_at: nil,
+        post_id: nil,
+        post_generated_at: nil
+      )
+
+      # 2. Soft-delete ContentMedia (preserves records, S3 files, checksums)
+      if source_ids.any?
+        media_count = ContentMedia.where(content_source_id: source_ids).count
+        log.call "Soft-deleting #{media_count} ContentMedia records..."
+        ContentMedia.where(content_source_id: source_ids).update_all(deleted_at: Time.current)
       end
 
-      filtered = politics_filter.filter_tweets(tweets_for_filter)
-      tweets = filtered.map { |t| t["_original"] }
+      # 3. Delete ContentBundleItems
+      if bundle_ids.any?
+        items_count = ContentBundleItem.where(content_bundle_id: bundle_ids).count
+        log.call "Deleting #{items_count} ContentBundleItems..."
+        ContentBundleItem.where(content_bundle_id: bundle_ids).delete_all
+      end
 
-      puts "After filter: #{tweets.count} political tweets\n\n"
-    else
-      puts ""
-    end
+      # 4. Delete ContentChunks (embeddings)
+      if source_ids.any?
+        chunks_count = ContentChunk.where(content_source_id: source_ids).count
+        log.call "Deleting #{chunks_count} ContentChunks..."
+        ContentChunk.where(content_source_id: source_ids).delete_all
+      end
 
-    # Process with ThreadIngestionService
-    thread_service = ThreadIngestionService.new(account, verbose: true)
-
-    stats = { processed: 0, new: 0, existing: 0, filtered: 0, errors: 0 }
-
-    tweets.each_with_index do |tweet, index|
-      tweet_id = tweet["id"]
-      tweet_date = tweet["created_at"] ? Time.parse(tweet["created_at"]).strftime("%Y-%m-%d") : "unknown"
-
-      puts "[#{index + 1}/#{tweets.count}] Processing tweet #{tweet_id} (#{tweet_date})..."
-
-      begin
-        # Check if exists
-        tweet_url = "https://x.com/#{username}/status/#{tweet_id}"
-        existing = ContentSource.find_by_url(tweet_url)
-
-        if existing
-          stats[:existing] += 1
-          # Still process to fill in missing media/context
-          thread_service.ingest_tweet_with_context(tweet)
-        else
-          stats[:new] += 1
-          thread_service.ingest_tweet_with_context(tweet)
+      # 5. Delete Posts linked to these bundles
+      if bundle_ids.any?
+        posts_count = Post.where(content_bundle_id: bundle_ids).count
+        if posts_count > 0
+          log.call "Deleting #{posts_count} Posts linked to these bundles..."
+          Post.where(content_bundle_id: bundle_ids).delete_all
         end
 
-        stats[:processed] += 1
-      rescue => e
-        puts "  ERROR: #{e.message}"
-        stats[:errors] += 1
+        # 6. Delete ContentBundles
+        log.call "Deleting #{bundle_ids.count} ContentBundles..."
+        ContentBundle.where(id: bundle_ids).delete_all
       end
+
+      # 7. Delete ContentSources
+      if source_ids.any?
+        log.call "Deleting #{source_ids.count} ContentSources..."
+        ContentSource.where(id: source_ids).delete_all
+      end
+
+      log.call ""
+      log.call "✓ Cleanup complete. Ready to re-ingest #{worthy_xposts.count} tweets."
     end
 
-    # Update last sync time
-    account.update!(last_synced_at: Time.current)
+    unless skip_fetch
+      # ============================================================
+      # STAGE 1: Fetch tweets from X API and cache in x_posts
+      # ============================================================
+      log.call ""
+      log.call "STAGE 1: FETCH TWEETS"
+      log.call "-" * 50
 
-    puts ""
-    puts "=" * 60
-    puts "Sync Complete!"
-    puts "=" * 60
-    puts "Processed: #{stats[:processed]}"
-    puts "New tweets: #{stats[:new]}"
-    puts "Existing (updated): #{stats[:existing]}"
-    puts "Errors: #{stats[:errors]}"
+      x_api = XApiService.new
+      log.call "Fetching from X API (full archive search)..."
 
-    # Show media stats
-    media_count = ContentMedia.joins(:content_source)
-      .where("content_sources.metadata->>'author_username' = ?", username)
-      .where("content_media.created_at > ?", 1.hour.ago)
-      .count
-    puts "Media downloaded this session: #{media_count}"
-  end
+      tweets = x_api.search_user_tweets(
+        username: "garrytan",
+        start_time: since_date.beginning_of_day,
+        include_retweets: true
+      )
 
-  desc "Clean up non-political tweets from database"
-  task :cleanup_non_political, [:username, :since_date] => :environment do |_task, args|
-    username = args[:username] || "garrytan"
-    since_date = args[:since_date] ? Date.parse(args[:since_date]) : nil
+      log.call "Found #{tweets.count} tweets from API"
 
-    puts "=" * 60
-    puts "Cleaning up non-political tweets for @#{username}"
-    puts "Since: #{since_date || 'ALL TIME'}"
-    puts "=" * 60
-    puts ""
+      # Sort newest first
+      tweets = tweets.sort_by { |t| Time.parse(t["created_at"]) rescue Time.at(0) }.reverse
+      log.call "Sorted newest first"
 
-    filter = PoliticsFilterService.new(verbose: true)
+      if tweets.any?
+        newest = Time.parse(tweets.first["created_at"]).strftime("%Y-%m-%d %H:%M")
+        oldest = Time.parse(tweets.last["created_at"]).strftime("%Y-%m-%d %H:%M")
+        log.call "Date range: #{newest} → #{oldest}"
+      end
 
-    # Get tweets to check
-    tweets_query = ContentSource.where(source_type: :tweet)
-      .where("metadata->>'author_username' = ?", username)
+      # Cache to XPost
+      stats = { new: 0, cached: 0 }
+      tweets.each_with_index do |tweet, i|
+        tweet_id = tweet["id"]
+        tweet_date = Time.parse(tweet["created_at"]).strftime("%m/%d %H:%M") rescue "?"
+        tweet_preview = tweet["text"]&.gsub(/\s+/, " ")&.truncate(50) || ""
 
-    if since_date
-      tweets_query = tweets_query.where("published_at >= ?", since_date)
-    end
+        if XPost.exists?(tweet_id: tweet_id)
+          stats[:cached] += 1
+          log.call "[#{i + 1}/#{tweets.count}] [#{tweet_date}] CACHED: #{tweet_preview}"
+        else
+          author = tweet.dig("author", "username") || "garrytan"
+          XPost.create!(
+            tweet_id: tweet_id,
+            author_username: author,
+            author_id: tweet["author_id"],
+            text: x_api.full_text(tweet),
+            tweeted_at: Time.parse(tweet["created_at"]),
+            raw_api_response: tweet,
+            conversation_id: tweet["conversation_id"],
+            x_account: account
+          )
+          stats[:new] += 1
+          log.call "[#{i + 1}/#{tweets.count}] [#{tweet_date}] NEW: #{tweet_preview}"
+        end
+      end
 
-    total = tweets_query.count
-    puts "Found #{total} tweets to check\n\n"
+      log.call ""
+      log.call "Stage 1 complete: #{stats[:new]} new, #{stats[:cached]} cached"
 
-    kept = 0
-    deleted = 0
+      # ============================================================
+      # STAGE 2: Batch classify tweets (15 per LLM call)
+      # ============================================================
+      log.call ""
+      log.call "STAGE 2: BATCH CLASSIFY"
+      log.call "-" * 50
 
-    tweets_query.find_each.with_index do |source, index|
-      print "\r[#{index + 1}/#{total}] Checking..."
-      $stdout.flush
+      pending = XPost.unclassified.recent_first  # Newest first
+      pending_count = pending.count
 
-      tweet_data = {
-        "full_text" => source.raw_content,
-        "id_str" => source.metadata&.dig("tweet_id")
-      }
-
-      result = filter.classify_tweet(tweet_data)
-
-      if result[:is_political]
-        kept += 1
-        puts "\r[#{index + 1}/#{total}] Kept (#{result[:category]}): #{source.raw_content&.truncate(50)}"
+      if pending_count == 0
+        log.call "No tweets to classify"
       else
-        deleted += 1
-        puts "\r[#{index + 1}/#{total}] DELETING (#{result[:category]}): #{source.raw_content&.truncate(50)}"
+        log.call "Classifying #{pending_count} tweets (15 per batch)..."
+        log.call "Estimated batches: #{(pending_count / 15.0).ceil}"
+        log.call ""
 
-        # Delete associated records
-        ContentBundle.where(root_content_source: source).destroy_all
-        ContentBundleItem.where(content_source: source).destroy_all
-        TweetLink.where(tweet: source).destroy_all
-        TweetLink.where(linked_content: source).destroy_all
-        source.content_media.destroy_all
-        source.content_chunks.destroy_all
-        source.destroy!
+        classifier = XPostClassifierService.new(verbose: false)
+        batch_num = 0
+        classify_stats = { worthy: 0, not_worthy: 0 }
+
+        pending.find_in_batches(batch_size: 15) do |batch|
+          batch_num += 1
+          log.call "Batch #{batch_num}: classifying #{batch.size} tweets..."
+
+          results = classifier.send(:classify_batch, batch)
+
+          batch.each_with_index do |xpost, i|
+            result = results[i] || { is_worthy: false, category: "error", reasoning: "Parse error" }
+
+            xpost.update!(
+              garrylist_worthy: result[:is_worthy],
+              classification_category: result[:category],
+              classification_reasoning: result[:reasoning],
+              classified_at: Time.current
+            )
+
+            status = result[:is_worthy] ? "WORTHY" : "skip"
+            result[:is_worthy] ? classify_stats[:worthy] += 1 : classify_stats[:not_worthy] += 1
+
+            tweet_preview = xpost.text.gsub(/\s+/, " ").truncate(40)
+            log.call "  [#{status}] (#{result[:category]}) #{tweet_preview}"
+          end
+
+          done = classify_stats[:worthy] + classify_stats[:not_worthy]
+          pct = (done.to_f / pending_count * 100).round(1)
+          log.call "  Progress: #{done}/#{pending_count} (#{pct}%) - #{classify_stats[:worthy]} worthy so far"
+          log.call ""
+        end
+
+        log.call "Stage 2 complete: #{classify_stats[:worthy]} worthy, #{classify_stats[:not_worthy]} not worthy"
       end
-
-      sleep(0.1)  # Rate limit
+    else
+      log.call ""
+      log.call "STAGE 1-2: SKIPPED (skip_fetch=true)"
+      log.call "-" * 50
+      log.call "Using #{XPost.worthy.where(x_account: account).count} already-classified worthy tweets"
     end
 
+    # ============================================================
+    # STAGE 3: Ingest worthy tweets (ThreadIngestionService)
+    # ============================================================
+    log.call ""
+    log.call "STAGE 3: INGEST WORTHY TWEETS"
+    log.call "-" * 50
+
+    worthy = XPost.worthy.where(content_bundle_id: nil).where(x_account: account).recent_first
+    worthy_count = worthy.count
+
+    if worthy_count == 0
+      log.call "No worthy tweets to ingest"
+    else
+      log.call "Ingesting #{worthy_count} worthy tweets..."
+      log.call "(Downloads media, crawls URLs, creates bundles)"
+      log.call ""
+
+      service = ThreadIngestionService.new(account, verbose: true)
+      stage3_start = Time.current
+      times = []
+
+      worthy.find_each.with_index do |xpost, i|
+        tweet_start = Time.current
+        tweet_date = xpost.tweeted_at.strftime("%m/%d %H:%M")
+        tweet_preview = xpost.text.gsub(/\s+/, " ").truncate(50)
+
+        # Calculate ETA
+        pct = ((i + 1).to_f / worthy_count * 100).round(1)
+        if times.any?
+          avg_time = times.sum / times.size
+          remaining = (worthy_count - i - 1) * avg_time
+          eta = "ETA: #{(remaining / 60).floor}m #{(remaining % 60).round}s"
+        else
+          eta = "ETA: calculating..."
+        end
+
+        log.call "[#{i + 1}/#{worthy_count}] (#{pct}%) #{eta}"
+        log.call "  [#{tweet_date}] #{tweet_preview}"
+
+        begin
+          source = service.ingest_tweet_with_context(xpost.raw_api_response)
+          bundle = ContentBundle.find_by(root_content_source_id: source&.id)
+
+          xpost.update!(
+            content_source: source,
+            content_bundle: bundle,
+            bundle_created_at: Time.current
+          )
+
+          elapsed = Time.current - tweet_start
+          times << elapsed
+          times.shift if times.size > 20  # Rolling average of last 20
+
+          log.call "  → Bundle: #{bundle&.id || 'none'} (#{elapsed.round(1)}s)"
+        rescue => e
+          log.call "  → ERROR: #{e.message}"
+        end
+
+        log.call ""
+      end
+
+      total_time = Time.current - stage3_start
+      log.call "Stage 3 complete in #{(total_time / 60).floor}m #{(total_time % 60).round}s"
+    end
+
+    # ============================================================
+    # STAGE 4: Generate posts from bundles
+    # ============================================================
+    log.call ""
+    log.call "STAGE 4: GENERATE POSTS"
+    log.call "-" * 50
+
+    bundles = ContentBundle
+      .joins(:root_content_source)
+      .where("content_sources.metadata->>'author_username' = ?", "garrytan")
+      .where("content_sources.published_at >= ?", since_date.beginning_of_day)
+      .where(worthiness_evaluated_at: nil)
+      .order(created_at: :desc)
+
+    bundle_count = bundles.count
+
+    if bundle_count == 0
+      log.call "No bundles to evaluate"
+    else
+      log.call "Evaluating #{bundle_count} bundles..."
+      log.call ""
+
+      post_stats = { created: 0, not_worthy: 0, errors: 0 }
+      stage4_start = Time.current
+      times = []
+
+      bundles.find_each.with_index do |bundle, i|
+        bundle_start = Time.current
+        root = bundle.root_content_source
+        preview = root&.raw_content&.gsub(/\s+/, " ")&.truncate(50) || "?"
+
+        # Calculate ETA
+        pct = ((i + 1).to_f / bundle_count * 100).round(1)
+        if times.any?
+          avg_time = times.sum / times.size
+          remaining = (bundle_count - i - 1) * avg_time
+          eta = "ETA: #{(remaining / 60).floor}m #{(remaining % 60).round}s"
+        else
+          eta = "ETA: calculating..."
+        end
+
+        log.call "[#{i + 1}/#{bundle_count}] (#{pct}%) #{eta}"
+        log.call "  #{preview}"
+
+        begin
+          is_worthy = PostWorthinessEvaluator.new(bundle).evaluate!
+
+          elapsed = Time.current - bundle_start
+          times << elapsed
+          times.shift if times.size > 10  # Rolling average of last 10
+
+          if is_worthy
+            post = PostGenerationService.new(bundle).generate!
+            post_stats[:created] += 1
+
+            XPost.where(content_bundle_id: bundle.id).update_all(
+              post_id: post.id, post_generated_at: Time.current
+            )
+
+            log.call "  → DRAFT: #{post.title.truncate(50)} (#{elapsed.round(1)}s)"
+          else
+            post_stats[:not_worthy] += 1
+            log.call "  → Skip: #{bundle.post_worthy_reasoning&.truncate(50)} (#{elapsed.round(1)}s)"
+          end
+        rescue => e
+          post_stats[:errors] += 1
+          log.call "  → ERROR: #{e.message}"
+        end
+      end
+
+      log.call ""
+      total_time = Time.current - stage4_start
+      log.call "Stage 4 complete in #{(total_time / 60).floor}m #{(total_time % 60).round}s"
+      log.call "  #{post_stats[:created]} posts created, #{post_stats[:not_worthy]} not worthy, #{post_stats[:errors]} errors"
+    end
+
+    # ============================================================
+    # SUMMARY
+    # ============================================================
+    log.call ""
+    log.call "=" * 70
+    log.call "PIPELINE COMPLETE"
+    log.call "=" * 70
+    log.call ""
+    log.call "XPost stats:"
+    log.call "  Total: #{XPost.count}"
+    log.call "  Eligible: #{XPost.eligible.count}"
+    log.call "  Worthy: #{XPost.worthy.count}"
+    log.call "  With bundles: #{XPost.where.not(content_bundle_id: nil).count}"
+    log.call "  With posts: #{XPost.where.not(post_id: nil).count}"
+    log.call ""
+    log.call "Draft posts pending review: #{Post.where(status: 'pending_review').count}"
+    log.call ""
+    log.call "Done. Log saved to: #{log_file}"
+  end
+
+  # ============================================================
+  # CRON TASK - Hourly job for production
+  # ============================================================
+
+  desc "CRON: Incremental sync for hourly job"
+  task cron: :environment do
+    account = XAccount.find_by!(username: "garrytan")
+    log = ->(msg) { puts "[#{Time.current.strftime('%H:%M:%S')}] #{msg}"; $stdout.flush }
+
+    log.call "CRON: Starting incremental sync for @garrytan"
+
+    # Fetch only last 7 days (API limit for non-archive)
+    since_date = 7.days.ago
+
+    # Stage 1: Fetch new tweets
+    stats = XPostFetchService.new(account).fetch(since_date: since_date)
+    log.call "Fetched: #{stats[:new]} new, #{stats[:cached]} cached"
+
+    # Stage 2: Classify new tweets
+    if XPost.unclassified.count > 0
+      classify_stats = XPostClassifierService.new(verbose: true).classify_pending
+      log.call "Classified: #{classify_stats[:worthy]} worthy, #{classify_stats[:not_worthy]} not worthy"
+    end
+
+    # Stage 3: Ingest worthy tweets
+    pending = XPost.worthy.where(content_bundle_id: nil).where(x_account: account)
+    if pending.count > 0
+      log.call "Ingesting #{pending.count} worthy tweets..."
+      service = ThreadIngestionService.new(account, verbose: true)
+
+      pending.find_each do |xpost|
+        source = service.ingest_tweet_with_context(xpost.raw_api_response)
+        bundle = ContentBundle.find_by(root_content_source_id: source&.id)
+        xpost.update!(content_source: source, content_bundle: bundle, bundle_created_at: Time.current)
+      end
+    end
+
+    # Stage 4: Generate posts
+    bundles = ContentBundle
+      .joins(:root_content_source)
+      .where("content_sources.metadata->>'author_username' = ?", "garrytan")
+      .where(worthiness_evaluated_at: nil)
+
+    if bundles.count > 0
+      log.call "Generating posts for #{bundles.count} bundles..."
+      bundles.find_each do |bundle|
+        is_worthy = PostWorthinessEvaluator.new(bundle).evaluate!
+        if is_worthy
+          post = PostGenerationService.new(bundle).generate!
+          log.call "  Created: #{post.title.truncate(50)}"
+        end
+      end
+    end
+
+    log.call "CRON complete. Drafts pending: #{Post.where(status: 'pending_review').count}"
+  end
+
+  # ============================================================
+  # UTILITY TASKS
+  # ============================================================
+
+  desc "Show XPost statistics"
+  task stats: :environment do
+    puts "XPosts: #{XPost.count} total"
+    puts "  Eligible: #{XPost.eligible.count}"
+    puts "  Classified: #{XPost.classified.count}"
+    puts "  Worthy: #{XPost.worthy.count}"
+    puts "  Unclassified: #{XPost.unclassified.count}"
+    puts "  With bundles: #{XPost.where.not(content_bundle_id: nil).count}"
+    puts "  With posts: #{XPost.where.not(post_id: nil).count}"
     puts ""
-    puts "=" * 60
-    puts "Done! Kept: #{kept}, Deleted: #{deleted}"
-    puts "=" * 60
+    puts "Draft posts pending: #{Post.where(status: 'pending_review').count}"
   end
 
-  desc "Test X API connection"
-  task test: :environment do
-    puts "Testing X API connection..."
+  desc "Re-classify all tweets"
+  task reclassify: :environment do
+    count = XPost.eligible.update_all(
+      classified_at: nil, garrylist_worthy: nil,
+      classification_category: nil, classification_reasoning: nil
+    )
+    puts "Cleared #{count} classifications"
+    Rake::Task["x:debug"].invoke
+  end
 
-    begin
-      service = XApiService.new
-      user = service.lookup_user("garrytan")
+  desc "Fetch only (no classify/ingest)"
+  task :fetch, [:since_date] => :environment do |_task, args|
+    since_date = args[:since_date] ? Date.parse(args[:since_date]) : Date.new(2026, 1, 1)
+    account = XAccount.find_by!(username: "garrytan")
+    stats = XPostFetchService.new(account).fetch(since_date: since_date)
+    puts "Fetched: #{stats[:new]} new, #{stats[:cached]} cached"
+  end
 
-      if user
-        puts "✓ API connection successful!"
-        puts "  User: #{user['name']} (@#{user['username']})"
-        puts "  ID: #{user['id']}"
-        puts "  Followers: #{user.dig('public_metrics', 'followers_count')}"
-      else
-        puts "✗ Could not lookup test user"
-      end
-    rescue XApiService::ApiError => e
-      puts "✗ API error: #{e.message}"
-    rescue => e
-      puts "✗ Error: #{e.message}"
+  desc "Classify only"
+  task classify: :environment do
+    XPostClassifierService.new(verbose: true).classify_pending
+  end
+
+  desc "List X accounts"
+  task list: :environment do
+    XAccount.order(:username).each do |acc|
+      status = acc.active? ? "✓" : "○"
+      garry = acc.is_garry? ? " ⭐" : ""
+      puts "#{status} @#{acc.username}#{garry} (synced: #{acc.last_synced_at&.strftime('%Y-%m-%d') || 'never'})"
     end
   end
 
-  desc "Score all unscored content sources"
-  task score_all: :environment do
-    puts "Scoring unscored content sources..."
+  desc "Re-evaluate worthiness for bundles before DATE (no post generation)"
+  task :reeval_worthiness, [:before_date] => :environment do |_task, args|
+    before_date = args[:before_date] ? Date.parse(args[:before_date]) : Date.new(2026, 1, 1)
 
-    sources = ContentSource.needs_scoring.where.not(raw_content: nil)
-    total = sources.count
+    log_file = Rails.root.join("log", "x_reeval_worthiness.log")
+    file = File.open(log_file, "w")
+    file.sync = true
 
-    puts "Found #{total} unscored content sources"
+    original_stdout = $stdout
+    $stdout = Class.new do
+      def initialize(file, original)
+        @file = file
+        @original = original
+      end
+      def write(str)
+        @file.write(str)
+        @original.write(str)
+      end
+      def flush
+        @file.flush
+        @original.flush
+      end
+    end.new(file, original_stdout)
 
-    sources.find_each.with_index do |source, index|
-      print "  [#{index + 1}/#{total}] #{source.title || source.source_url.truncate(50)}... "
+    at_exit { $stdout = original_stdout; file.close }
+
+    log = ->(msg) { puts "[#{Time.current.strftime('%H:%M:%S')}] #{msg}" }
+
+    log.call "Log file: #{log_file}"
+    log.call "Re-evaluating bundles before #{before_date} (worthiness only, no posts)"
+
+    bundles = ContentBundle
+      .joins(:root_content_source)
+      .where("content_sources.published_at < ?", before_date.beginning_of_day)
+      .where(worthiness_evaluated_at: nil)
+
+    total = bundles.count
+    log.call "Found #{total} bundles to evaluate"
+
+    stats = { worthy: 0, not_worthy: 0, errors: 0 }
+    start_time = Time.current
+
+    bundles.find_each.with_index do |bundle, i|
+      root = bundle.root_content_source
+      preview = root&.raw_content&.gsub(/\s+/, " ")&.truncate(50) || "?"
+
+      elapsed = Time.current - start_time
+      rate = i > 0 ? (elapsed / i) : 4
+      eta = ((total - i) * rate / 60).round(1)
+
+      log.call "[#{i+1}/#{total}] ETA: #{eta}m - #{preview}"
 
       begin
-        result = AffinityScoreAgent.new(source).score!
-        puts "score: #{result[:score]}"
+        result = PostWorthinessEvaluator.new(bundle).evaluate!
+        if result
+          stats[:worthy] += 1
+          log.call "  → worthy"
+        else
+          stats[:not_worthy] += 1
+          log.call "  → skip"
+        end
       rescue => e
-        puts "ERROR: #{e.message}"
+        stats[:errors] += 1
+        log.call "  → ERROR: #{e.message.truncate(50)}"
       end
-
-      # Small delay to avoid rate limits
-      sleep 0.5
     end
 
-    puts "Done!"
+    log.call ""
+    log.call "Done! Worthy: #{stats[:worthy]}, Not worthy: #{stats[:not_worthy]}, Errors: #{stats[:errors]}"
+    file.close
+  end
+
+  desc "Test X API"
+  task test: :environment do
+    user = XApiService.new.lookup_user("garrytan")
+    puts "✓ API works: #{user['name']} (@#{user['username']})"
   end
 end

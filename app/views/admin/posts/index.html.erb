@@ -140,7 +140,7 @@
             <td class="text-muted"><%= post.author.name || post.author.email_address %></td>
             <td style="text-align: right;">
               <%= link_to "Edit", edit_admin_post_path(post), class: "link mr-3" %>
-              <%= button_to "Delete", admin_post_path(post), method: :delete, class: "link-danger", style: "background: none; border: none; cursor: pointer; font-size: 13px;", data: { turbo_confirm: "Are you sure?" } %>
+              <%= link_to "Delete", admin_post_path(post, page: params[:page]), class: "link-danger", data: { turbo_method: :delete, turbo_confirm: "Are you sure you want to delete this post?" } %>
             </td>
           </tr>
         <% end %>

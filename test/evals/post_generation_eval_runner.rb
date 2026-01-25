@@ -1,0 +1,414 @@
+# frozen_string_literal: true
+
+require "yaml"
+require "json"
+require "digest"
+require_relative "judges/post_generation_judge"
+
+# PostGenerationEvalRunner tests the PostGenerationService's output quality
+# Uses real bundles or creates ephemeral ones, generates posts, and evaluates against expectations
+class PostGenerationEvalRunner
+  class EvalResult
+    attr_reader :name, :category, :passed, :failures, :post, :judge_scores, :duration
+
+    def initialize(name:, category:, passed:, failures: [], post: nil, judge_scores: nil, duration: 0)
+      @name = name
+      @category = category
+      @passed = passed
+      @failures = failures
+      @post = post
+      @judge_scores = judge_scores
+      @duration = duration
+    end
+
+    def to_h
+      {
+        name: name,
+        category: category,
+        passed: passed,
+        failures: failures,
+        post_title: post&.title,
+        judge_scores: judge_scores,
+        duration_ms: (duration * 1000).round
+      }
+    end
+
+    def failure_message
+      return "Passed" if passed
+
+      failures.map do |f|
+        case f[:type]
+        when :quality_check
+          "Quality check failed: #{f[:criterion]} scored #{f[:score]} (threshold: #{f[:threshold]})"
+        else
+          "#{f[:type]}: #{f[:error]}"
+        end
+      end.join("\n")
+    end
+  end
+
+  class << self
+    def load_all_cases(base_path = nil)
+      base_path ||= Rails.root.join("test/evals/cases/post_generation")
+      cases = []
+
+      Dir.glob("#{base_path}/**/*.yml").each do |file|
+        yaml = YAML.safe_load(File.read(file), permitted_classes: [Symbol])
+        yaml["file_path"] = file
+        yaml["category"] = "post_generation"
+        cases << yaml
+      end
+
+      cases
+    end
+
+    def load_case(file_path)
+      yaml = YAML.safe_load(File.read(file_path), permitted_classes: [Symbol])
+      yaml["file_path"] = file_path
+      yaml["category"] = "post_generation"
+      yaml
+    end
+  end
+
+  def initialize(test_case, cache_enabled: false)
+    @test_case = test_case
+    @cache_enabled = cache_enabled
+    @cache_dir = Rails.root.join("test/evals/cache/post_generation")
+  end
+
+  def run
+    start_time = Time.current
+
+    # Load or create bundle
+    bundle = load_or_create_bundle
+
+    # Generate post (with caching if enabled) - this saves ephemeral bundles
+    post, bundle = generate_post(bundle)
+
+    # Get source context for judge evaluation (AFTER bundle is saved so queries work)
+    source_context = build_source_context(bundle)
+
+    # Evaluate all expectations
+    failures = evaluate_expectations(post, source_context)
+
+    duration = Time.current - start_time
+
+    # Clean up ephemeral data
+    post.destroy if post.persisted? && @test_case["cleanup_post"] != false
+    if @was_ephemeral && bundle.persisted?
+      # Collect content sources before destroying bundle (FK constraint)
+      content_sources = bundle.content_bundle_items.map(&:content_source)
+      bundle.destroy  # This cascades to content_bundle_items
+      content_sources.each(&:destroy)
+    end
+
+    EvalResult.new(
+      name: @test_case["name"],
+      category: "post_generation",
+      passed: failures.empty?,
+      failures: failures,
+      post: post,
+      judge_scores: @judge_scores,
+      duration: duration
+    )
+  end
+
+  private
+
+  def load_or_create_bundle
+    if @test_case["bundle_id"]
+      bundle = ContentBundle.find_by(id: @test_case["bundle_id"])
+      raise BundleNotFound, "Bundle #{@test_case['bundle_id']} not found. Run against development database or create fixtures." unless bundle
+      bundle
+    else
+      create_ephemeral_bundle
+    end
+  end
+
+  class BundleNotFound < StandardError; end
+
+  def create_ephemeral_bundle
+    # Create bundle from test case content specification
+    content_config = @test_case["content"] || {}
+    tweets_config = content_config["tweets"] || []
+
+    # Create a temporary bundle with ephemeral content sources
+    conversation_id = SecureRandom.hex(10)
+    root_source = nil
+
+    bundle = ContentBundle.new(bundle_type: :single)
+
+    tweets_config.each_with_index do |tweet_config, idx|
+      tweet_id = SecureRandom.hex(10)
+      source = ContentSource.new(
+        source_url: "https://x.com/#{tweet_config['author_username'] || 'test'}/status/#{tweet_id}",
+        source_type: "tweet",
+        raw_content: tweet_config["raw_content"],
+        conversation_id: conversation_id,
+        thread_position: idx,
+        metadata: {
+          "author_username" => tweet_config["author_username"] || "garrytan",
+          "tweet_id" => tweet_id,
+          "public_metrics" => { "like_count" => 100, "retweet_count" => 20 }
+        }
+      )
+
+      role = tweet_config["role"] || "thread_item"
+      bundle.content_bundle_items.build(content_source: source, role: role.to_sym, position: idx)
+
+      # Set root source from the "root" role item
+      root_source = source if role == "root"
+    end
+
+    # Set root_content_source on the bundle
+    bundle.root_content_source = root_source || bundle.content_bundle_items.first&.content_source
+
+    bundle
+  end
+
+  def build_source_context(bundle)
+    # Get the formatted context that PostGenerationService would use
+    formatter = ContentBundleFormatter.new(bundle)
+    formatter.format
+  end
+
+  def ensure_garry_tan_exists
+    User.find_or_create_by!(email_address: User::GARRY_TAN_EMAIL) do |u|
+      u.name = "Garry Tan"
+      u.password = SecureRandom.hex(16)
+      u.verification_status = "verified"
+      u.admin = true
+    end
+  end
+
+  def generate_post(bundle)
+    cache_key = generate_cache_key
+
+    if @cache_enabled && cached = read_cache(cache_key)
+      return [build_post_from_cache(cached), bundle]
+    end
+
+    # Generate actual post
+    # We need to save the bundle temporarily if it's not persisted
+    @was_ephemeral = bundle.new_record?
+    if @was_ephemeral
+      # Save content sources first (bundle has foreign keys to them)
+      bundle.content_bundle_items.each { |item| item.content_source.save! }
+      bundle.root_content_source&.save! unless bundle.root_content_source&.persisted?
+      bundle.save!
+    end
+
+    ensure_garry_tan_exists
+    post = PostGenerationService.new(bundle).generate!
+
+    cache_data = extract_post_data(post)
+    write_cache(cache_key, cache_data) if @cache_enabled
+
+    # Don't clean up yet - we need the bundle for source_context
+    [post, bundle]
+  end
+
+  def generate_cache_key
+    input = {
+      name: @test_case["name"],
+      bundle_id: @test_case["bundle_id"],
+      content: @test_case["content"],
+      prompt_sha: prompt_sha
+    }
+    Digest::SHA256.hexdigest(input.to_json)[0..15]
+  end
+
+  def prompt_sha
+    # Hash the service prompt to invalidate cache on changes
+    prompt_source = File.read(Rails.root.join("app/services/post_generation_service.rb"))
+    Digest::SHA256.hexdigest(prompt_source)[0..7]
+  end
+
+  def read_cache(key)
+    FileUtils.mkdir_p(@cache_dir)
+    cache_file = @cache_dir.join("#{key}.json")
+    return nil unless File.exist?(cache_file)
+
+    JSON.parse(File.read(cache_file), symbolize_names: true)
+  end
+
+  def write_cache(key, data)
+    FileUtils.mkdir_p(@cache_dir)
+    cache_file = @cache_dir.join("#{key}.json")
+    File.write(cache_file, JSON.pretty_generate(data))
+  end
+
+  def extract_post_data(post)
+    {
+      title: post.title,
+      subtitle: post.subtitle,
+      structured_content: post.structured_content,
+      featured_image_attached: post.featured_image.attached?
+    }
+  end
+
+  def build_post_from_cache(cached)
+    Post.new(
+      title: cached[:title],
+      subtitle: cached[:subtitle],
+      structured_content: cached[:structured_content]&.deep_stringify_keys
+    )
+  end
+
+  def evaluate_expectations(post, source_context)
+    failures = []
+    expectations = @test_case["expectations"] || []
+
+    expectations.each do |expectation|
+      failure = evaluate_expectation(expectation, post, source_context)
+      failures.concat(Array(failure)) if failure
+    end
+
+    failures
+  end
+
+  def evaluate_expectation(expectation, post, source_context)
+    case expectation["type"]
+    when "has_title"
+      evaluate_has_title(expectation, post)
+    when "has_tldr"
+      evaluate_has_tldr(expectation, post)
+    when "has_featured_image"
+      evaluate_has_featured_image(expectation, post)
+    when "body_contains"
+      evaluate_body_contains(expectation, post)
+    when "body_excludes"
+      evaluate_body_excludes(expectation, post)
+    when "call_to_action_type"
+      evaluate_call_to_action_type(expectation, post)
+    when "quality_check"
+      evaluate_quality_check(expectation, post, source_context)
+    else
+      { type: :unknown, error: "Unknown expectation type: #{expectation['type']}" }
+    end
+  end
+
+  def evaluate_has_title(expectation, post)
+    return { type: :has_title, error: "Title is blank" } if post.title.blank?
+
+    words = post.title.split.length
+
+    if expectation["min_words"] && words < expectation["min_words"]
+      return { type: :has_title, error: "Title too short: #{words} words (min: #{expectation['min_words']})" }
+    end
+
+    if expectation["max_words"] && words > expectation["max_words"]
+      return { type: :has_title, error: "Title too long: #{words} words (max: #{expectation['max_words']})" }
+    end
+
+    nil
+  end
+
+  def evaluate_has_tldr(expectation, post)
+    tldr = post.structured_content&.dig("tldr")
+    return { type: :has_tldr, error: "TLDR is blank" } if tldr.blank?
+
+    chars = tldr.length
+
+    if expectation["min_chars"] && chars < expectation["min_chars"]
+      return { type: :has_tldr, error: "TLDR too short: #{chars} chars (min: #{expectation['min_chars']})" }
+    end
+
+    if expectation["max_chars"] && chars > expectation["max_chars"]
+      return { type: :has_tldr, error: "TLDR too long: #{chars} chars (max: #{expectation['max_chars']})" }
+    end
+
+    nil
+  end
+
+  def evaluate_has_featured_image(expectation, post)
+    return nil if post.featured_image.attached?
+
+    { type: :has_featured_image, error: "No featured image attached" }
+  end
+
+  def evaluate_body_contains(expectation, post)
+    body = post.structured_content&.dig("body") || ""
+    patterns = expectation["patterns"] || []
+
+    missing = patterns.reject do |pattern|
+      if pattern.start_with?("/") && pattern.end_with?("/i")
+        # Regex pattern with case-insensitive flag
+        regex = Regexp.new(pattern[1..-3], Regexp::IGNORECASE)
+        body.match?(regex)
+      elsif pattern.start_with?("/") && pattern.end_with?("/")
+        # Regex pattern
+        regex = Regexp.new(pattern[1..-2])
+        body.match?(regex)
+      else
+        # Simple string match
+        body.include?(pattern)
+      end
+    end
+
+    return nil if missing.empty?
+
+    { type: :body_contains, error: "Body missing patterns: #{missing.join(', ')}" }
+  end
+
+  def evaluate_body_excludes(expectation, post)
+    body = post.structured_content&.dig("body") || ""
+    patterns = expectation["patterns"] || []
+
+    found = patterns.select do |pattern|
+      if pattern.start_with?("/") && pattern.end_with?("/i")
+        regex = Regexp.new(pattern[1..-3], Regexp::IGNORECASE)
+        body.match?(regex)
+      elsif pattern.start_with?("/") && pattern.end_with?("/")
+        regex = Regexp.new(pattern[1..-2])
+        body.match?(regex)
+      else
+        body.include?(pattern)
+      end
+    end
+
+    return nil if found.empty?
+
+    { type: :body_excludes, error: "Body contains forbidden patterns: #{found.join(', ')}" }
+  end
+
+  def evaluate_call_to_action_type(expectation, post)
+    cta = post.structured_content&.dig("call_to_action")
+    return { type: :call_to_action_type, error: "No call to action present" } if cta.blank?
+
+    actual_type = cta["type"]
+    expected_type = expectation["expected"]
+    not_expected = expectation["not_expected"] || []
+
+    if expected_type && actual_type != expected_type
+      return { type: :call_to_action_type, error: "Expected CTA type '#{expected_type}', got '#{actual_type}'" }
+    end
+
+    if not_expected.include?(actual_type)
+      return { type: :call_to_action_type, error: "CTA type '#{actual_type}' is not appropriate for this content" }
+    end
+
+    nil
+  end
+
+  def evaluate_quality_check(expectation, post, source_context)
+    criteria = expectation["criteria"] || {}
+    judge = PostGenerationJudge.new
+
+    result = judge.evaluate(post, source_context, criteria)
+    @judge_scores = result[:scores]
+
+    return nil if result[:passed]
+
+    # Convert judge failures to our format
+    result[:failures].map do |f|
+      {
+        type: :quality_check,
+        criterion: f[:criterion],
+        score: f[:score],
+        threshold: f[:threshold],
+        description: f[:description]
+      }
+    end
+  end
+end

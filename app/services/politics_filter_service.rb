@@ -52,19 +52,28 @@ class PoliticsFilterService
   end
 
   # Filter a list of tweets, returning only political ones
-  def filter_tweets(tweets)
+  def filter_tweets(tweets, username: "garrytan")
     political_tweets = []
+    total = tweets.count
 
-    tweets.each_slice(BATCH_SIZE) do |batch|
-      batch.each do |tweet|
-        result = classify_tweet(tweet)
-        if result[:is_political]
-          political_tweets << tweet
-          @stats[:political] += 1
-        else
-          @stats[:non_political] += 1
-          log "[Filter] Excluded (#{result[:category]}): #{tweet['full_text']&.truncate(60)}"
-        end
+    tweets.each_with_index do |tweet, idx|
+      tweet_id = tweet["id_str"] || tweet.dig("_original", "id")
+      tweet_url = "https://x.com/#{username}/status/#{tweet_id}"
+      tweet_date = tweet.dig("_original", "created_at")
+      date_str = tweet_date ? Time.parse(tweet_date).strftime("%m/%d %H:%M") : "?"
+
+      result = classify_tweet(tweet)
+      if result[:is_political]
+        political_tweets << tweet
+        @stats[:political] += 1
+        log "[#{idx + 1}/#{total}] [#{date_str}] INCLUDED (#{result[:category]})"
+        log "    #{tweet_url}"
+        log "    #{tweet['full_text']&.gsub(/\s+/, ' ')&.truncate(60)}"
+      else
+        @stats[:non_political] += 1
+        log "[#{idx + 1}/#{total}] [#{date_str}] excluded (#{result[:category]})"
+        log "    #{tweet_url}"
+        log "    #{tweet['full_text']&.gsub(/\s+/, ' ')&.truncate(60)}"
       end
     end
 

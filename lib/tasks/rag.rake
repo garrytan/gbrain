@@ -1,4 +1,17 @@
 namespace :rag do
+  desc "Sync all published posts to RAG"
+  task sync_posts: :environment do
+    puts "Syncing published posts to RAG..."
+    results = BlogPostRagService.sync_all
+    puts ""
+    puts "=== Results ==="
+    puts "Synced: #{results[:synced]}"
+    puts "Skipped (unchanged): #{results[:skipped]}"
+    puts "Failed: #{results[:failed]}"
+    puts ""
+    puts "Total blog posts in RAG: #{ContentSource.blog_post.count}"
+  end
+
   desc "Ingest all GrowSF blog posts"
   task ingest_growsf: :environment do
     puts "Starting GrowSF blog ingestion..."
@@ -187,6 +200,47 @@ namespace :rag do
     puts "Embedded Chunks: #{ContentChunk.embedded.count}"
     puts ""
     puts "Sources needing embedding: #{ContentSource.needs_embedding.count}"
+  end
+
+  desc "Process body images for all articles"
+  task process_article_images: :environment do
+    puts "Processing body images for articles..."
+
+    articles = ContentSource.where(source_type: [:news, :blog_post, :substack])
+      .where.not(raw_content: nil)
+      .where("length(raw_content) > 500")
+
+    total = articles.count
+    puts "Found #{total} articles to process"
+
+    processed = 0
+    new_images = 0
+    errors = 0
+
+    articles.find_each.with_index do |article, idx|
+      print "\r[#{idx + 1}/#{total}] Processing: #{article.title&.truncate(50)}..."
+
+      begin
+        before_count = article.content_media.count
+        processor = ContentMediaProcessor.new(article, verbose: false)
+        processor.process
+        article.reload
+        after_count = article.content_media.count
+
+        added = after_count - before_count
+        new_images += added if added > 0
+        processed += 1
+      rescue => e
+        errors += 1
+        puts "\n  ERROR: #{e.message}"
+      end
+    end
+
+    puts "\n\n=== Results ==="
+    puts "Processed: #{processed}"
+    puts "New images: #{new_images}"
+    puts "Errors: #{errors}"
+    puts "Total article media: #{ContentMedia.joins(:content_source).where(content_sources: { source_type: [:news, :blog_post, :substack] }).count}"
   end
 
   desc "Clear all RAG content"

@@ -83,7 +83,7 @@ module ChatTools
         data.merge(citation_num: citation_num)
       end
 
-      # Format results grouped by source with their global citation numbers
+      # Format results grouped by source with their global citation numbers and embed hints
       results = sources_with_citations.map do |data|
         source = data[:source]
 
@@ -103,9 +103,13 @@ module ChatTools
           data[:chunks].map(&:chunk_text).join("\n\n")
         end
 
+        # Build embed hint based on source type
+        embed_hint = build_embed_hint(source)
+
         <<~RESULT
           **[#{data[:citation_num]}] #{source.title || 'Untitled'}** (#{source.source_type})
           #{content}
+          #{embed_hint}
         RESULT
       end
 
@@ -123,6 +127,27 @@ module ChatTools
     rescue => e
       Rails.logger.error("SearchKnowledgeTool error: #{e.message}")
       "Error searching knowledge base. Please try again."
+    end
+
+    private
+
+    def build_embed_hint(source)
+      case source.source_type.to_sym
+      when :tweet
+        # Extract tweet URL from metadata or source_url
+        tweet_url = source.source_url
+        "Embed: {{tweet:#{tweet_url}}}"
+      when :news, :substack, :blog_post, :growsf, :cayimby
+        # Check if source has an og:image
+        has_image = source.content_media.photos.any? ||
+                    source.metadata&.dig("ogImage").present? ||
+                    source.metadata&.dig("og:image").present?
+
+        image_note = has_image ? " | og:image available" : ""
+        "Card: {{card:#{source.source_url}}}#{image_note}"
+      else
+        ""
+      end
     end
   end
 end

@@ -1,0 +1,34 @@
+<article class="bg-white rounded-xl border border-fog-dark overflow-hidden hover:shadow-lg transition-shadow">
+  <% if post.featured_image.attached? %>
+    <div class="aspect-video overflow-hidden">
+      <%= image_tag post.featured_image_url(:card) || post.featured_image.variant(:card), class: "w-full h-full object-cover" %>
+    </div>
+  <% end %>
+  <div class="p-6">
+    <div class="flex items-center gap-2 mb-2">
+      <% post.channels.limit(2).each do |channel| %>
+        <span class="inline-flex items-center px-2 py-1 text-xs font-medium text-bridge bg-bridge/10 rounded-full">
+          <%= channel.display_name %>
+        </span>
+      <% end %>
+      <span class="text-hills text-sm">
+        <%= (post.display_date || post.published_at)&.strftime("%B %d, %Y") %>
+      </span>
+    </div>
+    <h3 class="text-lg font-display font-semibold text-earth-dark mb-2">
+      <%= link_to post.title, post_path(post), class: "hover:text-earth" %>
+    </h3>
+    <% if post.subtitle.present? %>
+      <p class="text-earth text-sm mb-2"><%= post.subtitle %></p>
+    <% elsif post.tldr.present? %>
+      <p class="text-earth text-sm line-clamp-2"><%= post.tldr %></p>
+    <% elsif post.content.present? %>
+      <p class="text-earth text-sm line-clamp-2"><%= post.content.to_plain_text.truncate(150) %></p>
+    <% end %>
+    <div class="mt-4">
+      <%= link_to post_path(post), class: "text-bridge hover:text-bridge-dark font-medium text-sm inline-flex items-center gap-1" do %>
+        Read more <span>&rarr;</span>
+      <% end %>
+    </div>
+  </div>
+</article>

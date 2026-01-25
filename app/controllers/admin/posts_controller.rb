@@ -1,4 +1,6 @@
 class Admin::PostsController < Admin::BaseController
+  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :regenerate]
+
   def index
     posts = Post.includes(:author).order(created_at: :desc)
     @page = (params[:page] || 1).to_i
@@ -8,8 +10,11 @@ class Admin::PostsController < Admin::BaseController
     @posts = posts.offset((@page - 1) * @per_page).limit(@per_page)
   end
 
+  def pending
+    @posts = Post.pending_review.includes(:content_bundle, :channels).order(generated_at: :desc)
+  end
+
   def show
-    @post = Post.find(params[:id])
   end
 
   def new
@@ -28,13 +33,19 @@ class Admin::PostsController < Admin::BaseController
   end
 
   def edit
-    @post = Post.find(params[:id])
   end
 
   def update
-    @post = Post.find(params[:id])
+    update_params = post_params
 
-    if @post.update(post_params)
+    # Merge structured_content to preserve related_links
+    if update_params[:structured_content].present?
+      merged_content = @post.structured_content.merge(update_params[:structured_content].to_h)
+      update_params[:structured_content] = merged_content
+    end
+
+    if @post.update(update_params)
+      @post.update!(generation_status: "edited") if @post.generation_status_generated?
       redirect_to admin_post_path(@post), notice: "Post updated successfully."
     else
       render :edit, status: :unprocessable_entity
@@ -42,14 +53,48 @@ class Admin::PostsController < Admin::BaseController
   end
 
   def destroy
-    @post = Post.find(params[:id])
     @post.destroy
-    redirect_to admin_posts_path, notice: "Post deleted successfully."
+    redirect_to admin_posts_path(page: params[:page]), notice: "Post deleted successfully."
+  end
+
+  def approve
+    @post.update!(
+      status: "published",
+      published_at: Time.current,
+      approved_at: Time.current,
+      approved_by: current_user
+    )
+    redirect_back fallback_location: pending_admin_posts_path, notice: "Post published!"
+  end
+
+  def reject
+    @post.update!(status: "archived")
+    redirect_back fallback_location: pending_admin_posts_path, notice: "Post archived"
+  end
+
+  def regenerate
+    if @post.content_bundle.present?
+      bundle = @post.content_bundle
+      @post.destroy!
+      GeneratePostFromBundleJob.perform_later(bundle.id)
+      redirect_to pending_admin_posts_path, notice: "Regeneration queued"
+    else
+      redirect_to edit_admin_post_path(@post), alert: "Cannot regenerate manual posts"
+    end
   end
 
   private
 
+  def set_post
+    @post = Post.find_by(id: params[:id]) || Post.find_by!(slug: params[:id])
+  end
+
   def post_params
-    params.require(:post).permit(:title, :subtitle, :slug, :category, :content, :visibility, :status, :featured_image, :image_caption, :published_at)
+    params.require(:post).permit(
+      :title, :subtitle, :slug, :content, :visibility, :status,
+      :featured_image, :image_caption, :display_date, :published_at,
+      channel_ids: [],
+      structured_content: [:tldr, :body, call_to_action: [:type, :text, :url, :deadline]]
+    )
   end
 end

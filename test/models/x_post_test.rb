@@ -1,0 +1,140 @@
+require "test_helper"
+
+class XPostTest < ActiveSupport::TestCase
+  setup do
+    @x_account = x_accounts(:garrytan)
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # XPost.retrieve - Tweet caching
+  # ─────────────────────────────────────────────────────────
+
+  test "retrieve returns cached XPost if exists" do
+    # Create an existing XPost
+    existing = XPost.create!(
+      tweet_id: "123456789",
+      author_username: "testuser",
+      author_id: "111",
+      text: "Test tweet",
+      tweeted_at: 1.day.ago,
+      raw_api_response: { "id" => "123456789", "text" => "Test tweet" }
+    )
+
+    # Retrieve should return the cached version without API call
+    result = XPost.retrieve("123456789")
+
+    assert_equal existing.id, result.id
+    assert_equal "testuser", result.author_username
+  end
+
+  test "retrieve with x_account promotes discovered tweet to eligible" do
+    # Create a discovered XPost (no x_account)
+    discovered = XPost.create!(
+      tweet_id: "123456789",
+      author_username: "testuser",
+      author_id: "111",
+      text: "Test tweet",
+      tweeted_at: 1.day.ago,
+      raw_api_response: { "id" => "123456789" },
+      x_account: nil
+    )
+
+    assert_nil discovered.x_account_id
+
+    # Retrieve with x_account should update it
+    result = XPost.retrieve("123456789", x_account: @x_account)
+
+    assert_equal @x_account.id, result.x_account_id
+  end
+
+  test "retrieve_from_data caches tweet data" do
+    tweet_data = {
+      "id" => "987654321",
+      "text" => "Hello world",
+      "author" => { "username" => "someone" },
+      "author_id" => "222",
+      "created_at" => Time.current.iso8601,
+      "conversation_id" => "987654321"
+    }
+
+    assert_difference "XPost.count", 1 do
+      result = XPost.retrieve_from_data(tweet_data)
+      assert_equal "987654321", result.tweet_id
+      assert_equal "someone", result.author_username
+      assert_equal "Hello world", result.text
+    end
+  end
+
+  test "retrieve_from_data returns existing if already cached" do
+    tweet_data = {
+      "id" => "111222333",
+      "text" => "Already exists",
+      "author" => { "username" => "existinguser" },
+      "author_id" => "333",
+      "created_at" => Time.current.iso8601
+    }
+
+    # First call creates it
+    first = XPost.retrieve_from_data(tweet_data)
+
+    # Second call returns cached
+    assert_no_difference "XPost.count" do
+      second = XPost.retrieve_from_data(tweet_data)
+      assert_equal first.id, second.id
+    end
+  end
+
+  test "retrieve handles race condition gracefully" do
+    tweet_data = {
+      "id" => "race123",
+      "text" => "Race condition test",
+      "author" => { "username" => "racer" },
+      "author_id" => "444",
+      "created_at" => Time.current.iso8601
+    }
+
+    # Simulate race: create directly then try retrieve_from_data
+    XPost.create!(
+      tweet_id: "race123",
+      author_username: "racer",
+      author_id: "444",
+      text: "Race condition test",
+      tweeted_at: Time.current,
+      raw_api_response: tweet_data
+    )
+
+    # Should not raise, should return existing
+    result = XPost.retrieve_from_data(tweet_data)
+    assert_equal "race123", result.tweet_id
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Scopes
+  # ─────────────────────────────────────────────────────────
+
+  test "discovered scope returns tweets without x_account" do
+    XPost.create!(
+      tweet_id: "discovered1",
+      author_username: "other",
+      author_id: "555",
+      text: "Discovered tweet",
+      tweeted_at: 1.day.ago,
+      raw_api_response: {},
+      x_account: nil
+    )
+
+    XPost.create!(
+      tweet_id: "eligible1",
+      author_username: "garrytan",
+      author_id: "666",
+      text: "Eligible tweet",
+      tweeted_at: 1.day.ago,
+      raw_api_response: {},
+      x_account: @x_account
+    )
+
+    discovered = XPost.discovered
+    assert discovered.any? { |x| x.tweet_id == "discovered1" }
+    assert_not discovered.any? { |x| x.tweet_id == "eligible1" }
+  end
+end

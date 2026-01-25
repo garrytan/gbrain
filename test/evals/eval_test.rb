@@ -62,20 +62,28 @@ class PromptEvalTest < ActiveSupport::TestCase
       @@results << result.to_h
 
       if result.passed
+        puts "\n  PASSED: #{result.name}"
         pass
       else
         failure_messages = result.failures.map do |f|
           "  - #{f[:type]}: #{f[:error]}"
         end.join("\n")
 
+        # Show tool calls with their inputs
+        tool_details = result.tool_calls.map do |tc|
+          input_preview = tc[:input].to_s.truncate(100)
+          "    - #{tc[:name]}: #{input_preview}"
+        end.join("\n")
+
         flunk <<~MSG
           Eval '#{result.name}' failed:
           #{failure_messages}
 
-          Response preview:
-          #{result.response&.slice(0, 300)}...
+          Full response:
+          #{result.response}
 
-          Tool calls: #{result.tool_calls.map { |tc| tc[:name] }.join(', ')}
+          Tool calls:
+          #{tool_details}
         MSG
       end
     end

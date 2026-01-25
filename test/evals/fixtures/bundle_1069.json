@@ -1,0 +1,111 @@
+{
+  "bundle": {
+    "id": 1069,
+    "bundle_type": "thread",
+    "feed_eligible": true,
+    "post_worthy": true
+  },
+  "content_sources": [
+    {
+      "role": "root",
+      "source_type": "tweet",
+      "source_url": "https://x.com/garrytan/status/2015134229185892437",
+      "raw_content": "Why is the hard left trying to KEEP DOWNTOWN EMPTY with their lie that it's an \"Overpaid CEO tax\"?\n\nSchwab, Stripe, Square, McKesson and more representing cos worth $400B left SF due to Gross Receipts Tax burdens.\n\nThis increases it 800%. It will kill SF.\n\nhttps://t.co/BZbimRQ66P https://t.co/yWrXuq5UfH",
+      "title": "Tweet by @garrytan",
+      "author": "Garry Tan",
+      "conversation_id": "2015134229185892437",
+      "thread_position": null,
+      "metadata": {
+        "tweet_id": "2015134229185892437",
+        "author_id": "11768582",
+        "tweet_type": "original",
+        "public_metrics": {
+          "like_count": 176,
+          "retweet_count": 17
+        },
+        "author_username": "garrytan"
+      }
+    },
+    {
+      "role": "thread_item",
+      "source_type": "tweet",
+      "source_url": "https://x.com/garrytan/status/2015134503732420864",
+      "raw_content": "I can't tell you how deeply disappointed I am that a number of supervisors *WE WORKED HARD TO ELECT* are choosing to shut the door on business in San Francisco. You know who you are.",
+      "title": "Tweet by @garrytan",
+      "author": "Garry Tan",
+      "conversation_id": "2015134229185892437",
+      "thread_position": 1,
+      "metadata": {
+        "tweet_id": "2015134503732420864",
+        "author_id": "11768582",
+        "author_username": "garrytan"
+      }
+    },
+    {
+      "role": "thread_item",
+      "source_type": "tweet",
+      "source_url": "https://x.com/garrytan/status/2015135652787167234",
+      "raw_content": "@alygg77 You're misinformed and repeating PR spin. \n\nThe unions proposing the CEO tax actually broke a deal made during that proposition. The tax cut WAS a deal. Now it's getting destroyed.\n\nThis is all bad faith.",
+      "title": "Tweet by @garrytan",
+      "author": "Garry Tan",
+      "conversation_id": "2015134229185892437",
+      "thread_position": 2,
+      "metadata": {
+        "tweet_id": "2015135652787167234",
+        "author_id": "11768582",
+        "author_username": "garrytan"
+      }
+    },
+    {
+      "role": "thread_item",
+      "source_type": "tweet",
+      "source_url": "https://x.com/garrytan/status/2015136186092962010",
+      "raw_content": "@rahulkunwarX Oh no, this is run of the mill SF type shit\n\nThe asset seizure tax is a different thing - that will seize assets for years and be stuck in courts.",
+      "title": "Tweet by @garrytan",
+      "author": "Garry Tan",
+      "conversation_id": "2015134229185892437",
+      "thread_position": 3,
+      "metadata": {
+        "tweet_id": "2015136186092962010",
+        "author_id": "11768582",
+        "author_username": "garrytan"
+      }
+    },
+    {
+      "role": "thread_item",
+      "source_type": "tweet",
+      "source_url": "https://x.com/garrytan/status/2015150016231530585",
+      "raw_content": "Hard left groups in SF are actually breaking a deal that was made between business and labor groups for Prop M in 2024 to provide relief to SF. \n\nSF has still not recovered. 1/3 of downtown is still empty, and it will stay that way if they win.\n\nhttps://t.co/pgcR3LFgpD",
+      "title": "Tweet by @garrytan",
+      "author": "Garry Tan",
+      "conversation_id": "2015134229185892437",
+      "thread_position": 4,
+      "metadata": {
+        "tweet_id": "2015150016231530585",
+        "author_id": "11768582",
+        "author_username": "garrytan"
+      }
+    }
+  ],
+  "linked_articles": [
+    {
+      "source_type": "blog_post",
+      "source_url": "https://sftreasurer.org/proposition-m-2024-business-tax-reform",
+      "title": "Proposition M (2024) - Business Tax Reform | Treasurer & Tax Collector",
+      "raw_content": "Proposition M is a comprehensive restructuring of San Francisco's business tax system that was approved by San Francisco voters on November 5, 2024.\n\n## Overview\n\n- Provides relief to small businesses by more than doubling the Small Business Exemption ceiling for the Gross Receipts Tax and Overpaid Executive Tax to $5 million in San Francisco gross receipts. And subsequent legislation contingent upon Proposition M passing eliminates approximately $10 million in license fees for businesses (starting in 2026).\n\n- Reduces the number of business activity categories for the Gross Receipts Tax and streamlines apportionment rules.\n\n- Consolidates Business Registration Fee and Gross Receipts Tax deadlines to the last day of February.\n\n- Applies the Homelessness Gross Receipts Tax to business activities with San Francisco gross receipts over $25 million.\n\n- Modifies Overpaid Executive Gross Receipts Tax calculations and lowers rates.\n\n## Small Business Relief\n\nIncreases the Gross Receipts Tax and Overpaid Executive Tax Small Business Exemption ceiling from $2,250,000 to $5 million. Starting with tax year 2025 filing (due in 2026), most businesses that have San Francisco gross receipts of $5 million or less do NOT need to file the Gross Receipts Tax or Overpaid Executive Tax Return.\n\nApproximately 91% of restaurants and 87% of nightlife businesses will have their annual license bill fully eliminated starting in 2026."
+    },
+    {
+      "source_type": "blog_post",
+      "source_url": "https://growsf.org/news/2026-01-23-ceo-tax-doesnt-tax-ceos",
+      "title": "CEO Tax Doesn't Tax CEOs | GrowSF.org",
+      "raw_content": "San Francisco's misnamed \"CEO tax\" isn't a tax on CEOs; it's a tax on revenue which will likely be passed on directly to consumers. It would raise the top rate by almost 800%, potentially hitting chains like grocery and pharmacy retailers the hardest.\n\n## The Facts\n\nThe so-called \"CEO tax\" that San Francisco voters may see again on the June 2, 2026 ballot is not actually a tax on CEOs. In fact, it is a \"gross receipts tax\" on revenue from transactions in San Francisco, and charged on the total revenue rather than on profits. Business and consumer advocates are concerned that this tax will lead to higher prices for everyday goods and services.\n\nThe Chronicle has reported the union-backed June tax would raise the top rate almost 800%.\n\nCEOs themselves do not pay this tax directly, and economists believe that such taxes are often passed on to consumers in the form of higher prices.\n\nSo why are supporters of the tax calling it a \"CEO tax\"? Besides the political advantages of using misleading populist branding, the tax bases its tax brackets on the ratio of CEO pay to median worldwide employee pay within a company. So, for a company like Safeway where the CEO makes significantly more than a cashier, their taxes may increase by as much as 800%.\n\n## The Context\n\nIn 2018, voters approved Proposition C, layering a new gross-receipts tax for homelessness on large businesses. Financial company Stripe moved its headquarters out of San Francisco, citing the inability to afford the new tax rates due to a flawed tax structure that wiped out their profit margin.\n\nThen in 2024, voters approved Proposition M to cut and streamline business taxes—including lowering the overpaid-executive tax.\n\nNow labor unions are at it again, saying their measure would raise about $200 million per year for the general fund. Critics counter that a gross-receipts hike this large will be passed through into prices.\n\n## The GrowSF Take\n\nNot only is the \"CEO tax\" dishonestly named, but it is also a poorly designed tax that will likely hurt the very people it purports to help. By leveraging these massive tax increases on gross receipts, the tax will wipe out the profit margins on low-margin businesses like grocery stores and discount retail stores, primarily impacting working-class and low-income consumers who cannot afford higher prices on basic goods.\n\nWe're particularly disappointed to see Supervisor Bilal Mahmood supporting this tax, which will impact residents of his district the hardest."
+    }
+  ],
+  "images": [
+    {
+      "media_type": "photo",
+      "original_url": "https://pbs.twimg.com/media/G_cwmiRbwAAWPMs.jpg",
+      "extracted_text": "The Truth About the SF Overpaid CEO Tax\n\nTHE REAL IMPACT: A \"KEEP DOWNTOWN EMPTY\" TAX\n\nMassive tax hikes on revenue and payroll are driving businesses away and raising costs for everyone, not just CEOs."
+    }
+  ]
+}

@@ -4,16 +4,17 @@ class PagesController < ApplicationController
 
   def home
     if authenticated? && current_user
-      # Logged-in users see personalized feed
-      @feed = UserFeedService.new(current_user).cached_feed
+      # Logged-in users see feed of published posts
+      @posts = Post.published.order(Arel.sql("COALESCE(display_date, published_at) DESC")).limit(20)
+      # Admins also see pending posts for inline review
+      @pending_posts = current_user.admin? ? Post.pending_review.order(generated_at: :desc) : []
       @conversation = current_user.chat_conversations.first_or_create!
       @messages = @conversation.chat_messages.by_created
       @needs_greeting = @messages.empty?
       render :feed
     else
-      # Anonymous users see default feed on homepage
-      @feed = DefaultFeedService.cached_feed
-      @recent_posts = Post.published.public_posts.by_published_at.limit(3)
+      # Anonymous users see recent posts on homepage
+      @posts = Post.published.public_posts.order(Arel.sql("COALESCE(display_date, published_at) DESC")).limit(10)
     end
   end
 

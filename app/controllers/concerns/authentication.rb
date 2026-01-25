@@ -2,6 +2,7 @@ module Authentication
   extend ActiveSupport::Concern
 
   included do
+    before_action :set_current_session
     before_action :require_authentication
     helper_method :authenticated?, :current_user, :impersonating?, :impersonated_user, :real_admin_user
   end
@@ -37,6 +38,10 @@ module Authentication
 
     def impersonated_user
       @impersonated_user ||= User.find_by(id: session[:impersonated_user_id]) if session[:impersonated_user_id]
+    end
+
+    def set_current_session
+      resume_session
     end
 
     def require_authentication

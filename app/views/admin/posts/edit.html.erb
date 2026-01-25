@@ -26,10 +26,124 @@
     border-radius: 6px;
     padding: 16px;
   }
+  .admin-panel .source-bundle {
+    background: #FAFAFA;
+    border: 1px solid var(--fog-dark);
+    border-radius: 6px;
+    padding: 16px;
+    margin-bottom: 20px;
+    font-size: 12px;
+    max-height: 300px;
+    overflow-y: auto;
+  }
+  .admin-panel .source-bundle pre {
+    white-space: pre-wrap;
+    word-wrap: break-word;
+    margin: 0;
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+  }
+  .admin-panel .badge {
+    display: inline-block;
+    padding: 3px 8px;
+    font-size: 11px;
+    font-weight: 500;
+    border-radius: 3px;
+  }
+  .admin-panel .badge-warning { background: #FFF3E0; color: #E65100; }
+  .admin-panel .badge-purple { background: #F3E5F5; color: #7B1FA2; }
+  .admin-panel .badge-success { background: #E8F5E9; color: #2E7D32; }
+  .admin-panel .badge-danger { background: #FFEBEE; color: #C62828; }
+  .admin-panel .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 500;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .admin-panel .btn-success { background: #2E7D32; color: white; border-color: #2E7D32; }
+  .admin-panel .btn-success:hover { background: #1B5E20; border-color: #1B5E20; }
+  .admin-panel .btn-danger { background: #C62828; color: white; border-color: #C62828; }
+  .admin-panel .btn-danger:hover { background: #B71C1C; border-color: #B71C1C; }
+  .admin-panel .btn-secondary { background: var(--fog); color: var(--earth-mid); border-color: var(--fog-dark); }
+  .admin-panel .btn-secondary:hover { background: var(--fog-dark); }
 </style>
 
 <div class="admin-panel min-h-screen p-6">
-  <h1 class="text-xl font-semibold mb-4">Edit Post</h1>
+  <div class="flex justify-between items-start mb-4">
+    <div>
+      <h1 class="text-xl font-semibold">Edit Post</h1>
+      <div class="flex items-center gap-2 mt-2">
+        <% case @post.generation_status %>
+        <% when "manual" %>
+          <span class="badge badge-neutral">Manual</span>
+        <% when "generating" %>
+          <span class="badge badge-warning">Generating...</span>
+        <% when "generated" %>
+          <span class="badge badge-warning">AI Generated</span>
+        <% when "edited" %>
+          <span class="badge badge-purple">Edited</span>
+        <% when "failed" %>
+          <span class="badge badge-danger">Failed</span>
+        <% end %>
+
+        <% if @post.draft? %>
+          <span class="badge badge-warning">Draft</span>
+        <% elsif @post.published? %>
+          <span class="badge badge-success">Published</span>
+        <% end %>
+      </div>
+    </div>
+
+    <% if @post.draft? && (@post.generation_status_generated? || @post.generation_status_edited?) %>
+      <div class="flex gap-2">
+        <%= button_to "Approve & Publish", approve_admin_post_path(@post), method: :patch, class: "btn btn-success" %>
+        <%= button_to "Reject", reject_admin_post_path(@post), method: :patch, class: "btn btn-danger", data: { turbo_confirm: "Archive this post?" } %>
+        <% if @post.content_bundle.present? %>
+          <%= button_to "Regenerate", regenerate_admin_post_path(@post), method: :post, class: "btn btn-secondary", data: { turbo_confirm: "This will delete the current post and generate a new one. Continue?" } %>
+        <% end %>
+      </div>
+    <% end %>
+  </div>
+
+  <% if @post.content_bundle.present? %>
+    <% bundle_images = ContentBundleFormatter.new(@post.content_bundle).all_bundle_images %>
+    <% if bundle_images.any? %>
+      <div style="margin-bottom: 16px; padding: 12px; background: #FAFAFA; border: 1px solid var(--fog-dark); border-radius: 6px;">
+        <div class="font-medium mb-2" style="color: var(--earth-dark);">Source Images (<%= bundle_images.count %>)</div>
+        <div style="display: flex; flex-wrap: wrap; gap: 12px;">
+          <% bundle_images.each_with_index do |img, idx| %>
+            <div style="text-align: center;">
+              <% image_url = img.original_url %>
+              <% if image_url.present? %>
+                <%= image_tag image_url, style: "max-width: 200px; max-height: 150px; border-radius: 4px; border: 1px solid var(--fog-dark);" %>
+              <% end %>
+              <div style="font-size: 11px; color: var(--hills); margin-top: 4px;">
+                [<%= idx %>]
+                <% if img.file.attached? && img.file.analyzed? %>
+                  <%= img.file.metadata[:width] %>x<%= img.file.metadata[:height] %>
+                <% end %>
+              </div>
+              <% if img.extracted_text.present? %>
+                <div style="font-size: 10px; color: var(--water); max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="<%= img.extracted_text %>">
+                  OCR: <%= img.extracted_text.truncate(40) %>
+                </div>
+              <% end %>
+            </div>
+          <% end %>
+        </div>
+      </div>
+    <% end %>
+
+    <div class="source-bundle">
+      <div class="font-medium mb-2" style="color: var(--earth-dark);">Source Content</div>
+      <pre><%= @post.content_bundle.formatted_context_for_ai %></pre>
+    </div>
+  <% end %>
 
   <div class="card">
     <%= render "form", post: @post %>

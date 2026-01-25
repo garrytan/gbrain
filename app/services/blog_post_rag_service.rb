@@ -28,7 +28,7 @@ class BlogPostRagService
   def sync
     return :skipped unless @post.published?
 
-    # Find or create content source for this post
+    # Find or create content source for this post (using real URL)
     source = ContentSource.find_or_initialize_by(
       source_url: post_url
     )
@@ -42,16 +42,20 @@ class BlogPostRagService
       return :skipped
     end
 
-    # Update source
+    # Update source with metadata
     source.assign_attributes(
       source_type: :blog_post,
       title: @post.title,
       author: @post.author&.name || @post.author&.email_address,
       raw_content: content_text,
       content_hash: content_hash,
+      metadata: build_metadata,
       last_fetched_at: Time.current
     )
     source.save!
+
+    # Attach featured_image as ContentMedia (for og:image cards in chat)
+    attach_featured_image(source)
 
     # Clear and recreate chunks
     source.content_chunks.destroy_all
@@ -80,8 +84,12 @@ class BlogPostRagService
 
   # Remove a post from RAG (when unpublished or deleted)
   def remove
-    source = ContentSource.find_by(source_url: post_url)
+    # Check both old internal URL format and new real URL format
+    source = ContentSource.find_by(source_url: post_url) ||
+             ContentSource.find_by(source_url: legacy_post_url)
     if source
+      # Destroy any bundles referencing this source (they're auto-generated for blog posts)
+      ContentBundle.where(root_content_source_id: source.id).destroy_all
       source.destroy
       Rails.logger.info("BlogPostRagService: Removed post #{@post.id} from RAG")
       :removed
@@ -93,8 +101,53 @@ class BlogPostRagService
   private
 
   def post_url
-    # Use a consistent internal URL format for blog posts
+    # Use real public URL for blog posts
+    "https://garryslist.org/posts/#{@post.slug}"
+  end
+
+  def legacy_post_url
+    # Old internal URL format for backward compatibility during migration
     "garryslist://posts/#{@post.id}"
+  end
+
+  def build_metadata
+    {
+      "subtitle" => @post.subtitle,
+      "post_id" => @post.id,
+      "slug" => @post.slug,
+      "published_at" => @post.published_at&.iso8601
+    }.compact
+  end
+
+  def attach_featured_image(source)
+    return unless @post.featured_image.attached?
+
+    # Skip if we already have a featured image for this source
+    return if source.content_media.exists?(metadata: { "featured_image" => true })
+
+    # Create ContentMedia from the Post's featured_image blob
+    blob = @post.featured_image.blob
+    content_media = ContentMedia.create!(
+      content_source: source,
+      media_type: :photo,
+      position: 0,
+      original_url: rails_blob_url(blob),
+      metadata: { "featured_image" => true, "source" => "blog_post_sync" }
+    )
+
+    # Attach the same blob to ContentMedia
+    content_media.file.attach(blob)
+    content_media.update!(s3_key: content_media.generate_s3_key)
+
+    Rails.logger.info("BlogPostRagService: Attached featured image for post #{@post.id}")
+  rescue => e
+    Rails.logger.error("BlogPostRagService: Failed to attach featured image for post #{@post.id}: #{e.message}")
+  end
+
+  def rails_blob_url(blob)
+    Rails.application.routes.url_helpers.rails_blob_url(blob, host: "garryslist.org")
+  rescue
+    "https://garryslist.org/posts/#{@post.slug}"
   end
 
   def extract_content

@@ -32,19 +32,4 @@ namespace :feed do
 
     puts "Done! Processed: #{processed}, Created: #{created}, Skipped: #{skipped}"
   end
-
-  desc "Refresh the default feed cache"
-  task refresh_default: :environment do
-    puts "Refreshing default feed..."
-    DefaultFeedService.refresh!
-    puts "Done!"
-  end
-
-  desc "Refresh a user's feed cache"
-  task :refresh_user, [:user_id] => :environment do |_, args|
-    user = User.find(args[:user_id])
-    puts "Refreshing feed for #{user.email_address}..."
-    UserFeedService.new(user).refresh!
-    puts "Done!"
-  end
 end

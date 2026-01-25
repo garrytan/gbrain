@@ -82,9 +82,6 @@ module ChatTools
         confidence: input["confidence"] || 50
       )
 
-      # Invalidate feed cache so next feed load reflects new memories
-      UserFeedService.invalidate_cache(user)
-
       "Saved new #{input['memory_type']}: #{memory.content.truncate(80)}"
     rescue StandardError => e
       Rails.logger.error("SaveMemoryTool error: #{e.message}")

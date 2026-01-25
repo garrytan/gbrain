@@ -1,6 +1,15 @@
 <article class="max-w-5xl mx-auto px-4 sm:px-6 py-8">
   <header class="max-w-3xl mb-8">
-    <% if @post.category.present? %>
+    <% if @post.channels.any? %>
+      <div class="flex flex-wrap items-center gap-2 mb-3">
+        <% @post.channels.each_with_index do |channel, i| %>
+          <span class="inline-block text-sm font-semibold text-bridge"><%= channel.display_name %></span>
+          <% if i < @post.channels.length - 1 %>
+            <span class="text-fog-dark">&middot;</span>
+          <% end %>
+        <% end %>
+      </div>
+    <% elsif @post.category.present? %>
       <span class="inline-block text-sm font-semibold text-bridge mb-3"><%= @post.category %></span>
     <% end %>
 
@@ -8,17 +17,17 @@
       <span class="inline-flex items-center px-3 py-1 rounded text-sm font-medium bg-bridge/10 text-bridge mb-4 ml-2">Members Only</span>
     <% end %>
 
-    <h1 class="font-display text-4xl sm:text-5xl text-earth-dark leading-tight mb-4"><%= @post.title %></h1>
+    <h1 class="font-display text-4xl sm:text-5xl text-earth-dark mb-4" style="line-height: 1.1;"><%= @post.title %></h1>
 
     <% if @post.subtitle.present? %>
-      <p class="text-xl text-earth leading-relaxed"><%= @post.subtitle %></p>
+      <p class="text-xl text-earth" style="line-height: 1.4;"><%= @post.subtitle %></p>
     <% end %>
   </header>
 
   <% if @post.featured_image.attached? %>
     <figure class="flex items-end gap-6 mb-8">
       <div class="flex-1 max-w-3xl">
-        <%= image_tag @post.featured_image, class: "w-full" %>
+        <%= image_tag @post.featured_image_url(:hero) || @post.featured_image.variant(:hero), class: "w-full" %>
       </div>
       <% if @post.image_caption.present? %>
         <figcaption class="hidden lg:block w-48 pb-5">
@@ -34,8 +43,9 @@
   <div class="max-w-3xl flex flex-wrap items-center justify-between gap-4 text-sm border-b border-fog-dark pb-6 mb-8">
     <div class="flex items-center gap-2 text-hills">
       <span>By <span class="text-earth-dark font-medium"><%= @post.author.name || @post.author.email_address %></span></span>
-      <span class="text-fog-dark">|</span>
-      <time datetime="<%= @post.published_at&.iso8601 %>">Published <%= @post.published_at&.strftime("%b. %d, %Y") %></time>
+      <span class="text-fog-dark">&middot;</span>
+      <% date = @post.display_date || @post.published_at %>
+      <time datetime="<%= date&.iso8601 %>"><%= date&.strftime("%b %d, %Y") %></time>
     </div>
 
     <!-- Share buttons -->
@@ -52,9 +62,59 @@
     </div>
   </div>
 
-  <div class="prose max-w-3xl mb-12">
-    <%= @post.content %>
-  </div>
+  <% if @post.structured_content.present? && @post.body.present? %>
+    <%# Structured content from generated posts %>
+    <% if @post.tldr.present? %>
+      <div class="max-w-3xl bg-fog border-l-4 border-bridge p-6 mb-8">
+        <p class="font-semibold text-earth-dark mb-1">TL;DR</p>
+        <p class="text-earth text-lg leading-relaxed"><%= @post.tldr %></p>
+      </div>
+    <% end %>
+
+    <div class="prose max-w-3xl mb-8">
+      <%= markdown_with_embeds(@post.body) %>
+    </div>
+
+    <% if @post.has_call_to_action? %>
+      <div class="max-w-3xl bg-bridge/10 border border-bridge/20 rounded-lg p-6 mb-8">
+        <p class="font-semibold text-bridge mb-2">Take Action</p>
+        <p class="text-earth-dark text-lg mb-3"><%= @post.call_to_action["text"] %></p>
+        <% if @post.call_to_action["deadline"].present? %>
+          <p class="text-hills text-sm mb-3">Deadline: <%= @post.call_to_action["deadline"] %></p>
+        <% end %>
+        <% if @post.call_to_action["url"].present? %>
+          <%= link_to @post.call_to_action["url"], target: "_blank", rel: "noopener", class: "inline-flex items-center gap-2 px-4 py-2 bg-bridge text-white rounded font-medium hover:bg-bridge-dark transition-colors" do %>
+            <%= @post.call_to_action["type"]&.titleize || "Go" %>
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/></svg>
+          <% end %>
+        <% end %>
+      </div>
+    <% end %>
+
+    <% if @post.has_related_links? %>
+      <div class="max-w-3xl mb-12">
+        <h3 class="font-display text-lg text-earth-dark mb-4">Related Links</h3>
+        <ul class="space-y-2">
+          <% @post.related_links.each do |link| %>
+            <li class="flex items-start gap-2">
+              <svg class="w-4 h-4 text-hills mt-1 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"/></svg>
+              <div>
+                <%= link_to link["title"] || link["url"], link["url"], target: "_blank", rel: "noopener", class: "text-bridge hover:text-bridge-dark hover:underline" %>
+                <% if link["source"].present? %>
+                  <span class="text-hills text-sm ml-1">(<%= link["source"] %>)</span>
+                <% end %>
+              </div>
+            </li>
+          <% end %>
+        </ul>
+      </div>
+    <% end %>
+  <% else %>
+    <%# ActionText content for manual posts %>
+    <div class="prose max-w-3xl mb-12">
+      <%= @post.content %>
+    </div>
+  <% end %>
 
   <section class="max-w-3xl border-t border-fog-dark pt-10" id="comments">
     <h2 class="font-display text-2xl text-earth-dark mb-8">Comments (<%= @post.comments.count %>)</h2>
@@ -84,3 +144,7 @@
     </div>
   </section>
 </article>
+
+<% if needs_twitter_widgets? %>
+  <script async src="https://platform.twitter.com/widgets.js" charset="utf-8"></script>
+<% end %>

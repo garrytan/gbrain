@@ -20,7 +20,7 @@
           <% if post.featured_image.attached? %>
             <div class="mb-6 -mx-4 sm:mx-0">
               <%= link_to post_path(post) do %>
-                <%= image_tag post.featured_image.variant(resize_to_fill: [800, 450]), class: "w-full" %>
+                <%= image_tag post.featured_image_url(:card) || post.featured_image.variant(:card), class: "w-full" %>
               <% end %>
             </div>
           <% end %>

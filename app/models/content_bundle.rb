@@ -2,6 +2,8 @@ class ContentBundle < ApplicationRecord
   belongs_to :root_content_source, class_name: "ContentSource"
   has_many :content_bundle_items, dependent: :destroy
   has_many :content_sources, through: :content_bundle_items
+  has_many :content_classifications, through: :root_content_source
+  has_one :post
 
   enum :bundle_type, {
     single: "single",
@@ -14,10 +16,17 @@ class ContentBundle < ApplicationRecord
   validates :bundle_type, presence: true
 
   after_create_commit :queue_classification
+  after_create_commit :queue_worthiness_evaluation, if: :from_garry?
 
   scope :feed_eligible, -> { where(feed_eligible: true) }
   scope :by_published_at, -> { order(published_at: :desc) }
   scope :recent, ->(since = 48.hours.ago) { where("published_at > ?", since) }
+
+  # Worthiness scopes
+  scope :worthy, -> { where(post_worthy: true) }
+  scope :not_worthy, -> { where(post_worthy: false) }
+  scope :worthiness_unevaluated, -> { where(post_worthy: nil) }
+  scope :needs_post_generation, -> { worthy.where.missing(:post) }
 
   # Find or create a bundle for a tweet
   def self.for_tweet(content_source)
@@ -63,8 +72,16 @@ class ContentBundle < ApplicationRecord
 
   private
 
+  def from_garry?
+    root_content_source&.metadata&.dig("author_username") == "garrytan"
+  end
+
   def queue_classification
-    return unless root_content_source&.metadata&.dig("author_username") == "garrytan"
+    return unless from_garry?
     ClassifyContentJob.perform_later(id)
+  end
+
+  def queue_worthiness_evaluation
+    EvaluatePostWorthinessJob.perform_later(id)
   end
 end

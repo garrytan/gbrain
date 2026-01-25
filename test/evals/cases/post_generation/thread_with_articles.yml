@@ -1,0 +1,40 @@
+name: thread_with_articles
+description: |
+  Tests generation from a 5-tweet thread with linked articles
+  (GrowSF + SF Treasurer) and an image with OCR text.
+  Uses the "union-backstab" post's bundle as the primary fixture.
+
+bundle_id: 1069
+
+# Keep the generated post for inspection (don't auto-cleanup)
+cleanup_post: false
+
+expectations:
+  # Structural requirements
+  - type: has_title
+    min_words: 3
+    max_words: 12
+
+  - type: has_tldr
+    min_chars: 50
+    max_chars: 300
+
+  # Must embed at least one tweet
+  - type: body_contains
+    patterns:
+      - "{{tweet:"
+
+  # Should NOT make specific claims about content we don't have
+  # (e.g., if Chronicle content wasn't provided, don't cite it specifically)
+  - type: body_excludes
+    patterns:
+      - "/SF Chronicle reports.*800%/i"
+
+  # LLM-as-judge quality check - all criteria now consistent
+  - type: quality_check
+    criteria:
+      no_embed_repetition: 0.8
+      uses_article_facts: 0.5
+      attribution_accuracy: 0.8
+      voice_fidelity: 0.8
+      valid_structure: 0.9

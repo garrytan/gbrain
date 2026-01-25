@@ -41,6 +41,18 @@ class XIngestionJob < ApplicationJob
       return
     end
 
+    # Filter for political/civic content first
+    # This saves resources by not downloading articles/images for non-political tweets
+    log "  Applying politics filter..."
+    tweets = filter_political_tweets(tweets, x_account.username)
+    log "  #{tweets.count} political tweets to ingest"
+
+    if tweets.empty?
+      x_account.update!(last_synced_at: Time.current)
+      log "  No political tweets, done!"
+      return
+    end
+
     # Use ThreadIngestionService for full context capture
     thread_service = ThreadIngestionService.new(x_account, verbose: @verbose)
 
@@ -57,6 +69,12 @@ class XIngestionJob < ApplicationJob
 
     log "Completed sync for @#{x_account.username}"
 
+    # For Garry's account, evaluate and generate posts from new bundles
+    if x_account.is_garry?
+      log "  Evaluating post worthiness and generating drafts..."
+      evaluate_and_generate_posts(x_account)
+    end
+
   rescue XApiService::ApiError => e
     log_error "API error for @#{x_account.username}: #{e.message}"
     raise
@@ -67,6 +85,44 @@ class XIngestionJob < ApplicationJob
   end
 
   private
+
+  def filter_political_tweets(tweets, username)
+    politics_filter = PoliticsFilterService.new(verbose: @verbose)
+
+    # Convert to format expected by filter
+    tweets_for_filter = tweets.map do |t|
+      { "full_text" => t["text"], "id_str" => t["id"], "_original" => t }
+    end
+
+    filtered = politics_filter.filter_tweets(tweets_for_filter, username: username)
+    filtered.map { |t| t["_original"] }
+  end
+
+  def evaluate_and_generate_posts(x_account)
+    # Find bundles from this account that haven't been evaluated yet
+    bundles = ContentBundle
+      .joins(:root_content_source)
+      .where("content_sources.metadata->>'author_username' = ?", x_account.username)
+      .where(worthiness_evaluated_at: nil)
+      .order(created_at: :desc)
+      .limit(50)  # Process most recent 50 unevaluated bundles
+
+    return log("  No new bundles to evaluate") if bundles.empty?
+
+    log "  Found #{bundles.count} bundles to evaluate"
+
+    bundles.each do |bundle|
+      begin
+        is_worthy = PostWorthinessEvaluator.new(bundle).evaluate!
+        if is_worthy
+          post = PostGenerationService.new(bundle).generate!
+          log "    Bundle #{bundle.id} → Draft post: #{post.title.truncate(50)}"
+        end
+      rescue => e
+        log "    Bundle #{bundle.id} ERROR: #{e.message}"
+      end
+    end
+  end
 
   def log(message)
     puts message

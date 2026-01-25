@@ -1,0 +1,190 @@
+class XPost < ApplicationRecord
+  belongs_to :x_account, optional: true  # null for discovered tweets
+  belongs_to :content_source, optional: true
+  belongs_to :content_bundle, optional: true
+  belongs_to :post, optional: true
+
+  # Tweet relationships (for future use - caching quoted/reposted tweets)
+  belongs_to :reposted, class_name: "XPost", optional: true
+  belongs_to :quoted, class_name: "XPost", optional: true
+  belongs_to :in_reply_to, class_name: "XPost", optional: true
+
+  validates :tweet_id, presence: true, uniqueness: true
+  validates :author_username, presence: true
+  validates :text, presence: true
+  validates :tweeted_at, presence: true
+
+  # ─────────────────────────────────────────────────────────
+  # XPost.retrieve - Single point of entry for all tweet fetching
+  # Caches to x_posts table, never fetches same tweet twice
+  # ─────────────────────────────────────────────────────────
+
+  # Retrieve a tweet by ID. Returns cached XPost or fetches from X API.
+  # @param tweet_id [String] The tweet ID to retrieve
+  # @param x_account [XAccount] Optional - set for timeline tweets (makes them eligible)
+  # @param tweet_data [Hash] Optional - pre-fetched tweet data (skips API call)
+  # @return [XPost, nil] The cached or newly created XPost, or nil if fetch failed
+  def self.retrieve(tweet_id, x_account: nil, tweet_data: nil)
+    # Use ID to avoid class reloading issues in long-running processes
+    x_account_id = x_account.is_a?(XAccount) ? x_account.id : x_account
+
+    # Check cache first
+    cached = find_by(tweet_id: tweet_id.to_s)
+    if cached
+      # Update x_account if provided and not already set (promotes discovered to eligible)
+      cached.update!(x_account_id: x_account_id) if x_account_id && cached.x_account_id.nil?
+      return cached
+    end
+
+    # Use provided data or fetch from X API
+    data = tweet_data || fetch_from_api(tweet_id)
+    return nil unless data
+
+    # Cache and return
+    cache_tweet(data, x_account_id: x_account_id)
+  rescue ActiveRecord::RecordNotUnique
+    # Race condition - another process created it, just return it
+    find_by(tweet_id: tweet_id.to_s)
+  end
+
+  # Retrieve from raw API response (used when we already have the data)
+  # @param x_account [XAccount, Integer, nil] Optional - XAccount object or ID
+  def self.retrieve_from_data(tweet_data, x_account: nil)
+    tweet_id = tweet_data["id"]
+    return nil unless tweet_id
+
+    retrieve(tweet_id, x_account: x_account, tweet_data: tweet_data)
+  end
+
+  # Batch retrieve multiple tweets
+  # @param tweet_ids [Array<String>] Tweet IDs to retrieve
+  # @return [Array<XPost>] All retrieved XPosts (cached + newly fetched)
+  def self.retrieve_many(tweet_ids)
+    tweet_ids = tweet_ids.map(&:to_s).uniq
+    return [] if tweet_ids.empty?
+
+    # Find cached ones
+    cached = where(tweet_id: tweet_ids).index_by(&:tweet_id)
+
+    # Fetch missing
+    missing_ids = tweet_ids - cached.keys
+    fetched = missing_ids.filter_map { |id| retrieve(id) }
+
+    # Return in original order
+    tweet_ids.filter_map { |id| cached[id] || fetched.find { |x| x.tweet_id == id } }
+  end
+
+  MAX_API_RETRIES = 3
+  API_DELAY = 1.0  # seconds between API calls (3,500/hr = ~1/sec)
+
+  private_class_method def self.fetch_from_api(tweet_id, retries: 0)
+    x_api = XApiService.new
+    result = x_api.fetch_tweet(tweet_id)
+    sleep(API_DELAY)  # Rate limit: don't hammer the API
+    result
+  rescue XApiService::ApiError => e
+    if e.message.include?("Rate limited") && retries < MAX_API_RETRIES
+      wait_time = parse_rate_limit_reset(e)
+      Rails.logger.info "[XPost.retrieve] Rate limited. Waiting #{wait_time}s for reset..."
+      sleep(wait_time)
+      fetch_from_api(tweet_id, retries: retries + 1)
+    else
+      Rails.logger.error "[XPost.retrieve] API error for tweet #{tweet_id}: #{e.message}"
+      nil
+    end
+  rescue => e
+    Rails.logger.error "[XPost.retrieve] Failed to fetch tweet #{tweet_id}: #{e.message}"
+    nil
+  end
+
+  private_class_method def self.parse_rate_limit_reset(error)
+    if error.message =~ /Reset at: (\d+)/
+      reset_timestamp = $1.to_i
+      wait_seconds = reset_timestamp - Time.now.to_i
+      return [wait_seconds + 2, 5].max  # At least 5s, with 2s buffer
+    end
+
+    if error.respond_to?(:response) && error.response
+      reset_header = error.response["x-rate-limit-reset"]
+      if reset_header
+        reset_timestamp = reset_header.to_i
+        wait_seconds = reset_timestamp - Time.now.to_i
+        return [wait_seconds + 2, 5].max
+      end
+    end
+
+    60  # Fallback
+  end
+
+  private_class_method def self.cache_tweet(data, x_account_id: nil)
+    x_api = XApiService.new
+    author_username = data.dig("author", "username") || "unknown"
+
+    create!(
+      tweet_id: data["id"],
+      author_username: author_username,
+      author_id: data["author_id"],
+      text: x_api.full_text(data),
+      tweeted_at: Time.parse(data["created_at"]),
+      raw_api_response: data,
+      conversation_id: data["conversation_id"],
+      x_account_id: x_account_id
+    )
+  end
+
+  # Eligible = from Garry's timeline (has x_account), not a thread continuation
+  scope :eligible, -> {
+    joins(:x_account)
+      .where(x_accounts: { is_garry: true })
+      .where(in_reply_to_id: nil)
+  }
+  scope :discovered, -> { where(x_account_id: nil) }
+
+  scope :unclassified, -> { eligible.where(classified_at: nil) }
+  scope :classified, -> { where.not(classified_at: nil) }
+  scope :worthy, -> { where(garrylist_worthy: true) }
+  scope :not_worthy, -> { where(garrylist_worthy: false) }
+
+  scope :oldest_first, -> { order(tweeted_at: :asc) }
+  scope :recent_first, -> { order(tweeted_at: :desc) }
+
+  def tweet_url
+    "https://x.com/#{author_username}/status/#{tweet_id}"
+  end
+
+  def eligible?
+    x_account&.is_garry? && in_reply_to_id.nil?
+  end
+
+  def repost?
+    reposted_id.present?
+  end
+
+  def quote_tweet?
+    quoted_id.present?
+  end
+
+  # Extract URLs from the raw API response
+  def extracted_urls
+    urls = raw_api_response.dig("note_tweet", "entities", "urls") ||
+           raw_api_response.dig("entities", "urls") ||
+           []
+
+    urls.filter_map do |url|
+      expanded_url = url["expanded_url"] || url["url"]
+      next if expanded_url.blank?
+      next if twitter_url?(expanded_url)
+      expanded_url
+    end
+  end
+
+  private
+
+  def twitter_url?(url)
+    uri = URI.parse(url)
+    host = uri.host.to_s.downcase
+    host.include?("twitter.com") || host.include?("x.com") || host.include?("t.co")
+  rescue URI::InvalidURIError
+    false
+  end
+end

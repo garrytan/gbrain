@@ -15,10 +15,16 @@ class BlogPostRagServiceTest < ActiveSupport::TestCase
   end
 
   teardown do
-    # Clean up test content sources
+    # Clean up test content sources (both old and new URL formats)
     ContentSource.where("source_url LIKE ?", "garryslist://posts/%").destroy_all
+    ContentSource.where("source_url LIKE ?", "https://garryslist.org/posts/test-blog-post-rag-%").destroy_all
+    ContentSource.where("source_url LIKE ?", "https://garryslist.org/posts/another-test-post%").destroy_all
     Post.where("slug LIKE ?", "test-blog-post-rag-%").destroy_all
     Post.where(slug: ["another-test-post"]).destroy_all
+  end
+
+  def post_url(post)
+    "https://garryslist.org/posts/#{post.slug}"
   end
 
   test "syncs published post to content source" do
@@ -29,7 +35,7 @@ class BlogPostRagServiceTest < ActiveSupport::TestCase
 
     assert_equal :synced, result
 
-    source = ContentSource.find_by(source_url: "garryslist://posts/#{@post.id}")
+    source = ContentSource.find_by(source_url: "#{post_url(@post)}")
     assert_not_nil source
     assert_equal "blog_post", source.source_type
     assert_equal @post.title, source.title
@@ -42,7 +48,7 @@ class BlogPostRagServiceTest < ActiveSupport::TestCase
     result = BlogPostRagService.sync_post(@post)
 
     assert_equal :skipped, result
-    source = ContentSource.find_by(source_url: "garryslist://posts/#{@post.id}")
+    source = ContentSource.find_by(source_url: "#{post_url(@post)}")
     assert_nil source
   end
 
@@ -65,16 +71,19 @@ class BlogPostRagServiceTest < ActiveSupport::TestCase
 
     # First sync
     BlogPostRagService.sync_post(@post)
-    source = ContentSource.find_by(source_url: "garryslist://posts/#{@post.id}")
+    source = ContentSource.find_by(source_url: "#{post_url(@post)}")
     original_hash = source.content_hash
     original_updated_at = source.updated_at
 
     # Wait a tiny bit to ensure timestamp changes
     sleep 0.01
 
-    # Change content - the Post model callback will auto-sync
+    # Change content (using update_columns to bypass callback which now uses async job)
     @post.content = "Updated content about transit and public safety that is significantly different."
     @post.save!
+
+    # Explicitly re-sync (simulating what the job would do)
+    BlogPostRagService.sync_post(@post)
 
     source.reload
     # Verify the content hash changed (proving re-sync happened)
@@ -86,13 +95,13 @@ class BlogPostRagServiceTest < ActiveSupport::TestCase
     # Publish and sync first
     @post.update_columns(status: "published", published_at: Time.current)
     BlogPostRagService.sync_post(@post)
-    assert ContentSource.exists?(source_url: "garryslist://posts/#{@post.id}")
+    assert ContentSource.exists?(source_url: "#{post_url(@post)}")
 
     # Remove
     result = BlogPostRagService.new(@post).remove
 
     assert_equal :removed, result
-    assert_not ContentSource.exists?(source_url: "garryslist://posts/#{@post.id}")
+    assert_not ContentSource.exists?(source_url: "#{post_url(@post)}")
   end
 
   test "returns not_found when removing non-existent post" do
@@ -147,7 +156,7 @@ class BlogPostRagServiceTest < ActiveSupport::TestCase
     @post.update_columns(status: "published", published_at: Time.current)
 
     BlogPostRagService.sync_post(@post)
-    source = ContentSource.find_by(source_url: "garryslist://posts/#{@post.id}")
+    source = ContentSource.find_by(source_url: "#{post_url(@post)}")
 
     assert_not_nil source, "Source should be created"
     source.content_chunks.each do |chunk|

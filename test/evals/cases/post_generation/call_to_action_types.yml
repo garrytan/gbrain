@@ -1,0 +1,28 @@
+name: call_to_action_types
+description: |
+  Tests that call-to-action types are correctly matched to content.
+  - Applications/programs/fellowships should use "apply"
+  - Petitions/change.org should use "sign"
+  - Events/meetings should use "attend"
+
+# Create ephemeral bundle with application content
+content:
+  tweets:
+    - role: root
+      author_username: garrytan
+      raw_content: |
+        Excited to announce the SF AAPI Leadership & Mentorship Program!
+
+        This is an incredible opportunity for Asian Americans in SF who want to get involved in local politics.
+
+        Applications due February 27, 2026. Apply here: https://sfgov.org/aapi-leadership
+
+expectations:
+  - type: has_title
+
+  - type: has_tldr
+
+  # Must have a call to action
+  - type: call_to_action_type
+    expected: apply
+    not_expected: [sign, attend]

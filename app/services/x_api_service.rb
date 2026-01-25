@@ -13,6 +13,7 @@ class XApiService
     public_metrics
     referenced_tweets
     text
+    note_tweet
   ].freeze
 
   TWEET_EXPANSIONS = %w[
@@ -20,6 +21,7 @@ class XApiService
     referenced_tweets.id
     referenced_tweets.id.author_id
     attachments.media_keys
+    entities.mentions.username
   ].freeze
 
   USER_FIELDS = %w[
@@ -69,7 +71,8 @@ class XApiService
   # Full archive search (Pro tier) - fetch all tweets from a user within a date range
   # Returns tweets in reverse chronological order (newest first)
   # Handles pagination automatically, yielding batches of tweets
-  def search_user_tweets(username:, start_time: nil, end_time: nil, max_tweets: nil)
+  # Set include_retweets: true to include retweets (reposts)
+  def search_user_tweets(username:, start_time: nil, end_time: nil, max_tweets: nil, include_retweets: false)
     all_tweets = []
     next_token = nil
     batch_count = 0
@@ -80,7 +83,8 @@ class XApiService
 
       uri = URI("#{BASE_URL}/tweets/search/all")
 
-      query = "from:#{username} -is:retweet"
+      query = "from:#{username}"
+      query += " -is:retweet" unless include_retweets
 
       params = {
         "query" => query,
@@ -180,9 +184,12 @@ class XApiService
     enrich_tweet(tweet, includes)
   end
 
-  # Extract URLs from tweet entities
+  # Extract URLs from tweet entities (including note_tweet for long tweets)
   def extract_urls(tweet)
-    urls = tweet.dig("entities", "urls") || []
+    # For long tweets, URLs are in note_tweet.entities.urls
+    urls = tweet.dig("note_tweet", "entities", "urls") ||
+           tweet.dig("entities", "urls") ||
+           []
 
     urls.filter_map do |url|
       expanded_url = url["expanded_url"] || url["url"]
@@ -191,6 +198,11 @@ class XApiService
 
       expanded_url
     end
+  end
+
+  # Get full text from tweet (handles long tweets with note_tweet)
+  def full_text(tweet)
+    tweet.dig("note_tweet", "text") || tweet["text"]
   end
 
   # Extract URLs from tweet and all referenced tweets

@@ -179,10 +179,15 @@ class EvalRunner
 
   def get_response(user, conversation)
     cache_key = generate_cache_key
+    verbose = ENV["EVAL_VERBOSE"] == "1"
 
     if @cache_enabled && cached_response = read_cache(cache_key)
+      puts "  [CACHED]" if verbose
       return cached_response
     end
+
+    puts "\n  Running eval: #{@test_case['name']}" if verbose
+    puts "  User message: #{@test_case['user_message']}" if verbose
 
     # Run the actual chat responder
     service = ChatResponderService.new(
@@ -190,17 +195,30 @@ class EvalRunner
       user_message: @test_case["user_message"]
     )
 
-    # Capture tool calls during execution by wrapping handle_tool_calls
+    # Capture tool calls AND results during execution
     tool_calls = []
+    tool_results = []
     original_handle = ChatResponderService.instance_method(:handle_tool_calls)
 
-    # Monkey-patch to capture tool calls (restored after)
+    # Monkey-patch to capture tool calls and results (restored after)
     ChatResponderService.define_method(:handle_tool_calls) do |tool_uses|
       tool_uses = [tool_uses] unless tool_uses.is_a?(Array)
       tool_uses.each do |tool_use|
         tool_calls << { name: tool_use[:name], input: tool_use[:input] || {} }
+        if verbose
+          puts "  [TOOL CALL] #{tool_use[:name]}: #{tool_use[:input].to_s.truncate(100)}"
+        end
       end
-      original_handle.bind(self).call(tool_uses)
+      results = original_handle.bind(self).call(tool_uses)
+      # Capture results - handle_tool_calls returns array of {id:, name:, result:}
+      results.each_with_index do |r, i|
+        result_preview = r[:result].to_s.truncate(500) if r[:result]
+        tool_results << { tool: r[:name] || tool_calls[tool_calls.length - tool_uses.length + i][:name], result: result_preview }
+        if verbose
+          puts "  [TOOL RESULT] #{r[:name]}: #{result_preview&.truncate(300)}"
+        end
+      end if results.is_a?(Array)
+      results
     end
 
     begin
@@ -210,9 +228,14 @@ class EvalRunner
       ChatResponderService.define_method(:handle_tool_calls, original_handle)
     end
 
+    if verbose
+      puts "  [RESPONSE] #{result[:content].to_s.truncate(300)}"
+    end
+
     response_data = {
       content: result[:content],
       tool_calls: tool_calls,
+      tool_results: tool_results,
       metadata: result[:metadata]
     }
 

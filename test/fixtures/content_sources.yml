@@ -79,3 +79,33 @@ opposition_tweet:
   affinity_reasoning: "Anti-housing, anti-development stance"
   scored_at: <%= 5.days.ago %>
   metadata: <%= { tweet_id: "999888777", author_username: "oppositionuser", tweet_type: "original" }.to_json %>
+
+# Rich Embeds Test Fixtures
+# These have specific searchable content for eval testing
+
+la_fire_permits_tweet:
+  source_url: "https://x.com/RealWillONeill/status/1911772811082993842"
+  source_type: tweet
+  title: "Tweet by @RealWillONeill"
+  author: Will ONeill
+  raw_content: "Nearly 100 days after the fires in Los Angeles and it's going about how you'd expect from LA's leadership. Only four permits for homeowners to rebuild their properties had been issued by the City. Meanwhile Santa Ana fast-tracked permits and has issued over 200. Government dysfunction at its finest."
+  published_at: <%= 3.days.ago %>
+  organization: null
+  affinity_score: 80
+  affinity_reasoning: "Pro-reform, calling out government dysfunction"
+  scored_at: <%= 3.days.ago %>
+  metadata: <%= { tweet_id: "1911772811082993842", author_username: "RealWillONeill", tweet_type: "original" }.to_json %>
+
+growsf_police_article:
+  source_url: "https://growsf.org/news/sfpd-staffing-crisis"
+  source_type: growsf
+  title: "SFPD Staffing Crisis: Why San Francisco Needs More Police Officers"
+  author: GrowSF
+  raw_content: "San Francisco's police department is critically understaffed. SFPD is hundreds of officers below authorized strength, with retirements outpacing hiring. The result is longer 911 response times and less proactive policing. GrowSF supports hiring more police officers to meet the city's public safety needs. Communities like the Tenderloin and Bayview are hit hardest by the staffing shortage."
+  published_at: <%= 2.days.ago %>
+  organization: growsf
+  publication: growsf_pub
+  affinity_score: 90
+  affinity_reasoning: "Pro-public safety, aligned with GL positions"
+  scored_at: <%= 2.days.ago %>
+  metadata: <%= { ogImage: "https://growsf.org/images/sfpd-staffing.jpg" }.to_json %>
