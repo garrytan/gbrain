@@ -64,10 +64,16 @@ class MediaTextExtractor
     return skip(media, "not a photo") unless media.photo?
     return skip(media, "no file attached") unless media.file.attached?
 
-    # Download the image
-    image_data = media.file.download
+    # Download the image (resized if >5MB)
+    if media.needs_resize_for_ocr?
+      original_size = media.file.blob.byte_size
+      log "[OCR] Media #{media.id}: Resizing from #{(original_size / 1.megabyte.to_f).round(1)}MB for OCR..."
+    end
+
+    image_data, media_type = media.image_data_for_ocr
+    return skip(media, "could not get image data") unless image_data
+
     base64_image = Base64.strict_encode64(image_data)
-    media_type = media.file.content_type || "image/jpeg"
 
     # Call Claude Vision
     response = @client.messages.create(
@@ -88,16 +94,22 @@ class MediaTextExtractor
             {
               type: "text",
               text: <<~PROMPT
-                Extract ALL text visible in this image. Include:
-                - Headlines and titles
-                - Body text and paragraphs
-                - Captions and labels
-                - Text in screenshots, documents, or signs
-                - Any watermarks or attribution text
+                Analyze this image and return JSON with two fields:
 
-                If there is no text in the image, respond with exactly: [NO TEXT]
+                1. "visual_description": Detailed description of this image (3-6 sentences). Include:
+                   - Image type (photo, infographic, screenshot, chart, meme, political cartoon, etc.)
+                   - Visual layout, structure, and design choices
+                   - People shown (identify public figures if recognizable, describe others)
+                   - Objects, symbols, icons, and their arrangement
+                   - Colors, style, and visual tone
+                   - The apparent meaning, message, or argument being made
+                   - Political or social context if relevant
+                   - Any irony, satire, or subtext
 
-                Format the extracted text clearly, preserving paragraph structure where applicable.
+                2. "extracted_text": ALL text visible in the image. Include headlines, body text, captions, labels. Use newlines to preserve structure. If no text, use null.
+
+                Return ONLY valid JSON, no markdown:
+                {"visual_description": "...", "extracted_text": "..."}
               PROMPT
             }
           ]
@@ -105,26 +117,26 @@ class MediaTextExtractor
       ]
     )
 
-    extracted = response.content.first.text.strip
+    raw_response = response.content.first.text.strip
 
-    # Check if no text was found
-    if extracted == "[NO TEXT]" || extracted.blank?
-      media.update!(
-        extracted_text: nil,
-        ocr_completed_at: Time.current
-      )
-      @stats[:processed] += 1
-    else
-      media.update!(
-        extracted_text: extracted,
-        ocr_completed_at: Time.current
-      )
-      @stats[:processed] += 1
+    # Parse JSON response
+    parsed = parse_json_response(raw_response)
+    visual_desc = parsed[:visual_description]
+    extracted_text = parsed[:extracted_text]
+
+    media.update!(
+      visual_description: visual_desc,
+      extracted_text: extracted_text,
+      ocr_completed_at: Time.current
+    )
+    @stats[:processed] += 1
+
+    if extracted_text.present?
       @stats[:with_text] += 1
-      log "[OCR] Extracted #{extracted.length} chars from media #{media.id}"
-      log "[OCR] ---"
-      log "[OCR] #{extracted.gsub(/\n+/, ' ').truncate(500)}"
-      log "[OCR] ---"
+      log "[OCR] Media #{media.id}: #{visual_desc&.truncate(100)}"
+      log "[OCR]   Text: #{extracted_text.gsub(/\n+/, ' ').truncate(200)}"
+    else
+      log "[OCR] Media #{media.id}: #{visual_desc&.truncate(100)} (no text)"
     end
   rescue => e
     log "[OCR] Error processing media #{media.id}: #{e.message}"
@@ -136,6 +148,20 @@ class MediaTextExtractor
   def skip(media, reason)
     log "[OCR] Skipping media #{media.id}: #{reason}"
     @stats[:skipped] += 1
+  end
+
+  def parse_json_response(raw)
+    # Try to extract JSON from response (may have markdown wrapper)
+    json_str = raw.gsub(/\A```json\s*/, "").gsub(/\s*```\z/, "").strip
+    parsed = JSON.parse(json_str, symbolize_names: true)
+    {
+      visual_description: parsed[:visual_description],
+      extracted_text: parsed[:extracted_text]
+    }
+  rescue JSON::ParserError => e
+    log "[OCR] JSON parse failed, treating as raw text: #{e.message}"
+    # Fallback: treat entire response as extracted text (backwards compat)
+    { visual_description: nil, extracted_text: raw }
   end
 
   def format_duration(seconds)

@@ -3,7 +3,23 @@ class ContentMedia < ApplicationRecord
 
   belongs_to :content_source
 
-  has_one_attached :file, service: :amazon
+  # Deduplication: duplicates point to the original (which has the S3 file)
+  belongs_to :duplicate_of, class_name: "ContentMedia", optional: true
+  has_many :duplicates, class_name: "ContentMedia", foreign_key: :duplicate_of_id
+
+  # Video thumbnail: videos have a linked photo for their thumbnail
+  belongs_to :thumbnail, class_name: "ContentMedia", optional: true
+  has_one :thumbnail_for, class_name: "ContentMedia", foreign_key: :thumbnail_id
+
+  has_one_attached :file, service: :amazon do |attachable|
+    attachable.variant :large, resize_to_limit: [1200, 1200]
+    attachable.variant :medium, resize_to_limit: [800, 800]
+    attachable.variant :thumb, resize_to_limit: [300, 300]
+    attachable.variant :ocr, resize_to_limit: [1500, 1500]  # Ensures <5MB for Claude API
+  end
+
+  # Size threshold for resizing before OCR (Claude API limit)
+  MAX_OCR_FILE_SIZE = 5.megabytes
 
   before_validation :ensure_source_id
 
@@ -17,13 +33,24 @@ class ContentMedia < ApplicationRecord
   validates :media_type, presence: true
   validates :position, presence: true
 
-  default_scope { order(position: :asc) }
+  # Soft delete: exclude deleted records by default
+  default_scope { where(deleted_at: nil).order(position: :asc) }
 
   scope :photos, -> { where(media_type: :photo) }
   scope :videos, -> { where(media_type: [:video, :animated_gif, :youtube]) }
   scope :needs_ocr, -> { photos.where(ocr_completed_at: nil) }
   scope :needs_transcript, -> { videos.where(ocr_completed_at: nil) }
+
+  # Photos + videos with thumbnails (for featured image selection)
+  scope :with_displayable_image, -> {
+    where(media_type: :photo)
+      .or(where(media_type: [:video, :animated_gif]).where("metadata->>'preview_image_url' IS NOT NULL"))
+  }
   scope :with_extracted_text, -> { where.not(extracted_text: nil) }
+  scope :originals, -> { where(duplicate_of_id: nil) }
+  scope :duplicates_only, -> { where.not(duplicate_of_id: nil) }
+  scope :deleted, -> { unscoped.where.not(deleted_at: nil) }
+  scope :with_deleted, -> { unscoped }
 
   def ocr_completed?
     ocr_completed_at.present?
@@ -39,6 +66,30 @@ class ContentMedia < ApplicationRecord
 
   def video?
     media_type.in?(%w[video animated_gif youtube])
+  end
+
+  # Returns URL suitable for display (thumbnail for videos, original for photos)
+  def display_image_url
+    if video? && thumbnail.present?
+      thumbnail.display_image_url
+    elsif video? && metadata&.dig("preview_image_url")
+      # Fallback to metadata URL if thumbnail not yet downloaded
+      metadata["preview_image_url"]
+    elsif file&.attached?
+      s3_url
+    else
+      original_url
+    end
+  end
+
+  # Can this media be used as a featured image?
+  def displayable_as_image?
+    photo? || (video? && (thumbnail.present? || metadata&.dig("preview_image_url").present?))
+  end
+
+  # Get the ContentMedia to use for featured image (self for photos, thumbnail for videos)
+  def featured_image_media
+    video? && thumbnail.present? ? thumbnail : self
   end
 
   # S3 key using stable identifiers (not DB IDs)
@@ -59,6 +110,113 @@ class ContentMedia < ApplicationRecord
     when "video", "animated_gif" then "mp4"
     when "youtube" then nil  # No file stored for YouTube
     end
+  end
+
+  # Check if this is a duplicate (no file, points to original)
+  def duplicate?
+    duplicate_of_id.present?
+  end
+
+  # Get the original media (self if not a duplicate)
+  def original
+    duplicate_of || self
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Unified accessors (work for both originals and duplicates)
+  # ─────────────────────────────────────────────────────────
+
+  # Get the attached file (from original if this is a duplicate)
+  def attached_file
+    original.file
+  end
+
+  # Get the URL to access the file
+  def file_url
+    return nil unless attached_file.attached?
+    Rails.application.routes.url_helpers.rails_blob_url(attached_file, only_path: true)
+  end
+
+  # Get the public S3 URL (if using public bucket)
+  def s3_url
+    return nil unless original.s3_key.present?
+    "https://#{Rails.application.credentials.dig(:aws, :bucket)}.s3.amazonaws.com/#{original.s3_key}"
+  end
+
+  # Get media metadata (dimensions, alt_text, etc. from original)
+  def media_metadata
+    original.metadata || {}
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Image Variants (stored in S3)
+  # ─────────────────────────────────────────────────────────
+
+  # Get a processed variant URL (generates and stores in S3 if not already)
+  # Usage: content_media.variant_url(:large)
+  def variant_url(size = :large)
+    return nil unless photo? && attached_file.attached?
+    return nil unless size.in?([:large, :medium, :thumb, :ocr])
+
+    Rails.application.routes.url_helpers.rails_storage_proxy_url(
+      attached_file.variant(size).processed,
+      only_path: false
+    )
+  rescue ActiveStorage::InvariableError
+    # File type doesn't support variants (e.g., SVG)
+    s3_url
+  end
+
+  # Pre-process and store a variant in S3
+  # Returns the variant object
+  def process_variant!(size)
+    return nil unless photo? && attached_file.attached?
+    attached_file.variant(size).processed
+  end
+
+  # Check if file needs resizing for OCR (>5MB)
+  def needs_resize_for_ocr?
+    return false unless photo? && attached_file.attached?
+    attached_file.blob.byte_size > MAX_OCR_FILE_SIZE
+  end
+
+  # Get image data for OCR (resized if necessary)
+  # Returns [image_bytes, content_type]
+  def image_data_for_ocr
+    return nil unless photo? && attached_file.attached?
+
+    if needs_resize_for_ocr?
+      # Use the :ocr variant (2000px max)
+      variant = attached_file.variant(:ocr).processed
+      [variant.download, "image/jpeg"]
+    else
+      [attached_file.download, attached_file.content_type || "image/jpeg"]
+    end
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Soft Delete
+  # ─────────────────────────────────────────────────────────
+
+  def deleted?
+    deleted_at.present?
+  end
+
+  def soft_delete!
+    update!(deleted_at: Time.current)
+  end
+
+  def restore!
+    update!(deleted_at: nil)
+  end
+
+  # Override destroy to soft delete instead
+  def destroy
+    soft_delete!
+  end
+
+  def destroy!
+    soft_delete!
   end
 
   private

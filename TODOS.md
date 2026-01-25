@@ -11,10 +11,19 @@ Tracked tasks and future work for Garry's List.
 - [x] Import archive media to S3 (834 files)
 - [x] Article featured images (113 downloaded)
 - [x] Run OCR on all images (~675 photos)
+- [x] **Support >5MB images** - Auto-resize to 1500px max before OCR via ActiveStorage variants
+- [x] **Reduce aggressive OCR** - Only OCR tweet attachments + article og:image, skip article body images (mostly stock photos/headshots)
+- [x] **Smart image selection via LLM** - One LLM call per article to pick which images to download/OCR (photos, infographics, charts) based on URL, alt text, and content context
 - [ ] **Video transcription** - Use OpenAI Whisper API for 45 videos + 8 GIFs
 - [ ] **YouTube transcript fetching** - Extract transcripts from YouTube links in tweets
 - [ ] **PDF text extraction** - Extract text from linked PDFs
 - [ ] **Google Drive support** - Fetch and extract content from Google Drive links (Docs, Sheets, Slides)
+
+### XPost Pipeline
+- [ ] **Classifier: reduce "unknown" category** - Be more aggressive, require specific category or use "general civic/political" fallback
+- [ ] **Classifier: YIMBY recognition** - Recognize YIMBY-related content as housing policy
+- [ ] **X API: request all properties** - Add geo, lang, context_annotations, source, edit_history_tweet_ids, etc.
+- [ ] **Archive fallback for paywalled sites** - When Firecrawl fails on paywalled sites (NYTimes, WSJ, etc.), try archive.is or archive.org/web as fallback to get article content
 
 ## Future Work
 
