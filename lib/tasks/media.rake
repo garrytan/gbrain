@@ -7,26 +7,91 @@ namespace :media do
       exit 1
     end
 
+    # Setup logging - tee stdout to log file
+    log_path = Rails.root.join("log", "media_process_variants.log")
+    file = File.open(log_path, "w")
+    file.sync = true
+
+    original_stdout = $stdout
+    $stdout = Class.new do
+      def initialize(file, original)
+        @file = file
+        @original = original
+      end
+      def write(str)
+        @file.write(str)
+        @original.write(str)
+      end
+      def flush
+        @file.flush
+        @original.flush
+      end
+    end.new(file, original_stdout)
+
+    at_exit { $stdout = original_stdout; file.close }
+
+    log = ->(msg) {
+      puts "[#{Time.current.strftime('%Y-%m-%d %H:%M:%S')}] [ProcessVariants] #{msg}"
+    }
+
+    format_duration = ->(seconds) {
+      return "0s" if seconds <= 0
+      minutes = (seconds / 60).to_i
+      secs = (seconds % 60).to_i
+      minutes > 0 ? "#{minutes}m #{secs}s" : "#{secs}s"
+    }
+
     photos = ContentMedia.photos.originals.where.not(s3_key: nil)
     total = photos.count
-    puts "Processing :#{size} variant for #{total} photos..."
+
+    log.call "Starting :#{size} variant processing for #{total} photos"
+    log.call "Log file: #{log_path}"
+
+    # Get the variation digest for this size to check if already processed
+    variant_config = {
+      large: { resize_to_limit: [1200, 1200] },
+      medium: { resize_to_limit: [800, 800] },
+      thumb: { resize_to_limit: [300, 300] },
+      ocr: { resize_to_limit: [1500, 1500] }
+    }
+    target_digest = ActiveStorage::Variation.new(variant_config[size]).digest
 
     processed = 0
     failed = 0
+    skipped = 0
+    already_done = 0
+    start_time = Time.current
+
     photos.find_each.with_index do |media, idx|
       begin
-        media.process_variant!(size)
-        processed += 1
-        if (idx + 1) % 50 == 0
-          puts "  [#{idx + 1}/#{total}] Processed #{processed}, failed #{failed}"
+        # Idempotency: skip if variant already exists
+        if media.file.blob.variant_records.exists?(variation_digest: target_digest)
+          already_done += 1
+        else
+          media.process_variant!(size)
+          processed += 1
         end
+      rescue ActiveStorage::InvariableError
+        skipped += 1
       rescue => e
         failed += 1
-        puts "  ERROR media #{media.id}: #{e.message}"
+        log.call "ERROR media #{media.id}: #{e.message.truncate(80)}"
+      end
+
+      # Progress every 50 items or at end
+      if (idx + 1) % 50 == 0 || idx == total - 1
+        elapsed = Time.current - start_time
+        rate = (idx + 1) / elapsed
+        remaining = (total - idx - 1) / rate
+        pct = ((idx + 1) * 100.0 / total).round(1)
+        log.call "[#{idx + 1}/#{total}] (#{pct}%) ETA: #{format_duration.call(remaining)} - new: #{processed}, exist: #{already_done}, skip: #{skipped}, fail: #{failed}"
       end
     end
 
-    puts "\nDone! Processed: #{processed}, Failed: #{failed}"
+    elapsed = Time.current - start_time
+    log.call "Complete in #{format_duration.call(elapsed)}!"
+    log.call "  New: #{processed}, Already done: #{already_done}, Skipped (invariable): #{skipped}, Failed: #{failed}"
+    file.close
   end
 
   desc "Check images that would need resizing for OCR (>5MB)"
