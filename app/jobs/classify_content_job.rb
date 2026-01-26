@@ -1,13 +1,9 @@
+# DEPRECATED: Channel classification now happens during post generation (v0.12)
+# Kept for backward compatibility but does nothing
 class ClassifyContentJob < ApplicationJob
   queue_as :default
 
   def perform(content_bundle_id)
-    bundle = ContentBundle.find_by(id: content_bundle_id)
-    return unless bundle
-
-    # Only classify @garrytan content
-    return unless bundle.root_content_source&.metadata&.dig("author_username") == "garrytan"
-
-    ChannelClassificationService.new(verbose: false).classify_bundle(bundle)
+    Rails.logger.info "[ClassifyContentJob] Skipping - classification now happens during post generation"
   end
 end

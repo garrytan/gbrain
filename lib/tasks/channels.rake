@@ -28,11 +28,10 @@ namespace :channels do
     puts "Done! Generated embeddings for #{Channel.where.not(embedding: nil).count} channels."
   end
 
-  desc "Classify all unclassified @garrytan bundles"
+  desc "DEPRECATED: Channel classification now happens during post generation"
   task classify: :environment do
-    service = ChannelClassificationService.new(verbose: true)
-    stats = service.classify_all
-    puts "\nFinal stats: #{stats.inspect}"
+    puts "This task is deprecated. Channel classification now happens during post generation."
+    puts "To classify posts, regenerate them using bin/rails 'posts:regenerate[post_id]'"
   end
 
   desc "Show channel classification coverage stats"
@@ -86,70 +85,15 @@ namespace :channels do
     puts ""
   end
 
-  desc "Preview keyword matches for a channel"
+  desc "DEPRECATED: Keyword matching removed. Channels classified during post generation."
   task :preview, [:channel_name] => :environment do |_t, args|
-    channel_name = args[:channel_name]
-
-    unless channel_name
-      puts "Usage: bin/rails 'channels:preview[housing]'"
-      exit 1
-    end
-
-    channel = Channel.find_by(name: channel_name)
-    unless channel
-      puts "Channel not found: #{channel_name}"
-      puts "Available channels: #{Channel.pluck(:name).join(', ')}"
-      exit 1
-    end
-
-    puts "\n=== Preview: #{channel.display_name} ===\n"
-    puts "Keywords: #{channel.keywords.join(', ')}"
-    puts ""
-
-    # Find unclassified sources that would match
-    sources = ContentSource
-      .where(source_type: :tweet)
-      .where("metadata->>'author_username' = ?", "garrytan")
-      .where(classified_at: nil)
-      .limit(100)
-
-    matches = []
-    sources.find_each do |source|
-      text = source.raw_content.to_s.downcase
-      matching_keywords = channel.keywords.select { |kw| text.include?(kw.downcase) }
-
-      if matching_keywords.any?
-        matches << {
-          id: source.id,
-          text: source.raw_content.to_s.truncate(100),
-          keywords: matching_keywords
-        }
-      end
-    end
-
-    puts "Found #{matches.count} matches (from #{sources.count} unclassified):\n"
-    matches.first(20).each do |m|
-      puts "  [#{m[:id]}] #{m[:text]}"
-      puts "    Keywords: #{m[:keywords].join(', ')}"
-      puts ""
-    end
-
-    if matches.count > 20
-      puts "  ... and #{matches.count - 20} more"
-    end
+    puts "This task is deprecated. Keyword matching has been removed."
+    puts "Channel classification now happens during post generation via LLM."
   end
 
-  desc "Reclassify all content (resets classified_at)"
+  desc "DEPRECATED: Channel classification now happens during post generation"
   task reclassify: :environment do
-    puts "Resetting classification status..."
-    ContentSource
-      .where("metadata->>'author_username' = ?", "garrytan")
-      .update_all(classified_at: nil)
-
-    puts "Deleting existing classifications..."
-    ContentClassification.delete_all
-
-    puts "Running classification..."
-    Rake::Task["channels:classify"].invoke
+    puts "This task is deprecated. To reclassify content, regenerate the posts."
+    puts "Channel classification now happens during post generation via LLM."
   end
 end

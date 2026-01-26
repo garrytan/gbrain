@@ -1,22 +1,11 @@
+# DEPRECATED (v0.12): Channel classification for generated posts now happens during post generation.
+# Manual posts (without content_bundle) can have channels set manually in the admin interface.
 class ClassifyPostJob < ApplicationJob
   queue_as :default
 
   def perform(post_id)
-    post = Post.find(post_id)
-
-    # Skip if already classified
-    return if post.post_classifications.any?
-
-    # Build text from post fields
-    text = [post.title, post.tldr, post.body].compact.join("\n\n")
-
-    # Use class method to find matching channels
-    Channel.match_by_keywords(text).each do |channel|
-      post.post_classifications.create!(
-        channel: channel,
-        confidence: 1.0,
-        inherited: false
-      )
-    end
+    # No-op: Manual posts don't get auto-classified anymore.
+    # Generated posts get channels from the LLM during generation.
+    Rails.logger.info "[ClassifyPostJob] Skipping - manual posts should have channels set in admin"
   end
 end

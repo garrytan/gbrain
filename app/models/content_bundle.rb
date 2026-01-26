@@ -21,7 +21,7 @@ class ContentBundle < ApplicationRecord
 
   validates :bundle_type, presence: true
 
-  after_create_commit :queue_classification
+  # Channel classification now happens during post generation (v0.12)
   after_create_commit :queue_worthiness_evaluation, if: :from_garry?
 
   scope :feed_eligible, -> { where(feed_eligible: true) }
@@ -138,11 +138,6 @@ class ContentBundle < ApplicationRecord
 
   def from_garry?
     root_content_source&.metadata&.dig("author_username") == "garrytan"
-  end
-
-  def queue_classification
-    return unless from_garry?
-    ClassifyContentJob.perform_later(id)
   end
 
   def queue_worthiness_evaluation

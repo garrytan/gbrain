@@ -30,6 +30,16 @@ criminal_justice:
   is_active: true
   position: 3
 
+merit_excellence:
+  channel_type: issue
+  name: merit_excellence
+  display_name: "Merit & Excellence"
+  description: "American dream, meritocracy, educational excellence, standardized testing, gifted programs"
+  keywords: <%= ["sat", "meritocracy", "gifted"].to_json %>
+  metadata: <%= {}.to_json %>
+  is_active: true
+  position: 4
+
 uncategorized:
   channel_type: issue
   name: uncategorized

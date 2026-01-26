@@ -40,7 +40,8 @@ class PostGenerationService
           "body" => structured[:body],
           "call_to_action" => structured[:call_to_action],
           "related_links" => structured[:related_links],
-          "featured_image_index" => structured[:featured_image_index]
+          "featured_image_index" => structured[:featured_image_index],
+          "channels" => structured[:channels]
         },
         generation_status: :generated,
         generated_at: Time.current
@@ -52,8 +53,8 @@ class PostGenerationService
       # Attach featured image if selected
       attach_featured_image(post, structured[:featured_image_index])
 
-      # Inherit channel classifications from bundle
-      inherit_classifications(post)
+      # Save channel classifications from LLM response
+      save_channel_classifications(post, structured[:channels])
 
     rescue => e
       post.update!(generation_status: :failed)
@@ -120,9 +121,14 @@ class PostGenerationService
               },
               required: ["title", "url"]
             }
+          },
+          channels: {
+            type: "array",
+            description: "1-3 channel names this post belongs to. Use exact names from the provided list.",
+            items: { type: "string" }
           }
         },
-        required: ["title", "subtitle", "tldr", "body"]
+        required: ["title", "subtitle", "tldr", "body", "channels"]
       }
     }
   end
@@ -131,11 +137,16 @@ class PostGenerationService
     PostPromptBuilder.new(@bundle).build
   end
 
-  def inherit_classifications(post)
-    @bundle.content_classifications.find_each do |cc|
-      post.post_classifications.find_or_create_by!(channel: cc.channel) do |pc|
-        pc.confidence = cc.confidence
-        pc.inherited = true
+  def save_channel_classifications(post, channel_names)
+    return if channel_names.blank?
+
+    channel_names.each do |name|
+      channel = Channel.find_by(name: name)
+      next unless channel
+
+      post.post_classifications.find_or_create_by!(channel: channel) do |pc|
+        pc.confidence = 1.0
+        pc.inherited = false
       end
     end
   end

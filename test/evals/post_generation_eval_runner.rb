@@ -263,7 +263,14 @@ class PostGenerationEvalRunner
 
     expectations.each do |expectation|
       failure = evaluate_expectation(expectation, post, source_context)
-      failures.concat(Array(failure)) if failure
+      next unless failure
+
+      # evaluate_quality_check returns an array, others return a single hash
+      if failure.is_a?(Array)
+        failures.concat(failure)
+      else
+        failures << failure
+      end
     end
 
     failures
@@ -287,6 +294,8 @@ class PostGenerationEvalRunner
       evaluate_call_to_action_type(expectation, post)
     when "quality_check"
       evaluate_quality_check(expectation, post, source_context)
+    when "has_channels"
+      evaluate_has_channels(expectation, post)
     else
       { type: :unknown, error: "Unknown expectation type: #{expectation['type']}" }
     end
@@ -439,6 +448,44 @@ class PostGenerationEvalRunner
 
     if not_expected.include?(actual_type)
       return { type: :call_to_action_type, error: "CTA type '#{actual_type}' is not appropriate for this content" }
+    end
+
+    nil
+  end
+
+  def evaluate_has_channels(expectation, post)
+    # Get channels from post classifications (persisted) or structured_content (cached)
+    actual_channels = if post.persisted? && post.post_classifications.loaded?
+      post.post_classifications.map { |pc| pc.channel.name }
+    elsif post.persisted?
+      post.post_classifications.includes(:channel).map { |pc| pc.channel.name }
+    else
+      # Cached post - channels stored in structured_content
+      Array(post.structured_content&.dig("channels"))
+    end
+
+    # Check required channels (must be present)
+    if expectation["required"].present?
+      missing = expectation["required"] - actual_channels
+      if missing.any?
+        return { type: :has_channels, error: "Missing required channels: #{missing.join(', ')}. Got: #{actual_channels.join(', ')}" }
+      end
+    end
+
+    # Check expected_any (at least one must be present)
+    if expectation["expected_any"].present?
+      found = (expectation["expected_any"] & actual_channels).any?
+      unless found
+        return { type: :has_channels, error: "Expected at least one of: #{expectation['expected_any'].join(', ')}. Got: #{actual_channels.join(', ')}" }
+      end
+    end
+
+    # Check forbidden channels (must NOT be present)
+    if expectation["forbidden"].present?
+      found_forbidden = expectation["forbidden"] & actual_channels
+      if found_forbidden.any?
+        return { type: :has_channels, error: "Forbidden channels found: #{found_forbidden.join(', ')}" }
+      end
     end
 
     nil

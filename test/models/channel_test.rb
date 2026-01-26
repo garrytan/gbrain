@@ -83,38 +83,6 @@ class ChannelTest < ActiveSupport::TestCase
     assert_not_includes props, @housing
   end
 
-  # Keyword matching
-  test "match_by_keywords finds channels by keyword" do
-    text = "The new housing policy is very YIMBY"
-    matches = Channel.match_by_keywords(text)
-    assert_includes matches, @housing
-    assert_not_includes matches, @public_safety
-  end
-
-  test "match_by_keywords is case insensitive" do
-    text = "HOUSING development in SF"
-    matches = Channel.match_by_keywords(text)
-    assert_includes matches, @housing
-  end
-
-  test "match_by_keywords returns empty for blank text" do
-    assert_empty Channel.match_by_keywords(nil)
-    assert_empty Channel.match_by_keywords("")
-  end
-
-  test "match_by_keywords only searches active channels" do
-    text = "Something inactive here"
-    matches = Channel.match_by_keywords(text)
-    assert_not_includes matches, @inactive
-  end
-
-  test "match_by_keywords can match multiple channels" do
-    text = "The police need more housing units"
-    matches = Channel.match_by_keywords(text)
-    assert_includes matches, @housing
-    assert_includes matches, @public_safety
-  end
-
   # Type predicates
   test "issue? returns true for issue channels" do
     assert @housing.issue?

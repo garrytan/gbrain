@@ -18,12 +18,6 @@ class Channel < ApplicationRecord
   scope :propositions, -> { where(channel_type: "proposition") }
   scope :politicians, -> { where(channel_type: "politician") }
 
-  def self.match_by_keywords(text)
-    return [] if text.blank?
-    normalized = text.downcase
-    active.select { |ch| ch.keywords.any? { |kw| normalized.include?(kw.downcase) } }
-  end
-
   def issue?
     channel_type == "issue"
   end

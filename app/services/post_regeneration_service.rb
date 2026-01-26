@@ -25,7 +25,8 @@ class PostRegenerationService
         "body" => structured[:body],
         "call_to_action" => structured[:call_to_action],
         "related_links" => structured[:related_links],
-        "featured_image_index" => structured[:featured_image_index]
+        "featured_image_index" => structured[:featured_image_index],
+        "channels" => structured[:channels]
       },
       generation_status: :generated,
       generated_at: Time.current
@@ -36,6 +37,9 @@ class PostRegenerationService
 
     # Attach new featured image if selected
     attach_featured_image(structured[:featured_image_index])
+
+    # Update channel classifications (replace old ones)
+    update_channel_classifications(structured[:channels])
 
     @post
   rescue => e
@@ -99,9 +103,14 @@ class PostRegenerationService
               },
               required: ["title", "url"]
             }
+          },
+          channels: {
+            type: "array",
+            description: "1-3 channel names this post belongs to. Use exact names from the provided list.",
+            items: { type: "string" }
           }
         },
-        required: ["title", "subtitle", "tldr", "body"]
+        required: ["title", "subtitle", "tldr", "body", "channels"]
       }
     }
   end
@@ -156,5 +165,24 @@ class PostRegenerationService
     end
   rescue => e
     Rails.logger.warn("[PostRegeneration] Failed to attach featured image: #{e.message}")
+  end
+
+  def update_channel_classifications(channel_names)
+    return if channel_names.blank?
+
+    # Remove old classifications
+    @post.post_classifications.destroy_all
+
+    # Add new ones
+    channel_names.each do |name|
+      channel = Channel.find_by(name: name)
+      next unless channel
+
+      @post.post_classifications.create!(
+        channel: channel,
+        confidence: 1.0,
+        inherited: false
+      )
+    end
   end
 end

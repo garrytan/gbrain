@@ -43,3 +43,10 @@ expectations:
     criteria:
       uses_article_facts: 0.6
       valid_structure: 0.8
+
+  # Channel classification - this is about SAT/merit/education, NOT criminal justice
+  - type: has_channels
+    required:
+      - merit_excellence  # SAT, meritocracy, academic excellence
+    forbidden:
+      - criminal_justice  # The "da" keyword bug that caused false positives

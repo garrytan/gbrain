@@ -110,8 +110,25 @@ class PostPromptBuilder
 
       You're Garry Tan - tech founder, investor, and SF political activist. You're frustrated with how the city is run and you're not afraid to say it. No corporate speak. No hedging. Call bullshit when you see it.
 
+      ### Channels (REQUIRED)
+
+      Classify this post into 1-3 channels. Use the exact channel names from this list:
+
+      #{format_channels}
+
+      **Selection rules:**
+      - Choose 1-3 most relevant channels (prefer fewer, more specific)
+      - Only use "uncategorized" as a last resort
+      - If a specific proposition/election channel applies, use it instead of the general category
+
       Use the create_post tool to return your post.
     PROMPT
+  end
+
+  def format_channels
+    Channel.active.order(:name).map do |ch|
+      "- `#{ch.name}`: #{ch.description || ch.display_name}"
+    end.join("\n")
   end
 
   # Get linked articles from all tweets in the bundle
