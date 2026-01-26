@@ -11,6 +11,21 @@ class ContentBundleBuilder
   def build
     return nil unless feedable_source?
 
+    # For tweets in a thread, always use the thread root (first tweet) as bundle root
+    # This ensures consistent bundles regardless of which tweet is processed first
+    if root_source.tweet? && root_source.conversation_id.present?
+      thread_root = ContentSource.where(conversation_id: root_source.conversation_id)
+                                 .where(source_type: :tweet)
+                                 .order(thread_position: :asc)
+                                 .first
+
+      # If we found a thread root and it's not this source, build from that instead
+      if thread_root && thread_root.id != root_source.id && thread_root.thread_position == 1
+        Rails.logger.info "[ContentBundleBuilder] Redirecting to thread root #{thread_root.id} instead of #{root_source.id}"
+        return ContentBundleBuilder.new(thread_root).build
+      end
+    end
+
     # Check if bundle already exists with this source as root
     existing = ContentBundle.joins(:content_bundle_items)
       .where(content_bundle_items: { content_source_id: root_source.id, role: :root })

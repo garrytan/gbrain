@@ -149,7 +149,7 @@ class ContentBundleBuilderTest < ActiveSupport::TestCase
   end
 
   # Thread deduplication tests
-  test "returns nil for tweet already in another bundle as thread_item" do
+  test "returns existing bundle when building for thread reply after root bundled" do
     conv_id = "thread_dedup_conv"
 
     # Create root tweet and bundle it first
@@ -178,11 +178,12 @@ class ContentBundleBuilderTest < ActiveSupport::TestCase
     assert_not_nil root_bundle
     assert root_bundle.content_sources.include?(reply_tweet), "Reply should be in root's bundle"
 
-    # Now try to build a bundle for the reply - should return nil
+    # Now try to build a bundle for the reply - should return the existing root bundle
+    # (redirects to thread root, finds existing bundle)
     reply_builder = ContentBundleBuilder.new(reply_tweet)
     result = reply_builder.build
 
-    assert_nil result, "Should not create bundle for tweet already in another bundle"
+    assert_equal root_bundle.id, result.id, "Should return existing bundle for thread root"
   end
 
   test "returns nil for tweet already in another bundle as quoted content" do
@@ -215,5 +216,129 @@ class ContentBundleBuilderTest < ActiveSupport::TestCase
     result = original_builder.build
 
     assert_nil result, "Should not create bundle for tweet already in another bundle as quoted"
+  end
+
+  # Thread root always becomes bundle root
+  test "building bundle for non-root thread tweet redirects to thread root" do
+    conv_id = "redirect_conv"
+
+    # Create thread with tweet 1 (root) and tweet 2 (reply)
+    tweet1 = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/redirect1",
+      source_type: :tweet,
+      title: "Thread root",
+      raw_content: "First tweet in thread",
+      conversation_id: conv_id,
+      thread_position: 1,
+      metadata: { tweet_id: "redirect1", author_username: "garrytan" }
+    )
+
+    tweet2 = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/redirect2",
+      source_type: :tweet,
+      title: "Thread reply",
+      raw_content: "Second tweet in thread",
+      conversation_id: conv_id,
+      thread_position: 2,
+      metadata: { tweet_id: "redirect2", author_username: "garrytan" }
+    )
+
+    # Build bundle starting from tweet2 (NOT the thread root)
+    # Should redirect and create bundle with tweet1 as root
+    bundle = ContentBundleBuilder.new(tweet2).build
+
+    assert_not_nil bundle
+    assert_equal tweet1.id, bundle.root_content_source_id, "Thread root should be bundle root"
+    assert_equal :thread, bundle.bundle_type.to_sym
+
+    # Both tweets should be in the bundle
+    assert bundle.content_sources.include?(tweet1), "Thread root should be in bundle"
+    assert bundle.content_sources.include?(tweet2), "Thread reply should be in bundle"
+
+    # The root item should have role :root
+    root_item = bundle.content_bundle_items.find_by(content_source: tweet1)
+    assert_equal "root", root_item.role
+  end
+
+  test "building bundle for thread root works normally" do
+    conv_id = "normal_conv"
+
+    tweet1 = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/normal1",
+      source_type: :tweet,
+      title: "Thread root",
+      raw_content: "First tweet",
+      conversation_id: conv_id,
+      thread_position: 1,
+      metadata: { tweet_id: "normal1", author_username: "garrytan" }
+    )
+
+    tweet2 = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/normal2",
+      source_type: :tweet,
+      title: "Thread reply",
+      raw_content: "Second tweet",
+      conversation_id: conv_id,
+      thread_position: 2,
+      metadata: { tweet_id: "normal2", author_username: "garrytan" }
+    )
+
+    # Build bundle starting from tweet1 (the thread root)
+    bundle = ContentBundleBuilder.new(tweet1).build
+
+    assert_not_nil bundle
+    assert_equal tweet1.id, bundle.root_content_source_id
+    assert_equal :thread, bundle.bundle_type.to_sym
+  end
+
+  test "no duplicate bundles when thread tweets processed in any order" do
+    conv_id = "no_dup_conv"
+
+    # Create 3 tweets in a thread
+    tweet1 = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/nodup1",
+      source_type: :tweet,
+      title: "First",
+      raw_content: "First tweet",
+      conversation_id: conv_id,
+      thread_position: 1,
+      metadata: { tweet_id: "nodup1", author_username: "garrytan" }
+    )
+
+    tweet2 = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/nodup2",
+      source_type: :tweet,
+      title: "Second",
+      raw_content: "Second tweet",
+      conversation_id: conv_id,
+      thread_position: 2,
+      metadata: { tweet_id: "nodup2", author_username: "garrytan" }
+    )
+
+    tweet3 = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/nodup3",
+      source_type: :tweet,
+      title: "Third",
+      raw_content: "Third tweet",
+      conversation_id: conv_id,
+      thread_position: 3,
+      metadata: { tweet_id: "nodup3", author_username: "garrytan" }
+    )
+
+    # Process in reverse order (newest first, like X API returns)
+    bundle_from_3 = ContentBundleBuilder.new(tweet3).build
+    bundle_from_2 = ContentBundleBuilder.new(tweet2).build
+    bundle_from_1 = ContentBundleBuilder.new(tweet1).build
+
+    # All should return the same bundle
+    assert_equal bundle_from_3.id, bundle_from_2.id, "Should return same bundle"
+    assert_equal bundle_from_3.id, bundle_from_1.id, "Should return same bundle"
+
+    # Only one bundle should exist for this thread
+    bundle_count = ContentBundle.where(root_content_source_id: [tweet1.id, tweet2.id, tweet3.id]).count
+    assert_equal 1, bundle_count, "Should only create one bundle for the thread"
+
+    # Tweet 1 should be the root
+    assert_equal tweet1.id, bundle_from_3.root_content_source_id, "Thread root should be bundle root"
   end
 end
