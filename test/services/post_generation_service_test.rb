@@ -196,4 +196,189 @@ class PostGenerationServiceTest < ActiveSupport::TestCase
     assert_equal "A subtitle for the test post", parsed_response["subtitle"]
     assert_equal "This is the TL;DR summary.", parsed_response["tldr"]
   end
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # Slug generation tests
+  # ─────────────────────────────────────────────────────────────────────────────
+
+  test "unique_slug generates valid slug from normal title" do
+    service = PostGenerationService.new(nil)
+    slug = service.send(:unique_slug, "Hello World Post")
+
+    assert_match(/\A[a-z0-9-]+\z/, slug)
+    assert_equal "hello-world-post", slug
+  end
+
+  test "unique_slug converts uppercase to lowercase" do
+    service = PostGenerationService.new(nil)
+    slug = service.send(:unique_slug, "SHOUTING TITLE")
+
+    assert_equal "shouting-title", slug
+  end
+
+  test "unique_slug replaces underscores with hyphens" do
+    service = PostGenerationService.new(nil)
+    slug = service.send(:unique_slug, "test_with_underscores")
+
+    assert_equal "test-with-underscores", slug
+    assert_not_includes slug, "_"
+  end
+
+  test "unique_slug collapses multiple underscores" do
+    service = PostGenerationService.new(nil)
+    slug = service.send(:unique_slug, "test___multiple___underscores")
+
+    assert_equal "test-multiple-underscores", slug
+  end
+
+  test "unique_slug collapses multiple hyphens" do
+    service = PostGenerationService.new(nil)
+    slug = service.send(:unique_slug, "test---multiple---hyphens")
+
+    assert_equal "test-multiple-hyphens", slug
+  end
+
+  test "unique_slug removes leading and trailing hyphens" do
+    service = PostGenerationService.new(nil)
+    slug = service.send(:unique_slug, "---test-title---")
+
+    assert_equal "test-title", slug
+  end
+
+  test "unique_slug handles em dashes" do
+    service = PostGenerationService.new(nil)
+    slug = service.send(:unique_slug, "Test — With Em Dash")
+
+    assert_match(/\A[a-z0-9-]+\z/, slug)
+    assert_equal "test-with-em-dash", slug
+  end
+
+  test "unique_slug handles en dashes" do
+    service = PostGenerationService.new(nil)
+    slug = service.send(:unique_slug, "Test – With En Dash")
+
+    assert_match(/\A[a-z0-9-]+\z/, slug)
+    assert_equal "test-with-en-dash", slug
+  end
+
+  test "unique_slug handles curly quotes" do
+    service = PostGenerationService.new(nil)
+    slug = service.send(:unique_slug, "Test \u201CCurly Quotes\u201D")
+
+    assert_match(/\A[a-z0-9-]+\z/, slug)
+    assert_equal "test-curly-quotes", slug
+  end
+
+  test "unique_slug handles curly apostrophes" do
+    service = PostGenerationService.new(nil)
+    slug = service.send(:unique_slug, "California\u2019s Tax Problem")
+
+    assert_match(/\A[a-z0-9-]+\z/, slug)
+    assert_equal "california-s-tax-problem", slug
+  end
+
+  test "unique_slug removes dots" do
+    service = PostGenerationService.new(nil)
+    slug = service.send(:unique_slug, "Test...With...Dots")
+
+    assert_match(/\A[a-z0-9-]+\z/, slug)
+    assert_not_includes slug, "."
+  end
+
+  test "unique_slug removes tildes" do
+    service = PostGenerationService.new(nil)
+    slug = service.send(:unique_slug, "Test~With~Tildes")
+
+    assert_match(/\A[a-z0-9-]+\z/, slug)
+    assert_not_includes slug, "~"
+  end
+
+  test "unique_slug falls back to UUID for empty title" do
+    service = PostGenerationService.new(nil)
+    slug = service.send(:unique_slug, "")
+
+    assert_match(/\A[a-z0-9-]+\z/, slug)
+    assert_match(/\Apost-[a-f0-9-]+\z/, slug)
+  end
+
+  test "unique_slug falls back to UUID for whitespace-only title" do
+    service = PostGenerationService.new(nil)
+    slug = service.send(:unique_slug, "   ")
+
+    assert_match(/\A[a-z0-9-]+\z/, slug)
+    assert_match(/\Apost-[a-f0-9-]+\z/, slug)
+  end
+
+  test "unique_slug falls back to UUID for nil title" do
+    service = PostGenerationService.new(nil)
+    slug = service.send(:unique_slug, nil)
+
+    assert_match(/\A[a-z0-9-]+\z/, slug)
+    assert_match(/\Apost-[a-f0-9-]+\z/, slug)
+  end
+
+  test "unique_slug falls back to UUID for non-ASCII title" do
+    service = PostGenerationService.new(nil)
+    slug = service.send(:unique_slug, "Привет мир")  # Russian "Hello world"
+
+    assert_match(/\A[a-z0-9-]+\z/, slug)
+    assert_match(/\Apost-[a-f0-9-]+\z/, slug)
+  end
+
+  test "unique_slug falls back to UUID for only-hyphens title" do
+    service = PostGenerationService.new(nil)
+    slug = service.send(:unique_slug, "---")
+
+    assert_match(/\A[a-z0-9-]+\z/, slug)
+    assert_match(/\Apost-[a-f0-9-]+\z/, slug)
+  end
+
+  test "unique_slug falls back to UUID for only-underscores title" do
+    service = PostGenerationService.new(nil)
+    slug = service.send(:unique_slug, "___")
+
+    assert_match(/\A[a-z0-9-]+\z/, slug)
+    assert_match(/\Apost-[a-f0-9-]+\z/, slug)
+  end
+
+  test "unique_slug handles mixed special characters" do
+    service = PostGenerationService.new(nil)
+    slug = service.send(:unique_slug, "SF\u2019s \u201CCEO Tax\u201D \u2014 Will It Kill Startups?")
+
+    assert_match(/\A[a-z0-9-]+\z/, slug)
+    # Should produce something like "sf-s-ceo-tax-will-it-kill-startups"
+  end
+
+  test "unique_slug adds suffix for duplicate slugs" do
+    # Create existing post with the slug
+    author = User.create!(email_address: "slug-test@example.com", password: "password123")
+    Post.create!(
+      title: "Test Title",
+      slug: "test-title",
+      status: :draft,
+      author: author
+    )
+
+    service = PostGenerationService.new(nil)
+    slug = service.send(:unique_slug, "Test Title")
+
+    assert_match(/\A[a-z0-9-]+\z/, slug)
+    assert_match(/\Atest-title-[a-f0-9]+\z/, slug)
+    assert_not_equal "test-title", slug
+  end
+
+  test "unique_slug with force_unique always adds suffix" do
+    service = PostGenerationService.new(nil)
+    slug = service.send(:unique_slug, "Unique Title", force_unique: true)
+
+    assert_match(/\A[a-z0-9-]+\z/, slug)
+    assert_match(/\Aunique-title-[a-f0-9]+\z/, slug)
+  end
+
+  test "unique_slug preserves numbers in title" do
+    service = PostGenerationService.new(nil)
+    slug = service.send(:unique_slug, "Top 10 Things About 2026")
+
+    assert_equal "top-10-things-about-2026", slug
+  end
 end
