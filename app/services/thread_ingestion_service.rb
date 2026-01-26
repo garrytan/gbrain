@@ -431,7 +431,7 @@ class ThreadIngestionService
         )
       )
 
-      log "      [URL] CREATED: #{linked_source.title&.truncate(40) || 'untitled'} (#{article_data[:content].length} chars)"
+      log "      [URL] CREATED [ContentSource:#{linked_source.id}]: #{linked_source.title&.truncate(40) || 'untitled'} (#{article_data[:content].length} chars)"
 
       ContentIngestionService.new(linked_source).ingest
 
@@ -539,6 +539,8 @@ class ThreadIngestionService
       }
     )
 
+    log "    [ContentSource:#{tweet_source.id}] Created tweet @#{author_username}"
+
     # Cache to XPost
     XPost.retrieve_from_data(tweet_data)
 
@@ -568,6 +570,7 @@ class ThreadIngestionService
       .first
 
     if existing
+      log "  [ContentBundle:#{existing.id}] Found existing"
       @created_bundle = existing
       return existing
     end
@@ -580,6 +583,9 @@ class ThreadIngestionService
       primary_author: root_source.metadata&.dig("author_username"),
       published_at: root_source.published_at
     )
+
+    log "  [ContentBundle:#{@created_bundle.id}] Created (#{bundle_type})"
+    @created_bundle
   end
 
   def add_to_bundle(bundle, source, role)

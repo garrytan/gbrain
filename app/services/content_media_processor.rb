@@ -459,7 +459,7 @@ class ContentMediaProcessor
       # Check if we already have this exact content
       existing = ContentMedia.where.not(id: content_media.id).find_by(content_hash: content_hash)
       if existing
-        log "  DUPLICATE of media #{existing.id} (hash match)"
+        log "  [ContentMedia:#{content_media.id}] DUPLICATE of [ContentMedia:#{existing.id}] (hash match)"
         # Update to reference the original, copy OCR text
         content_media.update!(
           metadata: metadata.merge("deduplicated" => true),
@@ -488,10 +488,10 @@ class ContentMediaProcessor
         processing_status: :downloaded
       )
 
-      log "  Saved as #{s3_key}"
+      log "  [ContentMedia:#{content_media.id}] Saved as #{s3_key}"
       content_media
     rescue => e
-      log "  ERROR: #{e.message}"
+      log "  [ContentMedia:#{content_media&.id}] ERROR: #{e.message}"
       Rails.logger.error "[MediaProcessor] Failed to download media for #{source.id}: #{e.message}"
       content_media.mark_error!(e.message)
       nil
@@ -537,7 +537,7 @@ class ContentMediaProcessor
       next unless media.file.attached?
       next if media.duplicate_of_id.present?  # Skip duplicates - text copied from original
 
-      log "Running OCR on media #{media.id}"
+      log "[ContentMedia:#{media.id}] Running OCR..."
       begin
         media.mark_processing_ocr!
         MediaTextExtractor.new(verbose: verbose).extract_text(media)

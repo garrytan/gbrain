@@ -328,7 +328,7 @@ namespace :x do
           eta = "ETA: calculating..."
         end
 
-        log.call "[#{i + 1}/#{to_ingest_count}] (#{pct}%) #{eta}#{tweet_status}"
+        log.call "[#{i + 1}/#{to_ingest_count}] (#{pct}%) #{eta} [XPost:#{xpost.id}]#{tweet_status}"
         log.call "  [#{tweet_date}] #{tweet_preview}"
 
         begin
