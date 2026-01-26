@@ -129,13 +129,16 @@ bin/rails server
 - Example: `twitter_archive:*` rake tasks are in `lib/tasks/twitter_archive.rake` but documented in `data_science/garrys_tweets/README.md`
 
 ### Seed Files & Embeddings
-- **Tweet seeds** are in `db/seeds/garrytan_tweets/` (sources + bundles committed, ~5MB)
-- **Embeddings (content_chunks.json)** are NOT committed (121MB) - gitignored
-- **On new deployments**, load seeds then regenerate ALL embeddings:
+- **Gold standard seeds** export/import via `bin/rails seeds:export` and `seeds:import`
+- **Exports to `db/seeds/*.json`**: XAccounts, XPosts, ContentSources, ContentMedia, Channels, ContentBundles, ContentBundleItems, TweetLinks, Posts, Classifications
+- **Embeddings (ContentChunks)** are NOT exported - regenerate after import
+- **On new deployments**:
   ```bash
-  bin/rails runner "load 'db/seeds/garrytan_tweets.rb'"
+  bin/rails db:create db:migrate db:seed  # Standard setup
+  bin/rails seeds:import                  # Import gold standard data
   bin/rails runner "ContentSource.find_each { |s| ContentIngestionService.new(s).ingest if s.content_chunks.empty? }"
   ```
+- **Legacy tweet seeds** in `db/seeds/garrytan_tweets/` (deprecated, use seeds:export/import instead)
 
 ## Verification Flow
 

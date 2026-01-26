@@ -114,7 +114,8 @@ bin/rails x:list                        # List accounts with status
 bin/rails x:test                        # Test X API connection
 bin/rails x:stats                       # Show XPost cache statistics
 bin/rails x:cron                        # Trigger incremental sync (what hourly job runs)
-bin/rails 'x:debug[2026-01-01]'         # Full pipeline with verbose logging
+bin/rails 'x:debug[2026-01-01]'         # Full pipeline from date to present
+bin/rails 'x:debug[2026-01-01,2026-01-15]'  # Date range (start,end)
 bin/rails 'x:fetch[2026-01-01]'         # Fetch tweets only (no classify/ingest)
 bin/rails x:classify                    # Classify pending tweets only
 bin/rails x:reclassify                  # Re-classify ALL tweets (clears previous results)
@@ -125,19 +126,30 @@ bin/rails x:reclassify                  # Re-classify ALL tweets (clears previou
 # Skip X API fetch, use cached XPosts
 skip_fetch=true bin/rails 'x:debug[2026-01-01]'
 
+# Skip video transcription (Stage 3.5) - do it later
+skip_transcribe=true bin/rails 'x:debug[2026-01-01]'
+
 # Full reingest - delete processed data and re-create from scratch
 # Only affects tweets >= since_date (preserves archive)
 full_reingest=true bin/rails 'x:debug[2026-01-01]'
 
 # Combine flags
-skip_fetch=true full_reingest=true bin/rails 'x:debug[2026-01-01]'
+skip_fetch=true skip_transcribe=true bin/rails 'x:debug[2026-01-01]'
 ```
+
+**Pipeline stages**:
+1. **Fetch** - Get tweets from X API
+2. **Classify** - 3-state classification (worthy/not_worthy/unclear)
+3. **Ingest** - Download media, crawl URLs, create bundles
+4. **Transcribe** - Video transcription via Whisper API (Stage 3.5)
+5. **Generate** - Evaluate worthiness, create draft posts
 
 **Pipeline features**:
 - XPost cache layer (never fetch same tweet twice)
 - Batch classification (15 tweets per LLM call)
-- Politics filter (only imports civic/political content)
+- 3-state filter: worthy, not_worthy, unclear (ingests worthy + unclear)
 - Media download + OCR
+- Video transcription (Whisper API)
 - Rate limit handling (1 req/sec, auto-retry on 429)
 
 ### Publications Sync
@@ -205,6 +217,59 @@ bin/rails twitter_archive:run_ocr           # Extract text from all images
 ```bash
 bin/rails db:seed                    # Load all seeds
 bin/rails db:reset                   # Drop, create, migrate, seed
+```
+
+### Gold Standard Seeds (Export/Import)
+
+Export and import all content for reproducible deployments. Includes all objects needed for PostGeneration.
+
+```bash
+# Export current database to db/seeds/*.json
+bin/rails seeds:export
+
+# Import from db/seeds/*.json
+bin/rails seeds:import
+
+# Show seed file sizes
+bin/rails seeds:stats
+```
+
+**What's exported:**
+- XAccounts, XPosts (raw tweet data)
+- ContentSources (with parent relationships for threads/quotes)
+- ContentMedia (with s3_key, extracted_text, visual_description)
+- Channels, ContentBundles, ContentBundleItems
+- TweetLinks (tweet → article relationships)
+- Posts, PostClassifications, ContentClassifications
+
+**What's NOT exported (regenerate after import):**
+- ContentChunks (embeddings) - regenerate with:
+  ```bash
+  bin/rails runner "ContentSource.find_each { |s| ContentIngestionService.new(s).ingest if s.content_chunks.empty? }"
+  ```
+
+**Typical workflow for new deployment:**
+```bash
+bin/rails db:create db:migrate db:seed  # Standard setup
+bin/rails seeds:import                  # Import gold standard data
+# Then regenerate embeddings (takes time, calls OpenAI)
+```
+
+### Video Transcription
+
+```bash
+bin/rails transcription:stats          # Estimate cost before running
+bin/rails transcription:list           # Show videos needing transcription
+bin/rails transcription:all            # Batch transcribe all videos
+bin/rails 'transcription:one[ID]'      # Single video for testing
+```
+
+### S3 / CloudFront
+
+```bash
+bin/rails s3:stats                     # Storage statistics
+bin/rails s3:verify                    # Test CloudFront configuration
+bin/rails s3:sync                      # Instructions for bucket migration
 ```
 
 ## Environment Variables
