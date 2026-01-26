@@ -589,22 +589,43 @@ Example:
 [2026-01-24 21:17:23] [OCR] [42/914] (4.6%) ETA: 118m 25s - Extracted 623 chars from media 735
 ```
 
-**Rake Task File Logging:**
+**Rake Task Logging (CRITICAL - capture everything):**
 - Log to `log/<task_name>.log` (gitignored, overwrites each run)
-- Write to both stdout AND file for visibility
+- **MUST capture stdout AND stderr** - errors often go to stderr and get lost
 - Use `file.sync = true` for auto-flush (no buffering)
-- Example pattern:
-```ruby
-log_file = Rails.root.join("log", "x_debug.log")
-file = File.open(log_file, "w")
-file.sync = true
+- **MUST have top-level begin/rescue** to catch and log fatal errors with backtrace
+- Inner rescue blocks should log `e.class`, `e.message`, AND first 3 backtrace lines
 
-log = ->(msg) {
-  line = "[#{Time.current.strftime('%H:%M:%S')}] #{msg}"
-  puts line
-  $stdout.flush
-  file.puts line
-}
+**Standard pattern for all rake tasks:**
+```ruby
+task :my_task => :environment do
+  log_file = Rails.root.join("log", "my_task.log")
+  file = File.open(log_file, "w")
+  file.sync = true
+
+  # Tee stdout AND stderr to file
+  original_stdout, original_stderr = $stdout, $stderr
+  tee = ->(file, original, prefix = nil) {
+    Class.new {
+      define_method(:initialize) { |f, o, p| @file, @original, @prefix = f, o, p }
+      define_method(:write) { |s| @file.write(@prefix ? "#{@prefix}#{s}" : s); @original.write(s) }
+      define_method(:flush) { @file.flush; @original.flush }
+    }.new(file, original, prefix)
+  }
+  $stdout = tee.call(file, original_stdout)
+  $stderr = tee.call(file, original_stderr, "[STDERR] ")
+  at_exit { $stdout = original_stdout; $stderr = original_stderr; file.close }
+
+  log = ->(msg) { puts "[#{Time.current.strftime('%H:%M:%S')}] #{msg}" }
+
+  begin
+    # ... task body ...
+  rescue => e
+    log.call "FATAL: #{e.class}: #{e.message}"
+    log.call e.backtrace.first(15).join("\n")
+    raise
+  end
+end
 ```
 
 **X Rake Tasks:**

@@ -34,24 +34,31 @@ namespace :x do
     file = File.open(log_file, "w")
     file.sync = true
 
-    # Tee: write to both original stdout and file
+    # Tee: write to both original stdout/stderr and file
     original_stdout = $stdout
-    $stdout = Class.new do
-      def initialize(file, original)
+    original_stderr = $stderr
+
+    tee_class = Class.new do
+      def initialize(file, original, prefix = nil)
         @file = file
         @original = original
+        @prefix = prefix
       end
       def write(str)
-        @file.write(str)
+        output = @prefix ? "#{@prefix}#{str}" : str
+        @file.write(output)
         @original.write(str)
       end
       def flush
         @file.flush
         @original.flush
       end
-    end.new(file, original_stdout)
+    end
 
-    at_exit { $stdout = original_stdout; file.close }
+    $stdout = tee_class.new(file, original_stdout)
+    $stderr = tee_class.new(file, original_stderr, "[STDERR] ")
+
+    at_exit { $stdout = original_stdout; $stderr = original_stderr; file.close }
 
     log = ->(msg) {
       puts "[#{Time.current.strftime('%H:%M:%S')}] #{msg}"
@@ -59,6 +66,7 @@ namespace :x do
 
     log.call "Log file: #{log_file}"
 
+    begin  # Top-level error handling
     log.call "=" * 70
     log.call "DEBUG PIPELINE: @garrytan"
     log.call "Date range: #{since_date} → #{until_date}"
@@ -340,7 +348,8 @@ namespace :x do
 
           log.call "  → Bundle: #{bundle&.id || 'none'} (#{elapsed.round(1)}s)"
         rescue => e
-          log.call "  → ERROR: #{e.message}"
+          log.call "  → ERROR: #{e.class}: #{e.message}"
+          log.call "    #{e.backtrace.first(3).join("\n    ")}"
         end
 
         log.call ""
@@ -452,7 +461,8 @@ namespace :x do
           end
         rescue => e
           post_stats[:errors] += 1
-          log.call "  → ERROR: #{e.message}"
+          log.call "  → ERROR: #{e.class}: #{e.message}"
+          log.call "    #{e.backtrace.first(3).join("\n    ")}"
         end
       end
 
@@ -482,6 +492,19 @@ namespace :x do
     log.call "Draft posts pending review: #{Post.where(status: 'pending_review').count}"
     log.call ""
     log.call "Done. Log saved to: #{log_file}"
+
+    rescue => e
+      log.call ""
+      log.call "!" * 70
+      log.call "FATAL ERROR: #{e.class}: #{e.message}"
+      log.call "!" * 70
+      log.call ""
+      log.call "Backtrace:"
+      e.backtrace.first(20).each { |line| log.call "  #{line}" }
+      log.call ""
+      log.call "Task aborted. Check log at: #{log_file}"
+      raise  # Re-raise so exit code is non-zero
+    end
   end
 
   # ============================================================
@@ -625,6 +648,7 @@ namespace :x do
     log.call "Log file: #{log_file}"
     log.call "Re-evaluating bundles before #{before_date} (worthiness only, no posts)"
 
+    begin
     bundles = ContentBundle
       .joins(:root_content_source)
       .where("content_sources.published_at < ?", before_date.beginning_of_day)
@@ -657,13 +681,22 @@ namespace :x do
         end
       rescue => e
         stats[:errors] += 1
-        log.call "  → ERROR: #{e.message.truncate(50)}"
+        log.call "  → ERROR: #{e.class}: #{e.message}"
+        log.call "    #{e.backtrace.first(3).join("\n    ")}"
       end
     end
 
     log.call ""
     log.call "Done! Worthy: #{stats[:worthy]}, Not worthy: #{stats[:not_worthy]}, Errors: #{stats[:errors]}"
-    file.close
+
+    rescue => e
+      log.call ""
+      log.call "FATAL ERROR: #{e.class}: #{e.message}"
+      log.call e.backtrace.first(10).join("\n")
+      raise
+    ensure
+      file.close
+    end
   end
 
   desc "Test X API"
