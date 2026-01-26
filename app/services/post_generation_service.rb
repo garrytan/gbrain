@@ -38,7 +38,8 @@ class PostGenerationService
           "tldr" => structured[:tldr],
           "body" => structured[:body],
           "call_to_action" => structured[:call_to_action],
-          "related_links" => structured[:related_links]
+          "related_links" => structured[:related_links],
+          "featured_image_index" => structured[:featured_image_index]
         },
         generation_status: :generated,
         generated_at: Time.current

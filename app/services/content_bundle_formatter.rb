@@ -46,8 +46,9 @@ class ContentBundleFormatter
 
     # Images from tweets in the bundle
     bundle.content_sources.each do |source|
-      # Photos
-      source.content_media.photos.each do |img|
+      # Photos (excluding video thumbnails - they're added via videos below)
+      # Use COALESCE to handle NULL metadata properly
+      source.content_media.photos.where("COALESCE(metadata->>'source', '') != ?", "video_thumbnail").each do |img|
         images << img
       end
 
@@ -58,7 +59,8 @@ class ContentBundleFormatter
 
       # Images from linked articles (og:images)
       source.linked_articles.each do |article|
-        article.content_media.photos.each do |img|
+        # Use COALESCE to handle NULL metadata properly
+        article.content_media.photos.where("COALESCE(metadata->>'source', '') != ?", "video_thumbnail").each do |img|
           images << img
         end
 
@@ -69,7 +71,8 @@ class ContentBundleFormatter
       end
     end
 
-    images
+    # Deduplicate by URL (same image can appear in multiple sources)
+    images.uniq(&:original_url)
   end
 
   private

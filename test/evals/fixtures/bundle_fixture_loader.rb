@@ -54,10 +54,10 @@ class BundleFixtureLoader
       # Handle both formats: articles in content_sources with role "linked_article"
       # OR articles in a separate "linked_articles" array
       create_linked_articles_from_sources(sources, bundle)
-      create_linked_articles_from_array(sources, bundle)
+      linked_articles = create_linked_articles_from_array(sources, bundle)
 
       # Create images (content_media) - pass all sources for flexible targeting
-      create_images(sources)
+      create_images(sources, linked_articles)
 
       bundle
     end
@@ -111,7 +111,6 @@ class BundleFixtureLoader
   def create_linked_articles_from_sources(sources, bundle)
     # Find or create XAccount for garrytan
     x_account = XAccount.find_or_create_by!(username: "garrytan") do |xa|
-      xa.x_id = "11768582"
       xa.display_name = "Garry Tan"
     end
 
@@ -143,15 +142,16 @@ class BundleFixtureLoader
   end
 
   # Handle "linked_articles" array format (bundle_1069 style)
+  # Returns array of article ContentSources for image mapping
   def create_linked_articles_from_array(sources, bundle)
-    return unless @data["linked_articles"].is_a?(Array)
+    return [] unless @data["linked_articles"].is_a?(Array)
 
     x_account = XAccount.find_or_create_by!(username: "garrytan") do |xa|
-      xa.x_id = "11768582"
       xa.display_name = "Garry Tan"
     end
 
     root_tweet = sources.find { |s| s[:role] == "root" }&.dig(:source)
+    articles = []
 
     @data["linked_articles"].each do |article_data|
       # Create the article ContentSource
@@ -178,16 +178,23 @@ class BundleFixtureLoader
         role: :linked_article,
         position: bundle.content_bundle_items.count
       )
+
+      articles << article
     end
+
+    articles
   end
 
-  def create_images(sources)
+  def create_images(sources, linked_articles = [])
     (@data["images"] || []).each_with_index do |image_data, index|
       # Determine which content source the image belongs to
       source = if image_data["content_source_index"].present?
         # Reference by index in the content_sources array
         source_data = @data["content_sources"][image_data["content_source_index"]]
         sources.find { |s| s[:source].source_url == source_data["source_url"] }&.dig(:source)
+      elsif image_data["linked_article_index"].present?
+        # Reference by index in the linked_articles array
+        linked_articles[image_data["linked_article_index"]]
       else
         # Default to root source
         sources.find { |s| s[:role] == "root" }&.dig(:source)
@@ -195,13 +202,20 @@ class BundleFixtureLoader
 
       next unless source
 
+      # Build metadata with dimensions if provided
+      metadata = image_data["metadata"] || {}
+      if image_data["width"] && image_data["height"]
+        metadata["width"] = image_data["width"]
+        metadata["height"] = image_data["height"]
+      end
+
       ContentMedia.create!(
         content_source: source,
         media_type: image_data["media_type"],
         original_url: image_data["original_url"],
         extracted_text: image_data["extracted_text"],
         visual_description: image_data["visual_description"],
-        metadata: image_data["metadata"] || {},
+        metadata: metadata,
         position: index,
         processing_status: :complete
       )

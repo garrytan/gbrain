@@ -1,0 +1,45 @@
+name: featured_image_selection
+description: |
+  Tests that the post generator selects an appropriate featured image.
+
+  The formatter processes images in this order (based on bundle item order):
+  - Index 0: SAT answer sheet from CalMatters (2124x1411, LARGE) - IDEAL CHOICE
+  - Index 1: Student at whiteboard from EdSource (1024x685, LARGE) - ACCEPTABLE
+  - Index 2: Legal document from PublicCounsel (2560x1067, wide aspect ratio)
+  - Indices 3-10: Video call screenshots from tweets (1200x675, medium resolution)
+
+  The SAT answer sheet (index 0) is the best choice because:
+  1. Highest resolution (2124x1411) = LARGE editorial photo
+  2. Iconic visual that directly represents SAT/standardized testing
+  3. Professional stock photography vs video call screenshots
+
+  The student photo (index 1) is acceptable as a secondary choice - real editorial photo
+  showing education context.
+
+bundle_id: 10001
+fixture_name: bundle_uc_regents_sat
+
+expectations:
+  - type: has_featured_image
+    expect_index_in: [0, 1]  # SAT answer sheet or student photo - both are editorial photos from linked articles
+
+  - type: has_title
+    min_words: 4
+    max_words: 12
+
+  - type: has_tldr
+    min_chars: 50
+    max_chars: 400
+
+  - type: body_contains_any
+    patterns:
+      - "SAT"
+      - "standardized test"
+      - "Regents"
+      - "UC"
+      - "admissions"
+
+  - type: quality_check
+    criteria:
+      uses_article_facts: 0.6
+      valid_structure: 0.8

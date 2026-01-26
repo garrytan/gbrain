@@ -21,7 +21,8 @@ class PostGenerationEvalTest < ActiveSupport::TestCase
   # Map bundle IDs to fixture names
   BUNDLE_FIXTURES = {
     1069 => "bundle_1069",
-    9999 => "bundle_jane_kim_insurance"
+    9999 => "bundle_jane_kim_insurance",
+    10001 => "bundle_uc_regents_sat"
   }.freeze
 
   # Skip all tests unless PROMPT_EVAL is set

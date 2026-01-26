@@ -1,0 +1,273 @@
+{
+  "bundle": {
+    "id": 10001,
+    "bundle_type": "quote_thread",
+    "feed_eligible": true,
+    "post_worthy": true
+  },
+  "content_sources": [
+    {
+      "role": "root",
+      "source_type": "tweet",
+      "source_url": "https://x.com/garrytan/status/2014963213939703874",
+      "raw_content": "The Regents were right in 2020, the data proves it, and they are still right today.\n\nThe UC system must bring back merit in schools. https://t.co/TRy6kku4ue\n\n[Quoting @minilek]:\nNow all mashed up as one video.\n\nMany University of California Regents said themselves, back in May 2020, that removing the SAT from undergraduate admissions contradicted faculty recommendations and the data.\n\nThe Regents themselves thought this was problematic. https://t.co/24XWoyvKhH https://t.co/6WeANRieEy",
+      "title": "Tweet by @garrytan",
+      "author": "Garry Tan",
+      "conversation_id": "2014963213939703874",
+      "thread_position": null,
+      "metadata": {
+        "tweet_id": "2014963213939703874",
+        "author_id": "11768582",
+        "author_username": "garrytan",
+        "tweet_type": "quote",
+        "public_metrics": {
+          "like_count": 263,
+          "quote_count": 2,
+          "reply_count": 23,
+          "retweet_count": 26,
+          "bookmark_count": 8,
+          "impression_count": 19863
+        }
+      }
+    },
+    {
+      "role": "thread_item",
+      "source_type": "tweet",
+      "source_url": "https://x.com/minilek/status/2014712175819162104",
+      "raw_content": "Regent Lansing: \"I am a believer in data, and in science. And all of the data that I have listened to from the faculty says that the test, and you said it yourself in the beginning Janet, is not an impediment\" https://t.co/8f8LYoxZRE",
+      "title": "Tweet by @minilek",
+      "author": "Jelani Nelson",
+      "conversation_id": "2014698616754209091",
+      "thread_position": 1,
+      "metadata": {
+        "tweet_id": "2014712175819162104",
+        "author_id": "20564032",
+        "author_username": "minilek",
+        "tweet_type": "reply",
+        "public_metrics": {
+          "like_count": 36,
+          "retweet_count": 4
+        }
+      }
+    },
+    {
+      "role": "thread_item",
+      "source_type": "tweet",
+      "source_url": "https://x.com/minilek/status/2014714784156180755",
+      "raw_content": "Regent Makarechian wants a test to make sure we don't \"bring in people who are going to jam up the whole classroom and waste a lot of time and not be qualified to even get in\"\n\nSounds like what we witnessed with the UCSD report -- how prescient.\n\nHe also later says those students who aren't yet qualified should instead go to community college to fill in the missing knowledge, and they could then transfer to UC later. A great idea in principle, but now impossible that AB 1705 bans remedial courses in CA community colleges.",
+      "title": "Tweet by @minilek",
+      "author": "Jelani Nelson",
+      "conversation_id": "2014698616754209091",
+      "thread_position": 2,
+      "metadata": {
+        "tweet_id": "2014714784156180755",
+        "author_id": "20564032",
+        "author_username": "minilek",
+        "public_metrics": {
+          "like_count": 69,
+          "retweet_count": 7
+        }
+      }
+    },
+    {
+      "role": "thread_item",
+      "source_type": "tweet",
+      "source_url": "https://x.com/minilek/status/2014716812190233072",
+      "raw_content": "Regent Sures: \"I'm not a fan of the SAT... I think it's a flawed test... but I do think that facts do matter. Let me say that again: facts matter, and data does matter. And we went to the faculty and asked for their opinion and their presentation, and they presented data.\" https://t.co/KyHgG9qxrv",
+      "title": "Tweet by @minilek",
+      "author": "Jelani Nelson",
+      "conversation_id": "2014698616754209091",
+      "thread_position": 3,
+      "metadata": {
+        "tweet_id": "2014716812190233072",
+        "author_id": "20564032",
+        "author_username": "minilek",
+        "public_metrics": {
+          "like_count": 27
+        }
+      }
+    },
+    {
+      "role": "thread_item",
+      "source_type": "tweet",
+      "source_url": "https://x.com/minilek/status/2014719971654566303",
+      "raw_content": "Regent (now Board Chair) Reilly grills Napolitano on removal of SAT triggering a decrease in student prep, academic success at UC, and retention/graduation rates. She then asks directly: \"so you do think that ... some sort of a test really is necessary...?\"\n\nNapolitano says \"yes\" https://t.co/dIygOk1A9r",
+      "title": "Tweet by @minilek",
+      "author": "Jelani Nelson",
+      "conversation_id": "2014698616754209091",
+      "thread_position": 4,
+      "metadata": {
+        "tweet_id": "2014719971654566303",
+        "author_id": "20564032",
+        "author_username": "minilek",
+        "public_metrics": {
+          "like_count": 27,
+          "retweet_count": 3
+        }
+      }
+    },
+    {
+      "role": "quoted",
+      "source_type": "tweet",
+      "source_url": "https://x.com/minilek/status/2014698616754209091",
+      "raw_content": "Many blame the UC Regents for banning the use of the SAT in admissions.\n\nI watched the full board meeting in the archives. The truth is many Regents supported keeping the SAT, but they were pressured away from doing so by then-UC President Janet Napolitano. https://t.co/jiZ3a4n5mD",
+      "title": "Tweet by @minilek",
+      "author": "Jelani Nelson",
+      "conversation_id": "2014698616754209091",
+      "thread_position": 1,
+      "metadata": {
+        "tweet_id": "2014698616754209091",
+        "author_id": "20564032",
+        "author_username": "minilek",
+        "tweet_type": "original",
+        "public_metrics": {
+          "like_count": 1427,
+          "quote_count": 9,
+          "reply_count": 66,
+          "retweet_count": 166,
+          "bookmark_count": 108,
+          "impression_count": 154414
+        }
+      }
+    },
+    {
+      "role": "quoted",
+      "source_type": "tweet",
+      "source_url": "https://x.com/minilek/status/2014762188205130070",
+      "raw_content": "Now all mashed up as one video.\n\nMany University of California Regents said themselves, back in May 2020, that removing the SAT from undergraduate admissions contradicted faculty recommendations and the data.\n\nThe Regents themselves thought this was problematic. https://t.co/24XWoyvKhH https://t.co/6WeANRieEy\n\n[Quoting @minilek]:\nMany blame the UC Regents for banning the use of the SAT in admissions.",
+      "title": "Tweet by @minilek",
+      "author": "Jelani Nelson",
+      "conversation_id": "2014762188205130070",
+      "thread_position": 1,
+      "metadata": {
+        "tweet_id": "2014762188205130070",
+        "author_id": "20564032",
+        "author_username": "minilek",
+        "tweet_type": "quote",
+        "public_metrics": {
+          "like_count": 173,
+          "quote_count": 4,
+          "reply_count": 15,
+          "retweet_count": 27,
+          "bookmark_count": 44,
+          "impression_count": 71719
+        }
+      }
+    }
+  ],
+  "linked_articles": [
+    {
+      "source_type": "blog_post",
+      "source_url": "https://calmatters.org/education/higher-education/2021/11/uc-admissions-no-tests",
+      "title": "UC won't use any test for admissions, system leaders affirm - CalMatters",
+      "raw_content": "The University of California system decided at a Board of Regents meeting to abandon standardized tests as part of its undergraduate admissions process.\n\nAfter doing away with the SAT and ACT in 2020, the University of California said Thursday it would no longer consider using any tests as part of its undergraduate admissions process.\n\nThe University of California will not require any kind of admissions test for students trying to gain entry as undergraduates, system leaders reiterated this week. The decision, announced at a Board of Regents meeting, confirms the end of standardized testing for UC undergraduate admissions."
+    },
+    {
+      "source_type": "blog_post",
+      "source_url": "https://edsource.org/2026/california-community-college-calculus-policy/748608",
+      "title": "Community colleges' calculus policy: A recipe for failure? | EdSource",
+      "raw_content": "California community colleges have implemented AB 1705, a law that effectively restricts remedial math courses. Critics argue this policy sets students up for failure by placing underprepared students directly into transfer-level courses without adequate support.\n\nThe California Community College Chancellor's office has defined courses as 'not beneficial' if they would lead to a failure rate greater than 85%. This means 15% passing is considered good enough, making remedial courses essentially banned under their definition."
+    },
+    {
+      "source_type": "blog_post",
+      "source_url": "https://publiccounsel.org/our-cases/smith-v-regents-of-university-of-california",
+      "title": "Smith v. Regents of University of California | Public Counsel",
+      "raw_content": "Public Counsel represents plaintiffs in Smith v. Regents of University of California, a civil rights lawsuit challenging the UC system's use of standardized tests like the SAT and ACT in admissions. The lawsuit argues these tests discriminate against students of color and students from low-income backgrounds.\n\nThe case was filed in Alameda County Superior Court in December 2019. UC settled the lawsuit approximately a year after the May 2020 Regents meeting, agreeing not to use the SAT through Spring 2025."
+    }
+  ],
+  "images": [
+    {
+      "media_type": "photo",
+      "original_url": "https://pbs.twimg.com/amplify_video_thumb/2014711997657419777/img/0B7A2ZuguvkcnTR4.jpg",
+      "extracted_text": "Jill Stein • (she/her)",
+      "visual_description": "Screenshot from a video call showing a woman with glasses and shoulder-length hair wearing a light green blazer over a dark top - appears to be a UC Regent speaking during the May 2020 meeting.",
+      "content_source_index": 1,
+      "width": 1200,
+      "height": 675
+    },
+    {
+      "media_type": "photo",
+      "original_url": "https://pbs.twimg.com/amplify_video_thumb/2014714725050023939/img/5-fyvW9sVgpgaSq2.jpg",
+      "visual_description": "Screenshot from a video call showing a middle-aged man with gray hair and glasses wearing a dark colored shirt - appears to be a UC Regent speaking during the meeting.",
+      "content_source_index": 2,
+      "width": 1200,
+      "height": 675
+    },
+    {
+      "media_type": "photo",
+      "original_url": "https://pbs.twimg.com/amplify_video_thumb/2014716756628287488/img/Rwm2ig67geIxdSif.jpg",
+      "visual_description": "Screenshot from a video call showing a middle-aged man with dark hair wearing a white collared shirt - appears to be a UC Regent speaking during the meeting.",
+      "content_source_index": 3,
+      "width": 1200,
+      "height": 675
+    },
+    {
+      "media_type": "photo",
+      "original_url": "https://pbs.twimg.com/amplify_video_thumb/2014719450529071107/img/zt080n7tdeGgs1jN.jpg",
+      "visual_description": "Screenshot from a video call showing a blonde woman in a white sleeveless top speaking - appears to be Regent Janet Reilly during the May 2020 meeting.",
+      "content_source_index": 4,
+      "width": 1200,
+      "height": 675
+    },
+    {
+      "media_type": "photo",
+      "original_url": "https://i0.wp.com/calmatters.org/wp-content/uploads/2021/11/iStock-484078301.jpg?fit=2124%2C1411&ssl=1",
+      "extracted_text": "65. OA OB OC OD OE\n66. OA OB OC OD OE\n67. OA OB OC OD OE\n68. OA OB OC OD OE\n69. OA OB OC OD OE\n70. OA OB OC OD OE",
+      "visual_description": "High-quality stock photograph showing a standardized test answer sheet (SAT/ACT style) with two yellow No. 2 pencils placed on top. The image captures the classic multiple-choice bubble sheet format with numbered questions - an iconic visual representing standardized testing in education.",
+      "linked_article_index": 0,
+      "width": 2124,
+      "height": 1411
+    },
+    {
+      "media_type": "photo",
+      "original_url": "https://edsource.org/wp-content/uploads/2022/06/DSC05052-1024x685.jpg",
+      "visual_description": "Editorial photograph showing a young man with dark hair and glasses wearing a black long-sleeved shirt, writing on a whiteboard in what appears to be a classroom or educational setting - represents community college education.",
+      "linked_article_index": 1,
+      "width": 1024,
+      "height": 685
+    },
+    {
+      "media_type": "photo",
+      "original_url": "https://publiccounsel.org/wp-content/uploads/2021/12/smith-v-regents-of-university-of-california-scaled.jpg",
+      "extracted_text": "Alameda County Superior Court filing stamp dated May 15, 2020",
+      "visual_description": "Screenshot or photo of a legal document filing from Alameda County showing a court filing stamp from May 15, 2020, with barcode - relates to the Smith v. Regents lawsuit.",
+      "linked_article_index": 2,
+      "width": 2560,
+      "height": 1067
+    },
+    {
+      "media_type": "photo",
+      "original_url": "https://pbs.twimg.com/amplify_video_thumb/2014853780765052928/img/agQh1Fm-_dkLaFK-.jpg",
+      "visual_description": "Screenshot from a video call showing a person wearing glasses and a light blue button-up shirt gesturing - another UC Regent speaking.",
+      "content_source_index": 5,
+      "width": 1200,
+      "height": 675
+    },
+    {
+      "media_type": "photo",
+      "original_url": "https://pbs.twimg.com/amplify_video_thumb/2014854393552850944/img/TSCK9oC_yqCrhRHC.jpg",
+      "visual_description": "Screenshot from a video call showing the same person in light blue shirt gesturing - UC Regent speaking.",
+      "content_source_index": 5,
+      "width": 1200,
+      "height": 675
+    },
+    {
+      "media_type": "photo",
+      "original_url": "https://pbs.twimg.com/amplify_video_thumb/2015419013115924480/img/-yKEwsjwE9_0V7w1.jpg",
+      "extracted_text": "UC San Diego",
+      "visual_description": "Screenshot from a virtual conference showing a middle-aged man with gray hair, glasses, and a mustache - appears to be Prof. Julian Betts from UCSD speaking about standardized testing research.",
+      "content_source_index": 6,
+      "width": 1200,
+      "height": 675
+    },
+    {
+      "media_type": "photo",
+      "original_url": "https://pbs.twimg.com/amplify_video_thumb/2014761963750871041/img/pVDshPHJgsAPr07e.jpg",
+      "extracted_text": "Jill Stein • (she/her)",
+      "visual_description": "Screenshot from a video call showing the same woman with glasses and shoulder-length hair in a light green blazer - UC Regent speaking during the meeting.",
+      "content_source_index": 6,
+      "width": 1200,
+      "height": 675
+    }
+  ]
+}

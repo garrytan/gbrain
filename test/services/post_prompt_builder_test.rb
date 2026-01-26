@@ -128,7 +128,8 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
 
     result = @builder.format_available_tweets
 
-    assert_includes result, "LONG TWEET"
+    # Implementation marks long tweets with "LONG (X chars) - embed will truncate"
+    assert_includes result, "LONG (300 chars)"
   end
 
   # format_available_links tests
@@ -138,9 +139,10 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
   end
 
   # format_available_images tests
-  test "format_available_images returns message when no images" do
+  test "format_available_images returns empty JSON array when no images" do
     result = @builder.format_available_images
-    assert_includes result, "No images available"
+    # Implementation returns JSON format: "[]" for empty, JSON array for images
+    assert_equal "[]", result
   end
 
   # TWEET_TRUNCATION_THRESHOLD constant

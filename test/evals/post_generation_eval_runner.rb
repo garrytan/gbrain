@@ -244,7 +244,8 @@ class PostGenerationEvalRunner
       title: post.title,
       subtitle: post.subtitle,
       structured_content: post.structured_content,
-      featured_image_attached: post.featured_image.attached?
+      featured_image_attached: post.featured_image.attached?,
+      featured_image_index: post.structured_content&.dig("featured_image_index")
     }
   end
 
@@ -329,14 +330,33 @@ class PostGenerationEvalRunner
       return { type: :has_featured_image, error: "No featured image attached" }
     end
 
-    # If expect_index is specified, verify the right image was selected
-    if expectation["expect_index"].present?
-      # The featured_image_index is stored in the generation response, not easily accessible here
-      # For now, just verify an image was attached
-      nil
-    else
-      nil
+    # Get the selected index from structured_content
+    selected_index = post.structured_content&.dig("featured_image_index")
+
+    # If expect_index_in is specified, verify the right image was selected
+    if expectation["expect_index_in"].present?
+      allowed_indices = expectation["expect_index_in"]
+      unless allowed_indices.include?(selected_index)
+        return {
+          type: :has_featured_image,
+          error: "Featured image index #{selected_index} not in expected indices #{allowed_indices}. " \
+                 "Expected high-quality editorial photos at indices #{allowed_indices}, but got index #{selected_index}."
+        }
+      end
     end
+
+    # If expect_index is specified, verify exact match
+    if expectation["expect_index"].present?
+      expected_index = expectation["expect_index"]
+      unless selected_index == expected_index
+        return {
+          type: :has_featured_image,
+          error: "Featured image index #{selected_index} does not match expected index #{expected_index}"
+        }
+      end
+    end
+
+    nil
   end
 
   def evaluate_body_contains(expectation, post)
