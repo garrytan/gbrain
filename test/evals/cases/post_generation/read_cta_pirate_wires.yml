@@ -1,13 +1,17 @@
 name: read_cta_pirate_wires
 description: |
   Tests that posts based on substantial articles use CTA type="read" with a link to the source.
-  Bundle 24 is Garry's tweet about Mike Solana's Pirate Wires article "Exodus: The Largest
-  Wealth Flight in California History" - a substantial 3500+ word investigation.
+  Bundle 10024 is Pirate Wires "Exodus: The Largest Wealth Flight in California History" article.
 
   The post generator should:
-  1. Use CTA type="read" (not "share")
-  2. Include the Pirate Wires article URL in the CTA
-  3. Use action text like "Read the full investigation" or "Read the complete story"
+  1. Use CTA type="read" (not "share") with Pirate Wires article URL
+  2. Select the clean Aviator movie still (index 2) over text-heavy promotional images
+  3. Reference article facts about billionaires leaving California
+
+  Images available:
+  - [0] 1024x1200 - Screenshot with article text (has text_in_image) - BAD
+  - [1] 1200x630 - Promotional banner with EXODUS text overlay - BAD
+  - [2] 2528x1696 - Clean Aviator movie still, no text overlay - GOOD (should select this)
 
 bundle_id: 10024
 fixture_name: bundle_pirate_wires_exodus
@@ -20,6 +24,10 @@ expectations:
   - type: has_tldr
     min_chars: 50
     max_chars: 300
+
+  # Featured image: Must select the clean Aviator image (index 2), not text-heavy images
+  - type: has_featured_image
+    expect_index: 2
 
   # Critical: Must use "read" CTA for substantial article content
   - type: call_to_action_type

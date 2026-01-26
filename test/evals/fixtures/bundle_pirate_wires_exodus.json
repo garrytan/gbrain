@@ -107,5 +107,34 @@
       "role": "thread_context",
       "is_root": false
     }
+  ],
+  "images": [
+    {
+      "content_source_index": 0,
+      "media_type": "image",
+      "original_url": "https://pbs.twimg.com/media/image0.jpg",
+      "width": 1024,
+      "height": 1200,
+      "extracted_text": "\"The headlines are '200 billionaires in the state,' but on top of that list, how many new AI paper billionaires are there who aren't included in those numbers? Then, how many paper 100 millionaires who think their companies will grow 10x? How many founders who are just starting? The set of people who think they are going to be impacted by this is much larger than the 200.\" I expected people to be upset. I expected maybe half of the men I spoke with to be working on a plan to leave the state. I did not expect every man I spoke with to be considering an exit, and I was actually shocked to find this applied even to the men most historically outspoken about the unique importance of California. \"The crazy thing,\" one of the California maximalists said, \"is that I'm thinking about leaving, because I am one of the happiest to pay taxes people I know.\"",
+      "visual_description": "Screenshot of article text with quotes from billionaires about leaving California"
+    },
+    {
+      "content_source_index": 1,
+      "media_type": "image",
+      "original_url": "https://substack-post-media.s3.amazonaws.com/public/images/og-image.jpeg",
+      "width": 1200,
+      "height": 630,
+      "extracted_text": "EXODUS: THE LARGEST WEALTH FLIGHT IN CALIFORNIA HISTORY Mike Solana PIRATE WIRES READ NOW",
+      "visual_description": "Promotional banner image with large EXODUS text, headline about California wealth flight, author name Mike Solana, and Pirate Wires branding"
+    },
+    {
+      "content_source_index": 1,
+      "media_type": "image",
+      "original_url": "https://substack-post-media.s3.amazonaws.com/public/images/7739ad3a-64f0-4c01-a683-24b9bbb2fa18_2528x1696.jpeg",
+      "width": 2528,
+      "height": 1696,
+      "extracted_text": null,
+      "visual_description": "Cinematic scene from The Aviator movie showing Leonardo DiCaprio in 1940s attire with vintage microphones and planes in background, conveying themes of wealth, ambition, and California history"
+    }
   ]
 }

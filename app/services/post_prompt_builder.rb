@@ -99,12 +99,16 @@ class PostPromptBuilder
 
       Look at the "Available Images" JSON above. You MUST set `featured_image_index` to select the best image.
 
-      **Selection criteria:**
-      1. PREFER large editorial photographs of people/events over screenshots or graphics
-      2. Article og:images are often higher quality than tweet attachments
-      3. Look at the "visual_description" to understand what each image shows
-      4. Look at "dimensions" - prefer larger images (LARGE > medium > small)
-      5. If only one image is available, select index 0
+      **Selection criteria (in order of importance):**
+      1. AVOID images with text overlays, titles, logos, or promotional graphics - these look bad as featured images
+      2. PREFER clean editorial photographs without any text burned into the image
+      3. PREFER larger images (check dimensions - LARGE > medium > small)
+      4. PREFER cinematic/editorial photos over screenshots, graphics, or social cards
+      5. Check "text_in_image" field - if it has significant text, that's usually a screenshot or promotional graphic to AVOID
+      6. If only one image is available, select index 0
+
+      **Bad choices:** Screenshots of text, images with "READ NOW" buttons, social cards with article titles
+      **Good choices:** High-resolution photographs, editorial images, movie stills, event photos
 
       ### Call to Action (IMPORTANT)
 
