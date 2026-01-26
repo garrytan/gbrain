@@ -14,16 +14,19 @@ Tracked tasks and future work for Garry's List.
 - [x] **Support >5MB images** - Auto-resize to 1500px max before OCR via ActiveStorage variants
 - [x] **Reduce aggressive OCR** - Only OCR tweet attachments + article og:image, skip article body images (mostly stock photos/headshots)
 - [x] **Smart image selection via LLM** - One LLM call per article to pick which images to download/OCR (photos, infographics, charts) based on URL, alt text, and content context
-- [ ] **Video transcription** - Use OpenAI Whisper API for 45 videos + 8 GIFs
+- [x] **Video transcription** - Use OpenAI Whisper API (~$0.006/min), ffmpeg for >25MB files
 - [ ] **YouTube transcript fetching** - Extract transcripts from YouTube links in tweets
 - [ ] **PDF text extraction** - Extract text from linked PDFs
 - [ ] **Google Drive support** - Fetch and extract content from Google Drive links (Docs, Sheets, Slides)
 
 ### XPost Pipeline
-- [ ] **Classifier: reduce "unknown" category** - When a classifier returns unknown or is uncertain of worthiness, we should classify it as Unclear, and in the NEXT STEP of XPost Pipeline we should actually go ahead and process it as if it were worthy, and it should create a bundle - then the bundle should be evaluated for worthiness as a whole. We will download a lot more data on a given post and once we have the ContentBundle it will be obvious. It may require a new classifier, and/or a way to prevent Posts from being created for unworthy ContentBundles, but this is the best way to be thorough. this is detailed in docs/UNCLEAR_XPOSTS.md
+- [x] **Classifier: 3-state classification** - worthy/not_worthy/unclear. Unclear tweets are ingested with full context, PostWorthinessEvaluator makes final call on bundle
 - [ ] **Classifier: YIMBY recognition** - Recognize YIMBY-related content as housing policy
 - [ ] **X API: request all properties** - Add geo, lang, context_annotations, source, edit_history_tweet_ids, etc.
 - [ ] **Archive fallback for paywalled sites** - When Firecrawl fails on paywalled sites (NYTimes, WSJ, etc.), try archive.is or archive.org/web as fallback to get article content
+
+### RAG & Chat
+- [ ] **Worthiness-aware RAG** - Use XPost worthiness classification to filter what goes into RAG and/or what SearchKnowledgeTool returns in chat. Prevent low-quality/off-topic content from polluting search results.
 
 ## Future Work
 
@@ -65,6 +68,14 @@ Tracked tasks and future work for Garry's List.
 - [x] URL canonicalization expanded (taid, sid, ss, st_rid, mc_*, click IDs) - 28 URLs updated, 3 duplicates merged
 
 ## Completed
+
+### Post Generation & Admin (v0.11.1)
+- [x] **Archive/reject workflow** - Posts can be archived (from published) or rejected (from draft). Unreject moves back to draft.
+- [x] **Generation prompt/response storage** - Posts now store the LLM prompt and response used to generate them
+- [x] **Article structured headers eval** - Eval test for long-form articles requiring 2-3 markdown headers
+- [x] **X API verbose logging** - All API calls now log input/output for debugging long pagination fetches
+- [x] **Twitter embed styling** - Fixed margins, wrapped in p tags for natural prose spacing
+- [x] **Blog post typography** - Increased body text to 18px for readability
 
 ### Homepage Chat & Address Handling (v0.8.1)
 - [x] **Fix 2nd message data loss during signup** - Message now sent in background while modal open, response rendered after signup completes
