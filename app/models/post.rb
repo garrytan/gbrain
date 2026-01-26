@@ -13,11 +13,11 @@ class Post < ApplicationRecord
   end
 
   # CloudFront CDN URL for featured images
-  # Only returns URL when CloudFront is configured; otherwise returns nil (use Rails helpers)
+  # Returns CDN URL when CloudFront is configured; otherwise returns nil (use Rails helpers)
   def featured_image_url(size = :hero)
     return nil unless featured_image.attached?
     return nil unless size.in?([:hero, :card, :thumb])
-    return nil unless self.class.cloudfront_host.present?
+    return nil unless self.class.cloudfront_enabled?
 
     begin
       variant = featured_image.variant(size).processed
@@ -32,8 +32,12 @@ class Post < ApplicationRecord
     @cloudfront_host ||= Rails.application.credentials.dig(:aws, :cloudfront_host)
   end
 
+  def self.cloudfront_enabled?
+    cloudfront_host.present?
+  end
+
   def self.cloudfront_url(key)
-    return nil unless cloudfront_host.present?
+    return nil unless cloudfront_enabled?
     "https://#{cloudfront_host}/#{key}"
   end
 

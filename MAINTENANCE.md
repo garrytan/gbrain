@@ -207,7 +207,7 @@ bin/rails twitter_archive:run_ocr           # Extract text from all images
 ```
 
 **Media Storage:**
-- All media stored in S3 bucket: `garryslist-public`
+- All media stored in S3 bucket: `garryslist-prod`
 - S3 key format: `content_media/{source_id}.{ext}`
 - `source_id` is Twitter media_id (tweets) or UUID (articles)
 - Stable keys allow seed export/import across machines

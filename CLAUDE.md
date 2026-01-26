@@ -530,7 +530,7 @@ bin/rails recovery:all       # Run all recovery tasks
 **Infrastructure:**
 - **Fly.io** - Rails app with web + worker processes (Solid Queue)
 - **Fly Postgres** - PostGIS-enabled database with separate DBs for cache/queue/cable
-- **AWS S3** - Image storage (existing bucket: `garryslist-public`)
+- **AWS S3** - Image storage (bucket: `garryslist-prod`)
 - **CloudFront** - CDN for images (optional, set `CLOUDFRONT_HOST` env var)
 
 **Key Files:**
