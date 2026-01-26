@@ -17,14 +17,24 @@ class Post < ApplicationRecord
   def featured_image_url(size = :hero)
     return nil unless featured_image.attached?
     return nil unless size.in?([:hero, :card, :thumb])
-    return nil unless ENV["CLOUDFRONT_HOST"].present?  # Only use when CloudFront is configured
+    return nil unless self.class.cloudfront_host.present?
 
     begin
       variant = featured_image.variant(size).processed
-      cloudfront_url(variant.key)
+      self.class.cloudfront_url(variant.key)
     rescue ActiveStorage::InvariableError
-      cloudfront_url(featured_image.key)
+      self.class.cloudfront_url(featured_image.key)
     end
+  end
+
+  # Class methods for CloudFront URL generation (shared across models)
+  def self.cloudfront_host
+    @cloudfront_host ||= Rails.application.credentials.dig(:aws, :cloudfront_host)
+  end
+
+  def self.cloudfront_url(key)
+    return nil unless cloudfront_host.present?
+    "https://#{cloudfront_host}/#{key}"
   end
 
   VISIBILITIES = %w[public members_only].freeze
@@ -134,11 +144,6 @@ class Post < ApplicationRecord
   end
 
   private
-
-  def cloudfront_url(key)
-    host = ENV["CLOUDFRONT_HOST"] || "#{ENV['AWS_BUCKET'] || 'garryslist-public'}.s3.amazonaws.com"
-    "https://#{host}/#{key}"
-  end
 
   def generate_slug
     self.slug = title.parameterize

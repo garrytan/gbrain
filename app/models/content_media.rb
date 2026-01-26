@@ -143,6 +143,17 @@ class ContentMedia < ApplicationRecord
     "https://#{Rails.application.credentials.dig(:aws, :bucket)}.s3.amazonaws.com/#{original.s3_key}"
   end
 
+  # Get CloudFront CDN URL (preferred for public content)
+  def cdn_url
+    return nil unless original.s3_key.present?
+    Post.cloudfront_url(original.s3_key)
+  end
+
+  # Best available URL: CDN if configured, otherwise S3
+  def public_url
+    cdn_url || s3_url
+  end
+
   # Get media metadata (dimensions, alt_text, etc. from original)
   def media_metadata
     original.metadata || {}

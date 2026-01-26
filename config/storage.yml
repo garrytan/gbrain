@@ -6,13 +6,23 @@ local:
   service: Disk
   root: <%= Rails.root.join("storage") %>
 
-# Use bin/rails credentials:edit to set the AWS secrets (as aws:access_key_id|secret_access_key)
+# Production S3 storage with CloudFront CDN
+# Credentials in: bin/rails credentials:edit
+#   aws:
+#     access_key_id: AKIA...
+#     secret_access_key: ...
+#     bucket: garryslist-prod
+#     region: us-east-1
+#     cloudfront_host: dm2nowkhw0ff4.cloudfront.net
+#
+# Public content (images, videos) → CloudFront URLs
+# Private content (donation receipts) → Rails signed URLs
 amazon:
   service: S3
   access_key_id: <%= Rails.application.credentials.dig(:aws, :access_key_id) %>
   secret_access_key: <%= Rails.application.credentials.dig(:aws, :secret_access_key) %>
-  region: us-east-1
-  bucket: garryslist-public
+  region: <%= Rails.application.credentials.dig(:aws, :region) || 'us-east-1' %>
+  bucket: <%= Rails.application.credentials.dig(:aws, :bucket) || 'garryslist-prod' %>
 
 # Remember not to checkin your GCS keyfile to a repository
 # google:
