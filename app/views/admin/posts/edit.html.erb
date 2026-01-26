@@ -105,7 +105,7 @@
         <%= button_to "Approve & Publish", approve_admin_post_path(@post), method: :patch, class: "btn btn-success" %>
         <%= button_to "Reject", reject_admin_post_path(@post), method: :patch, class: "btn btn-danger", data: { turbo_confirm: "Archive this post?" } %>
         <% if @post.content_bundle.present? %>
-          <%= button_to "Regenerate", regenerate_admin_post_path(@post), method: :post, class: "btn btn-secondary", data: { turbo_confirm: "This will delete the current post and generate a new one. Continue?" } %>
+          <%= button_to "Regenerate", regenerate_admin_post_path(@post), method: :post, class: "btn btn-secondary", data: { turbo_confirm: "This will regenerate the post content with AI. The URL will be preserved. Continue?" } %>
         <% end %>
       <% end %>
     </div>
@@ -145,6 +145,30 @@
     <div class="source-bundle">
       <div class="font-medium mb-2" style="color: var(--earth-dark);">Source Content</div>
       <pre><%= @post.content_bundle.formatted_context_for_ai %></pre>
+    </div>
+  <% end %>
+
+  <% if @post.permaslugs.any? %>
+    <div style="margin-bottom: 16px; padding: 12px; background: #FAFAFA; border: 1px solid var(--fog-dark); border-radius: 6px;">
+      <div class="font-medium mb-2" style="color: var(--earth-dark);">
+        URL Slugs (<%= @post.permaslugs.count %>)
+        <span style="font-weight: normal; font-size: 11px; color: var(--hills);">— All slugs continue working after regeneration</span>
+      </div>
+      <div style="display: flex; flex-wrap: wrap; gap: 8px;">
+        <% @post.permaslugs.order(primary: :desc, created_at: :desc).each do |permaslug| %>
+          <div style="display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; background: white; border: 1px solid <%= permaslug.primary? ? 'var(--bridge)' : 'var(--fog-dark)' %>; border-radius: 4px; font-size: 12px;">
+            <code style="color: var(--earth-dark);"><%= permaslug.slug %></code>
+            <% if permaslug.primary? %>
+              <span style="background: var(--bridge); color: white; padding: 1px 5px; border-radius: 3px; font-size: 10px; font-weight: 500;">PRIMARY</span>
+            <% else %>
+              <span style="color: var(--hills); font-size: 10px;">(<%= time_ago_in_words(permaslug.created_at) %> ago)</span>
+            <% end %>
+          </div>
+        <% end %>
+      </div>
+      <div style="margin-top: 8px; font-size: 11px; color: var(--hills);">
+        <strong>Note:</strong> Deleting old slugs will break existing links. The primary slug is used for new links.
+      </div>
     </div>
   <% end %>
 
