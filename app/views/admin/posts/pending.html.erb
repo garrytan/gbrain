@@ -148,7 +148,7 @@
                   <%= link_to "View", post_path(post), class: "btn btn-secondary", target: "_blank" %>
                   <%= link_to "Edit", edit_admin_post_path(post), class: "btn btn-secondary" %>
                   <% if post.content_bundle.present? %>
-                    <%= button_to "Regen", regenerate_admin_post_path(post), method: :post, class: "btn btn-primary", data: { turbo_confirm: "Delete and regenerate this post?" } %>
+                    <%= button_to "Regen", regenerate_admin_post_path(post), method: :post, class: "btn btn-primary", data: { turbo_confirm: "Regenerate this post with AI? The URL will be preserved." } %>
                   <% end %>
                   <%= button_to "Approve", approve_admin_post_path(post), method: :patch, class: "btn btn-success" %>
                   <%= button_to "Reject", reject_admin_post_path(post), method: :patch, class: "btn btn-danger", data: { turbo_confirm: "Archive this post?" } %>
