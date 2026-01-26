@@ -4,6 +4,17 @@ Tracked tasks and future work for Garry's List.
 
 ## In Progress
 
+### Admin UI
+- [ ] **Copy buttons for prompt/response** - Add one-click copy buttons to the generation prompt and LLM response textareas in admin edit page
+- [ ] **Collapsible prompt/response sections** - They're big (800px tall), could collapse by default and expand on click
+- [ ] **Progress indicator for reingest** - Show what's happening during reingest (fetching tweets... crawling articles... regenerating...)
+- [ ] **Bulk actions on pending posts** - Approve/reject multiple posts at once from the pending queue
+- [ ] **Post preview** - See how the post will look on the public site before publishing
+- [ ] **Diff view for regenerate** - Show what changed between old/new content after regeneration
+
+### Eval Tests
+- [ ] **Featured image selection eval test** - Create fixture from bundle 27 (UC Regents SAT post) and test that LLM picks appropriate featured images (editorial photos, not screenshots). See plan file: `~/.claude/plans/tidy-riding-wolf.md`
+
 ### RAG & Chat
 - [ ] **Worthiness-aware RAG** - Use XPost worthiness classification to filter what goes into RAG and/or what SearchKnowledgeTool returns in chat. Prevent low-quality/off-topic content from polluting search results.
 
@@ -15,6 +26,10 @@ Tracked tasks and future work for Garry's List.
 
 ### Developer Experience
 - [ ] **Hierarchical log indentation** - Track call depth in rake tasks and indent logs accordingly (XPost=0, ContentSource=2, ContentMedia/TweetLink=4, etc.). Use thread-local depth counter or pass through method calls.
+
+### Technical Debt
+- [ ] **Unify ingest/reingest into one idempotent method** - Currently two separate code paths; consider merging into a single idempotent ingestion method that handles both fresh ingest and refresh
+- [ ] **Better error display for failed posts** - Show more context about why generation failed in admin UI
 
 ## Future Work
 
@@ -28,6 +43,15 @@ Tracked tasks and future work for Garry's List.
 - [ ] **Admin review flags** - Show warnings in admin UI for posts citing un-crawled sources
 
 ## Completed
+
+### Admin & Reingest (v0.12)
+- [x] **ContentBundleReingestService** - In-place content refresh without deleting objects
+- [x] **Post model methods** - Refactored regenerate!/reingest! as model methods
+- [x] **AJAX slug management** - Turbo Streams for add/delete/set-primary with animations
+- [x] **Orphaned bundle repair** - Reingest creates missing ContentBundleItems automatically
+- [x] **Prompt/response textarea styling** - Smaller font, tighter padding, 2x height
+- [x] **Chiclet vertical alignment** - Fixed flexbox centering in channel multiselect
+- [x] **Source XPost display** - Show root tweet prominently on admin edit page
 
 ### Infrastructure (v0.11)
 - [x] **Permaslugs** - Old URLs preserved when posts are regenerated with new slugs
