@@ -124,13 +124,6 @@
   margin-bottom: 0 !important;
 }
 
-/* Twitter embeds in blog posts need consistent margins */
-.prose .twitter-tweet,
-.prose .twitter-tweet-rendered {
-  margin-top: 15px !important;
-  margin-bottom: 15px !important;
-}
-
 .trix-content a,
 .prose a {
   color: var(--color-bridge);

@@ -60,9 +60,10 @@ module ApplicationHelper
       # Normalize x.com to twitter.com for embeds (widgets.js may expect twitter.com)
       normalized_url = url.gsub("x.com", "twitter.com")
       escaped_url = ERB::Util.html_escape(normalized_url)
-      embed_html = %(<blockquote class="twitter-tweet" data-conversation="none"><a href="#{escaped_url}">#{escaped_url}</a></blockquote>)
+      # Wrap in p tag so it gets natural paragraph spacing from prose styles
+      embed_html = %(<p><blockquote class="twitter-tweet" data-conversation="none"><a href="#{escaped_url}">#{escaped_url}</a></blockquote></p>)
       placeholder = "TWEET_EMBED_PLACEHOLDER_#{idx}"
-      # Remove surrounding <p> tags if the placeholder is alone in a paragraph
+      # Remove surrounding <p> tags if the placeholder is alone in a paragraph (we add our own)
       html = html.gsub(/<p>\s*#{placeholder}\s*<\/p>/, embed_html)
       # Also handle inline placeholder (shouldn't happen but just in case)
       html = html.gsub(placeholder, embed_html)
