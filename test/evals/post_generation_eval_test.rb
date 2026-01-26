@@ -22,7 +22,8 @@ class PostGenerationEvalTest < ActiveSupport::TestCase
   BUNDLE_FIXTURES = {
     1069 => "bundle_1069",
     9999 => "bundle_jane_kim_insurance",
-    10001 => "bundle_uc_regents_sat"
+    10001 => "bundle_uc_regents_sat",
+    10024 => "bundle_pirate_wires_exodus"
   }.freeze
 
   # Skip all tests unless PROMPT_EVAL is set

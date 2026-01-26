@@ -450,6 +450,19 @@ class PostGenerationEvalRunner
       return { type: :call_to_action_type, error: "CTA type '#{actual_type}' is not appropriate for this content" }
     end
 
+    # Check URL contains pattern if specified
+    if expectation["url_contains"]
+      actual_url = cta["url"] || ""
+      unless actual_url.include?(expectation["url_contains"])
+        return { type: :call_to_action_type, error: "CTA URL '#{actual_url.truncate(50)}' does not contain '#{expectation['url_contains']}'" }
+      end
+    end
+
+    # Check URL is present if required
+    if expectation["url_required"] && cta["url"].blank?
+      return { type: :call_to_action_type, error: "CTA type '#{actual_type}' requires a URL but none was provided" }
+    end
+
     nil
   end
 

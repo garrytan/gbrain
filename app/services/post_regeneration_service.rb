@@ -82,11 +82,11 @@ class PostRegenerationService
             properties: {
               type: {
                 type: "string",
-                enum: ["apply", "sign", "attend", "email", "call", "share"],
-                description: "apply=applications/programs/fellowships, sign=petitions/change.org/signature gathering, attend=events/meetings, email=contact officials, call=phone campaigns, share=spread the word"
+                enum: ["read", "apply", "sign", "attend", "email", "call", "share"],
+                description: "read=link to prominent source article (Pirate Wires, Chronicle, etc.), apply=applications/programs, sign=petitions, attend=events, email=contact officials, call=phone campaigns, share=spread the word"
               },
-              text: { type: "string", description: "Action in imperative form (e.g., 'Apply to the Leadership Program', 'Sign the recall petition')" },
-              url: { type: "string", description: "Link if available" },
+              text: { type: "string", description: "Action in imperative form (e.g., 'Read the full investigation', 'Apply to the Leadership Program')" },
+              url: { type: "string", description: "Link - REQUIRED for 'read' type, should link to the main source article" },
               deadline: { type: "string", description: "Date if mentioned" }
             },
             required: ["type", "text"]

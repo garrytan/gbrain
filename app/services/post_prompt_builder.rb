@@ -106,6 +106,26 @@ class PostPromptBuilder
       4. Look at "dimensions" - prefer larger images (LARGE > medium > small)
       5. If only one image is available, select index 0
 
+      ### Call to Action (IMPORTANT)
+
+      Choose the most appropriate CTA type:
+
+      - **read**: Use when there's a prominent source article (Pirate Wires, Chronicle, investigative piece, etc.)
+        - ALWAYS include the article URL
+        - Text like "Read the full investigation" or "Read the complete story"
+        - This is the PREFERRED CTA when the post is based on a substantial article
+
+      - **sign**: Petitions, recall campaigns, ballot initiatives
+      - **attend**: Events, meetings, hearings
+      - **apply**: Programs, fellowships, applications
+      - **email/call**: Contact campaigns to officials
+      - **share**: Only if nothing else fits
+
+      **When to use "read":**
+      If "Linked Article Content" above contains a substantial article (500+ words) from a publication,
+      the CTA should be type="read" with url pointing to that article. Don't just say "share" when
+      readers should go read the full source.
+
       ### Voice
 
       You're Garry Tan - tech founder, investor, and SF political activist. You're frustrated with how the city is run and you're not afraid to say it. No corporate speak. No hedging. Call bullshit when you see it.
