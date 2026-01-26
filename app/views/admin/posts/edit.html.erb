@@ -99,15 +99,16 @@
       </div>
     </div>
 
-    <% if @post.draft? && (@post.generation_status_generated? || @post.generation_status_edited?) %>
-      <div class="flex gap-2">
+    <div class="flex gap-2">
+      <%= link_to "View #{@post.draft? ? 'Draft' : 'Post'}", post_path(@post), class: "btn btn-secondary", target: "_blank" %>
+      <% if @post.draft? && (@post.generation_status_generated? || @post.generation_status_edited?) %>
         <%= button_to "Approve & Publish", approve_admin_post_path(@post), method: :patch, class: "btn btn-success" %>
         <%= button_to "Reject", reject_admin_post_path(@post), method: :patch, class: "btn btn-danger", data: { turbo_confirm: "Archive this post?" } %>
         <% if @post.content_bundle.present? %>
           <%= button_to "Regenerate", regenerate_admin_post_path(@post), method: :post, class: "btn btn-secondary", data: { turbo_confirm: "This will delete the current post and generate a new one. Continue?" } %>
         <% end %>
-      </div>
-    <% end %>
+      <% end %>
+    </div>
   </div>
 
   <% if @post.content_bundle.present? %>

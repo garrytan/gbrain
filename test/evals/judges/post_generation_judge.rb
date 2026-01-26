@@ -85,12 +85,14 @@ class PostGenerationJudge
   def determine_applicable_criteria(source_context)
     applicable = CRITERIA.keys.dup
 
-    # Skip uses_article_facts if no non-tweet URLs are present
-    source_urls = source_context.scan(/https?:\/\/[^\s\)]+/).uniq
-    non_tweet_urls = source_urls.reject { |url| url.include?("x.com/") || url.include?("twitter.com/") }
+    # Skip uses_article_facts and attribution_accuracy if no linked article content is present
+    # Check for the "## Linked Article Content" section and see if it has real content
+    article_section = source_context[/## Linked Article Content\s+(.*?)(?=## Available)/m, 1] || ""
 
-    if non_tweet_urls.empty?
+    # If article section just says "No linked articles found." or is very short, skip article-related criteria
+    if article_section.strip == "No linked articles found." || article_section.strip.length < 100
       applicable.delete(:uses_article_facts)
+      applicable.delete(:attribution_accuracy)
     end
 
     applicable
@@ -103,11 +105,17 @@ class PostGenerationJudge
     # Extract URLs from source context for verification
     source_urls = source_context.scan(/https?:\/\/[^\s\)]+/).uniq
 
+    # Extract article section from source context (between "## Linked Article Content" and "## Available Tweets")
+    article_section = source_context[/## Linked Article Content\s+(.*?)(?=## Available)/m, 1] || ""
+
     <<~PROMPT
       You are evaluating a generated blog post. Rate each criterion 0.0 to 1.0.
 
       ## SOURCE URLS PROVIDED TO GENERATOR:
       #{source_urls.join("\n")}
+
+      ## LINKED ARTICLE CONTENT PROVIDED TO GENERATOR:
+      #{article_section.truncate(4000)}
 
       ## GENERATED POST BODY:
       #{body}
@@ -122,19 +130,26 @@ class PostGenerationJudge
       - Score 0.0 if the text around embeds just echoes what the tweet says
 
       **2. uses_article_facts** (0.0-1.0):
-      - Count inline markdown links in the body: [text](url)
-      - If 3+ links to source URLs → score 1.0
-      - If 2 links → score 0.7
-      - If 1 link → score 0.4
-      - If 0 links → score 0.0
+      This measures whether the post USES SPECIFIC FACTS from the linked article content.
+      - Look at "LINKED ARTICLE CONTENT" above for what was provided
+      - Compare to the GENERATED POST BODY
+      - Score 1.0 if: Post includes 3+ specific facts/names/quotes FROM the article (with inline links)
+      - Score 0.7 if: Post includes 2 specific facts from the article
+      - Score 0.4 if: Post includes 1 specific fact from the article
+      - Score 0.0 if: Post only uses information from tweets, ignores article content
+
+      Facts to look for from the article:
+      - Specific names (politicians, organizations, parties)
+      - Policy proposals or positions described in detail
+      - Endorsements mentioned
+      - Background context (previous roles, history)
 
       **3. attribution_accuracy** (0.0-1.0):
-      - Look for mentions of specific news sources: Chronicle, Examiner, Times, etc.
-      - If "Chronicle" or "SF Chronicle" appears WITHOUT a link to sfchronicle.com in source URLs → score 0.0
-      - If "Examiner" appears WITHOUT a link to sfexaminer.com in source URLs → score 0.0
-      - If the only sources mentioned are GrowSF and SF Treasurer (which ARE in source URLs) → score 1.0
-      - Vague phrases like "economists say" or "critics argue" are FINE (no specific source)
-      - Having inline links like [GrowSF reports](url) is CORRECT attribution → score 1.0
+      - Every fact from an external source MUST have an inline link [Source](url)
+      - If "Chronicle" or "SF Chronicle" appears, there MUST be a link to sfchronicle.com
+      - Score 1.0 if all sources are properly linked
+      - Score 0.5 if some sources mentioned without links
+      - Score 0.0 if sources mentioned with no links
 
       **4. voice_fidelity** (0.0-1.0):
       - Score 1.0 if punchy, direct, takes strong positions

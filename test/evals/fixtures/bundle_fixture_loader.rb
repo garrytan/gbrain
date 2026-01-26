@@ -33,15 +33,16 @@ class BundleFixtureLoader
       # Ensure Garry Tan user exists (needed for PostGenerationService)
       ensure_garry_tan_user
 
-      # Create content sources first
+      # Create content sources first (excluding linked_articles - they're created separately)
       sources = create_content_sources
       root_source = sources.find { |s| s[:role] == "root" }[:source]
 
       # Create bundle
       bundle = create_bundle(root_source)
 
-      # Create bundle items
+      # Create bundle items for non-article sources
       sources.each_with_index do |source_data, index|
+        next if source_data[:role] == "linked_article"
         bundle.content_bundle_items.create!(
           content_source: source_data[:source],
           role: source_data[:role],
@@ -50,10 +51,13 @@ class BundleFixtureLoader
       end
 
       # Create linked articles and tweet_links
-      create_linked_articles(root_source)
+      # Handle both formats: articles in content_sources with role "linked_article"
+      # OR articles in a separate "linked_articles" array
+      create_linked_articles_from_sources(sources, bundle)
+      create_linked_articles_from_array(sources, bundle)
 
-      # Create images (content_media)
-      create_images(root_source)
+      # Create images (content_media) - pass all sources for flexible targeting
+      create_images(sources)
 
       bundle
     end
@@ -83,7 +87,11 @@ class BundleFixtureLoader
         published_at: Time.current
       )
 
-      { source: source, role: source_data["role"] }
+      {
+        source: source,
+        role: source_data["role"],
+        linked_article_url: source_data["linked_article_url"]
+      }
     end
   end
 
@@ -100,43 +108,102 @@ class BundleFixtureLoader
     )
   end
 
-  def create_linked_articles(root_source)
-    return if (@data["linked_articles"] || []).empty?
-
+  def create_linked_articles_from_sources(sources, bundle)
     # Find or create XAccount for garrytan
     x_account = XAccount.find_or_create_by!(username: "garrytan") do |xa|
       xa.x_id = "11768582"
       xa.display_name = "Garry Tan"
     end
 
-    (@data["linked_articles"] || []).each do |article_data|
-      article = ContentSource.create!(
-        source_url: article_data["source_url"],
-        source_type: article_data["source_type"],
-        title: article_data["title"],
-        raw_content: article_data["raw_content"],
-        metadata: article_data["metadata"] || {},
-        published_at: Time.current
-      )
+    # Find linked_article sources
+    article_sources = sources.select { |s| s[:role] == "linked_article" }
+
+    article_sources.each do |article_data|
+      article = article_data[:source]
+
+      # Find which tweet this article is linked from
+      linking_tweet_data = sources.find { |s| s[:linked_article_url] == article.source_url }
+      linking_tweet = linking_tweet_data ? linking_tweet_data[:source] : sources.find { |s| s[:role] == "root" }[:source]
 
       # Create tweet_link relationship
       TweetLink.create!(
-        tweet: root_source,
+        tweet: linking_tweet,
         linked_content: article,
         x_account: x_account,
         sentiment: :neutral
       )
+
+      # Add article to bundle
+      bundle.content_bundle_items.create!(
+        content_source: article,
+        role: :linked_article,
+        position: bundle.content_bundle_items.count
+      )
     end
   end
 
-  def create_images(root_source)
+  # Handle "linked_articles" array format (bundle_1069 style)
+  def create_linked_articles_from_array(sources, bundle)
+    return unless @data["linked_articles"].is_a?(Array)
+
+    x_account = XAccount.find_or_create_by!(username: "garrytan") do |xa|
+      xa.x_id = "11768582"
+      xa.display_name = "Garry Tan"
+    end
+
+    root_tweet = sources.find { |s| s[:role] == "root" }&.dig(:source)
+
+    @data["linked_articles"].each do |article_data|
+      # Create the article ContentSource
+      article = ContentSource.create!(
+        source_url: article_data["source_url"],
+        source_type: article_data["source_type"],
+        raw_content: article_data["raw_content"],
+        title: article_data["title"],
+        metadata: article_data["metadata"] || {},
+        published_at: Time.current
+      )
+
+      # Create tweet_link relationship (link from root tweet)
+      TweetLink.create!(
+        tweet: root_tweet,
+        linked_content: article,
+        x_account: x_account,
+        sentiment: :neutral
+      )
+
+      # Add article to bundle
+      bundle.content_bundle_items.create!(
+        content_source: article,
+        role: :linked_article,
+        position: bundle.content_bundle_items.count
+      )
+    end
+  end
+
+  def create_images(sources)
     (@data["images"] || []).each_with_index do |image_data, index|
+      # Determine which content source the image belongs to
+      source = if image_data["content_source_index"].present?
+        # Reference by index in the content_sources array
+        source_data = @data["content_sources"][image_data["content_source_index"]]
+        sources.find { |s| s[:source].source_url == source_data["source_url"] }&.dig(:source)
+      else
+        # Default to root source
+        sources.find { |s| s[:role] == "root" }&.dig(:source)
+      end
+
+      next unless source
+
       ContentMedia.create!(
-        content_source: root_source,
+        content_source: source,
         media_type: image_data["media_type"],
         original_url: image_data["original_url"],
         extracted_text: image_data["extracted_text"],
-        position: index
+        visual_description: image_data["visual_description"],
+        metadata: image_data["metadata"] || {},
+        position: index,
+        processing_status: :complete
       )
     end
   end

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_01_26_041347) do
+ActiveRecord::Schema[8.1].define(version: 2026_01_26_053804) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -289,6 +289,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_26_041347) do
     t.string "author"
     t.datetime "body_images_processed_at"
     t.datetime "classified_at"
+    t.text "clean_content"
     t.string "content_hash"
     t.string "conversation_id"
     t.string "crawl_status", default: "pending", null: false

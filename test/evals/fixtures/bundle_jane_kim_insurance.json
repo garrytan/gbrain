@@ -1,0 +1,169 @@
+{
+  "bundle": {
+    "id": 9999,
+    "bundle_type": "quote_thread",
+    "post_worthy": true,
+    "feed_eligible": true
+  },
+  "images": [
+    {
+      "content_source_index": 2,
+      "media_type": "photo",
+      "original_url": "https://s.hdnux.com/photos/01/56/22/54/28912423/3/rawImage.jpg",
+      "visual_description": "Jane Kim at San Francisco City Hall in 2018 when she was a city supervisor. She is wearing professional attire and appears to be at a press conference or official event.",
+      "extracted_text": null,
+      "metadata": {
+        "og_image": true,
+        "source": "firecrawl",
+        "width": 1200,
+        "height": 800
+      }
+    }
+  ],
+  "content_sources": [
+    {
+      "role": "root",
+      "source_url": "https://x.com/garrytan/status/2014922447385198925",
+      "source_type": "tweet",
+      "raw_content": "Jane Kim killed 495 units of housing in a transit corridor after failing out of politics in 2021, becoming a crony for TODCO, one of the most corrupt NIMBY nonprofits that tries to stop all housing from being built\n\nNow she wants to make home insurance an even bigger mess in CA https://t.co/TD8pXF9uIu\n\n[Quoting @kimmaicutler]:\nWelp, this is one way to drive the rest of the home insurers out of the state. https://t.co/picBXKboZZ",
+      "title": "Tweet by @garrytan",
+      "metadata": {
+        "tweet_id": "2014922447385198925",
+        "author_id": "11768582",
+        "tweet_type": "quote",
+        "public_metrics": {
+          "like_count": 400,
+          "quote_count": 2,
+          "reply_count": 19,
+          "retweet_count": 25,
+          "bookmark_count": 10,
+          "impression_count": 39938
+        },
+        "author_username": "garrytan",
+        "referenced_tweets": [
+          {
+            "id": "2014876489486147863",
+            "type": "quoted"
+          }
+        ],
+        "in_reply_to_user_id": null
+      }
+    },
+    {
+      "role": "quoted",
+      "source_url": "https://x.com/kimmaicutler/status/2014876489486147863",
+      "source_type": "tweet",
+      "raw_content": "Welp, this is one way to drive the rest of the home insurers out of the state. https://t.co/picBXKboZZ",
+      "title": "Tweet by @kimmaicutler",
+      "metadata": {
+        "tweet_id": "2014876489486147863",
+        "author_id": "14367669",
+        "tweet_type": "original",
+        "public_metrics": {
+          "like_count": 259,
+          "quote_count": 5,
+          "reply_count": 19,
+          "retweet_count": 18,
+          "bookmark_count": 15,
+          "impression_count": 60083
+        },
+        "author_username": "kimmaicutler",
+        "referenced_tweets": null,
+        "in_reply_to_user_id": null
+      },
+      "linked_article_url": "https://sfchronicle.com/politics/article/jane-kim-insurance-commissioner-california-21305172.php"
+    },
+    {
+      "role": "linked_article",
+      "source_url": "https://sfchronicle.com/politics/article/jane-kim-insurance-commissioner-california-21305172.php",
+      "source_type": "news",
+      "raw_content": "San Francisco Chronicle LogoHearst Newspapers Logo\n\n[Politics](https://www.sfchronicle.com/politics/)\n\n# Progressive former S.F. supervisor joins race for California insurance commissioner\n\nBy [Megan Fan Munce](https://www.sfchronicle.com/author/megan-fan-munce/), Staff WriterUpdatedJan 21, 2026 3:45 p.m.\n\n[Share to Facebook](https://www.facebook.com/dialog/feed?app_id=137086563877087&link=https%3A%2F%2Fwww.sfchronicle.com%2Fpolitics%2Farticle%2Fjane-kim-insurance-commissioner-california-21305172.php%3Futm_campaign%3DCMS%2520Sharing%2520Tools%2520(Premium)%26utm_source%3Dfacebook.com%26utm_medium%3Dreferral&name=Progressive%20former%20S.F.%20supervisor%20joins%20race%20for%20California%20insurance%20commissioner&description=Jane%20Kim%20launched%20her%20campaign%20with%20an%20endorsement%20from%20fellow%20progressive%20Sen.%20Bernie%20Sanders%20and%20a%20bold%20promise%20to%20guarantee%20disaster%20insurance%20for%20all.&picture=https%3A%2F%2Fs.hdnux.com%2Fphotos%2F01%2F56%2F22%2F54%2F28912423%2F3%2FrawImage.jpg&redirect_uri=https%3A%2F%2Fwww.sfchronicle.com%2Fpolitics%2Farticle%2Fjane-kim-insurance-commissioner-california-21305172.php%3Futm_campaign%3DCMS%2520Sharing%2520Tools%2520(Premium)%26utm_source%3DUTMSOURCE%26utm_medium%3DUTMMEDIUM)[Share to Twitter](https://twitter.com/intent/tweet?url=https%3A%2F%2Fwww.sfchronicle.com%2Fpolitics%2Farticle%2Fjane-kim-insurance-commissioner-california-21305172.php%3Futm_campaign%3DCMS%2520Sharing%2520Tools%2520(Premium)%26utm_source%3Dt.co%26utm_medium%3Dreferral&text=Progressive%20former%20S.F.%20supervisor%20joins%20race%20for%20California%20insurance%20commissioner&via=sfchronicle)[Share to bluesky](https://bsky.app/intent/compose?text=Progressive%20former%20S.F.%20supervisor%20joins%20race%20for%20California%20insurance%20commissioner%20https%3A%2F%2Fwww.sfchronicle.com%2Fpolitics%2Farticle%2Fjane-kim-insurance-commissioner-california-21305172.php&url=https%3A%2F%2Fwww.sfchronicle.com%2Fpolitics%2Farticle%2Fjane-kim-insurance-commissioner-california-21305172.php%3Futm_campaign%3DCMS%2520Sharing%2520Tools%2520(Premium)%26utm_source%3Dbsky.app%26utm_medium%3Dreferral)[Share from Email](mailto:?subject=Your%20friend%20has%20shared%20a%20San%20Francisco%20Chronicle%20link%20with%20you%3A&body=Progressive%20former%20S.F.%20supervisor%20joins%20race%20for%20California%20insurance%20commissioner%0A%0Ahttps%3A%2F%2Fwww.sfchronicle.com%2Fpolitics%2Farticle%2Fjane-kim-insurance-commissioner-california-21305172.php%3Futm_campaign%3DCMS%2520Sharing%2520Tools%2520(Premium)%26utm_source%3Dshare-by-email%26utm_medium%3Demail%0A%0AJane%20Kim%20launched%20her%20campaign%20with%20an%20endorsement%20from%20fellow%20progressive%20Sen.%20Bernie%20Sanders%20and%20a%20bold%20promise%20to%20guarantee%20disaster%20insurance%20for%20all.%0A%0AThis%20message%20was%20sent%20via%20San%20Francisco%20Chronicle)\n\nJane Kim, seen here in 2018 at San Francisco’s City Hall when she was a city supervisor,  is running for state insurance commissioner.\n\nMichael Macor/The Chronicle\n\nFormer San Francisco Supervisor Jane Kim is joining the race for California’s insurance commissioner with bold proposals to get the government even more involved in making [home insurance](https://www.sfchronicle.com/home-insurance/) available and affordable — including becoming an [insurer](https://www.sfchronicle.com/projects/california-home-insurance-tool/) itself.\n\nThe position of insurance commissioner, one of just eight elected statewide offices in California, was traditionally an overlooked job. But rapidly rising premiums, dropped policies and devastating wildfires have elevated the race into a highly watched contest. In an interview with the Chronicle, Kim, a progressive, pitched herself as a candidate who can negotiate with powerful interests to deliver the best deal possible for everyday consumers.\n\n- **Read more:** [Two of California’s largest home insurers to raise rates by 6.9% this year](https://www.sfchronicle.com/home-insurance/article/insurance-increase-csaa-mercury-21291123.php)\n- **Also:** [California’s second-largest home insurer seeks rate increase, lifts cap on new policies](https://www.sfchronicle.com/california/article/home-insurance-farmers-21201615.php)\n- **California home insurance:** [See insurers’ latest rates and ratings](https://www.sfchronicle.com/projects/california-home-insurance-tool/)\n\nAdvertisement\n\nArticle continues below this ad\n\n“This is a powerful office that has been underused,” Kim said. “Insurance is such an important component to the stability of our community because it is the gateway to building wealth. … I’m running for insurance commissioner to make this industry accountable to everyday Californians and make it work for all of us.”\n\nKim, whose past roles have included civil rights attorney and member of the San Francisco school board, served on the Board of Supervisors from 2011 to 2019. She’s made previous bids to represent the city as mayor and in the state Senate, losing in respective contests to former Mayor London Breed and current state Sen. Scott Wiener.\n\nSan Francisco Chronicle Logo\n\n### See more S.F. Chronicle on Google\n\nMake us a Preferred Source to get more of our news when you search.\n\n[Add Preferred Source](https://www.google.com/preferences/source?q=sfchronicle.com)\n\nShe’s currently the California director for the Working Families Party and was a [regional political director](https://www.sfchronicle.com/politics/article/Jane-Kim-named-as-Bernie-Sanders-Bay-Area-13914887.php) for U.S. Sen. Bernie Sanders, D-Vermont, during his 2020 presidential run.\n\nKim announced her campaign Wednesday morning with an endorsement from Sanders, who called her “a bold and thoughtful leader” and “the clear choice for insurance commissioner.”\n\nAdvertisement\n\nArticle continues below this ad\n\nShe joins a field of candidates all promising to overhaul California’s insurance market and end its yearslong crisis. Current Commissioner Ricardo Lara, who has held the job since 2019, is termed out.\n\nState Sen. Ben Allen, a Democrat representing Santa Monica whose district includes much of the Palisades Fire burn zone, launched his campaign for insurance commissioner last September. Steven Bradford, previously a Democratic state senator and assembly member from Los Angeles County, joined the race last summer after a brief campaign for lieutenant governor. Robert Howell, a Republican businessman from Silicon Valley, is also running again. In the [2022 general election](https://www.sfchronicle.com/projects/2022/california-election-results/), Howell claimed 40% of the vote, losing to Lara.\n\nThere are also several new faces in the mix, including [socialist Eduardo Vargas](https://www.sfchronicle.com/opinion/emilyhoeven/article/eduardo-lalo-vargas-insurance-20828181.php); San Francisco financial analyst Patrick Wolff; and Republican candidate Stacy Korsgaden, an insurance agent from San Luis Obispo County.\n\nSome of these candidates, including Kim, Allen, Wolff and Vargas, have pledged not to take money from the insurance industry.\n\nKim framed her candidacy around three policy tenets.\n\nThe first would be to create a state insurance option where homeowners would continue to get insurance for smaller claims such as burglary and pipe bursts from the private market, but would pay a fee to the government based on home value and income to cover the risks of natural disaster. She pointed to similar programs in countries such as New Zealand for inspiration.\n\nKim also said she would institute caps on insurance company CEO pay and profit. (Existing regulations restrict insurers from charging rates that are excessive.)\n\nAnd she said she hoped to see the commissioner’s office get more involved with health insurance, including leading the study and conceptualization of what it would take for the state to guarantee health care for all children.\n\nThe property insurance industry has said that California’s government is already too involved in the insurance market, arguing that the state’s stringent regulations on rate-setting have hampered insurers’ ability to adapt to the costs associated with the rising threat of climate change and inflation. State Farm and Allstate have not written new home insurance policies in nearly three years; other insurers have raised rates or dropped customers to reduce their risk exposure.\n\nLara, meanwhile, has drawn criticism from some consumer groups, who say he is too close with the industry. He’s faced scrutiny for taking expensive meals with insurance executives and for granting a large interim rate hike to State Farm General against the wishes of Los Angeles wildfire survivors. Lara has said his aim is to create balance, arguing that driving insurers away will only lead to less competition and even higher prices.\n\n“Insurers are already threatening to leave California,” Kim said. “We should take their threat very seriously, and that means we have to explore public options. … I think we don’t need to coddle this industry as much as is currently taking place.”\n\nCalifornia’s insurance commissioner became a statewide elected position in 1988 as part of Proposition 103, a voter initiative that established much of the state’s insurance regulation. The primary for the 2026 election is June 2.\n\nJan 21, 2026\\|UpdatedJan 21, 2026 3:45 p.m.\n\n[Megan Fan Munce](https://www.sfchronicle.com/author/megan-fan-munce/)\n\nReporter\n\nMegan Fan Munce is a reporter on the climate team covering California’s home insurance crisis. She writes about the California FAIR Plan; State Farm non-renewals; pullbacks by other insurers such as Allstate and Farmers; policy initiatives from the California Department of Insurance; and how homeowners in the Bay Area and elsewhere are navigating the challenges.\n\nMunce first joined the San Francisco Chronicle as part of the two-year Hearst Journalism Fellowship, spending her first year of the program at the Houston Chronicle. She grew up in the Bay Area before attending Northwestern University’s Medill School of Journalism.\n\n[find Megan Fan Munce on facebook](https://www.facebook.com/SFChronicle/)[find Megan Fan Munce on twitter](https://twitter.com/meganfanmunce)[email Megan Fan Munce](mailto:Megan.Munce@sfchronicle.com)\n\nMost Popular\n\n1.\n\n[New California law means big changes for photos of homes in real estate listings](https://www.sfchronicle.com/realestate/article/california-law-home-listing-photos-21308040.php)\n\n2.\n\n[San Francisco restaurant legendary for ‘party’ atmosphere closes after three decades](https://www.sfchronicle.com/food/restaurants/article/cadillac-bar-grill-closed-21313743.php)\n\n3.\n\n[Trump administration signs off on plan for California’s biggest reservoir in decades](https://www.sfchronicle.com/california/article/sites-reservoir-trump-21312258.php)\n\n4.\n\n[Friend of singer D4vd arrested on warrant tied to teen’s death investigation](https://www.sfchronicle.com/entertainment/article/d4vd-friend-arrested-montana-21312354.php)\n\n5.\n\n[This wealthy Bay Area beach town is battling to save one road. Billions of dollars in real estate is at stake](https://www.sfchronicle.com/climate/article/stinson-beach-flood-road-21291493.php)\n\n[Your Daily Puzzles](https://www.sfchronicle.com/puzzles)\n\n[Cross\\|word](https://www.sfchronicle.com/puzzles/article/crossword-19029949.php)\n\n[An approachable redesign to a classic, featuring exclusive weekday puzzles.](https://www.sfchronicle.com/puzzles/article/crossword-19029949.php)\n\n[Pile-Up Poker](https://www.puzzmo.com/+/sfchronicle/play/pile-up-poker)\n\n[Poker meets Solitaire. Cards and strategy combine in a new way.](https://www.puzzmo.com/+/sfchronicle/play/pile-up-poker)\n\n[Flipart](https://www.sfchronicle.com/puzzles/article/flipart-18974867.php)\n\n[A quick daily flip. Finally someone cracked the code on digital jigsaw puzzles.](https://www.sfchronicle.com/puzzles/article/flipart-18974867.php)\n\n[SpellTower](https://www.sfchronicle.com/puzzles/article/spelltower-18973503.php)\n\n[Word search but with strategy. Clearing the board feels really good.](https://www.sfchronicle.com/puzzles/article/spelltower-18973503.php)\n\nTop of the News\n\n[Warriors](https://www.sfchronicle.com/sports/warriors/)\n\n[As Warriors’ Kerr, T-wolves lament Alex Pretti’s death, fans at Target Center don’t hold back](https://www.sfchronicle.com/sports/warriors/article/warriors-kerr-pretti-s-death-target-center-21314636.php)\n\n[The Golden State Warriors and Minnesota Timberwolves played their rescheduled game on Sunday, but fans, players and coaches found solidarity in Minneapolis reacting to Saturday’s latest DHS...](https://www.sfchronicle.com/sports/warriors/article/warriors-kerr-pretti-s-death-target-center-21314636.php)\n\n[Climate](https://www.sfchronicle.com/climate/)\n\n[This wealthy Bay Area beach town is battling to save one road. Billions of dollars in real estate is at stake](https://www.sfchronicle.com/climate/article/stinson-beach-flood-road-21291493.php)\n\n[Super Bowl LX](https://www.sfchronicle.com/super-bowl-lx/)\n\n[The Super Bowl will unleash traffic chaos on many Bay Area roads — starting now. Here’s what to expect](https://www.sfchronicle.com/bayarea/article/road-closures-santa-clara-21307719.php)\n\n[San Francisco](https://www.sfchronicle.com/sf/)\n\n[S.F. supervisor renews push for $1.4 billion Central Subway extension to Fisherman’s Wharf](https://www.sfchronicle.com/sf/article/central-subway-extension-21309980.php)\n\n[Restaurants](https://www.sfchronicle.com/food/restaurants/)\n\n[San Francisco restaurant legendary for ‘party’ atmosphere closes after three decades](https://www.sfchronicle.com/food/restaurants/article/cadillac-bar-grill-closed-21313743.php)\n\nLet's Play",
+      "title": "Former SF Supervisor joins race for California Insurance Commissioner",
+      "metadata": {
+        "id": "article-21305172-wcm",
+        "url": "https://www.sfchronicle.com/politics/article/jane-kim-insurance-commissioner-california-21305172.php",
+        "title": "Former SF Supervisor joins race for California Insurance Commissioner",
+        "author": "Megan Fan Munce",
+        "og:url": "https://www.sfchronicle.com/politics/article/jane-kim-insurance-commissioner-california-21305172.php",
+        "robots": "max-image-preview:large, index, follow",
+        "favicon": "https://www.sfchronicle.com/sites/premiumsfgate/favicon-32x32.png",
+        "og:type": "article",
+        "subject": "Democrat, Republican, Senate, Working Families Party, Palisades Fire, Allstate, State Farm, Jane Kim, Bernie Sanders, California Insurance Commissioner, Robert Howell, Ricardo Lara, Ben Allen, Scott Wiener, London Breed, Steven Bradford, Stacy Korsgaden, Patrick Wolff, Lara, D, Eduardo Vargas, California, S.F., Los Angeles County, San Luis Obispo County, Silicon Valley, U.S., Vermont, Santa Monica, New Zealand, Home Insurance, Chronicle",
+        "eyebrows": "[{\"url\":\"/politics/\",\"title\":\"Politics\",\"isPublished\":true}]",
+        "iab_tags": "Insurance, Home Insurance, Politics",
+        "index_id": "3d39c500-69a7-488f-916c-7648da279b92",
+        "keywords": "California, Home Insurance, Politics, San Francisco",
+        "language": "en",
+        "mrf:tags": [
+          "publicationName:San Francisco Chronicle",
+          "market:San Francisco"
+        ],
+        "og:image": "https://s.hdnux.com/photos/01/56/22/54/28912423/3/rawImage.jpg",
+        "og:title": "Progressive former SF supervisor to run for California Insurance Commissioner",
+        "referrer": "no-referrer-when-downgrade",
+        "sections": "Politics",
+        "timezone": "America/New_York",
+        "viewport": "width=device-width, initial-scale=1.0",
+        "fb:admins": "100006394927810",
+        "fb:app_id": "137086563877087",
+        "nlp_other": "Home Insurance",
+        "og:locale": "en_US",
+        "scrape_id": "019bf8b0-fbd2-76eb-b488-9779492b81c2",
+        "nlp_person": "Jane Kim, Bernie Sanders, California Insurance Commissioner, Robert Howell, Ricardo Lara, Ben Allen, Scott Wiener, London Breed, Steven Bradford, Stacy Korsgaden, Patrick Wolff, Lara, D, Eduardo Vargas",
+        "proxy_used": "basic",
+        "source_url": "https://www.sfchronicle.com/politics/article/jane-kim-insurance-commissioner-california-21305172.php",
+        "author.name": "Megan Fan Munce",
+        "cache_state": "miss",
+        "crawled_via": "recursive_ingestion",
+        "description": "Jane Kim launched a campaign for California Insurance Commissioner with Sen. Bernie Sanders' endorsement and a promise to guarantee disaster insurance for all.",
+        "status_code": 200,
+        "twitter:dnt": "on",
+        "author.title": "Staff Writer",
+        "content_type": "text/html; charset=utf-8",
+        "credits_used": 1,
+        "date.release": "2026-01-21T13:00:00Z",
+        "internal:eid": "article-21305172",
+        "nlp_location": "California, S.F., Los Angeles County, San Luis Obispo County, Silicon Valley, U.S., Vermont, Santa Monica, New Zealand",
+        "og:site_name": "San Francisco Chronicle",
+        "sailthru_uid": "21305172",
+        "time.release": "2026-01-21T13:00:00Z",
+        "twitter:card": "summary_large_image",
+        "twitter:site": "@sfchronicle",
+        "modified_time": "2026-01-21T23:45:53Z",
+        "msvalidate.01": "9451CA04ABC9D1D5C6419C73B4C4F7B7",
+        "news_keywords": "Democrat, Republican, Senate, Working Families Party, Palisades Fire, Allstate, State Farm, Jane Kim, Bernie Sanders, California Insurance Commissioner, Robert Howell, Ricardo Lara, Ben Allen, Scott Wiener, London Breed, Steven Bradford, Stacy Korsgaden, Patrick Wolff, Lara, D, Eduardo Vargas, California, S.F., Los Angeles County, San Luis Obispo County, Silicon Valley, U.S., Vermont, Santa Monica, New Zealand, Home Insurance, Chronicle",
+        "sailthru.date": "2026-01-21 15:45:53 -0800",
+        "sailthru.tags": "jane-kim,bernie-sanders,california-insurance-commissioner,robert-howell,ricardo-lara,ben-allen,scott-wiener,london-breed,steven-bradford,stacy-korsgaden,patrick-wolff,lara,d,eduardo-vargas,california,s-f,los-angeles-county,san-luis-obispo-county,silicon-valley,u-s,vermont,santa-monica,new-zealand,democrat,republican,senate,working-families-party,palisades-fire,allstate,state-farm,chronicle,home-insurance,democrat,republican,senate,working-families-party,palisades-fire,allstate,state-farm,jane-kim,bernie-sanders,california-insurance-commissioner,robert-howell,ricardo-lara,ben-allen,scott-wiener,london-breed,steven-bradford,stacy-korsgaden,patrick-wolff,lara,d,eduardo-vargas,california,s-f,los-angeles-county,san-luis-obispo-county,silicon-valley,u-s,vermont,santa-monica,new-zealand,chronicle,home-insurance,2ffinance-2finsurance,2flaw-26-government-2fgovernment,2fnews",
+        "twitter:image": "https://s.hdnux.com/photos/01/56/22/54/28912423/3/rawImage.jpg",
+        "twitter:title": "Progressive former SF supervisor to run for California Insurance Commissioner",
+        "nlp_categories": "/Finance/Insurance, /Law & Government/Government, /News",
+        "og:description": "Jane Kim launched her campaign with an endorsement from fellow progressive Sen. Bernie Sanders and a bold promise to guarantee disaster insurance for all.",
+        "published_time": "2026-01-21T13:00:00Z",
+        "sailthru.title": "Progressive former S.F. supervisor joins race for California insurance commissioner",
+        "tags-nlp_other": "Home Insurance",
+        "nlp_work_of_art": "Chronicle",
+        "sailthru.author": "Megan Fan Munce, Staff Writer",
+        "sailthru_siteid": "35",
+        "tags-nlp_person": "Jane Kim, Bernie Sanders, California Insurance Commissioner, Robert Howell, Ricardo Lara, Ben Allen, Scott Wiener, London Breed, Steven Bradford, Stacy Korsgaden, Patrick Wolff, Lara, D, Eduardo Vargas",
+        "format-detection": "telephone=no",
+        "nlp_organization": "Democrat, Republican, Senate, Working Families Party, Palisades Fire, Allstate, State Farm",
+        "sailthru_pubname": "san-francisco-chronicle",
+        "handheld_friendly": "true",
+        "linked_from_tweet": 192,
+        "og:date_published": "2026-01-21T13:00:00Z",
+        "tags-nlp_location": "California, S.F., Los Angeles County, San Luis Obispo County, Silicon Valley, U.S., Vermont, Santa Monica, New Zealand",
+        "concurrency_limited": false,
+        "twitter:description": "Jane Kim launched her campaign with an endorsement from fellow progressive Sen. Bernie Sanders and a bold promise to guarantee disaster insurance for all.",
+        "article:content_tier": "metered",
+        "sailthru.description": "Jane Kim launched her campaign with an endorsement from fellow progressive Sen. Bernie Sanders and a bold promise to guarantee disaster insurance for all.",
+        "sailthru.image.thumb": "https://s.hdnux.com/photos/01/56/22/54/28912423/3/sailthruImage.jpg",
+        "tags-nlp_work_of_art": "Chronicle",
+        "article:modified_time": "2026-01-21T23:45:53Z",
+        "tags-nlp_organization": "Democrat, Republican, Senate, Working Families Party, Palisades Fire, Allstate, State Farm",
+        "article:published_time": "2026-01-21T13:00:00Z",
+        "msapplication-tile_color": "#26a0a4",
+        "apple-mobile-web-app-title": "sfchronicle"
+      }
+    }
+  ]
+}

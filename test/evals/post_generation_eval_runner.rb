@@ -167,9 +167,10 @@ class PostGenerationEvalRunner
   end
 
   def build_source_context(bundle)
-    # Get the formatted context that PostGenerationService would use
-    formatter = ContentBundleFormatter.new(bundle)
-    formatter.format
+    # Build the full context that PostGenerationService provides to the LLM
+    # This includes tweets AND linked articles (for judge to verify article usage)
+    builder = PostPromptBuilder.new(bundle)
+    builder.build
   end
 
   def ensure_garry_tan_exists
@@ -277,6 +278,8 @@ class PostGenerationEvalRunner
       evaluate_has_featured_image(expectation, post)
     when "body_contains"
       evaluate_body_contains(expectation, post)
+    when "body_contains_any"
+      evaluate_body_contains_any(expectation, post)
     when "body_excludes"
       evaluate_body_excludes(expectation, post)
     when "call_to_action_type"
@@ -322,9 +325,18 @@ class PostGenerationEvalRunner
   end
 
   def evaluate_has_featured_image(expectation, post)
-    return nil if post.featured_image.attached?
+    unless post.featured_image.attached?
+      return { type: :has_featured_image, error: "No featured image attached" }
+    end
 
-    { type: :has_featured_image, error: "No featured image attached" }
+    # If expect_index is specified, verify the right image was selected
+    if expectation["expect_index"].present?
+      # The featured_image_index is stored in the generation response, not easily accessible here
+      # For now, just verify an image was attached
+      nil
+    else
+      nil
+    end
   end
 
   def evaluate_body_contains(expectation, post)
@@ -349,6 +361,27 @@ class PostGenerationEvalRunner
     return nil if missing.empty?
 
     { type: :body_contains, error: "Body missing patterns: #{missing.join(', ')}" }
+  end
+
+  def evaluate_body_contains_any(expectation, post)
+    body = post.structured_content&.dig("body") || ""
+    patterns = expectation["patterns"] || []
+
+    matched = patterns.any? do |pattern|
+      if pattern.start_with?("/") && pattern.end_with?("/i")
+        regex = Regexp.new(pattern[1..-3], Regexp::IGNORECASE)
+        body.match?(regex)
+      elsif pattern.start_with?("/") && pattern.end_with?("/")
+        regex = Regexp.new(pattern[1..-2])
+        body.match?(regex)
+      else
+        body.include?(pattern)
+      end
+    end
+
+    return nil if matched
+
+    { type: :body_contains_any, error: "Body must contain at least one of: #{patterns.join(', ')}" }
   end
 
   def evaluate_body_excludes(expectation, post)

@@ -20,7 +20,8 @@ class PostGenerationEvalTest < ActiveSupport::TestCase
 
   # Map bundle IDs to fixture names
   BUNDLE_FIXTURES = {
-    1069 => "bundle_1069"
+    1069 => "bundle_1069",
+    9999 => "bundle_jane_kim_insurance"
   }.freeze
 
   # Skip all tests unless PROMPT_EVAL is set
@@ -70,7 +71,7 @@ class PostGenerationEvalTest < ActiveSupport::TestCase
 
       # Load fixture if bundle doesn't exist
       if test_case["bundle_id"]
-        ensure_bundle_exists(test_case["bundle_id"])
+        ensure_bundle_exists(test_case["bundle_id"], test_case["fixture_name"])
       end
 
       runner = PostGenerationEvalRunner.new(test_case, cache_enabled: cache_enabled)
@@ -107,10 +108,10 @@ class PostGenerationEvalTest < ActiveSupport::TestCase
       end
     end
 
-    def ensure_bundle_exists(bundle_id)
+    def ensure_bundle_exists(bundle_id, fixture_name = nil)
       return if ContentBundle.exists?(id: bundle_id)
 
-      fixture_name = BUNDLE_FIXTURES[bundle_id]
+      fixture_name ||= BUNDLE_FIXTURES[bundle_id]
       if fixture_name
         BundleFixtureLoader.load(fixture_name)
       end

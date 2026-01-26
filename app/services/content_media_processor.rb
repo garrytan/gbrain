@@ -137,15 +137,20 @@ class ContentMediaProcessor
 
     # Extract image URLs from markdown: ![alt](url) or <img src="url">
     image_urls = extract_body_image_urls(source.raw_content)
-    return if image_urls.empty?
 
     # Filter out obvious UI/icon images first
     candidates = image_urls.reject { |img| skip_image_url?(img[:url]) }
-    return if candidates.empty?
+
+    if candidates.empty?
+      log "No candidate body images found, extracting clean text only"
+      # Still extract clean text even without images
+      extract_clean_content_only
+      return
+    end
 
     log "Found #{candidates.count} candidate body images"
 
-    # Use LLM to select which images are worth downloading/OCRing
+    # Use LLM to select images AND extract clean text in one call
     selected = select_images_with_llm(candidates)
 
     if selected.empty?
@@ -178,37 +183,93 @@ class ContentMediaProcessor
     end
   end
 
-  def select_images_with_llm(candidates)
-    return [] if candidates.empty?
+  # Extract clean article text when there are no body images to process
+  def extract_clean_content_only
+    return if source.clean_content.present?  # Already extracted
+    return unless source.raw_content.present?
 
-    # Build URL lookup for matching responses
-    url_lookup = candidates.index_by { |c| c[:url] }
-
-    # Truncate content if too long (keep ~10k chars for context)
-    content = source.raw_content.to_s.truncate(10000)
+    content = source.raw_content.to_s.truncate(15000)
 
     prompt = <<~PROMPT
-      You're selecting images from an article that are worth downloading for OCR text extraction.
+      Extract the clean article text from this web page content. Remove:
+      - Navigation, headers, footers, sidebars
+      - "Share this", "Subscribe", ads, related articles
+      - Author bios (but keep author NAME if relevant)
+      - Image captions
+      - Any HTML/markdown artifacts
+
+      Keep: The main article body text, key quotes, statistics, facts, names, dates.
+      Format: Clean paragraphs. Preserve paragraph breaks. No markdown.
 
       ARTICLE TITLE: #{source.title || "Unknown"}
       SOURCE: #{source.source_url}
 
-      ARTICLE CONTENT (with embedded images as markdown):
+      RAW CONTENT:
+      #{content}
+
+      Return ONLY the clean article text, nothing else.
+    PROMPT
+
+    llm = LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_HAIKU))
+    response = llm.chat(messages: [{ role: :user, content: prompt }])
+
+    clean_text = response[:content]&.strip
+    if clean_text.present?
+      source.update!(clean_content: clean_text)
+      log "  Saved clean_content (#{clean_text.length} chars)"
+    end
+  rescue => e
+    log "  Clean content extraction error: #{e.message}"
+  end
+
+  def select_images_with_llm(candidates)
+    # Build URL lookup for matching responses
+    url_lookup = candidates.index_by { |c| c[:url] } if candidates.any?
+
+    # Use larger context for article extraction (keep ~15k chars)
+    content = source.raw_content.to_s.truncate(15000)
+
+    prompt = <<~PROMPT
+      You are processing an article for a political activism blog. Two tasks:
+
+      1. **EXTRACT CLEAN ARTICLE TEXT** - Extract ONLY the actual article content, removing:
+         - Navigation, headers, footers, sidebars
+         - "Share this", "Subscribe", ads, related articles
+         - Author bios, bylines (but keep author NAME if relevant)
+         - Image captions (extract separately if useful)
+         - Any HTML/markdown artifacts
+
+         Keep: The main article body text, key quotes, statistics, facts, names, dates.
+         Format: Clean paragraphs. Preserve paragraph breaks. Remove all markdown/HTML.
+
+      2. **SELECT IMAGES** - Pick images worth downloading for the blog post:
+         - Photos clearly related to the article's subject (politicians, locations, events)
+         - Infographics, charts, data visualizations
+         - Large feature images with meaningful content
+
+         SKIP: Author headshots, stock photos, thumbnails, decorative, icons, ads, logos.
+
+      ---
+
+      ARTICLE TITLE: #{source.title || "Unknown"}
+      SOURCE: #{source.source_url}
+
+      RAW CONTENT:
       #{content}
 
       ---
 
-      Focus on the MAIN content of the article. Select images that:
-      - Are photos, infographics, charts, or large feature images clearly related to the article
-      - Based on context (alt tags, captions, surrounding text, placement) would have meaningful content
-      - Might contain text worth extracting (data visualizations, labeled diagrams, screenshots, documents)
+      Return JSON with this EXACT structure:
+      ```json
+      {
+        "clean_text": "The extracted article text goes here...",
+        "selected_images": [
+          {"url": "https://example.com/image.jpg", "reason": "photo of mayor at press conference"}
+        ]
+      }
+      ```
 
-      SKIP: Author headshots, stock photos, small thumbnails, decorative images, social sharing icons, ads, sidebar/footer images, logos, generic illustrations.
-
-      Return a JSON array with the exact image URLs you want to process and why:
-      [{"url": "https://example.com/image.jpg", "reason": "main infographic with statistics"}, ...]
-
-      If no images are worth processing, return: []
+      If no images worth selecting, use: "selected_images": []
     PROMPT
 
     llm = LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_SONNET))
@@ -217,24 +278,36 @@ class ContentMediaProcessor
     )
 
     text = response[:content] || ""
-    log "  LLM response: #{text.gsub(/\s+/, ' ').truncate(200)}"
+    log "  LLM response: #{text.gsub(/\s+/, ' ').truncate(300)}"
 
-    json_match = text.match(/\[[\s\S]*\]/m)
+    # Parse the JSON response
+    json_match = text.match(/\{[\s\S]*\}/m)
     unless json_match
-      log "  No JSON array found in response"
+      log "  No JSON object found in response"
       return []
     end
 
     parsed = JSON.parse(json_match[0])
-    log "  LLM returned #{parsed.size} selections"
 
-    parsed.filter_map do |item|
+    # Save clean text to content source
+    if parsed["clean_text"].present?
+      clean_text = parsed["clean_text"].strip
+      source.update!(clean_content: clean_text)
+      log "  Saved clean_content (#{clean_text.length} chars)"
+    end
+
+    # Process selected images
+    selected_images = parsed["selected_images"] || []
+    return [] if selected_images.empty? || url_lookup.nil?
+
+    log "  LLM returned #{selected_images.size} image selections"
+
+    selected_images.filter_map do |item|
       url = item["url"]
-      # Normalize to match our candidate list (strip query params)
       normalized_url = normalize_image_url(url)
       candidate = url_lookup[normalized_url]
       unless candidate
-        log "  WARNING: LLM returned unknown URL: #{url.truncate(80)}"
+        log "  WARNING: LLM returned unknown URL: #{url.to_s.truncate(80)}"
         next
       end
       {

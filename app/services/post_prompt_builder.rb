@@ -21,9 +21,11 @@ class PostPromptBuilder
 
       #{format_available_tweets}
 
-      ## Available Images
+      ## Available Images (JSON)
 
-      #{format_available_images}
+      ```json
+      #{format_available_images_json}
+      ```
 
       ## Instructions
 
@@ -43,78 +45,66 @@ class PostPromptBuilder
 
       3. **TLDR**: 1-2 sentences. Direct, specific, punchy.
 
-      ### Body Content (CRITICAL)
+      ### Body Content (CRITICAL - READ THIS CAREFULLY)
 
-      Write 3-6 paragraphs that tell the story. **Use the linked article content to add depth and context.**
+      Write 3-6 paragraphs that tell the story.
 
-      **TWEET EMBEDS - READ CAREFULLY:**
+      **MANDATORY: USE THE LINKED ARTICLE CONTENT**
+      The "Linked Article Content" section above contains the FULL TEXT of news articles linked in the tweets.
+      You MUST extract and use specific details from these articles:
+      - Names of people, organizations, amounts, dates
+      - Direct quotes from officials or candidates
+      - Specific policy proposals or positions
+      - Background context that adds depth
+
+      DO NOT just summarize the tweets. The articles contain crucial details the tweets don't have.
+
+      **TWEET EMBEDS:**
       - Use `{{tweet:URL}}` to embed tweets
       - For SHORT tweets (<280 chars): The embed shows full text, so don't repeat it
-      - For LONG tweets (marked ⚠️ in Available Tweets): The embed shows only ~200 chars with "Show more" link
+      - For LONG tweets (marked as LONG in Available Tweets): The embed shows only ~200 chars
       - **DO NOT repeat the tweet's text** in the surrounding paragraphs
       - Provide CONTEXT, ANALYSIS, or REACTION around the embed
 
-      **HANDLING LONG TWEETS (CRITICAL):**
-      When embedding a tweet marked as "LONG TWEET", readers only see ~200 chars before "Show more".
-      IMMEDIATELY after the embed, naturally continue the argument with the key points from the rest of the tweet.
-      Do NOT mention "Show more" or that the tweet is truncated - just seamlessly continue the thought.
-
-      **Example for LONG tweet:**
-      ```
-      Here's the math that should terrify every founder:
-
-      {{tweet:https://x.com/garrytan/status/123}}
-
-      Because their shares have 10x voting power, selling half wouldn't just cost them money—it would strip them of control over the company they built. That's the real threat of the wealth tax.
-      ```
-
-      **Example for SHORT tweet (normal handling):**
-      ```
-      The hard left is at it again.
-
-      {{tweet:https://x.com/garrytan/status/456}}
-
-      What they don't tell you is that this "CEO tax" isn't about CEOs at all.
-      ```
+      **HANDLING LONG TWEETS:**
+      When embedding a LONG tweet, readers only see ~200 chars before "Show more".
+      IMMEDIATELY after the embed, naturally continue with the key points from the rest.
+      Don't mention truncation - just seamlessly continue the thought.
 
       **WHICH TWEETS TO EMBED:**
-      - NEVER embed the same tweet URL twice - each tweet should appear at most once
-      - If this is a QUOTE TWEET: Embed the QUOTED tweet (the one being commented on), not the parent
-      - If this is a THREAD: Embed the most important 1-2 tweets, not all of them
-      - Embed tweets from OTHER people if they add value (e.g., the person being quote-tweeted)
-      - Always include at least ONE @garrytan tweet embed if one is available
+      - NEVER embed the same tweet URL twice
+      - If this is a QUOTE TWEET: Embed the QUOTED tweet (the one being commented on)
+      - If this is a THREAD: Embed the most important 1-2 tweets
+      - Always include at least ONE @garrytan tweet embed if available
 
-      **USING LINKED ARTICLES (CRITICAL):**
-      - Extract specific facts, quotes, and numbers from the "Linked Article Content" section
-      - EVERY fact from an article MUST have an inline link citation
-      - Add context and depth that wasn't in the original tweets
+      **INLINE CITATIONS (MANDATORY):**
+      When you use facts from the linked articles, you MUST cite with inline links:
+      - Format: `[Source Name](url)` or `According to [the Chronicle](url), ...`
+      - You MUST include at least 2 inline citations if article content was provided
+      - NEVER cite sources whose content is NOT in "Linked Article Content"
 
-      **INLINE LINKS & ATTRIBUTION (MANDATORY):**
-      - ALWAYS cite sources with inline markdown links when using their facts
-      - Format: `[Source Name](url)` - e.g., `[GrowSF reports](https://growsf.org/...)` or `[according to the SF Treasurer](https://sftreasurer.org/...)`
-      - You MUST include at least 2 inline citations to the linked articles if article content was provided
-      - NEVER say "according to the Chronicle" or cite any source whose content is NOT in "Linked Article Content"
-      - If you want to reference something not in the provided content, say "as reported in local media" WITHOUT a link
-
-      **EXAMPLES:**
-      - GOOD: `[GrowSF reports](https://growsf.org/news/...) that the tax would raise rates by 800%`
-      - GOOD: `According to [SF Treasurer data](https://sftreasurer.org/...), Prop M raised the exemption to $5 million`
-      - BAD: `The Chronicle reports...` (Chronicle content not provided)
-      - BAD: `GrowSF says the tax is bad` (no inline link)
+      **EXAMPLES OF GOOD CITATIONS:**
+      - `[The Chronicle reports](https://sfchronicle.com/...) that Kim launched her campaign with Bernie Sanders' endorsement`
+      - `According to [the article](https://...), her three policy proposals include a state insurance option`
+      - `She's the California director for [the Working Families Party](https://...)`
 
       **STRUCTURE:**
       - Open with the hook - the most outrageous part
-      - Add context and depth from articles
+      - Add context and depth FROM THE ARTICLES (with citations)
       - Name names - call out specific politicians, orgs
       - Explain why this matters to regular Bay Area residents
       - End with: "Follow [@garrytan](https://x.com/garrytan) for more."
 
-      ### Featured Image (REQUIRED if images available)
+      ### Featured Image (REQUIRED)
 
-      If images are listed in "Available Images" above, you MUST set `featured_image_index` to select one.
-      - Look at the OCR text to understand what each image shows
-      - Pick the most compelling/relevant image for the post
-      - Use index 0 if there's only one image
+      Look at the "Available Images" JSON above. You MUST set `featured_image_index` to select the best image.
+
+      **Selection criteria:**
+      1. PREFER large editorial photographs of people/events over screenshots or graphics
+      2. Article og:images are often higher quality than tweet attachments
+      3. Look at the "visual_description" to understand what each image shows
+      4. Look at "dimensions" - prefer larger images (LARGE > medium > small)
+      5. If only one image is available, select index 0
 
       ### Voice
 
@@ -130,13 +120,15 @@ class PostPromptBuilder
 
     @bundle.content_sources.each do |source|
       source.linked_articles.each do |article|
-        next if article.raw_content.blank?
+        # Prefer clean_content (LLM-extracted), fall back to cleaned raw_content
+        content = article.clean_content.presence || clean_article_content(article.raw_content)
+        next if content.blank?
         next if articles.any? { |a| a[:url] == article.source_url }
 
         articles << {
           url: article.source_url,
           title: article.title,
-          content: article.raw_content.truncate(4000)
+          content: content
         }
       end
     end
@@ -147,9 +139,61 @@ class PostPromptBuilder
       parts = ["### #{article[:title] || 'Article'}"]
       parts << "URL: #{article[:url]}"
       parts << ""
-      parts << article[:content]
+      # Include more content - up to 8000 chars for better article usage
+      parts << article[:content].to_s.truncate(8000)
       parts.join("\n")
     end.join("\n\n---\n\n")
+  end
+
+  # Clean article content by removing common junk patterns
+  # Used as fallback when clean_content is not available
+  def clean_article_content(content)
+    return "" if content.blank?
+
+    cleaned = content.dup
+
+    # Remove URL-encoded sharing links and surrounding brackets
+    cleaned.gsub!(/\[Share[^\]]*\]\([^)]+\)/i, '')
+
+    # Remove raw URL-encoded junk (e.g., %26utm_source%3D...)
+    cleaned.gsub!(/%[0-9A-Fa-f]{2}[^)\s]{50,}/, '')
+
+    # Remove orphaned closing parens and brackets from removed sharing links
+    cleaned.gsub!(/^[)\]]+$/, '')
+
+    # Remove logo/header text patterns
+    cleaned.gsub!(/^.*Logo.*Newspapers Logo\n?/i, '')
+    cleaned.gsub!(/San Francisco Chronicle Logo.*?Logo\n?/i, '')
+
+    # Remove "Advertisement" and "Article continues below" patterns
+    cleaned.gsub!(/Advertisement\n?/i, '')
+    cleaned.gsub!(/Article continues below this ad\n?/i, '')
+
+    # Remove Google Preferred Source prompts
+    cleaned.gsub!(/### See more.*?Preferred Source\]\([^)]+\)/m, '')
+
+    # Remove "Most Popular" and "Top of the News" sections
+    cleaned.gsub!(/Most Popular\n[\s\S]*?(?=\n##|\n---|\z)/m, '')
+    cleaned.gsub!(/Top of the News\n[\s\S]*?(?=\n##|\n---|\z)/m, '')
+    cleaned.gsub!(/Your Daily Puzzles[\s\S]*$/m, '')
+    cleaned.gsub!(/Let's Play[\s\S]*$/m, '')
+
+    # Remove reporter bio sections
+    cleaned.gsub!(/Reporter\n\n[\s\S]*?(?=\n##|\n---|\z)/m, '')
+
+    # Remove lines that are just URLs or URL-encoded text
+    cleaned = cleaned.lines.reject { |line|
+      line.strip.start_with?('http') ||
+      line.strip.start_with?('%') ||
+      line.strip.match?(/^[&=\w%]{100,}$/) ||
+      line.strip.match?(/^find .* on (facebook|twitter|email)$/i)
+    }.join
+
+    # Remove excessive whitespace
+    cleaned.gsub!(/\n{3,}/, "\n\n")
+    cleaned.strip!
+
+    cleaned
   end
 
   def format_available_tweets
@@ -173,7 +217,7 @@ class PostPromptBuilder
       parts = ["- @#{username}: #{url}"]
       parts << "  Type: Quote Tweet" if is_quote
       parts << "  Type: Reply" if is_reply && !is_quote
-      parts << "  ⚠️ LONG TWEET (#{char_count} chars) - embed will show \"Show more\" link" if is_long
+      parts << "  LONG (#{char_count} chars) - embed will truncate" if is_long
       parts << "  Full text: \"#{full_text}\""
       parts.join("\n")
     end.join("\n\n")
@@ -222,54 +266,58 @@ class PostPromptBuilder
     end.join("\n")
   end
 
-  def format_available_images
+  # Format images as structured JSON for reliable parsing
+  def format_available_images_json
     formatter = ContentBundleFormatter.new(@bundle)
     images = formatter.all_bundle_images
 
-    return "No images available" if images.empty?
+    return "[]" if images.empty?
 
-    images.map.with_index do |img, idx|
-      parts = ["[#{idx}]"]
+    images_data = images.map.with_index do |img, idx|
+      data = {
+        index: idx,
+        source_type: img.content_source.source_type == "tweet" ? "tweet_attachment" : "article_og_image"
+      }
 
-      # Source type (tweet attachment vs article og:image)
-      source_type = img.content_source.source_type
-      if source_type == "tweet"
-        parts << "(tweet attachment)"
-      else
-        parts << "(article og:image)"
-      end
+      # Get dimensions from metadata or file
+      width = img.metadata&.dig("width")
+      height = img.metadata&.dig("height")
 
-      # Dimensions (safely check file)
       begin
         if img.file&.attached? && img.file.analyzed?
-          w = img.file.metadata[:width]
-          h = img.file.metadata[:height]
-          if w && h
-            size_label = if w >= 1200 || h >= 800
-              "LARGE"
-            elsif w >= 600 || h >= 400
-              "medium"
-            else
-              "small"
-            end
-            parts << "#{w}x#{h} (#{size_label})"
-          end
+          width ||= img.file.metadata[:width]
+          height ||= img.file.metadata[:height]
         end
       rescue => e
-        # S3 not configured
+        # S3 not configured, continue without
       end
 
-      # Visual description (most important for selection)
-      if img.visual_description.present?
-        parts << "\n    Visual: #{img.visual_description.truncate(300)}"
+      if width && height
+        size_label = if width >= 1200 || height >= 800
+          "LARGE"
+        elsif width >= 600 || height >= 400
+          "medium"
+        else
+          "small"
+        end
+        data[:dimensions] = "#{width}x#{height}"
+        data[:size] = size_label
       end
 
-      # OCR text (secondary)
-      if img.extracted_text.present?
-        parts << "\n    Text in image: \"#{img.extracted_text.truncate(200)}\""
-      end
+      # Visual description is most important
+      data[:visual_description] = img.visual_description.truncate(300) if img.visual_description.present?
 
-      parts.join(" ")
-    end.join("\n\n")
+      # OCR text if any
+      data[:text_in_image] = img.extracted_text.truncate(200) if img.extracted_text.present?
+
+      data
+    end
+
+    JSON.pretty_generate(images_data)
+  end
+
+  # Legacy method for backwards compatibility
+  def format_available_images
+    format_available_images_json
   end
 end

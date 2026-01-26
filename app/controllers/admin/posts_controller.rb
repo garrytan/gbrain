@@ -76,11 +76,21 @@ class Admin::PostsController < Admin::BaseController
     if @post.content_bundle.present?
       bundle = @post.content_bundle
       @post.destroy!
-      GeneratePostFromBundleJob.perform_later(bundle.id)
-      redirect_to pending_admin_posts_path, notice: "Regeneration queued"
+
+      # Run synchronously so we can redirect to the new post
+      new_post = PostGenerationService.new(bundle).generate!
+
+      if new_post
+        redirect_to post_path(new_post), notice: "Post regenerated successfully"
+      else
+        redirect_to pending_admin_posts_path, alert: "Regeneration failed - bundle may be too old"
+      end
     else
       redirect_to edit_admin_post_path(@post), alert: "Cannot regenerate manual posts"
     end
+  rescue => e
+    Rails.logger.error("[Regenerate] Error: #{e.message}")
+    redirect_to pending_admin_posts_path, alert: "Regeneration failed: #{e.message.truncate(100)}"
   end
 
   private
