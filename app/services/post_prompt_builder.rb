@@ -47,8 +47,6 @@ class PostPromptBuilder
 
       ### Body Content (CRITICAL - READ THIS CAREFULLY)
 
-      Write 3-6 paragraphs that tell the story.
-
       **MANDATORY: USE THE LINKED ARTICLE CONTENT**
       The "Linked Article Content" section above contains the FULL TEXT of news articles linked in the tweets.
       You MUST extract and use specific details from these articles:
@@ -58,6 +56,31 @@ class PostPromptBuilder
       - Background context that adds depth
 
       DO NOT just summarize the tweets. The articles contain crucial details the tweets don't have.
+
+      **LONG-FORM ARTICLES REQUIRE HEADERS AND DEPTH**
+      When you have a substantial article (1000+ words) in the Linked Article Content:
+      1. USE MARKDOWN HEADERS (## Header Name) to break the post into 2-3 themed sections
+      2. Each section should explore a DIFFERENT theme, story, or angle from the article
+      3. The post should be LONGER (300-500 words) to do justice to the source material
+      4. Extract SPECIFIC facts, statistics, and quotes for each section
+
+      **Example structure for article-based posts:**
+      ```
+      Opening hook paragraph
+
+      ## The Exodus Begins
+      Specific facts about the main theme...
+
+      ## Why Founders Are Scared
+      Analysis of a second angle with quotes...
+
+      ## Political Fallout
+      Third theme with more article details...
+
+      Closing with CTA
+      ```
+
+      For shorter content (just tweets, no substantial article), keep it tight at 3-6 paragraphs without headers.
 
       **TWEET EMBEDS:**
       - Use `{{tweet:URL}}` to embed tweets
@@ -90,6 +113,7 @@ class PostPromptBuilder
 
       **STRUCTURE:**
       - Open with the hook - the most outrageous part
+      - **For article-based posts: USE 2-3 HEADERS (## Header) to organize by theme**
       - Add context and depth FROM THE ARTICLES (with citations)
       - Name names - call out specific politicians, orgs
       - Explain why this matters to regular Bay Area residents

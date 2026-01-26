@@ -137,4 +137,63 @@ class PostGenerationServiceTest < ActiveSupport::TestCase
 
     assert_nil result, "Should return nil for content on Dec 31, 2025"
   end
+
+  test "generate! saves generation_prompt and generation_response" do
+    # Create a 2026 tweet (passes date filter)
+    tweet = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/gen123",
+      source_type: :tweet,
+      title: "Test tweet",
+      raw_content: "This is a test tweet about San Francisco politics",
+      published_at: DateTime.new(2026, 1, 15, 12, 0, 0),
+      metadata: { tweet_id: "gen123", author_username: "garrytan" }
+    )
+
+    bundle = ContentBundle.create!(
+      root_content_source: tweet,
+      bundle_type: :single,
+      feed_eligible: true
+    )
+    bundle.content_bundle_items.create!(content_source: tweet, role: :root, position: 0)
+
+    # Create mock LLM client that returns a valid tool_use response
+    mock_llm = Object.new
+    mock_llm.define_singleton_method(:chat) do |**kwargs|
+      {
+        content: "",
+        tool_use: [
+          {
+            name: "create_post",
+            input: {
+              title: "Test Post Title",
+              subtitle: "A subtitle for the test post",
+              tldr: "This is the TL;DR summary.",
+              body: "This is the body content with **markdown**.",
+              featured_image_index: nil,
+              call_to_action: { type: "share", text: "Share this post" },
+              related_links: [],
+              channels: ["San Francisco"]
+            }
+          }
+        ]
+      }
+    end
+
+    service = PostGenerationService.new(bundle, llm: mock_llm)
+    post = service.generate!
+
+    assert_not_nil post, "Should create a post"
+    assert_not_nil post.generation_prompt, "Should save generation_prompt"
+    assert_not_nil post.generation_response, "Should save generation_response"
+
+    # Verify prompt contains expected content
+    assert_includes post.generation_prompt, "garrytan", "Prompt should include tweet author"
+    assert_includes post.generation_prompt, "This is a test tweet", "Prompt should include tweet content"
+
+    # Verify response is valid JSON
+    parsed_response = JSON.parse(post.generation_response)
+    assert_equal "Test Post Title", parsed_response["title"]
+    assert_equal "A subtitle for the test post", parsed_response["subtitle"]
+    assert_equal "This is the TL;DR summary.", parsed_response["tldr"]
+  end
 end

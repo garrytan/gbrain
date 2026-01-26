@@ -44,7 +44,7 @@ class Post < ApplicationRecord
   end
 
   VISIBILITIES = %w[public members_only].freeze
-  STATUSES = %w[draft published archived].freeze
+  STATUSES = %w[draft published archived rejected].freeze
   GENERATION_STATUSES = %w[manual generating generated edited failed].freeze
 
   validates :title, presence: true
@@ -57,10 +57,13 @@ class Post < ApplicationRecord
   scope :published, -> { where(status: "published") }
   scope :drafts, -> { where(status: "draft") }
   scope :archived, -> { where(status: "archived") }
+  scope :rejected, -> { where(status: "rejected") }
   scope :public_posts, -> { where(visibility: "public") }
   scope :members_only, -> { where(visibility: "members_only") }
   scope :pending_review, -> { where(generation_status: %w[generated edited], status: "draft") }
   scope :newest_first, -> { order(Arel.sql("COALESCE(posts.display_date, posts.created_at) DESC")) }
+  # Feed-eligible: only published posts (not archived or rejected)
+  scope :feed_eligible, -> { published }
 
   before_validation :generate_slug, on: :create, if: -> { slug.blank? && title.present? }
 
@@ -81,6 +84,14 @@ class Post < ApplicationRecord
 
   def draft?
     status == "draft"
+  end
+
+  def archived?
+    status == "archived"
+  end
+
+  def rejected?
+    status == "rejected"
   end
 
   def members_only?
@@ -139,6 +150,14 @@ class Post < ApplicationRecord
 
   def archive!
     update!(status: "archived")
+  end
+
+  def reject!
+    update!(status: "rejected")
+  end
+
+  def unreject!
+    update!(status: "draft")
   end
 
   def visible_to?(user)

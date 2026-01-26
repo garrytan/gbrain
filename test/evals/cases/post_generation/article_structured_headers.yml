@@ -1,0 +1,78 @@
+name: article_structured_headers
+description: |
+  Tests that posts based on substantial long-form articles (3000+ words) use headers
+  to break up content into themed sections. The Pirate Wires "Exodus" article covers
+  multiple distinct themes:
+
+  1. The billionaire exodus - 70% planning to leave, informal polls in Signal chats
+  2. Founder concerns - "control" language threatens private companies
+  3. Political awakening - Democrats becoming Republicans, catalyzing event
+  4. Where they're going - Florida, Austin, state law comparisons
+
+  The post generator should:
+  1. Use 2-3 markdown headers (## or ###) to organize the content by theme
+  2. Extract and expand on specific facts, quotes, and statistics from the article
+  3. Be substantially longer than a tweet-only post (200+ words)
+  4. Reference multiple themes from the article, not just summarize the tweet
+
+bundle_id: 10024
+fixture_name: bundle_pirate_wires_exodus
+
+expectations:
+  - type: has_title
+    min_words: 3
+    max_words: 12
+
+  - type: has_tldr
+    min_chars: 50
+    max_chars: 300
+
+  # Critical: Must have headers to organize long-form content
+  - type: body_has_headers
+    min_headers: 2
+
+  # Must be longer than typical tweet-only posts
+  - type: body_min_length
+    min_words: 250
+
+  # Must reference specific details from the article
+  - type: body_contains_any
+    patterns:
+      - "/70.*percent/i"       # 70% planning to leave
+      - "/21 billionaires/i"   # Number interviewed
+      - "/Signal chat/i"       # Where the poll was conducted
+      - "/informal poll/i"     # The poll methodology
+
+  - type: body_contains_any
+    patterns:
+      - "/Florida/i"
+      - "/Austin/i"
+      - "/Texas/i"
+      - "/Wyoming/i"
+
+  - type: body_contains_any
+    patterns:
+      - "/control.*language/i"     # The confusing control provisions
+      - "/private compan/i"        # Threat to private companies
+      - "/asset seizure/i"         # Core issue
+      - "/wealth tax/i"
+
+  # Should include quote or reference to political awakening
+  - type: body_contains_any
+    patterns:
+      - "/red pill/i"
+      - "/Republican/i"
+      - "/Democrat/i"
+      - "/awakening/i"
+      - "/catalyzing/i"
+
+  # CTA should link to the article
+  - type: call_to_action_type
+    expected: read
+    url_required: true
+    url_contains: piratewires.com
+
+  - type: quality_check
+    criteria:
+      valid_structure: 0.8
+      uses_article_facts: 0.8

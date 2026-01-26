@@ -52,7 +52,7 @@
 .prose p {
   margin-bottom: 1.75rem !important;
   line-height: 1.7;
-  font-size: 1rem;
+  font-size: 1.125rem;
   color: var(--color-earth);
 }
 
@@ -99,6 +99,7 @@
 .prose li {
   margin-bottom: 0.5rem !important;
   line-height: 1.7;
+  font-size: 1.125rem;
   color: var(--color-earth);
 }
 
@@ -121,6 +122,13 @@
 
 .chat-message-small p:last-child {
   margin-bottom: 0 !important;
+}
+
+/* Twitter embeds in blog posts need consistent margins */
+.prose .twitter-tweet,
+.prose .twitter-tweet-rendered {
+  margin-top: 15px !important;
+  margin-bottom: 15px !important;
 }
 
 .trix-content a,

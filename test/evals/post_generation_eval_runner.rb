@@ -290,6 +290,10 @@ class PostGenerationEvalRunner
       evaluate_body_contains_any(expectation, post)
     when "body_excludes"
       evaluate_body_excludes(expectation, post)
+    when "body_has_headers"
+      evaluate_body_has_headers(expectation, post)
+    when "body_min_length"
+      evaluate_body_min_length(expectation, post)
     when "call_to_action_type"
       evaluate_call_to_action_type(expectation, post)
     when "quality_check"
@@ -432,6 +436,42 @@ class PostGenerationEvalRunner
     return nil if found.empty?
 
     { type: :body_excludes, error: "Body contains forbidden patterns: #{found.join(', ')}" }
+  end
+
+  def evaluate_body_has_headers(expectation, post)
+    body = post.structured_content&.dig("body") || ""
+
+    # Match markdown headers (## or ###)
+    headers = body.scan(/^##+ .+$/m)
+    header_count = headers.length
+
+    min_headers = expectation["min_headers"] || 2
+
+    if header_count < min_headers
+      return {
+        type: :body_has_headers,
+        error: "Body has #{header_count} headers but expected at least #{min_headers}. " \
+               "Long-form articles should be broken into themed sections with headers."
+      }
+    end
+
+    nil
+  end
+
+  def evaluate_body_min_length(expectation, post)
+    body = post.structured_content&.dig("body") || ""
+    min_words = expectation["min_words"] || 200
+    word_count = body.split.length
+
+    if word_count < min_words
+      return {
+        type: :body_min_length,
+        error: "Body has #{word_count} words but expected at least #{min_words}. " \
+               "Posts based on substantial articles should be longer and more detailed."
+      }
+    end
+
+    nil
   end
 
   def evaluate_call_to_action_type(expectation, post)

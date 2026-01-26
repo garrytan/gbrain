@@ -1,0 +1,182 @@
+require "test_helper"
+
+class PostRegenerationServiceTest < ActiveSupport::TestCase
+  setup do
+    # Create a 2026 tweet and bundle
+    @tweet = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/regen123",
+      source_type: :tweet,
+      title: "Test tweet for regeneration",
+      raw_content: "This is a test tweet about California housing policy",
+      published_at: DateTime.new(2026, 1, 15, 12, 0, 0),
+      metadata: { tweet_id: "regen123", author_username: "garrytan" }
+    )
+
+    @bundle = ContentBundle.create!(
+      root_content_source: @tweet,
+      bundle_type: :single,
+      feed_eligible: true
+    )
+    @bundle.content_bundle_items.create!(content_source: @tweet, role: :root, position: 0)
+
+    # Create an existing post linked to this bundle
+    @post = Post.create!(
+      content_bundle: @bundle,
+      author: User.garry_tan,
+      title: "Original Title",
+      subtitle: "Original subtitle",
+      slug: "original-title",
+      status: :draft,
+      generation_status: :generated,
+      visibility: :public,
+      structured_content: {
+        "tldr" => "Original TL;DR",
+        "body" => "Original body content"
+      }
+    )
+  end
+
+  test "regenerate! requires content_bundle" do
+    post_without_bundle = Post.create!(
+      author: User.garry_tan,
+      title: "Manual Post",
+      slug: "manual-post-test",
+      status: :draft,
+      generation_status: :manual,
+      visibility: :public
+    )
+
+    service = PostRegenerationService.new(post_without_bundle)
+    assert_raises(RuntimeError, "Cannot regenerate posts without content bundle") do
+      service.regenerate!
+    end
+  end
+
+  test "regenerate! saves generation_prompt and generation_response" do
+    # Create mock LLM client
+    mock_llm = Object.new
+    mock_llm.define_singleton_method(:chat) do |**kwargs|
+      {
+        content: "",
+        tool_use: [
+          {
+            name: "create_post",
+            input: {
+              title: "Regenerated Title",
+              subtitle: "New subtitle after regeneration",
+              tldr: "New TL;DR after regeneration.",
+              body: "New body content with **markdown** after regeneration.",
+              featured_image_index: nil,
+              call_to_action: { type: "read", text: "Read the full story", url: "https://example.com" },
+              related_links: [{ title: "Related Article", url: "https://example.com/related" }],
+              channels: ["Housing"]
+            }
+          }
+        ]
+      }
+    end
+
+    service = PostRegenerationService.new(@post, llm: mock_llm)
+    result = service.regenerate!
+
+    assert_equal @post.id, result.id, "Should return the same post object"
+
+    # Reload to get fresh data from DB
+    @post.reload
+
+    assert_not_nil @post.generation_prompt, "Should save generation_prompt"
+    assert_not_nil @post.generation_response, "Should save generation_response"
+
+    # Verify prompt contains expected content
+    assert_includes @post.generation_prompt, "garrytan", "Prompt should include tweet author"
+    assert_includes @post.generation_prompt, "California housing policy", "Prompt should include tweet content"
+
+    # Verify response is valid JSON
+    parsed_response = JSON.parse(@post.generation_response)
+    assert_equal "Regenerated Title", parsed_response["title"]
+    assert_equal "New subtitle after regeneration", parsed_response["subtitle"]
+    assert_equal "New TL;DR after regeneration.", parsed_response["tldr"]
+  end
+
+  test "regenerate! updates post content" do
+    mock_llm = Object.new
+    mock_llm.define_singleton_method(:chat) do |**kwargs|
+      {
+        content: "",
+        tool_use: [
+          {
+            name: "create_post",
+            input: {
+              title: "Updated Title",
+              subtitle: "Updated subtitle",
+              tldr: "Updated TL;DR.",
+              body: "Updated body content.",
+              featured_image_index: nil,
+              call_to_action: { type: "share", text: "Share this" },
+              related_links: [],
+              channels: ["San Francisco"]
+            }
+          }
+        ]
+      }
+    end
+
+    service = PostRegenerationService.new(@post, llm: mock_llm)
+    service.regenerate!
+
+    @post.reload
+
+    assert_equal "Updated Title", @post.title
+    assert_equal "Updated subtitle", @post.subtitle
+    assert_equal "Updated TL;DR.", @post.structured_content["tldr"]
+    assert_equal "Updated body content.", @post.structured_content["body"]
+  end
+
+  test "regenerate! sets status to draft and generation_status to generated" do
+    # Start with a published post
+    @post.update!(status: :published, generation_status: :edited)
+
+    mock_llm = Object.new
+    mock_llm.define_singleton_method(:chat) do |**kwargs|
+      {
+        content: "",
+        tool_use: [
+          {
+            name: "create_post",
+            input: {
+              title: "Regenerated",
+              subtitle: "Sub",
+              tldr: "TL;DR",
+              body: "Body",
+              channels: []
+            }
+          }
+        ]
+      }
+    end
+
+    service = PostRegenerationService.new(@post, llm: mock_llm)
+    service.regenerate!
+
+    @post.reload
+
+    assert_equal "draft", @post.status
+    assert_equal "generated", @post.generation_status
+  end
+
+  test "regenerate! handles failure gracefully" do
+    mock_llm = Object.new
+    mock_llm.define_singleton_method(:chat) do |**kwargs|
+      raise "LLM API error"
+    end
+
+    service = PostRegenerationService.new(@post, llm: mock_llm)
+
+    assert_raises(RuntimeError) do
+      service.regenerate!
+    end
+
+    @post.reload
+    assert_equal "failed", @post.generation_status
+  end
+end

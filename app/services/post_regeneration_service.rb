@@ -1,8 +1,8 @@
 class PostRegenerationService
-  def initialize(post)
+  def initialize(post, llm: nil)
     @post = post
     @bundle = post.content_bundle
-    @llm = LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_OPUS))
+    @llm = llm || LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_OPUS))
   end
 
   def regenerate!
@@ -11,7 +11,10 @@ class PostRegenerationService
     # Mark as generating
     @post.update!(generation_status: :generating, status: :draft)
 
-    structured = generate_with_tool_use
+    # Build and store the prompt
+    generation_prompt = prompt
+
+    structured, raw_response = generate_with_tool_use(generation_prompt)
 
     # Generate a new slug if title changed
     new_slug = unique_slug(structured[:title])
@@ -28,6 +31,8 @@ class PostRegenerationService
         "featured_image_index" => structured[:featured_image_index],
         "channels" => structured[:channels]
       },
+      generation_prompt: generation_prompt,
+      generation_response: raw_response,
       generation_status: :generated,
       generated_at: Time.current
     )
@@ -50,9 +55,9 @@ class PostRegenerationService
 
   private
 
-  def generate_with_tool_use
+  def generate_with_tool_use(generation_prompt)
     response = @llm.chat(
-      messages: [{ role: :user, content: prompt }],
+      messages: [{ role: :user, content: generation_prompt }],
       tools: [generation_tool],
       tool_choice: { type: "tool", name: "create_post" },
       max_tokens: 16384
@@ -62,7 +67,12 @@ class PostRegenerationService
     raise "No tool response from LLM" unless tool_use
 
     input = tool_use[:input]
-    input.is_a?(Hash) ? input.deep_symbolize_keys : input.to_h.deep_symbolize_keys
+    structured = input.is_a?(Hash) ? input.deep_symbolize_keys : input.to_h.deep_symbolize_keys
+
+    # Format the raw response as JSON for storage
+    raw_response = JSON.pretty_generate(tool_use[:input])
+
+    [structured, raw_response]
   end
 
   def generation_tool

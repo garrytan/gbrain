@@ -121,12 +121,52 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_not_nil @new_post.published_at
   end
 
-  test "reject archives post" do
+  test "reject sets post status to rejected" do
     patch reject_admin_post_path(@new_post)
 
     assert_redirected_to pending_admin_posts_path
     @new_post.reload
+    assert_equal "rejected", @new_post.status
+  end
+
+  test "archive sets published post status to archived" do
+    @new_post.update!(status: "published", published_at: Time.current)
+
+    patch archive_admin_post_path(@new_post)
+
+    assert_redirected_to admin_posts_path
+    @new_post.reload
     assert_equal "archived", @new_post.status
+  end
+
+  test "unreject moves rejected post back to draft" do
+    @new_post.update!(status: "rejected")
+
+    patch unreject_admin_post_path(@new_post)
+
+    assert_redirected_to rejected_admin_posts_path
+    @new_post.reload
+    assert_equal "draft", @new_post.status
+  end
+
+  test "archived collection shows archived posts" do
+    @old_post.update!(status: "archived")
+
+    get archived_admin_posts_path
+
+    assert_response :success
+    assert_match @old_post.title, response.body
+    assert_no_match @new_post.title, response.body
+  end
+
+  test "rejected collection shows rejected posts" do
+    @old_post.update!(status: "rejected")
+
+    get rejected_admin_posts_path
+
+    assert_response :success
+    assert_match @old_post.title, response.body
+    assert_no_match @new_post.title, response.body
   end
 
   test "destroy deletes post and permaslugs" do

@@ -1,5 +1,5 @@
 class Admin::PostsController < Admin::BaseController
-  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :regenerate, :add_permaslug, :set_primary_permaslug, :destroy_permaslug]
+  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :regenerate, :add_permaslug, :set_primary_permaslug, :destroy_permaslug]
 
   def index
     posts = Post.newest_first.includes(:author)
@@ -12,6 +12,14 @@ class Admin::PostsController < Admin::BaseController
 
   def pending
     @posts = Post.pending_review.newest_first.includes(:content_bundle, :channels)
+  end
+
+  def archived
+    @posts = Post.archived.newest_first.includes(:author)
+  end
+
+  def rejected
+    @posts = Post.rejected.newest_first.includes(:author, :content_bundle)
   end
 
   def show
@@ -68,8 +76,18 @@ class Admin::PostsController < Admin::BaseController
   end
 
   def reject
-    @post.update!(status: "archived")
-    redirect_back fallback_location: pending_admin_posts_path, notice: "Post archived"
+    @post.reject!
+    redirect_back fallback_location: pending_admin_posts_path, notice: "Post rejected"
+  end
+
+  def archive
+    @post.archive!
+    redirect_back fallback_location: admin_posts_path, notice: "Post archived"
+  end
+
+  def unreject
+    @post.unreject!
+    redirect_back fallback_location: rejected_admin_posts_path, notice: "Post moved back to drafts"
   end
 
   def regenerate

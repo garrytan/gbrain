@@ -32,3 +32,10 @@ admin_user:
   name: Admin User
   verification_status: verified
   admin: true
+
+garry_tan:
+  email_address: garry@garryslist.org
+  password_digest: <%= password_digest %>
+  name: Garry Tan
+  verification_status: verified
+  admin: true

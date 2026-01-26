@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_01_26_063757) do
+ActiveRecord::Schema[8.1].define(version: 2026_01_26_074241) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -525,6 +525,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_26_063757) do
     t.datetime "created_at", null: false
     t.datetime "display_date"
     t.datetime "generated_at"
+    t.text "generation_prompt"
+    t.text "generation_response"
     t.string "generation_status", default: "manual", null: false
     t.text "image_caption"
     t.datetime "published_at"

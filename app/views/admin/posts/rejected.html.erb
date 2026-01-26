@@ -1,0 +1,146 @@
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Fraunces:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600&display=swap');
+
+  .admin-panel {
+    --bridge: #B04A32;
+    --bridge-dark: #8A3A28;
+    --fog: #E2DFDA;
+    --fog-dark: #C9C5C0;
+    --water: #9E9A94;
+    --earth-dark: #2F2C27;
+    --earth-mid: #4A4840;
+    --hills: #7A7570;
+    background: var(--fog);
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--earth-mid);
+  }
+  .admin-panel h1, .admin-panel h2, .admin-panel h3 {
+    font-family: 'Fraunces', Georgia, serif;
+    color: var(--earth-dark);
+  }
+  .admin-panel .card {
+    background: white;
+    border: 1px solid var(--fog-dark);
+    border-radius: 6px;
+    overflow: hidden;
+  }
+  .admin-panel .text-primary { color: var(--earth-dark); }
+  .admin-panel .text-muted { color: var(--hills); }
+  .admin-panel .text-light { color: var(--water); }
+  .admin-panel .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 500;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .admin-panel .btn-secondary { background: var(--fog); color: var(--earth-mid); border-color: var(--fog-dark); }
+  .admin-panel .btn-secondary:hover { background: var(--fog-dark); }
+  .admin-panel .btn-warning { background: #F57C00; color: white; border-color: #F57C00; }
+  .admin-panel .btn-warning:hover { background: #E65100; border-color: #E65100; }
+  .admin-panel .badge {
+    display: inline-block;
+    padding: 3px 8px;
+    font-size: 11px;
+    font-weight: 500;
+    border-radius: 3px;
+  }
+  .admin-panel .badge-danger { background: #FFEBEE; color: #C62828; }
+  .admin-panel table { width: 100%; border-collapse: collapse; }
+  .admin-panel th {
+    padding: 8px 12px;
+    text-align: left;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--hills);
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    background: var(--fog);
+    border-bottom: 1px solid var(--fog-dark);
+  }
+  .admin-panel td {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--fog);
+  }
+  .admin-panel tr:last-child td { border-bottom: none; }
+  .admin-panel a.link { color: var(--bridge); }
+  .admin-panel a.link:hover { color: var(--bridge-dark); }
+  .admin-panel .empty-state {
+    text-align: center;
+    padding: 48px 24px;
+    color: var(--hills);
+  }
+</style>
+
+<div class="admin-panel min-h-screen p-6">
+  <%# Header %>
+  <div class="flex justify-between items-center mb-4">
+    <div>
+      <h1 class="text-xl font-semibold">Rejected Posts</h1>
+      <p class="text-muted text-sm">AI-generated posts that were rejected during review</p>
+    </div>
+    <%= link_to "All Posts", admin_posts_path, class: "btn btn-secondary" %>
+  </div>
+
+  <% if @posts.any? %>
+    <%# Table %>
+    <div class="card">
+      <table>
+        <thead>
+          <tr>
+            <th>Title</th>
+            <th>Source</th>
+            <th>Rejected</th>
+            <th style="text-align: right;">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @posts.each do |post| %>
+            <tr>
+              <td>
+                <div class="font-medium text-primary">
+                  <%= link_to post_path(post), target: "_blank", class: "link hover:underline" do %>
+                    <%= post.title %>
+                  <% end %>
+                </div>
+                <% if post.tldr.present? %>
+                  <div class="text-xs text-light mt-1" style="max-width: 400px;"><%= truncate(post.tldr, length: 100) %></div>
+                <% end %>
+              </td>
+              <td class="text-muted">
+                <% if post.content_bundle.present? %>
+                  Bundle #<%= post.content_bundle.id %>
+                <% else %>
+                  Manual
+                <% end %>
+              </td>
+              <td class="text-muted">
+                <%= time_ago_in_words(post.updated_at) %> ago
+              </td>
+              <td style="text-align: right;">
+                <div class="flex gap-2 justify-end">
+                  <%= link_to "Edit", edit_admin_post_path(post), class: "btn btn-secondary" %>
+                  <%= button_to "Unreject", unreject_admin_post_path(post), method: :patch, class: "btn btn-warning", data: { turbo_confirm: "Move this post back to drafts?" } %>
+                </div>
+              </td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+  <% else %>
+    <div class="card">
+      <div class="empty-state">
+        <p class="text-lg mb-2">No rejected posts</p>
+        <p class="text-sm">Posts that you reject during review will appear here.</p>
+      </div>
+    </div>
+  <% end %>
+</div>

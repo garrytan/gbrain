@@ -130,6 +130,8 @@
                 <span class="badge badge-warning">Draft</span>
               <% when "archived" %>
                 <span class="badge badge-neutral">Archived</span>
+              <% when "rejected" %>
+                <span class="badge" style="background: #FFEBEE; color: #C62828;">Rejected</span>
               <% end %>
             </td>
             <td>
@@ -142,6 +144,9 @@
             <td class="text-muted"><%= post.author.name || post.author.email_address %></td>
             <td style="text-align: right;">
               <%= link_to "Edit", edit_admin_post_path(post), class: "link mr-3" %>
+              <% if post.published? %>
+                <%= button_to "Archive", archive_admin_post_path(post, page: params[:page]), method: :patch, class: "link mr-3", style: "background: none; border: none; padding: 0; font-size: inherit; cursor: pointer; color: var(--hills);", data: { turbo_confirm: "Archive this published post?" } %>
+              <% end %>
               <%= link_to "Delete", admin_post_path(post, page: params[:page]), class: "link-danger", data: { turbo_method: :delete, turbo_confirm: "Are you sure you want to delete this post?" } %>
             </td>
           </tr>

@@ -59,6 +59,8 @@ Rails.application.routes.draw do
       member do
         patch :approve
         patch :reject
+        patch :archive
+        patch :unreject
         post :regenerate
         post :add_permaslug
         patch "permaslugs/:permaslug_id/set_primary", action: :set_primary_permaslug, as: :set_primary_permaslug
@@ -66,6 +68,8 @@ Rails.application.routes.draw do
       end
       collection do
         get :pending
+        get :archived
+        get :rejected
       end
     end
     resources :donation_receipts, only: %i[index show] do
