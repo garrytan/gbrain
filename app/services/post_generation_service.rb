@@ -30,10 +30,11 @@ class PostGenerationService
     begin
       structured = generate_with_tool_use
 
+      new_slug = unique_slug(structured[:title])
+
       post.update!(
         title: structured[:title],
         subtitle: structured[:subtitle],
-        slug: unique_slug(structured[:title]),
         structured_content: {
           "tldr" => structured[:tldr],
           "body" => structured[:body],
@@ -44,6 +45,9 @@ class PostGenerationService
         generation_status: :generated,
         generated_at: Time.current
       )
+
+      # Update slug via permaslug system (preserves old URLs)
+      post.update_slug!(new_slug) if new_slug != post.slug
 
       # Attach featured image if selected
       attach_featured_image(post, structured[:featured_image_index])

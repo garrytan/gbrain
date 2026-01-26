@@ -152,4 +152,93 @@ class PostTest < ActiveSupport::TestCase
     source.reload
     assert_not_equal original_hash, source.content_hash, "Content hash should change after update"
   end
+
+  # ─────────────────────────────────────────────────────────
+  # Permaslugs
+  # ─────────────────────────────────────────────────────────
+
+  test "creates permaslug on create" do
+    post = Post.create!(
+      title: "Permaslug Test Post",
+      slug: "test-post-permaslug-#{SecureRandom.hex(4)}",
+      content: "Test content.",
+      author: @author,
+      status: "draft",
+      visibility: "public"
+    )
+
+    assert_equal 1, post.permaslugs.count
+    assert post.permaslugs.first.primary?
+    assert_equal post.slug, post.permaslugs.first.slug
+  end
+
+  test "update_slug! creates new permaslug and preserves old one" do
+    post = Post.create!(
+      title: "Original Title",
+      slug: "test-post-original-#{SecureRandom.hex(4)}",
+      content: "Test content.",
+      author: @author,
+      status: "draft",
+      visibility: "public"
+    )
+
+    old_slug = post.slug
+    new_slug = "test-post-new-#{SecureRandom.hex(4)}"
+
+    post.update_slug!(new_slug)
+
+    # Post should have the new slug
+    assert_equal new_slug, post.slug
+
+    # Both permaslugs should exist
+    assert_equal 2, post.permaslugs.count
+
+    # Old permaslug should not be primary
+    old_permaslug = post.permaslugs.find_by(slug: old_slug)
+    assert_not old_permaslug.primary?
+
+    # New permaslug should be primary
+    new_permaslug = post.permaslugs.find_by(slug: new_slug)
+    assert new_permaslug.primary?
+  end
+
+  test "find_by_slug_or_permaslug finds by primary slug" do
+    post = posts(:published_post)
+    found_post = Post.find_by_slug_or_permaslug(post.slug)
+
+    assert_equal post, found_post
+  end
+
+  test "find_by_slug_or_permaslug finds by old permaslug" do
+    post = Post.create!(
+      title: "Lookup Test Post",
+      slug: "test-post-lookup-#{SecureRandom.hex(4)}",
+      content: "Test content.",
+      author: @author,
+      status: "draft",
+      visibility: "public"
+    )
+
+    old_slug = post.slug
+    new_slug = "test-post-new-slug-#{SecureRandom.hex(4)}"
+    post.update_slug!(new_slug)
+
+    # Should find by old slug
+    found_post = Post.find_by_slug_or_permaslug(old_slug)
+    assert_equal post, found_post
+
+    # Should also find by new slug
+    found_post = Post.find_by_slug_or_permaslug(new_slug)
+    assert_equal post, found_post
+  end
+
+  test "find_by_slug_or_permaslug returns nil for non-existent slug" do
+    found_post = Post.find_by_slug_or_permaslug("non-existent-slug-#{SecureRandom.hex(8)}")
+    assert_nil found_post
+  end
+
+  test "to_param returns slug" do
+    post = posts(:published_post)
+    assert_equal post.slug, post.to_param
+  end
 end

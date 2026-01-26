@@ -1,0 +1,17 @@
+# Permaslugs fixtures for testing
+# Each post should have at least one primary permaslug
+
+published_post_permaslug:
+  post: published_post
+  slug: published-test-post
+  primary: true
+
+members_only_permaslug:
+  post: members_only_post
+  slug: members-only-post
+  primary: true
+
+draft_post_permaslug:
+  post: draft_post
+  slug: draft-post
+  primary: true

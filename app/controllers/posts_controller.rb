@@ -18,11 +18,14 @@ class PostsController < ApplicationController
   end
 
   def show
-    # Admins can view any post, others can only view published
-    @post = if current_user&.admin?
-      Post.find_by!(slug: params[:id])
-    else
-      Post.published.find_by!(slug: params[:id])
+    # Find by slug or permaslug (supports old URLs after regeneration)
+    @post = Post.find_by_slug_or_permaslug(params[:id])
+
+    # 404 if not found or unauthorized
+    if @post.nil?
+      raise ActiveRecord::RecordNotFound, "Post not found"
+    elsif !@post.published? && !current_user&.admin?
+      raise ActiveRecord::RecordNotFound, "Post not found"
     end
 
     unless @post.visible_to?(current_user)

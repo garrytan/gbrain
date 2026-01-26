@@ -5,6 +5,8 @@ class Post < ApplicationRecord
   has_many :comments, dependent: :destroy
   has_many :post_classifications, dependent: :destroy
   has_many :channels, through: :post_classifications
+  has_many :permaslugs, dependent: :destroy
+  has_one :primary_permaslug, -> { where(primary: true) }, class_name: "Permaslug"
   has_rich_text :content
   has_one_attached :featured_image do |attachable|
     attachable.variant :hero, resize_to_limit: [1500, 1500]    # Full-width hero images
@@ -65,6 +67,9 @@ class Post < ApplicationRecord
   # Inherit classifications from ContentBundle when Post is created from a bundle
   after_create :inherit_classifications, if: :content_bundle
   after_create_commit :classify_if_manual, unless: :content_bundle
+
+  # Create permaslug when post is created
+  after_create :create_initial_permaslug
 
   # Sync to RAG when published (async), remove when unpublished/destroyed
   after_commit :queue_rag_sync, on: [:create, :update], if: :should_sync_to_rag?
@@ -147,6 +152,27 @@ class Post < ApplicationRecord
     slug
   end
 
+  # Update the post's slug and create a new permaslug if needed
+  # Old permaslugs are preserved so old URLs continue working
+  def update_slug!(new_slug)
+    return if new_slug == slug
+
+    # Demote current primary permaslug
+    permaslugs.primary.update_all(primary: false)
+
+    # Create new primary permaslug (or find existing and promote)
+    permaslug = permaslugs.find_or_create_by!(slug: new_slug)
+    permaslug.update!(primary: true)
+
+    # Update the post's slug
+    update!(slug: new_slug)
+  end
+
+  # Find a post by slug or permaslug
+  def self.find_by_slug_or_permaslug(slug_or_permaslug)
+    find_by(slug: slug_or_permaslug) || Permaslug.find_post_by_slug(slug_or_permaslug)
+  end
+
   private
 
   def generate_slug
@@ -193,5 +219,11 @@ class Post < ApplicationRecord
   def classify_if_manual
     return if post_classifications.any?
     ClassifyPostJob.perform_later(id)
+  end
+
+  def create_initial_permaslug
+    permaslugs.find_or_create_by!(slug: slug) do |ps|
+      ps.primary = true
+    end
   end
 end

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_01_26_053804) do
+ActiveRecord::Schema[8.1].define(version: 2026_01_26_063757) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -494,6 +494,16 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_26_053804) do
     t.index ["slug"], name: "index_people_on_slug", unique: true
   end
 
+  create_table "permaslugs", force: :cascade do |t|
+    t.datetime "created_at", null: false
+    t.bigint "post_id", null: false
+    t.boolean "primary", default: false, null: false
+    t.string "slug", null: false
+    t.datetime "updated_at", null: false
+    t.index ["post_id"], name: "index_permaslugs_on_post_id"
+    t.index ["slug"], name: "index_permaslugs_on_slug", unique: true
+  end
+
   create_table "post_classifications", force: :cascade do |t|
     t.bigint "channel_id", null: false
     t.float "confidence", default: 1.0, null: false
@@ -801,6 +811,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_26_053804) do
   add_foreign_key "incumbents", "people"
   add_foreign_key "jurisdictions", "jurisdictions", column: "parent_id"
   add_foreign_key "offices", "jurisdictions"
+  add_foreign_key "permaslugs", "posts"
   add_foreign_key "post_classifications", "channels"
   add_foreign_key "post_classifications", "posts"
   add_foreign_key "posts", "content_bundles"

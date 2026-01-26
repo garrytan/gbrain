@@ -74,23 +74,16 @@ class Admin::PostsController < Admin::BaseController
 
   def regenerate
     if @post.content_bundle.present?
-      bundle = @post.content_bundle
-      @post.destroy!
+      # Regenerate in place - preserves post ID and old permaslugs
+      PostRegenerationService.new(@post).regenerate!
 
-      # Run synchronously so we can redirect to the new post
-      new_post = PostGenerationService.new(bundle).generate!
-
-      if new_post
-        redirect_to post_path(new_post), notice: "Post regenerated successfully"
-      else
-        redirect_to pending_admin_posts_path, alert: "Regeneration failed - bundle may be too old"
-      end
+      redirect_to edit_admin_post_path(@post), notice: "Post regenerated successfully"
     else
       redirect_to edit_admin_post_path(@post), alert: "Cannot regenerate manual posts"
     end
   rescue => e
     Rails.logger.error("[Regenerate] Error: #{e.message}")
-    redirect_to pending_admin_posts_path, alert: "Regeneration failed: #{e.message.truncate(100)}"
+    redirect_to edit_admin_post_path(@post), alert: "Regeneration failed: #{e.message.truncate(100)}"
   end
 
   private
