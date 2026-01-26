@@ -53,6 +53,10 @@ else
   puts "Election data already exists, skipping..."
 end
 
+# Load channels (required by ChannelClassificationService)
+puts "\n=== Loading Channels ==="
+load Rails.root.join("db/seeds/channels.rb")
+
 # Load publications for crawling
 puts "\n=== Loading Publications ==="
 load Rails.root.join("db/seeds/publications.rb")
@@ -77,6 +81,7 @@ news_pubs_seed = Rails.root.join("db/seeds/news_publications.rb")
 load news_pubs_seed if File.exist?(news_pubs_seed)
 
 puts "\n=== Seeding Complete ==="
+puts "Channels: #{Channel.count}"
 puts "Jurisdictions: #{Jurisdiction.count}"
 puts "Offices: #{Office.count}"
 puts "Elections: #{Election.count}"

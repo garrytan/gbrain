@@ -571,3 +571,11 @@ end
 ### Decision Making
 - **Document architecture decisions** in CLAUDE.md with rationale and tradeoffs.
 - **Update this section** when learning new preferences about how Garry likes to work.
+
+## Known Issues
+
+### Bash Command Construction
+- Do NOT construct bash commands that mix `&&` chains with pipes like `| head` or `| tail`
+- BAD: `echo "foo" && grep -r "x" app/ | head -20`
+- GOOD: `(echo "foo" && grep -r "x" app/) | head -20`
+- BETTER: Run grep separately without the echo
