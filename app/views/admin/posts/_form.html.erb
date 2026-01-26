@@ -82,19 +82,48 @@
       <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/choices.js@11.1.0/public/assets/styles/choices.min.css">
       <style>
         .choices { margin-bottom: 8px; }
-        .choices__inner { font-size: 13px; border-color: var(--fog-dark, #C9C5C0); border-radius: 4px; min-height: 38px; padding: 4px 8px; }
-        .choices__input { font-size: 13px; }
+        /* Choices.js styling for channel selects */
+        .choices__inner {
+          font-size: 13px;
+          border-color: var(--fog-dark, #C9C5C0);
+          border-radius: 4px;
+          min-height: 44px;
+          padding: 6px 8px !important;
+          display: flex !important;
+          align-items: center !important;
+          flex-wrap: wrap;
+          gap: 6px;
+        }
+        .choices__list--multiple {
+          display: inline-flex !important;
+          align-items: center;
+          flex-wrap: wrap;
+          gap: 6px;
+          margin: 0;
+          padding: 0;
+        }
+        .choices__list--multiple .choices__item {
+          background-color: var(--bridge, #B04A32);
+          border: none;
+          border-radius: 3px;
+          color: white;
+          font-size: 12px;
+          margin: 0 !important;
+          padding: 4px 8px;
+        }
+        .choices__input {
+          font-size: 13px;
+          margin: 0 !important;
+          padding: 0 !important;
+          min-width: 100px;
+          background: transparent !important;
+        }
         .choices__list--dropdown { font-size: 13px; }
         .choices__item--selectable { padding: 8px 10px; }
         .choices__item--choice.is-highlighted { background-color: var(--fog, #E2DFDA); }
         .choices[data-type*=select-multiple] .choices__item.is-highlighted,
         .choices__item.choices__item--selectable.is-highlighted { background-color: var(--fog, #E2DFDA); }
-        .choices__list--multiple .choices__item { background-color: var(--bridge, #B04A32); border: none; border-radius: 3px; color: white; font-size: 12px; }
         .choices__button { border-left-color: rgba(255,255,255,0.3); }
-        /* Fix vertical centering of chiclets in multiselect */
-        .choices__inner { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; min-height: 38px; padding: 4px 8px; }
-        .choices__list--multiple { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin: 0; }
-        .choices__input { margin: 0; padding: 0; }
         .channel-group { margin-bottom: 12px; }
         .channel-group-label { font-size: 11px; font-weight: 500; color: var(--hills, #7A7570); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 4px; }
       </style>

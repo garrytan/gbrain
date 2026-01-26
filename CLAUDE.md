@@ -571,6 +571,11 @@ fly postgres connect -a garryslist-db  # Connect to database
 - **No over-confirmation** - Don't ask "should I proceed?" or "is this okay?" - execute and show results.
 - **Be direct** - Skip the preamble and caveats.
 
+### Git Commits
+- **Don't commit too quickly** - Wait for confirmation that changes work before committing.
+- **Batch related changes** - Multiple small fixes can go in one commit if they're related.
+- **Ask before committing** - When making UI/styling changes, let Garry verify it looks right first.
+
 ### UX Preferences
 - **Stay in context** - After taking an action (delete, approve, reject, etc.), redirect back to where the user was, not to a default page. Use `redirect_back fallback_location:` or pass page/context params through forms.
 
