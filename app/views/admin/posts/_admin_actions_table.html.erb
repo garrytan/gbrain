@@ -1,0 +1,15 @@
+<%# Compact admin actions - used in table cells %>
+<%# Pass local: post %>
+
+<div class="flex gap-2 justify-end">
+  <%= link_to "View", post_path(post), class: "btn btn-secondary", target: "_blank" %>
+  <%= link_to "Edit", edit_admin_post_path(post), class: "btn btn-secondary" %>
+  <% if post.content_bundle.present? %>
+    <%= button_to "Regen", regenerate_admin_post_path(post), method: :post, class: "btn btn-primary", data: { turbo_confirm: "Regenerate this post with AI? The URL will be preserved." } %>
+    <%= button_to "Reingest", reingest_admin_post_path(post), method: :post, class: "btn", style: "background: #7B1FA2; color: white; border-color: #7B1FA2;", data: { turbo_confirm: "Re-download all source content and regenerate? This is a full refresh." } %>
+  <% end %>
+  <% if post.draft? %>
+    <%= button_to "Approve", approve_admin_post_path(post), method: :patch, class: "btn btn-success" %>
+    <%= button_to "Reject", reject_admin_post_path(post), method: :patch, class: "btn btn-danger", data: { turbo_confirm: "Archive this post?" } %>
+  <% end %>
+</div>

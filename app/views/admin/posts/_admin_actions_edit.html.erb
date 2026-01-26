@@ -1,0 +1,14 @@
+<%# Admin action buttons for edit page - uses admin-panel btn styles %>
+<%# Pass local: post %>
+
+<div class="flex gap-2">
+  <%= link_to "View #{post.draft? ? 'Draft' : 'Post'}", post_path(post), class: "btn btn-secondary", target: "_blank" %>
+  <% if post.draft? && (post.generation_status_generated? || post.generation_status_edited?) %>
+    <%= button_to "Approve & Publish", approve_admin_post_path(post), method: :patch, class: "btn btn-success" %>
+    <%= button_to "Reject", reject_admin_post_path(post), method: :patch, class: "btn btn-danger", data: { turbo_confirm: "Archive this post?" } %>
+  <% end %>
+  <% if post.can_regenerate? %>
+    <%= button_to "Regenerate", regenerate_admin_post_path(post), method: :post, class: "btn btn-secondary", data: { turbo_confirm: "This will regenerate the post content with AI. The URL will be preserved. Continue?" } %>
+    <%= button_to "Reingest", reingest_admin_post_path(post), method: :post, class: "btn", style: "background: #7B1FA2; color: white; border-color: #7B1FA2;", data: { turbo_confirm: "This will re-download all source content (tweets, articles, images) and regenerate. This is a full refresh. Continue?" } %>
+  <% end %>
+</div>

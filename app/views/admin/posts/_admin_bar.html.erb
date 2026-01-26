@@ -1,0 +1,52 @@
+<%# Full admin bar - used on post show page and edit page %>
+<%# Pass local: post %>
+
+<div class="bg-earth-dark text-white rounded-lg p-4 mb-6">
+  <div class="flex flex-wrap items-center justify-between gap-4">
+    <div class="flex items-center gap-4">
+      <span class="text-sm font-medium opacity-80">Admin</span>
+      <span class="px-2 py-1 text-xs font-medium rounded <%= post.draft? ? 'bg-amber-500' : post.published? ? 'bg-green-500' : post.archived? ? 'bg-gray-500' : 'bg-red-500' %>">
+        <%= post.status.titleize %>
+      </span>
+      <% if post.generation_status.present? %>
+        <span class="px-2 py-1 text-xs font-medium rounded <%= post.generation_status_reingesting? ? 'bg-purple-600 animate-pulse' : 'bg-bridge/80' %>">
+          <%= post.generation_status.titleize %>
+        </span>
+      <% end %>
+    </div>
+    <div class="flex items-center gap-2">
+      <%= link_to edit_admin_post_path(post), class: "inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium bg-white/20 hover:bg-white/30 rounded transition-colors" do %>
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
+        Edit
+      <% end %>
+
+      <% if post.draft? %>
+        <%= button_to approve_admin_post_path(post), method: :patch, class: "inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium bg-green-600 hover:bg-green-700 rounded transition-colors" do %>
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
+          Publish
+        <% end %>
+        <%= button_to reject_admin_post_path(post), method: :patch, class: "inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium bg-red-600 hover:bg-red-700 rounded transition-colors", data: { turbo_confirm: "Archive this post?" } do %>
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
+          Archive
+        <% end %>
+      <% end %>
+
+      <% if post.can_regenerate? %>
+        <%= button_to regenerate_admin_post_path(post), method: :post, class: "inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium bg-bridge hover:bg-bridge-dark rounded transition-colors", data: { turbo_confirm: "This will regenerate the post content with AI. The URL will be preserved. Continue?" } do %>
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+          Regenerate
+        <% end %>
+        <%= button_to reingest_admin_post_path(post), method: :post, class: "inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium bg-purple-600 hover:bg-purple-700 rounded transition-colors", data: { turbo_confirm: "This will re-download all source content (tweets, articles, images) and regenerate. This is a full refresh. Continue?" } do %>
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/></svg>
+          Reingest
+        <% end %>
+      <% end %>
+    </div>
+  </div>
+  <% if post.content_bundle.present? %>
+    <div class="mt-3 pt-3 border-t border-white/20 text-sm opacity-80">
+      Bundle #<%= post.content_bundle.id %> &middot;
+      <%= post.content_bundle.content_bundle_items.count %> items
+    </div>
+  <% end %>
+</div>

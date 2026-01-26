@@ -255,6 +255,37 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_equal secondary.slug, @new_post.slug, "Post slug should match new primary"
   end
 
+  # Reingest tests
+  test "reingest fails for post without content bundle" do
+    # New post has no bundle
+    assert_nil @new_post.content_bundle
+
+    post reingest_admin_post_path(@new_post)
+
+    assert_redirected_to edit_admin_post_path(@new_post)
+    assert_match /cannot reingest manual/i, flash[:alert]
+  end
+
+  test "reingest fails for post with non-tweet bundle root" do
+    # Create a news-based bundle
+    news_source = ContentSource.create!(
+      source_url: "https://example.com/news-#{SecureRandom.hex(8)}",
+      source_type: "news",
+      title: "Test News",
+      raw_content: "Content"
+    )
+    bundle = ContentBundle.create!(
+      root_content_source: news_source,
+      bundle_type: :single
+    )
+    @new_post.update!(content_bundle: bundle)
+
+    post reingest_admin_post_path(@new_post)
+
+    assert_redirected_to edit_admin_post_path(@new_post)
+    assert_match /reingest failed/i, flash[:alert]
+  end
+
   test "non-admin cannot access admin posts" do
     # Sign out admin
     delete session_path

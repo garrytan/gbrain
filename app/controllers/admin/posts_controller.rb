@@ -1,5 +1,5 @@
 class Admin::PostsController < Admin::BaseController
-  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :regenerate, :add_permaslug, :set_primary_permaslug, :destroy_permaslug]
+  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :regenerate, :reingest, :add_permaslug, :set_primary_permaslug, :destroy_permaslug]
 
   def index
     posts = Post.newest_first.includes(:author)
@@ -91,17 +91,34 @@ class Admin::PostsController < Admin::BaseController
   end
 
   def regenerate
-    if @post.content_bundle.present?
-      # Regenerate in place - preserves post ID and old permaslugs
-      PostRegenerationService.new(@post).regenerate!
-
-      redirect_to edit_admin_post_path(@post), notice: "Post regenerated successfully"
-    else
+    unless @post.can_regenerate?
       redirect_to edit_admin_post_path(@post), alert: "Cannot regenerate manual posts"
+      return
     end
+
+    @post.regenerate!
+    redirect_to edit_admin_post_path(@post), notice: "Post regenerated successfully"
   rescue => e
     Rails.logger.error("[Regenerate] Error: #{e.message}")
     redirect_to edit_admin_post_path(@post), alert: "Regeneration failed: #{e.message.truncate(100)}"
+  end
+
+  def reingest
+    unless @post.can_regenerate?
+      redirect_to edit_admin_post_path(@post), alert: "Cannot reingest manual posts"
+      return
+    end
+
+    result = @post.reingest!(verbose: true)
+
+    if result[:success]
+      redirect_to edit_admin_post_path(@post), notice: "Content reingested and post regenerated successfully"
+    else
+      redirect_to edit_admin_post_path(@post), alert: "Reingest failed: #{result[:error]}"
+    end
+  rescue => e
+    Rails.logger.error("[Reingest] Error: #{e.message}\n#{e.backtrace.first(5).join("\n")}")
+    redirect_to edit_admin_post_path(@post), alert: "Reingest failed: #{e.message.truncate(100)}"
   end
 
   def add_permaslug

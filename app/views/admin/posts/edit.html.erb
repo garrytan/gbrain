@@ -83,6 +83,8 @@
           <span class="badge badge-neutral">Manual</span>
         <% when "generating" %>
           <span class="badge badge-warning">Generating...</span>
+        <% when "reingesting" %>
+          <span class="badge badge-purple" style="animation: pulse 2s infinite;">Reingesting...</span>
         <% when "generated" %>
           <span class="badge badge-warning">AI Generated</span>
         <% when "edited" %>
@@ -99,17 +101,38 @@
       </div>
     </div>
 
-    <div class="flex gap-2">
-      <%= link_to "View #{@post.draft? ? 'Draft' : 'Post'}", post_path(@post), class: "btn btn-secondary", target: "_blank" %>
-      <% if @post.draft? && (@post.generation_status_generated? || @post.generation_status_edited?) %>
-        <%= button_to "Approve & Publish", approve_admin_post_path(@post), method: :patch, class: "btn btn-success" %>
-        <%= button_to "Reject", reject_admin_post_path(@post), method: :patch, class: "btn btn-danger", data: { turbo_confirm: "Archive this post?" } %>
-        <% if @post.content_bundle.present? %>
-          <%= button_to "Regenerate", regenerate_admin_post_path(@post), method: :post, class: "btn btn-secondary", data: { turbo_confirm: "This will regenerate the post content with AI. The URL will be preserved. Continue?" } %>
-        <% end %>
-      <% end %>
-    </div>
+    <%= render "admin/posts/admin_actions_edit", post: @post %>
   </div>
+
+  <% if (root_xpost = @post.root_xpost) %>
+    <div style="margin-bottom: 16px; padding: 12px; background: white; border: 1px solid var(--fog-dark); border-radius: 6px;">
+      <div class="font-medium mb-2" style="color: var(--earth-dark); display: flex; align-items: center; gap: 8px;">
+        <svg style="width: 16px; height: 16px;" viewBox="0 0 24 24" fill="currentColor"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>
+        Source Tweet
+        <span style="font-weight: normal; font-size: 11px; color: var(--hills);">by @<%= root_xpost.author_username %></span>
+      </div>
+      <div style="display: flex; gap: 12px;">
+        <div style="flex: 1; padding: 10px; background: #FAFAFA; border: 1px solid var(--fog-dark); border-radius: 4px;">
+          <div style="font-size: 13px; line-height: 1.5; white-space: pre-wrap;"><%= root_xpost.text %></div>
+          <div style="margin-top: 8px; font-size: 11px; color: var(--hills);">
+            <%= root_xpost.tweeted_at.strftime("%b %d, %Y at %l:%M %p") %>
+          </div>
+        </div>
+        <div style="display: flex; flex-direction: column; gap: 6px; min-width: 120px;">
+          <%= link_to root_xpost.tweet_url, target: "_blank", style: "display: inline-flex; align-items: center; gap: 4px; padding: 6px 10px; font-size: 11px; background: var(--fog); border: 1px solid var(--fog-dark); border-radius: 4px; text-decoration: none; color: var(--earth-mid);" do %>
+            <svg style="width: 12px; height: 12px;" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/></svg>
+            View on X
+          <% end %>
+          <% if @post.content_bundle %>
+            <div style="font-size: 10px; color: var(--hills); padding: 4px;">
+              Bundle #<%= @post.content_bundle.id %><br>
+              <%= @post.content_bundle.bundle_type.humanize %>
+            </div>
+          <% end %>
+        </div>
+      </div>
+    </div>
+  <% end %>
 
   <% if @post.content_bundle.present? %>
     <% bundle_images = ContentBundleFormatter.new(@post.content_bundle).all_bundle_images %>

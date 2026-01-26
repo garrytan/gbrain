@@ -45,7 +45,7 @@ class Post < ApplicationRecord
 
   VISIBILITIES = %w[public members_only].freeze
   STATUSES = %w[draft published archived rejected].freeze
-  GENERATION_STATUSES = %w[manual generating generated edited failed].freeze
+  GENERATION_STATUSES = %w[manual generating reingesting generated edited failed].freeze
 
   validates :title, presence: true
   validates :visibility, inclusion: { in: VISIBILITIES }
@@ -120,6 +120,10 @@ class Post < ApplicationRecord
     generation_status == "failed"
   end
 
+  def generation_status_reingesting?
+    generation_status == "reingesting"
+  end
+
   # Structured content accessors
   def tldr
     structured_content["tldr"]
@@ -159,6 +163,45 @@ class Post < ApplicationRecord
 
   def unreject!
     update!(status: "draft")
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Regeneration & Reingestion
+  # ─────────────────────────────────────────────────────────
+
+  # Regenerate post content from existing bundle using AI
+  # Preserves Post ID and permaslugs
+  # Returns self or raises on error
+  def regenerate!
+    raise "Cannot regenerate posts without content bundle" unless content_bundle.present?
+    PostRegenerationService.new(self).regenerate!
+    self
+  end
+
+  # Full reingest: re-fetch source content + regenerate
+  # Preserves Post ID and permaslugs
+  # Returns hash with :success, :post, :bundle, :error
+  def reingest!(verbose: false)
+    raise "Cannot reingest posts without content bundle" unless content_bundle.present?
+    ContentBundleReingestService.new(self, verbose: verbose).reingest!
+  end
+
+  # Can this post be regenerated/reingested?
+  def can_regenerate?
+    content_bundle.present?
+  end
+
+  # Find the root XPost for this post's bundle (if any)
+  def root_xpost
+    return nil unless content_bundle&.root_content_source
+
+    root_source = content_bundle.root_content_source
+    return nil unless root_source.source_type == "tweet"
+
+    tweet_id = root_source.metadata&.dig("tweet_id")
+    return nil unless tweet_id
+
+    XPost.find_by(tweet_id: tweet_id)
   end
 
   def visible_to?(user)

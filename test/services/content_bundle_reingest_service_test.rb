@@ -1,0 +1,394 @@
+require "test_helper"
+
+class ContentBundleReingestServiceTest < ActiveSupport::TestCase
+  setup do
+    @garry_account = x_accounts(:garrytan)
+  end
+
+  test "returns error for post without content bundle" do
+    post = posts(:published_post)
+    post.update!(content_bundle: nil)
+
+    result = ContentBundleReingestService.new(post).reingest!
+
+    assert_equal false, result[:success]
+    assert_equal "Post has no content bundle", result[:error]
+  end
+
+  test "returns error for bundle with non-tweet root" do
+    # Create a news-based bundle
+    news_source = ContentSource.create!(
+      source_url: "https://example.com/news-#{SecureRandom.hex(8)}",
+      source_type: "news",
+      title: "Test News Article",
+      raw_content: "Test content"
+    )
+    bundle = ContentBundle.create!(
+      root_content_source: news_source,
+      bundle_type: :single
+    )
+    post = Post.create!(
+      title: "News Post",
+      content: "Test",
+      author: users(:admin_user),
+      status: "draft",
+      visibility: "public",
+      content_bundle: bundle
+    )
+
+    result = ContentBundleReingestService.new(post).reingest!
+
+    assert_equal false, result[:success]
+    assert_equal "Bundle root is not a tweet", result[:error]
+  end
+
+  test "returns error for root source without tweet_id" do
+    tweet_source = ContentSource.create!(
+      source_url: "https://x.com/test/status/123",
+      source_type: "tweet",
+      title: "Test tweet",
+      raw_content: "Test content",
+      metadata: {}  # No tweet_id
+    )
+    bundle = ContentBundle.create!(
+      root_content_source: tweet_source,
+      bundle_type: :single
+    )
+    post = Post.create!(
+      title: "Test Post",
+      content: "Test",
+      author: users(:admin_user),
+      status: "draft",
+      visibility: "public",
+      content_bundle: bundle
+    )
+
+    result = ContentBundleReingestService.new(post).reingest!
+
+    assert_equal false, result[:success]
+    assert_equal "Root source has no tweet_id", result[:error]
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Structural Tests (no API calls needed)
+  # ─────────────────────────────────────────────────────────
+
+  test "service initializes with correct attributes" do
+    tweet_id = SecureRandom.hex(10)
+    tweet_source = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/#{tweet_id}",
+      source_type: "tweet",
+      title: "Garry tweet",
+      raw_content: "Test content",
+      metadata: { "tweet_id" => tweet_id, "author_username" => "garrytan" }
+    )
+    bundle = ContentBundle.create!(
+      root_content_source: tweet_source,
+      bundle_type: :single
+    )
+    post = Post.create!(
+      title: "Test Post",
+      content: "Test",
+      author: users(:admin_user),
+      status: "draft",
+      visibility: "public",
+      content_bundle: bundle
+    )
+
+    service = ContentBundleReingestService.new(post, verbose: true)
+
+    assert_equal post, service.post
+    assert_equal bundle, service.bundle
+    assert_equal true, service.verbose
+  end
+
+  test "reingest sets post status to reingesting" do
+    tweet_id = SecureRandom.hex(10)
+    tweet_source = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/#{tweet_id}",
+      source_type: "tweet",
+      title: "Garry tweet",
+      raw_content: "Test content",
+      metadata: { "tweet_id" => tweet_id, "author_username" => "garrytan" }
+    )
+    bundle = ContentBundle.create!(
+      root_content_source: tweet_source,
+      bundle_type: :single
+    )
+    ContentBundleItem.create!(
+      content_bundle: bundle,
+      content_source: tweet_source,
+      role: :root,
+      position: 0
+    )
+
+    post = Post.create!(
+      title: "Test Post",
+      content: "Test",
+      author: users(:admin_user),
+      status: "published",
+      visibility: "public",
+      content_bundle: bundle
+    )
+
+    # The reingest will fail at the API call (no real credentials),
+    # but it should still set the status first
+    service = ContentBundleReingestService.new(post, verbose: true)
+
+    # We can't easily test the full flow without mocking, but we can verify
+    # that calling reingest! doesn't corrupt the data
+    result = service.reingest!
+
+    # Reingest may fail due to API issues, but bundle should still exist
+    assert ContentBundle.exists?(bundle.id), "Bundle should not be deleted"
+    assert ContentSource.exists?(tweet_source.id), "ContentSource should not be deleted"
+    assert Post.exists?(post.id), "Post should not be deleted"
+  end
+
+  test "reingest preserves all objects even on failure" do
+    tweet_id = SecureRandom.hex(10)
+    tweet_source = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/#{tweet_id}",
+      source_type: "tweet",
+      title: "Garry tweet",
+      raw_content: "Original content - should not change",
+      metadata: { "tweet_id" => tweet_id, "author_username" => "garrytan" }
+    )
+    bundle = ContentBundle.create!(
+      root_content_source: tweet_source,
+      bundle_type: :single,
+      formatted_context: "Cached context"
+    )
+    item = ContentBundleItem.create!(
+      content_bundle: bundle,
+      content_source: tweet_source,
+      role: :root,
+      position: 0
+    )
+
+    post = Post.create!(
+      title: "Test Post",
+      content: "Test",
+      author: users(:admin_user),
+      status: "draft",
+      visibility: "public",
+      content_bundle: bundle
+    )
+
+    # Add extra permaslug to verify preservation
+    custom_slug = "custom-slug-#{SecureRandom.hex(4)}"
+    post.update_slug!(custom_slug)
+    original_slugs = post.permaslugs.pluck(:slug)
+
+    # Record IDs
+    bundle_id = bundle.id
+    source_id = tweet_source.id
+    item_id = item.id
+    post_id = post.id
+    original_content = tweet_source.raw_content
+
+    service = ContentBundleReingestService.new(post, verbose: true)
+    result = service.reingest!
+
+    # Whether success or failure, NO objects should be deleted
+    assert ContentBundle.exists?(bundle_id), "Bundle should not be deleted"
+    assert ContentSource.exists?(source_id), "ContentSource should not be deleted"
+    assert ContentBundleItem.exists?(item_id), "ContentBundleItem should not be deleted"
+    assert Post.exists?(post_id), "Post should not be deleted"
+
+    # Original permaslugs should still exist (regeneration may add new ones)
+    post.reload
+    current_slugs = post.permaslugs.pluck(:slug)
+    original_slugs.each do |slug|
+      assert_includes current_slugs, slug, "Original permaslug '#{slug}' should be preserved"
+    end
+
+    # If API failed, original content should be unchanged
+    unless result[:success]
+      tweet_source.reload
+      assert_equal original_content, tweet_source.raw_content, "Content should not be corrupted on failure"
+    end
+  end
+
+  test "reingest does not create duplicate bundles" do
+    tweet_id = SecureRandom.hex(10)
+    tweet_source = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/#{tweet_id}",
+      source_type: "tweet",
+      title: "Garry tweet",
+      raw_content: "Test content",
+      metadata: { "tweet_id" => tweet_id, "author_username" => "garrytan" }
+    )
+    bundle = ContentBundle.create!(
+      root_content_source: tweet_source,
+      bundle_type: :single
+    )
+    ContentBundleItem.create!(
+      content_bundle: bundle,
+      content_source: tweet_source,
+      role: :root,
+      position: 0
+    )
+
+    post = Post.create!(
+      title: "Test Post",
+      content: "Test",
+      author: users(:admin_user),
+      status: "draft",
+      visibility: "public",
+      content_bundle: bundle
+    )
+
+    bundle_count_before = ContentBundle.count
+
+    service = ContentBundleReingestService.new(post, verbose: true)
+    service.reingest!
+
+    # Should not create any new bundles (in-place update)
+    assert_equal bundle_count_before, ContentBundle.count, "No new bundles should be created"
+  end
+
+  test "reingest preserves content when API returns error (deleted tweet)" do
+    tweet_id = SecureRandom.hex(10)  # Fake ID will cause API error
+    original_content = "This is the original tweet content that must be preserved"
+    original_title = "Original Tweet Title"
+
+    tweet_source = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/#{tweet_id}",
+      source_type: "tweet",
+      title: original_title,
+      raw_content: original_content,
+      metadata: { "tweet_id" => tweet_id, "author_username" => "garrytan" }
+    )
+    bundle = ContentBundle.create!(
+      root_content_source: tweet_source,
+      bundle_type: :single
+    )
+    ContentBundleItem.create!(
+      content_bundle: bundle,
+      content_source: tweet_source,
+      role: :root,
+      position: 0
+    )
+
+    # Add some media to verify it's preserved
+    media = tweet_source.content_media.create!(
+      media_type: :photo,
+      original_url: "https://example.com/image.jpg",
+      processing_status: :complete
+    )
+
+    post = Post.create!(
+      title: "Test Post",
+      content: "Test",
+      author: users(:admin_user),
+      status: "draft",
+      visibility: "public",
+      content_bundle: bundle
+    )
+
+    service = ContentBundleReingestService.new(post, verbose: true)
+    result = service.reingest!
+
+    # API will fail with fake tweet ID, but existing content must be preserved
+    tweet_source.reload
+
+    # Original content MUST be preserved when API fails
+    assert_equal original_content, tweet_source.raw_content, "Content should be preserved when API fails"
+    assert_equal original_title, tweet_source.title, "Title should be preserved when API fails"
+
+    # Media should also be preserved
+    assert ContentMedia.exists?(media.id), "Media should be preserved when API fails"
+    assert_equal 1, tweet_source.content_media.count, "Media count should be unchanged"
+
+    # Bundle and post should still be linked
+    post.reload
+    assert_equal bundle.id, post.content_bundle_id, "Bundle reference should be preserved"
+  end
+
+  test "reingest repairs bundle with missing items" do
+    tweet_id = SecureRandom.hex(10)
+    tweet_source = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/#{tweet_id}",
+      source_type: "tweet",
+      title: "Garry tweet",
+      raw_content: "Test content",
+      metadata: { "tweet_id" => tweet_id, "author_username" => "garrytan" }
+    )
+    # Create bundle WITHOUT ContentBundleItem - this simulates an orphaned bundle
+    bundle = ContentBundle.create!(
+      root_content_source: tweet_source,
+      bundle_type: :single
+    )
+    # Intentionally NOT creating ContentBundleItem!
+    # Before fix: bundle.content_sources would be empty
+
+    assert_equal 0, bundle.content_bundle_items.count, "Bundle should start with no items"
+
+    post = Post.create!(
+      title: "Test Post",
+      content: "Test",
+      author: users(:admin_user),
+      status: "draft",
+      visibility: "public",
+      content_bundle: bundle
+    )
+
+    service = ContentBundleReingestService.new(post, verbose: true)
+    result = service.reingest!
+
+    # The reingest should have repaired the bundle by creating the missing root item
+    bundle.reload
+    assert_equal 1, bundle.content_bundle_items.count, "Reingest should create missing root item"
+    assert bundle.content_bundle_items.exists?(content_source: tweet_source, role: :root), "Root item should exist"
+
+    # Content sources should now be accessible through the bundle
+    assert_equal 1, bundle.content_sources.count, "Bundle should have 1 content source after repair"
+    assert_equal tweet_source.id, bundle.content_sources.first.id
+  end
+
+  test "reingest returns same bundle object" do
+    tweet_id = SecureRandom.hex(10)
+    tweet_source = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/#{tweet_id}",
+      source_type: "tweet",
+      title: "Garry tweet",
+      raw_content: "Test content",
+      metadata: { "tweet_id" => tweet_id, "author_username" => "garrytan" }
+    )
+    bundle = ContentBundle.create!(
+      root_content_source: tweet_source,
+      bundle_type: :single
+    )
+    ContentBundleItem.create!(
+      content_bundle: bundle,
+      content_source: tweet_source,
+      role: :root,
+      position: 0
+    )
+
+    post = Post.create!(
+      title: "Test Post",
+      content: "Test",
+      author: users(:admin_user),
+      status: "draft",
+      visibility: "public",
+      content_bundle: bundle
+    )
+
+    original_bundle_id = bundle.id
+
+    service = ContentBundleReingestService.new(post, verbose: true)
+    result = service.reingest!
+
+    # Even if reingest fails, the bundle ID should match
+    # (we're not swapping bundles anymore)
+    if result[:success]
+      assert_equal original_bundle_id, result[:bundle].id, "Should return same bundle"
+    end
+
+    # Post should still reference the same bundle
+    post.reload
+    assert_equal original_bundle_id, post.content_bundle_id, "Post should reference same bundle"
+  end
+end

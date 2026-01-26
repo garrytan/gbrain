@@ -259,4 +259,115 @@ class PostTest < ActiveSupport::TestCase
     found_post = Post.find_by_slug(old_slug)
     assert_equal post, found_post
   end
+
+  # ─────────────────────────────────────────────────────────
+  # Regeneration & Reingestion
+  # ─────────────────────────────────────────────────────────
+
+  test "can_regenerate? returns true for posts with content bundle" do
+    post = posts(:published_post)
+
+    # Create a content bundle for this post
+    source = ContentSource.create!(
+      source_url: "https://x.com/test/status/#{SecureRandom.hex(10)}",
+      source_type: "tweet",
+      title: "Test tweet",
+      raw_content: "Test content"
+    )
+    bundle = ContentBundle.create!(root_content_source: source, bundle_type: :single)
+    post.update!(content_bundle: bundle)
+
+    assert post.can_regenerate?
+  end
+
+  test "can_regenerate? returns false for manual posts" do
+    post = posts(:published_post)
+    post.update!(content_bundle: nil)
+
+    assert_not post.can_regenerate?
+  end
+
+  test "regenerate! raises error for posts without bundle" do
+    post = posts(:published_post)
+    post.update!(content_bundle: nil)
+
+    assert_raises RuntimeError, "Cannot regenerate posts without content bundle" do
+      post.regenerate!
+    end
+  end
+
+  test "reingest! raises error for posts without bundle" do
+    post = posts(:published_post)
+    post.update!(content_bundle: nil)
+
+    assert_raises RuntimeError, "Cannot reingest posts without content bundle" do
+      post.reingest!
+    end
+  end
+
+  test "root_xpost returns the XPost for the bundle root" do
+    garry_account = x_accounts(:garrytan)
+    tweet_id = SecureRandom.hex(10)
+
+    # Create content source and bundle
+    source = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/#{tweet_id}",
+      source_type: "tweet",
+      title: "Test tweet",
+      raw_content: "Test content",
+      metadata: { "tweet_id" => tweet_id, "author_username" => "garrytan" }
+    )
+    bundle = ContentBundle.create!(root_content_source: source, bundle_type: :single)
+
+    # Create matching XPost
+    xpost = XPost.create!(
+      tweet_id: tweet_id,
+      author_username: "garrytan",
+      text: "Test tweet",
+      x_account: garry_account,
+      tweeted_at: Time.current,
+      raw_api_response: {}
+    )
+
+    # Create post with the bundle
+    post = Post.create!(
+      title: "Test Post",
+      content: "Test",
+      author: @author,
+      status: "draft",
+      visibility: "public",
+      content_bundle: bundle
+    )
+
+    assert_equal xpost, post.root_xpost
+  end
+
+  test "root_xpost returns nil for manual posts" do
+    post = posts(:published_post)
+    post.update!(content_bundle: nil)
+
+    assert_nil post.root_xpost
+  end
+
+  test "root_xpost returns nil for non-tweet bundles" do
+    # Create a news-based bundle
+    source = ContentSource.create!(
+      source_url: "https://example.com/news-#{SecureRandom.hex(8)}",
+      source_type: "news",
+      title: "Test Article",
+      raw_content: "Test content"
+    )
+    bundle = ContentBundle.create!(root_content_source: source, bundle_type: :single)
+
+    post = Post.create!(
+      title: "Test Post",
+      content: "Test",
+      author: @author,
+      status: "draft",
+      visibility: "public",
+      content_bundle: bundle
+    )
+
+    assert_nil post.root_xpost
+  end
 end
