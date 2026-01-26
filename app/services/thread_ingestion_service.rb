@@ -35,9 +35,10 @@ class ThreadIngestionService
 
   attr_reader :x_account, :x_api_service, :verbose, :created_bundle
 
-  def initialize(x_account, verbose: false)
+  def initialize(x_account, verbose: false, logger: nil)
     @x_account = x_account
-    @x_api_service = XApiService.new
+    @logger = logger
+    @x_api_service = XApiService.new(logger: logger)
     @verbose = verbose
 
     # State tracking (reset per ingestion)

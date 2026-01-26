@@ -155,7 +155,7 @@ namespace :x do
       log.call "STAGE 1: FETCH TWEETS"
       log.call "-" * 50
 
-      x_api = XApiService.new
+      x_api = XApiService.new(logger: log)
       log.call "Fetching from X API (full archive search)..."
 
       # X API requires end_time to be at least 10 seconds in the past
@@ -300,7 +300,7 @@ namespace :x do
       log.call "(Downloads media, crawls URLs, creates bundles)"
       log.call ""
 
-      service = ThreadIngestionService.new(account, verbose: true)
+      service = ThreadIngestionService.new(account, verbose: true, logger: log)
       stage3_start = Time.current
       times = []
 
@@ -512,7 +512,7 @@ namespace :x do
     pending = XPost.worthy.where(content_bundle_id: nil).where(x_account: account)
     if pending.count > 0
       log.call "Ingesting #{pending.count} worthy tweets..."
-      service = ThreadIngestionService.new(account, verbose: true)
+      service = ThreadIngestionService.new(account, verbose: true, logger: log)
 
       pending.find_each do |xpost|
         source = service.ingest_tweet_with_context(xpost.raw_api_response)

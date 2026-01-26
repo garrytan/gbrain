@@ -52,9 +52,15 @@ class XApiService
     end
   end
 
-  def initialize
+  def initialize(logger: nil)
     @bearer_token = Rails.application.credentials.dig(:x, :bearer_token)
     raise "X API bearer token not configured" if @bearer_token.blank?
+    @logger = logger  # Optional callback for external logging
+  end
+
+  def log(msg)
+    @logger&.call(msg)
+    Rails.logger.info(msg)
   end
 
   # Lookup user ID from username
@@ -64,8 +70,11 @@ class XApiService
       "user.fields" => USER_FIELDS.join(",")
     )
 
+    log "[XApiService] GET /users/by/username/#{username}"
     response = make_request(uri)
-    response["data"]
+    user = response["data"]
+    log "[XApiService]   -> user_id: #{user&.dig('id') || 'not found'}"
+    user
   end
 
   # Full archive search (Pro tier) - fetch all tweets from a user within a date range
@@ -77,9 +86,13 @@ class XApiService
     next_token = nil
     batch_count = 0
 
+    log "[XApiService] Starting full archive search for @#{username}"
+    log "[XApiService]   start_time: #{start_time&.iso8601 || 'none'}"
+    log "[XApiService]   end_time: #{end_time&.iso8601 || 'none'}"
+    log "[XApiService]   include_retweets: #{include_retweets}"
+
     loop do
       batch_count += 1
-      Rails.logger.info "[XApiService] Fetching batch #{batch_count}..."
 
       uri = URI("#{BASE_URL}/tweets/search/all")
 
@@ -106,9 +119,14 @@ class XApiService
 
       uri.query = URI.encode_www_form(params)
 
+      log "[XApiService] Batch #{batch_count}: GET #{uri.path}?query=from:#{username}#{next_token ? "&next_token=..." : ""}"
+
       response = make_request(uri)
       tweets = response["data"] || []
       includes = response["includes"] || {}
+
+      result_count = response.dig("meta", "result_count") || tweets.length
+      log "[XApiService] Batch #{batch_count}: Got #{result_count} tweets (total so far: #{all_tweets.length + tweets.length})"
 
       break if tweets.empty?
 
@@ -130,7 +148,7 @@ class XApiService
       sleep(1)
     end
 
-    Rails.logger.info "[XApiService] Fetched #{all_tweets.length} tweets total"
+    log "[XApiService] Completed: #{all_tweets.length} tweets total in #{batch_count} batches"
     all_tweets
   end
 
@@ -176,8 +194,10 @@ class XApiService
       "media.fields" => MEDIA_FIELDS.join(",")
     )
 
+    log "[XApiService] GET /tweets/#{tweet_id}"
     response = make_request(uri)
     tweet = response["data"]
+    log "[XApiService]   -> #{tweet ? "found" : "not found"}"
     return nil unless tweet
 
     includes = response["includes"] || {}
@@ -237,9 +257,11 @@ class XApiService
 
     uri.query = URI.encode_www_form(params)
 
+    log "[XApiService] GET /tweets/search/recent conversation_id:#{conversation_id}#{author_id ? " from:#{author_id}" : ""}"
     response = make_request(uri)
     tweets = response["data"] || []
     includes = response["includes"] || {}
+    log "[XApiService]   -> #{tweets.length} tweets in thread"
 
     # Enrich and sort chronologically (oldest first for thread order)
     enriched = tweets.map { |tweet| enrich_tweet(tweet, includes) }
@@ -262,9 +284,11 @@ class XApiService
       "media.fields" => MEDIA_FIELDS.join(",")
     )
 
+    log "[XApiService] GET /tweets (#{tweet_ids.length} ids: #{tweet_ids.first(3).join(',')}#{tweet_ids.length > 3 ? '...' : ''})"
     response = make_request(uri)
     tweets = response["data"] || []
     includes = response["includes"] || {}
+    log "[XApiService]   -> #{tweets.length} tweets returned"
 
     tweets.map { |tweet| enrich_tweet(tweet, includes) }
   end
