@@ -162,7 +162,17 @@ class PostGenerationService
   end
 
   def unique_slug(title, force_unique: false)
-    base_slug = title.parameterize
+    # Generate base slug from title
+    base_slug = title.to_s
+      .parameterize
+      .gsub(/_+/, "-")           # Replace underscores with hyphens
+      .gsub(/-+/, "-")           # Collapse multiple hyphens
+      .gsub(/\A-|-\z/, "")       # Remove leading/trailing hyphens
+
+    # Fall back to UUID if slug is empty or invalid
+    if base_slug.empty? || !base_slug.match?(/\A[a-z0-9-]+\z/)
+      base_slug = "post-#{SecureRandom.uuid}"
+    end
 
     # For drafts, always add random suffix to avoid race conditions
     if force_unique
