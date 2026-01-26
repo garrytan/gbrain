@@ -91,6 +91,10 @@
         .choices__item.choices__item--selectable.is-highlighted { background-color: var(--fog, #E2DFDA); }
         .choices__list--multiple .choices__item { background-color: var(--bridge, #B04A32); border: none; border-radius: 3px; color: white; font-size: 12px; }
         .choices__button { border-left-color: rgba(255,255,255,0.3); }
+        /* Fix vertical centering of chiclets in multiselect */
+        .choices__inner { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; min-height: 38px; padding: 4px 8px; }
+        .choices__list--multiple { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin: 0; }
+        .choices__input { margin: 0; padding: 0; }
         .channel-group { margin-bottom: 12px; }
         .channel-group-label { font-size: 11px; font-weight: 500; color: var(--hills, #7A7570); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 4px; }
       </style>
