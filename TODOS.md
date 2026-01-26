@@ -8,6 +8,7 @@ Tracked tasks and future work for Garry's List.
 - [ ] **Worthiness-aware RAG** - Use XPost worthiness classification to filter what goes into RAG and/or what SearchKnowledgeTool returns in chat. Prevent low-quality/off-topic content from polluting search results.
 
 ### Content Ingestion
+- [ ] **Video preview image extraction** - Extract preview/thumbnail images from tweet videos for display in posts (e.g., the "Hi, I'm Garry Tan" frame)
 - [ ] **Archive fallback for paywalled sites** - When Firecrawl fails on paywalled sites (NYTimes, WSJ, etc.), try archive.is or archive.org/web as fallback to get article content
 - [ ] **YouTube transcript fetching** - Extract transcripts from YouTube links in tweets
 - [ ] **PDF text extraction** - Extract text from linked PDFs

@@ -335,18 +335,23 @@ class ThreadIngestionService
 
     count = 0
     quoted_refs.each do |ref|
-      quoted_tweet = ref["tweet"]
+      expansion_data = ref["tweet"]
 
-      if quoted_tweet.present?
-        # Cache the expanded tweet data
-        XPost.retrieve_from_data(quoted_tweet)
+      # Get or create XPost - always use its raw_api_response for complete data
+      # (expansion data may not include _media_includes needed for media processing)
+      if expansion_data.present?
+        xpost = XPost.retrieve_from_data(expansion_data)
       elsif ref["id"].present?
-        # Fetch missing expansion via XPost cache
         log "    Fetching quoted tweet #{ref['id']} (expansion missing)"
         xpost = XPost.retrieve(ref["id"])
-        quoted_tweet = xpost&.raw_api_response
+      else
+        next
       end
 
+      next unless xpost
+
+      # Use XPost's full data which includes _media_includes for media processing
+      quoted_tweet = xpost.raw_api_response
       next unless quoted_tweet
       next if @processed_tweets[quoted_tweet["id"]]
 
@@ -393,43 +398,66 @@ class ThreadIngestionService
     existing_source = ContentSource.find_by_url(url)
 
     if existing_source
-      log "      [URL] CACHED: #{url.truncate(60)}"
-      create_tweet_link(tweet_source, existing_source)
+      # If it errored before, check if retriable
+      if existing_source.crawl_crawl_error?
+        if existing_source.crawl_retriable?
+          log "      [URL] RETRYING: #{url.truncate(60)}"
+          # Fall through to try again
+        else
+          log "      [URL] FAILED PERMANENTLY: #{url.truncate(60)}"
+          return nil
+        end
+      else
+        log "      [URL] CACHED: #{url.truncate(60)}"
+        create_tweet_link(tweet_source, existing_source)
 
-      # Process body images if never done (backfill for old articles)
-      if existing_source.body_images_processed_at.nil? && existing_source.raw_content.present?
-        ContentMediaProcessor.process(existing_source, verbose: @verbose)
-        existing_source.update!(body_images_processed_at: Time.current)
+        # Process body images if never done (backfill for old articles)
+        if existing_source.body_images_processed_at.nil? && existing_source.raw_content.present?
+          ContentMediaProcessor.process(existing_source, verbose: @verbose)
+          existing_source.update!(body_images_processed_at: Time.current)
+        end
+
+        return existing_source
       end
-
-      return existing_source
     end
 
     log "      [URL] CRAWLING: #{url.truncate(60)}"
+
+    # Create or find placeholder ContentSource to track crawl status
+    org = OrganizationMatcher.find_for_url(url)
+    linked_source = existing_source || ContentSource.create!(
+      source_url: url,
+      source_type: determine_source_type(url),
+      organization: org,
+      crawl_status: :crawling,
+      metadata: {
+        linked_from_tweet: tweet_source.id,
+        crawled_via: "recursive_ingestion"
+      }
+    )
+    linked_source.mark_crawling!
 
     begin
       article_data = FirecrawlService.scrape(url)
 
       unless article_data[:content].present?
         log "      [URL] NO CONTENT: #{url.truncate(60)}"
+        linked_source.mark_crawl_error!("No content returned", metadata: HttpErrorMetadata.from_firecrawl(
+          firecrawl_response: { "success" => true, "error" => "Empty content" },
+          request_url: url
+        ))
         return nil
       end
 
-      org = OrganizationMatcher.find_for_url(url)
-
-      linked_source = ContentSource.create!(
-        source_url: url,
-        source_type: determine_source_type(url),
+      # Update with crawled content
+      linked_source.update!(
         title: article_data[:title],
         author: article_data[:author],
         raw_content: article_data[:content],
         published_at: article_data[:published_at],
-        organization: org,
-        metadata: article_data[:metadata].merge(
-          linked_from_tweet: tweet_source.id,
-          crawled_via: "recursive_ingestion"
-        )
+        metadata: linked_source.metadata.merge(article_data[:metadata] || {})
       )
+      linked_source.mark_crawl_complete!
 
       log "      [URL] CREATED [ContentSource:#{linked_source.id}]: #{linked_source.title&.truncate(40) || 'untitled'} (#{article_data[:content].length} chars)"
 
@@ -445,10 +473,18 @@ class ThreadIngestionService
       linked_source
     rescue FirecrawlService::Error => e
       log "      [URL] FIRECRAWL ERROR: #{e.message.truncate(60)}"
+      linked_source.mark_crawl_error!(e.message, metadata: HttpErrorMetadata.from_firecrawl(
+        firecrawl_response: { "success" => false, "error" => e.message },
+        request_url: url
+      ))
       nil
     rescue => e
       log "      [URL] ERROR: #{e.message.truncate(60)}"
       Rails.logger.error "[ThreadIngestion] Unexpected error crawling #{url}: #{e.message}"
+      linked_source.mark_crawl_error!(e.message, metadata: HttpErrorMetadata.build(
+        exception: e,
+        request_url: url
+      ))
       nil
     end
   end
@@ -640,20 +676,20 @@ class ThreadIngestionService
     repost_ref = tweet_data["referenced_tweets"]&.find { |r| r["type"] == "retweeted" }
     return nil unless repost_ref
 
-    reposted_tweet = repost_ref["tweet"]
+    expansion_data = repost_ref["tweet"]
 
-    if reposted_tweet.present?
-      # Cache the expanded tweet data
-      XPost.retrieve_from_data(reposted_tweet)
-      return reposted_tweet
+    # Get or create XPost - always use its raw_api_response for complete data
+    # (expansion data may not include _media_includes needed for media processing)
+    if expansion_data.present?
+      xpost = XPost.retrieve_from_data(expansion_data)
     elsif repost_ref["id"].present?
-      # Fetch missing expansion via XPost cache
       log "    Fetching reposted tweet #{repost_ref['id']} (expansion missing)"
       xpost = XPost.retrieve(repost_ref["id"])
-      return xpost&.raw_api_response
+    else
+      return nil
     end
 
-    nil
+    xpost&.raw_api_response
   end
 
   def reply_to_other?(tweet_data)

@@ -5,6 +5,8 @@
 #   ContentMediaProcessor.process(source, context: { x_api_media: media_data, tweet_data: tweet })
 #   ContentMediaProcessor.process(article_source)  # Downloads og:image automatically
 #
+require "ostruct"
+
 class ContentMediaProcessor
   attr_reader :source, :context, :verbose
 
@@ -441,18 +443,18 @@ class ContentMediaProcessor
     )
 
     begin
-      response = fetch_url(url)
-      unless response
-        content_media.mark_error!("Failed to fetch URL")
+      result = fetch_url(url)
+      unless result[:success]
+        content_media.mark_error!(result[:error] || "Failed to fetch URL", metadata: result[:metadata])
         return nil
       end
 
       # Compute content hash for deduplication
-      content_hash = Digest::SHA256.hexdigest(response[:body])
+      content_hash = Digest::SHA256.hexdigest(result[:body])
 
       # Extract image dimensions and merge into metadata
       if media_type.to_s == "photo"
-        dimensions = extract_image_dimensions(response[:body])
+        dimensions = extract_image_dimensions(result[:body])
         metadata = metadata.merge(dimensions) if dimensions
       end
 
@@ -476,9 +478,9 @@ class ContentMediaProcessor
       log "  NEW content (hash: #{content_hash[0..7]}...)"
       s3_key = content_media.generate_s3_key
       content_media.file.attach(
-        io: StringIO.new(response[:body]),
+        io: StringIO.new(result[:body]),
         filename: filename_from_url(url),
-        content_type: response[:content_type] || guess_content_type(url),
+        content_type: result[:content_type] || guess_content_type(url),
         key: s3_key
       )
       content_media.update!(
@@ -493,13 +495,16 @@ class ContentMediaProcessor
     rescue => e
       log "  [ContentMedia:#{content_media&.id}] ERROR: #{e.message}"
       Rails.logger.error "[MediaProcessor] Failed to download media for #{source.id}: #{e.message}"
-      content_media.mark_error!(e.message)
+      content_media.mark_error!(e.message, metadata: HttpErrorMetadata.build(exception: e, request_url: url))
       nil
     end
   end
 
+  # Returns { success: true, body:, content_type: } or { success: false, error:, metadata: }
   def fetch_url(url, max_redirects: 3)
-    return nil if max_redirects <= 0
+    if max_redirects <= 0
+      return { success: false, error: "Too many redirects", metadata: { error_type: "redirect_loop", request_url: url } }
+    end
 
     uri = URI.parse(url)
     http = Net::HTTP.new(uri.host, uri.port)
@@ -508,27 +513,41 @@ class ContentMediaProcessor
     http.read_timeout = 60
 
     request = Net::HTTP::Get.new(uri.request_uri)
-    # Use realistic browser headers to avoid CDN blocks
-    request["User-Agent"] = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    user_agent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    request["User-Agent"] = user_agent
     request["Accept"] = "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8"
     request["Accept-Language"] = "en-US,en;q=0.9"
-    # Set referer to source article URL to pass hotlink protection
     request["Referer"] = source.source_url if source.source_url.present?
 
     response = http.request(request)
 
     case response
     when Net::HTTPSuccess
-      { body: response.body, content_type: response.content_type }
+      { success: true, body: response.body, content_type: response.content_type }
     when Net::HTTPRedirection
       fetch_url(response["location"], max_redirects: max_redirects - 1)
     else
       log "  HTTP #{response.code} for #{url.truncate(50)}"
-      nil
+      {
+        success: false,
+        error: "HTTP #{response.code}",
+        metadata: HttpErrorMetadata.build(
+          response: OpenStruct.new(status: response.code.to_i, headers: response.to_hash, body: response.body),
+          request_url: url,
+          extra: { request_user_agent: user_agent }
+        )
+      }
     end
   rescue => e
     log "  Fetch error: #{e.message}"
-    nil
+    {
+      success: false,
+      error: e.message,
+      metadata: HttpErrorMetadata.build(
+        exception: e,
+        request_url: url
+      )
+    }
   end
 
   def run_ocr_on_new_images
@@ -544,7 +563,7 @@ class ContentMediaProcessor
         media.mark_complete!
       rescue => e
         log "  OCR ERROR: #{e.message}"
-        media.mark_error!(e.message)
+        media.mark_error!(e.message, metadata: { error_type: "ocr_error", exception_class: e.class.name })
       end
     end
   end

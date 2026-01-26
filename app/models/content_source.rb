@@ -136,17 +136,18 @@ class ContentSource < ApplicationRecord
     update!(crawl_status: :crawl_complete, last_error: nil, last_attempted_at: Time.current)
   end
 
-  def mark_crawl_error!(error_message)
+  def mark_crawl_error!(error_message, metadata: nil)
     update!(
       crawl_status: :crawl_error,
       last_error: error_message.to_s.truncate(5000),
       error_count: error_count + 1,
-      last_attempted_at: Time.current
+      last_attempted_at: Time.current,
+      error_metadata: metadata || {}
     )
   end
 
   def reset_crawl_for_retry!
-    update!(crawl_status: :crawl_pending, last_error: nil)
+    update!(crawl_status: :crawl_pending, last_error: nil, error_metadata: {})
   end
 
   def crawl_retriable?

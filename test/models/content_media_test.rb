@@ -361,4 +361,99 @@ class ContentMediaTest < ActiveSupport::TestCase
     assert_includes original.s3_url, "content_media/abc123.jpg"
     assert_equal original.s3_url, duplicate.s3_url
   end
+
+  # ─────────────────────────────────────────────────────────
+  # Error Metadata
+  # ─────────────────────────────────────────────────────────
+
+  test "mark_error! stores error message and metadata" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/img.jpg",
+      processing_status: :downloading
+    )
+
+    metadata = {
+      http_status: 403,
+      error_type: "cloudflare_block",
+      request_url: "https://example.com/img.jpg"
+    }
+
+    media.mark_error!("HTTP 403", metadata: metadata)
+
+    assert media.status_error?
+    assert_equal "HTTP 403", media.last_error
+    assert_equal 403, media.error_metadata["http_status"]
+    assert_equal "cloudflare_block", media.error_metadata["error_type"]
+    assert_equal 1, media.error_count
+    assert_not_nil media.last_attempted_at
+  end
+
+  test "mark_error! increments error_count on each call" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/img.jpg",
+      processing_status: :downloading
+    )
+
+    media.mark_error!("First error")
+    assert_equal 1, media.error_count
+
+    media.mark_error!("Second error")
+    assert_equal 2, media.error_count
+
+    media.mark_error!("Third error")
+    assert_equal 3, media.error_count
+  end
+
+  test "reset_for_retry! clears error state including metadata" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/img.jpg",
+      processing_status: :error,
+      last_error: "Previous error",
+      error_metadata: { http_status: 500, error_type: "server_error" },
+      error_count: 2
+    )
+
+    media.reset_for_retry!
+
+    assert media.status_pending?
+    assert_nil media.last_error
+    assert_equal({}, media.error_metadata)
+    assert_equal 2, media.error_count  # error_count is NOT reset
+  end
+
+  test "retriable? returns true when error_count below max" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/img.jpg",
+      processing_status: :error,
+      error_count: 1
+    )
+
+    assert media.retriable?
+  end
+
+  test "retriable? returns false when error_count at max" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/img.jpg",
+      processing_status: :error,
+      error_count: AppConstants.max_retry_count
+    )
+
+    assert_not media.retriable?
+    assert media.failed_permanently?
+  end
 end

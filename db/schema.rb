@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_01_26_074241) do
+ActiveRecord::Schema[8.1].define(version: 2026_01_26_151434) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -258,6 +258,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_26_074241) do
     t.datetime "deleted_at"
     t.bigint "duplicate_of_id"
     t.integer "error_count", default: 0, null: false
+    t.jsonb "error_metadata", default: {}
     t.text "extracted_text"
     t.datetime "last_attempted_at"
     t.text "last_error"
@@ -295,6 +296,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_26_074241) do
     t.string "crawl_status", default: "pending", null: false
     t.datetime "created_at", null: false
     t.integer "error_count", default: 0, null: false
+    t.jsonb "error_metadata", default: {}
     t.string "in_reply_to_tweet_id"
     t.datetime "last_attempted_at"
     t.datetime "last_embedded_at"

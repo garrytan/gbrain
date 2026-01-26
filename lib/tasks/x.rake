@@ -1,4 +1,74 @@
 namespace :x do
+  # Helper: Generate posts from unevaluated bundles
+  # Used by both Stage 2.9 (catchup before ingestion) and Stage 4 (batch after ingestion)
+  def self.generate_posts_from_bundles(bundles:, stage_name:, log:)
+    bundle_count = bundles.count
+
+    if bundle_count == 0
+      log.call "No bundles to evaluate"
+      return { created: 0, not_worthy: 0, errors: 0 }
+    end
+
+    log.call "Evaluating #{bundle_count} bundles..."
+    log.call ""
+
+    stats = { created: 0, not_worthy: 0, errors: 0 }
+    start_time = Time.current
+    times = []
+
+    bundles.find_each.with_index do |bundle, i|
+      bundle_start = Time.current
+      root = bundle.root_content_source
+      preview = root&.raw_content&.gsub(/\s+/, " ")&.truncate(50) || "?"
+
+      # Calculate ETA
+      pct = ((i + 1).to_f / bundle_count * 100).round(1)
+      if times.any?
+        avg_time = times.sum / times.size
+        remaining = (bundle_count - i - 1) * avg_time
+        eta = "ETA: #{(remaining / 60).floor}m #{(remaining % 60).round}s"
+      else
+        eta = "ETA: calculating..."
+      end
+
+      log.call "[#{i + 1}/#{bundle_count}] (#{pct}%) #{eta}"
+      log.call "  #{preview}"
+
+      begin
+        is_worthy = PostWorthinessEvaluator.new(bundle).evaluate!
+
+        elapsed = Time.current - bundle_start
+        times << elapsed
+        times.shift if times.size > 10  # Rolling average of last 10
+
+        if is_worthy
+          post = PostGenerationService.new(bundle).generate!
+          stats[:created] += 1
+
+          XPost.where(content_bundle_id: bundle.id).update_all(
+            post_id: post.id, post_generated_at: Time.current
+          )
+
+          log.call "  → DRAFT: #{post.title.truncate(50)} (#{elapsed.round(1)}s)"
+        else
+          stats[:not_worthy] += 1
+          log.call "  → Skip: #{bundle.post_worthy_reasoning&.truncate(50)} (#{elapsed.round(1)}s)"
+        end
+      rescue => e
+        stats[:errors] += 1
+        log.call "  → ERROR: #{e.class}: #{e.message}"
+        log.call "    #{e.backtrace.first(3).join("\n    ")}"
+      end
+    end
+
+    log.call ""
+    total_time = Time.current - start_time
+    log.call "#{stage_name} complete in #{(total_time / 60).floor}m #{(total_time % 60).round}s"
+    log.call "  #{stats[:created]} posts created, #{stats[:not_worthy]} not worthy, #{stats[:errors]} errors"
+
+    stats
+  end
+
   # ============================================================
   # DEBUG TASK - Full verbose pipeline for manual runs
   #
@@ -11,6 +81,7 @@ namespace :x do
   #   full_reingest=true    - DELETE and re-create all stage 3 data (soft deletes media)
   #                           Only affects tweets >= since_date (preserves archive)
   #   skip_transcribe=true  - Skip stage 3.5 (video transcription)
+  #   inline_generate=true  - Generate posts inline after each bundle (skips Stage 4)
   #
   # Examples:
   #   bin/rails "x:debug[2026-01-01]"                           # Full pipeline Jan 1 to today
@@ -18,6 +89,7 @@ namespace :x do
   #   skip_fetch=true bin/rails "x:debug[2026-01-01]"          # Skip API, run stages 3-4
   #   full_reingest=true bin/rails "x:debug[2026-01-01]"       # Delete & re-ingest from date
   #   skip_transcribe=true bin/rails "x:debug[2026-01-01]"     # Skip video transcription
+  #   inline_generate=true bin/rails "x:debug[2026-01-01]"     # Generate posts immediately
   # ============================================================
 
   desc "DEBUG: Full pipeline with verbose logging"
@@ -27,6 +99,7 @@ namespace :x do
     skip_fetch = ENV["skip_fetch"] == "true" || ENV["SKIP_FETCH"] == "true"
     full_reingest = ENV["full_reingest"] == "true" || ENV["FULL_REINGEST"] == "true"
     skip_transcribe = ENV["skip_transcribe"] == "true" || ENV["SKIP_TRANSCRIBE"] == "true"
+    inline_generate = ENV["inline_generate"] == "true" || ENV["INLINE_GENERATE"] == "true"
     account = XAccount.find_by!(username: "garrytan")
 
     # Log ALL output (including service puts) to file AND stdout
@@ -110,6 +183,7 @@ namespace :x do
     log.call "Skip fetch: #{skip_fetch}"
     log.call "Full reingest: #{full_reingest}"
     log.call "Skip transcribe: #{skip_transcribe}"
+    log.call "Inline generate: #{inline_generate}"
     log.call "Processing: NEWEST FIRST"
     log.call "=" * 70
 
@@ -326,6 +400,26 @@ namespace :x do
     end
 
     # ============================================================
+    # STAGE 2.9: Generate posts for existing unevaluated bundles (inline_generate only)
+    # This runs BEFORE slow ingestion so we get posts out faster
+    # ============================================================
+    if inline_generate
+      log.call ""
+      log.call "STAGE 2.9: CATCHUP - GENERATE POSTS FOR EXISTING BUNDLES"
+      log.call "-" * 50
+
+      bundles = ContentBundle
+        .joins(:root_content_source)
+        .where("content_sources.metadata->>'author_username' = ?", "garrytan")
+        .where("content_sources.published_at >= ?", since_date.beginning_of_day)
+        .where("content_sources.published_at <= ?", until_date.end_of_day)
+        .where(worthiness_evaluated_at: nil)
+        .order(created_at: :desc)
+
+      generate_posts_from_bundles(bundles: bundles, stage_name: "Stage 2.9", log: log)
+    end
+
+    # ============================================================
     # STAGE 3: Ingest worthy + unclear tweets (ThreadIngestionService)
     # ============================================================
     log.call ""
@@ -348,6 +442,7 @@ namespace :x do
       service = ThreadIngestionService.new(account, verbose: true, logger: log)
       stage3_start = Time.current
       times = []
+      inline_stats = { evaluated: 0, worthy: 0, not_worthy: 0, generated: 0, errors: 0 }
 
       to_ingest.find_each.with_index do |xpost, i|
         tweet_start = Time.current
@@ -387,6 +482,32 @@ namespace :x do
           times.shift if times.size > 20  # Rolling average of last 20
 
           log.call "  → Bundle: #{bundle&.id || 'none'} (#{elapsed.round(1)}s)"
+
+          # Inline post generation - evaluate worthiness and generate post immediately
+          if inline_generate && bundle && bundle.worthiness_evaluated_at.nil?
+            begin
+              inline_stats[:evaluated] += 1
+              gen_start = Time.current
+              is_worthy = PostWorthinessEvaluator.new(bundle).evaluate!
+
+              if is_worthy
+                inline_stats[:worthy] += 1
+                post = PostGenerationService.new(bundle).generate!
+                inline_stats[:generated] += 1
+
+                xpost.update!(post_id: post.id, post_generated_at: Time.current)
+
+                gen_elapsed = Time.current - gen_start
+                log.call "  → POST [#{post.id}]: #{post.title.truncate(40)} (#{gen_elapsed.round(1)}s)"
+              else
+                inline_stats[:not_worthy] += 1
+                log.call "  → Skip: #{bundle.post_worthy_reasoning&.truncate(50)}"
+              end
+            rescue => e
+              inline_stats[:errors] += 1
+              log.call "  → POST ERROR: #{e.class}: #{e.message}"
+            end
+          end
         rescue => e
           log.call "  → ERROR: #{e.class}: #{e.message}"
           log.call "    #{e.backtrace.first(3).join("\n    ")}"
@@ -397,6 +518,11 @@ namespace :x do
 
       total_time = Time.current - stage3_start
       log.call "Stage 3 complete in #{(total_time / 60).floor}m #{(total_time % 60).round}s"
+
+      if inline_generate
+        log.call ""
+        log.call "Inline generation: #{inline_stats[:evaluated]} evaluated, #{inline_stats[:worthy]} worthy, #{inline_stats[:generated]} posts, #{inline_stats[:not_worthy]} skipped, #{inline_stats[:errors]} errors"
+      end
     end
 
     # ============================================================
@@ -436,9 +562,10 @@ namespace :x do
 
     # ============================================================
     # STAGE 4: Generate posts from bundles
+    # (When inline_generate=true, this catches any bundles that weren't processed inline)
     # ============================================================
     log.call ""
-    log.call "STAGE 4: GENERATE POSTS"
+    log.call "STAGE 4: GENERATE POSTS#{inline_generate ? ' (catching up on remaining bundles)' : ''}"
     log.call "-" * 50
 
     bundles = ContentBundle
@@ -449,68 +576,7 @@ namespace :x do
       .where(worthiness_evaluated_at: nil)
       .order(created_at: :desc)
 
-    bundle_count = bundles.count
-
-    if bundle_count == 0
-      log.call "No bundles to evaluate"
-    else
-      log.call "Evaluating #{bundle_count} bundles..."
-      log.call ""
-
-      post_stats = { created: 0, not_worthy: 0, errors: 0 }
-      stage4_start = Time.current
-      times = []
-
-      bundles.find_each.with_index do |bundle, i|
-        bundle_start = Time.current
-        root = bundle.root_content_source
-        preview = root&.raw_content&.gsub(/\s+/, " ")&.truncate(50) || "?"
-
-        # Calculate ETA
-        pct = ((i + 1).to_f / bundle_count * 100).round(1)
-        if times.any?
-          avg_time = times.sum / times.size
-          remaining = (bundle_count - i - 1) * avg_time
-          eta = "ETA: #{(remaining / 60).floor}m #{(remaining % 60).round}s"
-        else
-          eta = "ETA: calculating..."
-        end
-
-        log.call "[#{i + 1}/#{bundle_count}] (#{pct}%) #{eta}"
-        log.call "  #{preview}"
-
-        begin
-          is_worthy = PostWorthinessEvaluator.new(bundle).evaluate!
-
-          elapsed = Time.current - bundle_start
-          times << elapsed
-          times.shift if times.size > 10  # Rolling average of last 10
-
-          if is_worthy
-            post = PostGenerationService.new(bundle).generate!
-            post_stats[:created] += 1
-
-            XPost.where(content_bundle_id: bundle.id).update_all(
-              post_id: post.id, post_generated_at: Time.current
-            )
-
-            log.call "  → DRAFT: #{post.title.truncate(50)} (#{elapsed.round(1)}s)"
-          else
-            post_stats[:not_worthy] += 1
-            log.call "  → Skip: #{bundle.post_worthy_reasoning&.truncate(50)} (#{elapsed.round(1)}s)"
-          end
-        rescue => e
-          post_stats[:errors] += 1
-          log.call "  → ERROR: #{e.class}: #{e.message}"
-          log.call "    #{e.backtrace.first(3).join("\n    ")}"
-        end
-      end
-
-      log.call ""
-      total_time = Time.current - stage4_start
-      log.call "Stage 4 complete in #{(total_time / 60).floor}m #{(total_time % 60).round}s"
-      log.call "  #{post_stats[:created]} posts created, #{post_stats[:not_worthy]} not worthy, #{post_stats[:errors]} errors"
-    end
+    generate_posts_from_bundles(bundles: bundles, stage_name: "Stage 4", log: log)
 
     # ============================================================
     # SUMMARY

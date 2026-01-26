@@ -213,4 +213,109 @@ class ContentSourceTest < ActiveSupport::TestCase
     assert_not dup.valid?
     assert_includes dup.errors[:source_url], "has already been taken"
   end
+
+  # ─────────────────────────────────────────────────────────
+  # Crawl Error Metadata
+  # ─────────────────────────────────────────────────────────
+
+  test "mark_crawl_error! stores error message and metadata" do
+    source = ContentSource.create!(
+      source_url: "https://example.com/error-test-article",
+      source_type: :news,
+      crawl_status: :crawling
+    )
+
+    metadata = {
+      http_status: 403,
+      error_type: "cloudflare_block",
+      request_url: "https://example.com/error-test-article"
+    }
+
+    source.mark_crawl_error!("HTTP 403", metadata: metadata)
+
+    assert source.crawl_crawl_error?
+    assert_equal "HTTP 403", source.last_error
+    assert_equal 403, source.error_metadata["http_status"]
+    assert_equal "cloudflare_block", source.error_metadata["error_type"]
+    assert_equal 1, source.error_count
+    assert_not_nil source.last_attempted_at
+  end
+
+  test "mark_crawl_error! increments error_count on each call" do
+    source = ContentSource.create!(
+      source_url: "https://example.com/retry-test-article",
+      source_type: :news,
+      crawl_status: :crawling
+    )
+
+    source.mark_crawl_error!("First error")
+    assert_equal 1, source.error_count
+
+    source.mark_crawl_error!("Second error")
+    assert_equal 2, source.error_count
+
+    source.mark_crawl_error!("Third error")
+    assert_equal 3, source.error_count
+  end
+
+  test "reset_crawl_for_retry! clears error state including metadata" do
+    source = ContentSource.create!(
+      source_url: "https://example.com/reset-test-article",
+      source_type: :news,
+      crawl_status: :crawl_error,
+      last_error: "Previous error",
+      error_metadata: { http_status: 500, error_type: "server_error" },
+      error_count: 2
+    )
+
+    source.reset_crawl_for_retry!
+
+    assert source.crawl_crawl_pending?
+    assert_nil source.last_error
+    assert_equal({}, source.error_metadata)
+    assert_equal 2, source.error_count  # error_count is NOT reset
+  end
+
+  test "crawl_retriable? returns true when error_count below max" do
+    source = ContentSource.create!(
+      source_url: "https://example.com/retriable-test",
+      source_type: :news,
+      crawl_status: :crawl_error,
+      error_count: 1
+    )
+
+    assert source.crawl_retriable?
+  end
+
+  test "crawl_retriable? returns false when error_count at max" do
+    source = ContentSource.create!(
+      source_url: "https://example.com/failed-test",
+      source_type: :news,
+      crawl_status: :crawl_error,
+      error_count: AppConstants.max_retry_count
+    )
+
+    assert_not source.crawl_retriable?
+    assert source.crawl_failed_permanently?
+  end
+
+  test "crawl_retriable scope finds retriable articles" do
+    retriable = ContentSource.create!(
+      source_url: "https://example.com/scope-retriable",
+      source_type: :news,
+      crawl_status: :crawl_error,
+      error_count: 1
+    )
+
+    failed = ContentSource.create!(
+      source_url: "https://example.com/scope-failed",
+      source_type: :news,
+      crawl_status: :crawl_error,
+      error_count: AppConstants.max_retry_count
+    )
+
+    retriable_sources = ContentSource.crawl_retriable
+    assert_includes retriable_sources, retriable
+    assert_not_includes retriable_sources, failed
+  end
 end
