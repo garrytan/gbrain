@@ -42,3 +42,4 @@
 
 # Large seed files (embeddings) - regenerate with ContentIngestionService
 /db/seeds/*/content_chunks.json
+/backups/
