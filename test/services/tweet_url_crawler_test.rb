@@ -66,44 +66,83 @@ class TweetUrlCrawlerTest < ActiveSupport::TestCase
   # crawl_linked_url tests - existing source behavior
   test "crawl_linked_url returns existing source if URL already crawled" do
     existing = ContentSource.create!(
-      source_url: "https://example.com/existing",
+      source_url: "https://example.com/existing-#{SecureRandom.hex(4)}",
       source_type: :blog_post,
       title: "Existing Article",
       raw_content: "Content"
     )
 
-    result = @crawler.crawl_linked_url("https://example.com/existing", @tweet)
+    result = @crawler.crawl_linked_url(existing.source_url, @tweet)
 
     assert_equal existing, result
   end
 
+  test "crawl_linked_url handles new URLs gracefully" do
+    # Use a URL that doesn't exist in the database
+    # This may hit Firecrawl if configured, or fail gracefully if not
+    new_url = "https://nonexistent-domain-#{SecureRandom.hex(8)}.invalid/article"
+
+    result = @crawler.crawl_linked_url(new_url, @tweet)
+
+    # Should either return nil (error) or a ContentSource (success)
+    assert result.nil? || result.is_a?(ContentSource)
+  end
+
+  test "crawl_linked_url logs errors for invalid URLs" do
+    # Use an obviously invalid URL that will fail
+    invalid_url = "not-a-valid-url"
+
+    result = @crawler.crawl_linked_url(invalid_url, @tweet)
+
+    # Should handle gracefully and return nil
+    assert_nil result
+  end
+
   # crawl_all tests - URL deduplication
-  test "crawl_all deduplicates URLs by URL string" do
-    # Create an existing source so we don't hit Firecrawl
-    ContentSource.create!(
-      source_url: "https://example.com/a",
+  test "crawl_all deduplicates URLs and returns correct count" do
+    url_a = "https://example.com/crawl-all-a-#{SecureRandom.hex(4)}"
+    url_b = "https://example.com/crawl-all-b-#{SecureRandom.hex(4)}"
+
+    # Create existing sources so we don't hit Firecrawl
+    source_a = ContentSource.create!(
+      source_url: url_a,
       source_type: :blog_post,
       title: "Article A",
       raw_content: "Content A"
     )
-    ContentSource.create!(
-      source_url: "https://example.com/b",
+    source_b = ContentSource.create!(
+      source_url: url_b,
       source_type: :blog_post,
       title: "Article B",
       raw_content: "Content B"
     )
 
     urls = [
-      { url: "https://example.com/a", tweet_source: @tweet },
-      { url: "https://example.com/a", tweet_source: @tweet }, # duplicate
-      { url: "https://example.com/b", tweet_source: @tweet }
+      { url: url_a, tweet_source: @tweet },
+      { url: url_a, tweet_source: @tweet }, # duplicate - should be skipped
+      { url: url_b, tweet_source: @tweet }
     ]
 
-    # Both URLs exist, so this should complete without hitting Firecrawl
-    # and should only process 2 unique URLs
-    results = @crawler.crawl_all(urls, @tweet)
+    # Track which URLs were actually processed
+    processed_urls = []
+    original_method = @crawler.method(:crawl_linked_url)
 
-    # The method processes unique URLs only
-    assert_kind_of Array, results
+    @crawler.define_singleton_method(:crawl_linked_url) do |url, tweet_source|
+      processed_urls << url
+      original_method.call(url, tweet_source)
+    end
+
+    @crawler.crawl_all(urls, @tweet)
+
+    # Should only process 2 unique URLs, not 3
+    assert_equal 2, processed_urls.length
+    assert_includes processed_urls, url_a
+    assert_includes processed_urls, url_b
+  end
+
+  test "crawl_all handles empty URL list" do
+    result = @crawler.crawl_all([], @tweet)
+    # Should complete without error - each on empty array returns []
+    assert_equal [], result
   end
 end

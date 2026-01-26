@@ -208,17 +208,35 @@ class ChatContextBuilderTest < ActiveSupport::TestCase
   end
 
   # lookup_supervisor_info tests
-  test "lookup_supervisor_info returns nil for invalid district" do
+  test "lookup_supervisor_info returns nil for nil district" do
     result = @builder.lookup_supervisor_info(nil)
     assert_nil result
   end
 
-  test "lookup_supervisor_info returns hash for valid district" do
-    # This test depends on the CSV file existing
+  test "lookup_supervisor_info returns nil for zero district" do
+    result = @builder.lookup_supervisor_info(0)
+    assert_nil result
+  end
+
+  test "lookup_supervisor_info returns hash for valid district when CSV exists" do
+    csv_path = Rails.root.join("db", "data", "sf_supervisor_districts.csv")
+    skip "CSV file not present (CI environment)" unless File.exist?(csv_path)
+
     result = @builder.lookup_supervisor_info(1)
-    if result
-      assert result.key?(:district)
-      assert result.key?(:supervisor)
-    end
+
+    assert_not_nil result, "Expected supervisor info for district 1"
+    assert result.key?(:district), "Result should have :district key"
+    assert result.key?(:supervisor), "Result should have :supervisor key"
+    assert result.key?(:name), "Result should have :name key"
+    assert_equal 1, result[:district]
+    assert result[:supervisor].present?, "Supervisor name should be present"
+  end
+
+  test "lookup_supervisor_info returns nil for out-of-range district" do
+    csv_path = Rails.root.join("db", "data", "sf_supervisor_districts.csv")
+    skip "CSV file not present (CI environment)" unless File.exist?(csv_path)
+
+    result = @builder.lookup_supervisor_info(99)
+    assert_nil result
   end
 end
