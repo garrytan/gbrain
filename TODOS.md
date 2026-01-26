@@ -12,6 +12,9 @@ Tracked tasks and future work for Garry's List.
 - [ ] **YouTube transcript fetching** - Extract transcripts from YouTube links in tweets
 - [ ] **PDF text extraction** - Extract text from linked PDFs
 
+### Developer Experience
+- [ ] **Hierarchical log indentation** - Track call depth in rake tasks and indent logs accordingly (XPost=0, ContentSource=2, ContentMedia/TweetLink=4, etc.). Use thread-local depth counter or pass through method calls.
+
 ## Future Work
 
 ### Personalized Feed
