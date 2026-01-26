@@ -38,15 +38,14 @@ namespace :x do
     original_stdout = $stdout
     original_stderr = $stderr
 
+    # Tee stdout to both terminal and file
     tee_class = Class.new do
-      def initialize(file, original, prefix = nil)
+      def initialize(file, original)
         @file = file
         @original = original
-        @prefix = prefix
       end
       def write(str)
-        output = @prefix ? "#{@prefix}#{str}" : str
-        @file.write(output)
+        @file.write(str)
         @original.write(str)
       end
       def puts(*args)
@@ -67,8 +66,34 @@ namespace :x do
       end
     end
 
+    # Stderr goes to file only (silently) - keeps terminal clean
+    # We capture it for debugging but don't prefix or echo
+    stderr_sink = Class.new do
+      def initialize(file)
+        @file = file
+      end
+      def write(str)
+        @file.write(str) unless str.strip.empty?  # Skip empty lines
+      end
+      def puts(*args)
+        args.each { |a| @file.puts(a) unless a.to_s.strip.empty? }
+      end
+      def print(*args)
+        args.each { |a| @file.print(a) unless a.to_s.strip.empty? }
+      end
+      def printf(format, *args)
+        @file.printf(format, *args)
+      end
+      def flush
+        @file.flush
+      end
+      def tty?
+        false
+      end
+    end
+
     $stdout = tee_class.new(file, original_stdout)
-    $stderr = tee_class.new(file, original_stderr, "[STDERR] ")
+    $stderr = stderr_sink.new(file)
 
     at_exit { $stdout = original_stdout; $stderr = original_stderr; file.close }
 
@@ -340,8 +365,11 @@ namespace :x do
           eta = "ETA: calculating..."
         end
 
+        log.call ""
+        log.call "=" * 60
         log.call "[#{i + 1}/#{to_ingest_count}] (#{pct}%) #{eta} [XPost:#{xpost.id}]#{tweet_status}"
         log.call "  [#{tweet_date}] #{tweet_preview}"
+        log.call "=" * 60
 
         begin
           source = service.ingest_tweet_with_context(xpost.raw_api_response)
