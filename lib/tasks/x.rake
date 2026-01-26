@@ -49,9 +49,21 @@ namespace :x do
         @file.write(output)
         @original.write(str)
       end
+      def puts(*args)
+        args.each { |a| write("#{a}\n") }
+      end
+      def print(*args)
+        args.each { |a| write(a.to_s) }
+      end
+      def printf(format, *args)
+        write(format % args)
+      end
       def flush
         @file.flush
         @original.flush
+      end
+      def tty?
+        @original.respond_to?(:tty?) && @original.tty?
       end
     end
 
