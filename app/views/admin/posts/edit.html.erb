@@ -148,29 +148,36 @@
     </div>
   <% end %>
 
-  <% if @post.permaslugs.any? %>
-    <div style="margin-bottom: 16px; padding: 12px; background: #FAFAFA; border: 1px solid var(--fog-dark); border-radius: 6px;">
-      <div class="font-medium mb-2" style="color: var(--earth-dark);">
-        URL Slugs (<%= @post.permaslugs.count %>)
-        <span style="font-weight: normal; font-size: 11px; color: var(--hills);">— All slugs continue working after regeneration</span>
-      </div>
-      <div style="display: flex; flex-wrap: wrap; gap: 8px;">
-        <% @post.permaslugs.order(primary: :desc, created_at: :desc).each do |permaslug| %>
-          <div style="display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; background: white; border: 1px solid <%= permaslug.primary? ? 'var(--bridge)' : 'var(--fog-dark)' %>; border-radius: 4px; font-size: 12px;">
-            <code style="color: var(--earth-dark);"><%= permaslug.slug %></code>
-            <% if permaslug.primary? %>
-              <span style="background: var(--bridge); color: white; padding: 1px 5px; border-radius: 3px; font-size: 10px; font-weight: 500;">PRIMARY</span>
-            <% else %>
-              <span style="color: var(--hills); font-size: 10px;">(<%= time_ago_in_words(permaslug.created_at) %> ago)</span>
-            <% end %>
-          </div>
-        <% end %>
-      </div>
-      <div style="margin-top: 8px; font-size: 11px; color: var(--hills);">
-        <strong>Note:</strong> Deleting old slugs will break existing links. The primary slug is used for new links.
-      </div>
+  <div style="margin-bottom: 16px; padding: 12px; background: #FAFAFA; border: 1px solid var(--fog-dark); border-radius: 6px;">
+    <div class="font-medium mb-2" style="color: var(--earth-dark);">
+      URL Slugs (<%= @post.permaslugs.count %>)
+      <span style="font-weight: normal; font-size: 11px; color: var(--hills);">— All slugs continue working after regeneration</span>
     </div>
-  <% end %>
+    <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px;">
+      <% @post.permaslugs.order(primary: :desc, created_at: :desc).each do |permaslug| %>
+        <div style="display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; background: white; border: 1px solid <%= permaslug.primary? ? 'var(--bridge)' : 'var(--fog-dark)' %>; border-radius: 4px; font-size: 12px;">
+          <code style="color: var(--earth-dark);"><%= permaslug.slug %></code>
+          <% if permaslug.primary? %>
+            <span style="background: var(--bridge); color: white; padding: 1px 5px; border-radius: 3px; font-size: 10px; font-weight: 500;">PRIMARY</span>
+          <% else %>
+            <span style="color: var(--hills); font-size: 10px;">(<%= time_ago_in_words(permaslug.created_at) %> ago)</span>
+            <%= button_to destroy_permaslug_admin_post_path(@post, permaslug_id: permaslug.id), method: :delete, style: "background: none; border: none; color: #C62828; cursor: pointer; padding: 0; font-size: 14px; line-height: 1;", title: "Delete this slug", data: { turbo_confirm: "Delete slug '#{permaslug.slug}'? This will break any links using this URL." } do %>
+              &times;
+            <% end %>
+          <% end %>
+        </div>
+      <% end %>
+    </div>
+
+    <%= form_with url: add_permaslug_admin_post_path(@post), method: :post, style: "display: flex; gap: 8px; align-items: center;" do |f| %>
+      <input type="text" name="slug" placeholder="Add new slug..." style="padding: 4px 8px; border: 1px solid var(--fog-dark); border-radius: 4px; font-size: 12px; width: 200px;">
+      <button type="submit" class="btn btn-secondary" style="padding: 4px 10px; font-size: 11px;">Add Slug</button>
+    <% end %>
+
+    <div style="margin-top: 8px; font-size: 11px; color: var(--hills);">
+      <strong>Note:</strong> Deleting old slugs will break existing links. The primary slug is used for new links.
+    </div>
+  </div>
 
   <div class="card">
     <%= render "form", post: @post %>

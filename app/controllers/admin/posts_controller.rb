@@ -1,5 +1,5 @@
 class Admin::PostsController < Admin::BaseController
-  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :regenerate]
+  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :regenerate, :add_permaslug, :destroy_permaslug]
 
   def index
     posts = Post.newest_first.includes(:author)
@@ -84,6 +84,38 @@ class Admin::PostsController < Admin::BaseController
   rescue => e
     Rails.logger.error("[Regenerate] Error: #{e.message}")
     redirect_to edit_admin_post_path(@post), alert: "Regeneration failed: #{e.message.truncate(100)}"
+  end
+
+  def add_permaslug
+    slug = params[:slug].to_s.strip.parameterize
+    if slug.blank?
+      redirect_to edit_admin_post_path(@post), alert: "Slug cannot be blank"
+      return
+    end
+
+    if Permaslug.exists?(slug: slug)
+      redirect_to edit_admin_post_path(@post), alert: "Slug '#{slug}' is already taken"
+      return
+    end
+
+    @post.permaslugs.create!(slug: slug, primary: false)
+    redirect_to edit_admin_post_path(@post), notice: "Slug '#{slug}' added"
+  rescue => e
+    redirect_to edit_admin_post_path(@post), alert: "Failed to add slug: #{e.message}"
+  end
+
+  def destroy_permaslug
+    permaslug = @post.permaslugs.find(params[:permaslug_id])
+
+    if permaslug.primary?
+      redirect_to edit_admin_post_path(@post), alert: "Cannot delete the primary slug"
+      return
+    end
+
+    permaslug.destroy!
+    redirect_to edit_admin_post_path(@post), notice: "Slug '#{permaslug.slug}' deleted"
+  rescue ActiveRecord::RecordNotFound
+    redirect_to edit_admin_post_path(@post), alert: "Slug not found"
   end
 
   private

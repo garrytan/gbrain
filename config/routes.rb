@@ -60,6 +60,8 @@ Rails.application.routes.draw do
         patch :approve
         patch :reject
         post :regenerate
+        post :add_permaslug
+        delete "permaslugs/:permaslug_id", action: :destroy_permaslug, as: :destroy_permaslug
       end
       collection do
         get :pending
