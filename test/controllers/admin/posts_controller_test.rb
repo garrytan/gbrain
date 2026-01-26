@@ -53,6 +53,182 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert new_post_position < old_post_position, "Newer post should appear before older post"
   end
 
+  # Permaslug and CRUD tests
+  test "show finds post by ID" do
+    get admin_post_path(@new_post.id)
+
+    assert_response :success
+    assert_match @new_post.title, response.body
+  end
+
+  test "show finds post by slug" do
+    get admin_post_path(@new_post.slug)
+
+    assert_response :success
+    assert_match @new_post.title, response.body
+  end
+
+  test "show finds post by old permaslug" do
+    post = Post.create!(
+      title: "Post With Permaslug",
+      slug: "original-admin-slug-#{SecureRandom.hex(4)}",
+      status: "draft",
+      visibility: "public",
+      author: @admin
+    )
+    old_slug = post.slug
+
+    # Change slug
+    post.update_slug!("new-admin-slug-#{SecureRandom.hex(4)}")
+
+    # Access by old slug should still work
+    get admin_post_path(old_slug)
+    assert_response :success
+    assert_match post.title, response.body
+  end
+
+  test "edit finds post by permaslug" do
+    post = Post.create!(
+      title: "Edit Test Post",
+      slug: "edit-original-#{SecureRandom.hex(4)}",
+      status: "draft",
+      visibility: "public",
+      author: @admin
+    )
+    old_slug = post.slug
+    post.update_slug!("edit-new-#{SecureRandom.hex(4)}")
+
+    get edit_admin_post_path(old_slug)
+    assert_response :success
+  end
+
+  test "update changes post content" do
+    patch admin_post_path(@new_post), params: {
+      post: { title: "Updated Title" }
+    }
+
+    assert_redirected_to admin_post_path(@new_post)
+    @new_post.reload
+    assert_equal "Updated Title", @new_post.title
+  end
+
+  test "approve publishes post" do
+    patch approve_admin_post_path(@new_post)
+
+    assert_redirected_to pending_admin_posts_path
+    @new_post.reload
+    assert @new_post.published?
+    assert_not_nil @new_post.published_at
+  end
+
+  test "reject archives post" do
+    patch reject_admin_post_path(@new_post)
+
+    assert_redirected_to pending_admin_posts_path
+    @new_post.reload
+    assert_equal "archived", @new_post.status
+  end
+
+  test "destroy deletes post and permaslugs" do
+    post = Post.create!(
+      title: "To Delete",
+      slug: "to-delete-#{SecureRandom.hex(4)}",
+      status: "draft",
+      visibility: "public",
+      author: @admin
+    )
+    post_id = post.id
+    permaslug_count = post.permaslugs.count
+
+    assert permaslug_count > 0, "Post should have at least one permaslug"
+
+    delete admin_post_path(post)
+
+    assert_redirected_to admin_posts_path
+    assert_not Post.exists?(post_id)
+    assert_equal 0, Permaslug.where(post_id: post_id).count
+  end
+
+  # Permaslug management tests
+  test "add_permaslug creates new permaslug" do
+    new_slug = "custom-slug-#{SecureRandom.hex(4)}"
+
+    post add_permaslug_admin_post_path(@new_post), params: { slug: new_slug }
+
+    assert_redirected_to edit_admin_post_path(@new_post)
+    assert @new_post.permaslugs.exists?(slug: new_slug)
+  end
+
+  test "add_permaslug rejects blank slug" do
+    post add_permaslug_admin_post_path(@new_post), params: { slug: "" }
+
+    assert_redirected_to edit_admin_post_path(@new_post)
+    assert_match /cannot be blank/i, flash[:alert]
+  end
+
+  test "add_permaslug rejects duplicate slug" do
+    existing_slug = @old_post.slug
+
+    post add_permaslug_admin_post_path(@new_post), params: { slug: existing_slug }
+
+    assert_redirected_to edit_admin_post_path(@new_post)
+    assert_match /already taken/i, flash[:alert]
+  end
+
+  test "destroy_permaslug removes non-primary permaslug" do
+    # Add a secondary permaslug
+    secondary = @new_post.permaslugs.create!(slug: "secondary-#{SecureRandom.hex(4)}", primary: false)
+
+    delete destroy_permaslug_admin_post_path(@new_post, permaslug_id: secondary.id)
+
+    assert_redirected_to edit_admin_post_path(@new_post)
+    assert_not Permaslug.exists?(secondary.id)
+  end
+
+  test "destroy_permaslug refuses to delete primary permaslug" do
+    primary = @new_post.permaslugs.find_by(primary: true)
+    assert primary.present?, "Post should have a primary permaslug"
+
+    delete destroy_permaslug_admin_post_path(@new_post, permaslug_id: primary.id)
+
+    assert_redirected_to edit_admin_post_path(@new_post)
+    assert_match /cannot delete the primary/i, flash[:alert]
+    assert Permaslug.exists?(primary.id)
+  end
+
+  test "set_primary_permaslug changes primary slug" do
+    # Add a secondary permaslug
+    secondary = @new_post.permaslugs.create!(slug: "secondary-primary-#{SecureRandom.hex(4)}", primary: false)
+    original_primary = @new_post.permaslugs.find_by(primary: true)
+
+    patch set_primary_permaslug_admin_post_path(@new_post, permaslug_id: secondary.id)
+
+    # Redirect goes to edit page (slug may have changed)
+    assert_response :redirect
+    assert_match /primary slug set/i, flash[:notice]
+
+    # Verify the switch happened
+    secondary.reload
+    original_primary.reload
+    @new_post.reload
+
+    assert secondary.primary?, "Secondary should now be primary"
+    assert_not original_primary.primary?, "Original primary should no longer be primary"
+    assert_equal secondary.slug, @new_post.slug, "Post slug should match new primary"
+  end
+
+  test "non-admin cannot access admin posts" do
+    # Sign out admin
+    delete session_path
+
+    # Sign in as regular user
+    regular_user = users(:verified_user)
+    sign_in_as(regular_user)
+
+    get admin_posts_path
+    assert_response :redirect
+  end
+
   private
 
   def sign_in_as(user)

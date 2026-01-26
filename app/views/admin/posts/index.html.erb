@@ -117,7 +117,9 @@
         <% @posts.each do |post| %>
           <tr>
             <td>
-              <div class="font-medium text-primary"><%= post.title %></div>
+              <%= link_to post_path(post), target: "_blank", class: "font-medium text-primary hover:underline" do %>
+                <%= post.title %>
+              <% end %>
               <div class="text-xs text-light"><%= post.slug %></div>
             </td>
             <td>

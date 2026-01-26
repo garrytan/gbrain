@@ -115,7 +115,9 @@
             <tr>
               <td>
                 <div class="font-medium text-primary">
-                  <%= link_to post.title, edit_admin_post_path(post), class: "link" %>
+                  <%= link_to post_path(post), target: "_blank", class: "link hover:underline" do %>
+                    <%= post.title %>
+                  <% end %>
                 </div>
                 <% if post.tldr.present? %>
                   <div class="text-xs text-light mt-1" style="max-width: 400px;"><%= truncate(post.tldr, length: 100) %></div>

@@ -156,11 +156,16 @@
     <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px;">
       <% @post.permaslugs.order(primary: :desc, created_at: :desc).each do |permaslug| %>
         <div style="display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; background: white; border: 1px solid <%= permaslug.primary? ? 'var(--bridge)' : 'var(--fog-dark)' %>; border-radius: 4px; font-size: 12px;">
-          <code style="color: var(--earth-dark);"><%= permaslug.slug %></code>
+          <%= link_to post_url(permaslug.slug), target: "_blank", style: "text-decoration: none;" do %>
+            <code style="color: var(--bridge); cursor: pointer;"><%= permaslug.slug %></code>
+          <% end %>
           <% if permaslug.primary? %>
             <span style="background: var(--bridge); color: white; padding: 1px 5px; border-radius: 3px; font-size: 10px; font-weight: 500;">PRIMARY</span>
           <% else %>
             <span style="color: var(--hills); font-size: 10px;">(<%= time_ago_in_words(permaslug.created_at) %> ago)</span>
+            <%= button_to set_primary_permaslug_admin_post_path(@post, permaslug_id: permaslug.id), method: :patch, style: "background: none; border: none; color: var(--bridge); cursor: pointer; padding: 0; font-size: 10px; text-decoration: underline;", title: "Set as primary slug" do %>
+              set primary
+            <% end %>
             <%= button_to destroy_permaslug_admin_post_path(@post, permaslug_id: permaslug.id), method: :delete, style: "background: none; border: none; color: #C62828; cursor: pointer; padding: 0; font-size: 14px; line-height: 1;", title: "Delete this slug", data: { turbo_confirm: "Delete slug '#{permaslug.slug}'? This will break any links using this URL." } do %>
               &times;
             <% end %>

@@ -2,13 +2,14 @@ require "test_helper"
 
 class PostsControllerTest < ActionDispatch::IntegrationTest
   setup do
+    @admin = users(:admin_user)
     @old_post = Post.create!(
       title: "Old Post",
       slug: "old-post",
       status: "published",
       visibility: "public",
       display_date: 3.days.ago,
-      author: users(:admin_user)
+      author: @admin
     )
     @new_post = Post.create!(
       title: "New Post",
@@ -16,7 +17,7 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
       status: "published",
       visibility: "public",
       display_date: 1.day.ago,
-      author: users(:admin_user)
+      author: @admin
     )
   end
 
@@ -40,12 +41,123 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
       slug: "draft-post-#{SecureRandom.hex(4)}",
       status: "draft",
       visibility: "public",
-      author: users(:admin_user)
+      author: @admin
     )
 
     get posts_path
 
     assert_response :success
     assert_no_match(/Draft Post Should Not Show/, response.body)
+  end
+
+  # Permaslug tests
+  test "show finds post by primary slug" do
+    get post_path(@new_post.slug)
+
+    assert_response :success
+    assert_match @new_post.title, response.body
+  end
+
+  test "show redirects old permaslug to primary slug with 301" do
+    post = Post.create!(
+      title: "Original Title",
+      slug: "original-slug-#{SecureRandom.hex(4)}",
+      status: "published",
+      visibility: "public",
+      author: @admin
+    )
+    old_slug = post.slug
+
+    # Change slug (simulates regeneration)
+    post.update_slug!("new-slug-#{SecureRandom.hex(4)}")
+    new_slug = post.slug
+
+    # Old URL should redirect permanently to new slug
+    get post_path(old_slug)
+    assert_response :moved_permanently
+    assert_redirected_to post_path(new_slug)
+
+    # Follow redirect
+    follow_redirect!
+    assert_response :success
+    assert_match post.title, response.body
+
+    # New URL should load directly (no redirect)
+    get post_path(new_slug)
+    assert_response :success
+    assert_match post.title, response.body
+  end
+
+  test "show returns 404 for non-existent slug" do
+    get post_path("non-existent-slug-#{SecureRandom.hex(8)}")
+    assert_response :not_found
+  end
+
+  test "show returns 404 for draft post as guest" do
+    draft = Post.create!(
+      title: "Draft Post",
+      slug: "draft-post-#{SecureRandom.hex(4)}",
+      status: "draft",
+      visibility: "public",
+      author: @admin
+    )
+
+    get post_path(draft.slug)
+    assert_response :not_found
+  end
+
+  test "show allows admin to view draft post" do
+    sign_in_as(@admin)
+
+    draft = Post.create!(
+      title: "Draft Post For Admin",
+      slug: "draft-for-admin-#{SecureRandom.hex(4)}",
+      status: "draft",
+      visibility: "public",
+      author: @admin
+    )
+
+    get post_path(draft.slug)
+    assert_response :success
+    assert_match draft.title, response.body
+  end
+
+  test "show redirects unverified user from members_only post" do
+    unverified = users(:regular_user)  # regular_user has verification_status: unverified
+    sign_in_as(unverified)
+
+    members_post = Post.create!(
+      title: "Members Only Post",
+      slug: "members-only-#{SecureRandom.hex(4)}",
+      status: "published",
+      visibility: "members_only",
+      author: @admin
+    )
+
+    get post_path(members_post.slug)
+    assert_redirected_to verification_path
+  end
+
+  test "show allows verified user to view members_only post" do
+    verified = users(:verified_user)
+    sign_in_as(verified)
+
+    members_post = Post.create!(
+      title: "Members Only For Verified",
+      slug: "members-verified-#{SecureRandom.hex(4)}",
+      status: "published",
+      visibility: "members_only",
+      author: @admin
+    )
+
+    get post_path(members_post.slug)
+    assert_response :success
+    assert_match members_post.title, response.body
+  end
+
+  private
+
+  def sign_in_as(user)
+    post session_path, params: { email_address: user.email_address, password: "password" }
   end
 end

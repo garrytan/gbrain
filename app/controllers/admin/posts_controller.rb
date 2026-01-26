@@ -1,5 +1,5 @@
 class Admin::PostsController < Admin::BaseController
-  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :regenerate, :add_permaslug, :destroy_permaslug]
+  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :regenerate, :add_permaslug, :set_primary_permaslug, :destroy_permaslug]
 
   def index
     posts = Post.newest_first.includes(:author)
@@ -104,6 +104,17 @@ class Admin::PostsController < Admin::BaseController
     redirect_to edit_admin_post_path(@post), alert: "Failed to add slug: #{e.message}"
   end
 
+  def set_primary_permaslug
+    permaslug = @post.permaslugs.find(params[:permaslug_id])
+
+    # Use update_slug! which handles the primary flag and post slug update
+    @post.update_slug!(permaslug.slug)
+
+    redirect_to edit_admin_post_path(@post), notice: "Primary slug set to '#{permaslug.slug}'"
+  rescue ActiveRecord::RecordNotFound
+    redirect_to edit_admin_post_path(@post), alert: "Slug not found"
+  end
+
   def destroy_permaslug
     permaslug = @post.permaslugs.find(params[:permaslug_id])
 
@@ -121,7 +132,8 @@ class Admin::PostsController < Admin::BaseController
   private
 
   def set_post
-    @post = Post.find_by(id: params[:id]) || Post.find_by!(slug: params[:id])
+    @post = Post.find_by(id: params[:id]) || Post.find_by_slug_or_permaslug(params[:id])
+    raise ActiveRecord::RecordNotFound, "Post not found" unless @post
   end
 
   def post_params

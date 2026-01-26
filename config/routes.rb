@@ -61,6 +61,7 @@ Rails.application.routes.draw do
         patch :reject
         post :regenerate
         post :add_permaslug
+        patch "permaslugs/:permaslug_id/set_primary", action: :set_primary_permaslug, as: :set_primary_permaslug
         delete "permaslugs/:permaslug_id", action: :destroy_permaslug, as: :destroy_permaslug
       end
       collection do

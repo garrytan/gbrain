@@ -28,6 +28,12 @@ class PostsController < ApplicationController
       raise ActiveRecord::RecordNotFound, "Post not found"
     end
 
+    # Redirect old slugs to the primary/canonical slug (301 permanent)
+    if params[:id] != @post.slug
+      redirect_to post_path(@post.slug), status: :moved_permanently
+      return
+    end
+
     unless @post.visible_to?(current_user)
       redirect_to verification_path, alert: "This post is only available to verified members."
       return
