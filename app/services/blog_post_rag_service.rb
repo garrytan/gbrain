@@ -18,8 +18,9 @@ class BlogPostRagService
     new(post).sync
   end
 
-  def initialize(post)
+  def initialize(post, cached_slug: nil)
     @post = post
+    @cached_slug = cached_slug
   end
 
   def sync
@@ -98,8 +99,10 @@ class BlogPostRagService
   private
 
   def post_url
+    # Use cached slug if available (for destruction callbacks), otherwise get current slug
+    slug = @cached_slug || @post.slug
     # Use real public URL for blog posts
-    "https://garryslist.org/posts/#{@post.slug}"
+    "https://garryslist.org/posts/#{slug}"
   end
 
   def legacy_post_url

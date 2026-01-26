@@ -67,7 +67,6 @@ class FeedDisplayTest < ActionDispatch::IntegrationTest
     user = users(:admin_user)
     post = Post.create!(
       title: "Blog Test Post",
-      slug: "blog-test-post-feed",
       author: user,
       status: "published",
       visibility: "public",
@@ -88,7 +87,6 @@ class FeedDisplayTest < ActionDispatch::IntegrationTest
     user = users(:admin_user)
     post = Post.create!(
       title: "Fallback Post",
-      slug: "fallback-post",
       author: user,
       status: "published",
       visibility: "public",

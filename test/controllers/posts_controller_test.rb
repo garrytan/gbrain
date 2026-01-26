@@ -5,7 +5,6 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
     @admin = users(:admin_user)
     @old_post = Post.create!(
       title: "Old Post",
-      slug: "old-post",
       status: "published",
       visibility: "public",
       display_date: 3.days.ago,
@@ -13,7 +12,6 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
     )
     @new_post = Post.create!(
       title: "New Post",
-      slug: "new-post",
       status: "published",
       visibility: "public",
       display_date: 1.day.ago,
@@ -38,7 +36,6 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
   test "index only shows published posts" do
     draft = Post.create!(
       title: "Draft Post Should Not Show",
-      slug: "draft-post-#{SecureRandom.hex(4)}",
       status: "draft",
       visibility: "public",
       author: @admin
@@ -60,17 +57,16 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
 
   test "show redirects old permaslug to primary slug with 301" do
     post = Post.create!(
-      title: "Original Title",
-      slug: "original-slug-#{SecureRandom.hex(4)}",
+      title: "Original Title For Redirect",
       status: "published",
       visibility: "public",
       author: @admin
     )
-    old_slug = post.slug
+    old_slug = post.slug  # Callback created this
 
-    # Change slug (simulates regeneration)
-    post.update_slug!("new-slug-#{SecureRandom.hex(4)}")
-    new_slug = post.slug
+    # Change slug manually (simulates admin changing slug)
+    new_slug = "new-slug-#{SecureRandom.hex(4)}"
+    post.update_slug!(new_slug)
 
     # Old URL should redirect permanently to new slug
     get post_path(old_slug)
@@ -96,7 +92,6 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
   test "show returns 404 for draft post as guest" do
     draft = Post.create!(
       title: "Draft Post",
-      slug: "draft-post-#{SecureRandom.hex(4)}",
       status: "draft",
       visibility: "public",
       author: @admin
@@ -111,7 +106,6 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
 
     draft = Post.create!(
       title: "Draft Post For Admin",
-      slug: "draft-for-admin-#{SecureRandom.hex(4)}",
       status: "draft",
       visibility: "public",
       author: @admin
@@ -128,7 +122,6 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
 
     members_post = Post.create!(
       title: "Members Only Post",
-      slug: "members-only-#{SecureRandom.hex(4)}",
       status: "published",
       visibility: "members_only",
       author: @admin
@@ -144,7 +137,6 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
 
     members_post = Post.create!(
       title: "Members Only For Verified",
-      slug: "members-verified-#{SecureRandom.hex(4)}",
       status: "published",
       visibility: "members_only",
       author: @admin

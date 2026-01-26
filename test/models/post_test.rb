@@ -10,8 +10,7 @@ class PostTest < ActiveSupport::TestCase
   teardown do
     # Clean up test content sources (both old and new URL formats)
     ContentSource.where("source_url LIKE ?", "garryslist://posts/%").destroy_all
-    ContentSource.where("source_url LIKE ?", "https://garryslist.org/posts/test-post-%").destroy_all
-    Post.where("slug LIKE ?", "test-post-%").destroy_all
+    ContentSource.where("source_url LIKE ?", "https://garryslist.org/posts/%").destroy_all
   end
 
   def post_url(post)
@@ -20,8 +19,7 @@ class PostTest < ActiveSupport::TestCase
 
   test "auto-syncs to RAG when published" do
     post = Post.create!(
-      title: "Auto-sync Test Post",
-      slug: "test-post-auto-sync-#{SecureRandom.hex(4)}",
+      title: "Auto-sync Test Post #{SecureRandom.hex(4)}",
       content: "Test content for auto-sync.",
       author: @author,
       status: "draft",
@@ -47,8 +45,7 @@ class PostTest < ActiveSupport::TestCase
     # Create and sync the post
     perform_enqueued_jobs do
       post = Post.create!(
-        title: "Unpublish Test Post",
-        slug: "test-post-unpublish-#{SecureRandom.hex(4)}",
+        title: "Unpublish Test Post #{SecureRandom.hex(4)}",
         content: "Test content.",
         author: @author,
         status: "published",
@@ -73,8 +70,7 @@ class PostTest < ActiveSupport::TestCase
     # Create and sync the post
     perform_enqueued_jobs do
       post = Post.create!(
-        title: "Destroy Test Post",
-        slug: "test-post-destroy-#{SecureRandom.hex(4)}",
+        title: "Destroy Test Post #{SecureRandom.hex(4)}",
         content: "Test content.",
         author: @author,
         status: "published",
@@ -99,7 +95,7 @@ class PostTest < ActiveSupport::TestCase
   # ─────────────────────────────────────────────────────────
 
   test "featured_image has named variants defined" do
-    post = Post.new(author: @author, title: "Test", slug: "test-variants")
+    post = Post.new(author: @author, title: "Test")
 
     # Check that the variant names are defined on the attachment
     attachment = Post.reflect_on_attachment(:featured_image)
@@ -131,8 +127,7 @@ class PostTest < ActiveSupport::TestCase
     # Create and sync the post
     perform_enqueued_jobs do
       post = Post.create!(
-        title: "Content Change Test Post",
-        slug: "test-post-content-change-#{SecureRandom.hex(4)}",
+        title: "Content Change Test Post #{SecureRandom.hex(4)}",
         content: "Original content.",
         author: @author,
         status: "published",
@@ -160,7 +155,6 @@ class PostTest < ActiveSupport::TestCase
   test "creates permaslug on create" do
     post = Post.create!(
       title: "Permaslug Test Post",
-      slug: "test-post-permaslug-#{SecureRandom.hex(4)}",
       content: "Test content.",
       author: @author,
       status: "draft",
@@ -175,7 +169,6 @@ class PostTest < ActiveSupport::TestCase
   test "update_slug! creates new permaslug and preserves old one" do
     post = Post.create!(
       title: "Original Title",
-      slug: "test-post-original-#{SecureRandom.hex(4)}",
       content: "Test content.",
       author: @author,
       status: "draft",
@@ -212,7 +205,6 @@ class PostTest < ActiveSupport::TestCase
   test "find_by_slug_or_permaslug finds by old permaslug" do
     post = Post.create!(
       title: "Lookup Test Post",
-      slug: "test-post-lookup-#{SecureRandom.hex(4)}",
       content: "Test content.",
       author: @author,
       status: "draft",
@@ -240,5 +232,31 @@ class PostTest < ActiveSupport::TestCase
   test "to_param returns slug" do
     post = posts(:published_post)
     assert_equal post.slug, post.to_param
+  end
+
+  test "updates permaslug when title changes" do
+    post = Post.create!(
+      title: "Initial Title",
+      content: "Test content.",
+      author: @author,
+      status: "draft",
+      visibility: "public"
+    )
+
+    old_slug = post.slug
+    assert_equal "initial-title", old_slug
+
+    # Update title
+    post.update!(title: "New Title")
+
+    # Slug should have changed
+    assert_equal "new-title", post.slug
+
+    # Both permaslugs should exist
+    assert_equal 2, post.permaslugs.count
+
+    # Old slug should still resolve to this post
+    found_post = Post.find_by_slug(old_slug)
+    assert_equal post, found_post
   end
 end

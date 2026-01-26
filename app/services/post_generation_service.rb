@@ -14,26 +14,24 @@ class PostGenerationService
       Rails.logger.info "[PostGenerationService] Skipping bundle #{@bundle.id}: published #{root_date} is before #{MIN_PUBLISH_DATE}"
       return nil
     end
-    # Create draft post with unique slug (force_unique to avoid race conditions)
+    # Create draft post
     draft_title = "Draft: #{@bundle.display_headline || @bundle.root_content_source.raw_content.to_s.truncate(50)}"
     post = Post.create!(
       content_bundle: @bundle,
       author: User.garry_tan,
       title: draft_title,
-      slug: unique_slug(draft_title, force_unique: true),
       status: :draft,
       generation_status: :generating,
       visibility: :public,
       display_date: @bundle.root_content_source&.published_at
     )
+    # Permaslug is auto-created from title by after_create callback
 
     begin
       # Build and store the prompt
       generation_prompt = prompt
 
       structured, raw_response = generate_with_tool_use(generation_prompt)
-
-      new_slug = unique_slug(structured[:title])
 
       post.update!(
         title: structured[:title],
@@ -51,9 +49,7 @@ class PostGenerationService
         generation_status: :generated,
         generated_at: Time.current
       )
-
-      # Update slug via permaslug system (preserves old URLs)
-      post.update_slug!(new_slug) if new_slug != post.slug
+      # Slug is auto-updated by after_update callback when title changes
 
       # Attach featured image if selected
       attach_featured_image(post, structured[:featured_image_index])
@@ -161,31 +157,6 @@ class PostGenerationService
     end
   end
 
-  def unique_slug(title, force_unique: false)
-    # Generate base slug from title
-    base_slug = title.to_s
-      .parameterize
-      .gsub(/_+/, "-")           # Replace underscores with hyphens
-      .gsub(/-+/, "-")           # Collapse multiple hyphens
-      .gsub(/\A-|-\z/, "")       # Remove leading/trailing hyphens
-
-    # Fall back to UUID if slug is empty or invalid
-    if base_slug.empty? || !base_slug.match?(/\A[a-z0-9-]+\z/)
-      base_slug = "post-#{SecureRandom.uuid}"
-    end
-
-    # For drafts, always add random suffix to avoid race conditions
-    if force_unique
-      return "#{base_slug}-#{SecureRandom.hex(4)}"
-    end
-
-    slug = base_slug
-    while Post.exists?(slug: slug)
-      slug = "#{base_slug}-#{SecureRandom.hex(4)}"
-    end
-
-    slug
-  end
 
   def attach_featured_image(post, image_index)
     return unless image_index.present? && image_index.is_a?(Integer)

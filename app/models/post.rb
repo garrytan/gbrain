@@ -48,7 +48,6 @@ class Post < ApplicationRecord
   GENERATION_STATUSES = %w[manual generating generated edited failed].freeze
 
   validates :title, presence: true
-  validates :slug, presence: true, uniqueness: true, format: { with: /\A[a-z0-9-]+\z/, message: "can only contain lowercase letters, numbers, and hyphens" }
   validates :visibility, inclusion: { in: VISIBILITIES }
   validates :status, inclusion: { in: STATUSES }
   validates :generation_status, inclusion: { in: GENERATION_STATUSES }
@@ -65,17 +64,19 @@ class Post < ApplicationRecord
   # Feed-eligible: only published posts (not archived or rejected)
   scope :feed_eligible, -> { published }
 
-  before_validation :generate_slug, on: :create, if: -> { slug.blank? && title.present? }
-
   # Inherit classifications from ContentBundle when Post is created from a bundle
   after_create :inherit_classifications, if: :content_bundle
   after_create_commit :classify_if_manual, unless: :content_bundle
 
-  # Create permaslug when post is created
+  # Auto-create permaslug from title if none exists
   after_create :create_initial_permaslug
+  # Update permaslug when title changes
+  after_update :update_permaslug_on_title_change, if: :saved_change_to_title?
 
   # Sync to RAG when published (async), remove when unpublished/destroyed
   after_commit :queue_rag_sync, on: [:create, :update], if: :should_sync_to_rag?
+  # Cache the slug before destruction - use prepend: true to run BEFORE dependent: :destroy
+  before_destroy :cache_slug_for_rag_removal, prepend: true
   after_destroy_commit :remove_from_rag
 
   def published?
@@ -167,36 +168,35 @@ class Post < ApplicationRecord
     user.verified? || user.admin?
   end
 
+  # URL generation uses primary permaslug
   def to_param
-    slug
+    primary_permaslug&.slug || id.to_s
   end
 
-  # Update the post's slug and create a new permaslug if needed
-  # Old permaslugs are preserved so old URLs continue working
+  # Get the current primary slug
+  def slug
+    permaslugs.find_by(primary: true)&.slug
+  end
+
+  # Update the post's primary slug, preserving old slugs
+  # Old permaslugs continue working so old URLs don't break
   def update_slug!(new_slug)
-    return if new_slug == slug
-
-    # Demote current primary permaslug
-    permaslugs.primary.update_all(primary: false)
-
-    # Create new primary permaslug (or find existing and promote)
-    permaslug = permaslugs.find_or_create_by!(slug: new_slug)
-    permaslug.update!(primary: true)
-
-    # Update the post's slug
-    update!(slug: new_slug)
+    current_slug = permaslugs.find_by(primary: true)&.slug
+    return if new_slug == current_slug
+    Permaslug.create_primary_for_post!(self, new_slug)
   end
 
-  # Find a post by slug or permaslug
-  def self.find_by_slug_or_permaslug(slug_or_permaslug)
-    find_by(slug: slug_or_permaslug) || Permaslug.find_post_by_slug(slug_or_permaslug)
+  # Find a post by any of its permaslugs
+  def self.find_by_slug(slug)
+    Permaslug.find_post_by_slug(slug)
+  end
+
+  # Alias for backwards compatibility
+  def self.find_by_slug_or_permaslug(slug)
+    find_by_slug(slug)
   end
 
   private
-
-  def generate_slug
-    self.slug = title.parameterize
-  end
 
   def should_sync_to_rag?
     # Sync if:
@@ -217,8 +217,12 @@ class Post < ApplicationRecord
     Rails.logger.error("Post#queue_rag_sync failed: #{e.message}")
   end
 
+  def cache_slug_for_rag_removal
+    @cached_slug_for_rag = slug
+  end
+
   def remove_from_rag
-    BlogPostRagService.new(self).remove
+    BlogPostRagService.new(self, cached_slug: @cached_slug_for_rag).remove
   rescue => e
     Rails.logger.error("Post#remove_from_rag failed: #{e.message}")
   end
@@ -241,8 +245,14 @@ class Post < ApplicationRecord
   end
 
   def create_initial_permaslug
-    permaslugs.find_or_create_by!(slug: slug) do |ps|
-      ps.primary = true
-    end
+    return if permaslugs.any?
+    slug = Permaslug.generate_slug(title)
+    Permaslug.create_primary_for_post!(self, slug)
+  end
+
+  def update_permaslug_on_title_change
+    new_slug = Permaslug.generate_slug(title)
+    return if new_slug == slug  # Don't update if slug would be the same
+    Permaslug.create_primary_for_post!(self, new_slug)
   end
 end

@@ -16,10 +16,8 @@ class PostRegenerationService
 
     structured, raw_response = generate_with_tool_use(generation_prompt)
 
-    # Generate a new slug if title changed
-    new_slug = unique_slug(structured[:title])
-
     # Update post content
+    # The after_update callback will auto-create a new permaslug if title changed
     @post.update!(
       title: structured[:title],
       subtitle: structured[:subtitle],
@@ -36,9 +34,6 @@ class PostRegenerationService
       generation_status: :generated,
       generated_at: Time.current
     )
-
-    # Update slug via permaslug system (preserves old URLs)
-    @post.update_slug!(new_slug) if new_slug != @post.slug
 
     # Attach new featured image if selected
     attach_featured_image(structured[:featured_image_index])
@@ -127,19 +122,6 @@ class PostRegenerationService
 
   def prompt
     PostPromptBuilder.new(@bundle).build
-  end
-
-  def unique_slug(title)
-    base_slug = title.parameterize
-
-    # Check if this slug is already used by another post
-    existing = Post.where.not(id: @post.id).where(slug: base_slug).exists?
-
-    if existing
-      "#{base_slug}-#{SecureRandom.hex(4)}"
-    else
-      base_slug
-    end
   end
 
   def attach_featured_image(image_index)

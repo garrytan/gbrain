@@ -38,7 +38,8 @@ class CommentsController < ApplicationController
   private
 
   def set_post
-    @post = Post.published.find_by!(slug: params[:post_id])
+    @post = Post.find_by_slug(params[:post_id])
+    raise ActiveRecord::RecordNotFound unless @post&.published?
   end
 
   def comment_params

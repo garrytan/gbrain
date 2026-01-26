@@ -6,16 +6,15 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     sign_in_as(@admin)
 
     @old_post = Post.create!(
-      title: "Old Post",
-      slug: "old-post-admin",
+      title: "Old Post Admin",
       status: "draft",
       visibility: "public",
       display_date: 3.days.ago,
       author: @admin
     )
+
     @new_post = Post.create!(
-      title: "New Post",
-      slug: "new-post-admin",
+      title: "New Post Admin",
       status: "draft",
       visibility: "public",
       display_date: 1.day.ago,
@@ -71,12 +70,11 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
   test "show finds post by old permaslug" do
     post = Post.create!(
       title: "Post With Permaslug",
-      slug: "original-admin-slug-#{SecureRandom.hex(4)}",
       status: "draft",
       visibility: "public",
       author: @admin
     )
-    old_slug = post.slug
+    old_slug = post.slug  # Callback created this
 
     # Change slug
     post.update_slug!("new-admin-slug-#{SecureRandom.hex(4)}")
@@ -90,12 +88,11 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
   test "edit finds post by permaslug" do
     post = Post.create!(
       title: "Edit Test Post",
-      slug: "edit-original-#{SecureRandom.hex(4)}",
       status: "draft",
       visibility: "public",
       author: @admin
     )
-    old_slug = post.slug
+    old_slug = post.slug  # Callback created this
     post.update_slug!("edit-new-#{SecureRandom.hex(4)}")
 
     get edit_admin_post_path(old_slug)
@@ -107,9 +104,11 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
       post: { title: "Updated Title" }
     }
 
-    assert_redirected_to admin_post_path(@new_post)
     @new_post.reload
+    # Redirect goes to the post's new slug (which changed with the title)
+    assert_redirected_to admin_post_path(@new_post)
     assert_equal "Updated Title", @new_post.title
+    assert_equal "updated-title", @new_post.slug
   end
 
   test "approve publishes post" do
@@ -172,7 +171,6 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
   test "destroy deletes post and permaslugs" do
     post = Post.create!(
       title: "To Delete",
-      slug: "to-delete-#{SecureRandom.hex(4)}",
       status: "draft",
       visibility: "public",
       author: @admin
@@ -180,7 +178,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     post_id = post.id
     permaslug_count = post.permaslugs.count
 
-    assert permaslug_count > 0, "Post should have at least one permaslug"
+    assert permaslug_count > 0, "Post should have at least one permaslug (created by callback)"
 
     delete admin_post_path(post)
 

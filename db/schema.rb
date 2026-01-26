@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_01_26_151434) do
+ActiveRecord::Schema[8.1].define(version: 2026_01_26_162646) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -532,7 +532,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_26_151434) do
     t.string "generation_status", default: "manual", null: false
     t.text "image_caption"
     t.datetime "published_at"
-    t.string "slug", null: false
     t.string "status", default: "draft", null: false
     t.jsonb "structured_content", default: {}, null: false
     t.text "subtitle"
@@ -543,7 +542,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_26_151434) do
     t.index ["author_id"], name: "index_posts_on_author_id"
     t.index ["content_bundle_id"], name: "index_posts_on_content_bundle_id"
     t.index ["generation_status"], name: "index_posts_on_generation_status"
-    t.index ["slug"], name: "index_posts_on_slug", unique: true
     t.index ["status", "published_at"], name: "index_posts_on_status_and_published_at"
     t.index ["status"], name: "index_posts_on_status"
     t.index ["visibility"], name: "index_posts_on_visibility"

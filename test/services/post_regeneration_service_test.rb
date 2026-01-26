@@ -20,12 +20,12 @@ class PostRegenerationServiceTest < ActiveSupport::TestCase
     @bundle.content_bundle_items.create!(content_source: @tweet, role: :root, position: 0)
 
     # Create an existing post linked to this bundle
+    # Permaslug is auto-created from title by after_create callback
     @post = Post.create!(
       content_bundle: @bundle,
       author: User.garry_tan,
       title: "Original Title",
       subtitle: "Original subtitle",
-      slug: "original-title",
       status: :draft,
       generation_status: :generated,
       visibility: :public,
@@ -40,11 +40,11 @@ class PostRegenerationServiceTest < ActiveSupport::TestCase
     post_without_bundle = Post.create!(
       author: User.garry_tan,
       title: "Manual Post",
-      slug: "manual-post-test",
       status: :draft,
       generation_status: :manual,
       visibility: :public
     )
+    # Permaslug is auto-created from title by after_create callback
 
     service = PostRegenerationService.new(post_without_bundle)
     assert_raises(RuntimeError, "Cannot regenerate posts without content bundle") do

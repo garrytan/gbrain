@@ -65,16 +65,14 @@ class PermaslugTest < ActiveSupport::TestCase
 
   test "same slug cannot be used by different posts" do
     post1 = Post.create!(
-      title: "Post One",
-      slug: "unique-slug-test-#{SecureRandom.hex(4)}",
+      title: "Post One Unique",
       status: "published",
       visibility: "public",
       author: users(:admin_user)
     )
 
     post2 = Post.create!(
-      title: "Post Two",
-      slug: "different-slug-#{SecureRandom.hex(4)}",
+      title: "Post Two Different",
       status: "published",
       visibility: "public",
       author: users(:admin_user)

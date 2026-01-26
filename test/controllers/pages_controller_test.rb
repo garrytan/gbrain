@@ -7,7 +7,6 @@ class PagesControllerTest < ActionDispatch::IntegrationTest
 
     @old_published = Post.create!(
       title: "Old Published",
-      slug: "old-published",
       status: "published",
       visibility: "public",
       display_date: 3.days.ago,
@@ -15,7 +14,6 @@ class PagesControllerTest < ActionDispatch::IntegrationTest
     )
     @new_published = Post.create!(
       title: "New Published",
-      slug: "new-published",
       status: "published",
       visibility: "public",
       display_date: 1.day.ago,
@@ -53,7 +51,6 @@ class PagesControllerTest < ActionDispatch::IntegrationTest
   test "home shows pending posts in newest_first order for admins" do
     @old_pending = Post.create!(
       title: "Old Pending",
-      slug: "old-pending",
       status: "draft",
       generation_status: "generated",
       visibility: "public",
@@ -62,7 +59,6 @@ class PagesControllerTest < ActionDispatch::IntegrationTest
     )
     @new_pending = Post.create!(
       title: "New Pending",
-      slug: "new-pending",
       status: "draft",
       generation_status: "generated",
       visibility: "public",

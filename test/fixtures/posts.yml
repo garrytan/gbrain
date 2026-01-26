@@ -2,7 +2,6 @@
 
 published_post:
   title: "Published Test Post"
-  slug: "published-test-post"
   author: admin_user
   status: published
   visibility: public
@@ -10,7 +9,6 @@ published_post:
 
 members_only_post:
   title: "Members Only Post"
-  slug: "members-only-post"
   author: admin_user
   status: published
   visibility: members_only
@@ -18,7 +16,6 @@ members_only_post:
 
 draft_post:
   title: "Draft Post"
-  slug: "draft-post"
   author: admin_user
   status: draft
   visibility: public

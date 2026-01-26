@@ -4,9 +4,9 @@ class BlogPostRagServiceTest < ActiveSupport::TestCase
   setup do
     @author = users(:admin_user)
     # Create post as draft first to avoid auto-sync callback
+    # Permaslug is auto-created from title by after_create callback
     @post = Post.create!(
-      title: "Test Blog Post for RAG",
-      slug: "test-blog-post-rag-#{SecureRandom.hex(4)}",
+      title: "Test Blog Post for RAG #{SecureRandom.hex(4)}",
       content: "This is a test blog post about housing policy and YIMBY advocacy in San Francisco.",
       author: @author,
       status: "draft",
@@ -19,8 +19,8 @@ class BlogPostRagServiceTest < ActiveSupport::TestCase
     ContentSource.where("source_url LIKE ?", "garryslist://posts/%").destroy_all
     ContentSource.where("source_url LIKE ?", "https://garryslist.org/posts/test-blog-post-rag-%").destroy_all
     ContentSource.where("source_url LIKE ?", "https://garryslist.org/posts/another-test-post%").destroy_all
-    Post.where("slug LIKE ?", "test-blog-post-rag-%").destroy_all
-    Post.where(slug: ["another-test-post"]).destroy_all
+    Permaslug.where("slug LIKE ?", "test-blog-post-rag-%").find_each { |p| p.post&.destroy }
+    Permaslug.where("slug LIKE ?", "another-test-post%").find_each { |p| p.post&.destroy }
   end
 
   def post_url(post)
@@ -120,8 +120,7 @@ class BlogPostRagServiceTest < ActiveSupport::TestCase
 
     # Create another published post (using update_columns to bypass callbacks)
     another_post = Post.create!(
-      title: "Another Test Post",
-      slug: "another-test-post-#{SecureRandom.hex(4)}",
+      title: "Another Test Post #{SecureRandom.hex(4)}",
       content: "More content about ballot measures.",
       author: @author,
       status: "draft",

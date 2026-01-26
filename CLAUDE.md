@@ -374,6 +374,7 @@ skip_fetch=true skip_transcribe=true bin/rails "x:debug[2026-01-01]"
 | `skip_fetch=true` | Skip Stage 1-2 (uses cached XPosts, no X API calls) |
 | `skip_transcribe=true` | Skip Stage 3.5 (video transcription via Whisper API) |
 | `full_reingest=true` | Delete all processed data in date range and re-ingest from scratch |
+| `inline_generate=true` | Generate posts inline after each bundle (Stage 4 catches remaining) |
 
 **Processing Order:** Always **newest first** - both API fetch and ingestion sort by date descending.
 
