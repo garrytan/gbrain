@@ -123,20 +123,36 @@ class Admin::PostsController < Admin::BaseController
 
   def add_permaslug
     slug = params[:slug].to_s.strip.parameterize
+    error = nil
+
     if slug.blank?
-      redirect_to edit_admin_post_path(@post), alert: "Slug cannot be blank"
-      return
+      error = "Slug cannot be blank"
+    elsif Permaslug.exists?(slug: slug)
+      error = "Slug '#{slug}' is already taken"
+    else
+      @permaslug = @post.permaslugs.create!(slug: slug, primary: false)
     end
 
-    if Permaslug.exists?(slug: slug)
-      redirect_to edit_admin_post_path(@post), alert: "Slug '#{slug}' is already taken"
-      return
+    respond_to do |format|
+      if error
+        format.turbo_stream { render turbo_stream: turbo_stream.update("permaslug-flash", partial: "admin/posts/permaslug_flash", locals: { type: :alert, message: error }) }
+        format.html { redirect_to edit_admin_post_path(@post), alert: error }
+      else
+        format.turbo_stream do
+          render turbo_stream: [
+            turbo_stream.append("permaslug-list", partial: "admin/posts/permaslug", locals: { permaslug: @permaslug, post: @post }),
+            turbo_stream.update("permaslug-count", @post.permaslugs.count.to_s),
+            turbo_stream.update("permaslug-flash", partial: "admin/posts/permaslug_flash", locals: { type: :notice, message: "Slug '#{slug}' added" })
+          ]
+        end
+        format.html { redirect_to edit_admin_post_path(@post), notice: "Slug '#{slug}' added" }
+      end
     end
-
-    @post.permaslugs.create!(slug: slug, primary: false)
-    redirect_to edit_admin_post_path(@post), notice: "Slug '#{slug}' added"
   rescue => e
-    redirect_to edit_admin_post_path(@post), alert: "Failed to add slug: #{e.message}"
+    respond_to do |format|
+      format.turbo_stream { render turbo_stream: turbo_stream.update("permaslug-flash", partial: "admin/posts/permaslug_flash", locals: { type: :alert, message: "Failed to add slug: #{e.message}" }) }
+      format.html { redirect_to edit_admin_post_path(@post), alert: "Failed to add slug: #{e.message}" }
+    end
   end
 
   def set_primary_permaslug
@@ -145,23 +161,52 @@ class Admin::PostsController < Admin::BaseController
     # Use update_slug! which handles the primary flag and post slug update
     @post.update_slug!(permaslug.slug)
 
-    redirect_to edit_admin_post_path(@post), notice: "Primary slug set to '#{permaslug.slug}'"
+    respond_to do |format|
+      format.turbo_stream do
+        render turbo_stream: [
+          turbo_stream.replace("permaslug-list", partial: "admin/posts/permaslug_items", locals: { post: @post }),
+          turbo_stream.update("permaslug-flash", partial: "admin/posts/permaslug_flash", locals: { type: :notice, message: "Primary slug set to '#{permaslug.slug}'" })
+        ]
+      end
+      format.html { redirect_to edit_admin_post_path(@post), notice: "Primary slug set to '#{permaslug.slug}'" }
+    end
   rescue ActiveRecord::RecordNotFound
-    redirect_to edit_admin_post_path(@post), alert: "Slug not found"
+    respond_to do |format|
+      format.turbo_stream { render turbo_stream: turbo_stream.update("permaslug-flash", partial: "admin/posts/permaslug_flash", locals: { type: :alert, message: "Slug not found" }) }
+      format.html { redirect_to edit_admin_post_path(@post), alert: "Slug not found" }
+    end
   end
 
   def destroy_permaslug
     permaslug = @post.permaslugs.find(params[:permaslug_id])
+    slug_name = permaslug.slug
+    permaslug_dom_id = ActionView::RecordIdentifier.dom_id(permaslug)
 
     if permaslug.primary?
-      redirect_to edit_admin_post_path(@post), alert: "Cannot delete the primary slug"
+      respond_to do |format|
+        format.turbo_stream { render turbo_stream: turbo_stream.update("permaslug-flash", partial: "admin/posts/permaslug_flash", locals: { type: :alert, message: "Cannot delete the primary slug" }) }
+        format.html { redirect_to edit_admin_post_path(@post), alert: "Cannot delete the primary slug" }
+      end
       return
     end
 
     permaslug.destroy!
-    redirect_to edit_admin_post_path(@post), notice: "Slug '#{permaslug.slug}' deleted"
+
+    respond_to do |format|
+      format.turbo_stream do
+        render turbo_stream: [
+          turbo_stream.remove(permaslug_dom_id),
+          turbo_stream.update("permaslug-count", @post.permaslugs.count.to_s),
+          turbo_stream.update("permaslug-flash", partial: "admin/posts/permaslug_flash", locals: { type: :notice, message: "Slug '#{slug_name}' deleted" })
+        ]
+      end
+      format.html { redirect_to edit_admin_post_path(@post), notice: "Slug '#{slug_name}' deleted" }
+    end
   rescue ActiveRecord::RecordNotFound
-    redirect_to edit_admin_post_path(@post), alert: "Slug not found"
+    respond_to do |format|
+      format.turbo_stream { render turbo_stream: turbo_stream.update("permaslug-flash", partial: "admin/posts/permaslug_flash", locals: { type: :alert, message: "Slug not found" }) }
+      format.html { redirect_to edit_admin_post_path(@post), alert: "Slug not found" }
+    end
   end
 
   private

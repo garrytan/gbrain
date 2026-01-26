@@ -1,0 +1,74 @@
+<%# Permaslug management section with Turbo Stream support %>
+<div id="permaslug-section" style="margin-bottom: 16px; padding: 12px; background: #FAFAFA; border: 1px solid var(--fog-dark); border-radius: 6px;">
+  <style>
+    @keyframes permaslug-fade-in {
+      from {
+        opacity: 0;
+        transform: translateY(-8px) scale(0.95);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+      }
+    }
+    @keyframes permaslug-fade-out {
+      from {
+        opacity: 1;
+        transform: scale(1);
+      }
+      to {
+        opacity: 0;
+        transform: scale(0.9);
+      }
+    }
+    .permaslug-item {
+      animation: permaslug-fade-in 0.25s ease-out;
+    }
+    .permaslug-item.removing {
+      animation: permaslug-fade-out 0.2s ease-in forwards;
+    }
+    #permaslug-flash {
+      animation: permaslug-fade-in 0.2s ease-out;
+    }
+  </style>
+
+  <div class="font-medium mb-2" style="color: var(--earth-dark);">
+    URL Slugs (<span id="permaslug-count"><%= post.permaslugs.count %></span>)
+    <span style="font-weight: normal; font-size: 11px; color: var(--hills);">— All slugs continue working after regeneration</span>
+  </div>
+
+  <div id="permaslug-flash"></div>
+
+  <div id="permaslug-list" style="display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px;">
+    <% post.permaslugs.order(primary: :desc, created_at: :desc).each do |permaslug| %>
+      <%= render "admin/posts/permaslug", permaslug: permaslug, post: post %>
+    <% end %>
+  </div>
+
+  <%= form_with url: add_permaslug_admin_post_path(post),
+      method: :post,
+      id: "add-permaslug-form",
+      data: { turbo_stream: true },
+      style: "display: flex; gap: 8px; align-items: center;" do |f| %>
+    <input type="text"
+           name="slug"
+           id="new-slug-input"
+           placeholder="Add new slug..."
+           autocomplete="off"
+           style="padding: 4px 8px; border: 1px solid var(--fog-dark); border-radius: 4px; font-size: 12px; width: 200px;">
+    <button type="submit" class="btn btn-secondary" style="padding: 4px 10px; font-size: 11px;">Add Slug</button>
+  <% end %>
+
+  <script>
+    // Clear input after successful Turbo Stream response
+    document.getElementById('add-permaslug-form')?.addEventListener('turbo:submit-end', function(event) {
+      if (event.detail.success) {
+        document.getElementById('new-slug-input').value = '';
+      }
+    });
+  </script>
+
+  <div style="margin-top: 8px; font-size: 11px; color: var(--hills);">
+    <strong>Note:</strong> Deleting old slugs will break existing links. The primary slug is used for new links.
+  </div>
+</div>

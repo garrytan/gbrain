@@ -1,0 +1,6 @@
+<%# Container for all permaslug items - used when replacing the whole list %>
+<div id="permaslug-list" style="display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px;">
+  <% post.permaslugs.order(primary: :desc, created_at: :desc).each do |permaslug| %>
+    <%= render "admin/posts/permaslug", permaslug: permaslug, post: post %>
+  <% end %>
+</div>

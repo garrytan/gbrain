@@ -191,14 +191,14 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
   test "add_permaslug creates new permaslug" do
     new_slug = "custom-slug-#{SecureRandom.hex(4)}"
 
-    post add_permaslug_admin_post_path(@new_post), params: { slug: new_slug }
+    post add_permaslug_admin_post_path(@new_post), params: { slug: new_slug }, as: :html
 
     assert_redirected_to edit_admin_post_path(@new_post)
     assert @new_post.permaslugs.exists?(slug: new_slug)
   end
 
   test "add_permaslug rejects blank slug" do
-    post add_permaslug_admin_post_path(@new_post), params: { slug: "" }
+    post add_permaslug_admin_post_path(@new_post), params: { slug: "" }, as: :html
 
     assert_redirected_to edit_admin_post_path(@new_post)
     assert_match /cannot be blank/i, flash[:alert]
@@ -207,7 +207,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
   test "add_permaslug rejects duplicate slug" do
     existing_slug = @old_post.slug
 
-    post add_permaslug_admin_post_path(@new_post), params: { slug: existing_slug }
+    post add_permaslug_admin_post_path(@new_post), params: { slug: existing_slug }, as: :html
 
     assert_redirected_to edit_admin_post_path(@new_post)
     assert_match /already taken/i, flash[:alert]
@@ -217,7 +217,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     # Add a secondary permaslug
     secondary = @new_post.permaslugs.create!(slug: "secondary-#{SecureRandom.hex(4)}", primary: false)
 
-    delete destroy_permaslug_admin_post_path(@new_post, permaslug_id: secondary.id)
+    delete destroy_permaslug_admin_post_path(@new_post, permaslug_id: secondary.id), as: :html
 
     assert_redirected_to edit_admin_post_path(@new_post)
     assert_not Permaslug.exists?(secondary.id)
@@ -227,7 +227,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     primary = @new_post.permaslugs.find_by(primary: true)
     assert primary.present?, "Post should have a primary permaslug"
 
-    delete destroy_permaslug_admin_post_path(@new_post, permaslug_id: primary.id)
+    delete destroy_permaslug_admin_post_path(@new_post, permaslug_id: primary.id), as: :html
 
     assert_redirected_to edit_admin_post_path(@new_post)
     assert_match /cannot delete the primary/i, flash[:alert]
@@ -239,7 +239,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     secondary = @new_post.permaslugs.create!(slug: "secondary-primary-#{SecureRandom.hex(4)}", primary: false)
     original_primary = @new_post.permaslugs.find_by(primary: true)
 
-    patch set_primary_permaslug_admin_post_path(@new_post, permaslug_id: secondary.id)
+    patch set_primary_permaslug_admin_post_path(@new_post, permaslug_id: secondary.id), as: :html
 
     # Redirect goes to edit page (slug may have changed)
     assert_response :redirect
@@ -253,6 +253,47 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert secondary.primary?, "Secondary should now be primary"
     assert_not original_primary.primary?, "Original primary should no longer be primary"
     assert_equal secondary.slug, @new_post.slug, "Post slug should match new primary"
+  end
+
+  # Turbo Stream tests for AJAX slug management
+  test "add_permaslug returns turbo_stream response" do
+    new_slug = "turbo-slug-#{SecureRandom.hex(4)}"
+
+    post add_permaslug_admin_post_path(@new_post),
+         params: { slug: new_slug },
+         as: :turbo_stream
+
+    assert_response :success
+    assert_match /turbo-stream/, response.content_type
+    assert_match /permaslug-list/, response.body
+    assert_match /permaslug-count/, response.body
+    assert @new_post.permaslugs.exists?(slug: new_slug)
+  end
+
+  test "destroy_permaslug returns turbo_stream response" do
+    secondary = @new_post.permaslugs.create!(slug: "turbo-delete-#{SecureRandom.hex(4)}", primary: false)
+
+    delete destroy_permaslug_admin_post_path(@new_post, permaslug_id: secondary.id),
+           as: :turbo_stream
+
+    assert_response :success
+    assert_match /turbo-stream/, response.content_type
+    assert_match /action="remove"/, response.body
+    assert_not Permaslug.exists?(secondary.id)
+  end
+
+  test "set_primary_permaslug returns turbo_stream response" do
+    secondary = @new_post.permaslugs.create!(slug: "turbo-primary-#{SecureRandom.hex(4)}", primary: false)
+
+    patch set_primary_permaslug_admin_post_path(@new_post, permaslug_id: secondary.id),
+          as: :turbo_stream
+
+    assert_response :success
+    assert_match /turbo-stream/, response.content_type
+    assert_match /permaslug-list/, response.body
+
+    secondary.reload
+    assert secondary.primary?
   end
 
   # Reingest tests
