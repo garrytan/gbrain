@@ -34,6 +34,22 @@ class ContentSource < ApplicationRecord
     news: "news"
   }
 
+  enum :crawl_status, {
+    crawl_pending: "pending",
+    crawling: "crawling",
+    crawled: "crawled",
+    crawl_processing: "processing",
+    crawl_complete: "complete",
+    crawl_error: "error"
+  }, prefix: :crawl
+
+  # Recovery scopes (use DB string values for where clauses)
+  scope :crawl_errored, -> { where(crawl_status: "error") }
+  scope :crawl_retriable, -> { crawl_errored.where("error_count < ?", AppConstants.max_retry_count) }
+  scope :crawl_failed_permanently, -> { crawl_errored.where("error_count >= ?", AppConstants.max_retry_count) }
+  scope :crawl_stuck, -> { where(crawl_status: %w[crawling processing])
+                            .where("last_attempted_at < ?", AppConstants.stuck_threshold_hours.hours.ago) }
+
   scope :embedded, -> { where.not(last_embedded_at: nil) }
   scope :needs_embedding, -> { where(last_embedded_at: nil) }
   scope :by_type, ->(type) { where(source_type: type) }
@@ -98,6 +114,47 @@ class ContentSource < ApplicationRecord
     in_reply_to_user = metadata["in_reply_to_user_id"]
     author_id = metadata["author_id"]
     in_reply_to_user.present? && in_reply_to_user == author_id
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Crawl Status Transitions
+  # ─────────────────────────────────────────────────────────
+
+  def mark_crawling!
+    update!(crawl_status: :crawling, last_attempted_at: Time.current)
+  end
+
+  def mark_crawled!
+    update!(crawl_status: :crawled, last_attempted_at: Time.current)
+  end
+
+  def mark_crawl_processing!
+    update!(crawl_status: :crawl_processing, last_attempted_at: Time.current)
+  end
+
+  def mark_crawl_complete!
+    update!(crawl_status: :crawl_complete, last_error: nil, last_attempted_at: Time.current)
+  end
+
+  def mark_crawl_error!(error_message)
+    update!(
+      crawl_status: :crawl_error,
+      last_error: error_message.to_s.truncate(5000),
+      error_count: error_count + 1,
+      last_attempted_at: Time.current
+    )
+  end
+
+  def reset_crawl_for_retry!
+    update!(crawl_status: :crawl_pending, last_error: nil)
+  end
+
+  def crawl_retriable?
+    crawl_crawl_error? && error_count < AppConstants.max_retry_count
+  end
+
+  def crawl_failed_permanently?
+    crawl_crawl_error? && error_count >= AppConstants.max_retry_count
   end
 
   # Canonicalize a URL for consistent storage and lookup

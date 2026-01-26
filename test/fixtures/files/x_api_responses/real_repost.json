@@ -1,0 +1,215 @@
+{
+  "id": "2015523854853247084",
+  "text": "RT @dflieb: Smart thoughts on the FDE model from the CEO of Bland",
+  "author": {
+    "id": "11768582",
+    "name": "Garry Tan",
+    "username": "garrytan",
+    "description": "President & CEO @ycombinator —Founder @Initialized—designer/engineer who helps founders—SF Dem accelerating the boom loop—haters not allowed in my sauna",
+    "public_metrics": {
+      "like_count": 240598,
+      "media_count": 4058,
+      "tweet_count": 67620,
+      "listed_count": 7343,
+      "followers_count": 656162,
+      "following_count": 5541
+    }
+  },
+  "entities": {
+    "mentions": [
+      {
+        "id": "312479100",
+        "end": 10,
+        "start": 3,
+        "username": "dflieb"
+      }
+    ],
+    "annotations": [
+      {
+        "end": 36,
+        "type": "Organization",
+        "start": 34,
+        "probability": 0.4999,
+        "normalized_text": "FDE"
+      },
+      {
+        "end": 64,
+        "type": "Person",
+        "start": 60,
+        "probability": 0.6215,
+        "normalized_text": "Bland"
+      }
+    ]
+  },
+  "author_id": "11768582",
+  "created_at": "2026-01-25T20:35:08.000Z",
+  "public_metrics": {
+    "like_count": 0,
+    "quote_count": 0,
+    "reply_count": 0,
+    "retweet_count": 9,
+    "bookmark_count": 0,
+    "impression_count": 3
+  },
+  "_media_includes": [
+    {
+      "url": "https://pbs.twimg.com/media/G_ijgpnaAAAVQ6l.jpg",
+      "type": "photo",
+      "width": 1228,
+      "height": 822,
+      "media_key": "3_2015540614570573824"
+    },
+    {
+      "type": "animated_gif",
+      "width": 470,
+      "height": 450,
+      "variants": [
+        {
+          "url": "https://video.twimg.com/tweet_video/G_dIqJAacAAzsWP.mp4",
+          "bit_rate": 0,
+          "content_type": "video/mp4"
+        }
+      ],
+      "media_key": "16_2015159247080943616",
+      "preview_image_url": "https://pbs.twimg.com/tweet_video_thumb/G_dIqJAacAAzsWP.jpg"
+    },
+    {
+      "url": "https://pbs.twimg.com/media/G_dC1O1bYAAktv7.jpg",
+      "type": "photo",
+      "width": 1310,
+      "height": 1162,
+      "media_key": "3_2015152840554274816"
+    },
+    {
+      "url": "https://pbs.twimg.com/media/G_cwmiRbwAAWPMs.jpg",
+      "type": "photo",
+      "width": 1024,
+      "height": 559,
+      "media_key": "3_2015132796864675840"
+    },
+    {
+      "url": "https://pbs.twimg.com/media/G_aYplSagAA3ywn.jpg",
+      "type": "photo",
+      "width": 1320,
+      "height": 1547,
+      "media_key": "3_2014965723446280192"
+    },
+    {
+      "url": "https://pbs.twimg.com/media/G_aVgtvbAAQK7Kh.jpg",
+      "type": "photo",
+      "width": 2048,
+      "height": 1366,
+      "media_key": "3_2014962272561725444"
+    },
+    {
+      "url": "https://pbs.twimg.com/media/G_aVgtzbAAEZSrv.jpg",
+      "type": "photo",
+      "width": 2048,
+      "height": 1366,
+      "media_key": "3_2014962272578502657"
+    },
+    {
+      "url": "https://pbs.twimg.com/media/G_ZE8jRW0AAAM6W.jpg",
+      "type": "photo",
+      "width": 2782,
+      "height": 2022,
+      "media_key": "3_2014873690345754624"
+    },
+    {
+      "url": "https://pbs.twimg.com/media/G_ZFNK4WIAAPsv8.jpg",
+      "type": "photo",
+      "width": 4096,
+      "height": 1798,
+      "media_key": "3_2014873975856177152"
+    },
+    {
+      "url": "https://pbs.twimg.com/media/G_ZvHxNbgAAsBYC.jpg",
+      "type": "photo",
+      "width": 1334,
+      "height": 308,
+      "media_key": "3_2014920062554308608"
+    },
+    {
+      "url": "https://pbs.twimg.com/media/G_YzMfVXwAECBBu.png",
+      "type": "photo",
+      "width": 762,
+      "height": 252,
+      "media_key": "3_2014854172957458433"
+    }
+  ],
+  "conversation_id": "2015523854853247084",
+  "referenced_tweets": [
+    {
+      "id": "2015440156170596542",
+      "type": "retweeted",
+      "tweet": {
+        "id": "2015440156170596542",
+        "text": "Smart thoughts on the FDE model from the CEO of Bland https://t.co/B3jMrJeqb1",
+        "author": {
+          "id": "312479100",
+          "name": "David Lieb",
+          "username": "dflieb",
+          "description": "GP @ycombinator. Cofounder @GooglePhotos, @bumptech",
+          "public_metrics": {
+            "like_count": 27260,
+            "media_count": 314,
+            "tweet_count": 6659,
+            "listed_count": 845,
+            "followers_count": 35570,
+            "following_count": 1410
+          }
+        },
+        "entities": {
+          "urls": [
+            {
+              "end": 77,
+              "url": "https://t.co/B3jMrJeqb1",
+              "start": 54,
+              "display_url": "x.com/zaygranet/stat…",
+              "expanded_url": "https://twitter.com/zaygranet/status/2015334868478304736"
+            }
+          ],
+          "annotations": [
+            {
+              "end": 24,
+              "type": "Organization",
+              "start": 22,
+              "probability": 0.4798,
+              "normalized_text": "FDE"
+            },
+            {
+              "end": 52,
+              "type": "Person",
+              "start": 48,
+              "probability": 0.6386,
+              "normalized_text": "Bland"
+            }
+          ]
+        },
+        "author_id": "312479100",
+        "created_at": "2026-01-25T15:02:32.000Z",
+        "public_metrics": {
+          "like_count": 162,
+          "quote_count": 1,
+          "reply_count": 4,
+          "retweet_count": 9,
+          "bookmark_count": 259,
+          "impression_count": 83473
+        },
+        "conversation_id": "2015440156170596542",
+        "referenced_tweets": [
+          {
+            "id": "2015334868478304736",
+            "type": "quoted"
+          }
+        ],
+        "edit_history_tweet_ids": [
+          "2015440156170596542"
+        ]
+      }
+    }
+  ],
+  "edit_history_tweet_ids": [
+    "2015523854853247084"
+  ]
+}

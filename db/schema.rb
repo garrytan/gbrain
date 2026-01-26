@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_01_26_021417) do
+ActiveRecord::Schema[8.1].define(version: 2026_01_26_041347) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -203,11 +203,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_26_021417) do
 
   create_table "content_bundles", force: :cascade do |t|
     t.string "bundle_type", null: false
+    t.string "completeness_status", default: "pending", null: false
     t.datetime "context_generated_at"
     t.datetime "created_at", null: false
     t.string "display_headline"
     t.boolean "feed_eligible", default: true
     t.text "formatted_context"
+    t.text "incomplete_reason"
     t.jsonb "metadata", default: {}
     t.boolean "post_worthy"
     t.text "post_worthy_reasoning"
@@ -216,6 +218,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_26_021417) do
     t.bigint "root_content_source_id", null: false
     t.datetime "updated_at", null: false
     t.datetime "worthiness_evaluated_at"
+    t.index ["completeness_status"], name: "index_content_bundles_on_completeness_status"
     t.index ["feed_eligible", "published_at"], name: "index_content_bundles_on_feed_eligible_and_published_at"
     t.index ["post_worthy"], name: "index_content_bundles_on_post_worthy"
     t.index ["root_content_source_id"], name: "index_content_bundles_on_root_content_source_id"
@@ -254,12 +257,16 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_26_021417) do
     t.datetime "created_at", null: false
     t.datetime "deleted_at"
     t.bigint "duplicate_of_id"
+    t.integer "error_count", default: 0, null: false
     t.text "extracted_text"
+    t.datetime "last_attempted_at"
+    t.text "last_error"
     t.string "media_type", null: false
     t.jsonb "metadata", default: {}
     t.datetime "ocr_completed_at"
     t.string "original_url"
     t.integer "position", default: 0, null: false
+    t.string "processing_status", default: "pending", null: false
     t.string "s3_key"
     t.string "source_id"
     t.bigint "thumbnail_id"
@@ -270,6 +277,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_26_021417) do
     t.index ["content_source_id"], name: "index_content_media_on_content_source_id"
     t.index ["deleted_at"], name: "idx_content_media_not_deleted", where: "(deleted_at IS NULL)"
     t.index ["media_type"], name: "index_content_media_on_media_type"
+    t.index ["processing_status", "error_count"], name: "index_content_media_on_processing_status_and_error_count"
+    t.index ["processing_status"], name: "index_content_media_on_processing_status"
     t.index ["source_id"], name: "index_content_media_on_source_id"
     t.index ["thumbnail_id"], name: "index_content_media_on_thumbnail_id"
   end
@@ -282,9 +291,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_26_021417) do
     t.datetime "classified_at"
     t.string "content_hash"
     t.string "conversation_id"
+    t.string "crawl_status", default: "pending", null: false
     t.datetime "created_at", null: false
+    t.integer "error_count", default: 0, null: false
     t.string "in_reply_to_tweet_id"
+    t.datetime "last_attempted_at"
     t.datetime "last_embedded_at"
+    t.text "last_error"
     t.datetime "last_fetched_at"
     t.jsonb "metadata", default: {}
     t.bigint "organization_id"
@@ -302,6 +315,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_26_021417) do
     t.index ["affinity_score"], name: "index_content_sources_on_affinity_score"
     t.index ["classified_at"], name: "index_content_sources_on_classified_at"
     t.index ["conversation_id"], name: "index_content_sources_on_conversation_id"
+    t.index ["crawl_status", "error_count"], name: "index_content_sources_on_crawl_status_and_error_count"
+    t.index ["crawl_status"], name: "index_content_sources_on_crawl_status"
     t.index ["organization_id"], name: "index_content_sources_on_organization_id"
     t.index ["parent_content_source_id"], name: "index_content_sources_on_parent_content_source_id"
     t.index ["publication_id", "created_at"], name: "index_content_sources_on_publication_id_and_created_at"

@@ -20,6 +20,16 @@ module AppConstants
     CONFIG[:rate_limiting]
   end
 
+  # Error recovery
+  def self.recovery
+    CONFIG[:recovery]
+  end
+
+  # Thread ingestion
+  def self.thread_ingestion
+    CONFIG[:thread_ingestion]
+  end
+
   # Convenience accessors
   def self.chunk_size
     chunking[:chunk_size]
@@ -27,5 +37,21 @@ module AppConstants
 
   def self.chunk_overlap
     chunking[:chunk_overlap]
+  end
+
+  def self.max_retry_count
+    recovery[:max_retry_count]
+  end
+
+  def self.stuck_threshold_hours
+    recovery[:stuck_threshold_hours]
+  end
+
+  def self.max_thread_tweets
+    thread_ingestion[:max_thread_tweets]
+  end
+
+  def self.max_quote_depth
+    thread_ingestion[:max_quote_depth]
   end
 end

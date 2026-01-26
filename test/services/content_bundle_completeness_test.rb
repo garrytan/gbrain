@@ -7,10 +7,17 @@ require "test_helper"
 # - Media/images from tweets
 # - OG images from crawled articles
 # - Full article text
+#
+# NOTE: These tests build bundles manually (simulating what ThreadIngestionService creates)
+# to verify that formatters and prompt builders work correctly once bundles exist.
 class ContentBundleCompletenessTest < ActiveSupport::TestCase
   setup do
     @x_account = x_accounts(:garrytan)
   end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # THREAD COMPLETENESS
+  # ═══════════════════════════════════════════════════════════════════════════
 
   test "bundle includes all tweets in a thread" do
     # Create a 3-tweet thread
@@ -23,7 +30,15 @@ class ContentBundleCompletenessTest < ActiveSupport::TestCase
     thread_2.update!(thread_position: 1, relationship_type: "thread_item")
     thread_3.update!(thread_position: 2, relationship_type: "thread_item")
 
-    bundle = ContentBundleBuilder.new(thread_root).build
+    # Build bundle manually (as ThreadIngestionService would)
+    bundle = ContentBundle.create!(
+      root_content_source: thread_root,
+      bundle_type: :thread,
+      feed_eligible: true
+    )
+    bundle.content_bundle_items.create!(content_source: thread_root, role: :root, position: 0)
+    bundle.content_bundle_items.create!(content_source: thread_2, role: :thread_item, position: 1)
+    bundle.content_bundle_items.create!(content_source: thread_3, role: :thread_item, position: 2)
 
     # Should have root + 2 thread items
     assert_equal 3, bundle.content_sources.count
@@ -51,7 +66,16 @@ class ContentBundleCompletenessTest < ActiveSupport::TestCase
     TweetLink.create!(tweet: thread_root, linked_content: article_1, x_account: @x_account)
     TweetLink.create!(tweet: thread_2, linked_content: article_2, x_account: @x_account)
 
-    bundle = ContentBundleBuilder.new(thread_root).build
+    # Build bundle manually
+    bundle = ContentBundle.create!(
+      root_content_source: thread_root,
+      bundle_type: :thread,
+      feed_eligible: true
+    )
+    bundle.content_bundle_items.create!(content_source: thread_root, role: :root, position: 0)
+    bundle.content_bundle_items.create!(content_source: thread_2, role: :thread_item, position: 1)
+    bundle.content_bundle_items.create!(content_source: article_1, role: :linked_article, position: 2)
+    bundle.content_bundle_items.create!(content_source: article_2, role: :linked_article, position: 3)
 
     # Should include both articles as linked_article items
     linked_items = bundle.content_bundle_items.where(role: :linked_article)
@@ -72,7 +96,15 @@ class ContentBundleCompletenessTest < ActiveSupport::TestCase
     media_1 = create_media(thread_root, "https://pbs.twimg.com/media/photo1.jpg")
     media_2 = create_media(thread_2, "https://pbs.twimg.com/media/photo2.jpg")
 
-    bundle = ContentBundleBuilder.new(thread_root).build
+    # Build bundle manually
+    bundle = ContentBundle.create!(
+      root_content_source: thread_root,
+      bundle_type: :thread,
+      feed_eligible: true
+    )
+    bundle.content_bundle_items.create!(content_source: thread_root, role: :root, position: 0)
+    bundle.content_bundle_items.create!(content_source: thread_2, role: :thread_item, position: 1)
+
     formatter = ContentBundleFormatter.new(bundle)
     all_images = formatter.all_bundle_images
 
@@ -82,6 +114,10 @@ class ContentBundleCompletenessTest < ActiveSupport::TestCase
     assert_includes image_urls, "https://pbs.twimg.com/media/photo1.jpg"
     assert_includes image_urls, "https://pbs.twimg.com/media/photo2.jpg"
   end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # QUOTE TWEET COMPLETENESS
+  # ═══════════════════════════════════════════════════════════════════════════
 
   test "bundle includes quoted tweet and its thread" do
     # Original thread being quoted
@@ -96,7 +132,15 @@ class ContentBundleCompletenessTest < ActiveSupport::TestCase
       metadata_extras: { referenced_tweets: [{ "type" => "quoted", "id" => "411" }] }
     )
 
-    bundle = ContentBundleBuilder.new(garry_quote).build
+    # Build bundle manually
+    bundle = ContentBundle.create!(
+      root_content_source: garry_quote,
+      bundle_type: :quote_thread,
+      feed_eligible: true
+    )
+    bundle.content_bundle_items.create!(content_source: garry_quote, role: :root, position: 0)
+    bundle.content_bundle_items.create!(content_source: quoted_root, role: :quoted, position: 1)
+    bundle.content_bundle_items.create!(content_source: quoted_2, role: :thread_item, position: 2)
 
     # Should include: garry's quote (root), quoted tweet, and quoted thread item
     assert bundle.content_sources.include?(garry_quote), "Missing Garry's quote tweet"
@@ -121,7 +165,15 @@ class ContentBundleCompletenessTest < ActiveSupport::TestCase
       metadata_extras: { referenced_tweets: [{ "type" => "quoted", "id" => "511" }] }
     )
 
-    bundle = ContentBundleBuilder.new(garry_quote).build
+    # Build bundle manually
+    bundle = ContentBundle.create!(
+      root_content_source: garry_quote,
+      bundle_type: :quote_thread,
+      feed_eligible: true
+    )
+    bundle.content_bundle_items.create!(content_source: garry_quote, role: :root, position: 0)
+    bundle.content_bundle_items.create!(content_source: quoted_tweet, role: :quoted, position: 1)
+    bundle.content_bundle_items.create!(content_source: article, role: :linked_article, position: 2)
 
     # Should include the article linked from the quoted tweet
     linked_items = bundle.content_bundle_items.where(role: :linked_article)
@@ -141,7 +193,15 @@ class ContentBundleCompletenessTest < ActiveSupport::TestCase
       metadata_extras: { referenced_tweets: [{ "type" => "quoted", "id" => "611" }] }
     )
 
-    bundle = ContentBundleBuilder.new(garry_quote).build
+    # Build bundle manually
+    bundle = ContentBundle.create!(
+      root_content_source: garry_quote,
+      bundle_type: :quote_thread,
+      feed_eligible: true
+    )
+    bundle.content_bundle_items.create!(content_source: garry_quote, role: :root, position: 0)
+    bundle.content_bundle_items.create!(content_source: quoted_tweet, role: :quoted, position: 1)
+
     formatter = ContentBundleFormatter.new(bundle)
     all_images = formatter.all_bundle_images
 
@@ -149,6 +209,10 @@ class ContentBundleCompletenessTest < ActiveSupport::TestCase
     assert_equal 1, all_images.count
     assert_equal "https://pbs.twimg.com/media/quoted_photo.jpg", all_images.first.original_url
   end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # ARTICLE COMPLETENESS
+  # ═══════════════════════════════════════════════════════════════════════════
 
   test "bundle includes og:images from linked articles" do
     tweet = create_tweet("711", "garrytan", "Great article https://t.co/abc")
@@ -163,7 +227,15 @@ class ContentBundleCompletenessTest < ActiveSupport::TestCase
     # Create ContentMedia for the og:image
     create_media(article, "https://news.com/images/story-featured.jpg")
 
-    bundle = ContentBundleBuilder.new(tweet).build
+    # Build bundle manually
+    bundle = ContentBundle.create!(
+      root_content_source: tweet,
+      bundle_type: :single,
+      feed_eligible: true
+    )
+    bundle.content_bundle_items.create!(content_source: tweet, role: :root, position: 0)
+    bundle.content_bundle_items.create!(content_source: article, role: :linked_article, position: 1)
+
     formatter = ContentBundleFormatter.new(bundle)
     all_images = formatter.all_bundle_images
 
@@ -181,7 +253,15 @@ class ContentBundleCompletenessTest < ActiveSupport::TestCase
     )
     TweetLink.create!(tweet: tweet, linked_content: article, x_account: @x_account)
 
-    bundle = ContentBundleBuilder.new(tweet).build
+    # Build bundle manually
+    bundle = ContentBundle.create!(
+      root_content_source: tweet,
+      bundle_type: :single,
+      feed_eligible: true
+    )
+    bundle.content_bundle_items.create!(content_source: tweet, role: :root, position: 0)
+    bundle.content_bundle_items.create!(content_source: article, role: :linked_article, position: 1)
+
     prompt_builder = PostPromptBuilder.new(bundle)
     linked_articles_text = prompt_builder.format_linked_articles
 
@@ -190,6 +270,10 @@ class ContentBundleCompletenessTest < ActiveSupport::TestCase
     assert_includes linked_articles_text, "full article text with lots of important details"
     assert_includes linked_articles_text, "https://news.com/article"
   end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # REPOST COMPLETENESS
+  # ═══════════════════════════════════════════════════════════════════════════
 
   test "repost bundle includes original tweet thread not the RT" do
     # Original thread
@@ -223,6 +307,10 @@ class ContentBundleCompletenessTest < ActiveSupport::TestCase
     assert_includes available_tweets, "x.com/incitafusio/status/911"
     assert_includes available_tweets, "x.com/incitafusio/status/912"
   end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # COMPLEX SCENARIO
+  # ═══════════════════════════════════════════════════════════════════════════
 
   test "complex scenario: repost of thread with links and media" do
     # Original 2-tweet thread with a link and image

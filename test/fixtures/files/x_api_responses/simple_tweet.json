@@ -1,0 +1,20 @@
+{
+  "id": "1001",
+  "text": "Building great cities requires great builders. San Francisco deserves better.",
+  "author_id": "11768582",
+  "conversation_id": "1001",
+  "created_at": "2026-01-20T10:00:00.000Z",
+  "author": {
+    "id": "11768582",
+    "username": "garrytan",
+    "name": "Garry Tan"
+  },
+  "public_metrics": {
+    "like_count": 500,
+    "retweet_count": 50,
+    "reply_count": 25
+  },
+  "entities": {
+    "urls": []
+  }
+}

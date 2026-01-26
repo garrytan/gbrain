@@ -33,32 +33,42 @@ class TweetUrlCrawler
     log "      [URL] CRAWLING: #{url.truncate(60)}"
     Rails.logger.info "[TweetUrlCrawler] Crawling linked URL: #{url}"
 
+    # Create placeholder source to track status (use enum key, not DB value)
+    linked_source = ContentSource.create!(
+      source_url: url,
+      source_type: determine_source_type(url),
+      crawl_status: "crawling",
+      last_attempted_at: Time.current,
+      metadata: {
+        linked_from_tweet: tweet_source.id,
+        crawled_via: "x_thread_link"
+      }
+    )
+
     begin
       article_data = FirecrawlService.scrape(url)
 
       unless article_data[:content].present?
         log "      [URL] NO CONTENT: #{url.truncate(60)}"
+        linked_source.mark_crawl_error!("No content returned from Firecrawl")
         return nil
       end
 
       org = OrganizationMatcher.find_for_url(url)
 
-      linked_source = ContentSource.create!(
-        source_url: url,
-        source_type: determine_source_type(url),
+      linked_source.update!(
         title: article_data[:title],
         author: article_data[:author],
         raw_content: article_data[:content],
         published_at: article_data[:published_at],
         organization: org,
-        metadata: article_data[:metadata].merge(
-          linked_from_tweet: tweet_source.id,
-          crawled_via: "x_thread_link"
-        )
+        metadata: linked_source.metadata.merge(article_data[:metadata] || {}),
+        crawl_status: "crawled"
       )
 
       log "      [URL] CREATED: #{linked_source.title&.truncate(40) || 'untitled'} (#{article_data[:content].length} chars)"
 
+      linked_source.mark_crawl_processing!
       ContentIngestionService.new(linked_source).ingest
 
       # Download og:image and body images, run OCR
@@ -68,14 +78,17 @@ class TweetUrlCrawler
       TweetLinkCreator.new(x_account: @x_account).create(tweet_source, linked_source)
       AffinityScoreAgent.new(linked_source).score!
 
+      linked_source.mark_crawl_complete!
       linked_source
     rescue FirecrawlService::Error => e
       log "      [URL] FIRECRAWL ERROR: #{e.message.truncate(60)}"
       Rails.logger.error "[TweetUrlCrawler] Failed to crawl #{url}: #{e.message}"
+      linked_source.mark_crawl_error!(e.message)
       nil
     rescue => e
       log "      [URL] ERROR: #{e.message.truncate(60)}"
       Rails.logger.error "[TweetUrlCrawler] Unexpected error crawling #{url}: #{e.message}"
+      linked_source.mark_crawl_error!(e.message)
       nil
     end
   end

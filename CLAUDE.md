@@ -39,9 +39,9 @@ Garry's List is a 501(c)(4) civic engagement platform for the Bay Area and Calif
 
 ### Key Services
 - `XApiService` - Twitter API v2 client (fetch_user_tweets, fetch_thread, search_user_tweets for Pro tier)
-- `ThreadIngestionService` - Full context tweet ingestion (threads, quotes, reposts, URL crawling, media)
+- `ThreadIngestionService` - Recursive tweet ingestion with inline URL crawling and bundle creation (v0.11)
 - `ContentMediaProcessor` - Unified media handling (tweet attachments, article og:images, OCR)
-- `ContentBundleBuilder` - Assembles bundles from related tweets (threads, quotes, reposts, linked articles)
+- `ContentBundleBuilder` - Simple bundle creation for non-tweets, existing bundle lookup (simplified v0.11)
 - `ContentBundleFormatter` - Generates structured markdown for AI
 - `PostGenerationService` - Claude Opus generates blog posts from bundles (v0.8)
 - `PostWorthinessEvaluator` - Filters bundles for political/civic relevance (v0.8), auto-rejects replies without remarkable engagement (v0.9.2)
@@ -254,22 +254,38 @@ When making architectural decisions (database schema, service patterns, API desi
 
 This helps maintain context across sessions and ensures design choices are understood.
 
-### Thread & Quote Context (v0.6.7)
+### Recursive Ingestion Pipeline (v0.11.0)
 
-**Separate ContentSources with Relationships** - Each tweet is stored as its own ContentSource with relationship fields (conversation_id, parent_content_source_id, relationship_type). This enables deduplication, individual embeddings, and per-source TweetLinks.
+**Architecture: Two-Level Recursive Processing**
+- `process_post()` - Entry point: handles bundle creation + thread detection
+- `ingest_tasks()` - Content processing: media, URLs, quotes (no bundle creation)
 
-**Thread Detection** - Uses Twitter's conversation_id to group threads, filters by author_id == in_reply_to_user_id for self-replies. Max 20 tweets per thread.
+**Key Behaviors:**
+- **Reposts**: Reposted tweet becomes bundle root (not Garry's repost), even if mid-thread
+- **Quotes**: Full recursive `process_post()` call (can trigger their own threads)
+- **Thread items**: Only run `ingest_tasks()` (no bundle creation, no thread-of-thread check)
+- **Replies**: No bundle created unless reposted by @garrytan
+- **URLs**: Crawled INLINE during recursion (not batched at end)
 
-**Quote Depth Limit** - Follows nested quotes up to 3 levels deep. Handles quote-of-quote-of-quote scenarios without infinite recursion.
+**State Tracking (prevents duplicates):**
+```ruby
+@processed_tweets = {}        # tweet_id → ContentSource
+@processed_urls = {}          # url → ContentSource
+@processed_conversations = Set.new  # conversation_ids
+```
+
+**Thread Context for Reposts** - When Garry reposts a mid-thread reply, the ENTIRE thread is fetched for context. The reposted tweet stays as bundle root, but all thread items (earlier and later) are added as `thread_context` role.
+
+**Quote Depth Limit** - Follows nested quotes up to 2 levels deep. Handles quote-of-quote scenarios without infinite recursion.
 
 **Bundle Context for AI** - When SearchKnowledgeTool finds a tweet with thread/quote context, it returns the full formatted bundle markdown instead of just matching chunks. AI sees complete context to understand relationships.
 
 **Key Files:**
-- `app/services/thread_ingestion_service.rb` - Full context ingestion
-- `app/services/content_bundle_builder.rb` - Assembles bundles
-- `app/services/content_bundle_formatter.rb` - Markdown formatting
+- `app/services/thread_ingestion_service.rb` - Recursive ingestion with `process_post()` + `ingest_tasks()`
+- `app/services/content_bundle_builder.rb` - Simple bundle lookup/creation for non-tweets
+- `app/services/content_bundle_formatter.rb` - Markdown formatting for AI
 - `app/models/content_bundle.rb` - Bundle model with `for_tweet()` finder
-- `app/services/chat_tools/search_knowledge_tool.rb` - Returns bundle context
+- `app/models/content_bundle_item.rb` - Roles: root, quoted, thread_item, thread_context, linked_article
 
 ### Automated Post Generation (v0.8.0)
 
@@ -456,6 +472,44 @@ bin/rails transcription:list      # Show videos with transcripts
 - `app/services/video_transcriber.rb` - Whisper API integration with GracefulShutdown
 - `lib/tasks/transcription.rake` - Batch processing tasks
 - `Dockerfile` - Added ffmpeg package
+
+### Error Recovery System (v0.11.0)
+
+**Status Tracking** - All media and article processing now tracks status:
+- `ContentMedia.processing_status`: pending → downloading → downloaded → processing_ocr/processing_transcription → complete/error
+- `ContentSource.crawl_status`: pending → crawling → crawled → processing → complete/error
+- `ContentBundle.completeness_status`: pending → incomplete/complete
+
+**Error Fields:**
+- `last_error` - Error message (truncated to 5000 chars)
+- `error_count` - Incremented on each failure (max 3 retries)
+- `last_attempted_at` - Timestamp of last processing attempt
+
+**Recovery Rake Tasks:**
+```bash
+bin/rails recovery:status    # Show error counts by type
+bin/rails recovery:media     # Retry failed media downloads/OCR
+bin/rails recovery:articles  # Retry failed article crawls
+bin/rails recovery:bundles   # Recompute completeness, trigger post gen for newly complete
+bin/rails recovery:unstick   # Reset items stuck in processing state
+bin/rails recovery:errors    # Show detailed errors for debugging
+bin/rails recovery:all       # Run all recovery tasks
+```
+
+**Auto-completeness Check** - After ingestion, bundles automatically check completeness. Bundles with errored/pending items are marked incomplete with reasons stored in `incomplete_reason` JSON.
+
+**Configuration** - Constants in `config/constants.yml`:
+- `recovery.max_retry_count: 3` - Retries before marking permanently failed
+- `recovery.stuck_threshold_hours: 1` - Hours before considering stuck
+- `thread_ingestion.max_thread_tweets: 30` - Max tweets per thread
+- `thread_ingestion.max_quote_depth: 2` - Max nested quote levels
+
+**Key Files:**
+- `lib/tasks/recovery.rake` - Recovery rake tasks
+- `app/models/content_media.rb` - Status tracking, `mark_*!` methods
+- `app/models/content_source.rb` - Crawl status tracking
+- `app/models/content_bundle.rb` - Completeness checking
+- `config/constants.yml` - Centralized configuration
 
 ### Rich Chat Embeds (v0.9.1)
 

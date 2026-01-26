@@ -1,0 +1,40 @@
+{
+  "id": "4001",
+  "text": "RT @pmarca: The future of tech is being built in every city, not just Silicon Valley.",
+  "author_id": "11768582",
+  "conversation_id": "4001",
+  "created_at": "2026-01-20T13:00:00.000Z",
+  "author": {
+    "id": "11768582",
+    "username": "garrytan",
+    "name": "Garry Tan"
+  },
+  "referenced_tweets": [
+    {
+      "type": "retweeted",
+      "id": "4002",
+      "tweet": {
+        "id": "4002",
+        "text": "The future of tech is being built in every city, not just Silicon Valley.",
+        "author_id": "999888777",
+        "conversation_id": "4002",
+        "created_at": "2026-01-20T12:00:00.000Z",
+        "author": {
+          "id": "999888777",
+          "username": "pmarca",
+          "name": "Marc Andreessen"
+        },
+        "public_metrics": {
+          "like_count": 5000,
+          "retweet_count": 1000,
+          "reply_count": 300
+        }
+      }
+    }
+  ],
+  "public_metrics": {
+    "like_count": 0,
+    "retweet_count": 0,
+    "reply_count": 0
+  }
+}

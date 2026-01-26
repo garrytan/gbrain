@@ -356,62 +356,73 @@ class ContentMediaProcessor
   def download_and_attach_media(url:, position:, media_type:, metadata:)
     log "Downloading #{media_type} from #{url.truncate(60)}"
 
-    response = fetch_url(url)
-    return unless response
-
-    # Compute content hash for deduplication
-    content_hash = Digest::SHA256.hexdigest(response[:body])
-
-    # Extract image dimensions and merge into metadata
-    if media_type.to_s == "photo"
-      dimensions = extract_image_dimensions(response[:body])
-      metadata = metadata.merge(dimensions) if dimensions
-    end
-
-    # Check if we already have this exact content
-    existing = ContentMedia.find_by(content_hash: content_hash)
-    if existing
-      log "  DUPLICATE of media #{existing.id} (hash match)"
-      # Create reference record - no file attachment, copy OCR text
-      return ContentMedia.create!(
-        content_source: source,
-        media_type: media_type,
-        position: position,
-        original_url: url,
-        metadata: metadata.merge("deduplicated" => true),
-        content_hash: content_hash,
-        duplicate_of_id: existing.id,
-        extracted_text: existing.extracted_text,
-        visual_description: existing.visual_description
-      )
-    end
-
-    # New content - save with file attachment
-    log "  NEW content (hash: #{content_hash[0..7]}...)"
+    # Create record first with downloading status
     content_media = ContentMedia.create!(
       content_source: source,
       media_type: media_type,
       position: position,
       original_url: url,
       metadata: metadata,
-      content_hash: content_hash
+      processing_status: :downloading,
+      last_attempted_at: Time.current
     )
 
-    s3_key = content_media.generate_s3_key
-    content_media.file.attach(
-      io: StringIO.new(response[:body]),
-      filename: filename_from_url(url),
-      content_type: response[:content_type] || guess_content_type(url),
-      key: s3_key
-    )
-    content_media.update!(s3_key: s3_key)
+    begin
+      response = fetch_url(url)
+      unless response
+        content_media.mark_error!("Failed to fetch URL")
+        return nil
+      end
 
-    log "  Saved as #{s3_key}"
-    content_media
-  rescue => e
-    log "  ERROR: #{e.message}"
-    Rails.logger.error "[MediaProcessor] Failed to create media for #{source.id}: #{e.message}"
-    nil
+      # Compute content hash for deduplication
+      content_hash = Digest::SHA256.hexdigest(response[:body])
+
+      # Extract image dimensions and merge into metadata
+      if media_type.to_s == "photo"
+        dimensions = extract_image_dimensions(response[:body])
+        metadata = metadata.merge(dimensions) if dimensions
+      end
+
+      # Check if we already have this exact content
+      existing = ContentMedia.where.not(id: content_media.id).find_by(content_hash: content_hash)
+      if existing
+        log "  DUPLICATE of media #{existing.id} (hash match)"
+        # Update to reference the original, copy OCR text
+        content_media.update!(
+          metadata: metadata.merge("deduplicated" => true),
+          content_hash: content_hash,
+          duplicate_of_id: existing.id,
+          extracted_text: existing.extracted_text,
+          visual_description: existing.visual_description,
+          processing_status: :complete
+        )
+        return content_media
+      end
+
+      # New content - save with file attachment
+      log "  NEW content (hash: #{content_hash[0..7]}...)"
+      s3_key = content_media.generate_s3_key
+      content_media.file.attach(
+        io: StringIO.new(response[:body]),
+        filename: filename_from_url(url),
+        content_type: response[:content_type] || guess_content_type(url),
+        key: s3_key
+      )
+      content_media.update!(
+        s3_key: s3_key,
+        content_hash: content_hash,
+        metadata: metadata,
+        processing_status: :downloaded
+      )
+
+      log "  Saved as #{s3_key}"
+      content_media
+    rescue => e
+      log "  ERROR: #{e.message}"
+      Rails.logger.error "[MediaProcessor] Failed to download media for #{source.id}: #{e.message}"
+      content_media.mark_error!(e.message)
+      nil
+    end
   end
 
   def fetch_url(url, max_redirects: 3)
@@ -454,7 +465,14 @@ class ContentMediaProcessor
       next if media.duplicate_of_id.present?  # Skip duplicates - text copied from original
 
       log "Running OCR on media #{media.id}"
-      MediaTextExtractor.new(verbose: verbose).extract_text(media)
+      begin
+        media.mark_processing_ocr!
+        MediaTextExtractor.new(verbose: verbose).extract_text(media)
+        media.mark_complete!
+      rescue => e
+        log "  OCR ERROR: #{e.message}"
+        media.mark_error!(e.message)
+      end
     end
   end
 

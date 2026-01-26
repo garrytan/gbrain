@@ -13,6 +13,12 @@ class ContentBundle < ApplicationRecord
     repost_thread: "repost_thread"
   }
 
+  enum :completeness_status, {
+    completeness_pending: "pending",
+    incomplete: "incomplete",
+    bundle_complete: "complete"
+  }, prefix: :completeness
+
   validates :bundle_type, presence: true
 
   after_create_commit :queue_classification
@@ -21,6 +27,12 @@ class ContentBundle < ApplicationRecord
   scope :feed_eligible, -> { where(feed_eligible: true) }
   scope :by_published_at, -> { order(published_at: :desc) }
   scope :recent, ->(since = 48.hours.ago) { where("published_at > ?", since) }
+
+  # Completeness scopes (use DB values for where clauses)
+  scope :complete_bundles, -> { where(completeness_status: "complete") }
+  scope :incomplete_bundles, -> { where(completeness_status: "incomplete") }
+  scope :pending_completeness, -> { where(completeness_status: "pending") }
+  scope :ready_for_post_generation, -> { complete_bundles.worthy.where.missing(:post) }
 
   # Worthiness scopes
   scope :worthy, -> { where(post_worthy: true) }
@@ -68,6 +80,58 @@ class ContentBundle < ApplicationRecord
   # Check if bundle has meaningful context beyond a single tweet
   def has_context?
     thread? || quote_thread? || repost? || repost_thread? || content_bundle_items.count > 1
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Completeness Tracking
+  # ─────────────────────────────────────────────────────────
+
+  # Check completeness and update status
+  # Returns hash with :complete, :issues
+  def check_completeness!
+    issues = []
+
+    # Check all content sources in bundle
+    content_sources.each do |source|
+      # Check for errored crawls (articles)
+      if source.crawl_crawl_error?
+        issues << "ContentSource ##{source.id}: crawl error - #{source.last_error&.truncate(100)}"
+      end
+
+      # Check for errored media
+      source.content_media.each do |media|
+        if media.status_error?
+          issues << "ContentMedia ##{media.id}: #{media.processing_status} - #{media.last_error&.truncate(100)}"
+        elsif media.status_pending? || media.status_downloading?
+          issues << "ContentMedia ##{media.id}: still #{media.processing_status}"
+        end
+      end
+    end
+
+    is_complete = issues.empty?
+
+    update!(
+      completeness_status: is_complete ? :bundle_complete : :incomplete,
+      incomplete_reason: issues.any? ? issues.to_json : nil
+    )
+
+    { complete: is_complete, issues: issues }
+  end
+
+  def mark_complete!
+    update!(completeness_status: :bundle_complete, incomplete_reason: nil)
+  end
+
+  def mark_incomplete!(reasons)
+    update!(
+      completeness_status: :incomplete,
+      incomplete_reason: reasons.is_a?(Array) ? reasons.to_json : reasons
+    )
+  end
+
+  def incomplete_issues
+    return [] unless incomplete_reason.present?
+    JSON.parse(incomplete_reason) rescue [incomplete_reason]
   end
 
   private

@@ -1,0 +1,215 @@
+{
+  "id": "2015228296607506751",
+  "text": "Every YC partner went through YC with their startup.\n\nWe're not just partners. We're also alums. We love YC and are here to pay it forward. https://t.co/RGfz22SbEM",
+  "author": {
+    "id": "11768582",
+    "name": "Garry Tan",
+    "username": "garrytan",
+    "description": "President & CEO @ycombinator —Founder @Initialized—designer/engineer who helps founders—SF Dem accelerating the boom loop—haters not allowed in my sauna",
+    "public_metrics": {
+      "like_count": 240598,
+      "media_count": 4058,
+      "tweet_count": 67620,
+      "listed_count": 7343,
+      "followers_count": 656162,
+      "following_count": 5541
+    }
+  },
+  "entities": {
+    "urls": [
+      {
+        "end": 163,
+        "url": "https://t.co/RGfz22SbEM",
+        "start": 140,
+        "display_url": "x.com/hahnbeelee/sta…",
+        "expanded_url": "https://twitter.com/hahnbeelee/status/2015176243009016259"
+      }
+    ],
+    "annotations": [
+      {
+        "end": 7,
+        "type": "Organization",
+        "start": 6,
+        "probability": 0.5859,
+        "normalized_text": "YC"
+      },
+      {
+        "end": 31,
+        "type": "Organization",
+        "start": 30,
+        "probability": 0.4373,
+        "normalized_text": "YC"
+      },
+      {
+        "end": 106,
+        "type": "Organization",
+        "start": 105,
+        "probability": 0.5398,
+        "normalized_text": "YC"
+      }
+    ]
+  },
+  "author_id": "11768582",
+  "created_at": "2026-01-25T01:00:41.000Z",
+  "public_metrics": {
+    "like_count": 440,
+    "quote_count": 3,
+    "reply_count": 28,
+    "retweet_count": 26,
+    "bookmark_count": 47,
+    "impression_count": 42330
+  },
+  "_media_includes": [
+    {
+      "url": "https://pbs.twimg.com/media/G_ijgpnaAAAVQ6l.jpg",
+      "type": "photo",
+      "width": 1228,
+      "height": 822,
+      "media_key": "3_2015540614570573824"
+    },
+    {
+      "type": "animated_gif",
+      "width": 470,
+      "height": 450,
+      "variants": [
+        {
+          "url": "https://video.twimg.com/tweet_video/G_dIqJAacAAzsWP.mp4",
+          "bit_rate": 0,
+          "content_type": "video/mp4"
+        }
+      ],
+      "media_key": "16_2015159247080943616",
+      "preview_image_url": "https://pbs.twimg.com/tweet_video_thumb/G_dIqJAacAAzsWP.jpg"
+    },
+    {
+      "url": "https://pbs.twimg.com/media/G_dC1O1bYAAktv7.jpg",
+      "type": "photo",
+      "width": 1310,
+      "height": 1162,
+      "media_key": "3_2015152840554274816"
+    },
+    {
+      "url": "https://pbs.twimg.com/media/G_cwmiRbwAAWPMs.jpg",
+      "type": "photo",
+      "width": 1024,
+      "height": 559,
+      "media_key": "3_2015132796864675840"
+    },
+    {
+      "url": "https://pbs.twimg.com/media/G_aYplSagAA3ywn.jpg",
+      "type": "photo",
+      "width": 1320,
+      "height": 1547,
+      "media_key": "3_2014965723446280192"
+    },
+    {
+      "url": "https://pbs.twimg.com/media/G_aVgtvbAAQK7Kh.jpg",
+      "type": "photo",
+      "width": 2048,
+      "height": 1366,
+      "media_key": "3_2014962272561725444"
+    },
+    {
+      "url": "https://pbs.twimg.com/media/G_aVgtzbAAEZSrv.jpg",
+      "type": "photo",
+      "width": 2048,
+      "height": 1366,
+      "media_key": "3_2014962272578502657"
+    },
+    {
+      "url": "https://pbs.twimg.com/media/G_ZE8jRW0AAAM6W.jpg",
+      "type": "photo",
+      "width": 2782,
+      "height": 2022,
+      "media_key": "3_2014873690345754624"
+    },
+    {
+      "url": "https://pbs.twimg.com/media/G_ZFNK4WIAAPsv8.jpg",
+      "type": "photo",
+      "width": 4096,
+      "height": 1798,
+      "media_key": "3_2014873975856177152"
+    },
+    {
+      "url": "https://pbs.twimg.com/media/G_ZvHxNbgAAsBYC.jpg",
+      "type": "photo",
+      "width": 1334,
+      "height": 308,
+      "media_key": "3_2014920062554308608"
+    },
+    {
+      "url": "https://pbs.twimg.com/media/G_YzMfVXwAECBBu.png",
+      "type": "photo",
+      "width": 762,
+      "height": 252,
+      "media_key": "3_2014854172957458433"
+    }
+  ],
+  "conversation_id": "2015228296607506751",
+  "referenced_tweets": [
+    {
+      "id": "2015176243009016259",
+      "type": "quoted",
+      "tweet": {
+        "id": "2015176243009016259",
+        "text": "i love this section of the new @ycombinator landing page.\n\nit's a great reminder that everybody has humble, scrappy beginnings. https://t.co/PwVoFoJich",
+        "author": {
+          "id": "1347828010850910208",
+          "name": "Hahnbee Lee",
+          "username": "hahnbeelee",
+          "description": "co-founder @mintlify",
+          "public_metrics": {
+            "like_count": 21891,
+            "media_count": 274,
+            "tweet_count": 1771,
+            "listed_count": 47,
+            "followers_count": 7195,
+            "following_count": 903
+          }
+        },
+        "entities": {
+          "urls": [
+            {
+              "end": 151,
+              "url": "https://t.co/PwVoFoJich",
+              "start": 128,
+              "media_key": "13_2015174891121807360",
+              "display_url": "pic.x.com/PwVoFoJich",
+              "expanded_url": "https://x.com/hahnbeelee/status/2015176243009016259/video/1"
+            }
+          ],
+          "mentions": [
+            {
+              "id": "113130846",
+              "end": 43,
+              "start": 31,
+              "username": "ycombinator"
+            }
+          ]
+        },
+        "author_id": "1347828010850910208",
+        "created_at": "2026-01-24T21:33:51.000Z",
+        "attachments": {
+          "media_keys": [
+            "13_2015174891121807360"
+          ]
+        },
+        "public_metrics": {
+          "like_count": 347,
+          "quote_count": 1,
+          "reply_count": 16,
+          "retweet_count": 15,
+          "bookmark_count": 62,
+          "impression_count": 63402
+        },
+        "conversation_id": "2015176243009016259",
+        "edit_history_tweet_ids": [
+          "2015176243009016259"
+        ]
+      }
+    }
+  ],
+  "edit_history_tweet_ids": [
+    "2015228296607506751"
+  ]
+}

@@ -7,6 +7,7 @@ class ContentBundleItem < ApplicationRecord
     quoted: "quoted",
     reposted: "reposted",
     thread_item: "thread_item",
+    thread_context: "thread_context",  # Thread items added for context (when reposted tweet is mid-thread)
     linked_article: "linked_article"
   }
 

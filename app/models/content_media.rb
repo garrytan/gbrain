@@ -30,6 +30,16 @@ class ContentMedia < ApplicationRecord
     youtube: "youtube"
   }
 
+  enum :processing_status, {
+    pending: "pending",
+    downloading: "downloading",
+    downloaded: "downloaded",
+    processing_ocr: "processing_ocr",
+    processing_transcription: "processing_transcription",
+    complete: "complete",
+    error: "error"
+  }, prefix: :status
+
   validates :media_type, presence: true
   validates :position, presence: true
 
@@ -52,12 +62,64 @@ class ContentMedia < ApplicationRecord
   scope :deleted, -> { unscoped.where.not(deleted_at: nil) }
   scope :with_deleted, -> { unscoped }
 
+  # Recovery scopes (use DB string values for where clauses)
+  scope :errored, -> { where(processing_status: "error") }
+  scope :retriable, -> { errored.where("error_count < ?", AppConstants.max_retry_count) }
+  scope :failed_permanently, -> { errored.where("error_count >= ?", AppConstants.max_retry_count) }
+  scope :stuck, -> { where(processing_status: %w[downloading processing_ocr processing_transcription])
+                      .where("last_attempted_at < ?", AppConstants.stuck_threshold_hours.hours.ago) }
+
   def ocr_completed?
     ocr_completed_at.present?
   end
 
   def needs_text_extraction?
     extracted_text.blank? && ocr_completed_at.nil?
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Status Transitions
+  # ─────────────────────────────────────────────────────────
+
+  def mark_downloading!
+    update!(processing_status: :downloading, last_attempted_at: Time.current)
+  end
+
+  def mark_downloaded!
+    update!(processing_status: :downloaded, last_attempted_at: Time.current)
+  end
+
+  def mark_processing_ocr!
+    update!(processing_status: :processing_ocr, last_attempted_at: Time.current)
+  end
+
+  def mark_processing_transcription!
+    update!(processing_status: :processing_transcription, last_attempted_at: Time.current)
+  end
+
+  def mark_complete!
+    update!(processing_status: :complete, last_error: nil, last_attempted_at: Time.current)
+  end
+
+  def mark_error!(error_message)
+    update!(
+      processing_status: :error,
+      last_error: error_message.to_s.truncate(5000),
+      error_count: error_count + 1,
+      last_attempted_at: Time.current
+    )
+  end
+
+  def reset_for_retry!
+    update!(processing_status: :pending, last_error: nil)
+  end
+
+  def retriable?
+    status_error? && error_count < AppConstants.max_retry_count
+  end
+
+  def failed_permanently?
+    status_error? && error_count >= AppConstants.max_retry_count
   end
 
   def image?

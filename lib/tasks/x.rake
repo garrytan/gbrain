@@ -158,10 +158,14 @@ namespace :x do
       x_api = XApiService.new
       log.call "Fetching from X API (full archive search)..."
 
+      # X API requires end_time to be at least 10 seconds in the past
+      # Use 30 seconds buffer to be safe
+      end_time = [until_date.end_of_day, Time.current - 30.seconds].min
+
       tweets = x_api.search_user_tweets(
         username: "garrytan",
         start_time: since_date.beginning_of_day,
-        end_time: until_date.end_of_day,
+        end_time: end_time,
         include_retweets: true
       )
 
@@ -321,7 +325,8 @@ namespace :x do
 
         begin
           source = service.ingest_tweet_with_context(xpost.raw_api_response)
-          bundle = ContentBundle.find_by(root_content_source_id: source&.id)
+          # Use created_bundle from service (handles reposts where bundle root != source)
+          bundle = service.created_bundle
 
           xpost.update!(
             content_source: source,
@@ -511,7 +516,8 @@ namespace :x do
 
       pending.find_each do |xpost|
         source = service.ingest_tweet_with_context(xpost.raw_api_response)
-        bundle = ContentBundle.find_by(root_content_source_id: source&.id)
+        # Use created_bundle from service (handles reposts where bundle root != source)
+        bundle = service.created_bundle
         xpost.update!(content_source: source, content_bundle: bundle, bundle_created_at: Time.current)
       end
     end

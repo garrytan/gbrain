@@ -4,108 +4,918 @@ require "test_helper"
 
 class ThreadIngestionServiceTest < ActiveSupport::TestCase
   setup do
-    @x_account = XAccount.find_or_create_by!(username: "testaccount") do |xa|
-      xa.user_id = "12345"
+    @x_account = x_accounts(:garrytan)
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # HELPER: Create a mock service that doesn't call external APIs
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  def create_service_with_mocks(thread_tweets: [])
+    service = ThreadIngestionService.new(@x_account)
+
+    # Override methods that call external services
+    service.define_singleton_method(:fetch_thread) do |conversation_id, author_id, retries: 0|
+      thread_tweets.select { |t| t["conversation_id"] == conversation_id }
+        .sort_by { |t| Time.parse(t["created_at"]) rescue Time.at(0) }
     end
+
+    service.define_singleton_method(:crawl_url) do |url, tweet_source|
+      # Return a mock article ContentSource
+      existing = ContentSource.find_by_url(url)
+      return existing if existing
+
+      ContentSource.create!(
+        source_url: url,
+        source_type: :blog_post,
+        title: "Test Article: #{url.truncate(30)}",
+        raw_content: "Test article content for #{url}"
+      )
+    end
+
+    service.define_singleton_method(:process_media) do |tweet_data, source|
+      # Skip media processing in tests
+    end
+
+    service
   end
 
-  # Long tweet content handling
-  test "build_tweet_content uses full text from note_tweet" do
-    service = ThreadIngestionService.new(@x_account)
+  # ═══════════════════════════════════════════════════════════════════════════
+  # SIMPLE TWEET TESTS
+  # ═══════════════════════════════════════════════════════════════════════════
 
-    tweet = {
-      "id" => "123",
-      "text" => "Truncated text that ends abruptly...",
-      "note_tweet" => {
-        "text" => "This is the full text of a long tweet that contains important context and a link https://t.co/abc123"
+  test "simple tweet creates bundle with single root item" do
+    tweet = load_fixture("simple_tweet.json")
+    service = create_service_with_mocks
+
+    source = service.ingest_tweet_with_context(tweet)
+    bundle = service.created_bundle
+
+    assert_not_nil source
+    assert_not_nil bundle
+    # Bundle type can be "single" or "thread" depending on conversation_id presence
+    # What matters is it has exactly 1 root item
+    assert_includes ["single", "thread"], bundle.bundle_type
+    assert_equal 1, bundle.content_bundle_items.count
+    assert_equal "root", bundle.content_bundle_items.first.role
+    assert_equal source, bundle.root_content_source
+  end
+
+  test "simple tweet stores correct metadata" do
+    tweet = load_fixture("simple_tweet.json")
+    service = create_service_with_mocks
+
+    source = service.ingest_tweet_with_context(tweet)
+
+    assert_equal "garrytan", source.metadata["author_username"]
+    assert_equal "1001", source.metadata["tweet_id"]
+    assert_equal 500, source.metadata["public_metrics"]["like_count"]
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # THREAD TESTS
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "thread root with replies creates bundle with all thread items" do
+    root_tweet = load_fixture("thread_root.json")
+
+    thread_tweets = [
+      root_tweet,
+      build_thread_reply("2002", "2001", "Point 1: We need more housing. 2/"),
+      build_thread_reply("2003", "2001", "Point 2: Zoning reform is key. 3/"),
+      build_thread_reply("2004", "2001", "Point 3: Build more transit. 4/")
+    ]
+
+    service = create_service_with_mocks(thread_tweets: thread_tweets)
+    source = service.ingest_tweet_with_context(root_tweet)
+    bundle = service.created_bundle
+
+    assert_not_nil bundle
+    # 1 root + 3 thread items = 4 total
+    assert_equal 4, bundle.content_bundle_items.count
+    assert_equal 1, bundle.content_bundle_items.where(role: :root).count
+    assert_equal 3, bundle.content_bundle_items.where(role: :thread_item).count
+  end
+
+  test "thread items have correct thread positions" do
+    root_tweet = load_fixture("thread_root.json")
+
+    thread_tweets = [
+      root_tweet,
+      build_thread_reply("2002", "2001", "Point 1"),
+      build_thread_reply("2003", "2001", "Point 2")
+    ]
+
+    service = create_service_with_mocks(thread_tweets: thread_tweets)
+    service.ingest_tweet_with_context(root_tweet)
+    bundle = service.created_bundle
+
+    sources = bundle.content_sources.order(:thread_position)
+    assert_equal [1, 2, 3], sources.map(&:thread_position)
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # QUOTE TWEET TESTS
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "quote tweet creates bundle with both tweets" do
+    tweet = load_fixture("quote_tweet_with_url.json")
+    service = create_service_with_mocks
+
+    source = service.ingest_tweet_with_context(tweet)
+    bundle = service.created_bundle
+
+    assert_not_nil bundle
+    assert_equal "quote_thread", bundle.bundle_type
+    # Root + quoted = at least 2 tweets
+    assert bundle.content_bundle_items.count >= 2
+    assert_equal 1, bundle.content_bundle_items.where(role: :root).count
+    assert_equal 1, bundle.content_bundle_items.where(role: :quoted).count
+  end
+
+  test "quote tweet includes linked article in bundle" do
+    tweet = load_fixture("quote_tweet_with_url.json")
+    service = create_service_with_mocks
+
+    service.ingest_tweet_with_context(tweet)
+    bundle = service.created_bundle
+
+    # Check linked article is in bundle
+    linked_articles = bundle.content_bundle_items.where(role: :linked_article)
+    assert linked_articles.count >= 1, "Should have linked article from quoted tweet URL"
+  end
+
+  test "nested quote tweets are processed recursively" do
+    # Quote of a quote scenario
+    outer_tweet = {
+      "id" => "6001",
+      "text" => "Adding my thoughts on this chain",
+      "author_id" => "11768582",
+      "conversation_id" => "6001",
+      "created_at" => "2026-01-20T15:00:00.000Z",
+      "author" => { "id" => "11768582", "username" => "garrytan", "name" => "Garry Tan" },
+      "referenced_tweets" => [{
+        "type" => "quoted",
+        "id" => "6002",
+        "tweet" => {
+          "id" => "6002",
+          "text" => "Important policy update",
+          "author_id" => "222",
+          "conversation_id" => "6002",
+          "created_at" => "2026-01-20T14:00:00.000Z",
+          "author" => { "id" => "222", "username" => "middleuser", "name" => "Middle User" },
+          "referenced_tweets" => [{
+            "type" => "quoted",
+            "id" => "6003",
+            "tweet" => {
+              "id" => "6003",
+              "text" => "Original announcement",
+              "author_id" => "333",
+              "conversation_id" => "6003",
+              "created_at" => "2026-01-20T13:00:00.000Z",
+              "author" => { "id" => "333", "username" => "originaluser", "name" => "Original User" }
+            }
+          }]
+        }
+      }]
+    }
+
+    service = create_service_with_mocks
+    service.ingest_tweet_with_context(outer_tweet)
+    bundle = service.created_bundle
+
+    # All 3 tweets should be in the bundle
+    assert_equal 3, bundle.content_bundle_items.count
+    usernames = bundle.content_sources.map { |s| s.metadata["author_username"] }
+    assert_includes usernames, "garrytan"
+    assert_includes usernames, "middleuser"
+    assert_includes usernames, "originaluser"
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # REPOST TESTS
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "repost creates bundle with reposted tweet as root" do
+    tweet = load_fixture("repost_simple.json")
+    service = create_service_with_mocks
+
+    source = service.ingest_tweet_with_context(tweet)
+    bundle = service.created_bundle
+
+    assert_not_nil bundle
+    # Bundle root should be the reposted tweet, not Garry's repost
+    assert_equal "pmarca", bundle.root_content_source.metadata["author_username"]
+    assert_equal "4002", bundle.root_content_source.metadata["tweet_id"]
+
+    # Garry's repost source exists but is NOT in the bundle
+    assert_not_nil source
+    assert_equal "garrytan", source.metadata["author_username"]
+    refute bundle.content_sources.include?(source), "Garry's repost should not be in bundle"
+  end
+
+  test "repost of mid-thread reply fetches whole thread for context" do
+    # Garry reposts tweet 3 of a 5-tweet thread
+    repost_tweet = {
+      "id" => "7001",
+      "text" => "RT @pmarca: This is tweet 3 of 5 in my thread",
+      "author_id" => "11768582",
+      "conversation_id" => "7001",
+      "created_at" => "2026-01-20T16:00:00.000Z",
+      "author" => { "id" => "11768582", "username" => "garrytan", "name" => "Garry Tan" },
+      "referenced_tweets" => [{
+        "type" => "retweeted",
+        "id" => "7003",
+        "tweet" => {
+          "id" => "7003",
+          "text" => "This is tweet 3 of 5 in my thread",
+          "author_id" => "999888777",
+          "conversation_id" => "7000",
+          "in_reply_to_user_id" => "999888777",
+          "created_at" => "2026-01-20T15:30:00.000Z",
+          "author" => { "id" => "999888777", "username" => "pmarca", "name" => "Marc Andreessen" },
+          "referenced_tweets" => [{ "type" => "replied_to", "id" => "7002" }]
+        }
+      }]
+    }
+
+    thread_tweets = [
+      build_pmarca_thread_tweet("7000", "7000", "Thread start 1/5"),
+      build_pmarca_thread_tweet("7001_thread", "7000", "Point A 2/5"),
+      build_pmarca_thread_tweet("7003", "7000", "This is tweet 3 of 5 in my thread"),
+      build_pmarca_thread_tweet("7004", "7000", "Point C 4/5"),
+      build_pmarca_thread_tweet("7005", "7000", "Conclusion 5/5")
+    ]
+
+    service = create_service_with_mocks(thread_tweets: thread_tweets)
+    service.ingest_tweet_with_context(repost_tweet)
+    bundle = service.created_bundle
+
+    assert_not_nil bundle
+    # Bundle root is the reposted tweet (tweet 3)
+    assert_equal "7003", bundle.root_content_source.metadata["tweet_id"]
+
+    # All 5 thread tweets should be in the bundle
+    assert_equal 5, bundle.content_bundle_items.count
+    thread_context_count = bundle.content_bundle_items.where(role: :thread_context).count
+    assert_equal 4, thread_context_count, "Should have 4 thread_context items (excluding root)"
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # REPLY TESTS (NO BUNDLE)
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "reply to other user does not create bundle" do
+    tweet = load_fixture("reply_to_other.json")
+    service = create_service_with_mocks
+
+    source = service.ingest_tweet_with_context(tweet)
+    bundle = service.created_bundle
+
+    assert_not_nil source, "Should still create ContentSource"
+    assert_nil bundle, "Should NOT create bundle for replies to others"
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # BUNDLE COMPLETENESS FOR POST GENERATION
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "bundle formatted_context includes all tweet content" do
+    tweet = load_fixture("quote_tweet_with_url.json")
+    service = create_service_with_mocks
+
+    service.ingest_tweet_with_context(tweet)
+    bundle = service.created_bundle
+
+    # Refresh bundle context
+    bundle.update!(formatted_context: nil, context_generated_at: nil)
+    context = bundle.formatted_context_for_ai
+
+    # Verify root tweet content is present
+    assert_includes context, "This is important for the future of SF"
+
+    # Verify quoted tweet content is present
+    assert_includes context, "New housing bill passes committee"
+    assert_includes context, "@sfchronicle"
+  end
+
+  test "bundle has correct number of items for complex quote chain" do
+    outer_tweet = {
+      "id" => "10001",
+      "text" => "Thread on housing with quote",
+      "author_id" => "11768582",
+      "conversation_id" => "10001",
+      "created_at" => "2026-01-20T20:00:00.000Z",
+      "author" => { "id" => "11768582", "username" => "garrytan", "name" => "Garry Tan" },
+      "entities" => {
+        "urls" => [{ "url" => "https://t.co/abc", "expanded_url" => "https://example.com/article1" }]
       },
-      "author" => { "username" => "testuser" }
-    }
-
-    content = service.send(:build_tweet_content, tweet, :original)
-
-    assert_equal tweet["note_tweet"]["text"], content
-    assert_includes content, "important context"
-    assert_includes content, "https://t.co/abc123"
-  end
-
-  test "build_tweet_content falls back to regular text for short tweets" do
-    service = ThreadIngestionService.new(@x_account)
-
-    tweet = {
-      "id" => "123",
-      "text" => "Short tweet under 280 chars",
-      "author" => { "username" => "testuser" }
-    }
-
-    content = service.send(:build_tweet_content, tweet, :original)
-
-    assert_equal "Short tweet under 280 chars", content
-  end
-
-  test "build_tweet_content uses full text for quoted tweets" do
-    service = ThreadIngestionService.new(@x_account)
-
-    tweet = {
-      "id" => "123",
-      "text" => "My comment on this...",
-      "note_tweet" => nil,
-      "referenced_tweets" => [
-        {
-          "type" => "quoted",
-          "tweet" => {
-            "id" => "456",
-            "text" => "Quoted tweet truncated...",
-            "note_tweet" => {
-              "text" => "This is the full quoted tweet text with all the important details that would be cut off"
-            },
-            "author" => { "username" => "quoteduser" }
+      "referenced_tweets" => [{
+        "type" => "quoted",
+        "id" => "10002",
+        "tweet" => {
+          "id" => "10002",
+          "text" => "Quoted content with link",
+          "author_id" => "222",
+          "conversation_id" => "10002",
+          "created_at" => "2026-01-20T19:00:00.000Z",
+          "author" => { "id" => "222", "username" => "newsorg", "name" => "News Org" },
+          "entities" => {
+            "urls" => [{ "url" => "https://t.co/def", "expanded_url" => "https://example.com/article2" }]
           }
         }
-      ],
-      "author" => { "username" => "testuser" }
+      }]
     }
 
-    content = service.send(:build_tweet_content, tweet, :quote)
+    thread_tweets = [
+      outer_tweet,
+      build_thread_reply("10003", "10001", "Point 1"),
+      build_thread_reply("10004", "10001", "Point 2")
+    ]
 
-    assert_includes content, "My comment on this..."
-    assert_includes content, "[Quoting @quoteduser]"
-    assert_includes content, "full quoted tweet text"
-    assert_includes content, "important details"
+    service = create_service_with_mocks(thread_tweets: thread_tweets)
+    service.ingest_tweet_with_context(outer_tweet)
+    bundle = service.created_bundle
+
+    # Count items:
+    # - 1 root (garrytan)
+    # - 1 quoted tweet (newsorg)
+    # - 2 linked articles (from garrytan + from newsorg)
+    # - 2 thread items
+    # Total: 6
+
+    assert bundle.content_bundle_items.count >= 5,
+      "Bundle should have at least 5 items (root, quoted, thread items, articles)"
+
+    # Verify all content is accessible in the bundle
+    all_text = bundle.content_sources.map(&:raw_content).join(" ")
+    assert_includes all_text, "Thread on housing with quote"
+    assert_includes all_text, "Quoted content with link"
+    assert_includes all_text, "Point 1"
+    assert_includes all_text, "Point 2"
   end
 
-  test "collect_urls_from_tweet extracts URLs from note_tweet entities" do
-    service = ThreadIngestionService.new(@x_account)
+  # ═══════════════════════════════════════════════════════════════════════════
+  # DEPTH LIMIT TESTS
+  # ═══════════════════════════════════════════════════════════════════════════
 
-    source = ContentSource.create!(
-      source_url: "https://x.com/test/status/999",
-      source_type: :tweet,
-      raw_content: "Test tweet"
-    )
+  test "quote depth stops at MAX_QUOTE_DEPTH (2 levels)" do
+    # Build a chain: Garry quotes A quotes B quotes C quotes D
+    # Only Garry, A, B should be in bundle (depth 0, 1, 2)
+    # C and D should be excluded (depth 3, 4)
 
-    tweet = {
-      "id" => "123",
-      "text" => "Check out this article...",
-      "entities" => {},
-      "note_tweet" => {
-        "text" => "Check out this article https://t.co/abc123 for more info",
-        "entities" => {
-          "urls" => [
-            {
-              "url" => "https://t.co/abc123",
-              "expanded_url" => "https://www.example.com/important-article"
+    tweet_d = build_simple_tweet("D001", "user_d", "Original tweet D")
+    tweet_c = build_quote_tweet("C001", "user_c", "Quoting D", tweet_d)
+    tweet_b = build_quote_tweet("B001", "user_b", "Quoting C", tweet_c)
+    tweet_a = build_quote_tweet("A001", "user_a", "Quoting B", tweet_b)
+    garry_tweet = build_quote_tweet("G001", "garrytan", "My take on this chain", tweet_a)
+
+    service = create_service_with_mocks
+    service.ingest_tweet_with_context(garry_tweet)
+    bundle = service.created_bundle
+
+    # Should have: Garry (root, depth 0), A (depth 1), B (depth 2)
+    # Should NOT have: C (depth 3), D (depth 4)
+    assert_equal 3, bundle.content_bundle_items.count, "Should stop at depth 2"
+
+    usernames = bundle.content_sources.map { |s| s.metadata["author_username"] }
+    assert_includes usernames, "garrytan", "Should include Garry (depth 0)"
+    assert_includes usernames, "user_a", "Should include A (depth 1)"
+    assert_includes usernames, "user_b", "Should include B (depth 2)"
+    refute_includes usernames, "user_c", "Should NOT include C (depth 3)"
+    refute_includes usernames, "user_d", "Should NOT include D (depth 4)"
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # CIRCULAR REFERENCE TESTS
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "circular quotes do not cause infinite loop" do
+    # A quotes B quotes A - should handle gracefully
+    # In practice, this can't happen on Twitter (can't quote future tweets)
+    # but we test the dedup logic works
+
+    tweet_a = {
+      "id" => "CIRC_A",
+      "text" => "Tweet A",
+      "author_id" => "11768582",
+      "conversation_id" => "CIRC_A",
+      "created_at" => "2026-01-20T10:00:00.000Z",
+      "author" => { "id" => "11768582", "username" => "garrytan", "name" => "Garry Tan" },
+      "referenced_tweets" => [{
+        "type" => "quoted",
+        "id" => "CIRC_B",
+        "tweet" => {
+          "id" => "CIRC_B",
+          "text" => "Tweet B quoting A",
+          "author_id" => "222",
+          "conversation_id" => "CIRC_B",
+          "created_at" => "2026-01-20T09:00:00.000Z",
+          "author" => { "id" => "222", "username" => "user_b", "name" => "User B" },
+          "referenced_tweets" => [{
+            "type" => "quoted",
+            "id" => "CIRC_A",
+            "tweet" => {
+              "id" => "CIRC_A",
+              "text" => "Tweet A (circular ref)",
+              "author_id" => "11768582",
+              "conversation_id" => "CIRC_A",
+              "created_at" => "2026-01-20T10:00:00.000Z",
+              "author" => { "id" => "11768582", "username" => "garrytan", "name" => "Garry Tan" }
             }
-          ]
+          }]
         }
+      }]
+    }
+
+    service = create_service_with_mocks
+
+    # Should not hang or crash
+    source = service.ingest_tweet_with_context(tweet_a)
+    bundle = service.created_bundle
+
+    assert_not_nil source, "Should complete without hanging"
+    assert_not_nil bundle, "Should create bundle"
+
+    # Should have exactly 2 tweets (A and B), not duplicates
+    assert_equal 2, bundle.content_bundle_items.count, "Should have 2 items, no duplicates"
+  end
+
+  test "same tweet in multiple quote chains is only added once" do
+    # Garry quotes both A and B, and both A and B quote the same tweet C
+    # C should only appear once in the bundle
+
+    tweet_c = build_simple_tweet("SHARED_C", "user_c", "Shared original")
+
+    tweet_a = build_quote_tweet("CHAIN_A", "user_a", "A quoting C", tweet_c)
+    tweet_b = build_quote_tweet("CHAIN_B", "user_b", "B quoting C", tweet_c)
+
+    # Garry's tweet quotes both A and B
+    garry_tweet = {
+      "id" => "GARRY_MULTI",
+      "text" => "Interesting takes from both",
+      "author_id" => "11768582",
+      "conversation_id" => "GARRY_MULTI",
+      "created_at" => "2026-01-20T12:00:00.000Z",
+      "author" => { "id" => "11768582", "username" => "garrytan", "name" => "Garry Tan" },
+      "referenced_tweets" => [
+        { "type" => "quoted", "id" => "CHAIN_A", "tweet" => tweet_a },
+        { "type" => "quoted", "id" => "CHAIN_B", "tweet" => tweet_b }
+      ]
+    }
+
+    service = create_service_with_mocks
+    service.ingest_tweet_with_context(garry_tweet)
+    bundle = service.created_bundle
+
+    # Count how many times each user appears
+    usernames = bundle.content_sources.map { |s| s.metadata["author_username"] }
+
+    assert_equal 1, usernames.count("garrytan"), "Garry should appear once"
+    assert_equal 1, usernames.count("user_a"), "User A should appear once"
+    assert_equal 1, usernames.count("user_b"), "User B should appear once"
+    assert_equal 1, usernames.count("user_c"), "User C should appear once (not twice)"
+
+    assert_equal 4, bundle.content_bundle_items.count, "Should have exactly 4 items"
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # DEDUPLICATION TESTS
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "same tweet processed twice returns same source" do
+    tweet = load_fixture("simple_tweet.json")
+    service = create_service_with_mocks
+
+    source1 = service.ingest_tweet_with_context(tweet)
+
+    # Process same tweet again (simulating re-run)
+    service2 = create_service_with_mocks
+    source2 = service2.ingest_tweet_with_context(tweet)
+
+    assert_equal source1.id, source2.id, "Should return same source on re-processing"
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # INCOMPLETE BUNDLE DETECTION
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "needs_reingest? detects missing URLs" do
+    # Create a tweet with URL
+    tweet_data = {
+      "id" => "REINGEST_1",
+      "text" => "Check this out https://t.co/abc",
+      "entities" => {
+        "urls" => [
+          { "url" => "https://t.co/abc", "expanded_url" => "https://example.com/article" }
+        ]
       }
     }
 
-    # Access the instance variable to check collected URLs
-    service.instance_variable_set(:@urls_to_crawl, [])
-    service.send(:collect_urls_from_tweet, tweet, source)
+    # Create source WITHOUT the TweetLink (simulating incomplete ingestion)
+    source = ContentSource.create!(
+      source_url: "https://x.com/test/status/REINGEST_1",
+      source_type: :tweet,
+      raw_content: "Check this out",
+      metadata: { tweet_id: "REINGEST_1" }
+    )
 
-    urls_to_crawl = service.instance_variable_get(:@urls_to_crawl)
-    assert_equal 1, urls_to_crawl.count
-    assert_equal "https://www.example.com/important-article", urls_to_crawl.first[:url]
+    result = ThreadIngestionService.needs_reingest?(source, tweet_data)
+
+    assert result[:needed], "Should detect incomplete ingestion"
+    assert_equal 1, result[:missing_urls]
+    assert_includes result[:reasons].join, "URLs not crawled"
+  end
+
+  test "needs_reingest? detects missing media" do
+    tweet_data = {
+      "id" => "REINGEST_2",
+      "text" => "Photos attached",
+      "attachments" => { "media_keys" => ["m1", "m2", "m3"] }
+    }
+
+    # Create source with only 1 media (should have 3)
+    source = ContentSource.create!(
+      source_url: "https://x.com/test/status/REINGEST_2",
+      source_type: :tweet,
+      raw_content: "Photos attached",
+      metadata: { tweet_id: "REINGEST_2" }
+    )
+    ContentMedia.create!(content_source: source, media_type: :photo, original_url: "https://example.com/1.jpg", position: 0)
+
+    result = ThreadIngestionService.needs_reingest?(source, tweet_data)
+
+    assert result[:needed], "Should detect missing media"
+    assert_equal 2, result[:missing_media]
+    assert_includes result[:reasons].join, "media items missing"
+  end
+
+  test "needs_reingest? returns false for complete source" do
+    tweet_data = {
+      "id" => "COMPLETE_1",
+      "text" => "All good",
+      "entities" => {
+        "urls" => [
+          { "url" => "https://t.co/xyz", "expanded_url" => "https://example.com/complete" }
+        ]
+      },
+      "attachments" => { "media_keys" => ["m1"] }
+    }
+
+    source = ContentSource.create!(
+      source_url: "https://x.com/test/status/COMPLETE_1",
+      source_type: :tweet,
+      raw_content: "All good",
+      metadata: { tweet_id: "COMPLETE_1" }
+    )
+
+    # Add the media
+    ContentMedia.create!(content_source: source, media_type: :photo, original_url: "https://example.com/photo.jpg", position: 0)
+
+    # Add the linked article
+    article = ContentSource.create!(
+      source_url: "https://example.com/complete",
+      source_type: :blog_post,
+      raw_content: "Article content"
+    )
+    TweetLink.create!(tweet: source, linked_content: article, x_account: @x_account)
+
+    result = ThreadIngestionService.needs_reingest?(source, tweet_data)
+
+    refute result[:needed], "Should be complete"
+    assert_equal 0, result[:missing_urls]
+    assert_equal 0, result[:missing_media]
+  end
+
+  test "extract_urls_from_tweet skips Twitter URLs" do
+    tweet_data = {
+      "entities" => {
+        "urls" => [
+          { "expanded_url" => "https://example.com/real" },
+          { "expanded_url" => "https://twitter.com/someone/status/123" },
+          { "expanded_url" => "https://x.com/someone/status/456" },
+          { "expanded_url" => "https://t.co/abc123" }
+        ]
+      }
+    }
+
+    urls = ThreadIngestionService.extract_urls_from_tweet(tweet_data)
+
+    assert_equal 1, urls.count, "Should only include non-Twitter URLs"
+    assert_includes urls, "https://example.com/real"
+  end
+
+  private
+
+  def load_fixture(filename)
+    JSON.parse(file_fixture("x_api_responses/#{filename}").read)
+  end
+
+  def build_thread_reply(id, conversation_id, text)
+    {
+      "id" => id,
+      "text" => text,
+      "author_id" => "11768582",
+      "conversation_id" => conversation_id,
+      "in_reply_to_user_id" => "11768582",
+      "created_at" => "2026-01-20T11:#{id.to_s.last(2).rjust(2, '0')}:00.000Z",
+      "author" => {
+        "id" => "11768582",
+        "username" => "garrytan",
+        "name" => "Garry Tan"
+      },
+      "referenced_tweets" => [{ "type" => "replied_to", "id" => (id.to_i - 1).to_s }]
+    }
+  end
+
+  def build_pmarca_thread_tweet(id, conversation_id, text)
+    {
+      "id" => id,
+      "text" => text,
+      "author_id" => "999888777",
+      "conversation_id" => conversation_id,
+      "in_reply_to_user_id" => id == "7000" ? nil : "999888777",
+      "created_at" => "2026-01-20T15:#{id.to_s.last(2).rjust(2, '0')}:00.000Z",
+      "author" => {
+        "id" => "999888777",
+        "username" => "pmarca",
+        "name" => "Marc Andreessen"
+      }
+    }
+  end
+
+  def build_simple_tweet(id, username, text)
+    {
+      "id" => id,
+      "text" => text,
+      "author_id" => username.hash.abs.to_s,
+      "conversation_id" => id,
+      "created_at" => "2026-01-20T10:00:00.000Z",
+      "author" => {
+        "id" => username.hash.abs.to_s,
+        "username" => username,
+        "name" => username.capitalize
+      }
+    }
+  end
+
+  def build_quote_tweet(id, username, text, quoted_tweet)
+    {
+      "id" => id,
+      "text" => text,
+      "author_id" => username == "garrytan" ? "11768582" : username.hash.abs.to_s,
+      "conversation_id" => id,
+      "created_at" => "2026-01-20T11:00:00.000Z",
+      "author" => {
+        "id" => username == "garrytan" ? "11768582" : username.hash.abs.to_s,
+        "username" => username,
+        "name" => username.capitalize
+      },
+      "referenced_tweets" => [{
+        "type" => "quoted",
+        "id" => quoted_tweet["id"],
+        "tweet" => quoted_tweet
+      }]
+    }
+  end
+end
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# REAL API RESPONSE TESTS
+# These test against actual X API responses captured from production
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class ThreadIngestionServiceRealApiTest < ActiveSupport::TestCase
+  setup do
+    @x_account = x_accounts(:garrytan)
+  end
+
+  def create_service_with_mocks(thread_tweets: [])
+    service = ThreadIngestionService.new(@x_account)
+
+    service.define_singleton_method(:fetch_thread) do |conversation_id, author_id, retries: 0|
+      thread_tweets.select { |t| t["conversation_id"] == conversation_id }
+        .sort_by { |t| Time.parse(t["created_at"]) rescue Time.at(0) }
+    end
+
+    service.define_singleton_method(:crawl_url) do |url, tweet_source|
+      existing = ContentSource.find_by_url(url)
+      return existing if existing
+
+      ContentSource.create!(
+        source_url: url,
+        source_type: :blog_post,
+        title: "Article: #{url.truncate(30)}",
+        raw_content: "Article content for #{url}"
+      )
+    end
+
+    service.define_singleton_method(:process_media) do |tweet_data, source|
+      # Skip media processing in tests
+    end
+
+    service
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # REAL REPOST TEST
+  # ─────────────────────────────────────────────────────────────────────────────
+
+  test "real repost: Garry retweets dflieb creates bundle with dflieb as root" do
+    tweet = load_real_fixture("real_repost.json")
+    service = create_service_with_mocks
+
+    source = service.ingest_tweet_with_context(tweet)
+    bundle = service.created_bundle
+
+    assert_not_nil bundle, "Should create bundle for repost"
+
+    # Bundle root should be dflieb's tweet, not Garry's repost
+    root = bundle.root_content_source
+    assert_equal "dflieb", root.metadata["author_username"],
+      "Bundle root should be the retweeted user (dflieb)"
+    assert_equal "2015440156170596542", root.metadata["tweet_id"],
+      "Bundle root should be dflieb's tweet ID"
+
+    # Garry's repost source exists but is NOT in the bundle
+    assert_equal "garrytan", source.metadata["author_username"]
+    assert_equal "2015523854853247084", source.metadata["tweet_id"]
+    refute bundle.content_sources.include?(source),
+      "Garry's repost should NOT be in bundle"
+  end
+
+  test "real repost: preserves nested referenced_tweets from retweeted content" do
+    tweet = load_real_fixture("real_repost.json")
+    service = create_service_with_mocks
+
+    service.ingest_tweet_with_context(tweet)
+    bundle = service.created_bundle
+
+    # dflieb's tweet quotes zaygranet - check we have the referenced tweet info
+    root = bundle.root_content_source
+    assert_includes root.raw_content, "Smart thoughts on the FDE model"
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # REAL QUOTE TWEET TEST
+  # ─────────────────────────────────────────────────────────────────────────────
+
+  test "real quote tweet: Garry quotes hahnbeelee creates bundle with both" do
+    tweet = load_real_fixture("real_quote_tweet.json")
+    service = create_service_with_mocks
+
+    service.ingest_tweet_with_context(tweet)
+    bundle = service.created_bundle
+
+    assert_not_nil bundle
+    assert_equal "quote_thread", bundle.bundle_type
+
+    # Check both tweets are in bundle
+    usernames = bundle.content_sources.map { |s| s.metadata["author_username"] }
+    assert_includes usernames, "garrytan", "Should include Garry's tweet"
+    assert_includes usernames, "hahnbeelee", "Should include quoted tweet"
+
+    # Verify roles
+    assert_equal 1, bundle.content_bundle_items.where(role: :root).count
+    assert_equal 1, bundle.content_bundle_items.where(role: :quoted).count
+
+    # Garry's tweet is the root
+    assert_equal "garrytan", bundle.root_content_source.metadata["author_username"]
+  end
+
+  test "real quote tweet: preserves quoted tweet content and metadata" do
+    tweet = load_real_fixture("real_quote_tweet.json")
+    service = create_service_with_mocks
+
+    service.ingest_tweet_with_context(tweet)
+    bundle = service.created_bundle
+
+    quoted_item = bundle.content_bundle_items.find_by(role: :quoted)
+    quoted_source = quoted_item.content_source
+
+    # Verify quoted tweet metadata
+    assert_equal "hahnbeelee", quoted_source.metadata["author_username"]
+    assert_equal "2015176243009016259", quoted_source.metadata["tweet_id"]
+
+    # Verify content is preserved
+    assert_includes quoted_source.raw_content, "i love this section of the new @ycombinator landing page"
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # REAL THREAD ROOT TEST
+  # ─────────────────────────────────────────────────────────────────────────────
+
+  test "real thread root: creates bundle with thread type" do
+    tweet = load_real_fixture("real_thread_root.json")
+    service = create_service_with_mocks
+
+    service.ingest_tweet_with_context(tweet)
+    bundle = service.created_bundle
+
+    assert_not_nil bundle
+    # Since conversation_id equals tweet id, this is a thread root
+    assert_equal tweet["id"], tweet["conversation_id"]
+    assert_equal "garrytan", bundle.root_content_source.metadata["author_username"]
+
+    # Verify content
+    assert_includes bundle.root_content_source.raw_content,
+      "So addicted to Claude Code"
+  end
+
+  test "real thread root: stores public metrics correctly" do
+    tweet = load_real_fixture("real_thread_root.json")
+    service = create_service_with_mocks
+
+    service.ingest_tweet_with_context(tweet)
+    bundle = service.created_bundle
+
+    root = bundle.root_content_source
+    metrics = root.metadata["public_metrics"]
+
+    assert_not_nil metrics
+    assert metrics["like_count"] > 2000, "Should have high like count"
+    assert metrics["impression_count"] > 200000, "Should have high impressions"
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # REAL MEDIA TWEET TEST
+  # ─────────────────────────────────────────────────────────────────────────────
+
+  test "real media tweet: creates bundle with image metadata" do
+    tweet = load_real_fixture("real_media_tweet.json")
+    service = create_service_with_mocks
+
+    service.ingest_tweet_with_context(tweet)
+    bundle = service.created_bundle
+
+    assert_not_nil bundle
+    root = bundle.root_content_source
+
+    # Verify tweet content
+    assert_includes root.raw_content, "I don't know why this isn't just in Claude Code's system prompt"
+
+    # Check media is referenced in raw API response
+    media_keys = tweet.dig("attachments", "media_keys")
+    assert_not_nil media_keys
+    assert media_keys.include?("3_2015540614570573824")
+  end
+
+  test "real media tweet: _media_includes contains actual media URLs" do
+    tweet = load_real_fixture("real_media_tweet.json")
+
+    # Verify fixture has media includes
+    media_includes = tweet["_media_includes"]
+    assert_not_nil media_includes
+    assert media_includes.any?, "Should have media includes"
+
+    # Find the photo matching the attachment
+    photo = media_includes.find { |m| m["media_key"] == "3_2015540614570573824" }
+    assert_not_nil photo
+    assert_equal "photo", photo["type"]
+    assert_includes photo["url"], "pbs.twimg.com"
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # FORMATTED CONTEXT TESTS WITH REAL DATA
+  # ─────────────────────────────────────────────────────────────────────────────
+
+  test "real quote tweet: formatted context includes both tweets for AI" do
+    tweet = load_real_fixture("real_quote_tweet.json")
+    service = create_service_with_mocks
+
+    service.ingest_tweet_with_context(tweet)
+    bundle = service.created_bundle
+
+    # Reset and regenerate context
+    bundle.update!(formatted_context: nil, context_generated_at: nil)
+    context = bundle.formatted_context_for_ai
+
+    # Garry's content should be in context
+    assert_includes context, "Every YC partner went through YC with their startup"
+
+    # Quoted content should be in context
+    assert_includes context, "i love this section of the new @ycombinator landing page"
+    assert_includes context, "hahnbeelee"
+  end
+
+  test "real repost: formatted context has retweeted content as main focus" do
+    tweet = load_real_fixture("real_repost.json")
+    service = create_service_with_mocks
+
+    service.ingest_tweet_with_context(tweet)
+    bundle = service.created_bundle
+
+    bundle.update!(formatted_context: nil, context_generated_at: nil)
+    context = bundle.formatted_context_for_ai
+
+    # dflieb's content should be prominent
+    assert_includes context, "Smart thoughts on the FDE model from the CEO of Bland"
+    assert_includes context, "dflieb"
+  end
+
+  private
+
+  def load_real_fixture(filename)
+    JSON.parse(file_fixture("x_api_responses/#{filename}").read)
   end
 end

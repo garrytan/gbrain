@@ -60,6 +60,38 @@ default: &default
     backoff_multiplier: 2
 
   # ===========================================================================
+  # ERROR RECOVERY - Retry limits for failed processing
+  # ===========================================================================
+  # Used by: ContentMedia, ContentSource, recovery rake tasks
+  #
+  # When media downloads, OCR, transcription, or URL crawling fails, we track
+  # errors and allow retries up to a limit before marking as permanently failed.
+  #
+  # max_retry_count: How many times to retry before giving up (3 = 4 total attempts)
+  # stuck_threshold_hours: After this long in a "processing" state, consider stuck
+  #
+  recovery:
+    max_retry_count: 3
+    stuck_threshold_hours: 1
+
+  # ===========================================================================
+  # THREAD INGESTION - Limits for recursive tweet processing
+  # ===========================================================================
+  # Used by: ThreadIngestionService
+  #
+  # When ingesting tweets with context (threads, quotes), we need limits to
+  # prevent runaway recursion and excessive API calls.
+  #
+  # max_thread_tweets: Max tweets to fetch from a single thread
+  # max_quote_depth: How deep to follow quote chains (2 = quote of quote, then stop)
+  # api_delay: Seconds between X API calls to avoid rate limits
+  #
+  thread_ingestion:
+    max_thread_tweets: 30
+    max_quote_depth: 2
+    api_delay: 1.0
+
+  # ===========================================================================
   # LLM MODELS - Reference only, use AnthropicAdapter::MODEL_* in code
   # ===========================================================================
   # Canonical source is AnthropicAdapter constants. These are here for

@@ -12,7 +12,7 @@ class ContentBundleFormatter
     # Group items by role
     root_items = bundle.content_bundle_items.where(role: :root)
     quoted_items = bundle.content_bundle_items.where(role: :quoted)
-    thread_items = bundle.content_bundle_items.where(role: :thread_item)
+    thread_items = bundle.content_bundle_items.where(role: [:thread_item, :thread_context])
     linked_items = bundle.content_bundle_items.where(role: :linked_article)
 
     # 1. Format root tweet
