@@ -4,24 +4,29 @@ namespace :x do
   #
   # Parameters:
   #   since_date  - Date to fetch tweets from (default: 2026-01-01)
+  #   until_date  - Date to fetch tweets until (default: today)
   #
   # Environment variables:
-  #   skip_fetch=true      - Skip stages 1-2 (API fetch + classification)
-  #   full_reingest=true   - DELETE and re-create all stage 3 data (soft deletes media)
-  #                          Only affects tweets >= since_date (preserves archive)
+  #   skip_fetch=true       - Skip stages 1-2 (API fetch + classification)
+  #   full_reingest=true    - DELETE and re-create all stage 3 data (soft deletes media)
+  #                           Only affects tweets >= since_date (preserves archive)
+  #   skip_transcribe=true  - Skip stage 3.5 (video transcription)
   #
   # Examples:
-  #   bin/rails "x:debug[2026-01-01]"                           # Full pipeline
+  #   bin/rails "x:debug[2026-01-01]"                           # Full pipeline Jan 1 to today
+  #   bin/rails "x:debug[2026-01-01,2026-01-15]"               # Jan 1-15 only
   #   skip_fetch=true bin/rails "x:debug[2026-01-01]"          # Skip API, run stages 3-4
   #   full_reingest=true bin/rails "x:debug[2026-01-01]"       # Delete & re-ingest from date
-  #   skip_fetch=true full_reingest=true bin/rails x:debug     # Re-ingest only, skip API
+  #   skip_transcribe=true bin/rails "x:debug[2026-01-01]"     # Skip video transcription
   # ============================================================
 
   desc "DEBUG: Full pipeline with verbose logging"
-  task :debug, [:since_date] => :environment do |_task, args|
+  task :debug, [:since_date, :until_date] => :environment do |_task, args|
     since_date = args[:since_date] ? Date.parse(args[:since_date]) : Date.new(2026, 1, 1)
+    until_date = args[:until_date] ? Date.parse(args[:until_date]) : Date.current
     skip_fetch = ENV["skip_fetch"] == "true" || ENV["SKIP_FETCH"] == "true"
     full_reingest = ENV["full_reingest"] == "true" || ENV["FULL_REINGEST"] == "true"
+    skip_transcribe = ENV["skip_transcribe"] == "true" || ENV["SKIP_TRANSCRIBE"] == "true"
     account = XAccount.find_by!(username: "garrytan")
 
     # Log ALL output (including service puts) to file AND stdout
@@ -56,9 +61,10 @@ namespace :x do
 
     log.call "=" * 70
     log.call "DEBUG PIPELINE: @garrytan"
-    log.call "Since: #{since_date}"
+    log.call "Date range: #{since_date} → #{until_date}"
     log.call "Skip fetch: #{skip_fetch}"
     log.call "Full reingest: #{full_reingest}"
+    log.call "Skip transcribe: #{skip_transcribe}"
     log.call "Processing: NEWEST FIRST"
     log.call "=" * 70
 
@@ -155,6 +161,7 @@ namespace :x do
       tweets = x_api.search_user_tweets(
         username: "garrytan",
         start_time: since_date.beginning_of_day,
+        end_time: until_date.end_of_day,
         include_retweets: true
       )
 
@@ -219,7 +226,7 @@ namespace :x do
 
         classifier = XPostClassifierService.new(verbose: false)
         batch_num = 0
-        classify_stats = { worthy: 0, not_worthy: 0 }
+        classify_stats = { worthy: 0, not_worthy: 0, unclear: 0 }
 
         pending.find_in_batches(batch_size: 15) do |batch|
           batch_num += 1
@@ -232,25 +239,35 @@ namespace :x do
 
             xpost.update!(
               garrylist_worthy: result[:is_worthy],
+              classification_confidence: result[:confidence],
               classification_category: result[:category],
               classification_reasoning: result[:reasoning],
               classified_at: Time.current
             )
 
-            status = result[:is_worthy] ? "WORTHY" : "skip"
-            result[:is_worthy] ? classify_stats[:worthy] += 1 : classify_stats[:not_worthy] += 1
+            # 3-state logging
+            status = case result[:is_worthy]
+            when true then "WORTHY"
+            when false then "skip"
+            else "UNCLEAR"
+            end
+            case result[:is_worthy]
+            when true then classify_stats[:worthy] += 1
+            when false then classify_stats[:not_worthy] += 1
+            else classify_stats[:unclear] += 1
+            end
 
             tweet_preview = xpost.text.gsub(/\s+/, " ").truncate(40)
             log.call "  [#{status}] (#{result[:category]}) #{tweet_preview}"
           end
 
-          done = classify_stats[:worthy] + classify_stats[:not_worthy]
+          done = classify_stats[:worthy] + classify_stats[:not_worthy] + classify_stats[:unclear]
           pct = (done.to_f / pending_count * 100).round(1)
-          log.call "  Progress: #{done}/#{pending_count} (#{pct}%) - #{classify_stats[:worthy]} worthy so far"
+          log.call "  Progress: #{done}/#{pending_count} (#{pct}%) - #{classify_stats[:worthy]} worthy, #{classify_stats[:unclear]} unclear"
           log.call ""
         end
 
-        log.call "Stage 2 complete: #{classify_stats[:worthy]} worthy, #{classify_stats[:not_worthy]} not worthy"
+        log.call "Stage 2 complete: #{classify_stats[:worthy]} worthy, #{classify_stats[:unclear]} unclear, #{classify_stats[:not_worthy]} not worthy"
       end
     else
       log.call ""
@@ -260,19 +277,22 @@ namespace :x do
     end
 
     # ============================================================
-    # STAGE 3: Ingest worthy tweets (ThreadIngestionService)
+    # STAGE 3: Ingest worthy + unclear tweets (ThreadIngestionService)
     # ============================================================
     log.call ""
-    log.call "STAGE 3: INGEST WORTHY TWEETS"
+    log.call "STAGE 3: INGEST WORTHY + UNCLEAR TWEETS"
     log.call "-" * 50
 
-    worthy = XPost.worthy.where(content_bundle_id: nil).where(x_account: account).recent_first
-    worthy_count = worthy.count
+    # should_ingest = worthy (true) OR unclear (nil) - excludes only not_worthy (false)
+    to_ingest = XPost.should_ingest.where(content_bundle_id: nil).where(x_account: account).recent_first
+    to_ingest_count = to_ingest.count
 
-    if worthy_count == 0
-      log.call "No worthy tweets to ingest"
+    if to_ingest_count == 0
+      log.call "No tweets to ingest"
     else
-      log.call "Ingesting #{worthy_count} worthy tweets..."
+      worthy_count = to_ingest.worthy.count
+      unclear_count = to_ingest.unclear.count
+      log.call "Ingesting #{to_ingest_count} tweets (#{worthy_count} worthy, #{unclear_count} unclear)..."
       log.call "(Downloads media, crawls URLs, creates bundles)"
       log.call ""
 
@@ -280,22 +300,23 @@ namespace :x do
       stage3_start = Time.current
       times = []
 
-      worthy.find_each.with_index do |xpost, i|
+      to_ingest.find_each.with_index do |xpost, i|
         tweet_start = Time.current
         tweet_date = xpost.tweeted_at.strftime("%m/%d %H:%M")
         tweet_preview = xpost.text.gsub(/\s+/, " ").truncate(50)
+        tweet_status = xpost.garrylist_worthy == true ? "" : " [unclear]"
 
         # Calculate ETA
-        pct = ((i + 1).to_f / worthy_count * 100).round(1)
+        pct = ((i + 1).to_f / to_ingest_count * 100).round(1)
         if times.any?
           avg_time = times.sum / times.size
-          remaining = (worthy_count - i - 1) * avg_time
+          remaining = (to_ingest_count - i - 1) * avg_time
           eta = "ETA: #{(remaining / 60).floor}m #{(remaining % 60).round}s"
         else
           eta = "ETA: calculating..."
         end
 
-        log.call "[#{i + 1}/#{worthy_count}] (#{pct}%) #{eta}"
+        log.call "[#{i + 1}/#{to_ingest_count}] (#{pct}%) #{eta}#{tweet_status}"
         log.call "  [#{tweet_date}] #{tweet_preview}"
 
         begin
@@ -325,6 +346,41 @@ namespace :x do
     end
 
     # ============================================================
+    # STAGE 3.5: Video Transcription (Whisper API)
+    # ============================================================
+    unless skip_transcribe
+      log.call ""
+      log.call "STAGE 3.5: VIDEO TRANSCRIPTION"
+      log.call "-" * 50
+
+      videos = ContentMedia.needs_transcript
+        .joins(:content_source)
+        .where("content_sources.published_at >= ?", since_date.beginning_of_day)
+        .where("content_sources.published_at <= ?", until_date.end_of_day)
+
+      video_count = videos.count
+
+      if video_count == 0
+        log.call "No videos to transcribe"
+      else
+        estimate = VideoTranscriber.estimate_cost(videos)
+        log.call "Found #{video_count} videos (~#{estimate[:total_minutes]} min, est. $#{estimate[:estimated_cost]})"
+        log.call "Transcribing..."
+        log.call ""
+
+        transcriber = VideoTranscriber.new(verbose: true)
+        stats = transcriber.transcribe_batch(videos)
+
+        log.call "Stage 3.5 complete: #{stats[:processed]} transcribed, #{stats[:skipped]} skipped, #{stats[:errors]} errors"
+      end
+    else
+      log.call ""
+      log.call "STAGE 3.5: SKIPPED (skip_transcribe=true)"
+      log.call "-" * 50
+      log.call "#{ContentMedia.needs_transcript.count} videos pending transcription"
+    end
+
+    # ============================================================
     # STAGE 4: Generate posts from bundles
     # ============================================================
     log.call ""
@@ -335,6 +391,7 @@ namespace :x do
       .joins(:root_content_source)
       .where("content_sources.metadata->>'author_username' = ?", "garrytan")
       .where("content_sources.published_at >= ?", since_date.beginning_of_day)
+      .where("content_sources.published_at <= ?", until_date.end_of_day)
       .where(worthiness_evaluated_at: nil)
       .order(created_at: :desc)
 
@@ -412,6 +469,8 @@ namespace :x do
     log.call "  Total: #{XPost.count}"
     log.call "  Eligible: #{XPost.eligible.count}"
     log.call "  Worthy: #{XPost.worthy.count}"
+    log.call "  Unclear: #{XPost.unclear.count}"
+    log.call "  Should ingest: #{XPost.should_ingest.count}"
     log.call "  With bundles: #{XPost.where.not(content_bundle_id: nil).count}"
     log.call "  With posts: #{XPost.where.not(post_id: nil).count}"
     log.call ""
@@ -486,7 +545,10 @@ namespace :x do
     puts "XPosts: #{XPost.count} total"
     puts "  Eligible: #{XPost.eligible.count}"
     puts "  Classified: #{XPost.classified.count}"
-    puts "  Worthy: #{XPost.worthy.count}"
+    puts "    Worthy: #{XPost.worthy.count}"
+    puts "    Unclear: #{XPost.unclear.count}"
+    puts "    Not worthy: #{XPost.not_worthy.count}"
+    puts "  Should ingest: #{XPost.should_ingest.count}"
     puts "  Unclassified: #{XPost.unclassified.count}"
     puts "  With bundles: #{XPost.where.not(content_bundle_id: nil).count}"
     puts "  With posts: #{XPost.where.not(post_id: nil).count}"

@@ -272,16 +272,20 @@ This helps maintain context across sessions and ensures design choices are under
 
 **X Sync Pipeline - IMPORTANT: Posts are created at the END, not during sync**
 
-The full sync pipeline runs in **sequential phases**:
+The full sync pipeline runs in **sequential stages**:
 
 ```
-Phase 1: FILTER (takes ~10 min for 600 tweets)
-   └── Each tweet classified by LLM as political/civic or not
-   └── Non-political tweets excluded
-   └── Must complete before Phase 2 starts
+Stage 1: FETCH TWEETS
+   └── Fetch tweets from X API (full archive search)
+   └── Cache in x_posts table
 
-Phase 2: INGEST (processes only political tweets)
-   └── For each tweet:
+Stage 2: CLASSIFY (3-state: worthy/not_worthy/unclear)
+   └── Batch classify 15 tweets per LLM call
+   └── Returns: true (political), false (not), null (unclear)
+   └── Saves confidence level: high/medium/low
+
+Stage 3: INGEST WORTHY + UNCLEAR TWEETS
+   └── For each worthy OR unclear tweet:
        ├── Create ContentSource record
        ├── Fetch thread context (self-replies)
        ├── Fetch quoted tweets
@@ -289,13 +293,18 @@ Phase 2: INGEST (processes only political tweets)
        ├── Crawl linked URLs → download article + body images + OCR
        └── Create ContentBundle (AFTER all downloads complete)
 
-Phase 3: GENERATE POSTS (runs after ALL tweets ingested)
+Stage 3.5: VIDEO TRANSCRIPTION (optional)
+   └── Transcribe videos using OpenAI Whisper API
+   └── Non-blocking - runs after ingestion complete
+   └── Skip with: skip_transcribe=true
+
+Stage 4: GENERATE POSTS
    └── For each unevaluated bundle:
        ├── PostWorthinessEvaluator checks civic relevance
        └── If worthy → PostGenerationService creates draft post
 ```
 
-**Why sequential?** The filter must complete first to know which tweets to process. Posts are batched at the end because bundle creation depends on all related content being downloaded first.
+**Why ingest unclear?** Borderline tweets might be relevant - let PostWorthinessEvaluator make the final call with full bundle context.
 
 **Two Sync Modes:**
 
@@ -310,8 +319,9 @@ Phase 3: GENERATE POSTS (runs after ALL tweets ingested)
 
 **Rake Tasks:**
 - `rake x:debug[2026-01-01]` - Full pipeline with verbose logging (see flags below)
+- `rake x:debug[2026-01-01,2026-01-15]` - Date range sync (Jan 1-15 only)
 - `rake x:cron` - Trigger incremental sync manually
-- `rake x:stats` - Show XPost statistics
+- `rake x:stats` - Show XPost statistics (includes 3-state breakdown)
 - `rake x:fetch[2026-01-01]` - Fetch only (no classify/ingest)
 - `rake x:classify` - Classify only
 - `rake x:reclassify` - Clear and re-classify all tweets
@@ -320,25 +330,46 @@ Phase 3: GENERATE POSTS (runs after ALL tweets ingested)
 **Debug Pipeline (`x:debug`) - For manual runs with verbose logging:**
 
 ```bash
-# Basic usage - full pipeline
+# Basic usage - full pipeline (since_date to today)
 bin/rails "x:debug[2026-01-01]"
+
+# Date range - process only Jan 1-15
+bin/rails "x:debug[2026-01-01,2026-01-15]"
 
 # Skip stages 1-2 (X API fetch + classification) - use cached XPosts
 skip_fetch=true bin/rails "x:debug[2026-01-01]"
 
+# Skip video transcription (Stage 3.5)
+skip_transcribe=true bin/rails "x:debug[2026-01-01]"
+
 # Full reingest - DELETE processed data and re-create from scratch
-# Only affects tweets >= since_date (preserves archive)
-# Soft-deletes ContentMedia, hard-deletes Sources/Bundles/Chunks
+# Only affects tweets in date range (preserves archive)
 full_reingest=true bin/rails "x:debug[2026-01-01]"
 
-# Combine flags - re-ingest without hitting X API
-skip_fetch=true full_reingest=true bin/rails "x:debug[2026-01-01]"
+# Combine flags
+skip_fetch=true skip_transcribe=true bin/rails "x:debug[2026-01-01]"
 ```
 
 | Flag | What it does |
 |------|-------------|
 | `skip_fetch=true` | Skip Stage 1-2 (uses cached XPosts, no X API calls) |
-| `full_reingest=true` | Delete all processed data >= since_date and re-ingest from scratch |
+| `skip_transcribe=true` | Skip Stage 3.5 (video transcription via Whisper API) |
+| `full_reingest=true` | Delete all processed data in date range and re-ingest from scratch |
+
+**Processing Order:** Always **newest first** - both API fetch and ingestion sort by date descending.
+
+**Gold Standard Sync Workflow:**
+```bash
+# 1. Recent tweets (Jan 1+) - full pipeline WITH transcription
+bin/rails "x:debug[2026-01-01]"
+
+# 2. Historical archive - skip transcription for faster ingestion
+skip_transcribe=true bin/rails "x:debug[2025-01-01,2025-12-31]"
+
+# 3. Later, batch transcribe all pending videos
+bin/rails transcription:stats   # Check count + cost estimate first
+bin/rails transcription:all     # Transcribe everything pending
+```
 
 **What `full_reingest` deletes:**
 - ContentMedia → **soft-deleted** (can restore, S3 files stay)
@@ -373,6 +404,55 @@ skip_fetch=true full_reingest=true bin/rails "x:debug[2026-01-01]"
 - `app/jobs/x_ingestion_job.rb` - Hourly sync + post generation
 - `lib/tasks/x.rake` - Manual sync tasks
 - `config/recurring.yml` - Solid Queue cron configuration
+
+### 3-State Classification (v0.10.0)
+
+**Problem:** Binary classification (worthy/not_worthy) lost borderline tweets that might be relevant.
+
+**Solution:** 3-state classification with confidence levels:
+- `garrylist_worthy: true` - Clearly political/civic content
+- `garrylist_worthy: false` - Clearly not political
+- `garrylist_worthy: nil` - Borderline/unclear (still ingested, PostWorthinessEvaluator decides)
+
+**Scopes:**
+```ruby
+XPost.worthy         # garrylist_worthy = true
+XPost.not_worthy     # garrylist_worthy = false
+XPost.unclear        # garrylist_worthy = nil AND classified_at != nil
+XPost.should_ingest  # worthy OR unclear (excludes only not_worthy)
+```
+
+**Pipeline Impact:** Stage 3 now ingests both worthy AND unclear tweets. Stage 4 evaluates all bundles with PostWorthinessEvaluator for final filtering.
+
+**Confidence Column:** `classification_confidence` stores "high", "medium", or "low" from the LLM.
+
+**Key Files:**
+- `app/services/x_post_classifier_service.rb` - Updated prompt for 3-state
+- `app/models/x_post.rb` - New scopes
+- `lib/tasks/x.rake` - Stage 3 uses `should_ingest` scope
+
+### Video Transcription (v0.10.0)
+
+**Whisper API Integration** - Transcribes video audio using OpenAI's Whisper API (~$0.006/minute).
+
+**Non-Blocking Design:** Stage 3.5 runs after all tweets are ingested, not blocking the main pipeline.
+
+**Large File Handling:** Videos >25MB have audio extracted via ffmpeg before API call.
+
+**Rake Tasks:**
+```bash
+bin/rails transcription:stats     # Cost estimate before running
+bin/rails transcription:all       # Batch transcribe all videos
+bin/rails transcription:one[ID]   # Single video for testing
+bin/rails transcription:list      # Show videos with transcripts
+```
+
+**Kill File:** `touch tmp/.kill.transcribe` to stop gracefully.
+
+**Key Files:**
+- `app/services/video_transcriber.rb` - Whisper API integration with GracefulShutdown
+- `lib/tasks/transcription.rake` - Batch processing tasks
+- `Dockerfile` - Added ffmpeg package
 
 ### Rich Chat Embeds (v0.9.1)
 
@@ -473,15 +553,24 @@ log = ->(msg) {
 **X Rake Tasks:**
 | Task | Parameter | Description |
 |------|-----------|-------------|
-| `x:debug[DATE]` | since_date (e.g., 2026-01-01) | Full pipeline with verbose logging |
+| `x:debug[DATE]` | since_date | Full pipeline from date to today |
+| `x:debug[DATE,DATE]` | since_date, until_date | Full pipeline for date range |
 | `x:fetch[DATE]` | since_date | Fetch tweets only (no classify/ingest) |
 | `x:reeval_worthiness[DATE]` | before_date | Re-evaluate worthiness for bundles before date |
 | `x:classify` | none | Classify pending tweets only |
 | `x:reclassify` | none | Clear and re-classify ALL tweets |
 | `x:cron` | none | Incremental sync (what hourly job runs) |
-| `x:stats` | none | Show XPost statistics |
+| `x:stats` | none | Show XPost stats (worthy/unclear/not_worthy) |
 | `x:list` | none | List X accounts |
 | `x:test` | none | Test X API connection |
+
+**Transcription Rake Tasks:**
+| Task | Description |
+|------|-------------|
+| `transcription:stats` | Show video count and cost estimate |
+| `transcription:all` | Batch transcribe all videos |
+| `transcription:one[ID]` | Transcribe single video by ContentMedia ID |
+| `transcription:list` | Show recent transcribed videos |
 
 **Graceful Shutdown Pattern:**
 - Include `GracefulShutdown` concern in long-running services
@@ -497,6 +586,7 @@ log = ->(msg) {
 | Job | Kill Command |
 |-----|-------------|
 | OCR | `touch tmp/.kill.ocr` |
+| Transcriber | `touch tmp/.kill.transcribe` |
 | Thread Enricher | `touch tmp/.kill.enricher` |
 | Quote Fetcher | `touch tmp/.kill.quotes` |
 | URL Crawler | `touch tmp/.kill.crawler` |

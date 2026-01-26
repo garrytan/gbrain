@@ -144,6 +144,10 @@ class XPost < ApplicationRecord
   scope :classified, -> { where.not(classified_at: nil) }
   scope :worthy, -> { where(garrylist_worthy: true) }
   scope :not_worthy, -> { where(garrylist_worthy: false) }
+  # 3-state classification: unclear tweets (classified but garrylist_worthy is null)
+  scope :unclear, -> { where(garrylist_worthy: nil).where.not(classified_at: nil) }
+  # should_ingest: both worthy AND unclear tweets (everything except explicitly not_worthy)
+  scope :should_ingest, -> { where(garrylist_worthy: [true, nil]).where.not(classified_at: nil) }
 
   scope :oldest_first, -> { order(tweeted_at: :asc) }
   scope :recent_first, -> { order(tweeted_at: :desc) }

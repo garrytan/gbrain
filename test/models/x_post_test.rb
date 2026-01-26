@@ -137,4 +137,167 @@ class XPostTest < ActiveSupport::TestCase
     assert discovered.any? { |x| x.tweet_id == "discovered1" }
     assert_not discovered.any? { |x| x.tweet_id == "eligible1" }
   end
+
+  # ─────────────────────────────────────────────────────────
+  # 3-State Classification Scopes
+  # ─────────────────────────────────────────────────────────
+
+  test "worthy scope returns only garrylist_worthy: true" do
+    worthy = XPost.create!(
+      tweet_id: "worthy1",
+      author_username: "garrytan",
+      author_id: "111",
+      text: "Political tweet",
+      tweeted_at: 1.day.ago,
+      raw_api_response: {},
+      x_account: @x_account,
+      garrylist_worthy: true,
+      classified_at: Time.current
+    )
+
+    not_worthy = XPost.create!(
+      tweet_id: "not_worthy1",
+      author_username: "garrytan",
+      author_id: "111",
+      text: "Not political",
+      tweeted_at: 1.day.ago,
+      raw_api_response: {},
+      x_account: @x_account,
+      garrylist_worthy: false,
+      classified_at: Time.current
+    )
+
+    unclear = XPost.create!(
+      tweet_id: "unclear1",
+      author_username: "garrytan",
+      author_id: "111",
+      text: "Borderline tweet",
+      tweeted_at: 1.day.ago,
+      raw_api_response: {},
+      x_account: @x_account,
+      garrylist_worthy: nil,
+      classified_at: Time.current
+    )
+
+    result = XPost.worthy
+    assert result.include?(worthy)
+    assert_not result.include?(not_worthy)
+    assert_not result.include?(unclear)
+  end
+
+  test "unclear scope returns classified tweets with nil worthy" do
+    worthy = XPost.create!(
+      tweet_id: "worthy2",
+      author_username: "garrytan",
+      author_id: "111",
+      text: "Political",
+      tweeted_at: 1.day.ago,
+      raw_api_response: {},
+      x_account: @x_account,
+      garrylist_worthy: true,
+      classified_at: Time.current
+    )
+
+    unclear = XPost.create!(
+      tweet_id: "unclear2",
+      author_username: "garrytan",
+      author_id: "111",
+      text: "Borderline",
+      tweeted_at: 1.day.ago,
+      raw_api_response: {},
+      x_account: @x_account,
+      garrylist_worthy: nil,
+      classified_at: Time.current
+    )
+
+    unclassified = XPost.create!(
+      tweet_id: "unclassified1",
+      author_username: "garrytan",
+      author_id: "111",
+      text: "Not yet classified",
+      tweeted_at: 1.day.ago,
+      raw_api_response: {},
+      x_account: @x_account,
+      garrylist_worthy: nil,
+      classified_at: nil
+    )
+
+    result = XPost.unclear
+    assert result.include?(unclear)
+    assert_not result.include?(worthy)
+    assert_not result.include?(unclassified), "Unclassified should not be in unclear scope"
+  end
+
+  test "should_ingest scope returns worthy and unclear, excludes not_worthy" do
+    worthy = XPost.create!(
+      tweet_id: "should_ingest_worthy",
+      author_username: "garrytan",
+      author_id: "111",
+      text: "Political tweet",
+      tweeted_at: 1.day.ago,
+      raw_api_response: {},
+      x_account: @x_account,
+      garrylist_worthy: true,
+      classified_at: Time.current
+    )
+
+    unclear = XPost.create!(
+      tweet_id: "should_ingest_unclear",
+      author_username: "garrytan",
+      author_id: "111",
+      text: "Borderline tweet",
+      tweeted_at: 1.day.ago,
+      raw_api_response: {},
+      x_account: @x_account,
+      garrylist_worthy: nil,
+      classified_at: Time.current
+    )
+
+    not_worthy = XPost.create!(
+      tweet_id: "should_not_ingest",
+      author_username: "garrytan",
+      author_id: "111",
+      text: "Not political",
+      tweeted_at: 1.day.ago,
+      raw_api_response: {},
+      x_account: @x_account,
+      garrylist_worthy: false,
+      classified_at: Time.current
+    )
+
+    result = XPost.should_ingest
+    assert result.include?(worthy), "Worthy should be in should_ingest"
+    assert result.include?(unclear), "Unclear should be in should_ingest"
+    assert_not result.include?(not_worthy), "Not worthy should NOT be in should_ingest"
+  end
+
+  test "not_worthy scope returns only garrylist_worthy: false" do
+    not_worthy = XPost.create!(
+      tweet_id: "not_worthy_test",
+      author_username: "garrytan",
+      author_id: "111",
+      text: "Coffee tweet",
+      tweeted_at: 1.day.ago,
+      raw_api_response: {},
+      x_account: @x_account,
+      garrylist_worthy: false,
+      classified_at: Time.current
+    )
+
+    worthy = XPost.create!(
+      tweet_id: "worthy_test",
+      author_username: "garrytan",
+      author_id: "111",
+      text: "Political tweet",
+      tweeted_at: 1.day.ago,
+      raw_api_response: {},
+      x_account: @x_account,
+      garrylist_worthy: true,
+      classified_at: Time.current
+    )
+
+    result = XPost.not_worthy
+    assert result.include?(not_worthy)
+    assert_not result.include?(worthy)
+  end
 end

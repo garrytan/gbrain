@@ -1,0 +1,181 @@
+require "test_helper"
+
+class VideoTranscriberTest < ActiveSupport::TestCase
+  setup do
+    @transcriber = VideoTranscriber.new(verbose: false)
+    @content_source = content_sources(:garry_tweet)
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Initialization
+  # ─────────────────────────────────────────────────────────
+
+  test "initializes with default stats" do
+    transcriber = VideoTranscriber.new
+
+    assert_equal "transcribe", transcriber.kill_file_name
+  end
+
+  test "kill file path is correct" do
+    expected = Rails.root.join("tmp", ".kill.transcribe")
+    assert_equal expected, @transcriber.kill_file_path
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Skip Conditions
+  # ─────────────────────────────────────────────────────────
+
+  test "transcribe_single skips YouTube videos" do
+    youtube_media = ContentMedia.new(
+      content_source: @content_source,
+      media_type: "youtube",
+      position: 0,
+      source_id: "youtube123"
+    )
+
+    result = @transcriber.transcribe_single(youtube_media)
+
+    assert_equal :skipped, result
+  end
+
+  test "transcribe_single skips animated GIFs" do
+    gif_media = ContentMedia.new(
+      content_source: @content_source,
+      media_type: "animated_gif",
+      position: 0,
+      source_id: "gif123"
+    )
+
+    result = @transcriber.transcribe_single(gif_media)
+
+    assert_equal :skipped, result
+  end
+
+  test "transcribe_single skips media with existing transcript" do
+    media = ContentMedia.new(
+      content_source: @content_source,
+      media_type: "video",
+      position: 0,
+      source_id: "video123",
+      extracted_text: "Already transcribed"
+    )
+
+    result = @transcriber.transcribe_single(media)
+
+    assert_equal :skipped, result
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Cost Estimation
+  # ─────────────────────────────────────────────────────────
+
+  test "estimate_cost calculates based on duration_millis" do
+    # Create test media with duration
+    media1 = ContentMedia.create!(
+      content_source: @content_source,
+      media_type: "video",
+      position: 0,
+      source_id: "cost_test_1",
+      metadata: { "duration_millis" => 60000 }  # 1 minute
+    )
+
+    media2 = ContentMedia.create!(
+      content_source: @content_source,
+      media_type: "video",
+      position: 1,
+      source_id: "cost_test_2",
+      metadata: { "duration_millis" => 120000 }  # 2 minutes
+    )
+
+    estimate = VideoTranscriber.estimate_cost(ContentMedia.where(id: [media1.id, media2.id]))
+
+    assert_equal 2, estimate[:videos]
+    assert_equal 3.0, estimate[:total_minutes]
+    assert_equal 0.02, estimate[:estimated_cost]  # 3 min * $0.006
+  end
+
+  test "estimate_cost handles videos without duration" do
+    media = ContentMedia.create!(
+      content_source: @content_source,
+      media_type: "video",
+      position: 0,
+      source_id: "no_duration_test",
+      metadata: {}  # No duration_millis
+    )
+
+    estimate = VideoTranscriber.estimate_cost(ContentMedia.where(id: media.id))
+
+    assert_equal 0, estimate[:videos], "Videos without duration should not be counted"
+    assert_equal 0.0, estimate[:total_minutes]
+  end
+
+  test "estimate_cost excludes YouTube and GIFs" do
+    youtube = ContentMedia.create!(
+      content_source: @content_source,
+      media_type: "youtube",
+      position: 0,
+      source_id: "youtube_cost_test",
+      metadata: { "duration_millis" => 300000 }
+    )
+
+    gif = ContentMedia.create!(
+      content_source: @content_source,
+      media_type: "animated_gif",
+      position: 1,
+      source_id: "gif_cost_test",
+      metadata: { "duration_millis" => 5000 }
+    )
+
+    estimate = VideoTranscriber.estimate_cost(ContentMedia.where(id: [youtube.id, gif.id]))
+
+    assert_equal 0, estimate[:videos]
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Duplicate Handling
+  # ─────────────────────────────────────────────────────────
+
+  test "transcribe_single copies transcript from original for duplicates" do
+    # Create original with transcript
+    original = ContentMedia.create!(
+      content_source: @content_source,
+      media_type: "video",
+      position: 0,
+      source_id: "original_video",
+      extracted_text: "This is the transcript from original",
+      ocr_completed_at: Time.current
+    )
+
+    # Create duplicate pointing to original
+    duplicate = ContentMedia.create!(
+      content_source: @content_source,
+      media_type: "video",
+      position: 1,
+      source_id: "duplicate_video",
+      duplicate_of: original
+    )
+
+    result = @transcriber.transcribe_single(duplicate)
+
+    assert_equal :success, result
+    duplicate.reload
+    assert_equal "This is the transcript from original", duplicate.extracted_text
+    assert_not_nil duplicate.ocr_completed_at
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Graceful Shutdown
+  # ─────────────────────────────────────────────────────────
+
+  test "includes GracefulShutdown concern" do
+    assert @transcriber.respond_to?(:should_stop?)
+    assert @transcriber.respond_to?(:kill_file_path)
+    assert @transcriber.respond_to?(:cleanup_kill_file)
+  end
+
+  test "kill_file_instructions returns correct path" do
+    instructions = @transcriber.kill_file_instructions
+
+    assert_includes instructions, "tmp/.kill.transcribe"
+  end
+end

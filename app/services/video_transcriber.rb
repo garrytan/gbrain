@@ -1,0 +1,236 @@
+# Transcribes video and audio files using OpenAI Whisper API
+#
+# Features:
+# - GracefulShutdown support (kill file: tmp/.kill.transcribe)
+# - Batch processing with progress logging
+# - Large file handling via ffmpeg audio extraction
+# - Cost: ~$0.006/minute of audio
+#
+# Usage:
+#   VideoTranscriber.new(verbose: true).transcribe_batch(ContentMedia.needs_transcript)
+#   VideoTranscriber.new.transcribe_single(content_media)
+#
+class VideoTranscriber
+  include GracefulShutdown
+
+  WHISPER_MODEL = "whisper-1"
+  MAX_FILE_SIZE = 25.megabytes  # Whisper API limit
+  SUPPORTED_AUDIO_FORMATS = %w[mp3 mp4 mpeg mpga m4a wav webm].freeze
+
+  def kill_file_name = "transcribe"
+
+  def initialize(verbose: false)
+    @verbose = verbose
+    @stats = { processed: 0, skipped: 0, errors: 0 }
+  end
+
+  # Transcribe a batch of ContentMedia records
+  def transcribe_batch(media_scope)
+    cleanup_kill_file
+    total = media_scope.count
+    return @stats if total == 0
+
+    log "Transcribing #{total} videos..."
+    log kill_file_instructions
+    log ""
+
+    start_time = Time.current
+    times = []
+
+    media_scope.find_each.with_index do |media, index|
+      if should_stop?
+        log_shutdown(->(msg) { log(msg) })
+        report_shutdown(processed: @stats[:processed], remaining: total - index, log_method: ->(msg) { log(msg) })
+        return @stats
+      end
+
+      item_start = Time.current
+
+      # Calculate ETA
+      pct = ((index + 1).to_f / total * 100).round(1)
+      if times.any?
+        avg_time = times.sum / times.size
+        remaining_secs = (total - index - 1) * avg_time
+        eta = "ETA: #{(remaining_secs / 60).floor}m #{(remaining_secs % 60).round}s"
+      else
+        eta = "ETA: calculating..."
+      end
+
+      log "[#{index + 1}/#{total}] (#{pct}%) #{eta}"
+
+      result = transcribe_single(media)
+
+      elapsed = Time.current - item_start
+      times << elapsed
+      times.shift if times.size > 20  # Rolling average
+
+      case result
+      when :success then log "  ✓ Transcribed (#{elapsed.round(1)}s)"
+      when :skipped then log "  → Skipped"
+      when :error then log "  × Error"
+      end
+    end
+
+    total_time = Time.current - start_time
+    log ""
+    log "Done in #{(total_time / 60).floor}m #{(total_time % 60).round}s"
+    log "  Transcribed: #{@stats[:processed]}, Skipped: #{@stats[:skipped]}, Errors: #{@stats[:errors]}"
+
+    @stats
+  end
+
+  # Transcribe a single ContentMedia record
+  # Returns :success, :skipped, or :error
+  def transcribe_single(media)
+    # Skip conditions
+    if media.youtube?
+      log "  Skipping YouTube video (no local file)" if @verbose
+      @stats[:skipped] += 1
+      return :skipped
+    end
+
+    if media.animated_gif?
+      log "  Skipping animated GIF (no audio)" if @verbose
+      @stats[:skipped] += 1
+      return :skipped
+    end
+
+    if media.extracted_text.present?
+      log "  Skipping (already has transcript)" if @verbose
+      @stats[:skipped] += 1
+      return :skipped
+    end
+
+    # Check for duplicate - copy transcript from original
+    if media.duplicate?
+      original = media.duplicate_of
+      if original&.extracted_text.present?
+        media.update!(
+          extracted_text: original.extracted_text,
+          ocr_completed_at: Time.current
+        )
+        log "  Copied transcript from original ##{original.id}" if @verbose
+        @stats[:processed] += 1
+        return :success
+      end
+    end
+
+    # Check if file is attached
+    unless media.attached_file.attached?
+      log "  ERROR: No file attached" if @verbose
+      @stats[:errors] += 1
+      return :error
+    end
+
+    # Download and transcribe
+    transcript = transcribe_file(media)
+    if transcript.present?
+      media.update!(
+        extracted_text: transcript,
+        ocr_completed_at: Time.current
+      )
+      @stats[:processed] += 1
+      :success
+    else
+      log "  No transcript returned (silent video?)" if @verbose
+      media.update!(ocr_completed_at: Time.current)  # Mark as processed
+      @stats[:skipped] += 1
+      :skipped
+    end
+  rescue => e
+    log "  ERROR: #{e.message}" if @verbose
+    Rails.logger.error "[VideoTranscriber] Error transcribing media #{media.id}: #{e.message}"
+    @stats[:errors] += 1
+    :error
+  end
+
+  # Cost estimation for a batch
+  def self.estimate_cost(media_scope)
+    total_duration_ms = 0
+    count = 0
+
+    media_scope.find_each do |media|
+      next if media.youtube? || media.animated_gif?
+      duration_ms = media.metadata&.dig("duration_millis")
+      if duration_ms
+        total_duration_ms += duration_ms
+        count += 1
+      end
+    end
+
+    minutes = total_duration_ms / 60_000.0
+    cost = minutes * 0.006  # $0.006/minute
+
+    {
+      videos: count,
+      total_minutes: minutes.round(1),
+      estimated_cost: cost.round(2)
+    }
+  end
+
+  private
+
+  def transcribe_file(media)
+    Tempfile.create(["video", ".mp4"], binmode: true) do |tempfile|
+      tempfile.write(media.attached_file.download)
+      tempfile.rewind
+
+      file_path = tempfile.path
+
+      # If file is too large, extract audio with ffmpeg
+      if File.size(file_path) > MAX_FILE_SIZE
+        log "  File too large (#{(File.size(file_path) / 1.megabyte).round(1)}MB), extracting audio..." if @verbose
+        file_path = extract_audio(tempfile.path)
+      end
+
+      # Call Whisper API
+      response = openai_client.audio.transcribe(
+        parameters: {
+          model: WHISPER_MODEL,
+          file: File.open(file_path, "rb"),
+          response_format: "text"
+        }
+      )
+
+      # Clean up extracted audio if it was created
+      File.delete(file_path) if file_path != tempfile.path && File.exist?(file_path)
+
+      response.to_s.strip.presence
+    end
+  end
+
+  def extract_audio(video_path)
+    audio_path = video_path.sub(/\.\w+$/, ".mp3")
+
+    # Extract audio only, compress to 64kbps mono (good enough for speech)
+    system(
+      "ffmpeg", "-i", video_path,
+      "-vn",               # No video
+      "-acodec", "libmp3lame",
+      "-ab", "64k",        # 64kbps bitrate
+      "-ac", "1",          # Mono
+      "-y",                # Overwrite
+      audio_path,
+      out: File::NULL, err: File::NULL
+    )
+
+    raise "ffmpeg audio extraction failed" unless File.exist?(audio_path)
+
+    log "  Extracted audio: #{(File.size(audio_path) / 1.megabyte.to_f).round(2)}MB" if @verbose
+    audio_path
+  end
+
+  def openai_client
+    @openai_client ||= OpenAI::Client.new(
+      access_token: Rails.application.credentials.dig(:openai, :api_key) || ENV["OPENAI_API_KEY"]
+    )
+  end
+
+  def log(message)
+    if @verbose
+      puts "[VideoTranscriber] #{message}"
+      $stdout.flush
+    end
+    Rails.logger.info "[VideoTranscriber] #{message}"
+  end
+end

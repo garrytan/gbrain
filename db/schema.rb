@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_01_25_200004) do
+ActiveRecord::Schema[8.1].define(version: 2026_01_26_021417) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -716,6 +716,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_25_200004) do
     t.string "author_username", null: false
     t.datetime "bundle_created_at"
     t.string "classification_category"
+    t.string "classification_confidence"
     t.text "classification_reasoning"
     t.datetime "classified_at"
     t.bigint "content_bundle_id"
