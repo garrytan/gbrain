@@ -13,11 +13,11 @@ class Post < ApplicationRecord
   end
 
   # CloudFront CDN URL for featured images
-  # In production with S3, returns CloudFront URL; in development, returns nil (use Rails helpers)
+  # Only returns URL when CloudFront is configured; otherwise returns nil (use Rails helpers)
   def featured_image_url(size = :hero)
     return nil unless featured_image.attached?
     return nil unless size.in?([:hero, :card, :thumb])
-    return nil unless Rails.application.config.active_storage.service == :amazon
+    return nil unless ENV["CLOUDFRONT_HOST"].present?  # Only use when CloudFront is configured
 
     begin
       variant = featured_image.variant(size).processed
@@ -43,9 +43,8 @@ class Post < ApplicationRecord
   scope :archived, -> { where(status: "archived") }
   scope :public_posts, -> { where(visibility: "public") }
   scope :members_only, -> { where(visibility: "members_only") }
-  scope :by_published_at, -> { order(published_at: :desc) }
   scope :pending_review, -> { where(generation_status: %w[generated edited], status: "draft") }
-  scope :feed_published, -> { published.order(published_at: :desc) }
+  scope :newest_first, -> { order(Arel.sql("COALESCE(posts.display_date, posts.created_at) DESC")) }
 
   before_validation :generate_slug, on: :create, if: -> { slug.blank? && title.present? }
 

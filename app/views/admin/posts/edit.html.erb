@@ -118,9 +118,11 @@
         <div style="display: flex; flex-wrap: wrap; gap: 12px;">
           <% bundle_images.each_with_index do |img, idx| %>
             <div style="text-align: center;">
-              <% image_url = img.original_url %>
-              <% if image_url.present? %>
-                <%= image_tag image_url, style: "max-width: 200px; max-height: 150px; border-radius: 4px; border: 1px solid var(--fog-dark);" %>
+              <% # Prefer S3-stored file over original URL (Twitter blocks direct access) %>
+              <% if img.file.attached? %>
+                <%= image_tag img.file, style: "max-width: 200px; max-height: 150px; border-radius: 4px; border: 1px solid var(--fog-dark);" %>
+              <% elsif img.original_url.present? %>
+                <%= image_tag img.original_url, style: "max-width: 200px; max-height: 150px; border-radius: 4px; border: 1px solid var(--fog-dark);" %>
               <% end %>
               <div style="font-size: 11px; color: var(--hills); margin-top: 4px;">
                 [<%= idx %>]

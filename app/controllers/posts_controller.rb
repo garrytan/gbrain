@@ -2,7 +2,7 @@ class PostsController < ApplicationController
   allow_unauthenticated_access
 
   def index
-    posts = Post.published.order(Arel.sql("COALESCE(display_date, published_at) DESC")).includes(:author)
+    posts = Post.published.newest_first.includes(:author)
 
     if params[:filter] == "members" && (current_user&.verified? || current_user&.admin?)
       posts = posts.members_only

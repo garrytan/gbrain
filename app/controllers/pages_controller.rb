@@ -5,16 +5,16 @@ class PagesController < ApplicationController
   def home
     if authenticated? && current_user
       # Logged-in users see feed of published posts
-      @posts = Post.published.order(Arel.sql("COALESCE(display_date, published_at) DESC")).limit(20)
-      # Admins also see pending posts for inline review
-      @pending_posts = current_user.admin? ? Post.pending_review.order(generated_at: :desc) : []
+      @posts = Post.published.newest_first.limit(20)
+      # Admins also see pending posts for inline review (newest content first)
+      @pending_posts = current_user.admin? ? Post.pending_review.newest_first : []
       @conversation = current_user.chat_conversations.first_or_create!
       @messages = @conversation.chat_messages.by_created
       @needs_greeting = @messages.empty?
       render :feed
     else
       # Anonymous users see recent posts on homepage
-      @posts = Post.published.public_posts.order(Arel.sql("COALESCE(display_date, published_at) DESC")).limit(10)
+      @posts = Post.published.public_posts.newest_first.limit(10)
     end
   end
 

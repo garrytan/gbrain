@@ -1,10 +1,19 @@
 class PostGenerationService
+  # Only generate posts for content from 2026 onwards (fresh scrape cutoff)
+  MIN_PUBLISH_DATE = Date.new(2026, 1, 1).freeze
+
   def initialize(content_bundle)
     @bundle = content_bundle
     @llm = LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_OPUS))
   end
 
   def generate!
+    # Enforce minimum date - don't generate posts for old content
+    root_date = @bundle.root_content_source&.published_at&.to_date
+    if root_date && root_date < MIN_PUBLISH_DATE
+      Rails.logger.info "[PostGenerationService] Skipping bundle #{@bundle.id}: published #{root_date} is before #{MIN_PUBLISH_DATE}"
+      return nil
+    end
     # Create draft post with unique slug (force_unique to avoid race conditions)
     draft_title = "Draft: #{@bundle.display_headline || @bundle.root_content_source.raw_content.to_s.truncate(50)}"
     post = Post.create!(

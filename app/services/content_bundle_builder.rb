@@ -11,11 +11,19 @@ class ContentBundleBuilder
   def build
     return nil unless feedable_source?
 
-    # Check if bundle already exists
+    # Check if bundle already exists with this source as root
     existing = ContentBundle.joins(:content_bundle_items)
       .where(content_bundle_items: { content_source_id: root_source.id, role: :root })
       .first
     return existing if existing
+
+    # Don't create new bundle if this source is already in another bundle
+    # (e.g., as a thread_item, quoted, or reposted tweet)
+    # This prevents duplicate bundles for thread replies
+    if ContentBundleItem.exists?(content_source_id: root_source.id)
+      Rails.logger.info "[ContentBundleBuilder] Skipping bundle for source #{root_source.id}: already in another bundle"
+      return nil
+    end
 
     # Determine bundle type and gather sources
     bundle_type = determine_bundle_type

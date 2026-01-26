@@ -85,4 +85,56 @@ class PostGenerationServiceTest < ActiveSupport::TestCase
     assert_includes available_tweets, "https://x.com/garrytan/status/444444"
     assert_includes available_tweets, "https://x.com/someone/status/333333"
   end
+
+  # Date restriction tests
+  test "MIN_PUBLISH_DATE is January 1, 2026" do
+    assert_equal Date.new(2026, 1, 1), PostGenerationService::MIN_PUBLISH_DATE
+  end
+
+  test "generate! returns nil for bundles with content before MIN_PUBLISH_DATE" do
+    old_tweet = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/old123",
+      source_type: :tweet,
+      title: "Old tweet",
+      raw_content: "This is from 2025",
+      published_at: Date.new(2025, 12, 31),
+      metadata: { tweet_id: "old123", author_username: "garrytan" }
+    )
+
+    bundle = ContentBundle.create!(
+      root_content_source: old_tweet,
+      bundle_type: :single,
+      feed_eligible: true
+    )
+    bundle.content_bundle_items.create!(content_source: old_tweet, role: :root, position: 0)
+
+    service = PostGenerationService.new(bundle)
+    result = service.generate!
+
+    assert_nil result, "Should return nil for content before 2026"
+    assert_equal 0, Post.where(content_bundle: bundle).count, "Should not create any posts"
+  end
+
+  test "generate! returns nil for bundles from December 31, 2025" do
+    edge_case_tweet = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/edge123",
+      source_type: :tweet,
+      title: "Edge case tweet",
+      raw_content: "Last day of 2025",
+      published_at: DateTime.new(2025, 12, 31, 23, 59, 59),
+      metadata: { tweet_id: "edge123", author_username: "garrytan" }
+    )
+
+    bundle = ContentBundle.create!(
+      root_content_source: edge_case_tweet,
+      bundle_type: :single,
+      feed_eligible: true
+    )
+    bundle.content_bundle_items.create!(content_source: edge_case_tweet, role: :root, position: 0)
+
+    service = PostGenerationService.new(bundle)
+    result = service.generate!
+
+    assert_nil result, "Should return nil for content on Dec 31, 2025"
+  end
 end

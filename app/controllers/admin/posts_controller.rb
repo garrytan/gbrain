@@ -2,7 +2,7 @@ class Admin::PostsController < Admin::BaseController
   before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :regenerate]
 
   def index
-    posts = Post.includes(:author).order(created_at: :desc)
+    posts = Post.newest_first.includes(:author)
     @page = (params[:page] || 1).to_i
     @per_page = 20
     @total_count = posts.count
@@ -11,7 +11,7 @@ class Admin::PostsController < Admin::BaseController
   end
 
   def pending
-    @posts = Post.pending_review.includes(:content_bundle, :channels).order(generated_at: :desc)
+    @posts = Post.pending_review.newest_first.includes(:content_bundle, :channels)
   end
 
   def show
