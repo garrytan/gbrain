@@ -284,12 +284,20 @@ class PostGenerationEvalRunner
       evaluate_has_tldr(expectation, post)
     when "has_featured_image"
       evaluate_has_featured_image(expectation, post)
+    when "featured_image_not_in_body"
+      evaluate_featured_image_not_in_body(expectation, post)
     when "body_contains"
       evaluate_body_contains(expectation, post)
     when "body_contains_any"
       evaluate_body_contains_any(expectation, post)
     when "body_excludes"
       evaluate_body_excludes(expectation, post)
+    when "body_excludes_outside_excerpts"
+      evaluate_body_excludes_outside_excerpts(expectation, post)
+    when "title_excludes"
+      evaluate_title_excludes(expectation, post)
+    when "tldr_excludes"
+      evaluate_tldr_excludes(expectation, post)
     when "body_has_headers"
       evaluate_body_has_headers(expectation, post)
     when "body_min_length"
@@ -374,6 +382,24 @@ class PostGenerationEvalRunner
     nil
   end
 
+  def evaluate_featured_image_not_in_body(expectation, post)
+    featured_id = post.structured_content&.dig("featured_media_id")
+    return nil if featured_id.blank?  # No featured image selected, nothing to check
+
+    body = post.structured_content&.dig("body") || ""
+
+    # Check if the featured_media_id appears in the body as {{media:ID}} or {{media:ID|caption}}
+    if body.match?(/\{\{media:#{featured_id}(?:\|[^}]*)?\}\}/)
+      return {
+        type: :featured_image_not_in_body,
+        error: "Featured image (media ID #{featured_id}) is duplicated in the body. " \
+               "The featured image already appears as the hero image - don't use it again inline."
+      }
+    end
+
+    nil
+  end
+
   def evaluate_body_contains(expectation, post)
     body = post.structured_content&.dig("body") || ""
     patterns = expectation["patterns"] || []
@@ -438,6 +464,72 @@ class PostGenerationEvalRunner
     return nil if found.empty?
 
     { type: :body_excludes, error: "Body contains forbidden patterns: #{found.join(', ')}" }
+  end
+
+  def evaluate_body_excludes_outside_excerpts(expectation, post)
+    body = post.structured_content&.dig("body") || ""
+    patterns = expectation["patterns"] || []
+
+    # Remove excerpt blocks from consideration - these are direct quotes and allowed
+    body_without_excerpts = body.gsub(/\{\{excerpt:\d+\|[^}]+\}\}/, "")
+
+    found = patterns.select do |pattern|
+      if pattern.start_with?("/") && pattern.end_with?("/i")
+        regex = Regexp.new(pattern[1..-3], Regexp::IGNORECASE)
+        body_without_excerpts.match?(regex)
+      elsif pattern.start_with?("/") && pattern.end_with?("/")
+        regex = Regexp.new(pattern[1..-2])
+        body_without_excerpts.match?(regex)
+      else
+        body_without_excerpts.include?(pattern)
+      end
+    end
+
+    return nil if found.empty?
+
+    { type: :body_excludes_outside_excerpts, error: "Body (outside excerpts) contains forbidden jargon: #{found.join(', ')}" }
+  end
+
+  def evaluate_title_excludes(expectation, post)
+    title = post.title || ""
+    patterns = expectation["patterns"] || []
+
+    found = patterns.select do |pattern|
+      if pattern.start_with?("/") && pattern.end_with?("/i")
+        regex = Regexp.new(pattern[1..-3], Regexp::IGNORECASE)
+        title.match?(regex)
+      elsif pattern.start_with?("/") && pattern.end_with?("/")
+        regex = Regexp.new(pattern[1..-2])
+        title.match?(regex)
+      else
+        title.include?(pattern)
+      end
+    end
+
+    return nil if found.empty?
+
+    { type: :title_excludes, error: "Title contains forbidden jargon: #{found.join(', ')}" }
+  end
+
+  def evaluate_tldr_excludes(expectation, post)
+    tldr = post.structured_content&.dig("tldr") || ""
+    patterns = expectation["patterns"] || []
+
+    found = patterns.select do |pattern|
+      if pattern.start_with?("/") && pattern.end_with?("/i")
+        regex = Regexp.new(pattern[1..-3], Regexp::IGNORECASE)
+        tldr.match?(regex)
+      elsif pattern.start_with?("/") && pattern.end_with?("/")
+        regex = Regexp.new(pattern[1..-2])
+        tldr.match?(regex)
+      else
+        tldr.include?(pattern)
+      end
+    end
+
+    return nil if found.empty?
+
+    { type: :tldr_excludes, error: "TLDR contains forbidden jargon: #{found.join(', ')}" }
   end
 
   def evaluate_body_has_headers(expectation, post)

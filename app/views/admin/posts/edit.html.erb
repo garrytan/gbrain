@@ -137,21 +137,25 @@
   <% if @post.content_bundle.present? %>
     <% bundle_images = ContentBundleFormatter.new(@post.content_bundle).all_bundle_images %>
     <% if bundle_images.any? %>
+      <% current_featured_id = @post.structured_content&.dig("featured_media_id") %>
       <div style="margin-bottom: 16px; padding: 12px; background: #FAFAFA; border: 1px solid var(--fog-dark); border-radius: 6px;">
-        <div class="font-medium mb-2" style="color: var(--earth-dark);">Source Images (<%= bundle_images.count %>)</div>
+        <div class="font-medium mb-2" style="color: var(--earth-dark);">Source Images (<%= bundle_images.count %>) <span style="font-weight: normal; font-size: 11px; color: var(--hills);">— click to set as featured</span></div>
         <div style="display: flex; flex-wrap: wrap; gap: 12px;">
           <% bundle_images.each_with_index do |img, idx| %>
+            <% is_featured = current_featured_id == img.id %>
             <div style="text-align: center;">
-              <% # Prefer S3-stored file over original URL (Twitter blocks direct access) %>
-              <% if img.file.attached? %>
-                <%= image_tag img.file, style: "max-width: 200px; max-height: 150px; border-radius: 4px; border: 1px solid var(--fog-dark);" %>
-              <% elsif img.original_url.present? %>
-                <%= image_tag img.original_url, style: "max-width: 200px; max-height: 150px; border-radius: 4px; border: 1px solid var(--fog-dark);" %>
+              <%= button_to set_featured_image_admin_post_path(@post, media_id: img.id), method: :post, style: "background: none; border: none; padding: 0; cursor: pointer;" do %>
+                <% if img.file.attached? %>
+                  <%= image_tag img.file, style: "max-width: 200px; max-height: 150px; border-radius: 4px; border: #{is_featured ? '3px solid #2E7D32' : '1px solid var(--fog-dark)'}; transition: all 0.15s;" %>
+                <% elsif img.original_url.present? %>
+                  <%= image_tag img.original_url, style: "max-width: 200px; max-height: 150px; border-radius: 4px; border: #{is_featured ? '3px solid #2E7D32' : '1px solid var(--fog-dark)'}; transition: all 0.15s;" %>
+                <% end %>
               <% end %>
               <div style="font-size: 11px; color: var(--hills); margin-top: 4px;">
-                [<%= idx %>]
+                <% if is_featured %><span style="color: #2E7D32; font-weight: 600;">FEATURED</span> · <% end %>
+                ID:<%= img.id %>
                 <% if img.file.attached? && img.file.analyzed? %>
-                  <%= img.file.metadata[:width] %>x<%= img.file.metadata[:height] %>
+                  · <%= img.file.metadata[:width] %>x<%= img.file.metadata[:height] %>
                 <% end %>
               </div>
               <% if img.extracted_text.present? %>

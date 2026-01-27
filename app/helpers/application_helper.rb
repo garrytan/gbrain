@@ -20,6 +20,12 @@ module ApplicationHelper
     end
   end
 
+  # Convert straight quotes to curly/smart quotes
+  def smart_quotes(text)
+    return "" if text.blank?
+    Redcarpet::Render::SmartyPants.render(ERB::Util.html_escape(text.to_s)).html_safe
+  end
+
   def markdown(text)
     return "" if text.blank?
 
@@ -38,7 +44,9 @@ module ApplicationHelper
       lax_spacing: true  # Allow lists without blank line before them
     )
 
-    markdown.render(text).html_safe
+    html = markdown.render(text)
+    # Apply SmartyPants for curly quotes
+    Redcarpet::Render::SmartyPants.render(html).html_safe
   end
 
   # Render markdown with tweet embeds and inline media
@@ -73,11 +81,7 @@ module ApplicationHelper
 
     # Replace tweet placeholders with actual Twitter embeds
     tweet_urls.each_with_index do |url, idx|
-      # Normalize x.com to twitter.com for embeds (widgets.js may expect twitter.com)
-      normalized_url = url.gsub("x.com", "twitter.com")
-      escaped_url = ERB::Util.html_escape(normalized_url)
-      # Wrap in p tag so it gets natural paragraph spacing from prose styles
-      embed_html = %(<p><blockquote class="twitter-tweet" data-conversation="none"><a href="#{escaped_url}">#{escaped_url}</a></blockquote></p>)
+      embed_html = render_tweet_embed_with_fallback(url, bundle: bundle)
       placeholder = "TWEET_EMBED_PLACEHOLDER_#{idx}"
       # Remove surrounding <p> tags if the placeholder is alone in a paragraph (we add our own)
       html = html.gsub(/<p>\s*#{placeholder}\s*<\/p>/, embed_html)
@@ -114,7 +118,9 @@ module ApplicationHelper
 
   # Render an article excerpt as a styled cutout/pullquote with highlighter effect
   def render_excerpt_cutout(text, article_id: nil, bundle: nil)
-    escaped_text = ERB::Util.html_escape(text)
+    # Strip leading/trailing quotes - LLM sometimes includes them but we add our own
+    cleaned_text = text.to_s.gsub(/\A["'""]+|["'""]+\z/, "").strip
+    escaped_text = ERB::Util.html_escape(cleaned_text)
 
     # Try to get source attribution from the bundle's linked articles
     source_info = nil
@@ -155,6 +161,153 @@ module ApplicationHelper
         </p>
         #{attribution}
       </aside>
+    HTML
+  end
+
+  # Render a tweet embed with fallback for deleted tweets
+  def render_tweet_embed_with_fallback(url, bundle: nil)
+    # Normalize x.com to twitter.com for embeds
+    normalized_url = url.gsub("x.com", "twitter.com")
+    escaped_url = ERB::Util.html_escape(normalized_url)
+
+    # Extract tweet_id from URL
+    tweet_id = url[/status\/(\d+)/, 1]
+
+    # Try to find cached tweet content
+    tweet_data = find_cached_tweet(tweet_id, bundle: bundle, url: url)
+
+    if tweet_data
+      # Render with content inside blockquote - Twitter's standard format
+      # Widget replaces entire blockquote, but content shows as fallback if widget fails
+      text = ERB::Util.html_escape(tweet_data[:text] || "")
+      username = ERB::Util.html_escape(tweet_data[:author_username] || "")
+      author_name = ERB::Util.html_escape(tweet_data[:author_name].presence || username)
+      date = tweet_data[:tweeted_at]&.strftime("%B %d, %Y") || ""
+
+      # Styled blockquote that looks nice as fallback but gets replaced by Twitter widget
+      <<~HTML
+        <blockquote class="twitter-tweet" data-conversation="none" style="border: 1px solid #e5e7eb; border-radius: 12px; padding: 16px; background: white; max-width: 550px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
+          <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 12px;">
+            <svg style="width: 20px; height: 20px; color: #536471;" fill="currentColor" viewBox="0 0 24 24"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>
+            <span style="font-size: 14px; color: #536471;">Archived tweet</span>
+          </div>
+          <p style="margin: 0 0 12px 0; font-size: 15px; line-height: 1.4; color: #0f1419;">#{text}</p>
+          <div style="display: flex; align-items: center; justify-content: space-between; font-size: 14px; color: #536471;">
+            <a href="#{escaped_url}" target="_blank" rel="noopener" style="text-decoration: none; color: inherit;">
+              <span style="font-weight: 600; color: #0f1419;">#{author_name}</span>
+              <span>@#{username}</span>
+            </a>
+            <span>#{date}</span>
+          </div>
+        </blockquote>
+      HTML
+    else
+      # No cached data, just render URL
+      %(<p><blockquote class="twitter-tweet" data-conversation="none"><a href="#{escaped_url}">#{escaped_url}</a></blockquote></p>)
+    end
+  end
+
+  # Find cached tweet content from ContentSource or referenced tweets
+  def find_cached_tweet(tweet_id, bundle: nil, url: nil)
+    return nil if tweet_id.blank?
+
+    # Extract username from URL if provided (e.g., x.com/thecsguy/status/123)
+    target_username = url&.match(%r{(?:twitter|x)\.com/(\w+)/status/})&.[](1)&.downcase
+
+    # First, check if we have a ContentSource with this tweet_id directly
+    cs = ContentSource.where("metadata->>'tweet_id' = ?", tweet_id).first
+    if cs
+      return {
+        text: extract_tweet_text(cs),
+        author_name: cs.metadata&.dig("author_name"),
+        author_username: cs.metadata&.dig("author_username"),
+        tweeted_at: cs.published_at
+      }
+    end
+
+    # Check if this tweet is referenced (retweeted/quoted) in the bundle
+    if bundle
+      bundle.content_sources.each do |source|
+        next unless source.source_type == "tweet"
+
+        # Check if this source references our target tweet by ID
+        refs = source.metadata&.dig("referenced_tweets") || []
+        ref = refs.find { |r| r["id"] == tweet_id }
+        if ref
+          # Extract the referenced tweet content from raw_content
+          if source.raw_content =~ /\[(?:Reposted from|Quoted) @(\w+)\]:\s*(.+?)(?:\n\n|\z)/m
+            return {
+              text: $2.strip,
+              author_name: nil,
+              author_username: $1,
+              tweeted_at: source.published_at
+            }
+          end
+        end
+
+        # Also try matching by username if we have it (fallback for ID mismatches)
+        if target_username && source.raw_content =~ /\[(?:Reposted from|Quoted) @(#{Regexp.escape(target_username)})\]:\s*(.+?)(?:\n\n|\z)/mi
+          return {
+            text: $2.strip,
+            author_name: nil,
+            author_username: $1,
+            tweeted_at: source.published_at
+          }
+        end
+      end
+    end
+
+    # Check XPost table as last resort
+    xpost = XPost.find_by(tweet_id: tweet_id)
+    if xpost
+      return {
+        text: xpost.text,
+        author_name: xpost.author_name,
+        author_username: xpost.author_username,
+        tweeted_at: xpost.tweeted_at
+      }
+    end
+
+    nil
+  end
+
+  # Extract clean tweet text from ContentSource
+  def extract_tweet_text(cs)
+    raw = cs.raw_content.to_s
+
+    # If it contains "[Reposted from" section, extract that
+    if raw =~ /\[Reposted from @\w+\]:\s*(.+?)(?:\n\n|\z)/m
+      return $1.strip
+    end
+
+    # Otherwise use the raw content, removing RT prefix
+    raw.sub(/^RT @\w+:\s*/, "").strip
+  end
+
+  # Render a static fallback card for deleted/unavailable tweets
+  def render_tweet_fallback_card(tweet_data, url)
+    text = ERB::Util.html_escape(tweet_data[:text] || "Tweet unavailable")
+    author_name = ERB::Util.html_escape(tweet_data[:author_name] || "")
+    username = ERB::Util.html_escape(tweet_data[:author_username] || "")
+    date = tweet_data[:tweeted_at]&.strftime("%b %d, %Y") || ""
+
+    author_display = author_name.present? ? author_name : "@#{username}"
+
+    <<~HTML
+      <div class="border border-gray-200 rounded-xl p-4 bg-white max-w-xl">
+        <div class="flex items-center gap-2 mb-2">
+          <svg class="w-5 h-5 text-gray-400" fill="currentColor" viewBox="0 0 24 24"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>
+          <span class="text-sm text-gray-500">Archived tweet</span>
+        </div>
+        <p class="text-gray-900 mb-3" style="white-space: pre-wrap;">#{text}</p>
+        <div class="flex items-center justify-between text-sm text-gray-500">
+          <a href="#{url}" target="_blank" rel="noopener" class="hover:underline">
+            <span class="font-medium text-gray-900">#{author_display}</span>
+            <span>@#{username}</span>
+          </a>
+          <span>#{date}</span>
+        </div>
+      </div>
     HTML
   end
 
@@ -240,15 +393,18 @@ module ApplicationHelper
     image_url = media.public_url
     return "" unless image_url
 
-    # Build alt text from visual description or extracted text
-    alt_text = media.visual_description.to_s.truncate(100)
-    alt_text = media.extracted_text.to_s.truncate(100) if alt_text.blank?
+    # Build alt text - prefer extracted text (transcription/OCR) for accessibility,
+    # fall back to visual description. Use 500 chars for screenshots with lots of text.
+    alt_text = media.extracted_text.to_s.truncate(500)
+    alt_text = media.visual_description.to_s.truncate(500) if alt_text.blank?
     alt_text = "Image" if alt_text.blank?
     alt_attr = ERB::Util.html_escape(alt_text).gsub('"', '&quot;')
 
+    # Use inline style for max-height to guarantee it works (Tailwind arbitrary values can be flaky)
+    # 80vh keeps images from being taller than 80% of the viewport
     <<~HTML
       <figure class="my-6">
-        <img src="#{ERB::Util.html_escape(image_url)}" alt="#{alt_attr}" class="w-full rounded-lg" loading="lazy">
+        <img src="#{ERB::Util.html_escape(image_url)}" alt="#{alt_attr}" class="max-w-full h-auto rounded-lg" style="max-height: 80vh;" loading="lazy">
         #{caption_html}
       </figure>
     HTML

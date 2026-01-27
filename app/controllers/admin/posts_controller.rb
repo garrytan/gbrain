@@ -1,5 +1,5 @@
 class Admin::PostsController < Admin::BaseController
-  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :regenerate, :reingest, :add_permaslug, :set_primary_permaslug, :destroy_permaslug]
+  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :regenerate, :reingest, :set_featured_image, :add_permaslug, :set_primary_permaslug, :destroy_permaslug]
 
   def index
     posts = Post.newest_first.includes(:author)
@@ -119,6 +119,25 @@ class Admin::PostsController < Admin::BaseController
   rescue => e
     Rails.logger.error("[Reingest] Error: #{e.message}\n#{e.backtrace.first(5).join("\n")}")
     redirect_to edit_admin_post_path(@post), alert: "Reingest failed: #{e.message.truncate(100)}"
+  end
+
+  def set_featured_image
+    media = ContentMedia.find(params[:media_id])
+
+    # Attach the media file to the post's featured_image
+    if media.file.attached?
+      @post.featured_image.attach(media.file.blob)
+      # Update structured_content to track which media was selected
+      if @post.structured_content.present?
+        @post.structured_content["featured_media_id"] = media.id
+        @post.save!
+      end
+      redirect_to edit_admin_post_path(@post), notice: "Featured image updated"
+    else
+      redirect_to edit_admin_post_path(@post), alert: "Media file not available"
+    end
+  rescue ActiveRecord::RecordNotFound
+    redirect_to edit_admin_post_path(@post), alert: "Media not found"
   end
 
   def add_permaslug

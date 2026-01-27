@@ -235,6 +235,65 @@ namespace :posts do
     file.close
   end
 
+  desc "Regenerate posts in-place (non-destructive). Usage: posts:regen[2026-01-01]"
+  task :regen, [:since_date] => :environment do |_, args|
+    include GracefulShutdown
+    def kill_file_name; "post_regen"; end
+
+    since_date = args[:since_date] ? Date.parse(args[:since_date]) : Date.new(2026, 1, 1)
+
+    log = ->(msg) { puts "[#{Time.current.strftime('%Y-%m-%d %H:%M:%S')}] [PostRegen] #{msg}"; $stdout.flush }
+
+    # Get posts that were generated from bundles, from the given date onwards
+    posts = Post.where.not(content_bundle_id: nil)
+                .where("created_at >= ?", since_date)
+                .order(created_at: :desc)
+    total = posts.count
+
+    log.call "Found #{total} generated posts since #{since_date} to regenerate"
+    log.call kill_file_instructions
+    log.call ""
+
+    start_time = Time.current
+    success = 0
+    failed = 0
+    errors = []
+
+    posts.find_each.with_index do |post, idx|
+      if should_stop?
+        log.call "Graceful shutdown at #{idx}/#{total}"
+        break
+      end
+
+      elapsed = Time.current - start_time
+      rate = idx > 0 ? elapsed / idx : 0
+      eta = rate > 0 ? ((total - idx) * rate).to_i : 0
+      eta_str = "#{eta / 60}m #{eta % 60}s"
+      pct = (idx.to_f / total * 100).round(1)
+
+      begin
+        old_title = post.title
+        post.regenerate!
+        success += 1
+        log.call "[#{idx + 1}/#{total}] (#{pct}%) ETA: #{eta_str} - #{post.reload.title.truncate(50)}"
+      rescue => e
+        failed += 1
+        errors << { post_id: post.id, title: post.title, error: e.message }
+        log.call "[#{idx + 1}/#{total}] ERROR: #{post.title.truncate(30)} - #{e.message.truncate(50)}"
+      end
+    end
+
+    cleanup_kill_file
+    log.call ""
+    log.call "Done. Success: #{success}, Failed: #{failed}"
+
+    if errors.any?
+      log.call ""
+      log.call "Failed posts:"
+      errors.each { |e| log.call "  - Post #{e[:post_id]}: #{e[:title].truncate(40)} - #{e[:error].truncate(60)}" }
+    end
+  end
+
   desc "Show worthiness stats for content bundles"
   task stats: :environment do
     total = ContentBundle.count

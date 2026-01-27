@@ -1,0 +1,23 @@
+name: no_duplicate_featured_image
+description: |
+  Tests that the featured image is NOT repeated in the body.
+
+  The featured image already appears as the hero image at the top of the post.
+  Using it again inline is redundant and looks unprofessional.
+
+  This eval checks that:
+  1. A featured_media_id is selected
+  2. That same ID does NOT appear in the body as {{media:ID}}
+
+bundle_id: 10001
+fixture_name: bundle_uc_regents_sat
+
+expectations:
+  - type: has_featured_image
+    # Just verify we have one selected
+
+  - type: has_title
+    min_words: 3
+
+  # The key test: featured image should NOT appear in body
+  - type: featured_image_not_in_body

@@ -1,0 +1,56 @@
+name: no_self_reference
+description: |
+  Tests that posts with Garry Tan's tweets do NOT refer to him in third person
+  (since the byline is "Garry Tan") or first person (since these are editorial posts,
+  not personal blogs).
+
+  BAD third person examples:
+  - "Garry Tan said..."
+  - "Garry put it bluntly..."
+  - "Tan argues that..."
+  - "As Garry Tan tweeted..."
+
+  BAD first person examples:
+  - "I tweeted about this..."
+  - "My take is..."
+  - "I've been saying..."
+
+  The Pirate Wires bundle has Garry's tweet as the root, so it's a good test case.
+
+bundle_id: 10024
+fixture_name: bundle_pirate_wires_exodus
+
+cleanup_post: false
+
+expectations:
+  - type: has_title
+    min_words: 3
+
+  # Must NOT refer to Garry in third person
+  - type: body_excludes
+    patterns:
+      - "/Garry Tan said/i"
+      - "/Garry Tan tweeted/i"
+      - "/Garry Tan wrote/i"
+      - "/Garry Tan argues/i"
+      - "/Garry Tan put it/i"
+      - "/Garry Tan noted/i"
+      - "/Garry Tan pointed out/i"
+      - "/Garry put it/i"
+      - "/Tan said/i"
+      - "/Tan argues/i"
+      - "/Tan tweeted/i"
+      - "/As Garry Tan/i"
+      - "/When Garry Tan/i"
+
+  # First-person references that would only be Garry speaking (not article authors)
+  # Generic first-person like "I expected" could be from excerpted article authors
+  - type: body_excludes
+    patterns:
+      - "/\\bI tweeted\\b/i"
+      - "/\\bI wrote on\\b/i"
+      - "/\\bmy tweet\\b/i"
+      - "/\\bmy thread\\b/i"
+      - "/\\bI posted\\b/i"
+      - "/\\bI said on Twitter\\b/i"
+      - "/\\bI said on X\\b/i"

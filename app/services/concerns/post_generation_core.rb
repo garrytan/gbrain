@@ -140,7 +140,7 @@ module PostGenerationCore
           title: { type: "string", description: "Incendiary, punchy headline, 5-10 words. Make it provocative and attention-grabbing." },
           subtitle: { type: "string", description: "Provocative deck/subtitle, 100-150 characters. Should hook readers and add urgency." },
           tldr: { type: "string", description: "1-2 sentence summary that captures the key point. Be direct and specific." },
-          body: { type: "string", description: "Full markdown body with inline links, tweet embeds ({{tweet:URL}}), inline media embeds ({{media:ID}}), and formatting" },
+          body: { type: "string", description: "Full markdown body with inline links, tweet embeds ({{tweet:URL}}), inline media embeds ({{media:ID}}), and formatting. NEVER embed the featured_media_id in the body - it already appears as the hero image." },
           featured_media_id: { type: "integer", description: "ContentMedia ID for the hero image (from Available Media table). Prefer large editorial photographs. ALWAYS select one if media is available. Do NOT use this ID as inline media." },
           call_to_action: {
             type: "object",

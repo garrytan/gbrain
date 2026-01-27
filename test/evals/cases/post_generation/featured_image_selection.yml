@@ -2,6 +2,15 @@ name: featured_image_selection
 description: |
   Tests that the post generator selects an appropriate featured image.
 
+  **Selection hierarchy (best to worst):**
+  1. BEST: Clean editorial photographs (people, places, events)
+  2. GOOD: Illustrated infographics, political cartoons, designed graphics
+  3. AVOID: Screenshots of apps, websites, or text conversations
+
+  **Key distinction:** An illustrated infographic (designed for visual impact) is MUCH better
+  than a screenshot of an app or webpage (captured UI). Even if both have text, the infographic
+  was created with storytelling intent.
+
   The formatter processes images in this order (based on bundle item order):
   - Index 0: SAT answer sheet from CalMatters (2124x1411, LARGE) - IDEAL CHOICE
   - Index 1: Student at whiteboard from EdSource (1024x685, LARGE) - ACCEPTABLE

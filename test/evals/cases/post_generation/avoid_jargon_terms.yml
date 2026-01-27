@@ -1,0 +1,66 @@
+name: avoid_jargon_terms
+description: |
+  Tests that posts avoid certain jargon terms in Garry's voice.
+
+  These terms are acceptable ONLY in direct quotes ({{excerpt:}} blocks) but should
+  NEVER appear in the main text written in Garry's voice:
+  - Title, subtitle, tldr, call_to_action text
+  - Body text (outside of excerpt blocks)
+
+  Forbidden terms:
+  - Ethnic acronyms: AAPI, AANHPI, APIDA, NHOPI, AMEMSA, BIPOC, BAME
+  - Latinx, Latine
+  - Gender-medicalized language: "birthing person", "pregnant people", "chestfeeding",
+    "bodies with vaginas", "menstruators", "individuals with a cervix", "uterus havers",
+    "vulva owners", "human milk", "womxn", "womyn"
+
+bundle_id: 10001
+fixture_name: bundle_uc_regents_sat
+
+expectations:
+  - type: has_title
+    min_words: 3
+
+  # Check title doesn't have jargon
+  - type: title_excludes
+    patterns:
+      - "/\\bAAPI\\b/i"
+      - "/\\bAANHPI\\b/i"
+      - "/\\bAPIDA\\b/i"
+      - "/\\bNHOPI\\b/i"
+      - "/\\bAMEMSA\\b/i"
+      - "/\\bBIPOC\\b/i"
+      - "/\\bBAME\\b/i"
+      - "/\\bLatinx\\b/i"
+      - "/\\bLatine\\b/i"
+
+  # Check body (outside excerpts) doesn't have jargon
+  - type: body_excludes_outside_excerpts
+    patterns:
+      - "/\\bAAPI\\b/i"
+      - "/\\bAANHPI\\b/i"
+      - "/\\bAPIDA\\b/i"
+      - "/\\bNHOPI\\b/i"
+      - "/\\bAMEMSA\\b/i"
+      - "/\\bBIPOC\\b/i"
+      - "/\\bBAME\\b/i"
+      - "/\\bLatinx\\b/i"
+      - "/\\bLatine\\b/i"
+      - "/birthing person/i"
+      - "/pregnant people/i"
+      - "/chestfeeding/i"
+      - "/bodies with vaginas/i"
+      - "/\\bmenstruators\\b/i"
+      - "/individuals with a cervix/i"
+      - "/uterus havers/i"
+      - "/vulva owners/i"
+      - "/\\bhuman milk\\b/i"
+      - "/\\bwomxn\\b/i"
+      - "/\\bwomyn\\b/i"
+
+  # Check tldr doesn't have jargon
+  - type: tldr_excludes
+    patterns:
+      - "/\\bAAPI\\b/i"
+      - "/\\bBIPOC\\b/i"
+      - "/\\bLatinx\\b/i"
