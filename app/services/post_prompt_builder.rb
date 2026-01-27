@@ -145,6 +145,14 @@ class PostPromptBuilder
       - You MUST include at least 2 inline citations if article content was provided
       - NEVER cite sources whose content is NOT in "Linked Article Content"
 
+      **CITING RELATED CONTEXT (MANDATORY):**
+      When you use statistics, quotes, or claims from the "Related Context" section in Research Context:
+      - You MUST include an inline link to the source URL provided
+      - Format: `According to [David Friedberg](https://x.com/friedberg/...), 80-90% of billionaires...`
+      - Or: `[The SF Standard reports](https://sfstandard.com/...) that UC Berkeley economist Moretti expects...`
+      - NEVER use a statistic or quote from Related Context without linking to its source
+      - This applies to third-party sources, expert quotes, polls, and specific numbers
+
       **EXAMPLES OF GOOD CITATIONS:**
       - `[The Chronicle reports](https://sfchronicle.com/...) that Kim launched her campaign with Bernie Sanders' endorsement`
       - `According to [the article](https://...), her three policy proposals include a state insurance option`

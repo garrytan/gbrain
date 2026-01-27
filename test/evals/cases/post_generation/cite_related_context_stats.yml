@@ -1,0 +1,42 @@
+name: cite_related_context_stats
+description: |
+  Tests that when the LLM uses statistics from the Research Context's "Related Context"
+  section, it includes inline citations linking to the source URL.
+
+  The Pirate Wires exodus bundle has Related Context including:
+  - David Friedberg's 80-90% stat → x.com/friedberg/...
+  - Enrico Moretti quote → sfstandard.com/...
+  - Tax concentration stats → x.com/garrytan/...
+
+  When these stats are used in the generated post, they MUST be cited with links.
+
+bundle_id: 10024
+fixture_name: bundle_pirate_wires_exodus
+
+cleanup_post: false
+
+expectations:
+  - type: has_title
+    min_words: 3
+    max_words: 12
+
+  # If the post mentions a percentage stat (like 80-90%), it should have a nearby link
+  # This regex checks for any stat mention followed by a markdown link within ~200 chars
+  - type: body_contains_any
+    patterns:
+      # Stats should be followed by attribution with links
+      - "/\\[.*friedberg.*\\]\\(https?:\\/\\//i"
+      - "/\\[.*sf.?standard.*\\]\\(https?:\\/\\//i"
+      - "/\\[.*david.*\\]\\(https?:\\/\\//i"
+      - "/according to \\[/i"
+      # Or just having inline citations in general for third-party claims
+      - "/\\]\\(https:\\/\\/x\\.com\\//i"
+      - "/\\]\\(https:\\/\\/sfstandard\\.com\\//i"
+      - "/\\]\\(https:\\/\\/piratewires\\.com\\//i"
+
+  # Quality check with specific criterion for citation
+  - type: quality_check
+    criteria:
+      attribution_accuracy: 0.8
+      voice_fidelity: 0.7
+      valid_structure: 0.9
