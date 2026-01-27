@@ -642,9 +642,12 @@ end
 |------|-----------|-------------|
 | `x:debug[DATE]` | since_date | Full pipeline from date to today |
 | `x:debug[DATE,DATE]` | since_date, until_date | Full pipeline for date range |
-| `x:fetch[DATE]` | since_date | Fetch tweets only (no classify/ingest) |
+| `x:fetch[DATE]` | since_date | Fetch tweets only (Stage 1) |
+| `x:classify` | none | Classify pending tweets only (Stage 2) |
+| `x:ingest[DATE,DATE]` | since_date, until_date | Ingest tweets only (Stage 3) |
+| `x:transcribe[DATE,DATE]` | since_date, until_date | Transcribe videos only (Stage 3.5) |
+| `x:generate[DATE,DATE]` | since_date, until_date | Generate posts only (Stage 4) |
 | `x:reeval_worthiness[DATE]` | before_date | Re-evaluate worthiness for bundles before date |
-| `x:classify` | none | Classify pending tweets only |
 | `x:reclassify` | none | Clear and re-classify ALL tweets |
 | `x:cron` | none | Incremental sync (what hourly job runs) |
 | `x:stats` | none | Show XPost stats (worthy/unclear/not_worthy) |
@@ -654,8 +657,9 @@ end
 **Transcription Rake Tasks:**
 | Task | Description |
 |------|-------------|
+| `transcription:check` | Verify ffmpeg installation and test audio extraction |
 | `transcription:stats` | Show video count and cost estimate |
-| `transcription:all` | Batch transcribe all videos |
+| `transcription:all` | Batch transcribe all videos (logs to log/transcription.log) |
 | `transcription:one[ID]` | Transcribe single video by ContentMedia ID |
 | `transcription:list` | Show recent transcribed videos |
 
