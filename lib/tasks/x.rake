@@ -427,7 +427,13 @@ namespace :x do
     log.call "-" * 50
 
     # should_ingest = worthy (true) OR unclear (nil) - excludes only not_worthy (false)
-    to_ingest = XPost.should_ingest.where(content_bundle_id: nil).where(x_account: account).recent_first
+    # Filter by date range to only ingest tweets within the specified window
+    to_ingest = XPost.should_ingest
+      .where(content_bundle_id: nil)
+      .where(x_account: account)
+      .where("tweeted_at >= ?", since_date.beginning_of_day)
+      .where("tweeted_at <= ?", until_date.end_of_day)
+      .recent_first
     to_ingest_count = to_ingest.count
 
     if to_ingest_count == 0

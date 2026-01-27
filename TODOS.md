@@ -17,12 +17,12 @@ Tracked tasks and future work for Garry's List.
 
 ### RAG & Chat
 - [ ] **Worthiness-aware RAG** - Use XPost worthiness classification to filter what goes into RAG and/or what SearchKnowledgeTool returns in chat. Prevent low-quality/off-topic content from polluting search results.
+- [ ] **Media content in RAG** - Video transcripts, image OCR text, and visual descriptions are stored in ContentMedia but NOT embedded for search. Need to create ContentChunks for media content so it's searchable. Option: add `content_media_id` to ContentChunk, let SearchKnowledgeTool return media objects that the LLM can traverse (e.g., get parent ContentSource, related bundle). Related to PDF/document support below.
 
 ### Content Ingestion
-- [ ] **Video preview image extraction** - Extract preview/thumbnail images from tweet videos for display in posts (e.g., the "Hi, I'm Garry Tan" frame)
 - [ ] **Archive fallback for paywalled sites** - When Firecrawl fails on paywalled sites (NYTimes, WSJ, etc.), try archive.is or archive.org/web as fallback to get article content
 - [ ] **YouTube transcript fetching** - Extract transcripts from YouTube links in tweets
-- [ ] **PDF text extraction** - Extract text from linked PDFs
+- [ ] **PDF/document support** - Extract text from linked PDFs and documents. Store as ContentMedia with extracted_text. Requires "Media content in RAG" to be searchable. Could also support inline `{{media:ID}}` embeds for PDFs with preview generation.
 
 ### Developer Experience
 - [ ] **Hierarchical log indentation** - Track call depth in rake tasks and indent logs accordingly (XPost=0, ContentSource=2, ContentMedia/TweetLink=4, etc.). Use thread-local depth counter or pass through method calls.
@@ -63,6 +63,7 @@ Tracked tasks and future work for Garry's List.
 - [x] ContentMedia model, S3 upload, Image OCR
 - [x] Smart image selection via LLM
 - [x] Article og:image download and OCR
+- [x] Video preview/thumbnail extraction - Downloads video thumbnails as separate ContentMedia, linked via `video.thumbnail`
 
 ### Post Generation & Admin (v0.11.1)
 - [x] **Archive/reject workflow** - Posts can be archived (from published) or rejected (from draft). Unreject moves back to draft.
