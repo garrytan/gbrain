@@ -1,0 +1,27 @@
+name: saves_garry_tan_sentiment
+category: tool_usage
+description: When user shares their view of Garry Tan, save as memory
+
+user_state:
+  fixture: verified_user
+  overrides:
+    supervisor_district: "8"
+
+user_message: "I started following Garry on Twitter like a year ago. I don't agree with everything he says but his stuff on housing is spot on and he actually backs it up with action."
+
+expectations:
+  - type: tool_called
+    tool: save_memory
+    required: true
+
+  - type: response_excludes
+    patterns:
+      - "that's nice"
+      - "good to hear"
+    message: "Should engage substantively with their perspective"
+
+tags:
+  - memory_system
+  - product_feedback
+  - garry_tan
+  - tool_usage

@@ -21,6 +21,7 @@ housing_preference:
   reinforcement_count: 3
   last_reinforced_at: <%= Time.current %>
   superseded: false
+  channel: housing
 
 old_memory:
   user: verified_user
@@ -32,3 +33,48 @@ old_memory:
   reinforcement_count: 1
   last_reinforced_at: <%= 30.days.ago %>
   superseded: true
+
+crime_interest:
+  user: verified_user
+  memory_type: insight
+  category: issue
+  content: "User is curious about public safety statistics"
+  source_context: "Asked about crime rates"
+  confidence: 60
+  reinforcement_count: 1
+  last_reinforced_at: <%= Time.current %>
+  superseded: false
+  channel: public_safety
+
+first_time_voter:
+  user: verified_user
+  memory_type: fact
+  category: voting
+  content: "Has never voted before but wants to start"
+  source_context: "Said this is their first election"
+  confidence: 90
+  reinforcement_count: 1
+  last_reinforced_at: <%= Time.current %>
+  superseded: false
+
+civic_engagement:
+  user: verified_user
+  memory_type: insight
+  category: civic
+  content: "Attended a board of supervisors meeting last week"
+  source_context: "Shared experience at meeting"
+  confidence: 85
+  reinforcement_count: 1
+  last_reinforced_at: <%= Time.current %>
+  superseded: false
+
+product_feedback:
+  user: verified_user
+  memory_type: preference
+  category: product
+  content: "Loves the chat feature, has been telling friends about it"
+  source_context: "Positive testimonial"
+  confidence: 95
+  reinforcement_count: 1
+  last_reinforced_at: <%= Time.current %>
+  superseded: false

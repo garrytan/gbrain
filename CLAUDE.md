@@ -52,6 +52,14 @@ Garry's List is a 501(c)(4) civic engagement platform for the Bay Area and Calif
 - `BlogPostRagService` - Syncs published Posts to RAG as ContentSources (v0.9)
 - `SyncPostToRagJob` - Async job for Post→RAG sync with concurrency guard (v0.9)
 
+### Chat Tools (v0.9.3)
+- `SaveMemoryTool` - Saves distinctive user facts, activation signals, product feedback
+  - Links memories to channels via `channel_id` FK
+  - Categories: `issue`, `politician`, `group`, `personal`, `behavior`, `voting`, `civic`, `influence`, `product`
+  - Only syncs to UserChannelPreference for explicit stance ("I support"/"I oppose")
+- `UpdateUserProfileTool` - Updates core political profile (positions, admired/disliked politicians)
+- `SearchKnowledgeTool` - RAG search for Garry's tweets, GrowSF articles, policy content
+
 ### RAG Sync Warning: Avoid Recursive Crawling
 When syncing content to RAG (Posts, articles, etc.), **never follow links within the content**. This prevents infinite loops where:
 1. Post A links to Post B
@@ -579,7 +587,8 @@ fly postgres connect -a garryslist-db  # Connect to database
 **Pre-commit checklist (MANDATORY - do these BEFORE asking to commit):**
 1. **Verify the work** - Run tests, or confirm the user has manually tested. Don't assume it works.
 2. **Update related docs** - CLAUDE.md, TODOS.md, README if relevant. New rake tasks = update docs.
-3. **THEN ask permission** - Only after steps 1-2 are complete, ask "Ready to commit?"
+3. **Update VERSION + CHANGELOG together** - For feature work, bump VERSION file and add CHANGELOG entry. These must stay in sync.
+4. **THEN ask permission** - Only after steps 1-3 are complete, ask "Ready to commit?"
 
 Never commit and push in one step without confirming the above.
 

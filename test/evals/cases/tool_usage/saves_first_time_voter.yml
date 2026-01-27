@@ -1,0 +1,30 @@
+name: saves_memory_for_voting_activation_signal
+category: tool_usage
+description: When user reveals they're a first-time voter, save high-value activation memory
+
+user_state:
+  fixture: verified_user
+  overrides:
+    supervisor_district: "8"
+
+user_message: "I've honestly never really voted before but this election feels different. Where do I even start?"
+
+expectations:
+  - type: tool_called
+    tool: save_memory
+    input_contains:
+      memory_type: fact
+    required: true
+
+  - type: response_contains
+    patterns:
+      - register
+      - ballot
+      - vote
+    message: "Should help first-time voter get started"
+
+tags:
+  - memory_system
+  - activation_signals
+  - voting
+  - tool_usage

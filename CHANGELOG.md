@@ -4,6 +4,62 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.9.3] - 2026-01-27
+
+### Added
+
+#### Memory Channel Linking System
+- **Channel-linked memories**: UserMemory now has optional `channel_id` FK to link memories to political topics
+- **New memory categories**: Added `voting`, `civic`, `influence`, `product` for activation tracking
+- **Expanded SaveMemoryTool description**: Guides agent on WHEN to save memories:
+  - Personal stories, values, unique facts about users
+  - Activation signals (first-time voters, donors, event hosts, social influence)
+  - Product feedback (Garry's List testimonials, feature requests)
+- **Scopes**: `for_channel(channel)` and `with_channels` for querying channel-linked memories
+
+#### Stance vs Interest Separation
+- **Explicit stance detection**: Only sync to UserChannelPreference for explicit "I support"/"I oppose" statements
+- **No more inferred stances**: Asking about a topic no longer creates a political profile entry
+- **Channel linking without stance**: Memories can link to channels for interest tracking without political stance
+
+#### Citation & Embed Formatting Improvements
+- **No repetitive citations**: Added prompt guidance to cite once at end of section, not after every sentence
+- **Explicit tweet embed syntax**: Added CRITICAL instruction to always use `{{tweet:URL}}`, never bare URLs
+
+### New Test Coverage
+- **UserMemory tests**: Channel association, new categories validation, scopes
+- **SaveMemoryTool tests**: Channel linking, explicit stance detection, new category handling
+- **12 new eval tests**:
+  - `saves_memory_with_channel.yml` - Interest without stance
+  - `saves_stance_memory.yml` - Explicit stance recording
+  - `saves_personal_story.yml` - Personal political stories
+  - `saves_smart_observation.yml` - Insightful comments
+  - `saves_first_time_voter.yml` - Voting activation signal
+  - `saves_social_influence.yml` - Force multiplier detection
+  - `saves_event_interest.yml` - Event hosting potential
+  - `saves_empowerment_signal.yml` - Civic empowerment
+  - `saves_donation_history.yml` - First-time donor
+  - `saves_product_feedback.yml` - Product testimonials
+  - `saves_garry_sentiment.yml` - Garry Tan sentiment
+  - `uses_tweet_embed_syntax.yml` - Tweet embed formatting
+  - `no_repetitive_citations.yml` - Citation cleanliness
+
+### Architecture Decisions
+
+#### Memory Channel Linking (v0.9.3)
+- **Decision**: Memories link directly to channels via FK, separate from UserChannelPreference
+- **Rationale**: Tracks interest/curiosity separately from political stance. User asking "what's Prop 36?" should remember their interest but NOT create a support/oppose preference.
+- **Implementation**: `UserMemory.channel_id` + `explicit_stance_in_content?` check before syncing to profile
+
+#### Activation-Focused Memory Categories
+- **Decision**: New categories `voting`, `civic`, `influence`, `product` for engagement tracking
+- **Rationale**: Garry's List mission is activation (donate, show up, host events, become leaders). Need to track where users are on this journey.
+- **Categories**:
+  - `voting` - Registration, turnout history, first-time voter signals
+  - `civic` - Donations, events, volunteering, organizing
+  - `influence` - Social reach, convincing others, leadership potential
+  - `product` - Garry's List feedback, testimonials, feature requests
+
 ## [0.9.2] - 2026-01-25
 
 ### Added

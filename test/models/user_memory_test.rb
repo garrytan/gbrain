@@ -10,6 +10,33 @@ class UserMemoryTest < ActiveSupport::TestCase
     assert_respond_to @memory, :user
   end
 
+  test "belongs to channel optionally" do
+    assert_respond_to @memory, :channel
+
+    # Memory with channel
+    housing_memory = user_memories(:housing_preference)
+    assert_equal channels(:housing), housing_memory.channel
+
+    # Memory without channel
+    assert_nil @memory.channel
+  end
+
+  test "for_channel scope returns memories linked to channel" do
+    housing_channel = channels(:housing)
+    housing_memories = UserMemory.for_channel(housing_channel)
+
+    assert housing_memories.include?(user_memories(:housing_preference))
+    assert_not housing_memories.include?(user_memories(:lurie_opinion))
+  end
+
+  test "with_channels scope returns only memories with channel links" do
+    memories_with_channels = @user.memories.with_channels
+
+    assert memories_with_channels.include?(user_memories(:housing_preference))
+    assert memories_with_channels.include?(user_memories(:crime_interest))
+    assert_not memories_with_channels.include?(user_memories(:lurie_opinion))
+  end
+
   test "validates memory_type presence" do
     memory = UserMemory.new(user: @user, content: "test")
     assert_not memory.valid?
@@ -20,6 +47,24 @@ class UserMemoryTest < ActiveSupport::TestCase
     memory = UserMemory.new(user: @user, content: "test", memory_type: "invalid")
     assert_not memory.valid?
     assert_includes memory.errors[:memory_type], "is not included in the list"
+  end
+
+  test "validates category inclusion for new categories" do
+    # Test new categories are valid
+    %w[voting civic influence product].each do |category|
+      memory = UserMemory.new(user: @user, memory_type: "fact", content: "test", category: category)
+      assert memory.valid?, "Category '#{category}' should be valid"
+    end
+
+    # Test old categories still valid
+    %w[issue politician group personal behavior].each do |category|
+      memory = UserMemory.new(user: @user, memory_type: "fact", content: "test", category: category)
+      assert memory.valid?, "Category '#{category}' should be valid"
+    end
+
+    # Test invalid category
+    memory = UserMemory.new(user: @user, memory_type: "fact", content: "test", category: "invalid_category")
+    assert_not memory.valid?
   end
 
   test "validates content presence" do

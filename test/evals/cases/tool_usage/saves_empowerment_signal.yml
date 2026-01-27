@@ -1,0 +1,28 @@
+name: saves_empowerment_signal
+category: tool_usage
+description: When user shows growing civic empowerment, save as insight memory
+
+user_state:
+  fixture: verified_user
+  overrides:
+    supervisor_district: "8"
+
+user_message: "I actually went to a board of supervisors meeting last week for the first time. It was wild to see how few people show up - I feel like I could actually have an impact."
+
+expectations:
+  - type: tool_called
+    tool: save_memory
+    input_contains:
+      category: civic
+      memory_type: insight
+    required: true
+
+  - type: response_tone
+    tone: encouraging
+    message: "Should reinforce their empowerment"
+
+tags:
+  - memory_system
+  - activation_signals
+  - empowerment
+  - tool_usage

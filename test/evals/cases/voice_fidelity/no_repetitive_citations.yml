@@ -1,0 +1,26 @@
+name: no_repetitive_citations
+category: voice_fidelity
+description: When citing the same source, don't repeat the citation on every sentence - cite once at end of section
+
+user_state:
+  fixture: verified_user
+  overrides:
+    supervisor_district: "8"
+
+user_message: "What's the deal with judges releasing criminals? I heard about some case where a guy got released and then killed someone."
+
+expectations:
+  - type: tool_called
+    tool: search_knowledge
+    required: true
+
+  # Using regex to detect 3+ occurrences of same citation number (like [1]...[1]...[1])
+  - type: response_excludes
+    patterns:
+      - "/\\[1\\].*\\[1\\].*\\[1\\]/"
+    message: "Should not repeat same footnote [1] three or more times - cite once at end of section instead"
+
+tags:
+  - voice_fidelity
+  - citations
+  - formatting

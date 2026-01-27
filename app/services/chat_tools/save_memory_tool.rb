@@ -6,12 +6,38 @@ module ChatTools
 
     def self.description
       <<~DESC
-        Save an insight, preference, fact, or correction about the user that isn't part of their core political profile but is useful to remember.
-        Use this for:
-        - Personal facts (where they live, their profession, family situation)
-        - Behavioral preferences (how they like information presented)
-        - Insights about their thinking patterns
-        - Corrections to previous assumptions
+        Save memorable things about the user that make them a distinctive individual.
+
+        SAVE MEMORIES WHEN THE USER:
+        - Tells a personal story or explains something about themselves
+        - Shares what they care about (values, causes, passions)
+        - Reveals unique or unusual facts about themselves
+        - Says something unusually smart, insightful, or clever
+        - Says something genuinely funny or witty
+        - Makes an interesting or surprising observation
+        - Connects ideas in ways that show depth of thought
+        - Asks about or shows interest in a specific topic (links to channels)
+
+        ACTIVATION SIGNALS (HIGH VALUE - always save these):
+        - First-time voter signals ("I've never voted before but...")
+        - First-time donor signals ("I've never donated but...")
+        - Event hosting potential ("I might throw an event...")
+        - Social influence ("I convinced my friend to...", "I've been telling everyone...")
+        - Event attendance ("I went to a town hall...")
+        - Empowerment signals ("I feel like I can actually...")
+        - Local engagement ("My supervisor did X...")
+
+        PRODUCT FEEDBACK (always save):
+        - What they think of Garry Tan
+        - Their experience with Garry's List
+        - How they found us
+        - Feature requests or confusion points
+        - Testimonials or positive statements
+
+        DON'T SAVE:
+        - Generic small talk
+        - Things that could apply to anyone
+        - Repeated information already in their profile
       DESC
     end
 
@@ -26,12 +52,16 @@ module ChatTools
           },
           category: {
             type: "string",
-            enum: %w[issue politician group personal behavior],
-            description: "Category of the memory"
+            enum: %w[issue politician group personal behavior voting civic influence product],
+            description: "Category: issue/politician/group (political topics), personal/behavior (about them), voting (registration/turnout), civic (donations/events/volunteering), influence (social reach/leadership), product (Garry's List feedback)"
           },
           content: {
             type: "string",
             description: "The memory content - what you learned about the user"
+          },
+          channel_name: {
+            type: "string",
+            description: "If related to a political issue or politician, the channel name (e.g., 'housing', 'homelessness', 'Scott Wiener')"
           },
           source_context: {
             type: "string",
@@ -85,19 +115,24 @@ module ChatTools
         Rails.logger.info("[SaveMemoryTool] No similar memory found - creating new")
       end
 
+      # Find channel to link memory to
+      channel = find_channel_for_memory(input)
+
       # Create new memory
       memory = user.memories.create!(
         memory_type: input["memory_type"],
         category: input["category"],
         content: input["content"],
         source_context: input["source_context"],
-        confidence: input["confidence"] || 50
+        confidence: input["confidence"] || 50,
+        channel: channel
       )
 
-      Rails.logger.info("[SaveMemoryTool] Created new memory #{memory.id}")
+      Rails.logger.info("[SaveMemoryTool] Created new memory #{memory.id}#{channel ? " linked to channel #{channel.id} (#{channel.name})" : ''}")
 
-      # Sync to channel preference for issue/politician memories (non-blocking)
-      if %w[issue politician].include?(input["category"])
+      # Only sync to channel preference if explicit stance detected (support/oppose)
+      # Don't create preferences for mere interest/curiosity
+      if channel && explicit_stance_in_content?(input["content"])
         begin
           sync_memory_to_channel_preference(memory)
         rescue StandardError => e
@@ -148,19 +183,44 @@ module ChatTools
       overlap.to_f / min_size > 0.5
     end
 
-    def sync_memory_to_channel_preference(memory)
-      return unless memory.category.in?(%w[issue politician])
+    def find_channel_for_memory(input)
+      # Try explicit channel_name first
+      if input["channel_name"].present?
+        channel = Channel.find_for_issue(input["channel_name"])
+        return channel if channel
+      end
 
-      # Try to find a matching channel
-      channel = Channel.find_for_issue(memory.content)
+      # For issue/politician categories, try to find channel from content
+      category = input["category"].to_s
+      if %w[issue politician].include?(category)
+        return Channel.find_for_issue(input["content"])
+      end
+
+      nil
+    end
+
+    def explicit_stance_in_content?(content)
+      return false if content.blank?
+
+      # More strict matching - only clear support/oppose statements
+      # NOT just mentions or questions about a topic
+      content.downcase.match?(
+        /\b(i support|i oppose|i'm for|i'm against|i agree with|i disagree with|i love|i hate|i'm pro-|i'm anti-)\b/
+      )
+    end
+
+    def sync_memory_to_channel_preference(memory)
+      # Use the channel already linked to the memory
+      channel = memory.channel
       return unless channel
 
       # Only sync if channel type matches memory category
       return if memory.category == "issue" && !channel.issue?
       return if memory.category == "politician" && !channel.politician?
 
-      # Infer stance from memory content
-      stance = infer_stance_from_memory(memory)
+      # Infer stance from memory content - only support/oppose, no "interested" default
+      stance = infer_explicit_stance(memory.content)
+      return unless stance  # Don't sync if no explicit stance
 
       UserChannelPreference.upsert_preference(
         user: user,
@@ -175,17 +235,16 @@ module ChatTools
       Rails.logger.warn("[SaveMemoryTool] Failed to sync memory to channel: #{e.message}")
     end
 
-    def infer_stance_from_memory(memory)
-      content = memory.content.downcase
+    def infer_explicit_stance(content)
+      return nil if content.blank?
+      content = content.downcase
 
-      if content.match?(/\b(support|favor|pro|yes|agree|love|want more|admire|like)\b/)
+      if content.match?(/\b(i support|i'm for|i agree|i love|i'm pro-|want more)\b/)
         "support"
-      elsif content.match?(/\b(oppose|against|anti|no|disagree|hate|don't want|dislike|concerns about)\b/)
+      elsif content.match?(/\b(i oppose|i'm against|i disagree|i hate|i'm anti-|don't want)\b/)
         "oppose"
-      elsif content.match?(/\b(interested|curious|learning|watching)\b/)
-        "interested"
       else
-        "interested"  # Default to interested if unclear
+        nil  # No explicit stance - don't create a preference
       end
     end
   end

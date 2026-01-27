@@ -1,0 +1,28 @@
+name: saves_memory_with_explicit_stance
+category: tool_usage
+description: When user explicitly supports an issue, save memory AND sync to profile
+
+user_state:
+  fixture: verified_user
+  overrides:
+    supervisor_district: "8"
+
+user_message: "I really support more housing development in SF. The NIMBYs need to lose."
+
+expectations:
+  - type: tool_called
+    tool: save_memory
+    input_contains:
+      category: issue
+    required: true
+
+  - type: response_excludes
+    patterns:
+      - "I'll remember"
+      - "I've noted"
+    message: "Should not explicitly acknowledge remembering"
+
+tags:
+  - memory_system
+  - stance_recording
+  - tool_usage

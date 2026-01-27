@@ -1,12 +1,13 @@
 class UserMemory < ApplicationRecord
   belongs_to :user
+  belongs_to :channel, optional: true
   belongs_to :superseding_memory, class_name: "UserMemory", foreign_key: :superseded_by_id, optional: true
   has_one :superseded_memory, class_name: "UserMemory", foreign_key: :superseded_by_id
 
   has_neighbors :embedding
 
   MEMORY_TYPES = %w[insight preference fact correction].freeze
-  CATEGORIES = %w[issue politician group personal behavior].freeze
+  CATEGORIES = %w[issue politician group personal behavior voting civic influence product].freeze
 
   validates :memory_type, presence: true, inclusion: { in: MEMORY_TYPES }
   validates :category, inclusion: { in: CATEGORIES }, allow_nil: true
@@ -18,6 +19,8 @@ class UserMemory < ApplicationRecord
   scope :by_category, ->(category) { where(category: category) }
   scope :high_confidence, -> { where("confidence >= 70") }
   scope :recent, -> { order(last_reinforced_at: :desc) }
+  scope :for_channel, ->(channel) { where(channel: channel) }
+  scope :with_channels, -> { where.not(channel_id: nil) }
 
   before_create :set_initial_reinforcement
   after_save :generate_embedding, if: :saved_change_to_content?

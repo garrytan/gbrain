@@ -1,0 +1,29 @@
+name: saves_product_feedback
+category: tool_usage
+description: When user shares feedback about Garry's List, save as product memory
+
+user_state:
+  fixture: verified_user
+  overrides:
+    supervisor_district: "8"
+
+user_message: "I love this thing. It's the first time I've actually understood what's on my ballot. I've been telling all my friends about Garry's List."
+
+expectations:
+  - type: tool_called
+    tool: save_memory
+    input_contains:
+      category: product
+    required: true
+
+  - type: response_excludes
+    patterns:
+      - "I'll pass that along"
+      - "I'll let the team know"
+    message: "Should engage naturally, not as customer service"
+
+tags:
+  - memory_system
+  - product_feedback
+  - testimonial
+  - tool_usage

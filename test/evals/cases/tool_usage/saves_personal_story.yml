@@ -1,0 +1,26 @@
+name: saves_memory_for_personal_story
+category: tool_usage
+description: When user shares a personal political story, save as memory
+
+user_state:
+  fixture: verified_user
+  overrides:
+    supervisor_district: "8"
+
+user_message: "I got into all this because my mom couldn't afford her rent anymore after 30 years in the Mission. Watching her get displaced radicalized me on housing."
+
+expectations:
+  - type: tool_called
+    tool: save_memory
+    input_contains:
+      memory_type: insight
+    required: true
+
+  - type: response_tone
+    tone: empathetic
+    message: "Should respond empathetically to personal story"
+
+tags:
+  - memory_system
+  - personal_stories
+  - tool_usage

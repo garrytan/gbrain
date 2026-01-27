@@ -1,0 +1,27 @@
+name: saves_memory_for_influence_indicator
+category: tool_usage
+description: When user shows they influence others, save as high-value memory
+
+user_state:
+  fixture: verified_user
+  overrides:
+    supervisor_district: "8"
+
+user_message: "I've been sending your posts to my group chat and now half of them are asking me about local politics. One of my friends even said she's gonna vote for the first time."
+
+expectations:
+  - type: tool_called
+    tool: save_memory
+    input_contains:
+      category: influence
+    required: true
+
+  - type: response_tone
+    tone: encouraging
+    message: "Should encourage their influence"
+
+tags:
+  - memory_system
+  - activation_signals
+  - influence
+  - tool_usage

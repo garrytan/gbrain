@@ -656,6 +656,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_27_183948) do
 
   create_table "user_memories", force: :cascade do |t|
     t.string "category"
+    t.bigint "channel_id"
     t.integer "confidence", default: 50
     t.text "content", null: false
     t.datetime "created_at", null: false
@@ -668,8 +669,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_27_183948) do
     t.bigint "superseded_by_id"
     t.datetime "updated_at", null: false
     t.bigint "user_id", null: false
+    t.index ["channel_id"], name: "index_user_memories_on_channel_id"
     t.index ["embedding"], name: "index_user_memories_on_embedding", opclass: :vector_cosine_ops, using: :hnsw
     t.index ["user_id", "category"], name: "index_user_memories_on_user_id_and_category"
+    t.index ["user_id", "channel_id"], name: "index_user_memories_on_user_id_and_channel_id"
     t.index ["user_id", "memory_type"], name: "index_user_memories_on_user_id_and_memory_type"
     t.index ["user_id", "superseded"], name: "index_user_memories_on_user_id_and_superseded"
     t.index ["user_id"], name: "index_user_memories_on_user_id"
@@ -851,6 +854,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_27_183948) do
   add_foreign_key "tweet_links", "x_accounts"
   add_foreign_key "user_channel_preferences", "channels"
   add_foreign_key "user_channel_preferences", "users"
+  add_foreign_key "user_memories", "channels"
   add_foreign_key "user_memories", "users"
   add_foreign_key "user_organization_matches", "organizations"
   add_foreign_key "user_organization_matches", "users"

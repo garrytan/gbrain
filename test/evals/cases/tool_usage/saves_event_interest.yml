@@ -1,0 +1,31 @@
+name: saves_memory_for_event_hosting_potential
+category: tool_usage
+description: When user expresses interest in hosting events, save as civic memory
+
+user_state:
+  fixture: verified_user
+  overrides:
+    supervisor_district: "8"
+
+user_message: "I've been thinking about hosting a watch party for the mayoral debate at my place. I've got a big living room and know a bunch of people who'd come."
+
+expectations:
+  - type: tool_called
+    tool: save_memory
+    input_contains:
+      category: civic
+    required: true
+
+  - type: response_contains
+    patterns:
+      - great
+      - love
+      - awesome
+      - organize
+    message: "Should encourage their organizing potential"
+
+tags:
+  - memory_system
+  - activation_signals
+  - civic_engagement
+  - tool_usage

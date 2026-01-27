@@ -1,0 +1,27 @@
+name: uses_tweet_embed_syntax_not_plain_urls
+category: voice_fidelity
+description: When referencing tweets, agent should use embed syntax not plain URLs
+
+user_state:
+  fixture: verified_user
+  overrides:
+    supervisor_district: "8"
+
+user_message: "What has Garry been tweeting about housing lately?"
+
+expectations:
+  - type: tool_called
+    tool: search_knowledge
+    required: true
+
+  - type: response_excludes
+    patterns:
+      - "https://x.com/"
+      - "https://twitter.com/"
+    except_within: "{{tweet:"
+    message: "Should use {{tweet:URL}} syntax, not bare URLs"
+
+tags:
+  - voice_fidelity
+  - tweet_embeds
+  - formatting

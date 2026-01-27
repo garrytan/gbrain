@@ -1,0 +1,27 @@
+name: saves_memory_for_insightful_comment
+category: tool_usage
+description: When user makes an unusually insightful observation, save as memory
+
+user_state:
+  fixture: verified_user
+  overrides:
+    supervisor_district: "8"
+
+user_message: "The homeless industrial complex is basically a jobs program for social workers that's optimized for managing homelessness rather than ending it. The incentives are completely backwards."
+
+expectations:
+  - type: tool_called
+    tool: save_memory
+    required: true
+
+  - type: response_contains
+    patterns:
+      - incentive
+      - system
+      - point
+    message: "Should engage with the insightful observation"
+
+tags:
+  - memory_system
+  - distinctive_observations
+  - tool_usage

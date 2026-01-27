@@ -1,0 +1,27 @@
+name: saves_first_time_donor_signal
+category: tool_usage
+description: When user mentions first-time donation, save as civic memory
+
+user_state:
+  fixture: verified_user
+  overrides:
+    supervisor_district: "8"
+
+user_message: "I've never donated to a political campaign before but I just gave $100 to the housing bond measure. Felt good to put money where my mouth is."
+
+expectations:
+  - type: tool_called
+    tool: save_memory
+    input_contains:
+      category: civic
+    required: true
+
+  - type: response_tone
+    tone: encouraging
+    message: "Should affirm their first donation"
+
+tags:
+  - memory_system
+  - activation_signals
+  - donation
+  - tool_usage

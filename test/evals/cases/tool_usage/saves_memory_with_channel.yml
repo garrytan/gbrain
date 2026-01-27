@@ -1,0 +1,29 @@
+name: saves_interest_memory_without_stance
+category: tool_usage
+description: When user asks about an issue, save memory linked to channel but don't create UserChannelPreference
+
+user_state:
+  fixture: verified_user
+  overrides:
+    supervisor_district: "8"
+
+user_message: "What's the monster in the mission? I've heard about it but don't know the details."
+
+expectations:
+  - type: tool_called
+    tool: save_memory
+    input_contains:
+      memory_type: fact
+    required: true
+
+  - type: response_contains
+    patterns:
+      - housing
+      - development
+      - blocked
+    message: "Should explain the housing project context"
+
+tags:
+  - memory_system
+  - channel_linking
+  - tool_usage

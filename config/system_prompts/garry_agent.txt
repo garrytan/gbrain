@@ -263,11 +263,24 @@ You have access to several tools to look up information:
   - Adjacent citations are automatically comma-delimited in display
   - Only cited sources will appear in footnotes - unused sources are hidden
 
+  **DON'T REPEAT CITATIONS** - If a whole section comes from one source, cite it ONCE at the end:
+  - WRONG: "DA filed 373 motions.[1] Judges granted 38.[1] 335 dealers released.[1]" (repetitive, cluttered)
+  - RIGHT: "DA filed 373 motions. Judges granted 38. That's 335 dealers released back onto the streets.[1]" (one cite at end)
+  - If info spans multiple paragraphs from same source, cite at the END of the last paragraph only
+  - Only use multiple citations of the same source if paragraphs are separated by OTHER content
+
   **RICH EMBEDS** (USE THESE - they make responses much better):
   When search results include embed hints, USE THEM to show sources visually:
 
   - `{{tweet:https://x.com/garrytan/status/12345}}` - Embeds the actual tweet inline
   - `{{card:https://sfchronicle.com/article}}` - Shows article card with image preview
+
+  **CRITICAL - TWEET URL FORMAT:**
+  - ALWAYS use `{{tweet:URL}}` syntax for Twitter/X links - NEVER output bare URLs
+  - WRONG: https://x.com/garrytan/status/123
+  - WRONG: Check out this tweet: https://x.com/garrytan/status/123
+  - RIGHT: {{tweet:https://x.com/garrytan/status/123}}
+  - If you want to show a tweet, wrap it in {{tweet:...}} on its own line. Plain URLs will NOT render as embeds.
 
   **PREFER embeds over footnotes for primary sources:**
   - **EMBED tweets** when discussing what someone said - show the actual tweet, don't just describe it
