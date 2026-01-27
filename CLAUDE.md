@@ -576,6 +576,13 @@ fly postgres connect -a garryslist-db  # Connect to database
 - **Batch related changes** - Multiple small fixes can go in one commit if they're related.
 - **Ask before committing** - When making UI/styling changes, let Garry verify it looks right first.
 
+**Pre-commit checklist (MANDATORY - do these BEFORE asking to commit):**
+1. **Verify the work** - Run tests, or confirm the user has manually tested. Don't assume it works.
+2. **Update related docs** - CLAUDE.md, TODOS.md, README if relevant. New rake tasks = update docs.
+3. **THEN ask permission** - Only after steps 1-2 are complete, ask "Ready to commit?"
+
+Never commit and push in one step without confirming the above.
+
 ### UX Preferences
 - **Stay in context** - After taking an action (delete, approve, reject, etc.), redirect back to where the user was, not to a default page. Use `redirect_back fallback_location:` or pass page/context params through forms.
 
@@ -598,12 +605,19 @@ Example:
 [2026-01-24 21:17:23] [OCR] [42/914] (4.6%) ETA: 118m 25s - Extracted 623 chars from media 735
 ```
 
-**Rake Task Logging (CRITICAL - capture everything):**
-- Log to `log/<task_name>.log` (gitignored, overwrites each run)
-- **MUST capture stdout AND stderr** - errors often go to stderr and get lost
-- Use `file.sync = true` for auto-flush (no buffering)
+**Rake Task Logging (MANDATORY - NO EXCEPTIONS):**
+
+⚠️ **EVERY rake task that does batch processing MUST log to a file.** This is not optional. If you write a rake task without file logging, you are violating project standards.
+
+- **MUST log to `log/<task_name>.log`** (gitignored, overwrites each run)
+- **MUST tee to both stdout AND file** - so user sees output AND it's captured
+- **MUST capture stderr** - errors often go to stderr and get lost
+- **MUST use `file.sync = true`** for auto-flush (no buffering)
 - **MUST have top-level begin/rescue** to catch and log fatal errors with backtrace
+- **MUST print log file path at start** - so user knows where to look
 - Inner rescue blocks should log `e.class`, `e.message`, AND first 3 backtrace lines
+
+If you find a rake task without proper logging, fix it immediately.
 
 **Standard pattern for all rake tasks:**
 ```ruby
@@ -667,7 +681,8 @@ end
 - Include `GracefulShutdown` concern in long-running services
 - Define `kill_file_name` for a short, memorable name (e.g., "ocr", "crawler")
 - Check `should_stop?` at the start of each iteration loop
-- Task finishes current item, logs status, cleans up kill file, and exits
+- Task finishes current item, logs status, and exits
+- **MUST clean up kill file after graceful shutdown** - call `cleanup_kill_file` before exiting so the file doesn't linger and block future runs
 
 **Kill files:**
 - Job-specific: `touch tmp/.kill.ocr` (stops only OCR)
