@@ -31,9 +31,23 @@ class XPost < ApplicationRecord
     # Check cache first
     cached = find_by(tweet_id: tweet_id.to_s)
     if cached
+      # If cached data is missing media that the tweet has, fetch fresh from API
+      if media_missing_from_cache?(cached, tweet_data)
+        fresh_data = fetch_from_api(tweet_id)
+        if fresh_data && fresh_data["_media_includes"]&.any?
+          cached.update!(raw_api_response: fresh_data)
+        end
+      end
       # Update x_account if provided and not already set (promotes discovered to eligible)
       cached.update!(x_account_id: x_account_id) if x_account_id && cached.x_account_id.nil?
       return cached
+    end
+
+    # Check if provided tweet_data has media attachments but no _media_includes
+    # This happens with expansion data from quoted/referenced tweets - fetch full data instead
+    if tweet_data && media_incomplete?(tweet_data)
+      full_data = fetch_from_api(tweet_id)
+      tweet_data = full_data if full_data
     end
 
     # Use provided data or fetch from X API
@@ -46,6 +60,25 @@ class XPost < ApplicationRecord
     # Race condition - another process created it, just return it
     find_by(tweet_id: tweet_id.to_s)
   end
+
+  # Check if tweet_data has media attachments but no _media_includes
+  def self.media_incomplete?(tweet_data)
+    return false unless tweet_data
+    has_media_keys = tweet_data.dig("attachments", "media_keys")&.any?
+    has_media_includes = tweet_data["_media_includes"]&.any?
+    has_media_keys && !has_media_includes
+  end
+  private_class_method :media_incomplete?
+
+  # Check if cached XPost is missing media that the tweet should have
+  def self.media_missing_from_cache?(cached, tweet_data)
+    return false unless tweet_data
+    # If the new tweet_data shows media_keys but cache has no _media_includes
+    has_media_keys = tweet_data.dig("attachments", "media_keys")&.any?
+    cached_has_media = cached.raw_api_response&.dig("_media_includes")&.any?
+    has_media_keys && !cached_has_media
+  end
+  private_class_method :media_missing_from_cache?
 
   # Retrieve from raw API response (used when we already have the data)
   # @param x_account [XAccount, Integer, nil] Optional - XAccount object or ID

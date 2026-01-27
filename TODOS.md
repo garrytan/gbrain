@@ -28,6 +28,7 @@ Tracked tasks and future work for Garry's List.
 - [ ] **Hierarchical log indentation** - Track call depth in rake tasks and indent logs accordingly (XPost=0, ContentSource=2, ContentMedia/TweetLink=4, etc.). Use thread-local depth counter or pass through method calls.
 
 ### Technical Debt
+- [ ] **Quoted tweet media expansion** - When fetching quoted tweets via X API, media attachments aren't expanded (only media_keys are returned). Need to include `media.fields` in expansions for quoted tweets so images/videos are downloaded. Affects featured image selection when quote tweet has better images.
 - [ ] **Unify ingest/reingest into one idempotent method** - Currently two separate code paths; consider merging into a single idempotent ingestion method that handles both fresh ingest and refresh
 - [ ] **Better error display for failed posts** - Show more context about why generation failed in admin UI
 

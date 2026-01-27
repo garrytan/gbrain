@@ -183,4 +183,82 @@ class XApiServiceTest < ActiveSupport::TestCase
     end
     assert_match(/bearer token not configured/i, error.message)
   end
+
+  # ─────────────────────────────────────────────────────────
+  # enrich_tweet - adds author, media, and referenced tweet data
+  # ─────────────────────────────────────────────────────────
+
+  test "enrich_tweet adds _media_includes to referenced tweets" do
+    # Simulates API response where main tweet quotes another tweet with media
+    tweet = {
+      "id" => "main_tweet_123",
+      "text" => "Check this out",
+      "author_id" => "111",
+      "referenced_tweets" => [
+        { "id" => "quoted_tweet_456", "type" => "quoted" }
+      ]
+    }
+
+    includes = {
+      "users" => [
+        { "id" => "111", "username" => "mainuser" },
+        { "id" => "222", "username" => "quoteduser" }
+      ],
+      "tweets" => [
+        {
+          "id" => "quoted_tweet_456",
+          "text" => "Original tweet with image",
+          "author_id" => "222",
+          "attachments" => {
+            "media_keys" => ["3_media_abc"]
+          }
+        }
+      ],
+      "media" => [
+        {
+          "media_key" => "3_media_abc",
+          "type" => "photo",
+          "url" => "https://pbs.twimg.com/media/test.jpg"
+        }
+      ]
+    }
+
+    enriched = @service.send(:enrich_tweet, tweet, includes)
+
+    # Main tweet should have all media in _media_includes
+    assert enriched["_media_includes"].present?
+    assert_equal 1, enriched["_media_includes"].length
+
+    # Referenced tweet should have its own _media_includes
+    ref_tweet = enriched["referenced_tweets"].first["tweet"]
+    assert ref_tweet["_media_includes"].present?,
+      "Referenced tweet should have _media_includes"
+    assert_equal 1, ref_tweet["_media_includes"].length
+    assert_equal "3_media_abc", ref_tweet["_media_includes"].first["media_key"]
+  end
+
+  test "enrich_tweet adds author to referenced tweets" do
+    tweet = {
+      "id" => "main_123",
+      "author_id" => "111",
+      "referenced_tweets" => [
+        { "id" => "ref_456", "type" => "quoted" }
+      ]
+    }
+
+    includes = {
+      "users" => [
+        { "id" => "111", "username" => "main_author" },
+        { "id" => "222", "username" => "ref_author" }
+      ],
+      "tweets" => [
+        { "id" => "ref_456", "author_id" => "222" }
+      ]
+    }
+
+    enriched = @service.send(:enrich_tweet, tweet, includes)
+
+    ref_tweet = enriched["referenced_tweets"].first["tweet"]
+    assert_equal "ref_author", ref_tweet["author"]["username"]
+  end
 end

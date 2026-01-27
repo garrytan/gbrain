@@ -348,6 +348,12 @@ class XApiService
             ref_author = includes["users"].find { |u| u["id"] == referenced["author_id"] }
             ref["tweet"]["author"] = ref_author if ref_author
           end
+          # Also add media of referenced tweet (for quoted tweets with images)
+          if includes["media"]&.any? && referenced.dig("attachments", "media_keys")&.any?
+            ref_media_keys = referenced["attachments"]["media_keys"]
+            ref_media = includes["media"].select { |m| ref_media_keys.include?(m["media_key"]) }
+            ref["tweet"]["_media_includes"] = ref_media if ref_media.any?
+          end
         end
       end
     end

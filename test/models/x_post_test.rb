@@ -300,4 +300,87 @@ class XPostTest < ActiveSupport::TestCase
     assert result.include?(not_worthy)
     assert_not result.include?(worthy)
   end
+
+  # ─────────────────────────────────────────────────────────
+  # Media Expansion Detection (for quoted tweets)
+  # ─────────────────────────────────────────────────────────
+
+  test "media_incomplete? returns true when has media_keys but no _media_includes" do
+    # Expansion data from quoted tweet (has media_keys but no _media_includes)
+    incomplete_data = {
+      "id" => "123",
+      "text" => "Has media",
+      "attachments" => {
+        "media_keys" => ["3_123456789"]
+      }
+    }
+
+    assert XPost.send(:media_incomplete?, incomplete_data),
+      "Should detect incomplete media data"
+  end
+
+  test "media_incomplete? returns false when has _media_includes" do
+    complete_data = {
+      "id" => "123",
+      "text" => "Has media",
+      "attachments" => {
+        "media_keys" => ["3_123456789"]
+      },
+      "_media_includes" => [
+        { "media_key" => "3_123456789", "type" => "photo" }
+      ]
+    }
+
+    assert_not XPost.send(:media_incomplete?, complete_data),
+      "Should not flag complete media data"
+  end
+
+  test "media_incomplete? returns false when no media_keys" do
+    no_media_data = {
+      "id" => "123",
+      "text" => "No media"
+    }
+
+    assert_not XPost.send(:media_incomplete?, no_media_data),
+      "Should not flag data without media"
+  end
+
+  test "media_missing_from_cache? returns true when cache lacks media that tweet has" do
+    cached = XPost.create!(
+      tweet_id: "cache_test_1",
+      author_username: "test",
+      author_id: "111",
+      text: "Test",
+      tweeted_at: 1.day.ago,
+      raw_api_response: { "id" => "cache_test_1" }  # No _media_includes
+    )
+
+    new_data = {
+      "attachments" => { "media_keys" => ["3_abc"] }
+    }
+
+    assert XPost.send(:media_missing_from_cache?, cached, new_data),
+      "Should detect missing media in cache"
+  end
+
+  test "media_missing_from_cache? returns false when cache has media" do
+    cached = XPost.create!(
+      tweet_id: "cache_test_2",
+      author_username: "test",
+      author_id: "222",
+      text: "Test",
+      tweeted_at: 1.day.ago,
+      raw_api_response: {
+        "id" => "cache_test_2",
+        "_media_includes" => [{ "media_key" => "3_xyz" }]
+      }
+    )
+
+    new_data = {
+      "attachments" => { "media_keys" => ["3_xyz"] }
+    }
+
+    assert_not XPost.send(:media_missing_from_cache?, cached, new_data),
+      "Should not flag cache that has media"
+  end
 end
