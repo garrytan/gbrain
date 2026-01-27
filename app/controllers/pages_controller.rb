@@ -29,6 +29,9 @@ class PagesController < ApplicationController
   def privacy
   end
 
+  def state_privacy
+  end
+
   def capture_email
     email = params[:email]&.strip&.downcase
 

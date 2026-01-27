@@ -21,6 +21,7 @@ Rails.application.routes.draw do
   post "invite", to: "invite_codes#create", as: :invite
   get "terms", to: "pages#terms"
   get "privacy", to: "pages#privacy"
+  get "privacy/state", to: "pages#state_privacy", as: :state_privacy
 
   # Feed
   post "feed/load_more", to: "feeds#load_more", as: :load_more_feed
