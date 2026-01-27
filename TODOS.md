@@ -45,6 +45,7 @@ Tracked tasks and future work for Garry's List.
 - [ ] **AI-curated digest** - Daily/weekly personalized summary of what matters to each user
 
 ### Attribution Improvement
+- [ ] **Cite sources for shocking stats** - When posts include specific numbers/stats (e.g., "$2.5B spent on homelessness"), the prompt should require inline citations linking to the source. Example issue: http://localhost:3000/posts/the-ceo-tax-doesn-t-tax-ceos-it-taxes-safeway claims "SF spends $2.5 billion on homelessness" but doesn't cite where that number comes from. Investigate how to make the LLM work harder to attribute specific claims.
 - [ ] **Two-tier attribution in prompt** - Explicitly tell LLM which sources have full content vs. just URLs
 - [ ] **Admin review flags** - Show warnings in admin UI for posts citing un-crawled sources
 
