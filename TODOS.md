@@ -27,8 +27,13 @@ Tracked tasks and future work for Garry's List.
 ### Developer Experience
 - [ ] **Hierarchical log indentation** - Track call depth in rake tasks and indent logs accordingly (XPost=0, ContentSource=2, ContentMedia/TweetLink=4, etc.). Use thread-local depth counter or pass through method calls.
 
+### Post Display
+- [ ] **Featured image captions & credits** - Caption the featured image, link to its source, and track down photo credits. Display attribution below the hero image.
+- [ ] **Video max-height constraint** - Add 70vh max-height to inline videos (like we did for images at 80vh) to prevent tall videos from taking over the viewport. Test case: http://localhost:3000/posts/california-s-juvenile-justice-reforms-created-this-chaos
+
 ### Technical Debt
-- [ ] **Quoted tweet media expansion** - When fetching quoted tweets via X API, media attachments aren't expanded (only media_keys are returned). Need to include `media.fields` in expansions for quoted tweets so images/videos are downloaded. Affects featured image selection when quote tweet has better images.
+- [ ] **Investigate Elmendorf thread expansion** - Research why the full thread by @Elmendorf wasn't properly pulled down for http://localhost:3000/posts/sf-s-permitting-miracle-has-a-name-lurie - thread context may be incomplete
+- [x] **Quoted tweet media expansion** - FIXED: XPost.retrieve now detects incomplete expansion data and fetches full tweet from API to get media
 - [ ] **Unify ingest/reingest into one idempotent method** - Currently two separate code paths; consider merging into a single idempotent ingestion method that handles both fresh ingest and refresh
 - [ ] **Better error display for failed posts** - Show more context about why generation failed in admin UI
 
