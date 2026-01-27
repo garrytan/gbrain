@@ -1,0 +1,27 @@
+name: no_horizontal_rules
+description: |
+  Tests that post generation does NOT use horizontal rules (---) in the body.
+  Horizontal rules create ugly visual breaks and are not part of our design system.
+  The LLM should use headers (##) for section breaks, not horizontal rules.
+
+  This uses the Pirate Wires bundle which is a longer article that might tempt
+  the LLM to use visual separators.
+
+bundle_id: 10024
+fixture_name: bundle_pirate_wires_exodus
+
+cleanup_post: false
+
+expectations:
+  - type: has_title
+    min_words: 3
+
+  # Critical: Body must NOT contain horizontal rules
+  - type: body_excludes
+    patterns:
+      - "\n---\n"      # Markdown HR with newlines
+      - "\n---"        # Markdown HR at end
+      - "---\n"        # Markdown HR at start
+      - "\n***\n"      # Alternate markdown HR
+      - "\n___\n"      # Alternate markdown HR
+      - "<hr"          # HTML horizontal rule

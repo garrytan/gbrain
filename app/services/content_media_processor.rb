@@ -179,8 +179,12 @@ class ContentMediaProcessor
           "body_image" => true,
           "alt_text" => selection[:alt],
           "source" => "article_body",
-          "llm_reason" => reason
-        }
+          "llm_reason" => reason,
+          "subject" => selection[:subject],
+          "caption" => selection[:caption],
+          "context" => selection[:context],
+          "photo_credit" => selection[:photo_credit]
+        }.compact  # Remove nil values
       )
     end
   end
@@ -244,12 +248,18 @@ class ContentMediaProcessor
          Keep: The main article body text, key quotes, statistics, facts, names, dates.
          Format: Clean paragraphs. Preserve paragraph breaks. Remove all markdown/HTML.
 
-      2. **SELECT IMAGES** - Pick images worth downloading for the blog post:
+      2. **SELECT IMAGES WITH CONTEXT** - Pick images worth downloading for the blog post:
          - Photos clearly related to the article's subject (politicians, locations, events)
          - Infographics, charts, data visualizations
          - Large feature images with meaningful content
 
          SKIP: Author headshots, stock photos, thumbnails, decorative, icons, ads, logos.
+
+         **IMPORTANT: For each selected image, provide:**
+         - `subject`: Who or what is shown (e.g., "Mayor London Breed", "SF City Hall", "chart of housing prices")
+         - `caption`: A caption suitable for a blog (e.g., "Mayor Breed speaks at the January 15 press conference")
+         - `context`: The paragraph or sentence near this image in the article (helps identify relevance)
+         - `photo_credit`: Photographer name if mentioned (e.g., "Photo: Jane Smith / SF Chronicle") - null if not found
 
       ---
 
@@ -266,12 +276,19 @@ class ContentMediaProcessor
       {
         "clean_text": "The extracted article text goes here...",
         "selected_images": [
-          {"url": "https://example.com/image.jpg", "reason": "photo of mayor at press conference"}
+          {
+            "url": "https://example.com/image.jpg",
+            "subject": "Mayor London Breed",
+            "caption": "Mayor Breed announces the new housing initiative at City Hall.",
+            "context": "The mayor unveiled the plan at a Tuesday press conference...",
+            "photo_credit": "Photo: Jane Smith / SF Chronicle"
+          }
         ]
       }
       ```
 
       If no images worth selecting, use: "selected_images": []
+      If no photo credit is visible, use: "photo_credit": null
     PROMPT
 
     llm = LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_SONNET))
@@ -315,7 +332,11 @@ class ContentMediaProcessor
       {
         url: normalized_url,
         alt: candidate[:alt],
-        reason: item["reason"] || "selected"
+        subject: item["subject"],
+        caption: item["caption"],
+        context: item["context"],
+        photo_credit: item["photo_credit"],
+        reason: item["reason"] || item["subject"] || "selected"
       }
     end
   rescue JSON::ParserError => e

@@ -5,6 +5,7 @@ class PostPromptBuilder
     @bundle = bundle
     @research = research || {}
     @outline = outline
+    @source_stats = nil
   end
 
   def build
@@ -23,11 +24,9 @@ class PostPromptBuilder
 
       #{format_available_tweets}
 
-      ## Available Images (JSON)
+      ## Available Media
 
-      ```json
-      #{format_available_images_json}
-      ```
+      #{format_available_media_table}
 
       #{format_research_context}
 
@@ -37,7 +36,7 @@ class PostPromptBuilder
 
       Create a PUNCHY, INCENDIARY post. This is activism, not journalism. We're trying to get people fired up and taking action.
 
-      **IMPORTANT: The body MUST be valid Markdown.**
+      **IMPORTANT: The body MUST be valid Markdown. Do NOT use horizontal rules (---) in the body.**
 
       ### Title & Subtitle
 
@@ -63,12 +62,7 @@ class PostPromptBuilder
 
       DO NOT just summarize the tweets. The articles contain crucial details the tweets don't have.
 
-      **LONG-FORM ARTICLES REQUIRE HEADERS AND DEPTH**
-      When you have a substantial article (1000+ words) in the Linked Article Content:
-      1. USE MARKDOWN HEADERS (## Header Name) to break the post into 2-3 themed sections
-      2. Each section should explore a DIFFERENT theme, story, or angle from the article
-      3. The post should be LONGER (300-500 words) to do justice to the source material
-      4. Extract SPECIFIC facts, statistics, and quotes for each section
+      #{format_length_guidance}
 
       **Example structure for article-based posts:**
       ```
@@ -76,6 +70,8 @@ class PostPromptBuilder
 
       ## The Exodus Begins
       Specific facts about the main theme...
+
+      {{media:21}}
 
       ## Why Founders Are Scared
       Analysis of a second angle with quotes...
@@ -106,6 +102,37 @@ class PostPromptBuilder
       - If this is a THREAD: Embed the most important 1-2 tweets
       - Always include at least ONE @garrytan tweet embed if available
 
+      **INLINE MEDIA (Images & Videos):**
+      When the outline includes `suggested_media_id` for a section, embed media using `{{media:ID|caption}}` syntax.
+      - Place after the first paragraph of the section, or between key points
+      - NEVER use the `featured_media_id` as inline (it appears as the hero image)
+      - NEVER repeat a media ID - each media can only appear once
+      - Videos work too - they render as playable video embeds
+
+      **CAPTIONS ARE REQUIRED** - Every inline media MUST have a caption:
+      - Use the `|` character to separate the ID from the caption
+      - Captions should provide context: who is shown, what's happening, why it matters
+      - For videos with transcripts: summarize what's said or quote a key moment
+      - For images: describe what the reader is seeing and why it's relevant
+      - Keep captions to 1-2 sentences (under 150 characters ideal)
+      - Captions appear below the media in italics
+
+      Example:
+      ```
+      ## The Regents' Admission
+
+      The UC Regents have finally acknowledged what parents have known for years...
+
+      {{media:21|UC Regent John Smith admits the SAT ban was "a mistake we need to fix."}}
+
+      In this clip from the January meeting, Smith's candid admission shocked the room...
+      ```
+
+      **Caption examples:**
+      - `{{media:21|Dr. Jelani Nelson testifies before the UC Board of Regents on January 15, 2026.}}`
+      - `{{media:14|A standardized test answer sheet—the kind UC banned in 2020.}}`
+      - `{{media:8|"We knew it would hurt students," admits Regent Smith in this leaked recording.}}`
+
       **INLINE CITATIONS (MANDATORY):**
       When you use facts from the linked articles, you MUST cite with inline links:
       - Format: `[Source Name](url)` or `According to [the Chronicle](url), ...`
@@ -127,7 +154,7 @@ class PostPromptBuilder
 
       ### Featured Image (REQUIRED)
 
-      Look at the "Available Images" JSON above. You MUST set `featured_image_index` to select the best image.
+      Look at the "Available Media" table above. You MUST set `featured_media_id` to select the best image for the hero.
 
       **Selection criteria (in order of importance):**
       1. AVOID images with text overlays, titles, logos, or promotional graphics - these look bad as featured images
@@ -135,7 +162,7 @@ class PostPromptBuilder
       3. PREFER larger images (check dimensions - LARGE > medium > small)
       4. PREFER cinematic/editorial photos over screenshots, graphics, or social cards
       5. Check "text_in_image" field - if it has significant text, that's usually a screenshot or promotional graphic to AVOID
-      6. If only one image is available, select index 0
+      6. If the outline specifies `featured_media_id`, use that ID
 
       **Bad choices:** Screenshots of text, images with "READ NOW" buttons, social cards with article titles
       **Good choices:** High-resolution photographs, editorial images, movie stills, event photos
@@ -222,7 +249,7 @@ class PostPromptBuilder
       # Include more content - up to 8000 chars for better article usage
       parts << article[:content].to_s.truncate(8000)
       parts.join("\n")
-    end.join("\n\n---\n\n")
+    end.join("\n\n")
   end
 
   # Clean article content by removing common junk patterns
@@ -346,6 +373,227 @@ class PostPromptBuilder
     end.join("\n")
   end
 
+  # Format media with full context for caption generation
+  def format_available_media_table
+    all_media = collect_all_bundle_media
+    return "No media available." if all_media.empty?
+
+    # Build detailed media entries with full context
+    entries = all_media.map do |media|
+      build_media_entry(media)
+    end
+
+    entries.join("\n\n")
+  end
+
+  def build_media_entry(media)
+    lines = []
+    type = media.video? ? "VIDEO" : "PHOTO"
+    size = media_size_label(media)
+    lines << "### Media ID #{media.id} (#{type}#{size != '-' ? ", #{size}" : ""})"
+
+    source = media.content_source
+    meta = media.metadata || {}
+
+    # Source context - tweet text or article title
+    if source.source_type == "tweet"
+      username = source.metadata&.dig("author_username") || "unknown"
+      tweet_text = source.raw_content.to_s
+
+      # Extract speaker/subject from tweet if it mentions someone by name
+      # Common patterns: "Regent Sures:", "Prof. Betts responding", etc.
+      speaker = extract_speaker_from_tweet(tweet_text)
+      if speaker
+        lines << "**SPEAKER/SUBJECT: #{speaker}**"
+      end
+
+      lines << "**Tweet by @#{username}:**"
+      lines << "> #{tweet_text.truncate(500)}"
+    else
+      lines << "**From article:** #{source.title || source.source_url}"
+
+      # For article body images, show LLM-extracted context
+      if meta["subject"].present?
+        lines << "**Subject:** #{meta['subject']}"
+      end
+      if meta["caption"].present?
+        lines << "**Suggested caption:** #{meta['caption']}"
+      end
+      if meta["context"].present?
+        lines << "**Article context:** #{meta['context'].truncate(200)}"
+      end
+      if meta["photo_credit"].present?
+        lines << "**Photo credit:** #{meta['photo_credit']}"
+      end
+    end
+
+    # Visual description for photos
+    if media.photo? && media.visual_description.present?
+      lines << "**Visual description:** #{media.visual_description.truncate(250)}"
+    end
+
+    # Transcript for videos (longer excerpt for context)
+    if media.video? && media.extracted_text.present?
+      lines << "**Transcript:** \"#{media.extracted_text.truncate(500)}\""
+    end
+
+    # OCR text for images with text
+    if media.photo? && media.extracted_text.present?
+      lines << "**Text in image (OCR):** \"#{media.extracted_text.truncate(250)}\""
+    end
+
+    lines.join("\n")
+  end
+
+  # Extract speaker/subject identification from tweet text
+  # Looks for patterns like "Regent Sures:", "Prof. Betts responding", "CEO Smith says"
+  def extract_speaker_from_tweet(text)
+    return nil if text.blank?
+
+    # Pattern: Name at start followed by colon (e.g., "Regent Sures: ...")
+    if text =~ /^((?:Regent|Prof\.|Professor|Dr\.|CEO|Mayor|Senator|Rep\.|Governor|Chair|Director|President)\s+[\w\s]+?):/i
+      return $1.strip
+    end
+
+    # Pattern: Name mentioned as subject (e.g., "Regent Sures on the SAT decision")
+    if text =~ /^((?:Regent|Prof\.|Professor|Dr\.|CEO|Mayor|Senator|Rep\.|Governor|Chair|Director|President)\s+[\w]+)/i
+      return $1.strip
+    end
+
+    # Pattern: Name followed by action verb (e.g., "Janet Napolitano says", "John Smith responds")
+    if text =~ /^([\w\s]+?)\s+(?:says|responds|explains|argues|claims|states|asks|grills|challenges|admits)/i
+      candidate = $1.strip
+      # Only return if it looks like a name (has capital letters, not too long)
+      return candidate if candidate.length < 40 && candidate =~ /[A-Z]/
+    end
+
+    nil
+  end
+
+  def collect_all_bundle_media
+    media = []
+
+    @bundle.content_sources.each do |source|
+      # Photos (excluding video thumbnails)
+      source.content_media.photos.where("COALESCE(metadata->>'source', '') != ?", "video_thumbnail").each do |m|
+        media << m
+      end
+
+      # Videos
+      source.content_media.videos.each do |m|
+        media << m
+      end
+
+      # Media from linked articles
+      source.linked_articles.each do |article|
+        article.content_media.photos.where("COALESCE(metadata->>'source', '') != ?", "video_thumbnail").each do |m|
+          media << m
+        end
+        article.content_media.videos.each do |m|
+          media << m
+        end
+      end
+    end
+
+    # Deduplicate by original_url
+    media.uniq { |m| m.original_url || m.id }
+  end
+
+  def media_size_label(media)
+    return "-" if media.video?
+
+    width = media.metadata&.dig("width")
+    height = media.metadata&.dig("height")
+
+    begin
+      if media.file&.attached? && media.file.analyzed?
+        width ||= media.file.metadata[:width]
+        height ||= media.file.metadata[:height]
+      end
+    rescue
+      # S3 not configured
+    end
+
+    return "-" unless width && height
+
+    if width >= 1200 || height >= 800
+      "LARGE"
+    elsif width >= 600 || height >= 400
+      "medium"
+    else
+      "small"
+    end
+  end
+
+  def format_length_guidance
+    stats = source_stats
+
+    if stats[:article_words] >= 3000
+      <<~GUIDANCE
+        **VERY LONG ARTICLE (#{stats[:article_words]} words) - REQUIRES COMPREHENSIVE COVERAGE**
+        1. USE 4-6 MARKDOWN HEADERS (## Header Name) to organize by theme
+        2. Target 600-800 words total to do justice to the depth
+        3. Each section should explore a DIFFERENT theme with specific facts
+        4. Extract SPECIFIC quotes, statistics, and details for each section
+      GUIDANCE
+    elsif stats[:article_words] >= 2000
+      <<~GUIDANCE
+        **LONG ARTICLE (#{stats[:article_words]} words) - REQUIRES HEADERS AND DEPTH**
+        1. USE 3-5 MARKDOWN HEADERS (## Header Name) to organize by theme
+        2. Target 500-700 words total
+        3. Each section should explore a DIFFERENT theme with specific facts
+        4. Extract SPECIFIC quotes, statistics, and details
+      GUIDANCE
+    elsif stats[:article_words] >= 1000
+      <<~GUIDANCE
+        **SUBSTANTIAL ARTICLE (#{stats[:article_words]} words) - SHOULD USE HEADERS**
+        1. USE 2-4 MARKDOWN HEADERS (## Header Name) to break into sections
+        2. Target 400-600 words to cover the key themes
+        3. Extract SPECIFIC facts, statistics, and quotes for each section
+      GUIDANCE
+    else
+      <<~GUIDANCE
+        **MODERATE CONTENT - Keep it tight**
+        For shorter content (just tweets, no substantial article), keep it at 150-400 words, 3-6 paragraphs.
+        Only use headers if there are clearly distinct themes to cover.
+      GUIDANCE
+    end
+  end
+
+  def source_stats
+    @source_stats ||= calculate_source_stats
+  end
+
+  def calculate_source_stats
+    total_words = 0
+    article_words = 0
+    has_article = false
+    thread_length = 0
+
+    @bundle.content_sources.each do |source|
+      content = source.raw_content.to_s
+      total_words += content.split.length
+
+      if source.source_type == "tweet"
+        thread_length += 1
+      end
+
+      source.linked_articles.each do |article|
+        has_article = true
+        article_content = article.clean_content.presence || article.raw_content.to_s
+        article_words += article_content.split.length
+        total_words += article_content.split.length
+      end
+    end
+
+    {
+      total_words: total_words,
+      has_article: has_article,
+      article_words: article_words,
+      thread_length: thread_length
+    }
+  end
+
   # Format images as structured JSON for reliable parsing
   def format_available_images_json
     formatter = ContentBundleFormatter.new(@bundle)
@@ -446,6 +694,11 @@ class PostPromptBuilder
     parts << "**IMPORTANT: You MUST follow this outline structure. Use the exact headers. Do not add or remove sections.**"
     parts << ""
 
+    if @outline[:featured_media_id].present?
+      parts << "**Featured Image:** Use media ID #{@outline[:featured_media_id]} as the hero image"
+      parts << ""
+    end
+
     parts << "### Hook"
     parts << @outline[:hook]
     parts << ""
@@ -457,6 +710,9 @@ class PostPromptBuilder
       section[:key_points]&.each { |point| parts << "- #{point}" }
       if section[:sources].present?
         parts << "**Sources to cite:** #{section[:sources].join(', ')}"
+      end
+      if section[:suggested_media_id].present?
+        parts << "**Inline media:** Embed {{media:#{section[:suggested_media_id]}}} in this section"
       end
       parts << ""
     end

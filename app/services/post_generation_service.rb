@@ -47,7 +47,7 @@ class PostGenerationService
       )
 
       # Attach featured image if selected
-      attach_featured_image(post, result[:structured][:featured_image_index])
+      attach_featured_image(post, result[:structured][:featured_media_id])
 
       # Save channel classifications
       save_channel_classifications(post, result[:structured][:channels])

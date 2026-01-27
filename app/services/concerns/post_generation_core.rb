@@ -90,6 +90,7 @@ module PostGenerationCore
 
     {
       "hook" => outline[:hook],
+      "featured_media_id" => outline[:featured_media_id],
       "sections" => outline[:sections],
       "closing" => outline[:closing],
       "cta_recommendation" => outline[:cta_recommendation]
@@ -103,7 +104,7 @@ module PostGenerationCore
       "body" => structured[:body],
       "call_to_action" => structured[:call_to_action],
       "related_links" => structured[:related_links],
-      "featured_image_index" => structured[:featured_image_index],
+      "featured_media_id" => structured[:featured_media_id],
       "channels" => structured[:channels],
       "meta" => structured[:meta]
     }
@@ -139,8 +140,8 @@ module PostGenerationCore
           title: { type: "string", description: "Incendiary, punchy headline, 5-10 words. Make it provocative and attention-grabbing." },
           subtitle: { type: "string", description: "Provocative deck/subtitle, 100-150 characters. Should hook readers and add urgency." },
           tldr: { type: "string", description: "1-2 sentence summary that captures the key point. Be direct and specific." },
-          body: { type: "string", description: "Full markdown body with inline links, tweet embeds, and formatting" },
-          featured_image_index: { type: "integer", description: "0-based index of which image to use as featured image. Prefer large editorial photographs over small screenshots or icons. ALWAYS select one if images are available." },
+          body: { type: "string", description: "Full markdown body with inline links, tweet embeds ({{tweet:URL}}), inline media embeds ({{media:ID}}), and formatting" },
+          featured_media_id: { type: "integer", description: "ContentMedia ID for the hero image (from Available Media table). Prefer large editorial photographs. ALWAYS select one if media is available. Do NOT use this ID as inline media." },
           call_to_action: {
             type: "object",
             properties: {
@@ -209,19 +210,24 @@ module PostGenerationCore
     }
   end
 
-  def attach_featured_image(post, image_index)
-    return unless image_index.present? && image_index.is_a?(Integer)
+  def attach_featured_image(post, media_id)
+    return unless media_id.present? && media_id.is_a?(Integer)
 
-    formatter = ContentBundleFormatter.new(@bundle)
-    images = formatter.all_bundle_images
+    # Look up ContentMedia by ID
+    source_media = ContentMedia.find_by(id: media_id)
 
-    if image_index < 0 || image_index >= images.length
-      log_warn "Featured image index #{image_index} out of range (#{images.length} images available)"
+    unless source_media
+      log_warn "Featured media ID #{media_id} not found"
       return
     end
 
-    source_image = images[image_index]
-    return unless source_image
+    # For videos, use thumbnail if available
+    source_image = source_media.video? ? source_media.thumbnail : source_media
+
+    unless source_image
+      log_warn "No displayable image for media ID #{media_id} (video without thumbnail)"
+      return
+    end
 
     # Remove existing featured image if regenerating
     if post.featured_image.attached?
@@ -236,7 +242,7 @@ module PostGenerationCore
         filename: source_image.file.filename.to_s,
         content_type: source_image.file.content_type
       )
-      log_info "Attached featured image from S3: #{source_image.file.filename} (index #{image_index})"
+      log_info "Attached featured image from S3: #{source_image.file.filename} (media ID #{media_id})"
     elsif source_image.original_url.present?
       require "open-uri"
       image_data = URI.open(source_image.original_url).read
@@ -246,9 +252,9 @@ module PostGenerationCore
         filename: filename,
         content_type: "image/jpeg"
       )
-      log_info "Attached featured image from URL: #{filename} (index #{image_index})"
+      log_info "Attached featured image from URL: #{filename} (media ID #{media_id})"
     else
-      log_warn "No image data available for index #{image_index}"
+      log_warn "No image data available for media ID #{media_id}"
     end
   rescue => e
     log_warn "Failed to attach featured image: #{e.message}"

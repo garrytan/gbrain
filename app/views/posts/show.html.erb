@@ -119,7 +119,7 @@
     <% end %>
 
     <div class="prose max-w-3xl mb-8">
-      <%= markdown_with_embeds(@post.body) %>
+      <%= markdown_with_embeds(@post.body, bundle: @post.content_bundle) %>
     </div>
 
     <% if @post.has_call_to_action? %>

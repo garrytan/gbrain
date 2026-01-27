@@ -124,6 +124,7 @@ class PostResearchService
 
   def build_research_prompt
     stats = source_stats
+    media_catalog = build_media_catalog
 
     <<~PROMPT
       Research background context for a blog post about the following content:
@@ -138,6 +139,10 @@ class PostResearchService
       - Has linked article: #{stats[:has_article] ? 'Yes' : 'No'}
       - Article word count: #{stats[:article_words]}
       - Tweet thread length: #{stats[:thread_length]} tweets
+
+      ## Available Media (from source content)
+
+      #{media_catalog}
 
       ## Your Task
 
@@ -171,10 +176,12 @@ class PostResearchService
   end
 
   def content_complexity_hint(stats)
-    if stats[:article_words] >= 2000
-      "LONG ARTICLE (#{stats[:article_words]} words) - MUST include outline with 3-4 sections covering different themes"
+    if stats[:article_words] >= 3000
+      "VERY LONG ARTICLE (#{stats[:article_words]} words) - MUST include outline with 4-6 sections, 600-800 word target"
+    elsif stats[:article_words] >= 2000
+      "LONG ARTICLE (#{stats[:article_words]} words) - MUST include outline with 3-5 sections, 500-700 word target"
     elsif stats[:article_words] >= 1000
-      "SUBSTANTIAL ARTICLE (#{stats[:article_words]} words) - Should include outline with 2-3 sections"
+      "SUBSTANTIAL ARTICLE (#{stats[:article_words]} words) - Should include outline with 2-4 sections, 400-600 word target"
     elsif stats[:total_words] >= 500 || stats[:thread_length] >= 5
       "MODERATE CONTENT - Consider outline if multiple themes present"
     else
@@ -210,6 +217,127 @@ class PostResearchService
       article_words: article_words,
       thread_length: thread_length
     }
+  end
+
+  def build_media_catalog
+    all_media = collect_all_bundle_media
+    return "No media available." if all_media.empty?
+
+    # Build detailed media entries with full context for caption generation
+    entries = all_media.map do |media|
+      build_media_entry(media)
+    end
+
+    entries.join("\n\n")
+  end
+
+  def build_media_entry(media)
+    lines = []
+    type = media.video? ? "VIDEO" : "PHOTO"
+    lines << "### Media ID #{media.id} (#{type})"
+
+    source = media.content_source
+
+    # Source context - tweet text or article title
+    if source.source_type == "tweet"
+      username = source.metadata&.dig("author_username") || "unknown"
+      author_name = source.metadata&.dig("author_name")
+      lines << "**From tweet by @#{username}#{author_name ? " (#{author_name})" : ""}:**"
+      lines << "> #{source.raw_content.to_s.truncate(300)}"
+    else
+      lines << "**From article:** #{source.title || source.source_url}"
+    end
+
+    # Visual description for photos
+    if media.photo? && media.visual_description.present?
+      lines << "**Visual description:** #{media.visual_description.truncate(200)}"
+    end
+
+    # Transcript for videos (longer excerpt)
+    if media.video? && media.extracted_text.present?
+      lines << "**Transcript excerpt:** \"#{media.extracted_text.truncate(400)}\""
+    end
+
+    # OCR text for images with text
+    if media.photo? && media.extracted_text.present?
+      lines << "**Text in image (OCR):** \"#{media.extracted_text.truncate(200)}\""
+    end
+
+    lines.join("\n")
+  end
+
+  def collect_all_bundle_media
+    media = []
+
+    @bundle.content_sources.each do |source|
+      # Photos (excluding video thumbnails)
+      source.content_media.photos.where("COALESCE(metadata->>'source', '') != ?", "video_thumbnail").each do |m|
+        media << m
+      end
+
+      # Videos (with transcripts if available)
+      source.content_media.videos.each do |m|
+        media << m
+      end
+
+      # Media from linked articles
+      source.linked_articles.each do |article|
+        article.content_media.photos.where("COALESCE(metadata->>'source', '') != ?", "video_thumbnail").each do |m|
+          media << m
+        end
+        article.content_media.videos.each do |m|
+          media << m
+        end
+      end
+    end
+
+    # Deduplicate by original_url
+    media.uniq { |m| m.original_url || m.id }
+  end
+
+  def build_media_description(media)
+    parts = []
+
+    if media.video?
+      # For videos, show transcript excerpt if available
+      if media.extracted_text.present?
+        parts << "transcript: \"#{media.extracted_text.truncate(80)}\""
+      else
+        parts << "no transcript"
+      end
+    else
+      # For photos, show visual description or OCR
+      if media.visual_description.present?
+        parts << media.visual_description.truncate(80)
+      elsif media.extracted_text.present?
+        parts << "OCR: \"#{media.extracted_text.truncate(60)}\""
+      else
+        # Try to get dimensions
+        width = media.metadata&.dig("width")
+        height = media.metadata&.dig("height")
+        if width && height
+          parts << "#{width}x#{height} image"
+        else
+          parts << "image"
+        end
+      end
+    end
+
+    # Add source context
+    source = media.content_source
+    if source.source_type == "tweet"
+      username = source.metadata&.dig("author_username")
+      parts << "from @#{username}" if username
+    else
+      domain = begin
+        URI.parse(source.source_url).host&.sub(/^www\./, "")
+      rescue
+        nil
+      end
+      parts << "from #{domain}" if domain
+    end
+
+    parts.join(" - ")
   end
 
   def system_prompt
@@ -328,9 +456,13 @@ class PostResearchService
                 type: "string",
                 description: "Opening hook - the most provocative/attention-grabbing angle (1-2 sentences)"
               },
+              featured_media_id: {
+                type: "integer",
+                description: "ContentMedia ID for hero/featured image. Check 'Available Media' table for IDs. Prefer editorial photos over screenshots or images with text overlays."
+              },
               sections: {
                 type: "array",
-                description: "2-4 themed sections covering different angles from the source",
+                description: "2-6 themed sections covering different angles from the source. Use more sections for deeper articles.",
                 items: {
                   type: "object",
                   properties: {
@@ -351,12 +483,16 @@ class PostResearchService
                       type: "array",
                       items: { type: "string" },
                       description: "Which sources to cite (article URLs, tweet URLs)"
+                    },
+                    suggested_media_id: {
+                      type: "integer",
+                      description: "ContentMedia ID to embed inline in this section. Use null if no media fits. Do NOT reuse featured_media_id or any ID used in another section."
                     }
                   },
                   required: ["header", "theme", "key_points"]
                 },
                 minItems: 2,
-                maxItems: 4
+                maxItems: 6
               },
               closing: {
                 type: "string",

@@ -37,9 +37,9 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
     assert_includes prompt, "Available Tweets to Embed"
   end
 
-  test "build includes available images section" do
+  test "build includes available media section" do
     prompt = @builder.build
-    assert_includes prompt, "Available Images"
+    assert_includes prompt, "Available Media"
   end
 
   test "build includes instructions" do

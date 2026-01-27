@@ -31,7 +31,7 @@ class PostRegenerationService
       )
 
       # Attach new featured image if selected
-      attach_featured_image(@post, result[:structured][:featured_image_index])
+      attach_featured_image(@post, result[:structured][:featured_media_id])
 
       # Update channel classifications (replace old ones)
       save_channel_classifications(@post, result[:structured][:channels], replace: true)

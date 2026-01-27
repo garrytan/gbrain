@@ -174,4 +174,101 @@ class ApplicationHelperTest < ActionView::TestCase
     assert_equal 1, cited[0][0]
     assert_equal "Article 8", cited[0][1].title
   end
+
+  # markdown_with_embeds media caption tests
+  test "markdown_with_embeds parses media placeholder without caption" do
+    result = markdown_with_embeds("Hello {{media:123}} world")
+    # Media 123 doesn't exist so placeholder should be removed
+    assert_includes result, "Hello"
+    assert_includes result, "world"
+    refute_includes result, "{{media:123}}"
+  end
+
+  test "markdown_with_embeds parses media placeholder with caption" do
+    result = markdown_with_embeds("Hello {{media:123|This is the caption}} world")
+    # Media 123 doesn't exist so placeholder should be removed
+    assert_includes result, "Hello"
+    assert_includes result, "world"
+    refute_includes result, "{{media:123"
+  end
+
+  test "build_media_caption renders caption text in italics" do
+    caption_html = build_media_caption(
+      caption: "Mayor Breed speaks at City Hall",
+      stored_caption: nil,
+      photo_credit: nil,
+      source_url: "https://sfchronicle.com/article",
+      source_domain: "sfchronicle.com"
+    )
+
+    assert_includes caption_html, "italic"
+    assert_includes caption_html, "text-gray-600"  # Darker text for caption
+    assert_includes caption_html, "Mayor Breed speaks at City Hall"
+  end
+
+  test "build_media_caption renders photo credit" do
+    caption_html = build_media_caption(
+      caption: nil,
+      stored_caption: nil,
+      photo_credit: "Photo: Jane Smith / SF Chronicle",
+      source_url: "https://sfchronicle.com/article",
+      source_domain: "sfchronicle.com"
+    )
+
+    assert_includes caption_html, "Photo: Jane Smith / SF Chronicle"
+    assert_includes caption_html, "text-gray-400"
+  end
+
+  test "build_media_caption renders all parts with separators" do
+    caption_html = build_media_caption(
+      caption: "The mayor announces the plan",
+      stored_caption: nil,
+      photo_credit: "Photo: Jane Smith",
+      source_url: "https://example.com/article",
+      source_domain: "example.com"
+    )
+
+    assert_includes caption_html, "The mayor announces the plan"
+    assert_includes caption_html, "Photo: Jane Smith"
+    assert_includes caption_html, "Source:"
+    assert_includes caption_html, "·"  # Separator
+  end
+
+  test "build_media_caption uses stored caption as fallback" do
+    caption_html = build_media_caption(
+      caption: nil,  # No user-provided caption
+      stored_caption: "Stored caption from ingestion",
+      photo_credit: nil,
+      source_url: "https://example.com/article",
+      source_domain: "example.com"
+    )
+
+    assert_includes caption_html, "Stored caption from ingestion"
+    assert_includes caption_html, "italic"
+  end
+
+  test "build_media_caption prefers user caption over stored caption" do
+    caption_html = build_media_caption(
+      caption: "User-provided caption",
+      stored_caption: "Stored caption from ingestion",
+      photo_credit: nil,
+      source_url: "https://example.com/article",
+      source_domain: "example.com"
+    )
+
+    assert_includes caption_html, "User-provided caption"
+    refute_includes caption_html, "Stored caption from ingestion"
+  end
+
+  test "build_media_caption returns empty string when no content" do
+    caption_html = build_media_caption(
+      caption: nil,
+      stored_caption: nil,
+      photo_credit: nil,
+      source_url: nil,
+      source_domain: nil
+    )
+
+    assert_equal "", caption_html
+  end
 end

@@ -40,9 +40,10 @@ module ApplicationHelper
     markdown.render(text).html_safe
   end
 
-  # Render markdown with tweet embeds
+  # Render markdown with tweet embeds and inline media
   # Converts {{tweet:URL}} to Twitter/X embed blockquotes
-  def markdown_with_embeds(text)
+  # Converts {{media:ID}} to inline images or videos
+  def markdown_with_embeds(text, bundle: nil)
     return "" if text.blank?
 
     # Extract tweet placeholders before markdown processing (autolink mangles them)
@@ -52,10 +53,17 @@ module ApplicationHelper
       "TWEET_EMBED_PLACEHOLDER_#{tweet_urls.length - 1}"
     end
 
+    # Extract media placeholders: {{media:ID}} or {{media:ID|caption}}
+    media_entries = []
+    protected = protected.gsub(/\{\{media:(\d+)(?:\|([^}]+))?\}\}/) do |_match|
+      media_entries << { id: $1.to_i, caption: $2 }
+      "MEDIA_EMBED_PLACEHOLDER_#{media_entries.length - 1}"
+    end
+
     # Render markdown
     html = markdown(protected)
 
-    # Replace placeholders with actual Twitter embeds
+    # Replace tweet placeholders with actual Twitter embeds
     tweet_urls.each_with_index do |url, idx|
       # Normalize x.com to twitter.com for embeds (widgets.js may expect twitter.com)
       normalized_url = url.gsub("x.com", "twitter.com")
@@ -69,10 +77,118 @@ module ApplicationHelper
       html = html.gsub(placeholder, embed_html)
     end
 
+    # Replace media placeholders with actual embeds
+    media_entries.each_with_index do |entry, idx|
+      media = ContentMedia.find_by(id: entry[:id])
+      if media
+        embed_html = render_inline_media_embed(media, caption: entry[:caption])
+        placeholder = "MEDIA_EMBED_PLACEHOLDER_#{idx}"
+        # Remove surrounding <p> tags if placeholder is alone in paragraph
+        html = html.gsub(/<p>\s*#{placeholder}\s*<\/p>/, embed_html)
+        html = html.gsub(placeholder, embed_html)
+      end
+    end
+
     # Mark that we need Twitter widgets script
     @needs_twitter_widgets = tweet_urls.any?
 
     html.html_safe
+  end
+
+  # Render an inline media embed (image or video)
+  def render_inline_media_embed(media, caption: nil)
+    source_url = media.content_source&.source_url
+    source_domain = begin
+      URI.parse(source_url).host&.sub(/^www\./, "")
+    rescue
+      nil
+    end
+    meta = media.metadata || {}
+
+    # Build caption HTML - user-provided caption takes precedence
+    caption_html = build_media_caption(
+      caption: caption,
+      stored_caption: meta["caption"],
+      photo_credit: meta["photo_credit"],
+      source_url: source_url,
+      source_domain: source_domain
+    )
+
+    if media.video?
+      render_video_embed(media, caption_html)
+    else
+      render_image_embed(media, caption_html)
+    end
+  end
+
+  # Build the caption/attribution HTML for media embeds
+  def build_media_caption(caption:, stored_caption:, photo_credit:, source_url:, source_domain:)
+    parts = []
+
+    # Caption text (user-provided or stored from ingestion)
+    caption_text = caption.presence || stored_caption.presence
+    if caption_text.present?
+      escaped_caption = ERB::Util.html_escape(caption_text)
+      parts << %(<span class="italic text-gray-600">#{escaped_caption}</span>)
+    end
+
+    # Photo credit
+    if photo_credit.present?
+      escaped_credit = ERB::Util.html_escape(photo_credit)
+      parts << %(<span class="text-gray-400">#{escaped_credit}</span>)
+    end
+
+    # Source link (always show unless no domain)
+    if source_domain.present? && source_url.present?
+      parts << %(<span class="text-gray-400">Source: <a href="#{ERB::Util.html_escape(source_url)}" target="_blank" rel="noopener" class="hover:underline">#{ERB::Util.html_escape(source_domain)}</a></span>)
+    end
+
+    return "" if parts.empty?
+
+    # Join with separator
+    content = parts.join(%(<span class="text-gray-300 mx-2">·</span>))
+    %(<figcaption class="text-sm mt-2">#{content}</figcaption>)
+  end
+
+  # Render an inline video embed with HTML5 video tag
+  def render_video_embed(media, caption_html)
+    video_url = media.public_url
+    return "" unless video_url
+
+    # Get thumbnail URL if available
+    poster_attr = ""
+    if media.thumbnail&.public_url
+      poster_attr = %( poster="#{ERB::Util.html_escape(media.thumbnail.public_url)}")
+    end
+
+    <<~HTML
+      <figure class="my-6">
+        <video controls playsinline preload="metadata"#{poster_attr} class="w-full rounded-lg">
+          <source src="#{ERB::Util.html_escape(video_url)}" type="video/mp4">
+          Your browser does not support the video tag.
+        </video>
+        #{caption_html}
+      </figure>
+    HTML
+  end
+
+  # Render an inline image embed
+  def render_image_embed(media, caption_html)
+    image_url = media.public_url
+    return "" unless image_url
+
+    # Build alt text from visual description or extracted text
+    alt_text = media.visual_description.to_s.truncate(100)
+    alt_text = media.extracted_text.to_s.truncate(100) if alt_text.blank?
+    alt_text = "Image" if alt_text.blank?
+    alt_attr = ERB::Util.html_escape(alt_text).gsub('"', '&quot;')
+
+    <<~HTML
+      <figure class="my-6">
+        <img src="#{ERB::Util.html_escape(image_url)}" alt="#{alt_attr}" class="w-full rounded-lg" loading="lazy">
+        #{caption_html}
+      </figure>
+    HTML
   end
 
   def needs_twitter_widgets?

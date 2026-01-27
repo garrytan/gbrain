@@ -579,6 +579,9 @@ fly postgres connect -a garryslist-db  # Connect to database
 ### UX Preferences
 - **Stay in context** - After taking an action (delete, approve, reject, etc.), redirect back to where the user was, not to a default page. Use `redirect_back fallback_location:` or pass page/context params through forms.
 
+### Planning Preference
+- **Engineering complexity check** - At the END of a plan, before asking to proceed with implementation, ask "Is this over-engineered for what we want?" and speculate on whether the plan is appropriately engineered, over-engineered, or under-engineered. Give Garry a chance to simplify before starting work.
+
 ### Batch Processing & Long-Running Tasks
 
 **Core Principles:**
