@@ -114,7 +114,7 @@
     <% if @post.tldr.present? %>
       <div class="max-w-3xl bg-fog border-l-4 border-bridge p-6 mb-8">
         <p class="font-semibold text-earth-dark mb-1">TL;DR</p>
-        <p class="text-earth text-lg leading-relaxed"><%= @post.tldr %></p>
+        <div class="text-earth text-lg leading-relaxed [&>p]:m-0"><%= markdown(@post.tldr) %></div>
       </div>
     <% end %>
 

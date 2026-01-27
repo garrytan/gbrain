@@ -129,9 +129,13 @@ class PostResearchService
     <<~PROMPT
       Research background context for a blog post about the following content:
 
-      ## Source Content
+      ## Source Content (JSON)
 
-      #{@bundle.formatted_context_for_ai}
+      The following JSON contains the structured source material for this post:
+
+      ```json
+      #{format_source_content_json}
+      ```
 
       ## Source Content Statistics
 
@@ -217,6 +221,105 @@ class PostResearchService
       article_words: article_words,
       thread_length: thread_length
     }
+  end
+
+  def format_source_content_json
+    # Group items by role
+    root_items = @bundle.content_bundle_items.where(role: :root).includes(:content_source)
+    quoted_items = @bundle.content_bundle_items.where(role: :quoted).includes(:content_source)
+    thread_items = @bundle.content_bundle_items.where(role: [:thread_item, :thread_context]).includes(:content_source)
+    linked_items = @bundle.content_bundle_items.where(role: :linked_article).includes(:content_source)
+
+    data = {
+      bundle_type: @bundle.bundle_type,
+      root_tweets: root_items.map { |item| format_tweet_json(item.content_source) },
+      quoted_tweets: quoted_items.map { |item| format_tweet_json(item.content_source) },
+      thread_tweets: thread_items.map { |item| format_tweet_json(item.content_source) },
+      linked_articles: format_linked_articles_json(linked_items)
+    }
+
+    JSON.pretty_generate(data)
+  end
+
+  def format_tweet_json(source)
+    return nil unless source
+    metrics = source.metadata&.dig("public_metrics") || {}
+
+    {
+      author_username: source.metadata&.dig("author_username"),
+      author_name: source.metadata&.dig("author_name"),
+      text: source.raw_content,
+      url: source.source_url,
+      posted_at: source.published_at&.iso8601,
+      likes: metrics["like_count"],
+      retweets: metrics["retweet_count"],
+      replies: metrics["reply_count"],
+      is_quote_tweet: source.metadata&.dig("referenced_tweets")&.any? { |rt| rt["type"] == "quoted" },
+      is_repost: source.metadata&.dig("referenced_tweets")&.any? { |rt| rt["type"] == "retweeted" }
+    }.compact
+  end
+
+  def format_linked_articles_json(linked_items)
+    articles = []
+    article_id = 1
+
+    # Also check for articles via tweet_links
+    all_articles = Set.new
+
+    # From bundle items
+    linked_items.each do |item|
+      source = item.content_source
+      next if all_articles.include?(source.source_url)
+      all_articles.add(source.source_url)
+
+      content = source.clean_content.presence || source.raw_content.to_s
+      next if content.blank?
+
+      domain = begin
+        URI.parse(source.source_url).host&.sub(/^www\./, "")
+      rescue
+        nil
+      end
+
+      articles << {
+        id: article_id,
+        title: source.title,
+        url: source.source_url,
+        source: domain,
+        word_count: content.split.length,
+        content: content.truncate(8000)
+      }
+      article_id += 1
+    end
+
+    # Also get articles from tweet_links
+    @bundle.content_sources.each do |source|
+      source.linked_articles.each do |article|
+        next if all_articles.include?(article.source_url)
+        all_articles.add(article.source_url)
+
+        content = article.clean_content.presence || article.raw_content.to_s
+        next if content.blank?
+
+        domain = begin
+          URI.parse(article.source_url).host&.sub(/^www\./, "")
+        rescue
+          nil
+        end
+
+        articles << {
+          id: article_id,
+          title: article.title,
+          url: article.source_url,
+          source: domain,
+          word_count: content.split.length,
+          content: content.truncate(8000)
+        }
+        article_id += 1
+      end
+    end
+
+    articles
   end
 
   def build_media_catalog

@@ -16,9 +16,13 @@ class PostPromptBuilder
 
       #{@bundle.formatted_context_for_ai}
 
-      ## Linked Article Content
+      ## Linked Article Content (JSON)
 
-      #{format_linked_articles}
+      The following JSON contains the full text of linked articles. Each article has an `id` for reference.
+
+      ```json
+      #{format_linked_articles_json}
+      ```
 
       ## Available Tweets to Embed
 
@@ -49,6 +53,8 @@ class PostPromptBuilder
          - GOOD: "They promised relief. Now they're breaking the deal while downtown dies."
 
       3. **TLDR**: 1-2 sentences. Direct, specific, punchy.
+         - If longer than 20 words, use **bold** on the single most important phrase (5-10 words)
+         - Example: "The UC Regents have finally admitted what parents knew all along: **the SAT ban was a mistake**."
 
       ### Body Content (CRITICAL - READ THIS CAREFULLY)
 
@@ -144,6 +150,40 @@ class PostPromptBuilder
       - `According to [the article](https://...), her three policy proposals include a state insurance option`
       - `She's the California director for [the Working Families Party](https://...)`
 
+      **ARTICLE EXCERPT CUTOUTS (REQUIRED FOR LONGER ARTICLES):**
+      For each section, look for a short (20-50 words) to medium (50-200 words) segment from the Linked Article Content
+      that would add detail to that section.
+
+      **IMPORTANT: If there's a linked article with 500+ words, you MUST include at least one excerpt cutout.**
+      This showcases the source material and adds credibility. Find a good quote, statistic, or passage.
+
+      1. Use the `{{excerpt:ARTICLE_ID}}` syntax to create a styled pullquote/cutout
+      2. Place it after the first paragraph of the section
+      3. The excerpt should be a complete thought - a quote, a statistic, or a key finding
+      4. Don't repeat the excerpt content in your surrounding prose
+
+      Example:
+      ```
+      ## The Financial Impact
+
+      The new policy will hit small businesses hardest, with costs expected to triple...
+
+      {{excerpt:1|According to the Chamber of Commerce analysis, "Small businesses with fewer than 50 employees will see compliance costs increase from $12,000 to $47,000 annually, with the burden falling disproportionately on minority-owned establishments in historically underserved neighborhoods."}}
+
+      This mirrors what happened in Seattle when they implemented similar rules...
+      ```
+
+      **When to use excerpts:**
+      - When a quote or passage adds useful detail that helps the reader understand
+      - When there are specific statistics, numbers, or data worth seeing verbatim
+      - When the article's phrasing is clearer or more authoritative than paraphrasing
+      - When you want to let an official or expert speak in their own words
+      - Default to using 1-2 excerpts per post when working with substantial articles
+
+      **When NOT to use excerpts:**
+      - Don't use more than 3 excerpts per post (1-2 is ideal)
+      - Don't excerpt generic background that could be summarized in a sentence
+
       **STRUCTURE:**
       - Open with the hook - the most outrageous part
       - **For article-based posts: USE 2-3 HEADERS (## Header) to organize by theme**
@@ -221,9 +261,10 @@ class PostPromptBuilder
     end.join("\n")
   end
 
-  # Get linked articles from all tweets in the bundle
-  def format_linked_articles
+  # Get linked articles from all tweets in the bundle - returns JSON format
+  def format_linked_articles_json
     articles = []
+    article_id = 1
 
     @bundle.content_sources.each do |source|
       source.linked_articles.each do |article|
@@ -232,24 +273,33 @@ class PostPromptBuilder
         next if content.blank?
         next if articles.any? { |a| a[:url] == article.source_url }
 
+        # Extract domain for attribution
+        domain = begin
+          URI.parse(article.source_url).host&.sub(/^www\./, "")
+        rescue
+          nil
+        end
+
         articles << {
+          id: article_id,
+          title: article.title || "Article",
           url: article.source_url,
-          title: article.title,
-          content: content
+          source: domain,
+          word_count: content.split.length,
+          content: content.truncate(8000)
         }
+        article_id += 1
       end
     end
 
-    return "No linked articles found." if articles.empty?
+    return "[]" if articles.empty?
 
-    articles.map do |article|
-      parts = ["### #{article[:title] || 'Article'}"]
-      parts << "URL: #{article[:url]}"
-      parts << ""
-      # Include more content - up to 8000 chars for better article usage
-      parts << article[:content].to_s.truncate(8000)
-      parts.join("\n")
-    end.join("\n\n")
+    JSON.pretty_generate(articles)
+  end
+
+  # Legacy method - kept for backwards compatibility
+  def format_linked_articles
+    format_linked_articles_json
   end
 
   # Clean article content by removing common junk patterns

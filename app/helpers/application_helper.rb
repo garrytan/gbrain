@@ -34,7 +34,8 @@ module ApplicationHelper
       fenced_code_blocks: true,
       strikethrough: true,
       superscript: true,
-      no_intra_emphasis: true
+      no_intra_emphasis: true,
+      lax_spacing: true  # Allow lists without blank line before them
     )
 
     markdown.render(text).html_safe
@@ -58,6 +59,13 @@ module ApplicationHelper
     protected = protected.gsub(/\{\{media:(\d+)(?:\|([^}]+))?\}\}/) do |_match|
       media_entries << { id: $1.to_i, caption: $2 }
       "MEDIA_EMBED_PLACEHOLDER_#{media_entries.length - 1}"
+    end
+
+    # Extract excerpt placeholders: {{excerpt:ID|text}}
+    excerpt_entries = []
+    protected = protected.gsub(/\{\{excerpt:(\d+)\|([^}]+)\}\}/) do |_match|
+      excerpt_entries << { article_id: $1.to_i, text: $2 }
+      "EXCERPT_EMBED_PLACEHOLDER_#{excerpt_entries.length - 1}"
     end
 
     # Render markdown
@@ -89,10 +97,65 @@ module ApplicationHelper
       end
     end
 
+    # Replace excerpt placeholders with styled cutout blocks
+    excerpt_entries.each_with_index do |entry, idx|
+      embed_html = render_excerpt_cutout(entry[:text], article_id: entry[:article_id], bundle: bundle)
+      placeholder = "EXCERPT_EMBED_PLACEHOLDER_#{idx}"
+      # Remove surrounding <p> tags if placeholder is alone in paragraph
+      html = html.gsub(/<p>\s*#{placeholder}\s*<\/p>/, embed_html)
+      html = html.gsub(placeholder, embed_html)
+    end
+
     # Mark that we need Twitter widgets script
     @needs_twitter_widgets = tweet_urls.any?
 
     html.html_safe
+  end
+
+  # Render an article excerpt as a styled cutout/pullquote with highlighter effect
+  def render_excerpt_cutout(text, article_id: nil, bundle: nil)
+    escaped_text = ERB::Util.html_escape(text)
+
+    # Try to get source attribution from the bundle's linked articles
+    source_info = nil
+    if bundle && article_id
+      # Find the article by index in the bundle (1-indexed in prompt)
+      idx = 0
+      bundle.content_sources.each do |source|
+        source.linked_articles.each do |article|
+          idx += 1
+          if idx == article_id
+            domain = begin
+              URI.parse(article.source_url).host&.sub(/^www\./, "")
+            rescue
+              nil
+            end
+            source_info = { title: article.title, url: article.source_url, domain: domain }
+            break
+          end
+        end
+        break if source_info
+      end
+    end
+
+    # Build attribution line
+    attribution = if source_info && source_info[:domain]
+      url = ERB::Util.html_escape(source_info[:url])
+      domain = ERB::Util.html_escape(source_info[:domain])
+      %(<span class="text-gray-500 text-sm mt-2 block">— <a href="#{url}" target="_blank" rel="noopener" class="hover:underline">#{domain}</a></span>)
+    else
+      ""
+    end
+
+    # Highlighter-style cutout: yellow/amber background, slight indent, nice typography
+    <<~HTML
+      <aside class="my-6 px-4 py-3 bg-amber-50 border-l-4 border-amber-300 rounded-r-lg">
+        <p class="text-gray-800 text-lg leading-relaxed font-serif italic m-0">
+          "#{escaped_text}"
+        </p>
+        #{attribution}
+      </aside>
+    HTML
   end
 
   # Render an inline media embed (image or video)

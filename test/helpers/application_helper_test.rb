@@ -271,4 +271,41 @@ class ApplicationHelperTest < ActionView::TestCase
 
     assert_equal "", caption_html
   end
+
+  # render_excerpt_cutout tests
+  test "render_excerpt_cutout renders highlighter-style quote" do
+    result = render_excerpt_cutout("This is a key finding from the article.")
+
+    assert_includes result, "aside"
+    assert_includes result, "bg-amber-50"  # Highlighter yellow background
+    assert_includes result, "border-amber-300"  # Amber left border
+    assert_includes result, "This is a key finding from the article."
+    assert_includes result, "italic"  # Italic text
+  end
+
+  test "render_excerpt_cutout escapes HTML in text" do
+    result = render_excerpt_cutout("Quote with <script>alert('xss')</script> injection")
+
+    assert_includes result, "&lt;script&gt;"
+    refute_includes result, "<script>alert"
+  end
+
+  # markdown_with_embeds excerpt tests
+  test "markdown_with_embeds parses excerpt placeholder" do
+    result = markdown_with_embeds("Hello {{excerpt:1|This is the quoted text.}} world")
+
+    assert_includes result, "Hello"
+    assert_includes result, "world"
+    assert_includes result, "This is the quoted text."
+    assert_includes result, "bg-amber-50"  # Highlighter styling
+    refute_includes result, "{{excerpt:"
+  end
+
+  test "markdown_with_embeds handles excerpt with special characters" do
+    result = markdown_with_embeds('Text {{excerpt:2|"Small businesses will see costs increase from $12,000 to $47,000 annually."}} more')
+
+    assert_includes result, "$12,000"
+    assert_includes result, "$47,000"
+    assert_includes result, "bg-amber-50"
+  end
 end

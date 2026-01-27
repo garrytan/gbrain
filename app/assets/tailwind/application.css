@@ -88,11 +88,19 @@
 }
 
 .trix-content ul,
-.trix-content ol,
-.prose ul,
-.prose ol {
-  margin-bottom: 1.5rem !important;
+.prose ul {
+  margin-top: 0 !important;
+  margin-bottom: 1.75rem !important;
   padding-left: 1.5em !important;
+  list-style-type: disc !important;
+}
+
+.trix-content ol,
+.prose ol {
+  margin-top: 0 !important;
+  margin-bottom: 1.75rem !important;
+  padding-left: 1.5em !important;
+  list-style-type: decimal !important;
 }
 
 .trix-content li,

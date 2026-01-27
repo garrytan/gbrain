@@ -49,9 +49,9 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
   end
 
   # format_linked_articles tests
-  test "format_linked_articles returns message when no articles" do
+  test "format_linked_articles returns empty JSON array when no articles" do
     result = @builder.format_linked_articles
-    assert_includes result, "No linked articles found"
+    assert_equal "[]", result
   end
 
   test "format_linked_articles includes article content when present" do

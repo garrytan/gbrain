@@ -1,0 +1,33 @@
+name: article_excerpts
+description: |
+  Tests that post generation uses article excerpt cutouts ({{excerpt:ID|text}})
+  when working with substantial linked articles. The Pirate Wires bundle has
+  a 3000+ word article with many quotable passages.
+
+  The LLM should:
+  1. Identify 1-3 compelling excerpts from the article
+  2. Use {{excerpt:ID|text}} syntax to create styled pullquotes
+  3. Place excerpts strategically within sections
+
+bundle_id: 10024
+fixture_name: bundle_pirate_wires_exodus
+
+cleanup_post: false
+
+expectations:
+  - type: has_title
+    min_words: 3
+
+  # For long articles, should use at least one excerpt
+  - type: body_contains_any
+    patterns:
+      - "{{excerpt:"
+      - "/\\{\\{excerpt:\\d+\\|/i"
+
+  # Should still have proper structure
+  - type: body_has_headers
+    min_headers: 2
+
+  # Should be substantial given the source material
+  - type: body_min_length
+    min_words: 300
