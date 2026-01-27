@@ -74,6 +74,7 @@ class UserMemory < ApplicationRecord
 
   def generate_embedding
     return if content.blank?
+    return if Rails.env.test?  # Skip embedding generation in tests
 
     embedding_vector = EmbeddingService.embed(content)
     update_column(:embedding, embedding_vector) if embedding_vector

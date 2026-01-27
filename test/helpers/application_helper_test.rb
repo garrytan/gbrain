@@ -308,4 +308,107 @@ class ApplicationHelperTest < ActionView::TestCase
     assert_includes result, "$47,000"
     assert_includes result, "bg-amber-50"
   end
+
+  # markdown_with_chat_embeds tweet embed tests
+  test "markdown_with_chat_embeds handles standard tweet format" do
+    result = markdown_with_chat_embeds("Here's a tweet:\n\n{{tweet:https://x.com/user/status/123456789}}", [])
+
+    assert_includes result, "twitter-tweet"
+    assert_includes result, "twitter.com/user/status/123456789"
+    refute_includes result, "{{tweet"
+    refute_includes result, "}}"
+  end
+
+  test "markdown_with_chat_embeds handles tweet format with space after colon" do
+    result = markdown_with_chat_embeds("Here's a tweet:\n\n{{tweet: https://x.com/user/status/123456789}}", [])
+
+    assert_includes result, "twitter-tweet"
+    assert_includes result, "twitter.com/user/status/123456789"
+    refute_includes result, "{{tweet"
+    refute_includes result, "}}"
+  end
+
+  test "markdown_with_chat_embeds handles tweet format with newlines" do
+    text = <<~TEXT
+      Here's a tweet:
+
+      {{tweet
+      https://x.com/user/status/123456789
+      }}
+    TEXT
+
+    result = markdown_with_chat_embeds(text, [])
+
+    assert_includes result, "twitter-tweet"
+    assert_includes result, "twitter.com/user/status/123456789"
+    refute_includes result, "{{tweet"
+    # The closing }} should be cleaned up
+    refute_match(/^\s*\}\}\s*$/, result)
+  end
+
+  test "markdown_with_chat_embeds handles tweet format missing colon" do
+    result = markdown_with_chat_embeds("{{tweet https://x.com/user/status/123456789}}", [])
+
+    assert_includes result, "twitter-tweet"
+    assert_includes result, "twitter.com/user/status/123456789"
+    refute_includes result, "{{tweet"
+  end
+
+  test "markdown_with_chat_embeds auto-embeds plain twitter URLs on their own line" do
+    text = "Check out this post:\n\nhttps://x.com/user/status/123456789\n\nIt's great."
+
+    result = markdown_with_chat_embeds(text, [])
+
+    assert_includes result, "twitter-tweet"
+    assert_includes result, "twitter.com/user/status/123456789"
+  end
+
+  test "markdown_with_chat_embeds does not auto-embed URLs inline with text" do
+    # URLs that are part of a sentence should not get auto-embedded
+    text = "See https://x.com/user/status/123456789 for details."
+
+    result = markdown_with_chat_embeds(text, [])
+
+    # URL should be a link but not a tweet embed
+    assert_includes result, "href=\"https://x.com/user/status/123456789\""
+    refute_includes result, "twitter-tweet"
+  end
+
+  test "markdown_with_chat_embeds handles multiple tweets" do
+    text = <<~TEXT
+      First tweet:
+      {{tweet:https://x.com/user1/status/111}}
+
+      Second tweet:
+      {{tweet:https://x.com/user2/status/222}}
+    TEXT
+
+    result = markdown_with_chat_embeds(text, [])
+
+    # Should have two twitter embeds
+    assert_equal 2, result.scan("twitter-tweet").count
+    assert_includes result, "user1/status/111"
+    assert_includes result, "user2/status/222"
+    refute_includes result, "{{tweet"
+  end
+
+  test "markdown_with_chat_embeds cleans up orphaned markers" do
+    # Simulate malformed output where {{tweet and }} got separated and URL was elsewhere
+    text = "Some text\n\n{{tweet\n\nMore text\n\n}}\n\nEnd"
+
+    result = markdown_with_chat_embeds(text, [])
+
+    # Should not contain orphaned markers
+    refute_includes result, "{{tweet"
+    refute_match(/^\s*\}\}\s*$/, result)
+    assert_includes result, "Some text"
+    assert_includes result, "End"
+  end
+
+  test "markdown_with_chat_embeds normalizes x.com to twitter.com" do
+    result = markdown_with_chat_embeds("{{tweet:https://x.com/user/status/123}}", [])
+
+    assert_includes result, "twitter.com/user/status/123"
+    refute_includes result, "x.com/user/status"
+  end
 end

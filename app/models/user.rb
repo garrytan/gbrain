@@ -1,7 +1,9 @@
 class User < ApplicationRecord
   GARRY_TAN_EMAIL = "garry@garryslist.org".freeze
+  EMAIL_FREQUENCIES = %w[off daily weekly].freeze
 
   has_secure_password validations: false
+  has_one_attached :avatar
 
   has_many :sessions, dependent: :destroy
   has_many :posts, foreign_key: :author_id, dependent: :destroy
@@ -14,6 +16,7 @@ class User < ApplicationRecord
   has_many :memories, class_name: "UserMemory", dependent: :destroy
   has_many :organization_matches, class_name: "UserOrganizationMatch", dependent: :destroy
   has_many :matched_organizations, through: :organization_matches, source: :organization
+  has_many :channel_preferences, class_name: "UserChannelPreference", dependent: :destroy
 
   normalizes :email_address, with: ->(e) { e.strip.downcase }
 
@@ -23,6 +26,7 @@ class User < ApplicationRecord
 
   VERIFICATION_STATUSES = %w[unverified pending_review verified].freeze
   validates :verification_status, inclusion: { in: VERIFICATION_STATUSES }
+  validates :email_frequency, inclusion: { in: EMAIL_FREQUENCIES }, allow_nil: true
 
   scope :admins, -> { where(admin: true) }
   scope :verified, -> { where(verification_status: "verified") }

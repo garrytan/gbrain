@@ -768,6 +768,28 @@ end
 - **Document architecture decisions** in CLAUDE.md with rationale and tradeoffs.
 - **Update this section** when learning new preferences about how Garry likes to work.
 
+### Task & Documentation Management
+
+**TODOS.md Priority System:**
+- **P0: Blocking** - Cannot ship without this. Drop everything.
+- **P1: Should do** - Important for quality. Do before other work.
+- **P2: Must do before launch** - Required, but can sequence after P0/P1.
+- **P3: Nice to have** - Would be good, but won't block launch.
+
+**TODOS.md Conventions:**
+- Add new tasks under appropriate priority section
+- Move completed tasks to "## Completed" with version tag
+- Keep descriptions concise (1-2 lines max)
+
+**docs/ Directory:**
+- Use `docs/` for long-range plans and design documents
+- Active plans stay in `docs/` root
+- Completed/superseded plans move to `docs/archived/`
+
+**Plan Files (~/.claude/plans/):**
+- SESSION plans - temporary working docs
+- Promote important plans to `docs/` if they have lasting value
+
 ## Known Issues
 
 ### Bash Command Construction

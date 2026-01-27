@@ -91,6 +91,14 @@ module ChatTools
           confidence: pos["confidence"] || 70
         )
         updates << "Recorded position on #{pos['issue']}"
+
+        # Sync to channel preference if matching channel exists
+        sync_issue_to_channel_preference(
+          issue: pos["issue"],
+          stance: pos["stance"],
+          reasoning: pos["reasoning"],
+          confidence: pos["confidence"] || 70
+        )
       end
 
       # Handle admired politician
@@ -102,6 +110,14 @@ module ChatTools
           confidence: pol["confidence"] || 70
         )
         updates << "Noted admiration for #{pol['name']}"
+
+        # Sync to channel preference if matching channel exists
+        sync_politician_to_channel_preference(
+          name: pol["name"],
+          stance: "support",
+          reasoning: pol["reasons"],
+          confidence: pol["confidence"] || 70
+        )
       end
 
       # Handle disliked politician
@@ -113,6 +129,14 @@ module ChatTools
           confidence: pol["confidence"] || 70
         )
         updates << "Noted concerns about #{pol['name']}"
+
+        # Sync to channel preference if matching channel exists
+        sync_politician_to_channel_preference(
+          name: pol["name"],
+          stance: "oppose",
+          reasoning: pol["reasons"],
+          confidence: pol["confidence"] || 70
+        )
       end
 
       profile.update_completeness_score!
@@ -125,6 +149,59 @@ module ChatTools
     rescue StandardError => e
       Rails.logger.error("UpdateProfileTool error: #{e.message}")
       "Error updating profile: #{e.message}"
+    end
+
+    private
+
+    def sync_issue_to_channel_preference(issue:, stance:, reasoning:, confidence:)
+      channel = Channel.find_for_issue(issue)
+      return unless channel&.issue?
+
+      # Map stance text to preference stance
+      preference_stance = infer_stance_from_text(stance)
+
+      UserChannelPreference.upsert_preference(
+        user: user,
+        channel: channel,
+        stance: preference_stance,
+        confidence: confidence,
+        source: "profile_issue",
+        reasoning: reasoning
+      )
+      Rails.logger.info("[UpdateProfileTool] Synced issue '#{issue}' to channel #{channel.id} with stance '#{preference_stance}'")
+    rescue StandardError => e
+      Rails.logger.warn("[UpdateProfileTool] Failed to sync issue to channel: #{e.message}")
+    end
+
+    def sync_politician_to_channel_preference(name:, stance:, reasoning:, confidence:)
+      channel = Channel.find_for_issue(name)
+      return unless channel&.politician?
+
+      UserChannelPreference.upsert_preference(
+        user: user,
+        channel: channel,
+        stance: stance,
+        confidence: confidence,
+        source: "profile_politician",
+        reasoning: reasoning
+      )
+      Rails.logger.info("[UpdateProfileTool] Synced politician '#{name}' to channel #{channel.id} with stance '#{stance}'")
+    rescue StandardError => e
+      Rails.logger.warn("[UpdateProfileTool] Failed to sync politician to channel: #{e.message}")
+    end
+
+    def infer_stance_from_text(stance_text)
+      normalized = stance_text.to_s.downcase
+
+      if normalized.match?(/\b(support|favor|pro|yes|agree|love|want more|need more)\b/)
+        "support"
+      elsif normalized.match?(/\b(oppose|against|anti|no|disagree|hate|don't want|too much)\b/)
+        "oppose"
+      elsif normalized.match?(/\b(interested|curious|learning|watching)\b/)
+        "interested"
+      else
+        "interested"  # Default to interested if unclear
+      end
     end
   end
 end

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_01_26_213718) do
+ActiveRecord::Schema[8.1].define(version: 2026_01_27_183948) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -640,6 +640,20 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_26_213718) do
     t.index ["x_account_id"], name: "index_tweet_links_on_x_account_id"
   end
 
+  create_table "user_channel_preferences", force: :cascade do |t|
+    t.bigint "channel_id", null: false
+    t.integer "confidence", default: 50
+    t.datetime "created_at", null: false
+    t.text "reasoning"
+    t.string "source"
+    t.string "stance"
+    t.datetime "updated_at", null: false
+    t.bigint "user_id", null: false
+    t.index ["channel_id"], name: "index_user_channel_preferences_on_channel_id"
+    t.index ["user_id", "channel_id"], name: "index_user_channel_preferences_on_user_id_and_channel_id", unique: true
+    t.index ["user_id"], name: "index_user_channel_preferences_on_user_id"
+  end
+
   create_table "user_memories", force: :cascade do |t|
     t.string "category"
     t.integer "confidence", default: 50
@@ -704,6 +718,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_26_213718) do
     t.datetime "created_at", null: false
     t.jsonb "districts", default: {}
     t.string "email_address", null: false
+    t.string "email_frequency", default: "weekly"
+    t.string "instagram_handle"
     t.decimal "latitude", precision: 10, scale: 7
     t.jsonb "location_history", default: []
     t.decimal "longitude", precision: 10, scale: 7
@@ -712,11 +728,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_26_213718) do
     t.string "primary_district_code"
     t.string "primary_district_type"
     t.string "provider"
+    t.boolean "public_profile", default: true
     t.string "state"
     t.integer "supervisor_district"
+    t.string "threads_handle"
     t.string "uid"
     t.datetime "updated_at", null: false
     t.string "verification_status", default: "unverified", null: false
+    t.string "x_handle"
     t.string "zip_code"
     t.index ["email_address"], name: "index_users_on_email_address", unique: true
     t.index ["primary_district_type", "primary_district_code"], name: "index_users_on_primary_district_type_and_primary_district_code"
@@ -830,6 +849,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_26_213718) do
   add_foreign_key "tweet_links", "content_sources", column: "linked_content_id"
   add_foreign_key "tweet_links", "content_sources", column: "tweet_id"
   add_foreign_key "tweet_links", "x_accounts"
+  add_foreign_key "user_channel_preferences", "channels"
+  add_foreign_key "user_channel_preferences", "users"
   add_foreign_key "user_memories", "users"
   add_foreign_key "user_organization_matches", "organizations"
   add_foreign_key "user_organization_matches", "users"

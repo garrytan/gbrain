@@ -1,0 +1,91 @@
+# Rack::Attack configuration for rate limiting
+# https://github.com/rack/rack-attack
+
+# Disable in test environment
+Rack::Attack.enabled = !Rails.env.test?
+
+class Rack::Attack
+  ### Configure Cache ###
+  # Use Rails cache for storing rate limit data
+  Rack::Attack.cache.store = ActiveSupport::Cache::MemoryStore.new
+
+  ### Throttle Spammy Clients ###
+  # Block requests from a single IP that exceed 300 requests per 5 minutes
+  throttle("req/ip", limit: 300, period: 5.minutes) do |req|
+    req.ip unless req.path.start_with?("/assets", "/up", "/health")
+  end
+
+  ### Prevent Brute-Force Login Attacks ###
+  # Throttle POST requests to /session by IP address
+  throttle("logins/ip", limit: 5, period: 20.seconds) do |req|
+    req.ip if req.path == "/session" && req.post?
+  end
+
+  # Throttle POST requests to /session by email
+  throttle("logins/email", limit: 5, period: 60.seconds) do |req|
+    if req.path == "/session" && req.post?
+      # Normalize email to prevent case-based bypasses
+      req.params.dig("email_address")&.to_s&.downcase&.strip
+    end
+  end
+
+  ### Signup Rate Limiting ###
+  # Limit signups to 5 per hour per IP
+  throttle("signups/ip", limit: 5, period: 1.hour) do |req|
+    req.ip if req.path == "/registration" && req.post?
+  end
+
+  # Limit email capture to 10 per hour per IP
+  throttle("email_capture/ip", limit: 10, period: 1.hour) do |req|
+    req.ip if req.path == "/join" && req.post?
+  end
+
+  ### Chat API Rate Limiting ###
+  # Limit chat messages to 20 per minute per IP
+  throttle("chat/ip", limit: 20, period: 1.minute) do |req|
+    req.ip if req.path.include?("/chat/") && req.path.include?("/messages") && req.post?
+  end
+
+  # Limit chat messages to 30 per minute per user (via session cookie)
+  throttle("chat/user", limit: 30, period: 1.minute) do |req|
+    if req.path.include?("/chat/") && req.path.include?("/messages") && req.post?
+      req.cookies["session_id"]
+    end
+  end
+
+  ### Invite Code Brute Force ###
+  # Limit invite code attempts to 10 per hour per IP
+  throttle("invite/ip", limit: 10, period: 1.hour) do |req|
+    req.ip if req.path == "/invite" && req.post?
+  end
+
+  ### Password Reset ###
+  # Limit password reset requests to 5 per hour per IP
+  throttle("password_reset/ip", limit: 5, period: 1.hour) do |req|
+    req.ip if req.path == "/passwords" && req.post?
+  end
+
+  ### Custom Response ###
+  # Return a custom response for throttled requests
+  self.throttled_responder = lambda do |request|
+    match_data = request.env["rack.attack.match_data"]
+    now = match_data[:epoch_time]
+    retry_after = match_data[:period] - (now % match_data[:period])
+
+    [
+      429,
+      {
+        "Content-Type" => "application/json",
+        "Retry-After" => retry_after.to_s
+      },
+      [{ error: "Rate limit exceeded. Try again in #{retry_after} seconds." }.to_json]
+    ]
+  end
+end
+
+# Log throttled requests in production
+ActiveSupport::Notifications.subscribe("throttle.rack_attack") do |_name, _start, _finish, _id, payload|
+  req = payload[:request]
+  Rails.logger.warn("[Rack::Attack] Throttled #{req.env['rack.attack.match_discriminator']} " \
+                    "#{req.request_method} #{req.path} from #{req.ip}")
+end

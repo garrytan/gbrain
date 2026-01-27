@@ -10,35 +10,35 @@ class ChatTools::SaveMemoryToolTest < ActiveSupport::TestCase
   test "handles symbol keys from Anthropic API" do
     input = {
       memory_type: :fact,
-      category: :politician,
-      content: "User dislikes Lurie",
+      category: :personal,
+      content: "Works as an engineer at Acme Corp",
       confidence: 80
     }
 
     result = @tool.call(input)
 
     assert_includes result, "Saved new fact"
-    assert @user.memories.exists?(content: "User dislikes Lurie")
+    assert @user.memories.exists?(content: "Works as an engineer at Acme Corp")
   end
 
   test "handles string keys" do
     input = {
       "memory_type" => "fact",
-      "category" => "politician",
-      "content" => "User likes Breed",
+      "category" => "personal",
+      "content" => "Lives in Pacific Heights neighborhood",
       "confidence" => 75
     }
 
     result = @tool.call(input)
 
     assert_includes result, "Saved new fact"
-    assert @user.memories.exists?(content: "User likes Breed")
+    assert @user.memories.exists?(content: "Lives in Pacific Heights neighborhood")
   end
 
   test "handles mixed symbol and string keys" do
     input = {
       memory_type: "preference",
-      "content" => "Prefers short responses",
+      "content" => "Prefers bullet point summaries",
       category: :behavior
     }
 
@@ -81,15 +81,15 @@ class ChatTools::SaveMemoryToolTest < ActiveSupport::TestCase
   test "reinforces similar existing memory" do
     existing = @user.memories.create!(
       memory_type: "fact",
-      category: "politician",
-      content: "User dislikes Daniel Lurie"
+      category: "personal",
+      content: "Commutes from Oakland to San Francisco daily"
     )
     original_confidence = existing.confidence
 
     input = {
       memory_type: :fact,
-      category: :politician,
-      content: "User dislikes Daniel Lurie strongly"
+      category: :personal,
+      content: "Commutes from Oakland to San Francisco every day"
     }
 
     result = @tool.call(input)

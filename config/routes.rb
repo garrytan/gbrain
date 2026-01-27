@@ -8,11 +8,19 @@ Rails.application.routes.draw do
   get "auth/google", to: "oauth#google", as: :oauth_google
   get "auth/google/callback", to: "oauth#google_callback", as: :oauth_google_callback
 
+  # Account settings
+  resource :account, only: %i[show update] do
+    patch :update_password, on: :member
+  end
+
   # Public pages
   root "pages#home"
   post "join", to: "pages#capture_email", as: :capture_email
   get "join", to: "pages#join"
   get "team", to: "team#index"
+  post "invite", to: "invite_codes#create", as: :invite
+  get "terms", to: "pages#terms"
+  get "privacy", to: "pages#privacy"
 
   # Feed
   post "feed/load_more", to: "feeds#load_more", as: :load_more_feed
@@ -110,6 +118,7 @@ Rails.application.routes.draw do
     end
   end
 
-  # Health check
+  # Health checks
   get "up" => "rails/health#show", as: :rails_health_check
+  get "health" => "health#show", as: :health_check
 end

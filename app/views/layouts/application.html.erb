@@ -122,9 +122,9 @@
               <% else %>
                 <%= link_to "Get Verified", verification_path, class: "text-earth hover:text-earth-dark text-sm font-medium" %>
               <% end %>
-              <% if current_user.name.present? %>
-                <span class="text-fog-dark">|</span>
-                <span class="text-earth-dark text-sm font-medium"><%= current_user.name %></span>
+              <span class="text-fog-dark">|</span>
+              <%= link_to account_path, class: "text-earth hover:text-earth-dark text-sm font-medium" do %>
+                <%= current_user.name.presence || "Account" %>
               <% end %>
               <%= button_to "Log out", session_path, method: :delete, class: "text-hills hover:text-earth text-sm" %>
             <% else %>
@@ -151,9 +151,12 @@
           <div class="flex gap-8 text-sm">
             <%= link_to "Blog", posts_path, class: "text-water-light hover:text-white transition-colors" %>
             <%= link_to "Team", team_path, class: "text-water-light hover:text-white transition-colors" %>
+            <%= link_to "Terms", terms_path, class: "text-water-light hover:text-white transition-colors" %>
+            <%= link_to "Privacy", privacy_path, class: "text-water-light hover:text-white transition-colors" %>
           </div>
         </div>
         <div class="mt-8 pt-8 border-t border-earth text-sm text-hills">
+          <p class="mb-2">Paid for by Garry's List, a 501(c)(4) non-profit organization.</p>
           <p>&copy; <%= Time.current.year %> Garry's List. All rights reserved.</p>
         </div>
       </div>

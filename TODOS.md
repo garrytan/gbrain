@@ -37,6 +37,26 @@ Tracked tasks and future work for Garry's List.
 - [ ] **Unify ingest/reingest into one idempotent method** - Currently two separate code paths; consider merging into a single idempotent ingestion method that handles both fresh ingest and refresh
 - [ ] **Better error display for failed posts** - Show more context about why generation failed in admin UI
 
+## Pre-Launch (P2)
+
+### Infrastructure
+- [ ] **Soft delete infrastructure** - Add `deleted_at` to user-owned tables. Create SoftDeletable concern. Required for account deletion.
+- [ ] **Delete account feature** - Depends on soft delete. Add to account settings.
+- [ ] **Google OAuth setup** - Add production keys, test flow end-to-end
+- [ ] **Email delivery (Resend)** - Config + DNS records for transactional email
+- [x] **Rate limiting** - rack-attack for chat API (20/min), signups (5/hr)
+- [ ] **Health check endpoint** - `GET /health` for Fly.io monitoring
+- [ ] **Error pages** - Styled 404.html and 500.html with bear logo
+- [ ] **Favicon** - Generate from logo
+
+## Post-Launch (P3)
+
+- [ ] **Email digests** - Daily/weekly personalized summary
+- [ ] **Analytics (PostHog)** - Product analytics
+- [ ] **Spam protection** - Honeypot or Cloudflare Turnstile
+- [ ] **Sentry error tracking** - Error monitoring
+- [ ] **Download my data** - GDPR/CCPA export
+
 ## Future Work
 
 ### Personalized Feed

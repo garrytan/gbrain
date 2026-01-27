@@ -1,5 +1,7 @@
 class PagesController < ApplicationController
+  include InviteGate
   allow_unauthenticated_access
+  before_action :require_invite_or_login, only: :home
   rate_limit to: 10, within: 3.minutes, only: :capture_email, with: -> { redirect_to root_path, alert: "Try again later." }
 
   def home
@@ -19,6 +21,12 @@ class PagesController < ApplicationController
   end
 
   def join
+  end
+
+  def terms
+  end
+
+  def privacy
   end
 
   def capture_email

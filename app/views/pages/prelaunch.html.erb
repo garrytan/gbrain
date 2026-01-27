@@ -1,0 +1,39 @@
+<div class="max-w-md mx-auto px-4 text-center">
+  <div class="mb-8">
+    <%= image_tag "logo.png", alt: "Garry's List", style: "height: 120px; width: auto;", class: "mx-auto" %>
+  </div>
+
+  <h1 class="font-display text-3xl text-earth-dark mb-4">Coming Soon</h1>
+  <p class="text-earth leading-relaxed mb-8">
+    Garry's List is a civic engagement platform for the Bay Area and California.
+    We're launching soon.
+  </p>
+
+  <% if flash[:alert] %>
+    <div class="bg-bridge/10 border border-bridge/20 text-bridge-dark px-4 py-3 rounded-md text-sm mb-6">
+      <%= flash[:alert] %>
+    </div>
+  <% end %>
+
+  <% if flash[:notice] %>
+    <div class="bg-bridge/10 border border-bridge/20 text-bridge px-4 py-3 rounded-md text-sm mb-6">
+      <%= flash[:notice] %>
+    </div>
+  <% end %>
+
+  <%= form_with url: invite_path, method: :post, class: "space-y-4" do |form| %>
+    <div>
+      <label for="code" class="block text-sm font-medium text-earth mb-1 text-left">Invite Code</label>
+      <input type="text" name="code" id="code" class="w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge" placeholder="Enter your invite code" autofocus>
+    </div>
+
+    <button type="submit" class="w-full bg-bridge hover:bg-bridge-dark text-white px-4 py-2.5 rounded-md font-medium cursor-pointer transition-colors">
+      Enter
+    </button>
+  <% end %>
+
+  <div class="mt-8 pt-8 border-t border-fog-dark">
+    <p class="text-sm text-hills mb-4">Already have an account?</p>
+    <%= link_to "Log in", new_session_path, class: "text-bridge hover:text-bridge-dark font-medium" %>
+  </div>
+</div>

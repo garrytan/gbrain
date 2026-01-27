@@ -126,4 +126,31 @@ class ChannelTest < ActiveSupport::TestCase
     assert_equal "sf", @prop_m.metadata["jurisdiction"]
     assert_equal "M", @prop_m.metadata["number"]
   end
+
+  # find_for_issue
+  test "find_for_issue returns nil for blank query" do
+    assert_nil Channel.find_for_issue(nil)
+    assert_nil Channel.find_for_issue("")
+    assert_nil Channel.find_for_issue("   ")
+  end
+
+  test "find_for_issue finds by exact name match" do
+    assert_equal @housing, Channel.find_for_issue("housing")
+    assert_equal @public_safety, Channel.find_for_issue("public_safety")
+  end
+
+  test "find_for_issue is case insensitive" do
+    assert_equal @housing, Channel.find_for_issue("HOUSING")
+    assert_equal @housing, Channel.find_for_issue("Housing")
+  end
+
+  test "find_for_issue finds by display_name match" do
+    assert_equal @housing, Channel.find_for_issue("Housing & YIMBY")
+  end
+
+  test "find_for_issue finds by partial match" do
+    # Partial match on display_name
+    channel = Channel.find_for_issue("YIMBY")
+    assert_equal @housing, channel
+  end
 end

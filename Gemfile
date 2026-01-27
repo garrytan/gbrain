@@ -25,6 +25,7 @@ gem "oauth2"
 gem "pagy"
 gem "tailwindcss-rails"
 gem "active_storage_validations"
+gem "rack-attack"              # Rate limiting and throttling
 
 # AI Chat
 gem "anthropic"

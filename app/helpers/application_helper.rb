@@ -423,10 +423,19 @@ module ApplicationHelper
   def markdown_with_chat_embeds(text, sources)
     return "" if text.blank?
 
-    # First, convert plain Twitter/X URLs on their own line to embed syntax
+    # First, normalize malformed tweet embeds that LLMs sometimes produce:
+    # - {{tweet: URL}} (space after colon)
+    # - {{tweet:\nURL\n}} (newlines)
+    # - {{tweet URL}} (missing colon)
+    # Normalize to standard {{tweet:URL}} format
+    processed = text.gsub(/\{\{tweet[\s:]*\s*(https?:\/\/(?:twitter\.com|x\.com)\/\w+\/status\/\d+\S*)\s*\}\}/mi) do
+      "{{tweet:#{$1}}}"
+    end
+
+    # Second, convert plain Twitter/X URLs on their own line to embed syntax
     # This catches cases where LLM outputs raw URLs instead of {{tweet:URL}}
-    # Add blank lines around to ensure proper paragraph breaks in markdown
-    processed = text.gsub(/^(https?:\/\/(?:twitter\.com|x\.com)\/\w+\/status\/\d+\S*)\s*$/m) do |_match|
+    # Only matches URLs at line start (not after colons - that caused issues)
+    processed = processed.gsub(/^(https?:\/\/(?:twitter\.com|x\.com)\/\w+\/status\/\d+\S*)\s*$/m) do
       "\n{{tweet:#{$1}}}\n"
     end
 
@@ -436,6 +445,9 @@ module ApplicationHelper
       tweet_urls << $1
       "TWEET_EMBED_PLACEHOLDER_#{tweet_urls.length - 1}"
     end
+
+    # Clean up any orphaned {{tweet or }} markers that didn't match the pattern
+    protected = protected.gsub(/\{\{tweet\s*/, "").gsub(/^\s*\}\}\s*$/m, "")
 
     # Extract card placeholders
     card_urls = []
