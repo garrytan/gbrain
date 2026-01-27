@@ -10,6 +10,31 @@ namespace :x do
   # benefit much from unit testing. The rake task is essentially a CLI runner.
   # ============================================================
 
+  # Kill file support for graceful shutdown
+  KILL_FILE = Rails.root.join("tmp", ".kill")
+  KILL_FILE_X_DEBUG = Rails.root.join("tmp", ".kill.x_debug")
+
+  def self.should_stop?
+    KILL_FILE.exist? || KILL_FILE_X_DEBUG.exist?
+  end
+
+  def self.cleanup_kill_files
+    KILL_FILE.delete if KILL_FILE.exist?
+    KILL_FILE_X_DEBUG.delete if KILL_FILE_X_DEBUG.exist?
+  end
+
+  def self.check_stop!(log:, processed:, remaining:)
+    return false unless should_stop?
+    log.call ""
+    log.call "=" * 50
+    log.call "GRACEFUL SHUTDOWN - Kill file detected"
+    log.call "  Processed: #{processed}"
+    log.call "  Remaining: #{remaining}"
+    log.call "=" * 50
+    cleanup_kill_files
+    true
+  end
+
   # Stage 3: Ingest worthy + unclear tweets
   def self.run_ingest(account:, since_date:, until_date:, log:, inline_generate: false)
     to_ingest = XPost.should_ingest
@@ -37,6 +62,9 @@ namespace :x do
     inline_stats = { evaluated: 0, worthy: 0, not_worthy: 0, generated: 0, errors: 0 }
 
     to_ingest.find_each.with_index do |xpost, i|
+      # Check for graceful shutdown
+      break if check_stop!(log: log, processed: i, remaining: to_ingest_count - i)
+
       tweet_start = Time.current
       tweet_date = xpost.tweeted_at.strftime("%m/%d %H:%M")
       tweet_preview = xpost.text.gsub(/\s+/, " ").truncate(50)
@@ -169,6 +197,9 @@ namespace :x do
     times = []
 
     bundles.find_each.with_index do |bundle, i|
+      # Check for graceful shutdown
+      break if check_stop!(log: log, processed: i, remaining: bundle_count - i)
+
       bundle_start = Time.current
       root = bundle.root_content_source
       preview = root&.raw_content&.gsub(/\s+/, " ")&.truncate(50) || "?"
@@ -337,6 +368,8 @@ namespace :x do
     log.call "Skip transcribe: #{skip_transcribe}"
     log.call "Inline generate: #{inline_generate}"
     log.call "Processing: NEWEST FIRST"
+    log.call ""
+    log.call "To stop gracefully: touch tmp/.kill or tmp/.kill.x_debug"
     log.call "=" * 70
 
     # ============================================================
