@@ -1,0 +1,489 @@
+# PostResearchService performs agentic research to find prior Garry takes
+# and related context before generating a post. Also decides whether to
+# create an outline for complex content.
+#
+# Uses search_knowledge, search_garry_takes, and complete_research tools
+# in an agentic loop to gather relevant background material.
+class PostResearchService
+  MAX_ITERATIONS = 5
+
+  def initialize(bundle, llm: nil)
+    @bundle = bundle
+    @llm = llm || LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_OPUS))
+    @tool_log = []
+    @source_stats = nil
+  end
+
+  # Returns a hash with research results and optional outline
+  # {
+  #   prior_takes: [...],    # Garry's prior positions on related topics
+  #   related_context: [...], # Related news, articles, background
+  #   key_facts: [...],      # Key facts extracted from research
+  #   outline: { ... } | nil, # Optional outline for complex content
+  #   skip_outline: true|false,
+  #   skip_outline_reason: "...",
+  #   tool_log: [...],       # Log of tool calls made (for evals)
+  #   research_prompt: "...",  # Full prompt sent to LLM (system + user)
+  #   research_response: "..." # Raw JSON from complete_research tool
+  # }
+  def research!
+    Rails.logger.info "[PostResearchService] Starting research for bundle #{@bundle.id}"
+
+    user_prompt = build_research_prompt
+    sys_prompt = system_prompt
+    messages = [{ role: :user, content: user_prompt }]
+    research_result = nil
+    raw_response_json = nil
+    iterations = 0
+
+    loop do
+      iterations += 1
+      break if iterations > MAX_ITERATIONS
+
+      Rails.logger.info "[PostResearchService] Iteration #{iterations}/#{MAX_ITERATIONS}"
+
+      response = @llm.chat(
+        messages: messages,
+        system: sys_prompt,
+        tools: tool_definitions,
+        max_tokens: 8192
+      )
+
+      # Check if we need to handle tool calls
+      if response[:tool_use].present?
+        tool_results = handle_tool_calls(response[:tool_use])
+
+        # Build assistant content with both text and tool_use blocks
+        assistant_content = []
+        assistant_content << { type: "text", text: response[:content] } if response[:content].present?
+        response[:tool_use].each do |tool|
+          assistant_content << {
+            type: "tool_use",
+            id: tool[:id],
+            name: tool[:name],
+            input: tool[:input]
+          }
+        end
+
+        messages << { role: "assistant", content: assistant_content }
+
+        # Add tool results as user message with tool_result blocks
+        tool_result_content = tool_results.map do |result|
+          {
+            type: "tool_result",
+            tool_use_id: result[:id],
+            content: result[:result].to_s
+          }
+        end
+
+        messages << { role: "user", content: tool_result_content }
+
+        # Check if we got a complete_research tool call (final output)
+        final_result = tool_results.find { |r| r[:name] == "complete_research" }
+        if final_result
+          research_result = final_result[:parsed_input]
+          raw_response_json = final_result[:raw_json]
+          break
+        end
+
+        next
+      end
+
+      # No tool calls - should not happen, but break anyway
+      Rails.logger.warn "[PostResearchService] No tool calls in iteration #{iterations}"
+      break
+    end
+
+    # If we didn't get a structured result, return empty research
+    if research_result.nil?
+      Rails.logger.warn "[PostResearchService] No research summary generated after #{iterations} iterations"
+      research_result = { prior_takes: [], related_context: [], key_facts: [], skip_outline: true, skip_outline_reason: "Research failed" }
+    end
+
+    research_result[:tool_log] = @tool_log
+
+    # Store the full prompt (system + user) and raw response for debugging UI
+    research_result[:research_prompt] = "#{sys_prompt}\n\n---\n\n#{user_prompt}"
+    research_result[:research_response] = raw_response_json
+
+    # Log summary
+    has_outline = research_result[:outline].present?
+    Rails.logger.info "[PostResearchService] Research complete: #{research_result[:prior_takes]&.length || 0} prior takes, #{research_result[:related_context]&.length || 0} context items, outline=#{has_outline}"
+
+    research_result
+  end
+
+  # Accessor for evals to check tool calls
+  attr_reader :tool_log
+
+  private
+
+  def source_stats
+    @source_stats ||= calculate_source_stats
+  end
+
+  def build_research_prompt
+    stats = source_stats
+
+    <<~PROMPT
+      Research background context for a blog post about the following content:
+
+      ## Source Content
+
+      #{@bundle.formatted_context_for_ai}
+
+      ## Source Content Statistics
+
+      - Total source words: #{stats[:total_words]}
+      - Has linked article: #{stats[:has_article] ? 'Yes' : 'No'}
+      - Article word count: #{stats[:article_words]}
+      - Tweet thread length: #{stats[:thread_length]} tweets
+
+      ## Your Task
+
+      Search the knowledge base to find:
+      1. **Garry's prior takes** on this topic or related issues - use search_garry_takes
+      2. **Related context** that would add depth (news, articles, background) - use search_knowledge
+      3. **Key facts** that readers should know
+
+      Make 2-5 searches with different queries to gather comprehensive context.
+      Search for specific topics mentioned in the source content.
+
+      When done searching, use the complete_research tool to compile your findings.
+
+      ## Outline Decision
+
+      In your complete_research response, you must decide whether to include an outline.
+
+      **INCLUDE an outline when:**
+      - There's a substantial linked article (#{stats[:article_words]} words - if 1000+, DEFINITELY include)
+      - Multiple complex themes need to be organized (e.g., exodus + destinations + political causes)
+      - The content would benefit from structured 2-4 section treatment
+      - A long thread (5+ tweets) covers different angles
+
+      **SKIP outline (set skip_outline: true) when:**
+      - Source content is under 500 words total (#{stats[:total_words]} words currently)
+      - It's a single straightforward tweet or very short thread
+      - The take is simple and doesn't need multi-section treatment
+
+      **Current content assessment:** #{content_complexity_hint(stats)}
+    PROMPT
+  end
+
+  def content_complexity_hint(stats)
+    if stats[:article_words] >= 2000
+      "LONG ARTICLE (#{stats[:article_words]} words) - MUST include outline with 3-4 sections covering different themes"
+    elsif stats[:article_words] >= 1000
+      "SUBSTANTIAL ARTICLE (#{stats[:article_words]} words) - Should include outline with 2-3 sections"
+    elsif stats[:total_words] >= 500 || stats[:thread_length] >= 5
+      "MODERATE CONTENT - Consider outline if multiple themes present"
+    else
+      "SIMPLE CONTENT (#{stats[:total_words]} words, #{stats[:thread_length]} tweets) - Likely skip outline unless complex themes"
+    end
+  end
+
+  def calculate_source_stats
+    total_words = 0
+    article_words = 0
+    has_article = false
+    thread_length = 0
+
+    @bundle.content_sources.each do |source|
+      content = source.raw_content.to_s
+      total_words += content.split.length
+
+      if source.source_type == "tweet"
+        thread_length += 1
+      end
+
+      source.linked_articles.each do |article|
+        has_article = true
+        article_content = article.clean_content.presence || article.raw_content.to_s
+        article_words += article_content.split.length
+        total_words += article_content.split.length
+      end
+    end
+
+    {
+      total_words: total_words,
+      has_article: has_article,
+      article_words: article_words,
+      thread_length: thread_length
+    }
+  end
+
+  def system_prompt
+    <<~PROMPT
+      You are a research assistant helping prepare background material for a Garry's List blog post.
+
+      Your job is to:
+      1. Search the knowledge base for relevant prior takes and context
+      2. Decide whether the content needs a structured outline
+
+      Focus on:
+      - What has Garry said about this topic before?
+      - What's the broader context readers should know?
+      - Are there specific facts, numbers, or quotes that add depth?
+
+      Make targeted searches - think about what specific topics, people, or policies are mentioned
+      in the source content and search for those.
+
+      Always end by calling complete_research with your compiled findings AND your outline decision.
+    PROMPT
+  end
+
+  def tool_definitions
+    [search_knowledge_tool, search_garry_takes_tool, complete_research_tool]
+  end
+
+  def search_knowledge_tool
+    {
+      name: "search_knowledge",
+      description: "Search the Garry's List knowledge base for articles, news, and background context.",
+      input_schema: {
+        type: "object",
+        properties: {
+          query: {
+            type: "string",
+            description: "Search query (e.g., 'California wealth tax', 'SF housing policy')"
+          },
+          limit: {
+            type: "integer",
+            description: "Number of results (1-10, default 5)"
+          }
+        },
+        required: ["query"]
+      }
+    }
+  end
+
+  def search_garry_takes_tool
+    {
+      name: "search_garry_takes",
+      description: "Search specifically for Garry Tan's prior tweets and positions on a topic.",
+      input_schema: {
+        type: "object",
+        properties: {
+          query: {
+            type: "string",
+            description: "Topic to search for Garry's takes on (e.g., 'housing', 'wealth tax', 'tech exodus')"
+          },
+          limit: {
+            type: "integer",
+            description: "Number of results (1-5, default 3)"
+          }
+        },
+        required: ["query"]
+      }
+    }
+  end
+
+  def complete_research_tool
+    {
+      name: "complete_research",
+      description: "Compile your research findings and optionally create an outline for complex content. Call this when you're done searching.",
+      input_schema: {
+        type: "object",
+        properties: {
+          # Research output
+          prior_takes: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                topic: { type: "string", description: "What topic this relates to" },
+                position: { type: "string", description: "Garry's position/take on this" },
+                source: { type: "string", description: "Source URL or description" },
+                quote: { type: "string", description: "Direct quote if available" }
+              },
+              required: ["topic", "position"]
+            },
+            description: "Garry's prior positions and takes found in research"
+          },
+          related_context: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                topic: { type: "string", description: "What this context relates to" },
+                summary: { type: "string", description: "Brief summary of the relevant context" },
+                source: { type: "string", description: "Source URL or description" }
+              },
+              required: ["topic", "summary"]
+            },
+            description: "Related background context that adds depth"
+          },
+          key_facts: {
+            type: "array",
+            items: { type: "string" },
+            description: "Specific facts, numbers, or quotes worth including"
+          },
+
+          # Outline (optional - for complex content)
+          outline: {
+            type: "object",
+            description: "Include for complex content (1000+ word articles, multiple themes). Omit for simple tweets.",
+            properties: {
+              hook: {
+                type: "string",
+                description: "Opening hook - the most provocative/attention-grabbing angle (1-2 sentences)"
+              },
+              sections: {
+                type: "array",
+                description: "2-4 themed sections covering different angles from the source",
+                items: {
+                  type: "object",
+                  properties: {
+                    header: {
+                      type: "string",
+                      description: "Section header (## format) - punchy, specific, not generic like 'Background'"
+                    },
+                    theme: {
+                      type: "string",
+                      description: "What angle/theme this section covers"
+                    },
+                    key_points: {
+                      type: "array",
+                      items: { type: "string" },
+                      description: "3-5 bullet points to expand on (specific facts, quotes, analysis)"
+                    },
+                    sources: {
+                      type: "array",
+                      items: { type: "string" },
+                      description: "Which sources to cite (article URLs, tweet URLs)"
+                    }
+                  },
+                  required: ["header", "theme", "key_points"]
+                },
+                minItems: 2,
+                maxItems: 4
+              },
+              closing: {
+                type: "string",
+                description: "Closing angle - what action readers should take or what to watch for"
+              },
+              cta_recommendation: {
+                type: "string",
+                enum: ["read", "sign", "attend", "apply", "email", "call", "share"],
+                description: "Recommended CTA type: read=link to source article, sign=petitions, attend=events, etc."
+              }
+            },
+            required: ["hook", "sections", "closing", "cta_recommendation"]
+          },
+
+          # Skip outline flag
+          skip_outline: {
+            type: "boolean",
+            description: "Set to true if content is too simple to need an outline (short tweet, no article, straightforward take)"
+          },
+          skip_outline_reason: {
+            type: "string",
+            description: "Brief reason for skipping outline (if skip_outline is true)"
+          }
+        },
+        required: ["prior_takes", "related_context", "key_facts"]
+      }
+    }
+  end
+
+  def handle_tool_calls(tool_uses)
+    tool_uses = [tool_uses] unless tool_uses.is_a?(Array)
+
+    tool_uses.map do |tool_use|
+      name = tool_use[:name]
+      input = tool_use[:input] || {}
+
+      # Log for evals
+      @tool_log << { tool: name, input: input.deep_dup, timestamp: Time.current }
+
+      result_text = case name
+      when "search_knowledge"
+        execute_search_knowledge(input)
+      when "search_garry_takes"
+        execute_search_garry_takes(input)
+      when "complete_research"
+        "Research compiled successfully."
+      else
+        "Unknown tool: #{name}"
+      end
+
+      # Update the log entry with the output
+      @tool_log.last[:output] = result_text.to_s.truncate(5000)
+
+      if name == "complete_research"
+        { id: tool_use[:id], name: name, result: result_text, parsed_input: input.deep_symbolize_keys, raw_json: JSON.pretty_generate(input) }
+      else
+        { id: tool_use[:id], name: name, result: result_text }
+      end
+    end
+  end
+
+  def execute_search_knowledge(input)
+    query = input["query"] || input[:query]
+    limit = (input["limit"] || input[:limit] || 5).to_i.clamp(1, 10)
+
+    return "Please provide a search query." if query.blank?
+
+    chunks = ContentChunk.search(query, limit: limit)
+
+    if chunks.empty?
+      return "No results found for: \"#{query}\""
+    end
+
+    # Format results
+    results = chunks.map do |chunk|
+      source = chunk.content_source
+      <<~RESULT
+        **#{source.title || 'Untitled'}** (#{source.source_type})
+        URL: #{source.source_url}
+        #{chunk.chunk_text.truncate(500)}
+      RESULT
+    end
+
+    "Found #{chunks.length} results for \"#{query}\":\n\n#{results.join("\n---\n")}"
+  end
+
+  def execute_search_garry_takes(input)
+    query = input["query"] || input[:query]
+    limit = (input["limit"] || input[:limit] || 3).to_i.clamp(1, 5)
+
+    return "Please provide a search query." if query.blank?
+
+    # Search specifically in Garry's tweets
+    garry_query = "#{query} garrytan"
+    chunks = ContentChunk.search(garry_query, limit: limit * 2)
+
+    # Filter to only Garry's tweets
+    garry_chunks = chunks.select do |chunk|
+      source = chunk.content_source
+      source.source_type == "tweet" &&
+        source.metadata&.dig("author_username")&.downcase == "garrytan"
+    end.first(limit)
+
+    if garry_chunks.empty?
+      # Try broader search
+      garry_chunks = ContentChunk
+        .joins(:content_source)
+        .where(content_sources: { source_type: "tweet" })
+        .search(query, limit: limit)
+        .select do |chunk|
+          chunk.content_source.metadata&.dig("author_username")&.downcase == "garrytan"
+        end.first(limit)
+    end
+
+    if garry_chunks.empty?
+      return "No prior Garry takes found for: \"#{query}\""
+    end
+
+    results = garry_chunks.map do |chunk|
+      source = chunk.content_source
+      <<~RESULT
+        **@garrytan** (#{source.published_at&.strftime('%Y-%m-%d') || 'undated'})
+        URL: #{source.source_url}
+        #{source.raw_content.to_s.truncate(300)}
+      RESULT
+    end
+
+    "Found #{garry_chunks.length} prior Garry takes for \"#{query}\":\n\n#{results.join("\n---\n")}"
+  end
+end

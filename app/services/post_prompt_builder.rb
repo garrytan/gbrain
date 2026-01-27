@@ -1,8 +1,10 @@
 class PostPromptBuilder
   TWEET_TRUNCATION_THRESHOLD = 280 # Twitter embeds truncate around this length
 
-  def initialize(bundle)
+  def initialize(bundle, research: nil, outline: nil)
     @bundle = bundle
+    @research = research || {}
+    @outline = outline
   end
 
   def build
@@ -26,6 +28,10 @@ class PostPromptBuilder
       ```json
       #{format_available_images_json}
       ```
+
+      #{format_research_context}
+
+      #{format_outline}
 
       ## Instructions
 
@@ -168,6 +174,15 @@ class PostPromptBuilder
       - Choose 1-3 most relevant channels (prefer fewer, more specific)
       - Only use "uncategorized" as a last resort
       - If a specific proposition/election channel applies, use it instead of the general category
+
+      ### Meta Feedback (Optional)
+
+      If you have feedback about the generation process, use the `meta` field:
+      - **confusion**: What was unclear about the source material?
+      - **missing_info**: What context would have helped? (e.g., "Garry's prior takes on this person", "background on this policy")
+      - **prompt_suggestions**: How could these instructions be better?
+      - **confidence**: How good is this post? Be honest - "low" is fine if the source material was weak.
+      - **confidence_reason**: Brief explanation of your confidence rating.
 
       Use the create_post tool to return your post.
     PROMPT
@@ -384,5 +399,79 @@ class PostPromptBuilder
   # Legacy method for backwards compatibility
   def format_available_images
     format_available_images_json
+  end
+
+  # Format research context from PostResearchService
+  def format_research_context
+    return "" if @research.blank? || (@research[:prior_takes].blank? && @research[:related_context].blank? && @research[:key_facts].blank?)
+
+    parts = ["## Research Context (from Phase 1)", ""]
+
+    if @research[:prior_takes].present?
+      parts << "### Garry's Prior Takes on Related Topics"
+      @research[:prior_takes].each do |take|
+        parts << "- **#{take[:topic]}**: #{take[:position]}"
+        parts << "  - Quote: \"#{take[:quote]}\"" if take[:quote].present?
+        parts << "  - Source: #{take[:source]}" if take[:source].present?
+      end
+      parts << ""
+    end
+
+    if @research[:related_context].present?
+      parts << "### Related Context"
+      @research[:related_context].each do |ctx|
+        parts << "- **#{ctx[:topic]}**: #{ctx[:summary]}"
+        parts << "  - Source: #{ctx[:source]}" if ctx[:source].present?
+      end
+      parts << ""
+    end
+
+    if @research[:key_facts].present?
+      parts << "### Key Facts to Consider"
+      @research[:key_facts].each { |fact| parts << "- #{fact}" }
+      parts << ""
+    end
+
+    parts << "**Use these prior takes and context to inform your post. Reference Garry's prior positions naturally where relevant.**"
+    parts << ""
+
+    parts.join("\n")
+  end
+
+  # Format outline from PostResearchService (Phase 1)
+  def format_outline
+    return "" if @outline.blank?
+
+    parts = ["## Outline to Follow (from Research Phase)", ""]
+    parts << "**IMPORTANT: You MUST follow this outline structure. Use the exact headers. Do not add or remove sections.**"
+    parts << ""
+
+    parts << "### Hook"
+    parts << @outline[:hook]
+    parts << ""
+
+    @outline[:sections]&.each_with_index do |section, idx|
+      parts << "### Section #{idx + 1}: #{section[:header]}"
+      parts << "**Theme:** #{section[:theme]}"
+      parts << "**Key points to expand (100-150 words per section):**"
+      section[:key_points]&.each { |point| parts << "- #{point}" }
+      if section[:sources].present?
+        parts << "**Sources to cite:** #{section[:sources].join(', ')}"
+      end
+      parts << ""
+    end
+
+    parts << "### Closing"
+    parts << @outline[:closing]
+    parts << ""
+
+    parts << "### Recommended CTA"
+    parts << "Type: #{@outline[:cta_recommendation]}"
+    parts << ""
+
+    parts << "**Follow this outline exactly. Expand each section's key points into flowing prose. Keep the headers.**"
+    parts << ""
+
+    parts.join("\n")
   end
 end

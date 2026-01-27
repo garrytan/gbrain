@@ -36,6 +36,54 @@ class PostRegenerationServiceTest < ActiveSupport::TestCase
     )
   end
 
+  # Helper to create a mock LLM that handles both research and write phases
+  def create_two_phase_mock_llm(write_response:)
+    call_count = 0
+    mock_llm = Object.new
+
+    mock_llm.define_singleton_method(:chat) do |**kwargs|
+      call_count += 1
+      tools = kwargs[:tools] || []
+      tool_names = tools.map { |t| t[:name] }
+
+      # Research phase - detect by tool names
+      if tool_names.include?("search_knowledge") || tool_names.include?("complete_research")
+        # Return complete_research tool call to finish research phase
+        {
+          content: "",
+          tool_use: [
+            {
+              id: "research_#{call_count}",
+              name: "complete_research",
+              input: {
+                prior_takes: [{ topic: "housing", position: "pro-housing" }],
+                related_context: [{ topic: "CA policy", summary: "relevant context" }],
+                key_facts: ["fact 1", "fact 2"],
+                skip_outline: true,
+                skip_outline_reason: "Simple content for test"
+              }
+            }
+          ]
+        }
+      # Write phase - detect by create_post tool
+      elsif tool_names.include?("create_post")
+        {
+          content: "",
+          tool_use: [
+            {
+              name: "create_post",
+              input: write_response
+            }
+          ]
+        }
+      else
+        raise "Unexpected tool call: #{tool_names.inspect}"
+      end
+    end
+
+    mock_llm
+  end
+
   test "regenerate! requires content_bundle" do
     post_without_bundle = Post.create!(
       author: User.garry_tan,
@@ -44,7 +92,6 @@ class PostRegenerationServiceTest < ActiveSupport::TestCase
       generation_status: :manual,
       visibility: :public
     )
-    # Permaslug is auto-created from title by after_create callback
 
     service = PostRegenerationService.new(post_without_bundle)
     assert_raises(RuntimeError, "Cannot regenerate posts without content bundle") do
@@ -53,28 +100,16 @@ class PostRegenerationServiceTest < ActiveSupport::TestCase
   end
 
   test "regenerate! saves generation_prompt and generation_response" do
-    # Create mock LLM client
-    mock_llm = Object.new
-    mock_llm.define_singleton_method(:chat) do |**kwargs|
-      {
-        content: "",
-        tool_use: [
-          {
-            name: "create_post",
-            input: {
-              title: "Regenerated Title",
-              subtitle: "New subtitle after regeneration",
-              tldr: "New TL;DR after regeneration.",
-              body: "New body content with **markdown** after regeneration.",
-              featured_image_index: nil,
-              call_to_action: { type: "read", text: "Read the full story", url: "https://example.com" },
-              related_links: [{ title: "Related Article", url: "https://example.com/related" }],
-              channels: ["Housing"]
-            }
-          }
-        ]
-      }
-    end
+    mock_llm = create_two_phase_mock_llm(write_response: {
+      title: "Regenerated Title",
+      subtitle: "New subtitle after regeneration",
+      tldr: "New TL;DR after regeneration.",
+      body: "New body content with **markdown** after regeneration.",
+      featured_image_index: nil,
+      call_to_action: { type: "read", text: "Read the full story", url: "https://example.com" },
+      related_links: [{ title: "Related Article", url: "https://example.com/related" }],
+      channels: ["Housing"]
+    })
 
     service = PostRegenerationService.new(@post, llm: mock_llm)
     result = service.regenerate!
@@ -98,28 +133,38 @@ class PostRegenerationServiceTest < ActiveSupport::TestCase
     assert_equal "New TL;DR after regeneration.", parsed_response["tldr"]
   end
 
+  test "regenerate! saves research_context from phase 1" do
+    mock_llm = create_two_phase_mock_llm(write_response: {
+      title: "Test Title",
+      subtitle: "Test subtitle",
+      tldr: "TL;DR",
+      body: "Body content",
+      channels: ["Housing"]
+    })
+
+    service = PostRegenerationService.new(@post, llm: mock_llm)
+    service.regenerate!
+
+    @post.reload
+
+    assert_not_nil @post.research_context, "Should save research_context"
+    assert_equal 1, @post.research_context["prior_takes"].length
+    assert_equal "housing", @post.research_context["prior_takes"].first["topic"]
+    assert_equal 2, @post.research_context["key_facts"].length
+    assert_equal true, @post.research_context["skip_outline"]
+  end
+
   test "regenerate! updates post content" do
-    mock_llm = Object.new
-    mock_llm.define_singleton_method(:chat) do |**kwargs|
-      {
-        content: "",
-        tool_use: [
-          {
-            name: "create_post",
-            input: {
-              title: "Updated Title",
-              subtitle: "Updated subtitle",
-              tldr: "Updated TL;DR.",
-              body: "Updated body content.",
-              featured_image_index: nil,
-              call_to_action: { type: "share", text: "Share this" },
-              related_links: [],
-              channels: ["San Francisco"]
-            }
-          }
-        ]
-      }
-    end
+    mock_llm = create_two_phase_mock_llm(write_response: {
+      title: "Updated Title",
+      subtitle: "Updated subtitle",
+      tldr: "Updated TL;DR.",
+      body: "Updated body content.",
+      featured_image_index: nil,
+      call_to_action: { type: "share", text: "Share this" },
+      related_links: [],
+      channels: ["San Francisco"]
+    })
 
     service = PostRegenerationService.new(@post, llm: mock_llm)
     service.regenerate!
@@ -136,24 +181,13 @@ class PostRegenerationServiceTest < ActiveSupport::TestCase
     # Start with a published post
     @post.update!(status: :published, generation_status: :edited)
 
-    mock_llm = Object.new
-    mock_llm.define_singleton_method(:chat) do |**kwargs|
-      {
-        content: "",
-        tool_use: [
-          {
-            name: "create_post",
-            input: {
-              title: "Regenerated",
-              subtitle: "Sub",
-              tldr: "TL;DR",
-              body: "Body",
-              channels: []
-            }
-          }
-        ]
-      }
-    end
+    mock_llm = create_two_phase_mock_llm(write_response: {
+      title: "Regenerated",
+      subtitle: "Sub",
+      tldr: "TL;DR",
+      body: "Body",
+      channels: []
+    })
 
     service = PostRegenerationService.new(@post, llm: mock_llm)
     service.regenerate!

@@ -138,6 +138,51 @@ class PostGenerationServiceTest < ActiveSupport::TestCase
     assert_nil result, "Should return nil for content on Dec 31, 2025"
   end
 
+  # Helper to create a mock LLM that handles both research and write phases
+  def create_two_phase_mock_llm(write_response:)
+    mock_llm = Object.new
+
+    mock_llm.define_singleton_method(:chat) do |**kwargs|
+      tools = kwargs[:tools] || []
+      tool_names = tools.map { |t| t[:name] }
+
+      # Research phase - detect by tool names
+      if tool_names.include?("search_knowledge") || tool_names.include?("complete_research")
+        {
+          content: "",
+          tool_use: [
+            {
+              id: "research_call",
+              name: "complete_research",
+              input: {
+                prior_takes: [],
+                related_context: [],
+                key_facts: [],
+                skip_outline: true,
+                skip_outline_reason: "Simple content for test"
+              }
+            }
+          ]
+        }
+      # Write phase - detect by create_post tool
+      elsif tool_names.include?("create_post")
+        {
+          content: "",
+          tool_use: [
+            {
+              name: "create_post",
+              input: write_response
+            }
+          ]
+        }
+      else
+        raise "Unexpected tool call: #{tool_names.inspect}"
+      end
+    end
+
+    mock_llm
+  end
+
   test "generate! saves generation_prompt and generation_response" do
     # Create a 2026 tweet (passes date filter)
     tweet = ContentSource.create!(
@@ -156,28 +201,17 @@ class PostGenerationServiceTest < ActiveSupport::TestCase
     )
     bundle.content_bundle_items.create!(content_source: tweet, role: :root, position: 0)
 
-    # Create mock LLM client that returns a valid tool_use response
-    mock_llm = Object.new
-    mock_llm.define_singleton_method(:chat) do |**kwargs|
-      {
-        content: "",
-        tool_use: [
-          {
-            name: "create_post",
-            input: {
-              title: "Test Post Title",
-              subtitle: "A subtitle for the test post",
-              tldr: "This is the TL;DR summary.",
-              body: "This is the body content with **markdown**.",
-              featured_image_index: nil,
-              call_to_action: { type: "share", text: "Share this post" },
-              related_links: [],
-              channels: ["San Francisco"]
-            }
-          }
-        ]
-      }
-    end
+    # Create mock LLM client that handles both phases
+    mock_llm = create_two_phase_mock_llm(write_response: {
+      title: "Test Post Title",
+      subtitle: "A subtitle for the test post",
+      tldr: "This is the TL;DR summary.",
+      body: "This is the body content with **markdown**.",
+      featured_image_index: nil,
+      call_to_action: { type: "share", text: "Share this post" },
+      related_links: [],
+      channels: ["San Francisco"]
+    })
 
     service = PostGenerationService.new(bundle, llm: mock_llm)
     post = service.generate!
@@ -185,6 +219,7 @@ class PostGenerationServiceTest < ActiveSupport::TestCase
     assert_not_nil post, "Should create a post"
     assert_not_nil post.generation_prompt, "Should save generation_prompt"
     assert_not_nil post.generation_response, "Should save generation_response"
+    assert_not_nil post.research_context, "Should save research_context"
 
     # Verify prompt contains expected content
     assert_includes post.generation_prompt, "garrytan", "Prompt should include tweet author"

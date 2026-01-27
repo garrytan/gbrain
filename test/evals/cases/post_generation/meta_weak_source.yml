@@ -1,0 +1,25 @@
+name: meta_weak_source
+description: |
+  Tests generation from minimal source material.
+  Verifies the LLM can still produce a valid post even with thin content.
+  If meta is provided, validates its structure.
+
+# No bundle_id - creates ephemeral bundle from content below
+content:
+  tweets:
+    - role: root
+      author_username: garrytan
+      raw_content: "Interesting developments in local politics lately."
+
+expectations:
+  # Should still produce valid structure even with thin source
+  - type: has_title
+    min_words: 2
+    max_words: 15
+
+  - type: has_tldr
+    min_chars: 20
+    max_chars: 300
+
+  # If meta is provided, validate structure (don't require it)
+  - type: has_meta_feedback

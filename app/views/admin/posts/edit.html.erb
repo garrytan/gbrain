@@ -165,25 +165,7 @@
       </div>
     <% end %>
 
-    <% if @post.generation_prompt.present? || @post.generation_response.present? %>
-      <%# Show prompt and response side by side %>
-      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 16px;">
-        <div style="background: #FAFAFA; border: 1px solid var(--fog-dark); border-radius: 6px; padding: 8px;">
-          <div class="font-medium mb-1" style="color: var(--earth-dark); font-size: 11px;">Generation Prompt</div>
-          <textarea readonly style="width: 100%; height: 800px; font-size: 10px; line-height: 1.4; font-family: 'SF Mono', Monaco, 'Courier New', monospace; border: 1px solid var(--fog-dark); border-radius: 4px; padding: 6px; resize: vertical; background: white; box-sizing: border-box;"><%= @post.generation_prompt %></textarea>
-        </div>
-        <div style="background: #FAFAFA; border: 1px solid var(--fog-dark); border-radius: 6px; padding: 8px;">
-          <div class="font-medium mb-1" style="color: var(--earth-dark); font-size: 11px;">LLM Response (JSON)</div>
-          <textarea readonly style="width: 100%; height: 800px; font-size: 10px; line-height: 1.4; font-family: 'SF Mono', Monaco, 'Courier New', monospace; border: 1px solid var(--fog-dark); border-radius: 4px; padding: 6px; resize: vertical; background: white; box-sizing: border-box;"><%= @post.generation_response %></textarea>
-        </div>
-      </div>
-    <% else %>
-      <%# Fallback to showing source content if no prompt/response stored %>
-      <div class="source-bundle">
-        <div class="font-medium mb-2" style="color: var(--earth-dark);">Source Content</div>
-        <pre><%= @post.content_bundle.formatted_context_for_ai %></pre>
-      </div>
-    <% end %>
+    <%= render "admin/posts/generation_phases", post: @post %>
   <% end %>
 
   <%= render "admin/posts/permaslug_list", post: @post %>

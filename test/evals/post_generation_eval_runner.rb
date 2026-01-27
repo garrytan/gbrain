@@ -300,6 +300,8 @@ class PostGenerationEvalRunner
       evaluate_quality_check(expectation, post, source_context)
     when "has_channels"
       evaluate_has_channels(expectation, post)
+    when "has_meta_feedback"
+      evaluate_has_meta_feedback(expectation, post)
     else
       { type: :unknown, error: "Unknown expectation type: #{expectation['type']}" }
     end
@@ -539,6 +541,45 @@ class PostGenerationEvalRunner
       if found_forbidden.any?
         return { type: :has_channels, error: "Forbidden channels found: #{found_forbidden.join(', ')}" }
       end
+    end
+
+    nil
+  end
+
+  def evaluate_has_meta_feedback(expectation, post)
+    meta = post.structured_content&.dig("meta")
+
+    # If require_meta or require_confidence is set, meta must be present
+    if (expectation["require_meta"] || expectation["require_confidence"]) && meta.blank?
+      return { type: :has_meta_feedback, error: "Meta feedback is required but not present" }
+    end
+
+    # If meta is present, validate its structure
+    return nil if meta.blank?
+
+    # Check confidence is valid if present
+    if meta["confidence"].present?
+      valid_confidence = %w[high medium low]
+      unless valid_confidence.include?(meta["confidence"])
+        return { type: :has_meta_feedback, error: "Invalid confidence value: #{meta['confidence']}. Must be one of: #{valid_confidence.join(', ')}" }
+      end
+    end
+
+    # If require_confidence is set, confidence must be present within meta
+    if expectation["require_confidence"] && meta["confidence"].blank?
+      return { type: :has_meta_feedback, error: "Confidence rating is required but not present in meta" }
+    end
+
+    # Check that arrays are actually arrays if present
+    %w[confusion missing_info prompt_suggestions].each do |field|
+      if meta[field].present? && !meta[field].is_a?(Array)
+        return { type: :has_meta_feedback, error: "Meta field '#{field}' should be an array, got: #{meta[field].class}" }
+      end
+    end
+
+    # If expect_low_confidence is set, verify confidence matches source quality
+    if expectation["expect_low_confidence"] && meta["confidence"] != "low"
+      return { type: :has_meta_feedback, error: "Expected low confidence for weak source material, got: #{meta['confidence']}" }
     end
 
     nil

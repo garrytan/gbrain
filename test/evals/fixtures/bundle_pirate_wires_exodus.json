@@ -111,7 +111,7 @@
   "images": [
     {
       "content_source_index": 0,
-      "media_type": "image",
+      "media_type": "photo",
       "original_url": "https://pbs.twimg.com/media/image0.jpg",
       "width": 1024,
       "height": 1200,
@@ -120,7 +120,7 @@
     },
     {
       "content_source_index": 1,
-      "media_type": "image",
+      "media_type": "photo",
       "original_url": "https://substack-post-media.s3.amazonaws.com/public/images/og-image.jpeg",
       "width": 1200,
       "height": 630,
@@ -129,7 +129,7 @@
     },
     {
       "content_source_index": 1,
-      "media_type": "image",
+      "media_type": "photo",
       "original_url": "https://substack-post-media.s3.amazonaws.com/public/images/7739ad3a-64f0-4c01-a683-24b9bbb2fa18_2528x1696.jpeg",
       "width": 2528,
       "height": 1696,

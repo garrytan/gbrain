@@ -79,18 +79,20 @@ class ContentBundleFormatter
 
   def format_root_tweet(source)
     metrics = source.metadata&.dig("public_metrics") || {}
-    username = source.metadata&.dig("author_username") || "unknown"
+    author_info = extract_author_info(source)
     images = format_images(source)
 
     parts = [
-      "## Tweet by @#{username}",
+      "## Tweet by @#{author_info[:username]}",
+      author_info[:context],
+      "",
       source.raw_content,
       "",
       "Posted: #{format_date(source.published_at)}",
       "Engagement: #{format_metrics(metrics)}"
     ]
     parts << "\nImages: #{images}" if images.present?
-    parts.join("\n")
+    parts.compact.join("\n")
   end
 
   def format_quoted_section(quoted_items, thread_items)
@@ -130,7 +132,10 @@ class ContentBundleFormatter
 
   def format_thread(username, tweets)
     total = tweets.length
-    header = "### Quoted: Thread by @#{username} (#{total} tweets)"
+    first_tweet = tweets.first
+    author_info = first_tweet ? extract_author_info(first_tweet) : { username: username, context: nil }
+
+    header = "### Quoted: Thread by @#{author_info[:username]} (#{total} tweets)"
 
     tweet_parts = tweets.each_with_index.map do |tweet, index|
       position = "**#{index + 1}/#{total}**"
@@ -142,19 +147,27 @@ class ContentBundleFormatter
       parts.join("\n")
     end
 
-    [header, tweet_parts.join("\n\n")].join("\n")
+    parts = [header]
+    parts << author_info[:context] if author_info[:context].present?
+    parts << ""
+    parts << tweet_parts.join("\n\n")
+    parts.join("\n")
   end
 
   def format_single_quoted(source)
-    username = source.metadata&.dig("author_username") || "unknown"
+    author_info = extract_author_info(source)
     metrics = source.metadata&.dig("public_metrics") || {}
 
-    <<~QUOTED
-      ### Quoted: Tweet by @#{username}
-      #{source.raw_content}
+    parts = [
+      "### Quoted: Tweet by @#{author_info[:username]}",
+      author_info[:context],
+      "",
+      source.raw_content,
+      "",
+      "Posted: #{format_date(source.published_at)} | #{format_metrics(metrics)}"
+    ].compact
 
-      Posted: #{format_date(source.published_at)} | #{format_metrics(metrics)}
-    QUOTED
+    parts.join("\n")
   end
 
   def format_thread_section(thread_items)
@@ -163,10 +176,11 @@ class ContentBundleFormatter
     sources = thread_items.map(&:content_source).sort_by { |s| s.thread_position || 0 }
     return nil if sources.empty?
 
-    username = sources.first.metadata&.dig("author_username") || "unknown"
+    first_source = sources.first
+    author_info = extract_author_info(first_source)
     total = sources.length
 
-    header = "### Thread by @#{username} (#{total} tweets)"
+    header = "### Thread by @#{author_info[:username]} (#{total} tweets)"
 
     tweet_parts = sources.each_with_index.map do |tweet, index|
       position = "**#{index + 1}/#{total}**"
@@ -178,7 +192,11 @@ class ContentBundleFormatter
       parts.join("\n")
     end
 
-    [header, tweet_parts.join("\n\n")].join("\n")
+    parts = [header]
+    parts << author_info[:context] if author_info[:context].present?
+    parts << ""
+    parts << tweet_parts.join("\n\n")
+    parts.join("\n")
   end
 
   def filter_standalone_thread(thread_items, quoted_items)
@@ -272,5 +290,76 @@ class ContentBundleFormatter
 
       parts.join(" | ")
     end.join("\n")
+  end
+
+  # Extract author info from ContentSource metadata, with XPost fallback
+  def extract_author_info(source)
+    metadata = source.metadata || {}
+
+    username = metadata["author_username"] || "unknown"
+    name = metadata["author_name"]
+    bio = metadata["author_bio"]
+    followers = metadata["author_followers"]
+    verified = metadata["author_verified"]
+
+    # Fallback: if no author name in metadata, try to get from XPost
+    if name.blank?
+      tweet_id = metadata["tweet_id"]
+      if tweet_id.present?
+        x_post = XPost.find_by(tweet_id: tweet_id)
+        if x_post&.raw_api_response
+          author = x_post.raw_api_response["author"] || {}
+          name ||= author["name"]
+          bio ||= author["description"]
+          followers ||= author.dig("public_metrics", "followers_count")
+          verified ||= author["verified"]
+        end
+      end
+    end
+
+    # Build context line
+    context = build_author_context(name, username, followers, verified, bio)
+
+    {
+      username: username,
+      name: name,
+      bio: bio,
+      followers: followers,
+      verified: verified,
+      context: context
+    }
+  end
+
+  def build_author_context(name, username, followers, verified, bio)
+    return nil if name.blank? && followers.blank? && bio.blank?
+
+    parts = []
+
+    # Name line with follower count
+    if name.present?
+      name_part = "**#{name}**"
+      if followers.present?
+        name_part += " - #{format_follower_count(followers)} followers"
+      end
+      if verified
+        name_part += ", verified"
+      end
+      parts << name_part
+    elsif followers.present?
+      parts << "#{format_follower_count(followers)} followers#{verified ? ', verified' : ''}"
+    end
+
+    # Bio (truncate if too long)
+    if bio.present?
+      parts << bio.truncate(200)
+    end
+
+    parts.join("\n")
+  end
+
+  def format_follower_count(count)
+    return count.to_s if count < 1000
+    return "#{(count / 1000.0).round(1)}K" if count < 1_000_000
+    "#{(count / 1_000_000.0).round(1)}M"
   end
 end

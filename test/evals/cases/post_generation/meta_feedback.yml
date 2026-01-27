@@ -1,0 +1,29 @@
+name: meta_feedback
+description: |
+  Tests that when meta feedback IS provided, it has valid structure.
+  Meta is optional - LLM can skip if nothing to report.
+  This test verifies the schema is correct when used.
+
+bundle_id: 1069
+
+# Keep the generated post for inspection
+cleanup_post: false
+
+expectations:
+  # Basic structural requirements
+  - type: has_title
+    min_words: 3
+    max_words: 12
+
+  - type: has_tldr
+    min_chars: 50
+    max_chars: 300
+
+  # If meta is provided, validate its structure (don't require it)
+  - type: has_meta_feedback
+
+  # LLM-as-judge quality check
+  - type: quality_check
+    criteria:
+      voice_fidelity: 0.8
+      valid_structure: 0.9
