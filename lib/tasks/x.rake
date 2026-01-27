@@ -1,4 +1,156 @@
 namespace :x do
+  # ============================================================
+  # STAGE HELPERS - Shared implementation for x:debug and individual tasks
+  # ============================================================
+  #
+  # NOTE: We considered extracting this to an XSyncService for testability,
+  # but decided against it. The actual business logic lives in testable services
+  # (ThreadIngestionService, PostGenerationService, VideoTranscriber, etc.).
+  # These helpers are mostly orchestration + progress logging, which doesn't
+  # benefit much from unit testing. The rake task is essentially a CLI runner.
+  # ============================================================
+
+  # Stage 3: Ingest worthy + unclear tweets
+  def self.run_ingest(account:, since_date:, until_date:, log:, inline_generate: false)
+    to_ingest = XPost.should_ingest
+      .where(content_bundle_id: nil)
+      .where(x_account: account)
+      .where("tweeted_at >= ?", since_date.beginning_of_day)
+      .where("tweeted_at <= ?", until_date.end_of_day)
+      .recent_first
+    to_ingest_count = to_ingest.count
+
+    if to_ingest_count == 0
+      log.call "No tweets to ingest"
+      return { ingested: 0 }
+    end
+
+    worthy_count = to_ingest.worthy.count
+    unclear_count = to_ingest.unclear.count
+    log.call "Ingesting #{to_ingest_count} tweets (#{worthy_count} worthy, #{unclear_count} unclear)..."
+    log.call "(Downloads media, crawls URLs, creates bundles)"
+    log.call ""
+
+    service = ThreadIngestionService.new(account, verbose: true, logger: log)
+    start_time = Time.current
+    times = []
+    inline_stats = { evaluated: 0, worthy: 0, not_worthy: 0, generated: 0, errors: 0 }
+
+    to_ingest.find_each.with_index do |xpost, i|
+      tweet_start = Time.current
+      tweet_date = xpost.tweeted_at.strftime("%m/%d %H:%M")
+      tweet_preview = xpost.text.gsub(/\s+/, " ").truncate(50)
+      tweet_status = xpost.garrylist_worthy == true ? "" : " [unclear]"
+
+      # Calculate ETA
+      pct = ((i + 1).to_f / to_ingest_count * 100).round(1)
+      if times.any?
+        avg_time = times.sum / times.size
+        remaining = (to_ingest_count - i - 1) * avg_time
+        eta = "ETA: #{(remaining / 60).floor}m #{(remaining % 60).round}s"
+      else
+        eta = "ETA: calculating..."
+      end
+
+      log.call ""
+      log.call "=" * 60
+      log.call "[#{i + 1}/#{to_ingest_count}] (#{pct}%) #{eta} [XPost:#{xpost.id}]#{tweet_status}"
+      log.call "  [#{tweet_date}] #{tweet_preview}"
+      log.call "=" * 60
+
+      begin
+        source = service.ingest_tweet_with_context(xpost.raw_api_response)
+        bundle = service.created_bundle
+
+        xpost.update!(
+          content_source: source,
+          content_bundle: bundle,
+          bundle_created_at: Time.current
+        )
+
+        elapsed = Time.current - tweet_start
+        times << elapsed
+        times.shift if times.size > 20
+
+        log.call "  → Bundle: #{bundle&.id || 'none'} (#{elapsed.round(1)}s)"
+
+        # Inline post generation
+        if inline_generate && bundle && bundle.worthiness_evaluated_at.nil?
+          begin
+            inline_stats[:evaluated] += 1
+            gen_start = Time.current
+            is_worthy = PostWorthinessEvaluator.new(bundle).evaluate!
+
+            if is_worthy
+              inline_stats[:worthy] += 1
+              post = PostGenerationService.new(bundle).generate!
+              inline_stats[:generated] += 1
+              xpost.update!(post_id: post.id, post_generated_at: Time.current)
+              gen_elapsed = Time.current - gen_start
+              log.call "  → POST [#{post.id}]: #{post.title.truncate(40)} (#{gen_elapsed.round(1)}s)"
+            else
+              inline_stats[:not_worthy] += 1
+              log.call "  → Skip: #{bundle.post_worthy_reasoning&.truncate(50)}"
+            end
+          rescue => e
+            inline_stats[:errors] += 1
+            log.call "  → POST ERROR: #{e.class}: #{e.message}"
+          end
+        end
+      rescue => e
+        log.call "  → ERROR: #{e.class}: #{e.message}"
+        log.call "    #{e.backtrace.first(3).join("\n    ")}"
+      end
+
+      log.call ""
+    end
+
+    total_time = Time.current - start_time
+    log.call "Ingest complete in #{(total_time / 60).floor}m #{(total_time % 60).round}s"
+
+    if inline_generate
+      log.call "Inline generation: #{inline_stats[:evaluated]} evaluated, #{inline_stats[:worthy]} worthy, #{inline_stats[:generated]} posts"
+    end
+
+    { ingested: to_ingest_count, inline_stats: inline_stats }
+  end
+
+  # Stage 3.5: Video transcription
+  def self.run_transcribe(since_date:, until_date:, log:)
+    videos = ContentMedia.needs_transcript
+      .joins(:content_source)
+      .where("content_sources.published_at >= ?", since_date.beginning_of_day)
+      .where("content_sources.published_at <= ?", until_date.end_of_day)
+
+    video_count = videos.count
+
+    if video_count == 0
+      log.call "No videos to transcribe"
+      return { processed: 0, skipped: 0, errors: 0 }
+    end
+
+    estimate = VideoTranscriber.estimate_cost(videos)
+    log.call "Found #{video_count} videos (~#{estimate[:total_minutes]} min, est. $#{estimate[:estimated_cost]})"
+    log.call "Transcribing..."
+    log.call ""
+
+    transcriber = VideoTranscriber.new(verbose: true)
+    transcriber.transcribe_batch(videos)
+  end
+
+  # Stage 4: Generate posts from bundles
+  def self.run_generate(since_date:, until_date:, log:)
+    bundles = ContentBundle
+      .joins(:root_content_source)
+      .where("content_sources.metadata->>'author_username' = ?", "garrytan")
+      .where("content_sources.published_at >= ?", since_date.beginning_of_day)
+      .where("content_sources.published_at <= ?", until_date.end_of_day)
+      .where(worthiness_evaluated_at: nil)
+      .order(created_at: :desc)
+
+    generate_posts_from_bundles(bundles: bundles, stage_name: "Stage 4", log: log)
+  end
+
   # Helper: Generate posts from unevaluated bundles
   # Used by both Stage 2.9 (catchup before ingestion) and Stage 4 (batch after ingestion)
   def self.generate_posts_from_bundles(bundles:, stage_name:, log:)
@@ -426,110 +578,7 @@ namespace :x do
     log.call "STAGE 3: INGEST WORTHY + UNCLEAR TWEETS"
     log.call "-" * 50
 
-    # should_ingest = worthy (true) OR unclear (nil) - excludes only not_worthy (false)
-    # Filter by date range to only ingest tweets within the specified window
-    to_ingest = XPost.should_ingest
-      .where(content_bundle_id: nil)
-      .where(x_account: account)
-      .where("tweeted_at >= ?", since_date.beginning_of_day)
-      .where("tweeted_at <= ?", until_date.end_of_day)
-      .recent_first
-    to_ingest_count = to_ingest.count
-
-    if to_ingest_count == 0
-      log.call "No tweets to ingest"
-    else
-      worthy_count = to_ingest.worthy.count
-      unclear_count = to_ingest.unclear.count
-      log.call "Ingesting #{to_ingest_count} tweets (#{worthy_count} worthy, #{unclear_count} unclear)..."
-      log.call "(Downloads media, crawls URLs, creates bundles)"
-      log.call ""
-
-      service = ThreadIngestionService.new(account, verbose: true, logger: log)
-      stage3_start = Time.current
-      times = []
-      inline_stats = { evaluated: 0, worthy: 0, not_worthy: 0, generated: 0, errors: 0 }
-
-      to_ingest.find_each.with_index do |xpost, i|
-        tweet_start = Time.current
-        tweet_date = xpost.tweeted_at.strftime("%m/%d %H:%M")
-        tweet_preview = xpost.text.gsub(/\s+/, " ").truncate(50)
-        tweet_status = xpost.garrylist_worthy == true ? "" : " [unclear]"
-
-        # Calculate ETA
-        pct = ((i + 1).to_f / to_ingest_count * 100).round(1)
-        if times.any?
-          avg_time = times.sum / times.size
-          remaining = (to_ingest_count - i - 1) * avg_time
-          eta = "ETA: #{(remaining / 60).floor}m #{(remaining % 60).round}s"
-        else
-          eta = "ETA: calculating..."
-        end
-
-        log.call ""
-        log.call "=" * 60
-        log.call "[#{i + 1}/#{to_ingest_count}] (#{pct}%) #{eta} [XPost:#{xpost.id}]#{tweet_status}"
-        log.call "  [#{tweet_date}] #{tweet_preview}"
-        log.call "=" * 60
-
-        begin
-          source = service.ingest_tweet_with_context(xpost.raw_api_response)
-          # Use created_bundle from service (handles reposts where bundle root != source)
-          bundle = service.created_bundle
-
-          xpost.update!(
-            content_source: source,
-            content_bundle: bundle,
-            bundle_created_at: Time.current
-          )
-
-          elapsed = Time.current - tweet_start
-          times << elapsed
-          times.shift if times.size > 20  # Rolling average of last 20
-
-          log.call "  → Bundle: #{bundle&.id || 'none'} (#{elapsed.round(1)}s)"
-
-          # Inline post generation - evaluate worthiness and generate post immediately
-          if inline_generate && bundle && bundle.worthiness_evaluated_at.nil?
-            begin
-              inline_stats[:evaluated] += 1
-              gen_start = Time.current
-              is_worthy = PostWorthinessEvaluator.new(bundle).evaluate!
-
-              if is_worthy
-                inline_stats[:worthy] += 1
-                post = PostGenerationService.new(bundle).generate!
-                inline_stats[:generated] += 1
-
-                xpost.update!(post_id: post.id, post_generated_at: Time.current)
-
-                gen_elapsed = Time.current - gen_start
-                log.call "  → POST [#{post.id}]: #{post.title.truncate(40)} (#{gen_elapsed.round(1)}s)"
-              else
-                inline_stats[:not_worthy] += 1
-                log.call "  → Skip: #{bundle.post_worthy_reasoning&.truncate(50)}"
-              end
-            rescue => e
-              inline_stats[:errors] += 1
-              log.call "  → POST ERROR: #{e.class}: #{e.message}"
-            end
-          end
-        rescue => e
-          log.call "  → ERROR: #{e.class}: #{e.message}"
-          log.call "    #{e.backtrace.first(3).join("\n    ")}"
-        end
-
-        log.call ""
-      end
-
-      total_time = Time.current - stage3_start
-      log.call "Stage 3 complete in #{(total_time / 60).floor}m #{(total_time % 60).round}s"
-
-      if inline_generate
-        log.call ""
-        log.call "Inline generation: #{inline_stats[:evaluated]} evaluated, #{inline_stats[:worthy]} worthy, #{inline_stats[:generated]} posts, #{inline_stats[:not_worthy]} skipped, #{inline_stats[:errors]} errors"
-      end
-    end
+    run_ingest(account: account, since_date: since_date, until_date: until_date, log: log, inline_generate: inline_generate)
 
     # ============================================================
     # STAGE 3.5: Video Transcription (Whisper API)
@@ -539,26 +588,8 @@ namespace :x do
       log.call "STAGE 3.5: VIDEO TRANSCRIPTION"
       log.call "-" * 50
 
-      videos = ContentMedia.needs_transcript
-        .joins(:content_source)
-        .where("content_sources.published_at >= ?", since_date.beginning_of_day)
-        .where("content_sources.published_at <= ?", until_date.end_of_day)
-
-      video_count = videos.count
-
-      if video_count == 0
-        log.call "No videos to transcribe"
-      else
-        estimate = VideoTranscriber.estimate_cost(videos)
-        log.call "Found #{video_count} videos (~#{estimate[:total_minutes]} min, est. $#{estimate[:estimated_cost]})"
-        log.call "Transcribing..."
-        log.call ""
-
-        transcriber = VideoTranscriber.new(verbose: true)
-        stats = transcriber.transcribe_batch(videos)
-
-        log.call "Stage 3.5 complete: #{stats[:processed]} transcribed, #{stats[:skipped]} skipped, #{stats[:errors]} errors"
-      end
+      stats = run_transcribe(since_date: since_date, until_date: until_date, log: log)
+      log.call "Stage 3.5 complete: #{stats[:processed]} transcribed, #{stats[:skipped]} skipped, #{stats[:errors]} errors" if stats[:processed] > 0
     else
       log.call ""
       log.call "STAGE 3.5: SKIPPED (skip_transcribe=true)"
@@ -574,15 +605,7 @@ namespace :x do
     log.call "STAGE 4: GENERATE POSTS#{inline_generate ? ' (catching up on remaining bundles)' : ''}"
     log.call "-" * 50
 
-    bundles = ContentBundle
-      .joins(:root_content_source)
-      .where("content_sources.metadata->>'author_username' = ?", "garrytan")
-      .where("content_sources.published_at >= ?", since_date.beginning_of_day)
-      .where("content_sources.published_at <= ?", until_date.end_of_day)
-      .where(worthiness_evaluated_at: nil)
-      .order(created_at: :desc)
-
-    generate_posts_from_bundles(bundles: bundles, stage_name: "Stage 4", log: log)
+    run_generate(since_date: since_date, until_date: until_date, log: log)
 
     # ============================================================
     # SUMMARY
@@ -718,6 +741,48 @@ namespace :x do
   desc "Classify only"
   task classify: :environment do
     XPostClassifierService.new(verbose: true).classify_pending
+  end
+
+  desc "Ingest only (Stage 3)"
+  task :ingest, [:since_date, :until_date] => :environment do |_task, args|
+    since_date = args[:since_date] ? Date.parse(args[:since_date]) : Date.new(2026, 1, 1)
+    until_date = args[:until_date] ? Date.parse(args[:until_date]) : Date.current
+    account = XAccount.find_by!(username: "garrytan")
+    inline_generate = ENV["inline_generate"] == "true" || ENV["INLINE_GENERATE"] == "true"
+
+    log = ->(msg) { puts "[#{Time.current.strftime('%H:%M:%S')}] #{msg}"; $stdout.flush }
+
+    log.call "STAGE 3: INGEST"
+    log.call "Date range: #{since_date} → #{until_date}"
+
+    run_ingest(account: account, since_date: since_date, until_date: until_date, log: log, inline_generate: inline_generate)
+  end
+
+  desc "Generate posts only (Stage 4)"
+  task :generate, [:since_date, :until_date] => :environment do |_task, args|
+    since_date = args[:since_date] ? Date.parse(args[:since_date]) : Date.new(2026, 1, 1)
+    until_date = args[:until_date] ? Date.parse(args[:until_date]) : Date.current
+
+    log = ->(msg) { puts "[#{Time.current.strftime('%H:%M:%S')}] #{msg}"; $stdout.flush }
+
+    log.call "STAGE 4: GENERATE POSTS"
+    log.call "Date range: #{since_date} → #{until_date}"
+
+    run_generate(since_date: since_date, until_date: until_date, log: log)
+  end
+
+  desc "Transcribe videos only (Stage 3.5)"
+  task :transcribe, [:since_date, :until_date] => :environment do |_task, args|
+    since_date = args[:since_date] ? Date.parse(args[:since_date]) : Date.new(2026, 1, 1)
+    until_date = args[:until_date] ? Date.parse(args[:until_date]) : Date.current
+
+    log = ->(msg) { puts "[#{Time.current.strftime('%H:%M:%S')}] #{msg}"; $stdout.flush }
+
+    log.call "STAGE 3.5: VIDEO TRANSCRIPTION"
+    log.call "Date range: #{since_date} → #{until_date}"
+
+    stats = run_transcribe(since_date: since_date, until_date: until_date, log: log)
+    log.call "Done: #{stats[:processed]} transcribed, #{stats[:skipped]} skipped, #{stats[:errors]} errors" if stats[:processed] > 0
   end
 
   desc "List X accounts"

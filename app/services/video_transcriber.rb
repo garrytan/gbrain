@@ -56,7 +56,7 @@ class VideoTranscriber
         eta = "ETA: calculating..."
       end
 
-      log "[#{index + 1}/#{total}] (#{pct}%) #{eta}"
+      log "[#{index + 1}/#{total}] (#{pct}%) #{eta} - Media ##{media.id}"
 
       result = transcribe_single(media)
 
@@ -175,13 +175,12 @@ class VideoTranscriber
       tempfile.write(media.attached_file.download)
       tempfile.rewind
 
-      file_path = tempfile.path
+      video_size = File.size(tempfile.path)
 
-      # If file is too large, extract audio with ffmpeg
-      if File.size(file_path) > MAX_FILE_SIZE
-        log "  File too large (#{(File.size(file_path) / 1.megabyte).round(1)}MB), extracting audio..." if @verbose
-        file_path = extract_audio(tempfile.path)
-      end
+      # Always extract audio to ensure compatibility with Whisper API
+      # (raw MP4 videos may have incompatible audio codecs)
+      log "  Extracting audio (#{(video_size / 1.megabyte.to_f).round(1)}MB video)..." if @verbose
+      file_path = extract_audio(tempfile.path)
 
       # Call Whisper API
       response = openai_client.audio.transcribe(
@@ -192,14 +191,26 @@ class VideoTranscriber
         }
       )
 
-      # Clean up extracted audio if it was created
+      # Clean up extracted audio
       File.delete(file_path) if file_path != tempfile.path && File.exist?(file_path)
 
       response.to_s.strip.presence
+    rescue Faraday::BadRequestError => e
+      # Log detailed error info for 400 errors
+      error_body = e.response&.dig(:body) rescue nil
+      log "  API Error: #{e.message}"
+      log "  Response: #{error_body}" if error_body
+      log "  File size: #{(File.size(file_path) / 1.kilobyte.to_f).round(1)}KB" if file_path && File.exist?(file_path)
+      raise
     end
   end
 
   def extract_audio(video_path)
+    # Check if video has an audio stream using ffprobe
+    unless has_audio_stream?(video_path)
+      raise "Video has no audio track"
+    end
+
     audio_path = video_path.sub(/\.\w+$/, ".mp3")
 
     # Extract audio only, compress to 64kbps mono (good enough for speech)
@@ -216,8 +227,22 @@ class VideoTranscriber
 
     raise "ffmpeg audio extraction failed" unless File.exist?(audio_path)
 
-    log "  Extracted audio: #{(File.size(audio_path) / 1.megabyte.to_f).round(2)}MB" if @verbose
+    audio_size = File.size(audio_path)
+    log "  Extracted audio: #{(audio_size / 1.megabyte.to_f).round(2)}MB" if @verbose
+
+    # Very small audio files (<1KB) likely have no real audio content
+    if audio_size < 1024
+      File.delete(audio_path) if File.exist?(audio_path)
+      raise "Audio track too short or empty"
+    end
+
     audio_path
+  end
+
+  def has_audio_stream?(video_path)
+    # Use ffprobe to check for audio streams
+    output = `ffprobe -v error -select_streams a -show_entries stream=codec_type -of csv=p=0 "#{video_path}" 2>&1`
+    output.strip == "audio"
   end
 
   def openai_client
