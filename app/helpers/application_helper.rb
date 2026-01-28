@@ -185,8 +185,9 @@ module ApplicationHelper
       date = tweet_data[:tweeted_at]&.strftime("%B %d, %Y") || ""
 
       # Styled blockquote that looks nice as fallback but gets replaced by Twitter widget
+      # Wrapped in <p> for consistent block-level spacing in article body
       <<~HTML
-        <blockquote class="twitter-tweet" data-conversation="none" style="border: 1px solid #e5e7eb; border-radius: 12px; padding: 16px; background: white; max-width: 550px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
+        <p><blockquote class="twitter-tweet" data-conversation="none" style="border: 1px solid #e5e7eb; border-radius: 12px; padding: 16px; background: white; max-width: 550px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
           <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 12px;">
             <svg style="width: 20px; height: 20px; color: #536471;" fill="currentColor" viewBox="0 0 24 24"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>
             <span style="font-size: 14px; color: #536471;">Archived tweet</span>
@@ -199,7 +200,7 @@ module ApplicationHelper
             </a>
             <span>#{date}</span>
           </div>
-        </blockquote>
+        </blockquote></p>
       HTML
     else
       # No cached data, just render URL
@@ -465,7 +466,7 @@ module ApplicationHelper
       escaped_url = ERB::Util.html_escape(normalized_url)
       # Twitter widget will replace this blockquote with the embed
       # data-width makes it smaller, data-conversation="none" hides thread, data-cards="hidden" hides media
-      embed_html = %(<div class="tweet-embed-wrapper my-2"><blockquote class="twitter-tweet" data-width="500" data-conversation="none" data-cards="hidden"><a href="#{escaped_url}">#{escaped_url}</a></blockquote></div>)
+      embed_html = %(<p class="tweet-embed-wrapper my-2"><blockquote class="twitter-tweet" data-width="500" data-conversation="none" data-cards="hidden"><a href="#{escaped_url}">#{escaped_url}</a></blockquote></p>)
       placeholder = "TWEET_EMBED_PLACEHOLDER_#{idx}"
       # Remove surrounding <p> tags if the placeholder is alone in a paragraph
       html = html.gsub(/<p>\s*#{placeholder}\s*<\/p>/, embed_html)

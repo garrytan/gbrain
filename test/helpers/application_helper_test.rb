@@ -411,4 +411,38 @@ class ApplicationHelperTest < ActionView::TestCase
     assert_includes result, "twitter.com/user/status/123"
     refute_includes result, "x.com/user/status"
   end
+
+  test "markdown_with_chat_embeds wraps twitter-tweet in p tag" do
+    result = markdown_with_chat_embeds("{{tweet:https://x.com/user/status/123}}", [])
+
+    assert_match %r{<p[^>]*>.*<blockquote class="twitter-tweet".*</blockquote>.*</p>}m, result
+  end
+
+  test "render_tweet_embed_with_fallback wraps blockquote in p tag without cached data" do
+    result = render_tweet_embed_with_fallback("https://twitter.com/user/status/999999999")
+
+    assert_match %r{<p>.*<blockquote class="twitter-tweet".*</blockquote>.*</p>}m, result
+  end
+
+  test "render_tweet_embed_with_fallback wraps blockquote in p tag with cached data" do
+    # Create a ContentSource with tweet metadata
+    source = ContentSource.create!(
+      source_type: :tweet,
+      source_url: "https://twitter.com/testuser/status/12345",
+      title: "Test tweet",
+      raw_content: "This is a test tweet",
+      metadata: {
+        "tweet_id" => "12345",
+        "author_username" => "testuser",
+        "author_name" => "Test User"
+      },
+      published_at: Time.current
+    )
+
+    result = render_tweet_embed_with_fallback("https://twitter.com/testuser/status/12345")
+
+    assert_match %r{<p>.*<blockquote class="twitter-tweet".*</blockquote>.*</p>}m, result
+  ensure
+    source&.destroy
+  end
 end
