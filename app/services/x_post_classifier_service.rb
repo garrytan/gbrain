@@ -1,44 +1,17 @@
-# Batch classifies unclassified XPosts using centralized batch size
-# This is the main optimization - 15x faster than 1 tweet/call
+# Batch classifies unclassified XPosts into Channels (or "ignored").
+# Replaces binary worthy/not-worthy with channel-based classification.
 #
-# 3-state classification (v0.10):
-# - is_worthy: true = clearly political/civic content
-# - is_worthy: false = clearly not political
-# - is_worthy: null = unclear/borderline (still ingested, PostWorthinessEvaluator decides)
+# 3-state output:
+# - channel_id = real channel → political, ingest it
+# - channel_id = "ignored" channel → not political, skip ingestion
+# - channel_id = nil, classified_at set → unclear, still ingest (PostWorthinessEvaluator decides)
 #
 class XPostClassifierService
-  SYSTEM_PROMPT = <<~PROMPT
-    You are classifying tweets for Garry's List, a civic engagement platform focused on Bay Area and California politics.
-
-    For each tweet, determine:
-    1. is_worthy: true if clearly about politics/civic topics, false if clearly NOT political, null if borderline/unclear
-    2. confidence: "high" if you're very sure, "medium" if reasonably confident, "low" if uncertain
-    3. category: specific topic (e.g., "public safety", "elections", "housing", "government accountability", "taxes", "unclear")
-    4. reasoning: 1 sentence why
-
-    CLEARLY POLITICAL (is_worthy: true):
-    - Local/state/federal government actions, elections, public safety, housing policy
-    - Taxes, civic activism, political philosophy related to governance
-    - Policy discussions, endorsements, political commentary
-
-    CLEARLY NOT POLITICAL (is_worthy: false):
-    - Pure tech/startups/VC content (unless intersects with policy)
-    - Personal updates, jokes, business advice, product recommendations
-    - Entertainment, sports, food, travel (unless policy angle)
-
-    BORDERLINE/UNCLEAR (is_worthy: null):
-    - Could be interpreted as political commentary but might just be general
-    - Tech/business with possible policy implications
-    - Social commentary that might or might not be civic
-    - Ambiguous without more context
-
-    Return JSON array in same order as input:
-    [{"index": 1, "is_worthy": true/false/null, "confidence": "high/medium/low", "category": "...", "reasoning": "..."}, ...]
-  PROMPT
-
   def initialize(verbose: false)
     @verbose = verbose
     @llm = LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_SONNET))
+    @channels = nil
+    @ignored_channel = nil
   end
 
   # Classify all unclassified eligible XPosts
@@ -46,6 +19,8 @@ class XPostClassifierService
     pending = XPost.unclassified.oldest_first
     total = pending.count
     return { total: 0, worthy: 0, not_worthy: 0, unclear: 0 } if total == 0
+
+    load_channels!
 
     batch_size = AppConstants.batch_processing[:classifier_batch_size]
     log "Classifying #{total} tweets in batches of #{batch_size}..."
@@ -57,18 +32,20 @@ class XPostClassifierService
       results = classify_batch(batch)
 
       batch.each_with_index do |xpost, i|
-        result = results[i] || { is_worthy: false, confidence: "low", category: "error", reasoning: "Parse error" }
+        result = results[i] || { channel_name: "ignored", confidence: "low", reasoning: "Parse error" }
+
+        channel = resolve_channel(result[:channel_name])
 
         xpost.update!(
-          garrylist_worthy: result[:is_worthy],
+          garrylist_worthy: channel_to_worthy(channel),
+          channel_id: channel&.id,
           classification_confidence: result[:confidence],
-          classification_category: result[:category],
+          classification_category: result[:channel_name] || "unknown",
           classification_reasoning: result[:reasoning],
           classified_at: Time.current
         )
 
-        # Track 3-state results
-        case result[:is_worthy]
+        case channel_to_worthy(channel)
         when true then stats[:worthy] += 1
         when false then stats[:not_worthy] += 1
         else stats[:unclear] += 1
@@ -88,23 +65,73 @@ class XPostClassifierService
 
   private
 
+  def load_channels!
+    @ignored_channel = Channel.find_or_create_ignored!
+    @channels = Channel.active.where.not(name: "ignored").pluck(:name, :display_name, :id).map do |name, display, id|
+      { name: name, display_name: display, id: id }
+    end
+  end
+
+  def channel_list_for_prompt
+    @channels.map { |c| "- #{c[:name]}: #{c[:display_name]}" }.join("\n")
+  end
+
+  def system_prompt
+    <<~PROMPT
+      You are classifying tweets for Garry's List, a civic engagement platform focused on Bay Area and California politics.
+
+      For each tweet, classify it into ONE of these channels, or "ignored" if not political:
+
+      CHANNELS:
+      #{channel_list_for_prompt}
+
+      SPECIAL VALUES:
+      - "ignored": Tweet is clearly not political/civic (tech, personal, jokes, food, etc.)
+      - null: Tweet is borderline/unclear - might be political but you're not sure
+
+      For each tweet, return:
+      1. channel: channel name from the list above, "ignored", or null
+      2. confidence: "high" if very sure, "medium" if reasonably confident, "low" if uncertain
+      3. reasoning: 1 sentence why
+
+      CLEARLY POLITICAL (assign a channel):
+      - Local/state/federal government actions, elections, public safety, housing policy
+      - Taxes, civic activism, political philosophy related to governance
+      - Policy discussions, endorsements, political commentary
+
+      CLEARLY NOT POLITICAL (channel: "ignored"):
+      - Pure tech/startups/VC content (unless intersects with policy)
+      - Personal updates, jokes, business advice, product recommendations
+      - Entertainment, sports, food, travel (unless policy angle)
+
+      BORDERLINE/UNCLEAR (channel: null):
+      - Could be interpreted as political but might just be general
+      - Tech/business with possible policy implications
+      - Social commentary that might or might not be civic
+
+      Return JSON array in same order as input:
+      [{"index": 1, "channel": "housing", "confidence": "high", "reasoning": "..."}, ...]
+    PROMPT
+  end
+
   def classify_batch(batch)
     tweets_text = batch.each_with_index.map do |xpost, i|
       "[#{i + 1}] @#{xpost.author_username}: #{xpost.text.truncate(280)}"
     end.join("\n\n")
 
     response = @llm.chat(
-      system: SYSTEM_PROMPT,
+      system: system_prompt,
       messages: [{
         role: :user,
-        content: "Classify these #{batch.size} tweets:\n\n#{tweets_text}\n\nReturn JSON: [{\"index\": 1, \"is_worthy\": true, \"category\": \"...\", \"reasoning\": \"...\"}, ...]"
+        content: "Classify these #{batch.size} tweets:\n\n#{tweets_text}\n\nReturn JSON: [{\"index\": 1, \"channel\": \"housing\", \"confidence\": \"high\", \"reasoning\": \"...\"}, ...]"
       }]
     )
 
     parse_results(response, batch.size)
   rescue => e
+    Sentry.capture_exception(e, level: :warning, extra: { batch_size: batch.size })
     log "  ERROR: #{e.message}"
-    Array.new(batch.size) { { is_worthy: false, category: "error", reasoning: e.message.truncate(100) } }
+    Array.new(batch.size) { { channel_name: "ignored", confidence: "low", reasoning: e.message.truncate(100) } }
   end
 
   def parse_results(response, expected_count)
@@ -119,17 +146,9 @@ class XPostClassifierService
       idx = (item["index"] || 0) - 1
       next if idx < 0 || idx >= expected_count
 
-      # 3-state: true, false, or nil (null in JSON)
-      is_worthy = case item["is_worthy"]
-      when true then true
-      when false then false
-      else nil  # null or any other value = unclear
-      end
-
       results[idx] = {
-        is_worthy: is_worthy,
+        channel_name: item["channel"],  # string, "ignored", or nil
         confidence: item["confidence"]&.to_s || "medium",
-        category: item["category"]&.to_s || "unknown",
         reasoning: item["reasoning"]&.to_s || ""
       }
     end
@@ -137,6 +156,29 @@ class XPostClassifierService
     results
   rescue JSON::ParserError
     Array.new(expected_count) { nil }
+  end
+
+  def resolve_channel(channel_name)
+    return nil if channel_name.nil?                     # unclear
+    return @ignored_channel if channel_name == "ignored" # not political
+
+    # Find the real channel by name
+    ch = @channels.find { |c| c[:name] == channel_name }
+    return Channel.find(ch[:id]) if ch
+
+    # Fuzzy fallback: try partial match
+    ch = @channels.find { |c| c[:name].include?(channel_name) || channel_name.include?(c[:name]) }
+    return Channel.find(ch[:id]) if ch
+
+    # Unknown channel name from LLM → treat as unclear
+    nil
+  end
+
+  # Map channel to the legacy worthy boolean for backward compatibility
+  def channel_to_worthy(channel)
+    return nil if channel.nil?          # unclear
+    return false if channel.ignored?    # "ignored" = not worthy
+    true                                 # real channel = worthy
   end
 
   def log(msg)

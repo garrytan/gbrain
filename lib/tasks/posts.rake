@@ -31,7 +31,8 @@ namespace :posts do
         post = PostGenerationService.new(bundle).generate!
         log.call "[#{idx + 1}/#{total}] (#{pct}%) ETA: #{eta_str} - #{post.title.truncate(50)}"
       rescue => e
-        log.call "[#{idx + 1}/#{total}] ERROR: #{e.message.truncate(60)}"
+        log.call "[#{idx + 1}/#{total}] ERROR: #{e.class}: #{e.message}"
+        log.call "    #{e.backtrace.first(20).join("\n    ")}"
       end
     end
 
@@ -145,7 +146,8 @@ namespace :posts do
         log.call "[#{idx + 1}/#{total}] (#{pct}%) ETA: #{eta_str} - #{new_post.title.truncate(50)}"
       rescue => e
         failed += 1
-        log.call "[#{idx + 1}/#{total}] ERROR: #{e.message.truncate(60)}"
+        log.call "[#{idx + 1}/#{total}] ERROR: #{e.class}: #{e.message}"
+        log.call "    #{e.backtrace.first(20).join("\n    ")}"
       end
     end
 
@@ -216,7 +218,7 @@ namespace :posts do
         skipped += 1
       rescue => e
         failed += 1
-        log.call "ERROR post #{post.id}: #{e.message.truncate(80)}"
+        log.call "ERROR post #{post.id}: #{e.class}: #{e.message}"
       end
 
       # Progress every 10 items or at end
@@ -279,7 +281,8 @@ namespace :posts do
       rescue => e
         failed += 1
         errors << { post_id: post.id, title: post.title, error: e.message }
-        log.call "[#{idx + 1}/#{total}] ERROR: #{post.title.truncate(30)} - #{e.message.truncate(50)}"
+        log.call "[#{idx + 1}/#{total}] ERROR: #{post.title.truncate(30)} - #{e.class}: #{e.message}"
+        log.call "    #{e.backtrace.first(20).join("\n    ")}"
       end
     end
 
@@ -290,7 +293,7 @@ namespace :posts do
     if errors.any?
       log.call ""
       log.call "Failed posts:"
-      errors.each { |e| log.call "  - Post #{e[:post_id]}: #{e[:title].truncate(40)} - #{e[:error].truncate(60)}" }
+      errors.each { |e| log.call "  - Post #{e[:post_id]}: #{e[:title].truncate(40)} - #{e[:error]}" }
     end
   end
 

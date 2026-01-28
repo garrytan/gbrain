@@ -1,5 +1,5 @@
 class PublicationSyncJob < ApplicationJob
-  queue_as :default
+  queue_as :low
 
   def perform(publication_id)
     publication = Publication.find(publication_id)
@@ -57,6 +57,7 @@ class PublicationSyncJob < ApplicationJob
       Rails.logger.info "[PublicationSyncJob] Completed sync for #{publication.name}"
 
     rescue => e
+      Sentry.capture_exception(e, extra: { publication_id: publication.id, publication_name: publication.name })
       Rails.logger.error "[PublicationSyncJob] Failed for #{publication.name}: #{e.message}"
       crawl_run.mark_failed!(e.message)
       raise
@@ -84,6 +85,7 @@ class PublicationSyncJob < ApplicationJob
         article_data = FirecrawlService.scrape(url)
         process_article(publication, crawl_run, article_data)
       rescue => e
+        Sentry.capture_exception(e, level: :warning, extra: { url: url })
         Rails.logger.error "[PublicationSyncJob] Failed to scrape #{url}: #{e.message}"
         article_crawl&.update_status!(:failed, error: e.message)
         crawl_run.increment_processed!(:failed)
@@ -132,6 +134,7 @@ class PublicationSyncJob < ApplicationJob
         begin
           AffinityScoreAgent.new(source).score!
         rescue => e
+          Sentry.capture_exception(e, level: :warning, extra: { url: url, source_id: source.id })
           Rails.logger.warn "[PublicationSyncJob] Failed to score #{url}: #{e.message}"
         end
       end
@@ -142,6 +145,7 @@ class PublicationSyncJob < ApplicationJob
       Rails.logger.info "[PublicationSyncJob] Processed: #{article_data[:title]}"
 
     rescue => e
+      Sentry.capture_exception(e, level: :warning, extra: { url: url })
       Rails.logger.error "[PublicationSyncJob] Failed to process #{url}: #{e.message}"
       article_crawl.update_status!(:failed, error: e.message)
       crawl_run.increment_processed!(:failed)

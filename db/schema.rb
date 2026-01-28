@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_01_28_034917) do
+ActiveRecord::Schema[8.1].define(version: 2026_01_28_173754) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -196,6 +196,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_28_034917) do
     t.integer "position", null: false
     t.string "role"
     t.datetime "updated_at", null: false
+    t.index ["content_bundle_id", "content_source_id"], name: "idx_bundle_items_unique_source", unique: true
     t.index ["content_bundle_id", "position"], name: "index_content_bundle_items_on_content_bundle_id_and_position"
     t.index ["content_bundle_id"], name: "index_content_bundle_items_on_content_bundle_id"
     t.index ["content_source_id"], name: "index_content_bundle_items_on_content_source_id"
@@ -260,6 +261,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_28_034917) do
     t.datetime "updated_at", null: false
     t.text "visual_description"
     t.index ["content_hash"], name: "index_content_media_on_content_hash"
+    t.index ["content_source_id", "original_url"], name: "idx_content_media_unique_source_url", unique: true, where: "((deleted_at IS NULL) AND (original_url IS NOT NULL))"
     t.index ["content_source_id", "position"], name: "index_content_media_on_content_source_id_and_position"
     t.index ["content_source_id"], name: "index_content_media_on_content_source_id"
     t.index ["deleted_at"], name: "idx_content_media_not_deleted", where: "(deleted_at IS NULL)"
@@ -508,6 +510,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_28_034917) do
     t.string "visibility", default: "public", null: false
     t.index ["approved_by_id"], name: "index_posts_on_approved_by_id"
     t.index ["author_id"], name: "index_posts_on_author_id"
+    t.index ["content_bundle_id"], name: "idx_posts_unique_bundle", unique: true, where: "(content_bundle_id IS NOT NULL)"
     t.index ["content_bundle_id"], name: "index_posts_on_content_bundle_id"
     t.index ["generation_status"], name: "index_posts_on_generation_status"
     t.index ["status", "published_at"], name: "index_posts_on_status_and_published_at"
@@ -733,6 +736,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_28_034917) do
     t.string "author_id"
     t.string "author_username", null: false
     t.datetime "bundle_created_at"
+    t.bigint "channel_id"
     t.string "classification_category"
     t.string "classification_confidence"
     t.text "classification_reasoning"
@@ -754,6 +758,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_28_034917) do
     t.datetime "updated_at", null: false
     t.bigint "x_account_id"
     t.index ["author_username", "tweeted_at"], name: "index_x_posts_on_author_username_and_tweeted_at"
+    t.index ["channel_id"], name: "index_x_posts_on_channel_id"
     t.index ["content_bundle_id"], name: "index_x_posts_on_content_bundle_id"
     t.index ["content_source_id"], name: "index_x_posts_on_content_source_id"
     t.index ["conversation_id"], name: "index_x_posts_on_conversation_id"
@@ -824,6 +829,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_28_034917) do
   add_foreign_key "user_organization_matches", "users"
   add_foreign_key "user_political_profiles", "users"
   add_foreign_key "x_accounts", "organizations"
+  add_foreign_key "x_posts", "channels"
   add_foreign_key "x_posts", "content_bundles"
   add_foreign_key "x_posts", "content_sources"
   add_foreign_key "x_posts", "posts"

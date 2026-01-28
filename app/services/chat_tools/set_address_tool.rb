@@ -71,7 +71,8 @@ module ChatTools
       # Build response
       format_district_response(result)
     rescue => e
-      Rails.logger.error("SetAddressTool error: #{e.message}\n#{e.backtrace.first(5).join("\n")}")
+      Rails.logger.error("SetAddressTool error: #{e.message}\n#{e.backtrace.join("\n")}")
+      Sentry.capture_exception(e)
       "I had trouble with that address. Please try again with a full address including city and state."
     end
 

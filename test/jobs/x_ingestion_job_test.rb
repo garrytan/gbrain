@@ -1,6 +1,8 @@
 require "test_helper"
 
 class XIngestionJobTest < ActiveSupport::TestCase
+  include ActiveJob::TestHelper
+
   setup do
     @garry = x_accounts(:garrytan)
     @growsf = x_accounts(:growsf)
@@ -17,8 +19,69 @@ class XIngestionJobTest < ActiveSupport::TestCase
     assert_equal initial_count, ContentSource.count
   end
 
-  test "job is queued to default queue" do
-    assert_equal "default", XIngestionJob.new.queue_name
+  test "job is queued to low queue" do
+    assert_equal "low", XIngestionJob.new.queue_name
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # Concurrent mode (v0.10.0)
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "fan_out_concurrent groups tweets by conversation_id" do
+    job = XIngestionJob.new
+
+    # Create XPosts with different conversation_ids
+    xp1 = XPost.create!(tweet_id: "fanout_001", author_username: "garrytan", text: "T1",
+      tweeted_at: 1.hour.ago, conversation_id: "conv_A", garrylist_worthy: true, classified_at: Time.current,
+      raw_api_response: { "id" => "fanout_001", "text" => "T1" })
+    xp2 = XPost.create!(tweet_id: "fanout_002", author_username: "garrytan", text: "T2",
+      tweeted_at: 1.hour.ago, conversation_id: "conv_A", garrylist_worthy: true, classified_at: Time.current,
+      raw_api_response: { "id" => "fanout_002", "text" => "T2" })
+    xp3 = XPost.create!(tweet_id: "fanout_003", author_username: "garrytan", text: "T3",
+      tweeted_at: 1.hour.ago, conversation_id: "conv_B", garrylist_worthy: true, classified_at: Time.current,
+      raw_api_response: { "id" => "fanout_003", "text" => "T3" })
+
+    ingestion_tweets = XPost.where(tweet_id: %w[fanout_001 fanout_002 fanout_003]).should_ingest
+
+    # Should enqueue TweetIngestionJob: 2 jobs (conv_A with 2 tweets, conv_B with 1)
+    assert_enqueued_jobs 2, only: TweetIngestionJob do
+      job.send(:fan_out_concurrent, @garry, ingestion_tweets)
+    end
+  end
+
+  test "fan_out_concurrent handles orphan tweets without conversation_id" do
+    job = XIngestionJob.new
+
+    xp = XPost.create!(tweet_id: "orphan_001", author_username: "garrytan", text: "Orphan",
+      tweeted_at: 1.hour.ago, conversation_id: nil, garrylist_worthy: true, classified_at: Time.current,
+      raw_api_response: { "id" => "orphan_001", "text" => "Orphan" })
+
+    ingestion_tweets = XPost.where(tweet_id: "orphan_001").should_ingest
+
+    assert_enqueued_jobs 1, only: TweetIngestionJob do
+      job.send(:fan_out_concurrent, @garry, ingestion_tweets)
+    end
+  end
+
+  test "fan_out_concurrent updates last_tweet_id to newest tweet" do
+    job = XIngestionJob.new
+    @garry.update!(last_tweet_id: nil)
+
+    xp1 = XPost.create!(tweet_id: "newest_001", author_username: "garrytan", text: "Old",
+      tweeted_at: 2.hours.ago, conversation_id: "conv_C", garrylist_worthy: true, classified_at: Time.current,
+      created_at: 2.hours.ago,
+      raw_api_response: { "id" => "newest_001", "text" => "Old" })
+    xp2 = XPost.create!(tweet_id: "newest_002", author_username: "garrytan", text: "New",
+      tweeted_at: 1.hour.ago, conversation_id: "conv_C", garrylist_worthy: true, classified_at: Time.current,
+      created_at: 1.hour.ago,
+      raw_api_response: { "id" => "newest_002", "text" => "New" })
+
+    ingestion_tweets = XPost.where(tweet_id: %w[newest_001 newest_002]).should_ingest
+
+    job.send(:fan_out_concurrent, @garry, ingestion_tweets)
+
+    @garry.reload
+    assert_equal "newest_002", @garry.last_tweet_id
   end
 end
 

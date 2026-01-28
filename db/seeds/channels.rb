@@ -237,8 +237,13 @@ seed_channels(ISSUE_CHANNELS, "issue")
 seed_channels(PROPOSITION_CHANNELS, "proposition")
 seed_channels(RACE_CHANNELS, "race")
 
+# System channel: "ignored" for non-political content
+Channel.find_or_create_ignored!
+puts "  Created system: Ignored" unless Channel.ignored.persisted?
+
 puts "\nChannel seeding complete!"
 puts "  Issues: #{Channel.issues.count}"
 puts "  Propositions: #{Channel.propositions.count}"
 puts "  Races: #{Channel.races.count}"
+puts "  System: #{Channel.where(channel_type: 'system').count}"
 puts "  Total: #{Channel.count}"

@@ -430,16 +430,23 @@ class ThreadIngestionService
 
     # Create or find placeholder ContentSource to track crawl status
     org = OrganizationMatcher.find_for_url(url)
-    linked_source = existing_source || ContentSource.create!(
-      source_url: url,
-      source_type: determine_source_type(url),
-      organization: org,
-      crawl_status: :crawling,
-      metadata: {
-        linked_from_tweet: tweet_source.id,
-        crawled_via: "recursive_ingestion"
-      }
-    )
+    begin
+      linked_source = existing_source || ContentSource.create!(
+        source_url: url,
+        source_type: determine_source_type(url),
+        organization: org,
+        crawl_status: :crawling,
+        metadata: {
+          linked_from_tweet: tweet_source.id,
+          crawled_via: "recursive_ingestion"
+        }
+      )
+    rescue ActiveRecord::RecordNotUnique
+      # Race condition: another job created this ContentSource.
+      linked_source = ContentSource.find_by_url(url)
+      return linked_source if linked_source && !linked_source.crawl_crawl_error?
+      return nil unless linked_source
+    end
     linked_source.mark_crawling!
 
     begin
@@ -477,14 +484,16 @@ class ThreadIngestionService
 
       linked_source
     rescue FirecrawlService::Error => e
-      log "      [URL] FIRECRAWL ERROR: #{e.message.truncate(60)}"
+      log "      [URL] FIRECRAWL ERROR: #{e.message}"
+      # Transient external service error - don't report to Sentry (tracked in content_source.last_error)
       linked_source.mark_crawl_error!(e.message, metadata: HttpErrorMetadata.from_firecrawl(
         firecrawl_response: { "success" => false, "error" => e.message },
         request_url: url
       ))
       nil
     rescue => e
-      log "      [URL] ERROR: #{e.message.truncate(60)}"
+      log "      [URL] ERROR: #{e.message}"
+      Sentry.capture_exception(e, level: :warning, extra: { url: url })
       Rails.logger.error "[ThreadIngestion] Unexpected error crawling #{url}: #{e.message}"
       linked_source.mark_crawl_error!(e.message, metadata: HttpErrorMetadata.build(
         exception: e,
@@ -598,9 +607,23 @@ class ThreadIngestionService
     end
 
     tweet_source
+  rescue ActiveRecord::RecordNotUnique => e
+    # Expected race condition: another job created the same ContentSource.
+    # Find and return the existing record.
+    existing = ContentSource.find_by_url(tweet_url)
+    if existing
+      log "    [ContentSource] Race: found existing #{existing.id} for tweet #{tweet_id}"
+      @processed_tweets[tweet_id] = existing
+      existing
+    else
+      # RecordNotUnique but can't find the record - this IS a bug, report it
+      Sentry.capture_exception(e, extra: { tweet_id: tweet_id, tweet_url: tweet_url })
+      nil
+    end
   rescue => e
+    Sentry.capture_exception(e, level: :warning, extra: { tweet_id: tweet_id })
     Rails.logger.error "[ThreadIngestion] Failed to create source for tweet #{tweet_id}: #{e.message}"
-    Rails.logger.error e.backtrace.first(5).join("\n")
+    Rails.logger.error e.backtrace.join("\n")
     nil
   end
 
@@ -646,6 +669,10 @@ class ThreadIngestionService
       position: position,
       role: role
     )
+  rescue ActiveRecord::RecordNotUnique
+    # Race condition: another job already added this source to the bundle.
+    # Safe to ignore - the record already exists.
+    log "    [BundleItem] Race: source #{source.id} already in bundle #{bundle.id}"
   end
 
   def determine_bundle_type(tweet_data)
@@ -811,6 +838,7 @@ class ThreadIngestionService
       sleep(wait_time)
       fetch_thread(conversation_id, author_id, retries: retries + 1)
     else
+      # X API error (non-rate-limit) - transient, don't report to Sentry
       log "    ERROR fetching thread: #{e.message}"
       []
     end

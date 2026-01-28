@@ -21,8 +21,9 @@ Garry's List is a 501(c)(4) civic engagement platform for the Bay Area and Calif
 - `ContentBundleItem` - Bundle membership with role (root, quoted, thread_item, linked_article)
 - `XAccount` - Tracked X/Twitter accounts with organization links
 - `TweetLink` - Tweet→article relationships with sentiment analysis
-- `Channel` - Content classification ontology (types: issue, race, proposition, politician)
+- `Channel` - Content classification ontology (types: issue, race, proposition, politician, system). The "ignored" channel (type: system) marks non-political content
 - `PostClassification` - Maps Post → Channel (inherited from bundles or manual)
+- `XPost` - Cached tweets with `channel_id` FK for channel-based classification
 
 ### Key Controllers
 - `PagesController` - Homepage, team page
@@ -376,6 +377,7 @@ skip_fetch=true skip_transcribe=true bin/rails "x:debug[2026-01-01]"
 | `skip_transcribe=true` | Skip Stage 3.5 (video transcription via Whisper API) |
 | `full_reingest=true` | Delete all processed data in date range and re-ingest from scratch |
 | `inline_generate=true` | Generate posts inline after each bundle (Stage 4 catches remaining) |
+| `concurrent=true` | Fan out Stage 3 to TweetIngestionJob per conversation (parallel) |
 
 **Processing Order:** Always **newest first** - both API fetch and ingestion sort by date descending.
 
@@ -413,14 +415,16 @@ skip_fetch=true skip_transcribe=true bin/rails "x:debug[2026-01-01]"
 - `lib/tasks/x.rake` - Manual sync tasks
 - `config/recurring.yml` - Solid Queue cron configuration
 
-### 3-State Classification (v0.10.0)
+### Channel-Based Classification (v0.10.0)
 
-**Problem:** Binary classification (worthy/not_worthy) lost borderline tweets that might be relevant.
+**Replaces binary worthiness with channel assignment.** Instead of "is this political?" (binary), the classifier asks "which channel?" and assigns a specific Channel record or "ignored".
 
-**Solution:** 3-state classification with confidence levels:
-- `garrylist_worthy: true` - Clearly political/civic content
-- `garrylist_worthy: false` - Clearly not political
-- `garrylist_worthy: nil` - Borderline/unclear (still ingested, PostWorthinessEvaluator decides)
+**3-state output:**
+- `channel_id` = real channel → political, ingest it (`garrylist_worthy: true`)
+- `channel_id` = "ignored" channel → not political, skip (`garrylist_worthy: false`)
+- `channel_id` = nil + classified_at set → unclear, still ingest (`garrylist_worthy: nil`)
+
+**Legacy compatibility:** `garrylist_worthy` boolean is still populated for backward compat. New code should use `channel_id`.
 
 **Scopes:**
 ```ruby
@@ -428,16 +432,82 @@ XPost.worthy         # garrylist_worthy = true
 XPost.not_worthy     # garrylist_worthy = false
 XPost.unclear        # garrylist_worthy = nil AND classified_at != nil
 XPost.should_ingest  # worthy OR unclear (excludes only not_worthy)
+XPost.with_channel   # has a channel_id assigned
+XPost.ignored        # classified into "ignored" system channel
 ```
 
-**Pipeline Impact:** Stage 3 now ingests both worthy AND unclear tweets. Stage 4 evaluates all bundles with PostWorthinessEvaluator for final filtering.
+**Key Files:**
+- `app/services/x_post_classifier_service.rb` - Channel-based prompt, returns channel_name
+- `app/models/x_post.rb` - `belongs_to :channel`, scopes
+- `app/models/channel.rb` - `has_many :x_posts`, `find_or_create_ignored!`, system type
+- `lib/tasks/x.rake` - Stage 2 uses channel classifier
 
-**Confidence Column:** `classification_confidence` stores "high", "medium", or "low" from the LLM.
+### Concurrent Processing (v0.10.0)
+
+**Two-priority queue system** for Solid Queue:
+
+| Queue | Purpose | Threads |
+|-------|---------|---------|
+| `high` | User-facing: post generation, RAG sync, worthiness evaluation | 3 |
+| `low` | Background: X sync, scraping, ingestion, classification, news crawl | `LOW_CONCURRENCY` env (default 5) |
+
+**Fan-out by conversation:**
+```
+XIngestionJob (dispatcher)
+  → fetch all tweets
+  → classify into channels
+  → group by conversation_id
+  → enqueue TweetIngestionJob per conversation → low queue
+  → workers process conversations in parallel
+```
+
+**x:debug modes:**
+- Default: sequential (full logging, inline post generation)
+- `concurrent=true bin/rails "x:debug[2026-01-01]"`: fans out to workers
+
+**Race condition safety (DB unique indexes):**
+- `content_bundle_items(bundle_id, source_id)` - prevents duplicate items
+- `content_media(source_id, original_url) WHERE deleted_at IS NULL` - prevents duplicate media
+- `posts(content_bundle_id) WHERE NOT NULL` - one post per bundle
+- `rescue ActiveRecord::RecordNotUnique` in ThreadIngestionService finds existing records
 
 **Key Files:**
-- `app/services/x_post_classifier_service.rb` - Updated prompt for 3-state
-- `app/models/x_post.rb` - New scopes
-- `lib/tasks/x.rake` - Stage 3 uses `should_ingest` scope
+- `config/queue.yml` - Two worker groups (high + low)
+- `app/jobs/tweet_ingestion_job.rb` - Per-conversation parallel job
+- `app/jobs/x_ingestion_job.rb` - Dispatcher with sequential/concurrent modes
+- `app/jobs/generate_post_from_bundle_job.rb` - Stability delay + dedup
+
+### Error Discipline (v0.10.0)
+
+**Principle: Every exception reaches Sentry.** No silent swallowing.
+
+**ApplicationJob base class:**
+- `before_perform` sets Sentry tags (job_class, queue, arguments)
+- `retry_on ActiveRecord::Deadlocked` with polynomial backoff
+
+**Service-level rescues:** Any `rescue => e` that continues MUST call `Sentry.capture_exception(e, level: :warning)`.
+
+**Sentry Cron monitoring:** XSyncAllJob and NewsCrawlJob report check-ins.
+
+**Convenience rake tasks:**
+```bash
+rake sentry:issues          # List top 10 unresolved
+rake sentry:issue[ID]       # Show stack trace
+rake sentry:resolve[ID]     # Mark resolved
+```
+
+**Daily operational loop:**
+1. `rake sentry:issues` - check for unresolved errors
+2. Read stack trace, understand root cause
+3. Fix the code
+4. Re-run affected job (idempotent)
+5. Verify fix in Sentry
+6. `rake sentry:resolve[ID]`
+
+**Key Files:**
+- `config/initializers/sentry.rb` - Enhanced config with traces_sampler
+- `app/jobs/application_job.rb` - Sentry context, deadlock retry
+- `lib/tasks/sentry.rake` - Terminal-based triage
 
 ### Video Transcription (v0.10.0)
 
@@ -612,7 +682,7 @@ task :my_task => :environment do
     # ... task body ...
   rescue => e
     log.call "FATAL: #{e.class}: #{e.message}"
-    log.call e.backtrace.first(15).join("\n")
+    log.call e.backtrace.join("\n")
     raise
   end
 end
@@ -735,6 +805,30 @@ end
 - Promote important plans to `docs/` if they have lasting value
 
 ## Known Issues
+
+### Solid Queue `queue.yml` — NEVER Use Comma-Separated Queue Strings
+
+**This caused a multi-hour debugging session.** Solid Queue does NOT split comma-separated queue names. If you write:
+
+```yaml
+# BAD — workers silently poll for a queue literally named "high,default"
+workers:
+  - queues: "high,default"
+```
+
+Workers will start, register, heartbeat, and show "waiting for jobs in high,default" — everything looks healthy. But they never pick up any jobs because no queue is actually named `"high,default"`. Zero errors, zero warnings, completely silent failure.
+
+```yaml
+# GOOD — proper YAML array, each queue is a separate element
+workers:
+  - queues:
+      - high
+      - default
+```
+
+**Why it's hard to catch:** `ps` shows workers alive with CPU usage, `SolidQueue::Process` records exist with heartbeats, ready executions pile up, but claimed executions stay at zero. The only way to diagnose is to inspect the actual queue names the worker is polling with — `queues=["high,default"]` (one element) vs `queues=["high", "default"]` (two elements).
+
+**This affects ALL environments** including production. If you see jobs stuck in `solid_queue_ready_executions`, check `config/queue.yml` first.
 
 ### Bash Command Construction
 - Do NOT construct bash commands that mix `&&` chains with pipes like `| head` or `| tail`

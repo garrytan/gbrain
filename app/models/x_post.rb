@@ -3,6 +3,7 @@ class XPost < ApplicationRecord
   belongs_to :content_source, optional: true
   belongs_to :content_bundle, optional: true
   belongs_to :post, optional: true
+  belongs_to :channel, optional: true    # channel-based classification (v0.10)
 
   # Tweet relationships (for future use - caching quoted/reposted tweets)
   belongs_to :reposted, class_name: "XPost", optional: true
@@ -181,6 +182,11 @@ class XPost < ApplicationRecord
   scope :unclear, -> { where(garrylist_worthy: nil).where.not(classified_at: nil) }
   # should_ingest: both worthy AND unclear tweets (everything except explicitly not_worthy)
   scope :should_ingest, -> { where(garrylist_worthy: [true, nil]).where.not(classified_at: nil) }
+
+  # Channel-based classification (v0.10)
+  # has_real_channel: classified into a real channel (not "ignored", not system)
+  scope :with_channel, -> { where.not(channel_id: nil) }
+  scope :ignored, -> { joins(:channel).where(channels: { name: "ignored" }) }
 
   scope :oldest_first, -> { order(tweeted_at: :asc) }
   scope :recent_first, -> { order(tweeted_at: :desc) }

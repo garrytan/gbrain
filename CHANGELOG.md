@@ -4,6 +4,66 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.10.1] - 2026-01-28
+
+### Added
+
+#### Async Admin Regenerate/Reingest
+- **PostRegenerationJob** and **PostReingestJob**: Background jobs for post regeneration and reingest (no more 30-60s browser blocking)
+- **Turbo Stream responses**: Clicking Regenerate/Reingest instantly shows a spinner with elapsed time via Stimulus polling controller
+- **Unified admin bar**: Shared `_admin_actions.html.erb` partial used on post show page, edit page, and pending table
+- **Per-post DOM IDs**: `admin-actions-{post.id}` enables Turbo Stream targeting on listing pages with multiple posts
+- **Completion redirect**: Polls `/admin/posts/:id/generation_status.json`, redirects to post show page on completion
+
+### Fixed
+
+#### Solid Queue Workers Not Processing Jobs
+- **Root cause**: `config/queue.yml` used `queues: "high,default"` (comma-separated string). Solid Queue does NOT split these — it polled for a queue literally named `"high,default"` which never has jobs. Workers appeared healthy (registered, heartbeating, "waiting for jobs") but silently never claimed anything.
+- **Fix**: Changed to proper YAML arrays in `queue.yml` for both default and production configs
+- **Affected all environments** including production
+
+## [0.10.0] - 2026-01-28
+
+### Added
+
+#### Channel-Based Classification
+- **XPostClassifierService** now classifies tweets into specific Channels (housing, public_safety, elections, etc.) instead of binary worthy/not-worthy
+- **"ignored" channel**: System channel for non-political content (replaces `garrylist_worthy: false`)
+- **XPost.channel_id**: FK to Channel, set during classification. Channels are the organizing primitive from tweet ingestion onward
+- **Backward compatible**: `garrylist_worthy` boolean still populated for existing code paths
+
+#### Concurrent Processing
+- **Two-priority queue system**: `high` (post generation, RAG sync) and `low` (X sync, scraping, ingestion)
+- **TweetIngestionJob**: New per-conversation job for parallel tweet processing
+- **XIngestionJob**: Refactored as fan-out dispatcher. Groups tweets by conversation_id, enqueues TweetIngestionJob per conversation
+- **concurrent=true mode**: `concurrent=true bin/rails "x:debug[2026-01-01]"` fans out Stage 3 to workers
+- Sequential mode preserved as default for debugging
+
+#### Race Condition Safety (DB Unique Indexes)
+- **content_bundle_items**: Unique index on `(content_bundle_id, content_source_id)` prevents duplicate items
+- **content_media**: Unique partial index on `(content_source_id, original_url) WHERE deleted_at IS NULL`
+- **posts**: Unique partial index on `content_bundle_id WHERE NOT NULL` - one post per bundle
+- **RecordNotUnique rescues**: ThreadIngestionService gracefully handles race conditions by finding existing records
+
+#### Error Discipline
+- **Sentry context on all jobs**: ApplicationJob sets job_class, queue, arguments as Sentry tags
+- **Sentry Cron check-ins**: XSyncAllJob and NewsCrawlJob report to Sentry Crons for uptime monitoring
+- **Sentry.capture_exception**: Added to all `rescue => e` blocks that previously swallowed errors silently
+- **sentry.rake tasks**: `sentry:issues`, `sentry:issue[ID]`, `sentry:resolve[ID]` for terminal-based triage
+- **Deadlock retry**: ApplicationJob retries on ActiveRecord::Deadlocked
+
+#### Post Generation Safety
+- **Stability delay**: GeneratePostFromBundleJob waits 2 minutes after bundle last modified before generating
+- **Concurrency guard**: `limits_concurrency to: 1` per bundle prevents duplicate post generation
+- **RecordNotUnique rescue**: Catches the case where another job already created a post
+
+### Changed
+- All jobs explicitly assigned to `high` or `low` queue (was `default`)
+- XPostClassifierService prompt now returns channel names instead of boolean worthy
+- config/queue.yml: Two worker groups with separate thread pools
+- config/recurring.yml: Cron jobs routed to `low` queue
+- Sentry initializer: Enhanced with traces_sampler (50% jobs, 10% web)
+
 ## [0.9.4] - 2026-01-28
 
 ### Fixed

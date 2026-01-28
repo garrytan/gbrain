@@ -6,6 +6,18 @@ Sentry.init do |config|
   # Only enable in production
   config.enabled_environments = %w[production]
 
-  # Performance monitoring (10% of transactions)
-  config.traces_sample_rate = 0.1
+  # Performance monitoring - sample more for background jobs
+  config.traces_sampler = lambda do |sampling_context|
+    transaction = sampling_context[:transaction_context]
+    op = transaction[:op]
+
+    case op
+    when /active_job/
+      0.5  # 50% of background jobs
+    when /rack\.request/
+      0.1  # 10% of web requests
+    else
+      0.1
+    end
+  end
 end

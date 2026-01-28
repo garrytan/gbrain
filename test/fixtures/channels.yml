@@ -79,3 +79,13 @@ sf_prop_m_2024:
   metadata: <%= { election_date: "2024-11-05", jurisdiction: "sf", number: "M" }.to_json %>
   is_active: true
   position: 1
+
+ignored:
+  channel_type: system
+  name: ignored
+  display_name: "Ignored"
+  description: "Non-political content that doesn't fit any real channel"
+  keywords: <%= [].to_json %>
+  metadata: <%= {}.to_json %>
+  is_active: false
+  position: 9999

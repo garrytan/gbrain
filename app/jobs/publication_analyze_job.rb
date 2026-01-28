@@ -1,5 +1,5 @@
 class PublicationAnalyzeJob < ApplicationJob
-  queue_as :default
+  queue_as :low
 
   def perform(publication_id)
     publication = Publication.find(publication_id)

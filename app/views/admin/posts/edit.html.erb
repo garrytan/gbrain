@@ -74,35 +74,8 @@
 </style>
 
 <div class="admin-panel min-h-screen p-6">
-  <div class="flex justify-between items-start mb-4">
-    <div>
-      <h1 class="text-xl font-semibold">Edit Post</h1>
-      <div class="flex items-center gap-2 mt-2">
-        <% case @post.generation_status %>
-        <% when "manual" %>
-          <span class="badge badge-neutral">Manual</span>
-        <% when "generating" %>
-          <span class="badge badge-warning">Generating...</span>
-        <% when "reingesting" %>
-          <span class="badge badge-purple" style="animation: pulse 2s infinite;">Reingesting...</span>
-        <% when "generated" %>
-          <span class="badge badge-warning">AI Generated</span>
-        <% when "edited" %>
-          <span class="badge badge-purple">Edited</span>
-        <% when "failed" %>
-          <span class="badge badge-danger">Failed</span>
-        <% end %>
-
-        <% if @post.draft? %>
-          <span class="badge badge-warning">Draft</span>
-        <% elsif @post.published? %>
-          <span class="badge badge-success">Published</span>
-        <% end %>
-      </div>
-    </div>
-
-    <%= render "admin/posts/admin_actions_edit", post: @post %>
-  </div>
+  <h1 class="text-xl font-semibold mb-4">Edit Post</h1>
+  <%= render "admin/posts/admin_bar", post: @post, context: :edit %>
 
   <% if (root_xpost = @post.root_xpost) %>
     <div style="margin-bottom: 16px; padding: 12px; background: white; border: 1px solid var(--fog-dark); border-radius: 6px;">

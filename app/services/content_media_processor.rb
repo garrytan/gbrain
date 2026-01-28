@@ -31,6 +31,9 @@ class ContentMediaProcessor
     # Run OCR on any new images
     run_ocr_on_new_images
 
+    # Transcribe any new videos
+    run_transcription_on_new_videos
+
     source.content_media.count
   end
 
@@ -453,15 +456,22 @@ class ContentMediaProcessor
     log "Downloading #{media_type} from #{url.truncate(60)}"
 
     # Create record first with downloading status
-    content_media = ContentMedia.create!(
-      content_source: source,
-      media_type: media_type,
-      position: position,
-      original_url: url,
-      metadata: metadata,
-      processing_status: :downloading,
-      last_attempted_at: Time.current
-    )
+    begin
+      content_media = ContentMedia.create!(
+        content_source: source,
+        media_type: media_type,
+        position: position,
+        original_url: url,
+        metadata: metadata,
+        processing_status: :downloading,
+        last_attempted_at: Time.current
+      )
+    rescue ActiveRecord::RecordNotUnique
+      # Already exists (re-ingest or concurrent job) — return existing record
+      existing = source.content_media.find_by(original_url: url)
+      log "  Already exists: #{url.truncate(60)} → ContentMedia##{existing&.id}"
+      return existing
+    end
 
     begin
       result = fetch_url(url)
@@ -585,6 +595,26 @@ class ContentMediaProcessor
       rescue => e
         log "  OCR ERROR: #{e.message}"
         media.mark_error!(e.message, metadata: { error_type: "ocr_error", exception_class: e.class.name })
+      end
+    end
+  end
+
+  def run_transcription_on_new_videos
+    source.content_media.where(extracted_text: nil).each do |media|
+      next unless media.video? && !media.youtube? && !media.animated_gif?
+      next unless media.file.attached?
+      next if media.duplicate_of_id.present?
+
+      log "[ContentMedia:#{media.id}] Transcribing video..."
+      begin
+        media.mark_processing_transcription!
+        transcriber = VideoTranscriber.new(verbose: verbose)
+        result = transcriber.transcribe_single(media)
+        media.mark_complete! if result == :success
+      rescue => e
+        log "  Transcription ERROR: #{e.message}"
+        Sentry.capture_exception(e, extra: { media_id: media.id, source_id: source.id })
+        media.mark_error!(e.message, metadata: { error_type: "transcription_error", exception_class: e.class.name })
       end
     end
   end

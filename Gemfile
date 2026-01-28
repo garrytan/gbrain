@@ -89,3 +89,5 @@ gem 'aws-sdk-s3'
 # Error tracking
 gem "sentry-ruby"
 gem "sentry-rails"
+
+gem "mission_control-jobs", "~> 1.1"

@@ -1,5 +1,5 @@
 class EvaluatePostWorthinessJob < ApplicationJob
-  queue_as :default
+  queue_as :high
 
   retry_on StandardError, wait: :polynomially_longer, attempts: 3
 

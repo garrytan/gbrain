@@ -92,7 +92,8 @@ class ContentBundleReingestService
     { success: true, post: @post, bundle: @bundle }
   rescue => e
     log "Error during reingest: #{e.message}"
-    log e.backtrace.first(5).join("\n") if @verbose
+    log e.backtrace.join("\n") if @verbose
+    Sentry.capture_exception(e, extra: { post_id: @post&.id, bundle_id: @bundle&.id })
     @post.update!(generation_status: "failed") if @post.persisted?
     { success: false, error: e.message }
   end

@@ -75,7 +75,8 @@ namespace :media do
         skipped += 1
       rescue => e
         failed += 1
-        log.call "ERROR media #{media.id}: #{e.message.truncate(80)}"
+        log.call "ERROR media #{media.id}: #{e.class}: #{e.message}"
+        log.call "    #{e.backtrace.first(20).join("\n    ")}"
       end
 
       # Progress every 50 items or at end

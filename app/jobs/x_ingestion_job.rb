@@ -1,14 +1,17 @@
 class XIngestionJob < ApplicationJob
-  queue_as :default
+  queue_as :low
 
-  def perform(x_account_id, verbose: false)
+  # concurrent: false (default) = sequential processing with full logging
+  # concurrent: true = fan-out to TweetIngestionJob per conversation
+  def perform(x_account_id, verbose: false, concurrent: false)
     @verbose = verbose
+    @concurrent = concurrent
     setup_file_logging
 
     x_account = XAccount.find(x_account_id)
     return log_warn("Account @#{x_account.username} is inactive, skipping") unless x_account.active?
 
-    log "Starting sync for @#{x_account.username}..."
+    log "Starting sync for @#{x_account.username} (mode: #{concurrent ? 'concurrent' : 'sequential'})..."
 
     service = XApiService.new
 
@@ -43,38 +46,73 @@ class XIngestionJob < ApplicationJob
       return
     end
 
-    # Filter for political/civic content first
-    # This saves resources by not downloading articles/images for non-political tweets
-    log "  Applying politics filter..."
-    tweets = filter_political_tweets(tweets, x_account.username)
-    log "  #{tweets.count} political tweets to ingest"
+    # Classify into channels (replaces old politics filter)
+    log "  Classifying tweets into channels..."
+    classify_tweets(tweets, x_account)
+    ingestion_tweets = XPost.where(tweet_id: tweets.map { |t| t["id"] }).should_ingest
+    log "  #{ingestion_tweets.count} tweets to ingest (#{tweets.count - ingestion_tweets.count} ignored)"
 
-    if tweets.empty?
+    if ingestion_tweets.empty?
       x_account.update!(last_synced_at: Time.current)
-      log "  No political tweets, done!"
+      log "  No tweets to ingest, done!"
       return
     end
 
-    # Use ThreadIngestionService for full context capture
+    if @concurrent
+      fan_out_concurrent(x_account, ingestion_tweets)
+    else
+      process_sequential(x_account, ingestion_tweets, tweets)
+    end
+
+    x_account.update!(last_synced_at: Time.current)
+    log "Completed sync for @#{x_account.username}"
+
+  rescue XApiService::ApiError => e
+    # Transient API error - don't report to Sentry (re-raise lets retry_on handle it;
+    # Sentry auto-captures after retries exhausted)
+    log_error "API error for @#{x_account.username}: #{e.message}"
+    raise
+  rescue => e
+    Sentry.capture_exception(e, extra: { x_account_id: x_account_id })
+    log_error "Unexpected error: #{e.message}"
+    log_error e.backtrace.join("\n")
+    raise
+  ensure
+    cleanup_file_logging
+  end
+
+  private
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # Sequential mode (default) - full logging, inline post generation
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  def process_sequential(x_account, ingestion_tweets, all_tweets)
     thread_service = ThreadIngestionService.new(x_account, verbose: @verbose)
+    tweet_data_map = all_tweets.index_by { |t| t["id"] }
 
     start_time = Time.current
-    tweets.each_with_index do |tweet, index|
+    count = ingestion_tweets.count
+
+    ingestion_tweets.find_each.with_index do |xpost, index|
+      tweet_data = tweet_data_map[xpost.tweet_id] || xpost.raw_api_response
+      next unless tweet_data
+
       # Progress header
       elapsed = Time.current - start_time
       avg_per_tweet = index > 0 ? elapsed / index : 0
-      remaining = (tweets.count - index) * avg_per_tweet
+      remaining = (count - index) * avg_per_tweet
       eta = remaining > 0 ? "ETA: #{(remaining / 60).to_i}m #{(remaining % 60).to_i}s" : ""
-      pct = ((index + 1).to_f / tweets.count * 100).round(1)
-      tweet_date = Time.parse(tweet["created_at"]).strftime("%m/%d %H:%M") rescue "?"
-      tweet_preview = tweet["text"].to_s.gsub(/\s+/, " ").truncate(50)
+      pct = ((index + 1).to_f / count * 100).round(1)
+      tweet_date = Time.parse(tweet_data["created_at"]).strftime("%m/%d %H:%M") rescue "?"
+      tweet_preview = tweet_data["text"].to_s.gsub(/\s+/, " ").truncate(50)
 
       log "============================================================"
-      log "[#{index + 1}/#{tweets.count}] (#{pct}%) #{eta}"
+      log "[#{index + 1}/#{count}] (#{pct}%) #{eta}"
       log "  [#{tweet_date}] #{tweet_preview}"
       log "============================================================"
 
-      thread_service.ingest_tweet_with_context(tweet)
+      thread_service.ingest_tweet_with_context(tweet_data)
       bundle = thread_service.created_bundle
 
       # Generate post inline for Garry's tweets
@@ -90,23 +128,78 @@ class XIngestionJob < ApplicationJob
       end
 
       # Update last_tweet_id after each tweet so we don't re-process on crash
-      x_account.update!(last_tweet_id: tweet["id"], last_synced_at: Time.current)
+      x_account.update!(last_tweet_id: tweet_data["id"], last_synced_at: Time.current)
     end
-
-    log "Completed sync for @#{x_account.username}"
-
-  rescue XApiService::ApiError => e
-    log_error "API error for @#{x_account.username}: #{e.message}"
-    raise
-  rescue => e
-    log_error "Unexpected error: #{e.message}"
-    log_error e.backtrace.first(5).join("\n")
-    raise
-  ensure
-    cleanup_file_logging
   end
 
-  private
+  # ═══════════════════════════════════════════════════════════════════════════
+  # Concurrent mode - fan out by conversation_id to TweetIngestionJob
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  def fan_out_concurrent(x_account, ingestion_tweets)
+    # Group tweets by conversation_id
+    conversations = ingestion_tweets.group_by(&:conversation_id)
+
+    # Tweets without conversation_id get their own group
+    no_conv = conversations.delete(nil) || []
+
+    job_count = 0
+
+    conversations.each do |conv_id, xposts|
+      tweet_ids = xposts.map(&:tweet_id)
+      TweetIngestionJob.perform_later(x_account.id, conv_id, tweet_ids)
+      job_count += 1
+      log "  Queued conversation #{conv_id}: #{tweet_ids.count} tweets"
+    end
+
+    # Each orphan tweet gets its own job
+    no_conv.each do |xpost|
+      TweetIngestionJob.perform_later(x_account.id, "single_#{xpost.tweet_id}", [xpost.tweet_id])
+      job_count += 1
+    end
+
+    # Update last_tweet_id to newest tweet
+    newest = ingestion_tweets.order(created_at: :desc).first
+    x_account.update!(last_tweet_id: newest.tweet_id) if newest
+
+    log "  Fan-out: #{job_count} jobs queued for #{ingestion_tweets.count} tweets"
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # Classification
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  def classify_tweets(tweets, x_account)
+    # Store tweets as XPosts first (needed for classification)
+    tweets.each do |tweet_data|
+      XPost.retrieve_from_data(tweet_data)
+    end
+
+    # Run channel-based classification
+    classifier = XPostClassifierService.new(verbose: @verbose)
+    classifier.classify_pending
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # Post generation
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  def generate_post_for_bundle(bundle)
+    is_worthy = PostWorthinessEvaluator.new(bundle).evaluate!
+    if is_worthy
+      post = PostGenerationService.new(bundle).generate!
+      log "    → Draft post: #{post.title.truncate(50)}"
+    else
+      log "    → Not post-worthy, skipped"
+    end
+  rescue => e
+    Sentry.capture_exception(e, level: :warning, extra: { bundle_id: bundle.id })
+    log "    → Post generation error: #{e.message}"
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # Logging
+  # ═══════════════════════════════════════════════════════════════════════════
 
   def setup_file_logging
     @log_file_path = Rails.root.join("log", "x_ingestion.log")
@@ -122,30 +215,6 @@ class XIngestionJob < ApplicationJob
     @log_file.puts "[#{Time.current}] XIngestionJob finished"
     @log_file.close
     @log_file = nil
-  end
-
-  def filter_political_tweets(tweets, username)
-    politics_filter = PoliticsFilterService.new(verbose: @verbose)
-
-    # Convert to format expected by filter
-    tweets_for_filter = tweets.map do |t|
-      { "full_text" => t["text"], "id_str" => t["id"], "_original" => t }
-    end
-
-    filtered = politics_filter.filter_tweets(tweets_for_filter, username: username)
-    filtered.map { |t| t["_original"] }
-  end
-
-  def generate_post_for_bundle(bundle)
-    is_worthy = PostWorthinessEvaluator.new(bundle).evaluate!
-    if is_worthy
-      post = PostGenerationService.new(bundle).generate!
-      log "    → Draft post: #{post.title.truncate(50)}"
-    else
-      log "    → Not post-worthy, skipped"
-    end
-  rescue => e
-    log "    → Post generation error: #{e.message}"
   end
 
   def log(message)

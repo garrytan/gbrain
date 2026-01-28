@@ -1,0 +1,5 @@
+<%= turbo_stream.replace "admin-actions-#{@post.id}" do %>
+  <div id="admin-actions-<%= @post.id %>">
+    <%= render "admin/posts/generation_spinner", post: @post, label: "Regenerating" %>
+  </div>
+<% end %>

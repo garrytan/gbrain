@@ -1,5 +1,5 @@
 class SyncPostToRagJob < ApplicationJob
-  queue_as :default
+  queue_as :high
 
   # Prevent duplicate syncs for the same post
   limits_concurrency to: 1, key: ->(post_id) { "sync_post_rag_#{post_id}" }

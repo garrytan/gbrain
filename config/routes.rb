@@ -51,6 +51,14 @@ Rails.application.routes.draw do
     end
   end
 
+  # Solid Queue dashboard (admin only)
+  constraints ->(request) {
+    session_record = Session.find_by(id: request.cookie_jar.signed[:session_id])
+    session_record&.user&.admin?
+  } do
+    mount MissionControl::Jobs::Engine, at: "/jobs"
+  end
+
   # Admin panel
   namespace :admin do
     root "dashboard#index"
@@ -72,6 +80,7 @@ Rails.application.routes.draw do
         patch :unreject
         post :regenerate
         post :reingest
+        get :generation_status
         post :set_featured_image
         post :add_permaslug
         patch "permaslugs/:permaslug_id/set_primary", action: :set_primary_permaslug, as: :set_primary_permaslug
