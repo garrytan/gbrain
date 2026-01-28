@@ -137,16 +137,10 @@ bin/rails server
 - Example: `twitter_archive:*` rake tasks are in `lib/tasks/twitter_archive.rake` but documented in `data_science/garrys_tweets/README.md`
 
 ### Seed Files & Embeddings
-- **Gold standard seeds** export/import via `bin/rails seeds:export` and `seeds:import`
-- **Exports to `db/seeds/*.json`**: XAccounts, XPosts, ContentSources, ContentMedia, Channels, ContentBundles, ContentBundleItems, TweetLinks, Posts, Classifications
-- **Embeddings (ContentChunks)** are NOT exported - regenerate after import
-- **On new deployments**:
-  ```bash
-  bin/rails db:create db:migrate db:seed  # Standard setup
-  bin/rails seeds:import                  # Import gold standard data
-  bin/rails runner "ContentSource.find_each { |s| ContentIngestionService.new(s).ingest if s.content_chunks.empty? }"
-  ```
-- **Legacy tweet seeds** in `db/seeds/garrytan_tweets/` (deprecated, use seeds:export/import instead)
+- **Gold standard seeds**: `seeds:export`, `seeds:import`, `seeds:upload`, `seeds:download`
+- **RAG embeddings**: `rag:rebuild` (idempotent - syncs posts + generates all embeddings)
+- **ContentChunks are NOT exported** - regenerate with `rag:rebuild` after import
+- See **MAINTENANCE.md** for full rake task documentation
 
 ## Verification Flow
 
@@ -386,19 +380,6 @@ skip_fetch=true skip_transcribe=true bin/rails "x:debug[2026-01-01]"
 
 **Processing Order:** Always **newest first** - both API fetch and ingestion sort by date descending.
 
-**Gold Standard Sync Workflow:**
-```bash
-# 1. Recent tweets (Jan 1+) - full pipeline WITH transcription
-bin/rails "x:debug[2026-01-01]"
-
-# 2. Historical archive - skip transcription for faster ingestion
-skip_transcribe=true bin/rails "x:debug[2025-01-01,2025-12-31]"
-
-# 3. Later, batch transcribe all pending videos
-bin/rails transcription:stats   # Check count + cost estimate first
-bin/rails transcription:all     # Transcribe everything pending
-```
-
 **What `full_reingest` deletes:**
 - ContentMedia → **soft-deleted** (can restore, S3 files stay)
 - ContentSources → hard-deleted (re-crawled via Firecrawl)
@@ -467,58 +448,26 @@ XPost.should_ingest  # worthy OR unclear (excludes only not_worthy)
 
 **Large File Handling:** Videos >25MB have audio extracted via ffmpeg before API call.
 
-**Rake Tasks:**
-```bash
-bin/rails transcription:stats     # Cost estimate before running
-bin/rails transcription:all       # Batch transcribe all videos
-bin/rails transcription:one[ID]   # Single video for testing
-bin/rails transcription:list      # Show videos with transcripts
-```
-
-**Kill File:** `touch tmp/.kill.transcribe` to stop gracefully.
-
 **Key Files:**
-- `app/services/video_transcriber.rb` - Whisper API integration with GracefulShutdown
-- `lib/tasks/transcription.rake` - Batch processing tasks
-- `Dockerfile` - Added ffmpeg package
+- `app/services/video_transcriber.rb` - Whisper API + GracefulShutdown
+- `lib/tasks/transcription.rake` - Batch processing (see MAINTENANCE.md)
 
 ### Error Recovery System (v0.11.0)
 
-**Status Tracking** - All media and article processing now tracks status:
-- `ContentMedia.processing_status`: pending → downloading → downloaded → processing_ocr/processing_transcription → complete/error
-- `ContentSource.crawl_status`: pending → crawling → crawled → processing → complete/error
+**Status Tracking** - All media and article processing tracks status:
+- `ContentMedia.processing_status`: pending → downloading → downloaded → complete/error
+- `ContentSource.crawl_status`: pending → crawling → crawled → complete/error
 - `ContentBundle.completeness_status`: pending → incomplete/complete
 
-**Error Fields:**
-- `last_error` - Error message (truncated to 5000 chars)
-- `error_count` - Incremented on each failure (max 3 retries)
-- `last_attempted_at` - Timestamp of last processing attempt
+**Error Fields:** `last_error`, `error_count` (max 3 retries), `last_attempted_at`
 
-**Recovery Rake Tasks:**
-```bash
-bin/rails recovery:status    # Show error counts by type
-bin/rails recovery:media     # Retry failed media downloads/OCR
-bin/rails recovery:articles  # Retry failed article crawls
-bin/rails recovery:bundles   # Recompute completeness, trigger post gen for newly complete
-bin/rails recovery:unstick   # Reset items stuck in processing state
-bin/rails recovery:errors    # Show detailed errors for debugging
-bin/rails recovery:all       # Run all recovery tasks
-```
-
-**Auto-completeness Check** - After ingestion, bundles automatically check completeness. Bundles with errored/pending items are marked incomplete with reasons stored in `incomplete_reason` JSON.
-
-**Configuration** - Constants in `config/constants.yml`:
-- `recovery.max_retry_count: 3` - Retries before marking permanently failed
-- `recovery.stuck_threshold_hours: 1` - Hours before considering stuck
-- `thread_ingestion.max_thread_tweets: 30` - Max tweets per thread
-- `thread_ingestion.max_quote_depth: 2` - Max nested quote levels
+**Configuration** in `config/constants.yml` - retry counts, stuck thresholds, thread limits.
 
 **Key Files:**
-- `lib/tasks/recovery.rake` - Recovery rake tasks
 - `app/models/content_media.rb` - Status tracking, `mark_*!` methods
 - `app/models/content_source.rb` - Crawl status tracking
 - `app/models/content_bundle.rb` - Completeness checking
-- `config/constants.yml` - Centralized configuration
+- `lib/tasks/recovery.rake` - Recovery tasks (see MAINTENANCE.md)
 
 ### Rich Chat Embeds (v0.9.1)
 
@@ -660,31 +609,7 @@ task :my_task => :environment do
 end
 ```
 
-**X Rake Tasks:**
-| Task | Parameter | Description |
-|------|-----------|-------------|
-| `x:debug[DATE]` | since_date | Full pipeline from date to today |
-| `x:debug[DATE,DATE]` | since_date, until_date | Full pipeline for date range |
-| `x:fetch[DATE]` | since_date | Fetch tweets only (Stage 1) |
-| `x:classify` | none | Classify pending tweets only (Stage 2) |
-| `x:ingest[DATE,DATE]` | since_date, until_date | Ingest tweets only (Stage 3) |
-| `x:transcribe[DATE,DATE]` | since_date, until_date | Transcribe videos only (Stage 3.5) |
-| `x:generate[DATE,DATE]` | since_date, until_date | Generate posts only (Stage 4) |
-| `x:reeval_worthiness[DATE]` | before_date | Re-evaluate worthiness for bundles before date |
-| `x:reclassify` | none | Clear and re-classify ALL tweets |
-| `x:cron` | none | Incremental sync (what hourly job runs) |
-| `x:stats` | none | Show XPost stats (worthy/unclear/not_worthy) |
-| `x:list` | none | List X accounts |
-| `x:test` | none | Test X API connection |
-
-**Transcription Rake Tasks:**
-| Task | Description |
-|------|-------------|
-| `transcription:check` | Verify ffmpeg installation and test audio extraction |
-| `transcription:stats` | Show video count and cost estimate |
-| `transcription:all` | Batch transcribe all videos (logs to log/transcription.log) |
-| `transcription:one[ID]` | Transcribe single video by ContentMedia ID |
-| `transcription:list` | Show recent transcribed videos |
+**Rake Tasks:** See **MAINTENANCE.md** for full task documentation (x:*, transcription:*, recovery:*, etc.)
 
 **Graceful Shutdown Pattern:**
 - Include `GracefulShutdown` concern in long-running services

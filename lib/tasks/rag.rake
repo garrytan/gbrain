@@ -1,115 +1,45 @@
 namespace :rag do
-  desc "Sync all published posts to RAG"
-  task sync_posts: :environment do
-    puts "Syncing published posts to RAG..."
-    results = BlogPostRagService.sync_all
-    puts ""
-    puts "=== Results ==="
-    puts "Synced: #{results[:synced]}"
-    puts "Skipped (unchanged): #{results[:skipped]}"
-    puts "Failed: #{results[:failed]}"
-    puts ""
-    puts "Total blog posts in RAG: #{ContentSource.blog_post.count}"
-  end
-
-  desc "Ingest all GrowSF blog posts"
-  task ingest_growsf: :environment do
-    puts "Starting GrowSF blog ingestion..."
-    results = GrowsfScraperService.ingest_to_rag
-
-    puts "\n=== Results ==="
-    puts "Success: #{results[:success]}"
-    puts "Failed: #{results[:failed]}"
-    puts "Skipped (already exists): #{results[:skipped]}"
-    puts "\nTotal GrowSF articles in database: #{ContentSource.growsf.count}"
-    puts "Total content chunks: #{ContentChunk.count}"
-  end
-
-  desc "Refresh all GrowSF content"
-  task refresh_growsf: :environment do
-    puts "Refreshing GrowSF content..."
-    GrowsfScraperService.refresh_all
-    puts "Done!"
-  end
-
-  desc "Ingest a single GrowSF article by URL"
-  task :ingest_growsf_article, [:url] => :environment do |t, args|
-    unless args[:url].present?
-      puts "Usage: rails rag:ingest_growsf_article[URL]"
-      exit 1
-    end
-
-    puts "Ingesting: #{args[:url]}"
-    source = GrowsfScraperService.ingest_article(args[:url])
-
-    if source
-      puts "Success! Created source ID: #{source.id}"
-      puts "Title: #{source.title}"
-      puts "Chunks: #{source.content_chunks.count}"
-    else
-      puts "Failed to ingest article"
-    end
-  end
-
-  desc "Ingest content from a URL"
-  task :ingest_url, [:url, :type, :title] => :environment do |t, args|
-    unless args[:url].present? && args[:type].present?
-      puts "Usage: rails rag:ingest_url[URL,type,title]"
-      puts "Types: blog_post, substack, growsf, cayimby"
-      exit 1
-    end
-
-    puts "Ingesting: #{args[:url]} as #{args[:type]}"
-    source = ContentIngestionService.ingest_url(
-      args[:url],
-      source_type: args[:type].to_sym,
-      title: args[:title]
-    )
-
-    if source.embedded?
-      puts "Success! Created source ID: #{source.id}"
-      puts "Title: #{source.title}"
-      puts "Chunks: #{source.content_chunks.count}"
-    else
-      puts "Failed to ingest content"
-    end
-  end
-
-  desc "Re-embed all content sources"
-  task reembed_all: :environment do
-    puts "Re-embedding all content sources..."
-
-    ContentSource.find_each do |source|
-      puts "  Processing: #{source.title || source.source_url}"
-      ContentIngestionService.new(source).ingest
-      sleep 0.1  # Rate limit API calls
-    end
-
-    puts "\nDone! #{ContentSource.count} sources, #{ContentChunk.count} chunks"
-  end
-
-  desc "Search RAG content"
-  task :search, [:query, :limit] => :environment do |t, args|
-    unless args[:query].present?
-      puts "Usage: rails rag:search[query,limit]"
-      exit 1
-    end
-
-    limit = (args[:limit] || 5).to_i
-    results = ContentChunk.search(args[:query], limit: limit)
-
-    puts "=== Search Results for '#{args[:query]}' ==="
+  desc "Rebuild all RAG embeddings (idempotent - safe to run anytime)"
+  task rebuild: :environment do
+    puts "=== RAG Rebuild ==="
     puts ""
 
-    results.each_with_index do |chunk, i|
-      source = chunk.content_source
-      puts "#{i + 1}. [#{source.source_type}] #{source.title}"
-      puts "   URL: #{source.source_url}"
-      puts "   Preview: #{chunk.chunk_text.truncate(200)}"
-      puts ""
+    # Step 1: Sync published posts to RAG
+    puts "Syncing published posts..."
+    post_results = BlogPostRagService.sync_all
+    puts "  Posts synced: #{post_results[:synced]}, skipped: #{post_results[:skipped]}, failed: #{post_results[:failed]}"
+
+    # Step 2: Generate embeddings for all sources missing them
+    sources_needing_embedding = ContentSource.left_joins(:content_chunks)
+      .where(content_chunks: { id: nil })
+      .or(ContentSource.where(last_embedded_at: nil))
+      .distinct
+
+    total = sources_needing_embedding.count
+    puts ""
+    puts "Generating embeddings for #{total} sources..."
+
+    processed = 0
+    errors = 0
+
+    sources_needing_embedding.find_each do |source|
+      print "\r  [#{processed + 1}/#{total}] #{source.title&.truncate(50) || source.source_url.truncate(50)}..."
+      begin
+        ContentIngestionService.new(source).ingest
+        processed += 1
+      rescue => e
+        errors += 1
+        puts "\n  ERROR on #{source.id}: #{e.message}"
+      end
+      sleep 0.05 # Light rate limiting
     end
 
-    puts "Found #{results.count} results"
+    puts "\n"
+    puts "=== Complete ==="
+    puts "Sources processed: #{processed}"
+    puts "Errors: #{errors}"
+    puts ""
+    puts "Total in RAG: #{ContentSource.count} sources, #{ContentChunk.count} chunks"
   end
 
   desc "Show RAG statistics"
@@ -124,64 +54,25 @@ namespace :rag do
     puts "  Total: #{ContentSource.count}"
     puts ""
     puts "Content Chunks: #{ContentChunk.count}"
-    puts "Embedded Chunks: #{ContentChunk.embedded.count}"
-    puts ""
-    puts "Sources needing embedding: #{ContentSource.needs_embedding.count}"
+    puts "Embedded: #{ContentChunk.embedded.count}"
+    puts "Sources needing embedding: #{ContentSource.left_joins(:content_chunks).where(content_chunks: { id: nil }).count}"
   end
 
-  desc "Process body images for all articles"
-  task process_article_images: :environment do
-    puts "Processing body images for articles..."
-
-    articles = ContentSource.where(source_type: [:news, :blog_post, :substack])
-      .where.not(raw_content: nil)
-      .where("length(raw_content) > 500")
-
-    total = articles.count
-    puts "Found #{total} articles to process"
-
-    processed = 0
-    new_images = 0
-    errors = 0
-
-    articles.find_each.with_index do |article, idx|
-      print "\r[#{idx + 1}/#{total}] Processing: #{article.title&.truncate(50)}..."
-
-      begin
-        before_count = article.content_media.count
-        processor = ContentMediaProcessor.new(article, verbose: false)
-        processor.process
-        article.reload
-        after_count = article.content_media.count
-
-        added = after_count - before_count
-        new_images += added if added > 0
-        processed += 1
-      rescue => e
-        errors += 1
-        puts "\n  ERROR: #{e.message}"
-      end
+  desc "Search RAG content"
+  task :search, [:query] => :environment do |t, args|
+    unless args[:query].present?
+      puts "Usage: rails rag:search[query]"
+      exit 1
     end
 
-    puts "\n\n=== Results ==="
-    puts "Processed: #{processed}"
-    puts "New images: #{new_images}"
-    puts "Errors: #{errors}"
-    puts "Total article media: #{ContentMedia.joins(:content_source).where(content_sources: { source_type: [:news, :blog_post, :substack] }).count}"
-  end
+    results = ContentChunk.search(args[:query], limit: 5)
 
-  desc "Clear all RAG content"
-  task clear: :environment do
-    puts "WARNING: This will delete all RAG content!"
-    print "Type 'yes' to confirm: "
-    confirm = STDIN.gets.chomp
-
-    if confirm == "yes"
-      ContentChunk.delete_all
-      ContentSource.delete_all
-      puts "All RAG content deleted"
-    else
-      puts "Cancelled"
+    puts "=== Results for '#{args[:query]}' ==="
+    results.each_with_index do |chunk, i|
+      source = chunk.content_source
+      puts "#{i + 1}. [#{source.source_type}] #{source.title}"
+      puts "   #{chunk.chunk_text.truncate(150)}"
+      puts ""
     end
   end
 end

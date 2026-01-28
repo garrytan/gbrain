@@ -1,4 +1,7 @@
 class ContentBundle < ApplicationRecord
+  # Skip callbacks during seed import
+  cattr_accessor :skip_callbacks_for_import, default: false
+
   belongs_to :root_content_source, class_name: "ContentSource"
   has_many :content_bundle_items, dependent: :destroy
   has_many :content_sources, through: :content_bundle_items
@@ -22,7 +25,7 @@ class ContentBundle < ApplicationRecord
   validates :bundle_type, presence: true
 
   # Channel classification now happens during post generation (v0.12)
-  after_create_commit :queue_worthiness_evaluation, if: :from_garry?
+  after_create_commit :queue_worthiness_evaluation, if: :should_queue_evaluation?
 
   scope :feed_eligible, -> { where(feed_eligible: true) }
   scope :by_published_at, -> { order(published_at: :desc) }
@@ -138,6 +141,10 @@ class ContentBundle < ApplicationRecord
 
   def from_garry?
     root_content_source&.metadata&.dig("author_username") == "garrytan"
+  end
+
+  def should_queue_evaluation?
+    from_garry? && !self.class.skip_callbacks_for_import
   end
 
   def queue_worthiness_evaluation

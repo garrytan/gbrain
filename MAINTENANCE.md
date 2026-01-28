@@ -243,16 +243,14 @@ bin/rails seeds:stats
 - Posts, PostClassifications, ContentClassifications
 
 **What's NOT exported (regenerate after import):**
-- ContentChunks (embeddings) - regenerate with:
-  ```bash
-  bin/rails runner "ContentSource.find_each { |s| ContentIngestionService.new(s).ingest if s.content_chunks.empty? }"
-  ```
+- ContentChunks (embeddings) - regenerate with `bin/rails rag:rebuild`
 
 **Typical workflow for new deployment:**
 ```bash
 bin/rails db:create db:migrate db:seed  # Standard setup
+bin/rails seeds:download                # Download from S3
 bin/rails seeds:import                  # Import gold standard data
-# Then regenerate embeddings (takes time, calls OpenAI)
+bin/rails rag:rebuild                   # Generate embeddings (calls OpenAI)
 ```
 
 ### Video Transcription
@@ -262,6 +260,30 @@ bin/rails transcription:stats          # Estimate cost before running
 bin/rails transcription:list           # Show videos needing transcription
 bin/rails transcription:all            # Batch transcribe all videos
 bin/rails 'transcription:one[ID]'      # Single video for testing
+```
+
+### RAG (Embeddings)
+
+```bash
+bin/rails rag:rebuild                  # Idempotent - syncs posts + generates all missing embeddings
+bin/rails rag:stats                    # Show RAG statistics
+bin/rails 'rag:search[query]'          # Test search
+```
+
+`rag:rebuild` does two things:
+1. Syncs all published Posts to RAG (creates ContentSources for them)
+2. Generates embeddings for any ContentSource missing chunks
+
+### Recovery
+
+```bash
+bin/rails recovery:status              # Show error counts by type
+bin/rails recovery:media               # Retry failed media downloads/OCR
+bin/rails recovery:articles            # Retry failed article crawls
+bin/rails recovery:bundles             # Recompute completeness
+bin/rails recovery:unstick             # Reset items stuck in processing
+bin/rails recovery:errors              # Show detailed errors
+bin/rails recovery:all                 # Run all recovery tasks
 ```
 
 ### S3 / CloudFront
@@ -365,10 +387,12 @@ bin/rails "twitter_archive:sample_classify[/path/to/archive,20]"
 **Symptoms:** ContentChunks missing or empty embeddings
 
 **Fix:**
-```ruby
-# Re-ingest a source
-source = ContentSource.find(id)
-ContentIngestionService.new(source).ingest
+```bash
+# Rebuild all missing embeddings
+bin/rails rag:rebuild
+
+# Or re-ingest a single source
+bin/rails runner "ContentIngestionService.new(ContentSource.find(ID)).ingest"
 ```
 
 ### Bundles Not Building Correctly

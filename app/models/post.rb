@@ -1,4 +1,7 @@
 class Post < ApplicationRecord
+  # Skip callbacks during seed import
+  cattr_accessor :skip_callbacks_for_import, default: false
+
   belongs_to :author, class_name: "User"
   belongs_to :content_bundle, optional: true
   belongs_to :approved_by, class_name: "User", optional: true
@@ -242,6 +245,8 @@ class Post < ApplicationRecord
   private
 
   def should_sync_to_rag?
+    return false if self.class.skip_callbacks_for_import
+
     # Sync if:
     # 1. Status changed (publishing/unpublishing)
     # 2. Post is published and title changed
