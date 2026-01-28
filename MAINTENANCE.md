@@ -224,11 +224,34 @@ bin/rails db:reset                   # Drop, create, migrate, seed
 Export and import all content for reproducible deployments. Includes all objects needed for PostGeneration.
 
 ```bash
+# SIMPLE: One command does everything (idempotent, safe to run anytime)
+bin/rails seeds:full_load
+```
+
+This downloads seeds from S3, imports data, re-attaches media/images from S3, and rebuilds RAG embeddings. Run it on a fresh deployment or to restore missing data.
+
+**Individual commands (if needed):**
+```bash
 # Export current database to db/seeds/*.json
 bin/rails seeds:export
 
+# Upload seeds to S3
+bin/rails seeds:upload
+
+# Download seeds from S3
+bin/rails seeds:download
+
 # Import from db/seeds/*.json
 bin/rails seeds:import
+
+# Fix media ID references (if import was done with old seeds)
+bin/rails seeds:fix_media_ids
+
+# Re-attach ContentMedia files from S3
+bin/rails seeds:attach_media
+
+# Re-attach Post featured images from ContentMedia
+bin/rails seeds:attach_images
 
 # Show seed file sizes
 bin/rails seeds:stats
@@ -244,13 +267,12 @@ bin/rails seeds:stats
 
 **What's NOT exported (regenerate after import):**
 - ContentChunks (embeddings) - regenerate with `bin/rails rag:rebuild`
+- Active Storage attachments - re-attached from S3 by `seeds:attach_media` and `seeds:attach_images`
 
 **Typical workflow for new deployment:**
 ```bash
 bin/rails db:create db:migrate db:seed  # Standard setup
-bin/rails seeds:download                # Download from S3
-bin/rails seeds:import                  # Import gold standard data
-bin/rails rag:rebuild                   # Generate embeddings (calls OpenAI)
+bin/rails seeds:full_load               # Does everything else
 ```
 
 ### Video Transcription

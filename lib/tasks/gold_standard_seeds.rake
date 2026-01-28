@@ -1,4 +1,46 @@
 namespace :seeds do
+  desc "Full idempotent load: download → import → fix IDs → attach media → attach images → rebuild RAG"
+  task full_load: :environment do
+    puts "=" * 60
+    puts "FULL SEED LOAD (idempotent)"
+    puts "=" * 60
+    puts ""
+
+    # Step 1: Download seeds from S3
+    puts "Step 1/6: Downloading seeds from S3..."
+    Rake::Task["seeds:download"].invoke
+    puts ""
+
+    # Step 2: Import data (skips existing records)
+    puts "Step 2/6: Importing seed data..."
+    Rake::Task["seeds:import"].invoke
+    puts ""
+
+    # Step 3: Fix featured_media_id references
+    puts "Step 3/6: Fixing media ID references..."
+    Rake::Task["seeds:fix_media_ids"].invoke
+    puts ""
+
+    # Step 4: Re-attach ContentMedia files from S3
+    puts "Step 4/6: Attaching ContentMedia files from S3..."
+    Rake::Task["seeds:attach_media"].invoke
+    puts ""
+
+    # Step 5: Re-attach Post featured images
+    puts "Step 5/6: Attaching Post featured images..."
+    Rake::Task["seeds:attach_images"].invoke
+    puts ""
+
+    # Step 6: Rebuild RAG embeddings
+    puts "Step 6/6: Rebuilding RAG embeddings..."
+    Rake::Task["rag:rebuild"].invoke
+    puts ""
+
+    puts "=" * 60
+    puts "FULL SEED LOAD COMPLETE!"
+    puts "=" * 60
+  end
+
   desc "Export gold standard sync data to db/seeds/"
   task export: :environment do
     require "json"
@@ -103,12 +145,18 @@ namespace :seeds do
     puts "TweetLinks: #{links.count} → tweet_links.json"
 
     # Export Posts (generated from bundles)
-    posts = Post.all.order(:created_at)
+    posts = Post.includes(:featured_image_attachment).order(:created_at)
     File.write(seeds_dir.join("posts.json"), JSON.pretty_generate(
       posts.map do |p|
         attrs = p.attributes.except("id")
         attrs["_bundle_root_url"] = p.content_bundle&.root_content_source&.source_url
         attrs["_author_email"] = p.author&.email_address
+        # Store featured_media source_id for re-attachment after import
+        featured_media_id = p.structured_content&.dig("featured_media_id")
+        if featured_media_id
+          featured_media = ContentMedia.unscoped.find_by(id: featured_media_id)
+          attrs["_featured_media_source_id"] = featured_media&.source_id
+        end
         attrs
       end
     ))
@@ -360,8 +408,16 @@ namespace :seeds do
       data.each do |attrs|
         bundle_root_url = attrs.delete("_bundle_root_url")
         author_email = attrs.delete("_author_email")
+        featured_media_source_id = attrs.delete("_featured_media_source_id")
         bundle_id = bundle_map[bundle_root_url]
         next if post_map[[attrs["title"], bundle_id]]  # Skip existing
+
+        # Update featured_media_id to new ContentMedia ID (for lookup during image attachment)
+        structured = attrs["structured_content"] || {}
+        if featured_media_source_id && media_map[featured_media_source_id]
+          structured["featured_media_id"] = media_map[featured_media_source_id]
+          attrs["structured_content"] = structured
+        end
 
         author = User.find_by!(email_address: author_email)  # Must exist from db:seed
         post = Post.create!(attrs.except("content_bundle_id", "author_id", "approved_by_id").merge(
@@ -564,5 +620,206 @@ namespace :seeds do
       size_mb = (obj.size / 1024.0 / 1024.0).round(2)
       puts "  #{obj.key.sub('seeds/', '').ljust(25)} #{size_mb.to_s.rjust(6)} MB  #{obj.last_modified.strftime('%Y-%m-%d %H:%M')}"
     end
+  end
+
+  desc "Fix up featured_media_id references from seeds export (run if import was done before export had _featured_media_source_id)"
+  task fix_media_ids: :environment do
+    require "json"
+
+    seeds_dir = Rails.root.join("db/seeds")
+    posts_file = seeds_dir.join("posts.json")
+
+    unless File.exist?(posts_file)
+      puts "ERROR: #{posts_file} not found. Run seeds:download first."
+      exit 1
+    end
+
+    puts "Fixing featured_media_id references"
+    puts "=" * 50
+
+    # Build media_map: source_id -> current database id
+    media_map = ContentMedia.unscoped.pluck(:source_id, :id).to_h
+    puts "ContentMedia map built: #{media_map.count} entries"
+
+    # Load posts from export
+    data = JSON.parse(File.read(posts_file))
+
+    fixed = 0
+    skipped = 0
+
+    data.each do |attrs|
+      featured_media_source_id = attrs["_featured_media_source_id"]
+      next unless featured_media_source_id
+
+      # Find the post by title + bundle
+      bundle_root_url = attrs["_bundle_root_url"]
+      source = ContentSource.find_by(source_url: bundle_root_url)
+      bundle = source && ContentBundle.find_by(root_content_source_id: source.id)
+      post = Post.find_by(title: attrs["title"], content_bundle_id: bundle&.id)
+
+      unless post
+        puts "  SKIP: Post not found - #{attrs['title']&.truncate(50)}"
+        skipped += 1
+        next
+      end
+
+      new_media_id = media_map[featured_media_source_id]
+      unless new_media_id
+        puts "  SKIP: ContentMedia not found for source_id #{featured_media_source_id}"
+        skipped += 1
+        next
+      end
+
+      current_id = post.structured_content&.dig("featured_media_id")
+      if current_id == new_media_id
+        skipped += 1
+        next
+      end
+
+      # Update structured_content with correct media ID
+      structured = post.structured_content || {}
+      structured["featured_media_id"] = new_media_id
+      post.update_column(:structured_content, structured)
+      puts "  OK: Post ##{post.id} - #{new_media_id} (was #{current_id})"
+      fixed += 1
+    end
+
+    puts ""
+    puts "Done! Fixed: #{fixed}, Skipped: #{skipped}"
+  end
+
+  desc "Re-attach ContentMedia files from S3 (run after seeds:import)"
+  task attach_media: :environment do
+    require "aws-sdk-s3"
+
+    puts "Re-attaching ContentMedia files from S3"
+    puts "=" * 50
+
+    # Find ContentMedia with s3_key but no Active Storage attachment
+    media_without_files = ContentMedia.unscoped
+                                      .left_joins(:file_attachment)
+                                      .where(active_storage_attachments: { id: nil })
+                                      .where.not(s3_key: nil)
+
+    total = media_without_files.count
+    puts "Found #{total} ContentMedia records needing file re-attachment"
+    puts ""
+
+    if total == 0
+      puts "Nothing to do!"
+      next
+    end
+
+    # Get S3 client to check file existence and get metadata
+    s3_config = Rails.application.config.active_storage.service_configurations["amazon"]
+    unless s3_config
+      puts "ERROR: No 'amazon' service configured in storage.yml"
+      exit 1
+    end
+
+    s3 = Aws::S3::Client.new(
+      region: s3_config["region"],
+      access_key_id: s3_config["access_key_id"],
+      secret_access_key: s3_config["secret_access_key"]
+    )
+    bucket = s3_config["bucket"]
+
+    attached = 0
+    failed = 0
+
+    media_without_files.find_each.with_index do |media, index|
+      pct = ((index + 1).to_f / total * 100).round(1)
+      print "\r[#{index + 1}/#{total}] (#{pct}%) Attaching... "
+
+      begin
+        # Get file metadata from S3 (HEAD request - no download)
+        head = s3.head_object(bucket: bucket, key: media.s3_key)
+
+        # Create Active Storage blob pointing to existing S3 file
+        blob = ActiveStorage::Blob.create!(
+          key: media.s3_key,
+          filename: File.basename(media.s3_key),
+          content_type: head.content_type || "image/jpeg",
+          byte_size: head.content_length,
+          checksum: head.etag&.tr('"', '') || SecureRandom.base64(32),
+          service_name: "amazon"
+        )
+
+        # Attach blob to ContentMedia
+        media.file.attach(blob)
+        attached += 1
+      rescue Aws::S3::Errors::NotFound
+        puts "\n  SKIP: #{media.s3_key} not found in S3"
+        failed += 1
+      rescue => e
+        puts "\n  FAIL: #{media.s3_key} - #{e.message}"
+        failed += 1
+      end
+    end
+
+    puts "\n\nDone! Attached: #{attached}, Failed: #{failed}"
+  end
+
+  desc "Re-attach featured images to Posts from ContentMedia (run after seeds:attach_media)"
+  task attach_images: :environment do
+    require "open-uri"
+
+    puts "Attaching featured images to Posts"
+    puts "=" * 50
+
+    # Find posts without featured images but with featured_media_id in structured_content
+    posts = Post.left_joins(:featured_image_attachment)
+                .where(active_storage_attachments: { id: nil })
+                .where.not(structured_content: nil)
+
+    attached = 0
+    skipped = 0
+    failed = 0
+
+    posts.find_each do |post|
+      media_id = post.structured_content&.dig("featured_media_id")
+      unless media_id
+        skipped += 1
+        next
+      end
+
+      media = ContentMedia.unscoped.find_by(id: media_id)
+      unless media
+        puts "  SKIP: Post ##{post.id} - ContentMedia ##{media_id} not found"
+        skipped += 1
+        next
+      end
+
+      begin
+        # Try S3 file first, fall back to original_url
+        if media.file&.attached?
+          post.featured_image.attach(
+            io: StringIO.new(media.file.download),
+            filename: media.file.filename.to_s,
+            content_type: media.file.content_type
+          )
+        elsif media.original_url.present?
+          image_data = URI.open(media.original_url).read
+          filename = File.basename(URI.parse(media.original_url).path).presence || "image.jpg"
+          post.featured_image.attach(
+            io: StringIO.new(image_data),
+            filename: filename,
+            content_type: "image/jpeg"
+          )
+        else
+          puts "  SKIP: Post ##{post.id} - ContentMedia ##{media_id} has no file or URL"
+          skipped += 1
+          next
+        end
+        puts "  OK: Post ##{post.id} \"#{post.title.truncate(50)}\" <- ContentMedia ##{media_id}"
+        attached += 1
+      rescue => e
+        puts "  FAIL: Post ##{post.id} - #{e.message}"
+        failed += 1
+      end
+    end
+
+    puts ""
+    puts "Done! Attached: #{attached}, Skipped: #{skipped}, Failed: #{failed}"
   end
 end

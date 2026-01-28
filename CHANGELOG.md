@@ -4,6 +4,32 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.9.4] - 2026-01-28
+
+### Fixed
+
+#### Seed Import Missing Images
+- **Root cause**: Active Storage attachments (separate tables) weren't exported with seeds
+- **Post featured images**: Seeds now export `_featured_media_source_id` to map Post → ContentMedia after import
+- **ContentMedia files**: New task re-attaches files from S3 using stored `s3_key`
+
+### Added
+
+#### Unified Seed Loading
+- **`seeds:full_load`**: Single idempotent command that does everything:
+  1. Downloads seeds from S3
+  2. Imports data (skips existing)
+  3. Fixes `featured_media_id` references
+  4. Re-attaches ContentMedia files from S3
+  5. Re-attaches Post featured images
+  6. Rebuilds RAG embeddings
+- **`seeds:fix_media_ids`**: Fixes `featured_media_id` references if import was done before export fix
+- **`seeds:attach_media`**: Creates Active Storage records pointing to existing S3 files (no re-upload)
+- **`seeds:attach_images`**: Copies images from ContentMedia to Posts
+
+### Changed
+- **MAINTENANCE.md**: Simplified seed workflow - just run `seeds:full_load`
+
 ## [0.9.3] - 2026-01-27
 
 ### Added
