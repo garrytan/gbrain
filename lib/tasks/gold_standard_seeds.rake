@@ -735,13 +735,25 @@ namespace :seeds do
         # Get file metadata from S3 (HEAD request - no download)
         head = s3.head_object(bucket: bucket, key: media.s3_key)
 
+        # Convert S3 ETag (hex MD5) to ActiveStorage checksum (base64 MD5)
+        # S3 multipart ETags have dashes and aren't valid MD5, so skip those
+        etag_hex = head.etag&.tr('"', '')
+        checksum = if etag_hex && !etag_hex.include?('-')
+          # Convert hex to base64: hex -> binary -> base64
+          [[etag_hex].pack('H*')].pack('m0')
+        else
+          # Multipart upload - need to download and compute checksum
+          obj = s3.get_object(bucket: bucket, key: media.s3_key)
+          Digest::MD5.base64digest(obj.body.read)
+        end
+
         # Create Active Storage blob pointing to existing S3 file
         blob = ActiveStorage::Blob.create!(
           key: media.s3_key,
           filename: File.basename(media.s3_key),
           content_type: head.content_type || "image/jpeg",
           byte_size: head.content_length,
-          checksum: head.etag&.tr('"', '') || SecureRandom.base64(32),
+          checksum: checksum,
           service_name: "amazon"
         )
 
@@ -758,6 +770,76 @@ namespace :seeds do
     end
 
     puts "\n\nDone! Attached: #{attached}, Failed: #{failed}"
+  end
+
+  desc "Fix ActiveStorage checksums (converts hex ETags to base64 MD5)"
+  task fix_checksums: :environment do
+    require "aws-sdk-s3"
+
+    puts "Fixing ActiveStorage blob checksums"
+    puts "=" * 50
+
+    s3_config = Rails.application.config.active_storage.service_configurations["amazon"]
+    unless s3_config
+      puts "ERROR: No 'amazon' service configured in storage.yml"
+      exit 1
+    end
+
+    s3 = Aws::S3::Client.new(
+      region: s3_config["region"],
+      access_key_id: s3_config["access_key_id"],
+      secret_access_key: s3_config["secret_access_key"]
+    )
+    bucket = s3_config["bucket"]
+
+    # Find blobs with hex checksums (32 hex chars) instead of base64 (24 chars ending in =)
+    # Hex MD5 is 32 chars, Base64 MD5 is 24 chars
+    # Also verify it looks like hex (only 0-9a-f characters)
+    blobs = ActiveStorage::Blob.where(service_name: "amazon")
+                               .where("length(checksum) = 32")
+                               .where("checksum ~ '^[0-9a-f]+$'")
+
+    total = blobs.count
+    puts "Found #{total} blobs with potentially incorrect checksums"
+
+    if total == 0
+      puts "Nothing to fix!"
+      next
+    end
+
+    fixed = 0
+    failed = 0
+
+    blobs.find_each.with_index do |blob, index|
+      puts "[#{index + 1}/#{total}] Fixing #{blob.key}..."
+
+      begin
+        # Get ETag from S3
+        head = s3.head_object(bucket: bucket, key: blob.key)
+        etag_hex = head.etag&.tr('"', '')
+
+        if etag_hex && !etag_hex.include?('-')
+          # Convert hex to base64
+          new_checksum = [[etag_hex].pack('H*')].pack('m0')
+          blob.update_column(:checksum, new_checksum)
+          fixed += 1
+        else
+          # Multipart - download and compute
+          obj = s3.get_object(bucket: bucket, key: blob.key)
+          new_checksum = Digest::MD5.base64digest(obj.body.read)
+          blob.update_column(:checksum, new_checksum)
+          fixed += 1
+        end
+      rescue Aws::S3::Errors::NotFound
+        puts "  SKIP: #{blob.key} not found in S3"
+        failed += 1
+      rescue => e
+        puts "  FAIL: #{blob.key} - #{e.message}"
+        failed += 1
+      end
+    end
+
+    puts "\nDone! Fixed: #{fixed}, Failed: #{failed}"
   end
 
   desc "Re-attach featured images to Posts from ContentMedia (run after seeds:attach_media)"
