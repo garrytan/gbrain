@@ -5,38 +5,43 @@ class ContentBundleFormatter
     @bundle = bundle
   end
 
-  # Format the bundle as structured markdown for AI consumption
+  # Format the bundle as structured JSON for AI consumption
   def format
-    parts = []
-
     # Group items by role
     root_items = bundle.content_bundle_items.where(role: :root)
     quoted_items = bundle.content_bundle_items.where(role: :quoted)
     thread_items = bundle.content_bundle_items.where(role: [:thread_item, :thread_context])
     linked_items = bundle.content_bundle_items.where(role: :linked_article)
 
-    # 1. Format root tweet
+    result = {
+      root_tweets: [],
+      quoted_content: [],
+      thread_items: [],
+      linked_articles: []
+    }
+
+    # 1. Format root tweet(s)
     root_items.each do |item|
-      parts << format_root_tweet(item.content_source)
+      result[:root_tweets] << format_tweet_json(item.content_source)
     end
 
     # 2. Format quoted content (may include threads)
     if quoted_items.any?
-      parts << format_quoted_section(quoted_items, thread_items)
+      result[:quoted_content] = format_quoted_json(quoted_items, thread_items)
     end
 
     # 3. Format standalone thread items (not part of quoted content)
     standalone_thread = filter_standalone_thread(thread_items, quoted_items)
     if standalone_thread.any?
-      parts << format_thread_section(standalone_thread)
+      result[:thread_items] = standalone_thread.map { |item| format_tweet_json(item.content_source) }
     end
 
     # 4. Format linked articles
     if linked_items.any?
-      parts << format_linked_articles(linked_items)
+      result[:linked_articles] = format_articles_json(linked_items)
     end
 
-    parts.compact.join("\n\n---\n\n")
+    JSON.pretty_generate(result)
   end
 
   # Get all images across all sources in bundle (for image selection)
@@ -76,6 +81,103 @@ class ContentBundleFormatter
   end
 
   private
+
+  # JSON formatting methods
+
+  def format_tweet_json(source)
+    metrics = source.metadata&.dig("public_metrics") || {}
+    author_info = extract_author_info(source)
+
+    tweet = {
+      username: author_info[:username],
+      content: source.raw_content,
+      posted_at: format_date(source.published_at),
+      engagement: {
+        likes: metrics["like_count"] || 0,
+        retweets: metrics["retweet_count"] || 0,
+        replies: metrics["reply_count"] || 0
+      }
+    }
+
+    # Add author context if available
+    if author_info[:name].present?
+      tweet[:author] = {
+        name: author_info[:name],
+        bio: author_info[:bio],
+        followers: author_info[:followers],
+        verified: author_info[:verified]
+      }.compact
+    end
+
+    # Add images if present
+    images = source.content_media.photos
+    if images.any?
+      tweet[:images] = images.map do |img|
+        image_data = { url: img.original_url }
+        image_data[:ocr_text] = img.extracted_text.truncate(300) if img.extracted_text.present?
+        image_data
+      end
+    end
+
+    tweet
+  end
+
+  def format_quoted_json(quoted_items, thread_items)
+    result = []
+
+    # Group quoted tweets by conversation (thread)
+    quoted_sources = quoted_items.map(&:content_source)
+    quoted_by_conversation = quoted_sources.group_by(&:conversation_id)
+
+    quoted_by_conversation.each do |conversation_id, quoted_in_conv|
+      # Find thread items for this conversation
+      conv_thread_items = if conversation_id
+        thread_items.select { |ti| ti.content_source.conversation_id == conversation_id }
+      else
+        []
+      end
+
+      all_in_thread = (quoted_in_conv + conv_thread_items.map(&:content_source))
+        .uniq(&:id)
+        .sort_by { |s| s.thread_position || s.published_at&.to_i || 0 }
+
+      if all_in_thread.length > 1
+        # It's a thread
+        first_tweet = all_in_thread.first
+        author_info = extract_author_info(first_tweet)
+        result << {
+          type: "thread",
+          username: author_info[:username],
+          author: author_info[:name].present? ? {
+            name: author_info[:name],
+            bio: author_info[:bio],
+            followers: author_info[:followers],
+            verified: author_info[:verified]
+          }.compact : nil,
+          tweet_count: all_in_thread.length,
+          tweets: all_in_thread.map { |t| format_tweet_json(t) }
+        }.compact
+      else
+        # Single quoted tweet
+        result << format_tweet_json(quoted_in_conv.first).merge(type: "quoted_tweet")
+      end
+    end
+
+    result
+  end
+
+  def format_articles_json(linked_items)
+    linked_items.map do |item|
+      source = item.content_source
+      {
+        title: source.title || source.source_url,
+        url: source.source_url,
+        content: source.clean_content.presence || source.raw_content
+      }
+    end
+  end
+
+  # Legacy markdown methods (kept for backward compatibility if needed)
 
   def format_root_tweet(source)
     metrics = source.metadata&.dig("public_metrics") || {}
@@ -127,7 +229,7 @@ class ContentBundleFormatter
 
     return nil if parts.empty?
 
-    parts.join("\n\n---\n\n")
+    parts.join("\n\n")
   end
 
   def format_thread(username, tweets)
@@ -213,17 +315,25 @@ class ContentBundleFormatter
   def format_linked_articles(linked_items)
     return nil if linked_items.empty?
 
-    header = "### Linked Content"
+    header = "### Linked Articles"
 
     article_parts = linked_items.each_with_index.map do |item, index|
       source = item.content_source
       title = source.title || source.source_url
-      summary = extract_summary(source.raw_content, 200)
+      url = source.source_url
 
-      "#{index + 1}. **#{title}**\n   #{summary}"
+      # Use clean_content if available (LLM-cleaned version), otherwise raw_content
+      # Include FULL article content so AI can reference specific quotes and facts
+      content = source.clean_content.presence || source.raw_content
+
+      parts = ["#{index + 1}. **#{title}**"]
+      parts << "   URL: #{url}" if url.present?
+      parts << ""
+      parts << content.to_s
+      parts.join("\n")
     end
 
-    [header, article_parts.join("\n\n")].join("\n")
+    [header, article_parts.join("\n\n---\n\n")].join("\n")
   end
 
   def format_tweet_links(tweet)

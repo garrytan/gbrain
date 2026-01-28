@@ -19,9 +19,11 @@ class ContentBundleFormatterTest < ActiveSupport::TestCase
 
     formatter = ContentBundleFormatter.new(bundle)
     output = formatter.format
+    parsed = JSON.parse(output)
 
-    assert_includes output, "Tweet by @garrytan"
-    assert_includes output, @garry_tweet.raw_content
+    assert_equal 1, parsed["root_tweets"].length
+    assert_equal "garrytan", parsed["root_tweets"][0]["username"]
+    assert_equal @garry_tweet.raw_content, parsed["root_tweets"][0]["content"]
   end
 
   test "format includes author name and bio for root tweet" do
@@ -44,12 +46,15 @@ class ContentBundleFormatterTest < ActiveSupport::TestCase
 
     formatter = ContentBundleFormatter.new(bundle)
     output = formatter.format
+    parsed = JSON.parse(output)
 
-    assert_includes output, "Tweet by @minilek"
-    assert_includes output, "Jelani Nelson"
-    assert_includes output, "Professor and Department Chair @Berkeley_EECS"
-    assert_includes output, "45.2K followers"
-    assert_includes output, "verified"
+    root_tweet = parsed["root_tweets"][0]
+    assert_equal "minilek", root_tweet["username"]
+    assert_equal "Jelani Nelson", root_tweet["author"]["name"]
+    assert_includes root_tweet["author"]["bio"], "Professor and Department Chair @Berkeley_EECS"
+    assert_equal 45200, root_tweet["author"]["followers"]
+    assert_equal true, root_tweet["author"]["verified"]
+    assert_equal 500, root_tweet["engagement"]["likes"]
   end
 
   test "format includes author info for quoted tweets" do
@@ -81,10 +86,13 @@ class ContentBundleFormatterTest < ActiveSupport::TestCase
 
     formatter = ContentBundleFormatter.new(bundle)
     output = formatter.format
+    parsed = JSON.parse(output)
 
-    assert_includes output, "Quoted: Tweet by @elonmusk"
-    assert_includes output, "Elon Musk"
-    assert_includes output, "180.0M followers"
+    quoted_content = parsed["quoted_content"][0]
+    assert_equal "quoted_tweet", quoted_content["type"]
+    assert_equal "elonmusk", quoted_content["username"]
+    assert_equal "Elon Musk", quoted_content["author"]["name"]
+    assert_equal 180_000_000, quoted_content["author"]["followers"]
   end
 
   test "format handles missing author info gracefully" do
@@ -102,12 +110,15 @@ class ContentBundleFormatterTest < ActiveSupport::TestCase
 
     formatter = ContentBundleFormatter.new(bundle)
     output = formatter.format
+    parsed = JSON.parse(output)
 
-    assert_includes output, "Tweet by @someuser"
-    assert_includes output, "A tweet with minimal metadata"
-    # Should not crash or include "nil"
-    refute_includes output, "nil followers"
-    refute_includes output, "nil"
+    root_tweet = parsed["root_tweets"][0]
+    assert_equal "someuser", root_tweet["username"]
+    assert_equal "A tweet with minimal metadata", root_tweet["content"]
+    # Should not include author block when no author info
+    assert_nil root_tweet["author"]
+    # Should not crash or include "nil" in JSON
+    refute_includes output, "\"nil\""
   end
 
   test "format falls back to XPost for author info" do
@@ -148,11 +159,13 @@ class ContentBundleFormatterTest < ActiveSupport::TestCase
 
     formatter = ContentBundleFormatter.new(bundle)
     output = formatter.format
+    parsed = JSON.parse(output)
 
     # Should pull from XPost fallback
-    assert_includes output, "Charles Xavier"
-    assert_includes output, "Xavier's School for Gifted Youngsters"
-    assert_includes output, "500.0K followers"
+    root_tweet = parsed["root_tweets"][0]
+    assert_equal "Charles Xavier", root_tweet["author"]["name"]
+    assert_includes root_tweet["author"]["bio"], "Xavier's School for Gifted Youngsters"
+    assert_equal 500000, root_tweet["author"]["followers"]
   end
 
   test "formats thread with numbered positions" do
@@ -193,17 +206,25 @@ class ContentBundleFormatterTest < ActiveSupport::TestCase
 
     formatter = ContentBundleFormatter.new(bundle)
     output = formatter.format
+    parsed = JSON.parse(output)
 
-    assert_includes output, "Tweet by @author"
-    assert_includes output, "First in the thread"
+    assert_equal "author", parsed["root_tweets"][0]["username"]
+    assert_equal "First in the thread", parsed["root_tweets"][0]["content"]
+    assert_equal 1, parsed["thread_items"].length
+    assert_equal "Second in the thread", parsed["thread_items"][0]["content"]
   end
 
-  test "formats linked articles with summaries" do
+  test "formats linked articles with full content" do
+    full_article_content = "This is a comprehensive article about important policy matters. " \
+      "It contains multiple paragraphs of detailed analysis that the AI needs to reference " \
+      "when generating blog posts. The content should not be truncated because the AI " \
+      "needs access to specific quotes and facts from the article."
+
     article = ContentSource.create!(
       source_url: "https://example.com/article-#{SecureRandom.hex(8)}",
       source_type: :blog_post,
       title: "Important Article",
-      raw_content: "This is the article content that explains something important about policy."
+      raw_content: full_article_content
     )
 
     bundle = ContentBundle.create!(
@@ -215,8 +236,13 @@ class ContentBundleFormatterTest < ActiveSupport::TestCase
 
     formatter = ContentBundleFormatter.new(bundle)
     output = formatter.format
+    parsed = JSON.parse(output)
 
-    assert_includes output, "Linked Content"
-    assert_includes output, "Important Article"
+    assert_equal 1, parsed["linked_articles"].length
+    article_json = parsed["linked_articles"][0]
+    assert_equal "Important Article", article_json["title"]
+    assert_includes article_json["url"], "example.com/article"
+    # CRITICAL: Full content should be included, not truncated
+    assert_equal full_article_content, article_json["content"]
   end
 end

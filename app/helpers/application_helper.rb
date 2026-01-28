@@ -380,7 +380,7 @@ module ApplicationHelper
 
     <<~HTML
       <figure class="my-6">
-        <video controls playsinline preload="metadata"#{poster_attr} class="w-full rounded-lg">
+        <video controls playsinline preload="metadata"#{poster_attr} class="w-full rounded-lg" style="max-height: 75vh;">
           <source src="#{ERB::Util.html_escape(video_url)}" type="video/mp4">
           Your browser does not support the video tag.
         </video>

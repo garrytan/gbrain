@@ -4,10 +4,11 @@
 # 1. Keeps the same Bundle (same ID, same references)
 # 2. Keeps the same Post and all its permaslugs
 # 3. Re-fetches fresh data from X API for tweet sources
-# 4. Re-crawls articles via Firecrawl
-# 5. Re-processes media (downloads, OCR)
-# 6. Clears cached context so it regenerates
-# 7. Regenerates the post content
+# 4. **Discovers missing content** (retweets, quotes, linked articles) and adds to bundle
+# 5. Re-crawls articles via Firecrawl
+# 6. Re-processes media (downloads, OCR)
+# 7. Clears cached context so it regenerates
+# 8. Regenerates the post content
 #
 # NO DELETION - this is pure refresh/update in place.
 #
@@ -52,6 +53,9 @@ class ContentBundleReingestService
     # Ensure bundle items exist (repair orphaned bundles)
     ensure_bundle_items_exist!
 
+    # Discover and add missing content (retweets, quotes, linked articles)
+    discovery_stats = discover_missing_content!
+
     # Refresh all content sources in the bundle
     refresh_stats = { tweets: 0, articles: 0, media: 0, errors: [] }
 
@@ -65,8 +69,12 @@ class ContentBundleReingestService
     end
 
     log "Refresh complete: #{refresh_stats[:tweets]} tweets, #{refresh_stats[:articles]} articles, #{refresh_stats[:media]} media"
-    if refresh_stats[:errors].any?
-      log "  Errors: #{refresh_stats[:errors].join(', ')}"
+    if discovery_stats[:added_tweets] > 0 || discovery_stats[:added_articles] > 0
+      log "Discovery: added #{discovery_stats[:added_tweets]} tweets, #{discovery_stats[:added_articles]} articles"
+    end
+    all_errors = refresh_stats[:errors] + discovery_stats[:errors]
+    if all_errors.any?
+      log "  Errors: #{all_errors.join(', ')}"
     end
 
     # Clear bundle's cached context so it regenerates fresh
@@ -145,21 +153,20 @@ class ContentBundleReingestService
     log "  Refreshing article #{url.truncate(60)}..."
 
     # Re-crawl via Firecrawl
-    firecrawl = FirecrawlService.new
-    result = firecrawl.scrape(url)
-
-    unless result[:success]
-      stats[:errors] << "Failed to crawl #{url}: #{result[:error]}"
+    begin
+      result = FirecrawlService.scrape(url)
+    rescue FirecrawlService::Error => e
+      stats[:errors] << "Failed to crawl #{url}: #{e.message}"
       return
     end
 
     # Update the content source
+    # Merge Firecrawl metadata (contains og:image, ogImage, description, etc.)
+    # This matches ThreadIngestionService behavior - ContentMediaProcessor extracts og_image
     source.update!(
-      raw_content: result[:markdown] || result[:content],
+      raw_content: result[:content],
       title: result[:title] || source.title,
-      metadata: source.metadata.merge(
-        "og_image" => result[:og_image],
-        "description" => result[:description],
+      metadata: source.metadata.merge(result[:metadata] || {}).merge(
         "refreshed_at" => Time.current.iso8601
       ),
       crawl_status: :crawl_complete
@@ -167,10 +174,9 @@ class ContentBundleReingestService
 
     stats[:articles] += 1
 
-    # Re-process article images if og_image changed
-    if result[:og_image].present?
-      refresh_og_image!(source, result[:og_image], stats)
-    end
+    # Re-process media (og:image + body images) using ContentMediaProcessor
+    # This matches ThreadIngestionService behavior and handles og_image extraction internally
+    ContentMediaProcessor.process(source, verbose: @verbose)
   rescue => e
     stats[:errors] << "Article #{source.source_url.truncate(40)}: #{e.message}"
   end
@@ -200,31 +206,108 @@ class ContentBundleReingestService
     end
   end
 
-  # Re-process og:image for an article source
-  # Only downloads if not already present
-  def refresh_og_image!(source, og_image_url, stats)
-    return if og_image_url.blank?
+  # Discover and attach missing content from tweets in the bundle
+  #
+  # Delegates to ThreadIngestionService for consistent, idempotent processing of:
+  # - Retweets/quotes (referenced tweets)
+  # - Linked articles (URLs in tweet)
+  # - Media (images, videos)
+  #
+  # Returns hash with :added_tweets, :added_articles, :errors
+  def discover_missing_content!
+    stats = { added_tweets: 0, added_articles: 0, errors: [] }
+    x_api = XApiService.new
 
-    # Check if og:image already exists and is attached
-    existing_og = source.content_media.find_by(original_url: og_image_url)
-    return if existing_og&.file&.attached?
+    # Get the root tweet source
+    root_source = @bundle.root_content_source
+    return stats unless root_source&.source_type == "tweet"
 
-    # Find or create og:image media
-    og_media = existing_og || source.content_media.create!(
-      media_type: :og_image,
-      original_url: og_image_url,
-      processing_status: :downloading
-    )
+    tweet_id = root_source.metadata&.dig("tweet_id")
+    return stats unless tweet_id
 
-    begin
-      ContentMediaProcessor.download_and_attach!(og_media)
-      og_media.update!(processing_status: :complete)
-      log "    Added og:image"
-      stats[:media] += 1
-    rescue => e
-      og_media.update!(processing_status: :error, last_error: e.message)
-      stats[:errors] << "og:image: #{e.message}"
+    # Fetch fresh tweet data to get referenced tweets and URLs
+    tweet_data = x_api.fetch_tweet(tweet_id)
+    return stats unless tweet_data
+
+    # Count items before processing
+    items_before = @bundle.content_bundle_items.count
+
+    # Use ThreadIngestionService for idempotent processing
+    # It handles: quotes, URLs, media, and adds to bundle automatically
+    # Get the x_account for @garrytan (or first tracked account)
+    x_account = XAccount.find_by(username: "garrytan") || XAccount.first
+    return stats unless x_account
+
+    ingestion_service = ThreadIngestionService.new(x_account, verbose: @verbose)
+
+    # Process referenced tweets (retweets, quotes)
+    referenced = tweet_data["referenced_tweets"] || []
+    referenced.each do |ref|
+      ref_type = ref["type"]
+      ref_id = ref["id"]
+      ref_tweet = ref["tweet"]
+
+      next unless ref_id
+      next if ref_type == "replied_to"  # Skip replies
+
+      # Check if already in bundle
+      next if bundle_has_tweet?(ref_id)
+
+      log "  Discovering missing #{ref_type} tweet #{ref_id}..."
+
+      # Get full tweet data if not included
+      ref_tweet_data = ref_tweet || x_api.fetch_tweet(ref_id)
+      unless ref_tweet_data
+        stats[:errors] << "Failed to fetch #{ref_type} tweet #{ref_id}"
+        next
+      end
+
+      # Use ingestion service to create source (idempotent)
+      ref_source = ingestion_service.send(:create_content_source, ref_tweet_data, role: :quoted, parent: nil)
+
+      if ref_source
+        # Add to bundle if not already there
+        unless @bundle.content_bundle_items.exists?(content_source: ref_source)
+          position = @bundle.content_bundle_items.maximum(:position).to_i + 1
+          ContentBundleItem.create!(
+            content_bundle: @bundle,
+            content_source: ref_source,
+            role: :quoted,
+            position: position
+          )
+          log "    Added #{ref_type} tweet to bundle"
+
+          # Process URLs and media for this tweet
+          ingestion_service.send(:ingest_tasks, ref_tweet_data, ref_source, @bundle, 1)
+        end
+      end
     end
+
+    # Process URLs from root tweet (idempotent - uses ContentSource.url_exists?)
+    ingestion_service.send(:process_urls, tweet_data, root_source, @bundle)
+
+    # Count items after processing
+    items_after = @bundle.content_bundle_items.count
+    new_items = items_after - items_before
+
+    if new_items > 0
+      # Estimate what was added (rough heuristic)
+      stats[:added_tweets] = @bundle.content_bundle_items.where(role: :quoted).count -
+                             @bundle.content_bundle_items.where(role: :quoted, created_at: ..1.minute.ago).count
+      stats[:added_articles] = new_items - stats[:added_tweets]
+    end
+
+    stats
+  rescue => e
+    log "Error discovering missing content: #{e.message}"
+    stats[:errors] << e.message
+    stats
+  end
+
+  # Check if bundle already has a tweet with given ID
+  def bundle_has_tweet?(tweet_id)
+    @bundle.content_sources.where(source_type: "tweet")
+      .where("metadata->>'tweet_id' = ?", tweet_id).exists?
   end
 
   # Ensure bundle has proper ContentBundleItem records

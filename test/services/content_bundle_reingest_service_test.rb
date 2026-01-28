@@ -391,4 +391,120 @@ class ContentBundleReingestServiceTest < ActiveSupport::TestCase
     post.reload
     assert_equal original_bundle_id, post.content_bundle_id, "Post should reference same bundle"
   end
+
+  # ─────────────────────────────────────────────────────────
+  # Discovery Tests (discover_missing_content!)
+  # ─────────────────────────────────────────────────────────
+
+  test "bundle_has_tweet? returns true for existing tweet" do
+    tweet_id = "1234567890"
+
+    root_source = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/#{tweet_id}",
+      source_type: "tweet",
+      title: "Tweet by @garrytan",
+      raw_content: "Test content",
+      metadata: { "tweet_id" => tweet_id, "author_username" => "garrytan" }
+    )
+
+    bundle = ContentBundle.create!(
+      root_content_source: root_source,
+      bundle_type: :single
+    )
+    ContentBundleItem.create!(
+      content_bundle: bundle,
+      content_source: root_source,
+      role: :root,
+      position: 0
+    )
+
+    post = Post.create!(
+      title: "Test Post",
+      content: "Test",
+      author: users(:admin_user),
+      status: "draft",
+      visibility: "public",
+      content_bundle: bundle
+    )
+
+    service = ContentBundleReingestService.new(post)
+
+    assert service.send(:bundle_has_tweet?, tweet_id), "Should find existing tweet in bundle"
+    assert_not service.send(:bundle_has_tweet?, "nonexistent"), "Should not find missing tweet"
+  end
+
+  test "discover_missing_content returns empty stats when API fails" do
+    tweet_id = SecureRandom.hex(10)  # Fake ID will cause API error
+
+    root_source = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/#{tweet_id}",
+      source_type: "tweet",
+      title: "Tweet by @garrytan",
+      raw_content: "Test content",
+      metadata: { "tweet_id" => tweet_id, "author_username" => "garrytan" }
+    )
+
+    bundle = ContentBundle.create!(
+      root_content_source: root_source,
+      bundle_type: :single
+    )
+    ContentBundleItem.create!(
+      content_bundle: bundle,
+      content_source: root_source,
+      role: :root,
+      position: 0
+    )
+
+    post = Post.create!(
+      title: "Test Post",
+      content: "Test",
+      author: users(:admin_user),
+      status: "draft",
+      visibility: "public",
+      content_bundle: bundle
+    )
+
+    items_before = bundle.content_bundle_items.count
+
+    service = ContentBundleReingestService.new(post, verbose: true)
+    stats = service.send(:discover_missing_content!)
+
+    # API will fail, so no new content discovered
+    assert_equal 0, stats[:added_tweets]
+    assert_equal 0, stats[:added_articles]
+
+    # Bundle should not be modified
+    bundle.reload
+    assert_equal items_before, bundle.content_bundle_items.count
+  end
+
+  test "discover_missing_content returns early for non-tweet bundle" do
+    # Create a news-based bundle
+    news_source = ContentSource.create!(
+      source_url: "https://example.com/news-#{SecureRandom.hex(8)}",
+      source_type: "news",
+      title: "Test News Article",
+      raw_content: "Test content"
+    )
+    bundle = ContentBundle.create!(
+      root_content_source: news_source,
+      bundle_type: :single
+    )
+    post = Post.create!(
+      title: "News Post",
+      content: "Test",
+      author: users(:admin_user),
+      status: "draft",
+      visibility: "public",
+      content_bundle: bundle
+    )
+
+    service = ContentBundleReingestService.new(post, verbose: true)
+    stats = service.send(:discover_missing_content!)
+
+    # Should return empty stats for non-tweet bundle
+    assert_equal 0, stats[:added_tweets]
+    assert_equal 0, stats[:added_articles]
+    assert_empty stats[:errors]
+  end
 end

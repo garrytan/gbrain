@@ -24,13 +24,17 @@ class PostPromptBuilder
       #{format_linked_articles_json}
       ```
 
-      ## Available Tweets to Embed
+      ## Available Tweets to Embed (JSON)
 
+      ```json
       #{format_available_tweets}
+      ```
 
-      ## Available Media
+      ## Available Media (JSON)
 
+      ```json
       #{format_available_media_table}
+      ```
 
       #{format_research_context}
 
@@ -318,7 +322,7 @@ class PostPromptBuilder
           url: article.source_url,
           source: domain,
           word_count: content.split.length,
-          content: content.truncate(8000)
+          content: content  # Full content - no truncation
         }
         article_id += 1
       end
@@ -387,29 +391,35 @@ class PostPromptBuilder
 
   def format_available_tweets
     tweets = @bundle.content_sources.select { |s| s.source_type == "tweet" }
-    return "No tweets available" if tweets.empty?
+    return "[]" if tweets.empty?
 
     # Filter out pure retweets (start with "RT @") - they add no original commentary
     # Quote tweets where Garry adds commentary are kept (they don't start with "RT @")
     tweets = tweets.reject { |t| t.raw_content.to_s.start_with?("RT @") }
-    return "No tweets available" if tweets.empty?
+    return "[]" if tweets.empty?
 
-    tweets.map do |tweet|
+    tweets_data = tweets.map do |tweet|
       username = tweet.metadata&.dig("author_username") || "unknown"
-      url = tweet.source_url
       full_text = tweet.raw_content.to_s
       char_count = full_text.length
       is_long = char_count > TWEET_TRUNCATION_THRESHOLD
       is_quote = tweet.metadata&.dig("referenced_tweets")&.any? { |rt| rt["type"] == "quoted" }
       is_reply = tweet.parent_content_source_id.present?
 
-      parts = ["- @#{username}: #{url}"]
-      parts << "  Type: Quote Tweet" if is_quote
-      parts << "  Type: Reply" if is_reply && !is_quote
-      parts << "  LONG (#{char_count} chars) - embed will truncate" if is_long
-      parts << "  Full text: \"#{full_text}\""
-      parts.join("\n")
-    end.join("\n\n")
+      data = {
+        username: username,
+        url: tweet.source_url,
+        text: full_text,
+        char_count: char_count
+      }
+      data[:is_long] = true if is_long
+      data[:type] = "quote_tweet" if is_quote
+      data[:type] = "reply" if is_reply && !is_quote
+      data[:embed_warning] = "embed will truncate after ~200 chars" if is_long
+      data
+    end
+
+    JSON.pretty_generate(tweets_data)
   end
 
   def format_available_links
@@ -455,19 +465,70 @@ class PostPromptBuilder
     end.join("\n")
   end
 
-  # Format media with full context for caption generation
+  # Format media as JSON for reliable parsing
   def format_available_media_table
     all_media = collect_all_bundle_media
-    return "No media available." if all_media.empty?
+    return "[]" if all_media.empty?
 
-    # Build detailed media entries with full context
-    entries = all_media.map do |media|
-      build_media_entry(media)
+    media_data = all_media.map do |media|
+      build_media_json(media)
     end
 
-    entries.join("\n\n")
+    JSON.pretty_generate(media_data)
   end
 
+  def build_media_json(media)
+    source = media.content_source
+    meta = media.metadata || {}
+
+    data = {
+      id: media.id,
+      type: media.video? ? "video" : "photo",
+      size: media_size_label(media)
+    }
+
+    # Source context
+    if source.source_type == "tweet"
+      username = source.metadata&.dig("author_username") || "unknown"
+      tweet_text = source.raw_content.to_s
+
+      data[:source_type] = "tweet"
+      data[:tweet_author] = username
+      data[:tweet_text] = tweet_text
+
+      # Extract speaker/subject from tweet if it mentions someone by name
+      speaker = extract_speaker_from_tweet(tweet_text)
+      data[:speaker_subject] = speaker if speaker
+    else
+      data[:source_type] = "article"
+      data[:article_title] = source.title || source.source_url
+
+      # For article body images, show LLM-extracted context
+      data[:subject] = meta["subject"] if meta["subject"].present?
+      data[:suggested_caption] = meta["caption"] if meta["caption"].present?
+      data[:article_context] = meta["context"] if meta["context"].present?
+      data[:photo_credit] = meta["photo_credit"] if meta["photo_credit"].present?
+    end
+
+    # Visual description for photos (no truncation - let AI see full description)
+    if media.photo? && media.visual_description.present?
+      data[:visual_description] = media.visual_description
+    end
+
+    # Transcript for videos (full transcript - AI needs context for captions)
+    if media.video? && media.extracted_text.present?
+      data[:transcript] = media.extracted_text
+    end
+
+    # OCR text for images with text (full text - important for context)
+    if media.photo? && media.extracted_text.present?
+      data[:ocr_text] = media.extracted_text
+    end
+
+    data.compact
+  end
+
+  # Legacy markdown method (kept for backwards compatibility)
   def build_media_entry(media)
     lines = []
     type = media.video? ? "VIDEO" : "PHOTO"
@@ -490,7 +551,7 @@ class PostPromptBuilder
       end
 
       lines << "**Tweet by @#{username}:**"
-      lines << "> #{tweet_text.truncate(500)}"
+      lines << "> #{tweet_text}"
     else
       lines << "**From article:** #{source.title || source.source_url}"
 
@@ -502,7 +563,7 @@ class PostPromptBuilder
         lines << "**Suggested caption:** #{meta['caption']}"
       end
       if meta["context"].present?
-        lines << "**Article context:** #{meta['context'].truncate(200)}"
+        lines << "**Article context:** #{meta['context']}"
       end
       if meta["photo_credit"].present?
         lines << "**Photo credit:** #{meta['photo_credit']}"
@@ -511,17 +572,17 @@ class PostPromptBuilder
 
     # Visual description for photos
     if media.photo? && media.visual_description.present?
-      lines << "**Visual description:** #{media.visual_description.truncate(250)}"
+      lines << "**Visual description:** #{media.visual_description}"
     end
 
-    # Transcript for videos (longer excerpt for context)
+    # Transcript for videos
     if media.video? && media.extracted_text.present?
-      lines << "**Transcript:** \"#{media.extracted_text.truncate(500)}\""
+      lines << "**Transcript:** \"#{media.extracted_text}\""
     end
 
     # OCR text for images with text
     if media.photo? && media.extracted_text.present?
-      lines << "**Text in image (OCR):** \"#{media.extracted_text.truncate(250)}\""
+      lines << "**Text in image (OCR):** \"#{media.extracted_text}\""
     end
 
     lines.join("\n")

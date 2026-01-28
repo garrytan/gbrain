@@ -11,6 +11,7 @@ Tracked tasks and future work for Garry's List.
 - [ ] **Bulk actions on pending posts** - Approve/reject multiple posts at once from the pending queue
 - [ ] **Post preview** - See how the post will look on the public site before publishing
 - [ ] **Diff view for regenerate** - Show what changed between old/new content after regeneration
+- [ ] **Drag-and-drop photo upload** - Add ability to drag-and-drop new photos into the photos area on admin edit post page, and easily set new featured image
 
 ### Eval Tests
 - [ ] **Featured image selection eval test** - Create fixture from bundle 27 (UC Regents SAT post) and test that LLM picks appropriate featured images (editorial photos, not screenshots). See plan file: `~/.claude/plans/tidy-riding-wolf.md`

@@ -74,7 +74,7 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
   end
 
   # format_available_tweets tests
-  test "format_available_tweets returns message when no tweets" do
+  test "format_available_tweets returns empty JSON array when no tweets" do
     # Create empty bundle
     empty_bundle = ContentBundle.create!(
       root_content_source: content_sources(:garry_downtown_tweet),
@@ -84,7 +84,7 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
     builder = PostPromptBuilder.new(empty_bundle)
 
     result = builder.format_available_tweets
-    assert_includes result, "No tweets available"
+    assert_equal "[]", result
   end
 
   test "format_available_tweets includes tweet URLs" do
@@ -113,7 +113,7 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
     refute_includes result, "status/999"
   end
 
-  test "format_available_tweets marks long tweets" do
+  test "format_available_tweets marks long tweets in JSON" do
     long_tweet = ContentSource.create!(
       source_url: "https://x.com/garrytan/status/888",
       source_type: :tweet,
@@ -127,9 +127,13 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
     )
 
     result = @builder.format_available_tweets
+    parsed = JSON.parse(result)
 
-    # Implementation marks long tweets with "LONG (X chars) - embed will truncate"
-    assert_includes result, "LONG (300 chars)"
+    # Find the long tweet in JSON
+    long_entry = parsed.find { |t| t["char_count"] == 300 }
+    assert_not_nil long_entry, "Should have a tweet with 300 chars"
+    assert_equal true, long_entry["is_long"]
+    assert_includes long_entry["embed_warning"], "truncate"
   end
 
   # format_available_links tests

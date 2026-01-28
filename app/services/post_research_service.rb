@@ -144,9 +144,11 @@ class PostResearchService
       - Article word count: #{stats[:article_words]}
       - Tweet thread length: #{stats[:thread_length]} tweets
 
-      ## Available Media (from source content)
+      ## Available Media (JSON)
 
+      ```json
       #{media_catalog}
+      ```
 
       ## Your Task
 
@@ -287,7 +289,7 @@ class PostResearchService
         url: source.source_url,
         source: domain,
         word_count: content.split.length,
-        content: content.truncate(8000)
+        content: content  # Full content - no truncation
       }
       article_id += 1
     end
@@ -313,7 +315,7 @@ class PostResearchService
           url: article.source_url,
           source: domain,
           word_count: content.split.length,
-          content: content.truncate(8000)
+          content: content  # Full content - no truncation
         }
         article_id += 1
       end
@@ -324,49 +326,52 @@ class PostResearchService
 
   def build_media_catalog
     all_media = collect_all_bundle_media
-    return "No media available." if all_media.empty?
+    return "[]" if all_media.empty?
 
-    # Build detailed media entries with full context for caption generation
-    entries = all_media.map do |media|
-      build_media_entry(media)
+    media_data = all_media.map do |media|
+      build_media_json(media)
     end
 
-    entries.join("\n\n")
+    JSON.pretty_generate(media_data)
   end
 
-  def build_media_entry(media)
-    lines = []
-    type = media.video? ? "VIDEO" : "PHOTO"
-    lines << "### Media ID #{media.id} (#{type})"
-
+  def build_media_json(media)
     source = media.content_source
 
-    # Source context - tweet text or article title
+    data = {
+      id: media.id,
+      type: media.video? ? "video" : "photo"
+    }
+
+    # Source context
     if source.source_type == "tweet"
       username = source.metadata&.dig("author_username") || "unknown"
       author_name = source.metadata&.dig("author_name")
-      lines << "**From tweet by @#{username}#{author_name ? " (#{author_name})" : ""}:**"
-      lines << "> #{source.raw_content.to_s.truncate(300)}"
+      data[:source_type] = "tweet"
+      data[:tweet_author] = username
+      data[:author_name] = author_name if author_name
+      data[:tweet_text] = source.raw_content.to_s
     else
-      lines << "**From article:** #{source.title || source.source_url}"
+      data[:source_type] = "article"
+      data[:article_title] = source.title || source.source_url
     end
 
-    # Visual description for photos
+    # Visual description for photos (full - no truncation)
     if media.photo? && media.visual_description.present?
-      lines << "**Visual description:** #{media.visual_description.truncate(200)}"
+      data[:visual_description] = media.visual_description
     end
 
-    # Transcript for videos (longer excerpt)
+    # Transcript for videos (full - no truncation)
     if media.video? && media.extracted_text.present?
-      lines << "**Transcript excerpt:** \"#{media.extracted_text.truncate(400)}\""
+      data[:transcript] = media.extracted_text
     end
 
-    # OCR text for images with text
+    # OCR text for images with text (full - no truncation)
     if media.photo? && media.extracted_text.present?
-      lines << "**Text in image (OCR):** \"#{media.extracted_text.truncate(200)}\""
+      data[:ocr_text] = media.extracted_text
     end
 
-    lines.join("\n")
+    data.compact
   end
 
   def collect_all_bundle_media
