@@ -179,12 +179,6 @@
       <%= form.text_area :subtitle, rows: 2, placeholder: "A brief summary or deck that appears below the headline", class: "form-input" %>
     </div>
 
-    <div style="margin-bottom: 16px;">
-      <%= form.label :slug, class: "form-label" %>
-      <%= form.text_field :slug, class: "form-input" %>
-      <p class="form-hint">Leave blank to auto-generate from title</p>
-    </div>
-
     <% if post.content_bundle.present? || post.structured_content.present? %>
       <%# Structured content fields for generated posts %>
       <div style="margin-bottom: 16px;">

@@ -47,6 +47,31 @@
     <div class="mt-3 pt-3 border-t border-white/20 text-sm opacity-80">
       Bundle #<%= post.content_bundle.id %> &middot;
       <%= post.content_bundle.content_bundle_items.count %> items
+      <% if post.generation_response.present? %>
+        <% meta = JSON.parse(post.generation_response).dig('meta') rescue nil %>
+        <% if meta %>
+          &middot;
+          <span class="<%= meta['confidence'] == 'high' ? 'text-green-400' : meta['confidence'] == 'medium' ? 'text-yellow-400' : 'text-red-400' %>">
+            <%= meta['confidence']&.upcase %> confidence
+          </span>
+          <details class="inline">
+            <summary class="cursor-pointer text-xs opacity-60 hover:opacity-100">[debug]</summary>
+            <div class="mt-2 p-2 bg-black/30 rounded text-xs font-mono">
+              <div class="mb-1"><strong>Reason:</strong> <%= meta['confidence_reason'] %></div>
+              <% if meta['missing_info']&.any? %>
+                <div class="mb-1 text-yellow-400"><strong>Missing info:</strong>
+                  <ul class="ml-4 list-disc"><% meta['missing_info'].each do |item| %><li><%= item %></li><% end %></ul>
+                </div>
+              <% end %>
+              <% if meta['confusion']&.any? %>
+                <div class="text-orange-400"><strong>Unclear:</strong>
+                  <ul class="ml-4 list-disc"><% meta['confusion'].each do |item| %><li><%= item %></li><% end %></ul>
+                </div>
+              <% end %>
+            </div>
+          </details>
+        <% end %>
+      <% end %>
     </div>
   <% end %>
 </div>

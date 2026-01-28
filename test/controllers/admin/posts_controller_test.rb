@@ -105,10 +105,26 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     }
 
     @new_post.reload
-    # Redirect goes to the post's new slug (which changed with the title)
-    assert_redirected_to admin_post_path(@new_post)
+    # Redirect goes to the public post page (not admin)
+    assert_redirected_to post_path(@new_post)
     assert_equal "Updated Title", @new_post.title
     assert_equal "updated-title", @new_post.slug
+  end
+
+  test "update ignores slug parameter (legacy form field)" do
+    # Slug is now managed via Permaslugs, not a Post attribute
+    # Old forms might still submit slug param - it should be ignored, not error
+    original_slug = @new_post.slug
+
+    patch admin_post_path(@new_post), params: {
+      post: { title: @new_post.title, slug: "some-custom-slug" }
+    }
+
+    # Redirect goes to public post page
+    assert_redirected_to post_path(@new_post)
+    @new_post.reload
+    # Slug should NOT have changed (slug param is not permitted)
+    assert_equal original_slug, @new_post.slug
   end
 
   test "approve publishes post" do

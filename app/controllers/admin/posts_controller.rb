@@ -54,7 +54,7 @@ class Admin::PostsController < Admin::BaseController
 
     if @post.update(update_params)
       @post.update!(generation_status: "edited") if @post.generation_status_generated?
-      redirect_to admin_post_path(@post), notice: "Post updated successfully."
+      redirect_to post_path(@post), notice: "Post updated successfully."
     else
       render :edit, status: :unprocessable_entity
     end
@@ -237,7 +237,7 @@ class Admin::PostsController < Admin::BaseController
 
   def post_params
     params.require(:post).permit(
-      :title, :subtitle, :slug, :content, :visibility, :status,
+      :title, :subtitle, :content, :visibility, :status,
       :featured_image, :image_caption, :display_date, :published_at,
       channel_ids: [],
       structured_content: [:tldr, :body, call_to_action: [:type, :text, :url, :deadline]]
