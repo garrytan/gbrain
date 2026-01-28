@@ -33,10 +33,15 @@ class ThreadIngestionService
     AppConstants.thread_ingestion[:api_delay]
   end
 
-  attr_reader :x_account, :x_api_service, :verbose, :created_bundle
+  attr_reader :x_api_service, :verbose, :created_bundle
+
+  # Use ID to avoid class reloading issues in long-running processes
+  def x_account
+    @x_account_id ? XAccount.find(@x_account_id) : nil
+  end
 
   def initialize(x_account, verbose: false, logger: nil)
-    @x_account = x_account
+    @x_account_id = x_account.is_a?(XAccount) ? x_account.id : x_account
     @logger = logger
     @x_api_service = XApiService.new(logger: logger)
     @verbose = verbose

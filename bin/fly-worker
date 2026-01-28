@@ -1,0 +1,16 @@
+#!/bin/bash
+# SSH into a Fly.io worker machine
+
+APP="garryslist"
+
+# Get the worker machine ID
+WORKER_ID=$(fly machines list -a $APP --json | jq -r '.[] | select(.config.metadata.fly_process_group == "worker") | .id' | head -1)
+
+if [ -z "$WORKER_ID" ]; then
+  echo "No worker machine found. Available machines:"
+  fly machines list -a $APP
+  exit 1
+fi
+
+echo "Connecting to worker machine: $WORKER_ID"
+fly ssh console -a $APP --machine $WORKER_ID "$@"

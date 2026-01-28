@@ -72,7 +72,7 @@ class AnthropicAdapter
   def single_response(params)
     start_time = Time.current
 
-    Rails.logger.info("AnthropicAdapter request - model: #{params[:model]}, messages: #{params[:messages].length}, has_tools: #{params[:tools].present?}")
+    Rails.logger.debug("AnthropicAdapter request - model: #{params[:model]}, messages: #{params[:messages].length}, has_tools: #{params[:tools].present?}")
     Rails.logger.debug("AnthropicAdapter full params: #{params.inspect}")
 
     begin
@@ -85,12 +85,12 @@ class AnthropicAdapter
 
     latency_ms = ((Time.current - start_time) * 1000).round
 
-    Rails.logger.info("AnthropicAdapter raw response content: #{response.content.inspect}")
+    Rails.logger.debug("AnthropicAdapter raw response content: #{response.content.inspect}")
 
     content = extract_content(response)
     tool_use = extract_tool_use(response)
 
-    Rails.logger.info("AnthropicAdapter response - content length: #{content.length}, tool_use: #{tool_use.present?}, stop_reason: #{response.stop_reason}")
+    Rails.logger.debug("AnthropicAdapter response - content length: #{content.length}, tool_use: #{tool_use.present?}, stop_reason: #{response.stop_reason}")
 
     {
       content: content,

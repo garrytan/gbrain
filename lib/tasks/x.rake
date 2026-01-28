@@ -90,9 +90,10 @@ namespace :x do
         source = service.ingest_tweet_with_context(xpost.raw_api_response)
         bundle = service.created_bundle
 
+        # Use IDs to avoid class reloading issues in long-running processes
         xpost.update!(
-          content_source: source,
-          content_bundle: bundle,
+          content_source_id: source&.id,
+          content_bundle_id: bundle&.id,
           bundle_created_at: Time.current
         )
 
@@ -679,58 +680,13 @@ namespace :x do
   # CRON TASK - Hourly job for production
   # ============================================================
 
-  desc "CRON: Incremental sync for hourly job"
+  desc "CRON: Trigger XIngestionJob synchronously (for manual testing)"
   task cron: :environment do
+    # Just triggers the actual job - for backfill use x:debug instead
     account = XAccount.find_by!(username: "garrytan")
-    log = ->(msg) { puts "[#{Time.current.strftime('%H:%M:%S')}] #{msg}"; $stdout.flush }
-
-    log.call "CRON: Starting incremental sync for @garrytan"
-
-    # Fetch only last 7 days (API limit for non-archive)
-    since_date = 7.days.ago
-
-    # Stage 1: Fetch new tweets
-    stats = XPostFetchService.new(account).fetch(since_date: since_date)
-    log.call "Fetched: #{stats[:new]} new, #{stats[:cached]} cached"
-
-    # Stage 2: Classify new tweets
-    if XPost.unclassified.count > 0
-      classify_stats = XPostClassifierService.new(verbose: true).classify_pending
-      log.call "Classified: #{classify_stats[:worthy]} worthy, #{classify_stats[:not_worthy]} not worthy"
-    end
-
-    # Stage 3: Ingest worthy tweets
-    pending = XPost.worthy.where(content_bundle_id: nil).where(x_account: account)
-    if pending.count > 0
-      log.call "Ingesting #{pending.count} worthy tweets..."
-      service = ThreadIngestionService.new(account, verbose: true, logger: log)
-
-      pending.find_each do |xpost|
-        source = service.ingest_tweet_with_context(xpost.raw_api_response)
-        # Use created_bundle from service (handles reposts where bundle root != source)
-        bundle = service.created_bundle
-        xpost.update!(content_source: source, content_bundle: bundle, bundle_created_at: Time.current)
-      end
-    end
-
-    # Stage 4: Generate posts
-    bundles = ContentBundle
-      .joins(:root_content_source)
-      .where("content_sources.metadata->>'author_username' = ?", "garrytan")
-      .where(worthiness_evaluated_at: nil)
-
-    if bundles.count > 0
-      log.call "Generating posts for #{bundles.count} bundles..."
-      bundles.find_each do |bundle|
-        is_worthy = PostWorthinessEvaluator.new(bundle).evaluate!
-        if is_worthy
-          post = PostGenerationService.new(bundle).generate!
-          log.call "  Created: #{post.title.truncate(50)}"
-        end
-      end
-    end
-
-    log.call "CRON complete. Drafts pending: #{Post.where(status: 'pending_review').count}"
+    puts "Running XIngestionJob for @#{account.username}..."
+    XIngestionJob.perform_now(account.id, verbose: true)
+    puts "Done. Drafts pending: #{Post.where(status: 'pending_review').count}"
   end
 
   # ============================================================

@@ -34,17 +34,16 @@ class XPostFetchService
 
     author = tweet.dig("author", "username") || @x_account.username
 
-    XPost.create!(
-      tweet_id: tweet_id,
-      author_username: author,
-      author_id: tweet["author_id"],
-      text: @x_api.full_text(tweet),
-      tweeted_at: Time.parse(tweet["created_at"]),
-      raw_api_response: tweet,
-      conversation_id: tweet["conversation_id"],
-      x_account: @x_account
-    )
+    XPost.find_or_create_by!(tweet_id: tweet_id) do |xpost|
+      xpost.author_username = author
+      xpost.author_id = tweet["author_id"]
+      xpost.text = @x_api.full_text(tweet)
+      xpost.tweeted_at = Time.parse(tweet["created_at"])
+      xpost.raw_api_response = tweet
+      xpost.conversation_id = tweet["conversation_id"]
+      xpost.x_account = @x_account
+    end
   rescue ActiveRecord::RecordNotUnique
-    nil  # Race condition, already cached
+    nil  # Rare race condition, already cached
   end
 end

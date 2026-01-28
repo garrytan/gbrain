@@ -57,7 +57,7 @@ class XPost < ApplicationRecord
     # Cache and return
     cache_tweet(data, x_account_id: x_account_id)
   rescue ActiveRecord::RecordNotUnique
-    # Race condition - another process created it, just return it
+    # Rare race condition edge case - just return existing
     find_by(tweet_id: tweet_id.to_s)
   end
 
@@ -153,16 +153,16 @@ class XPost < ApplicationRecord
     x_api = XApiService.new
     author_username = data.dig("author", "username") || "unknown"
 
-    create!(
-      tweet_id: data["id"],
-      author_username: author_username,
-      author_id: data["author_id"],
-      text: x_api.full_text(data),
-      tweeted_at: Time.parse(data["created_at"]),
-      raw_api_response: data,
-      conversation_id: data["conversation_id"],
-      x_account_id: x_account_id
-    )
+    # Use find_or_create_by to handle duplicates gracefully
+    find_or_create_by!(tweet_id: data["id"]) do |xpost|
+      xpost.author_username = author_username
+      xpost.author_id = data["author_id"]
+      xpost.text = x_api.full_text(data)
+      xpost.tweeted_at = Time.parse(data["created_at"])
+      xpost.raw_api_response = data
+      xpost.conversation_id = data["conversation_id"]
+      xpost.x_account_id = x_account_id
+    end
   end
 
   # Eligible = from Garry's timeline (has x_account), not a thread continuation
