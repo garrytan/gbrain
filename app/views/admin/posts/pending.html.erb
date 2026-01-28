@@ -105,7 +105,7 @@
           <tr>
             <th>Title</th>
             <th>Channels</th>
-            <th>Generated</th>
+            <th>Date</th>
             <th>Status</th>
             <th style="text-align: right;">Actions</th>
           </tr>
@@ -132,11 +132,7 @@
                 <% end %>
               </td>
               <td class="text-muted">
-                <% if post.generated_at %>
-                  <%= time_ago_in_words(post.generated_at) %> ago
-                <% else %>
-                  -
-                <% end %>
+                <%= (post.display_date || post.created_at)&.strftime("%b %d, %Y") %>
               </td>
               <td>
                 <% if post.generation_status_generated? %>

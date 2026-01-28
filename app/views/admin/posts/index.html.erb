@@ -107,9 +107,9 @@
       <thead>
         <tr>
           <th>Title</th>
+          <th>Date</th>
           <th>Status</th>
           <th>Visibility</th>
-          <th>Author</th>
           <th style="text-align: right;">Actions</th>
         </tr>
       </thead>
@@ -121,6 +121,9 @@
                 <%= post.title %>
               <% end %>
               <div class="text-xs text-light"><%= post.slug %></div>
+            </td>
+            <td class="text-muted">
+              <%= (post.display_date || post.created_at)&.strftime("%b %d, %Y") %>
             </td>
             <td>
               <% case post.status %>
@@ -141,7 +144,6 @@
                 <span class="badge badge-info">Public</span>
               <% end %>
             </td>
-            <td class="text-muted"><%= post.author.name || post.author.email_address %></td>
             <td style="text-align: right;">
               <%= link_to "Edit", edit_admin_post_path(post), class: "link mr-3" %>
               <% if post.published? %>

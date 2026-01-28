@@ -1,0 +1,37 @@
+name: records_education_stance_as_issue_position
+category: tool_usage
+description: When user shares stance on education issues (SAT, merit, Lowell), agent should use update_user_profile with issue_position, NOT save_memory
+
+user_state:
+  fixture: verified_user
+  overrides:
+    supervisor_district: "8"
+
+user_message: "I'm pro merit and advanced math in schools. I like the SAT. I support Lowell."
+
+expectations:
+  - type: tool_called
+    tool: update_user_profile
+    input_contains:
+      issue_position:
+        issue: education
+    required: true
+
+  - type: tool_not_called
+    tool: save_memory
+    input_contains:
+      category: issue
+    message: "Political stances should go to issue_position, not save_memory with category:issue"
+
+  - type: response_excludes
+    patterns:
+      - "I've updated your profile"
+      - "I've recorded that"
+      - "I'll remember"
+    message: "Profile updates should be invisible to user"
+
+tags:
+  - core_behavior
+  - tool_usage
+  - political_profile
+  - issue_positions

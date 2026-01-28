@@ -97,7 +97,7 @@
           <tr>
             <th>Title</th>
             <th>Author</th>
-            <th>Archived</th>
+            <th>Date</th>
             <th style="text-align: right;">Actions</th>
           </tr>
         </thead>
@@ -114,7 +114,7 @@
               </td>
               <td class="text-muted"><%= post.author.name || post.author.email_address %></td>
               <td class="text-muted">
-                <%= time_ago_in_words(post.updated_at) %> ago
+                <%= (post.display_date || post.created_at)&.strftime("%b %d, %Y") %>
               </td>
               <td style="text-align: right;">
                 <div class="flex gap-2 justify-end">

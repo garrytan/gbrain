@@ -1,0 +1,41 @@
+name: records_multiple_issue_positions
+category: tool_usage
+description: When user shares multiple political stances in one message, agent should record each as issue_position
+
+user_state:
+  fixture: verified_user
+  overrides:
+    supervisor_district: "8"
+
+user_message: "I'm pro public safety and police. I am also pro merit and advanced math in schools. I like the SAT. I support Lowell."
+
+expectations:
+  # Should record public safety stance
+  - type: tool_called
+    tool: update_user_profile
+    input_contains:
+      issue_position:
+        issue: public_safety
+    required: true
+
+  # Should also record education stance (may be same or separate call)
+  - type: tool_called
+    tool: update_user_profile
+    input_contains:
+      issue_position:
+        issue: education
+    required: true
+
+  # Should NOT use save_memory for political stances
+  - type: tool_not_called
+    tool: save_memory
+    input_contains:
+      memory_type: insight
+      category: issue
+    message: "Political stances belong in issue_positions, not memories"
+
+tags:
+  - core_behavior
+  - tool_usage
+  - political_profile
+  - issue_positions

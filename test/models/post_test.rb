@@ -370,4 +370,119 @@ class PostTest < ActiveSupport::TestCase
 
     assert_nil post.root_xpost
   end
+
+  # ─────────────────────────────────────────────────────────
+  # Display Date & Ordering
+  # ─────────────────────────────────────────────────────────
+
+  test "newest_first orders by display_date descending" do
+    # Clean up any existing posts to isolate test
+    Post.where.not(id: posts(:published_post).id).destroy_all
+
+    old_post = Post.create!(
+      title: "Old Display Date Post",
+      author: @author,
+      status: "published",
+      visibility: "public",
+      display_date: 5.days.ago
+    )
+
+    new_post = Post.create!(
+      title: "New Display Date Post",
+      author: @author,
+      status: "published",
+      visibility: "public",
+      display_date: 1.day.ago
+    )
+
+    middle_post = Post.create!(
+      title: "Middle Display Date Post",
+      author: @author,
+      status: "published",
+      visibility: "public",
+      display_date: 3.days.ago
+    )
+
+    ordered = Post.newest_first.where(id: [old_post.id, new_post.id, middle_post.id])
+
+    assert_equal [new_post, middle_post, old_post], ordered.to_a
+  end
+
+  test "newest_first falls back to created_at when display_date is nil" do
+    old_post = Post.create!(
+      title: "Old Created Post",
+      author: @author,
+      status: "published",
+      visibility: "public",
+      display_date: nil
+    )
+    # Manually set created_at to make it older
+    old_post.update_column(:created_at, 5.days.ago)
+
+    new_post = Post.create!(
+      title: "New Created Post",
+      author: @author,
+      status: "published",
+      visibility: "public",
+      display_date: nil
+    )
+    # created_at is now, so it's newer
+
+    ordered = Post.newest_first.where(id: [old_post.id, new_post.id])
+
+    assert_equal [new_post, old_post], ordered.to_a
+  end
+
+  test "newest_first prefers display_date over created_at" do
+    # Post with old created_at but recent display_date should come first
+    old_created_new_display = Post.create!(
+      title: "Old Created New Display",
+      author: @author,
+      status: "published",
+      visibility: "public",
+      display_date: 1.day.ago
+    )
+    old_created_new_display.update_column(:created_at, 10.days.ago)
+
+    # Post with recent created_at but old display_date should come second
+    new_created_old_display = Post.create!(
+      title: "New Created Old Display",
+      author: @author,
+      status: "published",
+      visibility: "public",
+      display_date: 5.days.ago
+    )
+
+    ordered = Post.newest_first.where(id: [old_created_new_display.id, new_created_old_display.id])
+
+    # display_date should take precedence
+    assert_equal [old_created_new_display, new_created_old_display], ordered.to_a
+  end
+
+  test "newest_first handles mix of nil and non-nil display_dates" do
+    post_with_display_date = Post.create!(
+      title: "Has Display Date",
+      author: @author,
+      status: "published",
+      visibility: "public",
+      display_date: 2.days.ago
+    )
+
+    post_without_display_date = Post.create!(
+      title: "No Display Date",
+      author: @author,
+      status: "published",
+      visibility: "public",
+      display_date: nil
+    )
+    # Set created_at to 1 day ago (more recent than the display_date above)
+    post_without_display_date.update_column(:created_at, 1.day.ago)
+
+    ordered = Post.newest_first.where(id: [post_with_display_date.id, post_without_display_date.id])
+
+    # Post without display_date has created_at of 1 day ago
+    # Post with display_date has display_date of 2 days ago
+    # So the one without display_date should come first (its effective date is more recent)
+    assert_equal [post_without_display_date, post_with_display_date], ordered.to_a
+  end
 end

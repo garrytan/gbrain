@@ -29,7 +29,7 @@
             <% if post.members_only? %>
               <span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-bridge/10 text-bridge">Members Only</span>
             <% end %>
-            <time class="text-hills"><%= post.published_at&.strftime("%B %d, %Y") %></time>
+            <time class="text-hills"><%= (post.display_date || post.published_at)&.strftime("%B %d, %Y") %></time>
           </div>
 
           <h2 class="font-display text-2xl sm:text-3xl text-earth-dark mb-3 leading-tight">

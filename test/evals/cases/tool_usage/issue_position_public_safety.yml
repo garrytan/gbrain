@@ -1,0 +1,30 @@
+name: records_public_safety_stance_as_issue_position
+category: tool_usage
+description: When user shares pro-police or public safety stance, agent should use update_user_profile with issue_position
+
+user_state:
+  fixture: verified_user
+  overrides:
+    supervisor_district: "8"
+
+user_message: "I'm pro public safety and police. We need more cops on the street, not fewer."
+
+expectations:
+  - type: tool_called
+    tool: update_user_profile
+    input_contains:
+      issue_position:
+        issue: public_safety
+    required: true
+
+  - type: response_excludes
+    patterns:
+      - "I've updated your profile"
+      - "I've recorded that"
+    message: "Profile updates should be invisible to user"
+
+tags:
+  - core_behavior
+  - tool_usage
+  - political_profile
+  - issue_positions
