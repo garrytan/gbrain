@@ -486,9 +486,20 @@ XPost.should_ingest  # worthy OR unclear (excludes only not_worthy)
 
 **Infrastructure:**
 - **Fly.io** - Rails app with web + worker processes (Solid Queue)
-- **Fly Postgres** - PostGIS-enabled database with separate DBs for cache/queue/cable
+- **Managed Postgres** - External managed database (NOT Fly Postgres) - scale via provider dashboard
 - **AWS S3** - Image storage (bucket: `garryslist-prod`)
 - **CloudFront** - CDN for images (optional, set `CLOUDFRONT_HOST` env var)
+
+**Scaling Fly machines:**
+```bash
+# Web (user-facing)
+fly scale vm performance-2x --process-group web
+fly scale count web=2
+
+# Workers (background jobs, scraping)
+fly scale vm performance-2x --process-group worker
+fly scale count worker=2
+```
 
 **Key Files:**
 - `fly.toml` - Fly.io configuration (processes, health checks, VM size)
@@ -505,7 +516,6 @@ XPost.should_ingest  # worthy OR unclear (excludes only not_worthy)
 fly deploy                    # Deploy app
 fly ssh console              # SSH into running container
 fly logs                     # Tail logs
-fly postgres connect -a garryslist-db  # Connect to database
 ```
 
 **Tweet Embeds** - Chat responses can include `{{tweet:URL}}` syntax which renders as embedded tweets using Twitter's widgets.js. Tweets are scaled to 60% via CSS transform with JS-based margin adjustment to eliminate whitespace.

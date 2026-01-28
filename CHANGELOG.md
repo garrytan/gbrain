@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+#### Production Docker Image Missing ImageMagick
+- **Root cause**: MiniMagick requires `imagemagick` package but Dockerfile only had `libvips`
+- **Symptom**: 500 errors on any page displaying image variants (`post.featured_image.variant(:card)`)
+- **Fix**: Added `imagemagick` to base packages in Dockerfile
+
 #### Seed Import Missing Images
 - **Root cause**: Active Storage attachments (separate tables) weren't exported with seeds
 - **Post featured images**: Seeds now export `_featured_media_source_id` to map Post → ContentMedia after import
