@@ -36,6 +36,30 @@ fly scale count web=2         # Scale web processes
 fly scale vm shared-cpu-2x    # Upgrade VM size
 ```
 
+### Long-Running Tasks
+
+**WARNING:** `fly ssh console` drops connections on long tasks (deploys kill machines, proxy timeouts). Don't use it for tasks that take more than a few minutes.
+
+**Option 1: One-off machine** (recommended for batch jobs)
+```bash
+fly machine run . -c "bin/rails rag:rebuild" --vm-size shared-cpu-2x
+```
+
+**Option 2: tmux inside the machine**
+```bash
+fly ssh console
+tmux new -s mytask
+bin/rails rag:rebuild
+# Ctrl+B, D to detach
+# Reconnect later: fly ssh console, then tmux attach -t mytask
+```
+
+**Option 3: Background with nohup**
+```bash
+fly ssh console -C "nohup bin/rails rag:rebuild > /tmp/rag.log 2>&1 &"
+fly ssh console -C "tail -100 /tmp/rag.log"  # check progress
+```
+
 ## Cron Jobs (Solid Queue)
 
 Recurring tasks are defined in `config/recurring.yml` and managed by Solid Queue.
@@ -45,6 +69,16 @@ Recurring tasks are defined in `config/recurring.yml` and managed by Solid Queue
 | `XSyncAllJob` | Every hour at :00 | Sync all active X accounts |
 | `NewsCrawlJob` | Every 6 hours at :30 | Crawl news publication RSS feeds |
 | `SolidQueue::Job.clear_finished_in_batches` | Every hour at :12 | Clean up completed jobs |
+
+### Queue Monitoring
+
+```bash
+bin/rails queue:status         # One-time status check
+bin/rails queue:watch          # Live dashboard (refreshes every 3s)
+bin/rails queue:failures       # Detailed failure info
+bin/rails queue:retry_failed   # Retry all failed jobs
+bin/rails queue:clear_failed   # Clear failed jobs without retrying
+```
 
 ### X Sync Pipeline
 

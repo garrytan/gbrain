@@ -688,6 +688,7 @@ end
 - **Staged pipelines** - Break complex imports into stages (filter → import → enrich → crawl → bundle → export) that can run independently.
 - **Standalone tasks** - Each stage should have its own rake task for re-running without repeating earlier stages.
 - **Progress persistence** - Write progress to JSON files so crashed jobs can report what was completed.
+- **No inline progress with `\r`** - Never use carriage return (`print "\r..."`) for progress updates. Use regular `puts` so each line is visible and logs are readable.
 
 ### Testing
 - **Always verify tests pass** - When writing tests, you're not done until all tests pass. Run the tests and confirm they work.

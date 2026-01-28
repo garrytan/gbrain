@@ -23,18 +23,18 @@ namespace :rag do
     errors = 0
 
     sources_needing_embedding.find_each do |source|
-      print "\r  [#{processed + 1}/#{total}] #{source.title&.truncate(50) || source.source_url.truncate(50)}..."
+      puts "  [#{processed + 1}/#{total}] #{source.title&.truncate(50) || source.source_url&.truncate(50)}"
       begin
         ContentIngestionService.new(source).ingest
         processed += 1
       rescue => e
         errors += 1
-        puts "\n  ERROR on #{source.id}: #{e.message}"
+        puts "  ERROR on #{source.id}: #{e.message}"
       end
       sleep 0.05 # Light rate limiting
     end
 
-    puts "\n"
+    puts ""
     puts "=== Complete ==="
     puts "Sources processed: #{processed}"
     puts "Errors: #{errors}"
