@@ -40,6 +40,7 @@
 # SQLite databases
 /db/*.sqlite3
 
-# Large seed files (embeddings) - regenerate with ContentIngestionService
+# Seed JSON files - stored on S3, download with seeds:download
+/db/seeds/*.json
 /db/seeds/*/content_chunks.json
 /backups/
