@@ -1,6 +1,4 @@
 class Channel < ApplicationRecord
-  has_many :content_classifications, dependent: :destroy
-  has_many :content_sources, through: :content_classifications
   has_many :post_classifications, dependent: :destroy
   has_many :posts, through: :post_classifications
   has_many :user_channel_preferences, dependent: :destroy

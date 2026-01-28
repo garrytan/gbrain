@@ -5,7 +5,6 @@ class ContentBundle < ApplicationRecord
   belongs_to :root_content_source, class_name: "ContentSource"
   has_many :content_bundle_items, dependent: :destroy
   has_many :content_sources, through: :content_bundle_items
-  has_many :content_classifications, through: :root_content_source
   has_one :post
 
   enum :bundle_type, {

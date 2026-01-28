@@ -15,8 +15,6 @@ class ContentSource < ApplicationRecord
   has_many :content_bundle_items, dependent: :destroy
   has_many :content_bundles, through: :content_bundle_items
   has_many :content_media, class_name: "ContentMedia", dependent: :destroy
-  has_many :content_classifications, dependent: :destroy
-  has_many :channels, through: :content_classifications
   has_one_attached :archived_screenshot
 
   before_validation :canonicalize_url
@@ -61,7 +59,6 @@ class ContentSource < ApplicationRecord
   scope :tweets, -> { where(source_type: :tweet) }
   scope :classified, -> { where.not(classified_at: nil) }
   scope :unclassified, -> { where(classified_at: nil) }
-  scope :in_channel, ->(channel) { joins(:content_classifications).where(content_classifications: { channel: channel }) }
 
   def to_s
     title || source_url

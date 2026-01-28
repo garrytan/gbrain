@@ -127,18 +127,6 @@ namespace :seeds do
     ))
     puts "PostClassifications: #{post_classifications.count} → post_classifications.json"
 
-    # Export ContentClassifications
-    classifications = ContentClassification.all
-    File.write(seeds_dir.join("content_classifications.json"), JSON.pretty_generate(
-      classifications.map do |c|
-        attrs = c.attributes.except("id")
-        attrs["_content_source_url"] = c.content_source&.source_url
-        attrs["_channel_name"] = c.channel&.name
-        attrs
-      end
-    ))
-    puts "ContentClassifications: #{classifications.count} → content_classifications.json"
-
     puts ""
     puts "Export complete!"
     puts "Files in: #{seeds_dir}"
@@ -384,29 +372,6 @@ namespace :seeds do
         created += 1
       end
       puts "Posts: #{created} new, #{existing_count} existing"
-    end
-
-    # Import ContentClassifications (skip existing)
-    existing_cc = ContentClassification.pluck(:content_source_id, :channel_id).to_set
-    if File.exist?(seeds_dir.join("content_classifications.json"))
-      data = JSON.parse(File.read(seeds_dir.join("content_classifications.json")))
-      existing_count = existing_cc.count
-      created = 0
-      data.each do |attrs|
-        source_url = attrs.delete("_content_source_url")
-        channel_name = attrs.delete("_channel_name")
-        source_id = source_map[source_url]
-        channel_id = channel_map[channel_name]
-        next unless source_id && channel_id
-        next if existing_cc.include?([source_id, channel_id])
-
-        ContentClassification.create!(attrs.except("content_source_id", "channel_id").merge(
-          content_source_id: source_id,
-          channel_id: channel_id
-        ))
-        created += 1
-      end
-      puts "ContentClassifications: #{created} new, #{existing_count} existing"
     end
 
     # Import PostClassifications (skip existing)

@@ -67,8 +67,6 @@ class Post < ApplicationRecord
   # Feed-eligible: only published posts (not archived or rejected)
   scope :feed_eligible, -> { published }
 
-  # Inherit classifications from ContentBundle when Post is created from a bundle
-  after_create :inherit_classifications, if: :content_bundle
   after_create_commit :classify_if_manual, unless: :content_bundle
 
   # Auto-create permaslug from title if none exists
@@ -273,18 +271,6 @@ class Post < ApplicationRecord
     BlogPostRagService.new(self, cached_slug: @cached_slug_for_rag).remove
   rescue => e
     Rails.logger.error("Post#remove_from_rag failed: #{e.message}")
-  end
-
-  def inherit_classifications
-    return unless content_bundle&.root_content_source
-
-    content_bundle.root_content_source.content_classifications.each do |cc|
-      post_classifications.create!(
-        channel: cc.channel,
-        confidence: cc.confidence,
-        inherited: true
-      )
-    end
   end
 
   def classify_if_manual

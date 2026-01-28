@@ -240,7 +240,7 @@ bin/rails seeds:stats
 - ContentMedia (with s3_key, extracted_text, visual_description)
 - Channels, ContentBundles, ContentBundleItems
 - TweetLinks (tweet → article relationships)
-- Posts, PostClassifications, ContentClassifications
+- Posts, PostClassifications
 
 **What's NOT exported (regenerate after import):**
 - ContentChunks (embeddings) - regenerate with `bin/rails rag:rebuild`

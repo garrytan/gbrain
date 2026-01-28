@@ -22,7 +22,6 @@ Garry's List is a 501(c)(4) civic engagement platform for the Bay Area and Calif
 - `XAccount` - Tracked X/Twitter accounts with organization links
 - `TweetLink` - Tweet→article relationships with sentiment analysis
 - `Channel` - Content classification ontology (types: issue, race, proposition, politician)
-- `ContentClassification` - Maps ContentSource → Channel with confidence and method
 - `PostClassification` - Maps Post → Channel (inherited from bundles or manual)
 
 ### Key Controllers

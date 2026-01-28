@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_01_27_183948) do
+ActiveRecord::Schema[8.1].define(version: 2026_01_28_033545) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -235,20 +235,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_27_183948) do
     t.datetime "updated_at", null: false
     t.index ["content_source_id"], name: "index_content_chunks_on_content_source_id"
     t.index ["embedding"], name: "index_content_chunks_on_embedding", opclass: :vector_cosine_ops, using: :hnsw
-  end
-
-  create_table "content_classifications", force: :cascade do |t|
-    t.bigint "channel_id", null: false
-    t.string "classification_source", null: false
-    t.float "confidence", default: 1.0, null: false
-    t.bigint "content_source_id", null: false
-    t.datetime "created_at", null: false
-    t.text "reasoning"
-    t.datetime "updated_at", null: false
-    t.index ["channel_id"], name: "index_content_classifications_on_channel_id"
-    t.index ["classification_source"], name: "index_content_classifications_on_classification_source"
-    t.index ["content_source_id", "channel_id"], name: "idx_content_class_unique", unique: true
-    t.index ["content_source_id"], name: "index_content_classifications_on_content_source_id"
   end
 
   create_table "content_media", force: :cascade do |t|
@@ -820,8 +806,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_27_183948) do
   add_foreign_key "content_bundle_items", "content_sources"
   add_foreign_key "content_bundles", "content_sources", column: "root_content_source_id"
   add_foreign_key "content_chunks", "content_sources"
-  add_foreign_key "content_classifications", "channels"
-  add_foreign_key "content_classifications", "content_sources"
   add_foreign_key "content_media", "content_media", column: "duplicate_of_id"
   add_foreign_key "content_media", "content_media", column: "thumbnail_id"
   add_foreign_key "content_media", "content_sources"

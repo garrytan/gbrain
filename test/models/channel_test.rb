@@ -104,16 +104,6 @@ class ChannelTest < ActiveSupport::TestCase
     assert_not @sf_mayor.politician?
   end
 
-  # Associations
-  test "has many content_classifications" do
-    assert_respond_to @housing, :content_classifications
-  end
-
-  test "has many content_sources through content_classifications" do
-    assert_respond_to @housing, :content_sources
-    assert @housing.content_sources.count >= 1
-  end
-
   # Metadata
   test "race channels have election metadata" do
     assert_equal "2024-11-05", @sf_mayor.metadata["election_date"]
