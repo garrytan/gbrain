@@ -45,7 +45,7 @@ primary_region = 'sjc'
     protocol = 'http'
 
 [[vm]]
-  memory = '1gb'
-  cpu_kind = 'shared'
-  cpus = 1
+  memory = '4gb'
+  cpu_kind = 'performance'
+  cpus = 2
   processes = ['web', 'worker']
