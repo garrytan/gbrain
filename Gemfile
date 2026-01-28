@@ -85,3 +85,7 @@ end
 gem "redcarpet"
 gem "csv"
 gem 'aws-sdk-s3'
+
+# Error tracking
+gem "sentry-ruby"
+gem "sentry-rails"
