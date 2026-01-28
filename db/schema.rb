@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_01_28_033545) do
+ActiveRecord::Schema[8.1].define(version: 2026_01_28_034917) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -374,26 +374,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_28_033545) do
     t.datetime "updated_at", null: false
     t.index ["jurisdiction_id", "date", "election_type"], name: "index_elections_on_jurisdiction_id_and_date_and_election_type", unique: true, where: "(jurisdiction_id IS NOT NULL)"
     t.index ["jurisdiction_id"], name: "index_elections_on_jurisdiction_id"
-  end
-
-  create_table "focus_areas", force: :cascade do |t|
-    t.boolean "active", default: true, null: false
-    t.datetime "created_at", null: false
-    t.text "description"
-    t.integer "display_order", default: 0, null: false
-    t.string "name", null: false
-    t.datetime "updated_at", null: false
-    t.index ["display_order"], name: "index_focus_areas_on_display_order"
-  end
-
-  create_table "focus_districts", force: :cascade do |t|
-    t.boolean "active", default: true, null: false
-    t.datetime "created_at", null: false
-    t.text "description"
-    t.integer "display_order", default: 0, null: false
-    t.string "name", null: false
-    t.datetime "updated_at", null: false
-    t.index ["display_order"], name: "index_focus_districts_on_display_order"
   end
 
   create_table "incumbents", force: :cascade do |t|

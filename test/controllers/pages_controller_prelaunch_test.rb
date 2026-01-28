@@ -17,7 +17,7 @@ class PagesControllerPrelaunchTest < ActionDispatch::IntegrationTest
   test "terms page is accessible" do
     get terms_path
     assert_response :success
-    assert_select "h1", /Terms of Service/
+    assert_select "h1", /Terms and Conditions of Use/
   end
 
   test "terms page contains required content" do
@@ -37,7 +37,7 @@ class PagesControllerPrelaunchTest < ActionDispatch::IntegrationTest
   test "privacy page contains required content" do
     get privacy_path
     assert_response :success
-    assert_match "CCPA", response.body
+    assert_match "California", response.body
     assert_match "info@garryslist.org", response.body
   end
 

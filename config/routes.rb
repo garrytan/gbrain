@@ -90,8 +90,6 @@ Rails.application.routes.draw do
       end
     end
     resources :team_members
-    resources :focus_areas
-    resources :focus_districts
     resources :content_sources, only: %i[index show destroy] do
       collection do
         post :sync_blog_posts
