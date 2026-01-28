@@ -26,10 +26,32 @@ bin/rails seeds:download
 bin/rails seeds:import
 bin/rails rag:rebuild  # Requires OPENAI_API_KEY
 
-# Start server
-bin/rails tailwindcss:build
-bin/rails server
+# Start server (pick one)
+bin/dev                # Recommended: runs web + css + worker via foreman
+bin/rails server       # Web only (no background jobs)
 ```
+
+## Local Development
+
+The app uses Solid Queue for background jobs. To run the full stack locally:
+
+```bash
+bin/dev   # Runs all processes from Procfile.dev
+```
+
+This starts:
+- **web**: Rails server on port 3000
+- **css**: Tailwind CSS watcher
+- **worker**: Solid Queue worker for background jobs
+
+Or run processes separately:
+```bash
+bin/rails server              # Web server
+bin/rails tailwindcss:watch   # CSS watcher
+bin/rails solid_queue:start   # Background worker
+```
+
+**Note:** Without the worker running, background jobs (X sync, post generation, etc.) won't process.
 
 ## Default Admin
 

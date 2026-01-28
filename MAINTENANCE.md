@@ -33,8 +33,30 @@ Required secrets:
 ```bash
 fly scale show                # Current scale
 fly scale count web=2         # Scale web processes
-fly scale vm shared-cpu-2x    # Upgrade VM size
+fly scale vm performance-2x --process-group worker  # Upgrade worker VM
 ```
+
+### Worker Concurrency
+
+Solid Queue workers are configured in `config/queue.yml`:
+- **processes**: Set by `JOB_CONCURRENCY` env var (default: 1)
+- **threads**: 3 per process
+
+Total concurrent jobs = processes × threads
+
+```bash
+# Increase worker concurrency
+fly secrets set JOB_CONCURRENCY=2   # 2 processes × 3 threads = 6 jobs
+```
+
+Recommended settings by machine type:
+| Machine | JOB_CONCURRENCY | Concurrent Jobs |
+|---------|-----------------|-----------------|
+| performance-1x (1 CPU) | 1 | 3 |
+| performance-2x (2 CPU) | 2 | 6 |
+| performance-4x (4 CPU) | 4 | 12 |
+
+For full setup info: `bin/rails fly:setup`
 
 ### Long-Running Tasks
 
