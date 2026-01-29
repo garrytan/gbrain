@@ -60,6 +60,14 @@ Tracked tasks and future work for Garry's List.
 
 ## Future Work
 
+### Photo & Image Selection Intelligence
+- [ ] **Affinity-aware image selection** - When selecting featured images and inline media, consider the affinity scores of sources. Pick flattering photos of people/orgs with high affinity scores (allies). Pick unflattering photos of people/orgs with negative affinity (opponents). Don't use logos or promotional images from opposition groups unless dunking on them. Consider:
+  - Source affinity score (-100 to +100)
+  - Organization affinity (is this a friendly or hostile org?)
+  - Visual context (protest signs, facial expressions, setting)
+  - Image origin (don't promote opponent branding/logos)
+  - Editorial intent (does this image support or undermine our thesis?)
+
 ### Personalized Feed
 - [ ] **User interest matching** - Learn user's political interests from chat interactions
 - [ ] **Feed ranking algorithm** - Rank posts by relevance to user's interests + location
