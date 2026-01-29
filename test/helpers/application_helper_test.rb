@@ -445,4 +445,50 @@ class ApplicationHelperTest < ActionView::TestCase
   ensure
     source&.destroy
   end
+
+  # Compact tweet embed tests (hides media cards)
+  test "markdown_with_embeds parses tweet without mode (default)" do
+    result = markdown_with_embeds("Here: {{tweet:https://x.com/user/status/123456789}}")
+
+    assert_includes result, "twitter-tweet"
+    refute_includes result, "data-cards"  # No cards attribute = default behavior
+  end
+
+  test "markdown_with_embeds parses tweet with compact mode" do
+    result = markdown_with_embeds("Here: {{tweet:https://x.com/user/status/123456789|compact}}")
+
+    assert_includes result, "twitter-tweet"
+    assert_includes result, 'data-cards="hidden"'  # Hides media cards
+  end
+
+  test "markdown_with_embeds handles multiple tweets with mixed modes" do
+    text = <<~TEXT
+      Default mode:
+      {{tweet:https://x.com/user/status/111}}
+
+      Compact mode:
+      {{tweet:https://x.com/user/status/222|compact}}
+    TEXT
+
+    result = markdown_with_embeds(text)
+
+    # Should have two twitter embeds
+    assert_equal 2, result.scan("twitter-tweet").count
+    # Only one should have data-cards hidden
+    assert_equal 1, result.scan('data-cards="hidden"').count
+  end
+
+  test "render_tweet_embed_with_fallback supports compact mode" do
+    result = render_tweet_embed_with_fallback("https://twitter.com/user/status/123", compact: true)
+
+    assert_includes result, "twitter-tweet"
+    assert_includes result, 'data-cards="hidden"'
+  end
+
+  test "render_tweet_embed_with_fallback default mode does not hide cards" do
+    result = render_tweet_embed_with_fallback("https://twitter.com/user/status/123", compact: false)
+
+    assert_includes result, "twitter-tweet"
+    refute_includes result, "data-cards"
+  end
 end

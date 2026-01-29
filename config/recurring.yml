@@ -17,11 +17,11 @@ production:
   # X account sync - sync all tracked X accounts every hour
   x_sync_hourly:
     class: XSyncAllJob
-    queue: default
+    queue: low
     schedule: every hour at minute 0
 
   # News publication crawl - crawl news sites every 6 hours
   news_crawl:
     class: NewsCrawlJob
-    queue: default
+    queue: low
     schedule: every 6 hours at minute 30

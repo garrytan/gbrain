@@ -1,0 +1,21 @@
+<%# Spinner shown during async regeneration/reingest %>
+<%# Pass locals: post, label (e.g. "Regenerating" or "Reingesting") %>
+
+<div data-controller="poll-generation"
+     data-poll-generation-url-value="<%= generation_status_admin_post_path(post) %>"
+     data-poll-generation-post-url-value="<%= post_path(post) %>"
+     class="flex items-center gap-3">
+  <svg style="width: 16px; height: 16px; animation: spin 1s linear infinite;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+    <path d="M12 2v4m0 12v4m-7.07-3.93l2.83-2.83m8.48-8.48l2.83-2.83M2 12h4m12 0h4M4.93 4.93l2.83 2.83m8.48 8.48l2.83 2.83"/>
+  </svg>
+  <span style="font-size: 13px;">
+    <%= label %>... <span data-elapsed style="opacity: 0.7;">0s</span>
+  </span>
+</div>
+
+<style>
+  @keyframes spin {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+  }
+</style>

@@ -49,6 +49,7 @@ class PostRegenerationServiceTest < ActiveSupport::TestCase
       # Research phase - detect by tool names
       if tool_names.include?("search_knowledge") || tool_names.include?("complete_research")
         # Return complete_research tool call to finish research phase
+        # Note: outline is now REQUIRED - skip_outline is no longer supported
         {
           content: "",
           tool_use: [
@@ -59,8 +60,12 @@ class PostRegenerationServiceTest < ActiveSupport::TestCase
                 prior_takes: [{ topic: "housing", position: "pro-housing" }],
                 related_context: [{ topic: "CA policy", summary: "relevant context" }],
                 key_facts: ["fact 1", "fact 2"],
-                skip_outline: true,
-                skip_outline_reason: "Simple content for test"
+                outline: {
+                  hook: "Test hook for simple content",
+                  sections: [{ header: "Main Point", theme: "housing", key_points: ["Key fact 1", "Key fact 2"] }],
+                  closing: "Standard closing",
+                  cta_recommendation: "share"
+                }
               }
             }
           ]
@@ -151,7 +156,9 @@ class PostRegenerationServiceTest < ActiveSupport::TestCase
     assert_equal 1, @post.research_context["prior_takes"].length
     assert_equal "housing", @post.research_context["prior_takes"].first["topic"]
     assert_equal 2, @post.research_context["key_facts"].length
-    assert_equal true, @post.research_context["skip_outline"]
+    # Note: skip_outline is no longer supported - all posts get outlines
+    assert_not_nil @post.outline, "Should save outline"
+    assert_equal "Test hook for simple content", @post.outline["hook"]
   end
 
   test "regenerate! updates post content" do

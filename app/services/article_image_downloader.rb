@@ -18,7 +18,7 @@ class ArticleImageDownloader
     cleanup_kill_file
     setup_batch_logging(log_file: @log_file)
 
-    articles = ContentSource.where(source_type: :news)
+    articles = ContentSource.where(source_type: :article)
       .where.not(id: ContentMedia.select(:content_source_id))
 
     total = articles.count

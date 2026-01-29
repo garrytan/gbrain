@@ -128,7 +128,7 @@ namespace :x do
         end
       rescue => e
         log.call "  → ERROR: #{e.class}: #{e.message}"
-        log.call "    #{e.backtrace.first(3).join("\n    ")}"
+        log.call "    #{e.backtrace.first(20).join("\n    ")}"
       end
 
       log.call ""
@@ -142,6 +142,49 @@ namespace :x do
     end
 
     { ingested: to_ingest_count, inline_stats: inline_stats }
+  end
+
+  # Stage 3 (concurrent): Fan out to TweetIngestionJob per conversation
+  def self.run_ingest_concurrent(account:, since_date:, until_date:, log:)
+    to_ingest = XPost.should_ingest
+      .where(content_bundle_id: nil)
+      .where(x_account: account)
+      .where("tweeted_at >= ?", since_date.beginning_of_day)
+      .where("tweeted_at <= ?", until_date.end_of_day)
+      .recent_first
+
+    to_ingest_count = to_ingest.count
+
+    if to_ingest_count == 0
+      log.call "No tweets to ingest"
+      return { queued: 0 }
+    end
+
+    log.call "#{to_ingest_count} tweets to ingest - grouping by conversation_id..."
+
+    # Group by conversation_id
+    conversations = to_ingest.group_by(&:conversation_id)
+    no_conv = conversations.delete(nil) || []
+    job_count = 0
+
+    conversations.each do |conv_id, xposts|
+      tweet_ids = xposts.map(&:tweet_id)
+      TweetIngestionJob.perform_later(account.id, conv_id, tweet_ids)
+      job_count += 1
+      log.call "  Queued conversation #{conv_id}: #{tweet_ids.count} tweets"
+    end
+
+    # Each orphan tweet gets its own job
+    no_conv.each do |xpost|
+      TweetIngestionJob.perform_later(account.id, "single_#{xpost.tweet_id}", [xpost.tweet_id])
+      job_count += 1
+    end
+
+    log.call ""
+    log.call "Fan-out complete: #{job_count} jobs queued for #{to_ingest_count} tweets"
+    log.call "Monitor with: bin/rails runner 'puts SolidQueue::Job.where(queue_name: :low).count'"
+
+    { queued: job_count }
   end
 
   # Stage 3.5: Video transcription
@@ -241,7 +284,7 @@ namespace :x do
       rescue => e
         stats[:errors] += 1
         log.call "  → ERROR: #{e.class}: #{e.message}"
-        log.call "    #{e.backtrace.first(3).join("\n    ")}"
+        log.call "    #{e.backtrace.first(20).join("\n    ")}"
       end
     end
 
@@ -266,6 +309,7 @@ namespace :x do
   #                           Only affects tweets >= since_date (preserves archive)
   #   skip_transcribe=true  - Skip stage 3.5 (video transcription)
   #   inline_generate=true  - Generate posts inline after each bundle (skips Stage 4)
+  #   sequential=true       - Run Stage 3 sequentially with full logging (default is concurrent)
   #
   # Examples:
   #   bin/rails "x:debug[2026-01-01]"                           # Full pipeline Jan 1 to today
@@ -274,6 +318,7 @@ namespace :x do
   #   full_reingest=true bin/rails "x:debug[2026-01-01]"       # Delete & re-ingest from date
   #   skip_transcribe=true bin/rails "x:debug[2026-01-01]"     # Skip video transcription
   #   inline_generate=true bin/rails "x:debug[2026-01-01]"     # Generate posts immediately
+  #   sequential=true bin/rails "x:debug[2026-01-01]"          # Sequential ingestion with full logging
   # ============================================================
 
   desc "DEBUG: Full pipeline with verbose logging"
@@ -284,6 +329,8 @@ namespace :x do
     full_reingest = ENV["full_reingest"] == "true" || ENV["FULL_REINGEST"] == "true"
     skip_transcribe = ENV["skip_transcribe"] == "true" || ENV["SKIP_TRANSCRIBE"] == "true"
     inline_generate = ENV["inline_generate"] == "true" || ENV["INLINE_GENERATE"] == "true"
+    sequential = ENV["sequential"] == "true" || ENV["SEQUENTIAL"] == "true"
+    concurrent = !sequential
     account = XAccount.find_by!(username: "garrytan")
 
     # Log ALL output (including service puts) to file AND stdout
@@ -368,6 +415,7 @@ namespace :x do
     log.call "Full reingest: #{full_reingest}"
     log.call "Skip transcribe: #{skip_transcribe}"
     log.call "Inline generate: #{inline_generate}"
+    log.call "Mode: #{concurrent ? 'concurrent (default)' : 'sequential'}"
     log.call "Processing: NEWEST FIRST"
     log.call ""
     log.call "To stop gracefully: touch tmp/.kill or tmp/.kill.x_debug"
@@ -529,52 +577,12 @@ namespace :x do
       if pending_count == 0
         log.call "No tweets to classify"
       else
-        log.call "Classifying #{pending_count} tweets (15 per batch)..."
+        log.call "Classifying #{pending_count} tweets into channels (15 per batch)..."
         log.call "Estimated batches: #{(pending_count / 15.0).ceil}"
         log.call ""
 
-        classifier = XPostClassifierService.new(verbose: false)
-        batch_num = 0
-        classify_stats = { worthy: 0, not_worthy: 0, unclear: 0 }
-
-        pending.find_in_batches(batch_size: 15) do |batch|
-          batch_num += 1
-          log.call "Batch #{batch_num}: classifying #{batch.size} tweets..."
-
-          results = classifier.send(:classify_batch, batch)
-
-          batch.each_with_index do |xpost, i|
-            result = results[i] || { is_worthy: false, category: "error", reasoning: "Parse error" }
-
-            xpost.update!(
-              garrylist_worthy: result[:is_worthy],
-              classification_confidence: result[:confidence],
-              classification_category: result[:category],
-              classification_reasoning: result[:reasoning],
-              classified_at: Time.current
-            )
-
-            # 3-state logging
-            status = case result[:is_worthy]
-            when true then "WORTHY"
-            when false then "skip"
-            else "UNCLEAR"
-            end
-            case result[:is_worthy]
-            when true then classify_stats[:worthy] += 1
-            when false then classify_stats[:not_worthy] += 1
-            else classify_stats[:unclear] += 1
-            end
-
-            tweet_preview = xpost.text.gsub(/\s+/, " ").truncate(40)
-            log.call "  [#{status}] (#{result[:category]}) #{tweet_preview}"
-          end
-
-          done = classify_stats[:worthy] + classify_stats[:not_worthy] + classify_stats[:unclear]
-          pct = (done.to_f / pending_count * 100).round(1)
-          log.call "  Progress: #{done}/#{pending_count} (#{pct}%) - #{classify_stats[:worthy]} worthy, #{classify_stats[:unclear]} unclear"
-          log.call ""
-        end
+        classifier = XPostClassifierService.new(verbose: true)
+        classify_stats = classifier.classify_pending
 
         log.call "Stage 2 complete: #{classify_stats[:worthy]} worthy, #{classify_stats[:unclear]} unclear, #{classify_stats[:not_worthy]} not worthy"
       end
@@ -612,34 +620,52 @@ namespace :x do
     log.call "STAGE 3: INGEST WORTHY + UNCLEAR TWEETS"
     log.call "-" * 50
 
-    run_ingest(account: account, since_date: since_date, until_date: until_date, log: log, inline_generate: inline_generate)
+    if concurrent
+      log.call "CONCURRENT MODE: Fanning out to TweetIngestionJob per conversation"
+      log.call ""
+      run_ingest_concurrent(account: account, since_date: since_date, until_date: until_date, log: log)
+    else
+      run_ingest(account: account, since_date: since_date, until_date: until_date, log: log, inline_generate: inline_generate)
+    end
 
     # ============================================================
     # STAGE 3.5: Video Transcription (Whisper API)
     # ============================================================
-    unless skip_transcribe
+    if concurrent
+      log.call ""
+      log.call "STAGE 3.5: HANDLED BY WORKERS (transcription runs inside TweetIngestionJob)"
+      log.call "-" * 50
+    elsif skip_transcribe
+      log.call ""
+      log.call "STAGE 3.5: SKIPPED (skip_transcribe=true)"
+      log.call "-" * 50
+      log.call "#{ContentMedia.needs_transcript.count} videos pending transcription"
+    else
       log.call ""
       log.call "STAGE 3.5: VIDEO TRANSCRIPTION"
       log.call "-" * 50
 
       stats = run_transcribe(since_date: since_date, until_date: until_date, log: log)
       log.call "Stage 3.5 complete: #{stats[:processed]} transcribed, #{stats[:skipped]} skipped, #{stats[:errors]} errors" if stats[:processed] > 0
-    else
-      log.call ""
-      log.call "STAGE 3.5: SKIPPED (skip_transcribe=true)"
-      log.call "-" * 50
-      log.call "#{ContentMedia.needs_transcript.count} videos pending transcription"
     end
 
     # ============================================================
     # STAGE 4: Generate posts from bundles
     # (When inline_generate=true, this catches any bundles that weren't processed inline)
     # ============================================================
-    log.call ""
-    log.call "STAGE 4: GENERATE POSTS#{inline_generate ? ' (catching up on remaining bundles)' : ''}"
-    log.call "-" * 50
+    if concurrent
+      log.call ""
+      log.call "STAGE 4: SKIPPED (concurrent mode - TweetIngestionJob queues EvaluatePostWorthinessJob automatically)"
+      log.call "-" * 50
+      log.call "Posts will be generated by workers as bundles complete."
+      log.call "Run manually if needed: rake posts:backfill"
+    else
+      log.call ""
+      log.call "STAGE 4: GENERATE POSTS#{inline_generate ? ' (catching up on remaining bundles)' : ''}"
+      log.call "-" * 50
 
-    run_generate(since_date: since_date, until_date: until_date, log: log)
+      run_generate(since_date: since_date, until_date: until_date, log: log)
+    end
 
     # ============================================================
     # SUMMARY
@@ -663,6 +689,7 @@ namespace :x do
     log.call "Done. Log saved to: #{log_file}"
 
     rescue => e
+      Sentry.capture_exception(e)
       log.call ""
       log.call "!" * 70
       log.call "FATAL ERROR: #{e.class}: #{e.message}"
@@ -848,7 +875,7 @@ namespace :x do
       rescue => e
         stats[:errors] += 1
         log.call "  → ERROR: #{e.class}: #{e.message}"
-        log.call "    #{e.backtrace.first(3).join("\n    ")}"
+        log.call "    #{e.backtrace.first(20).join("\n    ")}"
       end
     end
 
@@ -856,9 +883,10 @@ namespace :x do
     log.call "Done! Worthy: #{stats[:worthy]}, Not worthy: #{stats[:not_worthy]}, Errors: #{stats[:errors]}"
 
     rescue => e
+      Sentry.capture_exception(e)
       log.call ""
       log.call "FATAL ERROR: #{e.class}: #{e.message}"
-      log.call e.backtrace.first(10).join("\n")
+      log.call e.backtrace.first(20).join("\n")
       raise
     ensure
       file.close

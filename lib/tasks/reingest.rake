@@ -66,7 +66,7 @@ namespace :reingest do
       rescue => e
         stats[:errors] += 1
         log "  ERROR: #{e.message}"
-        Rails.logger.error "[Reingest] Bundle #{bundle.id}: #{e.message}\n#{e.backtrace.first(3).join("\n")}"
+        Rails.logger.error "[Reingest] Bundle #{bundle.id}: #{e.message}\n#{e.backtrace.join("\n")}"
       end
 
       log ""

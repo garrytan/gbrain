@@ -1,5 +1,5 @@
 class Admin::PostsController < Admin::BaseController
-  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :regenerate, :reingest, :set_featured_image, :add_permaslug, :set_primary_permaslug, :destroy_permaslug]
+  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :regenerate, :reingest, :generation_status, :set_featured_image, :add_permaslug, :set_primary_permaslug, :destroy_permaslug]
 
   def index
     posts = Post.newest_first.includes(:author)
@@ -20,6 +20,22 @@ class Admin::PostsController < Admin::BaseController
 
   def rejected
     @posts = Post.rejected.newest_first.includes(:author, :content_bundle)
+  end
+
+  def sync_garry
+    @garry = XAccount.garry_account
+    if @garry
+      XIngestionJob.perform_later(@garry.id)
+      respond_to do |format|
+        format.turbo_stream
+        format.html { redirect_back fallback_location: pending_admin_posts_path, notice: "Sync started for @garrytan" }
+      end
+    else
+      respond_to do |format|
+        format.turbo_stream { render turbo_stream: turbo_stream.update("sync-garry-container", "<span class='text-red-600 text-sm'>Garry's X account not found</span>") }
+        format.html { redirect_back fallback_location: pending_admin_posts_path, alert: "Garry's X account not found" }
+      end
+    end
   end
 
   def show
@@ -96,11 +112,13 @@ class Admin::PostsController < Admin::BaseController
       return
     end
 
-    @post.regenerate!
-    redirect_to edit_admin_post_path(@post), notice: "Post regenerated successfully"
-  rescue => e
-    Rails.logger.error("[Regenerate] Error: #{e.message}")
-    redirect_to edit_admin_post_path(@post), alert: "Regeneration failed: #{e.message.truncate(100)}"
+    @post.update!(generation_status: :generating)
+    PostRegenerationJob.perform_later(@post.id)
+
+    respond_to do |format|
+      format.turbo_stream
+      format.html { redirect_to edit_admin_post_path(@post), notice: "Regeneration started..." }
+    end
   end
 
   def reingest
@@ -109,16 +127,20 @@ class Admin::PostsController < Admin::BaseController
       return
     end
 
-    result = @post.reingest!(verbose: true)
+    @post.update!(generation_status: :reingesting, status: :draft)
+    PostReingestJob.perform_later(@post.id)
 
-    if result[:success]
-      redirect_to edit_admin_post_path(@post), notice: "Content reingested and post regenerated successfully"
-    else
-      redirect_to edit_admin_post_path(@post), alert: "Reingest failed: #{result[:error]}"
+    respond_to do |format|
+      format.turbo_stream
+      format.html { redirect_to edit_admin_post_path(@post), notice: "Reingest started..." }
     end
-  rescue => e
-    Rails.logger.error("[Reingest] Error: #{e.message}\n#{e.backtrace.first(5).join("\n")}")
-    redirect_to edit_admin_post_path(@post), alert: "Reingest failed: #{e.message.truncate(100)}"
+  end
+
+  def generation_status
+    render json: {
+      status: @post.generation_status,
+      updated_at: @post.updated_at.iso8601
+    }
   end
 
   def set_featured_image

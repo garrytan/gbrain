@@ -350,10 +350,10 @@ class PostTest < ActiveSupport::TestCase
   end
 
   test "root_xpost returns nil for non-tweet bundles" do
-    # Create a news-based bundle
+    # Create an article-based bundle
     source = ContentSource.create!(
       source_url: "https://example.com/news-#{SecureRandom.hex(8)}",
-      source_type: "news",
+      source_type: "article",
       title: "Test Article",
       raw_content: "Test content"
     )
@@ -484,5 +484,105 @@ class PostTest < ActiveSupport::TestCase
     # Post with display_date has display_date of 2 days ago
     # So the one without display_date should come first (its effective date is more recent)
     assert_equal [post_without_display_date, post_with_display_date], ordered.to_a
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Read Time Minutes
+  # ─────────────────────────────────────────────────────────
+
+  test "read_time_minutes returns stored value from structured_content" do
+    post = Post.create!(
+      title: "Read Time Test",
+      author: @author,
+      status: "draft",
+      visibility: "public",
+      structured_content: { "read_time_minutes" => 5 }
+    )
+
+    assert_equal 5, post.read_time_minutes
+  end
+
+  test "read_time_minutes calculates from body when not stored" do
+    # 400 words at 200 wpm = 2 minutes
+    body_text = "word " * 400
+    post = Post.create!(
+      title: "Calculated Read Time",
+      author: @author,
+      status: "draft",
+      visibility: "public",
+      structured_content: { "body" => body_text }
+    )
+
+    assert_equal 2, post.read_time_minutes
+  end
+
+  test "read_time_minutes returns minimum 1 minute for short content" do
+    # 50 words at 200 wpm = 0.25 minutes, should round up to 1
+    body_text = "word " * 50
+    post = Post.create!(
+      title: "Short Content",
+      author: @author,
+      status: "draft",
+      visibility: "public",
+      structured_content: { "body" => body_text }
+    )
+
+    assert_equal 1, post.read_time_minutes
+  end
+
+  test "read_time_minutes returns nil for posts without body" do
+    post = Post.create!(
+      title: "No Body Post",
+      author: @author,
+      status: "draft",
+      visibility: "public",
+      structured_content: {}
+    )
+
+    assert_nil post.read_time_minutes
+  end
+
+  test "read_time_minutes prefers stored value over calculation" do
+    # 400 words would calculate to 2 minutes, but stored value is 7
+    body_text = "word " * 400
+    post = Post.create!(
+      title: "Stored Preferred",
+      author: @author,
+      status: "draft",
+      visibility: "public",
+      structured_content: { "body" => body_text, "read_time_minutes" => 7 }
+    )
+
+    assert_equal 7, post.read_time_minutes
+  end
+
+  test "read_time_minutes rounds up to nearest minute" do
+    # 250 words at 200 wpm = 1.25 minutes, should round up to 2
+    body_text = "word " * 250
+    post = Post.create!(
+      title: "Round Up Test",
+      author: @author,
+      status: "draft",
+      visibility: "public",
+      structured_content: { "body" => body_text }
+    )
+
+    assert_equal 2, post.read_time_minutes
+  end
+
+  test "read_time_minutes falls back to content for manual posts" do
+    # Manual posts have content (ActionText) instead of structured_content body
+    # 400 words at 200 wpm = 2 minutes
+    content_text = "word " * 400
+    post = Post.create!(
+      title: "Manual Post",
+      author: @author,
+      status: "draft",
+      visibility: "public",
+      content: content_text,
+      structured_content: {}  # No body in structured_content
+    )
+
+    assert_equal 2, post.read_time_minutes
   end
 end

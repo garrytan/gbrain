@@ -81,13 +81,13 @@ class TweetUrlCrawler
       linked_source.mark_crawl_complete!
       linked_source
     rescue FirecrawlService::Error => e
-      log "      [URL] FIRECRAWL ERROR: #{e.message.truncate(60)}"
-      Rails.logger.error "[TweetUrlCrawler] Failed to crawl #{url}: #{e.message}"
+      log "      [URL] FIRECRAWL ERROR: #{e.message}"
+      Rails.logger.error "[TweetUrlCrawler] Failed to crawl #{url}: #{e.message}\n#{e.backtrace.join("\n")}"
       linked_source.mark_crawl_error!(e.message)
       nil
     rescue => e
-      log "      [URL] ERROR: #{e.message.truncate(60)}"
-      Rails.logger.error "[TweetUrlCrawler] Unexpected error crawling #{url}: #{e.message}"
+      log "      [URL] ERROR: #{e.message}"
+      Rails.logger.error "[TweetUrlCrawler] Unexpected error crawling #{url}: #{e.message}\n#{e.backtrace.join("\n")}"
       linked_source.mark_crawl_error!(e.message)
       nil
     end
@@ -99,10 +99,10 @@ class TweetUrlCrawler
     host = uri.host.to_s.downcase
 
     if host.include?("substack.com")
-      :substack
+      :article
     elsif host.include?("sfstandard.com") || host.include?("sfexaminer.com") ||
           host.include?("sfchronicle.com") || host.include?("missionlocal.org")
-      :news
+      :article
     else
       :blog_post
     end

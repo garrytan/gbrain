@@ -6,41 +6,40 @@ class XPostClassifierServiceTest < ActiveSupport::TestCase
   end
 
   # ─────────────────────────────────────────────────────────
-  # Response Parsing (3-state classification)
+  # Response Parsing (channel-based classification)
   # ─────────────────────────────────────────────────────────
 
-  test "parse_results handles true worthy with high confidence" do
+  test "parse_results handles channel assignment with high confidence" do
     response = {
-      content: '[{"index": 1, "is_worthy": true, "confidence": "high", "category": "housing", "reasoning": "clearly about policy"}]'
+      content: '[{"index": 1, "channel": "housing", "confidence": "high", "reasoning": "clearly about policy"}]'
     }
 
     results = @service.send(:parse_results, response, 1)
 
     assert_equal 1, results.length
-    assert_equal true, results[0][:is_worthy]
+    assert_equal "housing", results[0][:channel_name]
     assert_equal "high", results[0][:confidence]
-    assert_equal "housing", results[0][:category]
     assert_equal "clearly about policy", results[0][:reasoning]
   end
 
-  test "parse_results handles false worthy" do
+  test "parse_results handles ignored channel" do
     response = {
-      content: '[{"index": 1, "is_worthy": false, "confidence": "high", "category": "personal", "reasoning": "food tweet"}]'
+      content: '[{"index": 1, "channel": "ignored", "confidence": "high", "reasoning": "food tweet"}]'
     }
 
     results = @service.send(:parse_results, response, 1)
 
-    assert_equal false, results[0][:is_worthy]
+    assert_equal "ignored", results[0][:channel_name]
   end
 
-  test "parse_results handles null worthy as nil (unclear)" do
+  test "parse_results handles null channel as nil (unclear)" do
     response = {
-      content: '[{"index": 1, "is_worthy": null, "confidence": "medium", "category": "unclear", "reasoning": "borderline"}]'
+      content: '[{"index": 1, "channel": null, "confidence": "medium", "reasoning": "borderline"}]'
     }
 
     results = @service.send(:parse_results, response, 1)
 
-    assert_nil results[0][:is_worthy], "null should parse to nil for unclear tweets"
+    assert_nil results[0][:channel_name], "null should parse to nil for unclear tweets"
     assert_equal "medium", results[0][:confidence]
   end
 
@@ -48,9 +47,9 @@ class XPostClassifierServiceTest < ActiveSupport::TestCase
     response = {
       content: <<~JSON
         [
-          {"index": 1, "is_worthy": true, "confidence": "high", "category": "elections", "reasoning": "clearly political"},
-          {"index": 2, "is_worthy": false, "confidence": "high", "category": "food", "reasoning": "restaurant review"},
-          {"index": 3, "is_worthy": null, "confidence": "low", "category": "unclear", "reasoning": "could be either"}
+          {"index": 1, "channel": "elections", "confidence": "high", "reasoning": "clearly political"},
+          {"index": 2, "channel": "ignored", "confidence": "high", "reasoning": "restaurant review"},
+          {"index": 3, "channel": null, "confidence": "low", "reasoning": "could be either"}
         ]
       JSON
     }
@@ -58,14 +57,14 @@ class XPostClassifierServiceTest < ActiveSupport::TestCase
     results = @service.send(:parse_results, response, 3)
 
     assert_equal 3, results.length
-    assert_equal true, results[0][:is_worthy]
-    assert_equal false, results[1][:is_worthy]
-    assert_nil results[2][:is_worthy]
+    assert_equal "elections", results[0][:channel_name]
+    assert_equal "ignored", results[1][:channel_name]
+    assert_nil results[2][:channel_name]
   end
 
   test "parse_results handles missing confidence with default" do
     response = {
-      content: '[{"index": 1, "is_worthy": true, "category": "housing", "reasoning": "test"}]'
+      content: '[{"index": 1, "channel": "housing", "reasoning": "test"}]'
     }
 
     results = @service.send(:parse_results, response, 1)
@@ -93,36 +92,38 @@ class XPostClassifierServiceTest < ActiveSupport::TestCase
 
   test "parse_results handles JSON with extra text around it" do
     response = {
-      content: 'Here is my analysis:\n\n[{"index": 1, "is_worthy": true, "confidence": "high", "category": "policy", "reasoning": "test"}]\n\nLet me know if you need more.'
+      content: 'Here is my analysis:\n\n[{"index": 1, "channel": "public_safety", "confidence": "high", "reasoning": "test"}]\n\nLet me know if you need more.'
     }
 
     results = @service.send(:parse_results, response, 1)
 
-    assert_equal true, results[0][:is_worthy]
+    assert_equal "public_safety", results[0][:channel_name]
   end
 
   test "parse_results handles out of order indices" do
     response = {
-      content: '[{"index": 3, "is_worthy": true, "confidence": "high", "category": "a", "reasoning": "a"}, {"index": 1, "is_worthy": false, "confidence": "low", "category": "b", "reasoning": "b"}]'
+      content: '[{"index": 3, "channel": "housing", "confidence": "high", "reasoning": "a"}, {"index": 1, "channel": "ignored", "confidence": "low", "reasoning": "b"}]'
     }
 
     results = @service.send(:parse_results, response, 3)
 
-    assert_equal false, results[0][:is_worthy], "Index 1 should be at position 0"
+    assert_equal "ignored", results[0][:channel_name], "Index 1 should be at position 0"
     assert_nil results[1], "Index 2 missing should be nil"
-    assert_equal true, results[2][:is_worthy], "Index 3 should be at position 2"
+    assert_equal "housing", results[2][:channel_name], "Index 3 should be at position 2"
   end
 
   # ─────────────────────────────────────────────────────────
   # Prompt Structure
   # ─────────────────────────────────────────────────────────
 
-  test "system prompt includes 3-state classification instructions" do
-    prompt = XPostClassifierService::SYSTEM_PROMPT
+  test "system prompt includes channel-based classification instructions" do
+    # Need to load channels first for the prompt to render
+    @service.send(:load_channels!)
+    prompt = @service.send(:system_prompt)
 
-    assert_includes prompt, "true if clearly about politics"
-    assert_includes prompt, "false if clearly NOT political"
-    assert_includes prompt, "null if borderline/unclear"
+    assert_includes prompt, "ignored"
     assert_includes prompt, "confidence"
+    assert_includes prompt, "CHANNELS"
+    assert_includes prompt, "null"
   end
 end

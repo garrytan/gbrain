@@ -94,10 +94,20 @@ class PostResearchService
       break
     end
 
-    # If we didn't get a structured result, return empty research
+    # If we didn't get a structured result, return empty research with minimal outline
     if research_result.nil?
       Rails.logger.warn "[PostResearchService] No research summary generated after #{iterations} iterations"
-      research_result = { prior_takes: [], related_context: [], key_facts: [], skip_outline: true, skip_outline_reason: "Research failed" }
+      research_result = {
+        prior_takes: [],
+        related_context: [],
+        key_facts: [],
+        outline: {
+          hook: "Research phase failed - Phase 2 should create appropriate hook",
+          sections: [{ header: "Main Content", theme: "Primary theme", key_points: ["Analyze main source content"] }],
+          closing: "Standard closing with CTA",
+          cta_recommendation: "read"
+        }
+      }
     end
 
     research_result[:tool_log] = @tool_log
@@ -162,22 +172,70 @@ class PostResearchService
 
       When done searching, use the complete_research tool to compile your findings.
 
-      ## Outline Decision
+      ## Outline Decision (REQUIRED)
 
-      In your complete_research response, you must decide whether to include an outline.
+      You MUST ALWAYS include an outline in your complete_research response. Every post needs planning.
 
-      **INCLUDE an outline when:**
-      - There's a substantial linked article (#{stats[:article_words]} words - if 1000+, DEFINITELY include)
-      - Multiple complex themes need to be organized (e.g., exodus + destinations + political causes)
-      - The content would benefit from structured 2-4 section treatment
-      - A long thread (5+ tweets) covers different angles
+      **Outline structure by content complexity:**
 
-      **SKIP outline (set skip_outline: true) when:**
-      - Source content is under 500 words total (#{stats[:total_words]} words currently)
-      - It's a single straightforward tweet or very short thread
-      - The take is simple and doesn't need multi-section treatment
+      #{content_complexity_hint(stats)}
 
-      **Current content assessment:** #{content_complexity_hint(stats)}
+      **For SIMPLE content (short tweets, no substantial article):**
+      - Create a minimal outline with 1-2 sections
+      - Hook + 1 section + closing is fine
+      - Still helps Phase 2 make consistent decisions
+
+      **For COMPLEX content (articles 1000+ words, multiple themes):**
+      - Create detailed outline with 3-6 sections
+      - Each section should have specific key_points
+      - Plan featured_media_id and suggested_media_id carefully
+
+      ## Tweet Embed Planning
+
+      In the outline, plan which tweets to embed using the `tweet_embeds` array.
+
+      **MODES:**
+      - `expanded` (default): Shows the tweet with media cards (images/videos visible)
+      - `compact`: Hides media cards - use when the tweet's attached media would duplicate:
+        - The featured image
+        - Another inline media embed
+        - Another tweet's expanded media
+
+      **QUOTE TWEETS - CRITICAL:**
+      When a tweet **quotes** another tweet (is_quote_tweet: true), the quoted tweet's content
+      is shown INLINE inside the quoting tweet's embed. This happens regardless of mode.
+
+      Therefore:
+      - If you embed a quote tweet, the quoted content is ALREADY visible
+      - DO NOT also include media from the quoted tweet as a separate {{media:ID}} embed
+      - DO NOT embed the quoted tweet separately - it's already shown inside the quote
+
+      **Example decisions:**
+      - Tweet A has an image you're using as featured_media → use `compact` for Tweet A
+      - Tweet B has a unique image not shown elsewhere → use `expanded`
+      - Tweet C is text-only → mode doesn't matter, use `expanded`
+      - Tweet D quotes Tweet E → only embed Tweet D, DO NOT also use Tweet E's media separately
+
+      **IMPORTANT:** The goal is to avoid showing the same content twice in the post.
+
+      ## Featured Image Captions
+
+      ALWAYS write a `featured_media_caption` for the featured image. Captions serve two purposes:
+      1. **Explain what's shown** - Help readers understand the image
+      2. **Connect to the thesis** - Explain why it matters to the article
+
+      **BAD captions** (just describe the image):
+      - "A photo of people at a city council meeting"
+      - "Screenshot of the SF Chronicle headline"
+
+      **GOOD captions** (add meaning + source):
+      - "The contrast says it all: inherited wealth toasts champagne while working people build engines. This is the real class war playing out in California's tax debates. Image: AI-generated illustration"
+      - "Board of Supervisors members vote 8-3 against the housing project. The same faces that claim to support affordable housing keep killing actual units. Photo: SF Chronicle"
+
+      **Source attribution:** Always include the source:
+      - From article: "Photo: SF Chronicle" or "Image: SFist"
+      - From tweet: "Image: @garrytan tweet" or "Photo: @BillAckman"
+      - AI-generated: "Illustration: AI-generated"
     PROMPT
   end
 
@@ -555,10 +613,10 @@ class PostResearchService
             description: "Specific facts, numbers, or quotes worth including"
           },
 
-          # Outline (optional - for complex content)
+          # Outline (REQUIRED - all posts need planning)
           outline: {
             type: "object",
-            description: "Include for complex content (1000+ word articles, multiple themes). Omit for simple tweets.",
+            description: "REQUIRED. Every post needs an outline for Phase 2 to follow. Even simple tweets need minimal planning.",
             properties: {
               hook: {
                 type: "string",
@@ -566,7 +624,38 @@ class PostResearchService
               },
               featured_media_id: {
                 type: "integer",
-                description: "ContentMedia ID for hero/featured image. Check 'Available Media' table for IDs. Prefer editorial photos over screenshots or images with text overlays."
+                description: "ContentMedia ID for hero/featured image. Check 'Available Media' table for IDs. Prefer editorial photos over screenshots or images with text overlays. This is a FINAL decision - Phase 2 must use this ID."
+              },
+              featured_media_rationale: {
+                type: "string",
+                description: "Brief explanation of why this media was chosen for the featured image (e.g., 'Editorial photo showing street scene' or 'High-res infographic with key stats')."
+              },
+              featured_media_caption: {
+                type: "string",
+                description: "Caption for the featured image that adds context and meaning to the article. Should explain what's shown AND connect to the article's thesis. Don't just describe the image - explain why it matters. Example: 'The contrast says it all: inherited wealth toasts itself while working people build engines. This is the real class war.' Include source attribution if from an article (e.g., 'Photo: SF Chronicle')."
+              },
+              tweet_embeds: {
+                type: "array",
+                description: "Plan which tweets to embed and their display mode. Phase 2 will use these exact settings.",
+                items: {
+                  type: "object",
+                  properties: {
+                    tweet_url: {
+                      type: "string",
+                      description: "Full URL of the tweet to embed (from Available Tweets)"
+                    },
+                    mode: {
+                      type: "string",
+                      enum: ["expanded", "compact"],
+                      description: "Display mode: 'expanded' shows media cards (default), 'compact' hides media cards (use when tweet's media duplicates featured image or another embed)"
+                    },
+                    rationale: {
+                      type: "string",
+                      description: "Why this mode was chosen (e.g., 'Has unique image not shown elsewhere' or 'Image same as featured, use compact')"
+                    }
+                  },
+                  required: ["tweet_url", "mode"]
+                }
               },
               sections: {
                 type: "array",
@@ -595,11 +684,15 @@ class PostResearchService
                     suggested_media_id: {
                       type: "integer",
                       description: "ContentMedia ID to embed inline in this section. Use null if no media fits. Do NOT reuse featured_media_id or any ID used in another section."
+                    },
+                    suggested_media_caption: {
+                      type: "string",
+                      description: "Caption for the inline media. Like featured_media_caption, should explain why the image matters to THIS section's argument, not just describe it. Include source attribution (e.g., 'Photo: @username' or 'Image: SF Chronicle')."
                     }
                   },
                   required: ["header", "theme", "key_points"]
                 },
-                minItems: 2,
+                minItems: 1,
                 maxItems: 6
               },
               closing: {
@@ -615,17 +708,8 @@ class PostResearchService
             required: ["hook", "sections", "closing", "cta_recommendation"]
           },
 
-          # Skip outline flag
-          skip_outline: {
-            type: "boolean",
-            description: "Set to true if content is too simple to need an outline (short tweet, no article, straightforward take)"
-          },
-          skip_outline_reason: {
-            type: "string",
-            description: "Brief reason for skipping outline (if skip_outline is true)"
-          }
         },
-        required: ["prior_takes", "related_context", "key_facts"]
+        required: ["prior_takes", "related_context", "key_facts", "outline"]
       }
     }
   end

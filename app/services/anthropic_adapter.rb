@@ -79,7 +79,8 @@ class AnthropicAdapter
       response = @client.messages.create(**params)
     rescue => e
       Rails.logger.error("AnthropicAdapter error: #{e.class} - #{e.message}")
-      Rails.logger.error(e.backtrace.first(10).join("\n"))
+      Rails.logger.error(e.backtrace.join("\n"))
+      Sentry.capture_exception(e)
       return { content: "Sorry, I encountered an error connecting to the AI service.", tool_use: nil, metadata: { error: e.message } }
     end
 

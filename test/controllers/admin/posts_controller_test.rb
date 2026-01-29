@@ -312,9 +312,81 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert secondary.primary?
   end
 
-  # Reingest tests
-  test "reingest fails for post without content bundle" do
-    # New post has no bundle
+  # ─────────────────────────────────────────────────────────
+  # Async regenerate/reingest tests
+  # ─────────────────────────────────────────────────────────
+
+  test "regenerate enqueues job and returns turbo stream" do
+    post_with_bundle = create_post_with_bundle("Regen Turbo", generation_status: "generated")
+
+    assert_enqueued_with(job: PostRegenerationJob, args: [post_with_bundle.id]) do
+      post regenerate_admin_post_path(post_with_bundle), as: :turbo_stream
+    end
+
+    assert_response :success
+    assert_match /turbo-stream/, response.content_type
+    assert_match /admin-actions-#{post_with_bundle.id}/, response.body
+    assert_match /Regenerating/, response.body
+
+    post_with_bundle.reload
+    assert_equal "generating", post_with_bundle.generation_status
+  end
+
+  test "regenerate HTML fallback redirects with notice" do
+    post_with_bundle = create_post_with_bundle("Regen HTML", generation_status: "generated")
+
+    assert_enqueued_with(job: PostRegenerationJob) do
+      post regenerate_admin_post_path(post_with_bundle)
+    end
+
+    assert_redirected_to edit_admin_post_path(post_with_bundle)
+    assert_match /regeneration started/i, flash[:notice]
+  end
+
+  test "regenerate rejects manual post without bundle" do
+    assert_nil @new_post.content_bundle
+
+    post regenerate_admin_post_path(@new_post)
+
+    assert_redirected_to edit_admin_post_path(@new_post)
+    assert_match /cannot regenerate manual/i, flash[:alert]
+  end
+
+  test "regenerate does not enqueue job for manual post" do
+    assert_no_enqueued_jobs(only: PostRegenerationJob) do
+      post regenerate_admin_post_path(@new_post)
+    end
+  end
+
+  test "reingest enqueues job and returns turbo stream" do
+    post_with_bundle = create_post_with_bundle("Reingest Turbo", generation_status: "generated")
+
+    assert_enqueued_with(job: PostReingestJob, args: [post_with_bundle.id]) do
+      post reingest_admin_post_path(post_with_bundle), as: :turbo_stream
+    end
+
+    assert_response :success
+    assert_match /turbo-stream/, response.content_type
+    assert_match /admin-actions-#{post_with_bundle.id}/, response.body
+    assert_match /Reingesting/, response.body
+
+    post_with_bundle.reload
+    assert_equal "reingesting", post_with_bundle.generation_status
+    assert_equal "draft", post_with_bundle.status
+  end
+
+  test "reingest HTML fallback redirects with notice" do
+    post_with_bundle = create_post_with_bundle("Reingest HTML", generation_status: "generated")
+
+    assert_enqueued_with(job: PostReingestJob) do
+      post reingest_admin_post_path(post_with_bundle)
+    end
+
+    assert_redirected_to edit_admin_post_path(post_with_bundle)
+    assert_match /reingest started/i, flash[:notice]
+  end
+
+  test "reingest rejects manual post without bundle" do
     assert_nil @new_post.content_bundle
 
     post reingest_admin_post_path(@new_post)
@@ -323,35 +395,150 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_match /cannot reingest manual/i, flash[:alert]
   end
 
-  test "reingest fails for post with non-tweet bundle root" do
-    # Create a news-based bundle
-    news_source = ContentSource.create!(
-      source_url: "https://example.com/news-#{SecureRandom.hex(8)}",
-      source_type: "news",
-      title: "Test News",
-      raw_content: "Content"
-    )
-    bundle = ContentBundle.create!(
-      root_content_source: news_source,
-      bundle_type: :single
-    )
-    @new_post.update!(content_bundle: bundle)
-
-    post reingest_admin_post_path(@new_post)
-
-    assert_redirected_to edit_admin_post_path(@new_post)
-    assert_match /reingest failed/i, flash[:alert]
+  test "reingest does not enqueue job for manual post" do
+    assert_no_enqueued_jobs(only: PostReingestJob) do
+      post reingest_admin_post_path(@new_post)
+    end
   end
 
-  test "non-admin cannot access admin posts" do
-    # Sign out admin
-    delete session_path
+  # ─────────────────────────────────────────────────────────
+  # generation_status endpoint tests
+  # ─────────────────────────────────────────────────────────
 
-    # Sign in as regular user
-    regular_user = users(:verified_user)
-    sign_in_as(regular_user)
+  test "generation_status returns JSON with generating status" do
+    @new_post.update!(generation_status: "generating")
+
+    get generation_status_admin_post_path(@new_post), as: :json
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert_equal "generating", json["status"]
+    assert json["updated_at"].present?
+  end
+
+  test "generation_status returns JSON with generated status" do
+    @new_post.update!(generation_status: "generated")
+
+    get generation_status_admin_post_path(@new_post), as: :json
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert_equal "generated", json["status"]
+  end
+
+  test "generation_status returns JSON with failed status" do
+    @new_post.update!(generation_status: "failed")
+
+    get generation_status_admin_post_path(@new_post), as: :json
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert_equal "failed", json["status"]
+  end
+
+  test "generation_status returns JSON with reingesting status" do
+    @new_post.update!(generation_status: "reingesting")
+
+    get generation_status_admin_post_path(@new_post), as: :json
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert_equal "reingesting", json["status"]
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # sync_garry tests
+  # ─────────────────────────────────────────────────────────
+
+  test "sync_garry enqueues XIngestionJob for garry account" do
+    garry = x_accounts(:garrytan)
+
+    assert_enqueued_with(job: XIngestionJob, args: [garry.id]) do
+      post sync_garry_admin_posts_path
+    end
+
+    assert_redirected_to pending_admin_posts_path
+    assert_match /sync started/i, flash[:notice]
+  end
+
+  test "sync_garry handles missing garry account" do
+    # Temporarily unmark Garry's account so garry_account returns nil
+    x_accounts(:garrytan).update_column(:is_garry, false)
+
+    post sync_garry_admin_posts_path
+
+    assert_redirected_to pending_admin_posts_path
+    assert_match /not found/i, flash[:alert]
+  end
+
+  test "non-admin cannot sync_garry" do
+    sign_out_and_sign_in_as(users(:verified_user))
+
+    assert_no_enqueued_jobs(only: XIngestionJob) do
+      post sync_garry_admin_posts_path
+    end
+
+    assert_response :redirect
+  end
+
+  test "sync_garry returns turbo_stream response" do
+    garry = x_accounts(:garrytan)
+
+    assert_enqueued_with(job: XIngestionJob, args: [garry.id]) do
+      post sync_garry_admin_posts_path, as: :turbo_stream
+    end
+
+    assert_response :success
+    assert_match /turbo-stream/, response.content_type
+    assert_match /sync-garry-container/, response.body
+    assert_match /Sync initiated/, response.body
+  end
+
+  test "sync_garry turbo_stream handles missing garry account" do
+    x_accounts(:garrytan).update_column(:is_garry, false)
+
+    post sync_garry_admin_posts_path, as: :turbo_stream
+
+    assert_response :success
+    assert_match /turbo-stream/, response.content_type
+    assert_match /not found/i, response.body
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Access control tests
+  # ─────────────────────────────────────────────────────────
+
+  test "non-admin cannot access admin posts index" do
+    sign_out_and_sign_in_as(users(:verified_user))
 
     get admin_posts_path
+    assert_response :redirect
+  end
+
+  test "non-admin cannot regenerate" do
+    sign_out_and_sign_in_as(users(:verified_user))
+    post_with_bundle = create_post_with_bundle("No Access Regen")
+
+    assert_no_enqueued_jobs(only: PostRegenerationJob) do
+      post regenerate_admin_post_path(post_with_bundle)
+    end
+    assert_response :redirect
+  end
+
+  test "non-admin cannot reingest" do
+    sign_out_and_sign_in_as(users(:verified_user))
+    post_with_bundle = create_post_with_bundle("No Access Reingest")
+
+    assert_no_enqueued_jobs(only: PostReingestJob) do
+      post reingest_admin_post_path(post_with_bundle)
+    end
+    assert_response :redirect
+  end
+
+  test "non-admin cannot access generation_status" do
+    sign_out_and_sign_in_as(users(:verified_user))
+
+    get generation_status_admin_post_path(@new_post), as: :json
     assert_response :redirect
   end
 
@@ -359,5 +546,29 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
 
   def sign_in_as(user)
     post session_path, params: { email_address: user.email_address, password: "password" }
+  end
+
+  def sign_out_and_sign_in_as(user)
+    delete session_path
+    sign_in_as(user)
+  end
+
+  def create_post_with_bundle(title, generation_status: "generated")
+    source = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/#{SecureRandom.hex(8)}",
+      source_type: "tweet",
+      title: "Test tweet",
+      raw_content: "Test content",
+      metadata: { "tweet_id" => SecureRandom.hex(8) }
+    )
+    bundle = ContentBundle.create!(root_content_source: source, bundle_type: :single)
+    Post.create!(
+      title: title,
+      status: "draft",
+      visibility: "public",
+      author: @admin,
+      content_bundle: bundle,
+      generation_status: generation_status
+    )
   end
 end

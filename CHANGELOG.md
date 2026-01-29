@@ -4,6 +4,165 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.11.0.2] - 2026-01-29
+
+### Fixed
+- **JSONB metadata check bug**: Fixed duplicate key violation during reingest. Changed `exists?(metadata: {...})` (exact match) to PostgreSQL `@>` contains operator.
+- **GIF filter removed**: Charts/infographics in GIF format are no longer filtered out during article image processing.
+- **Truncation limit increased**: Article content truncation increased from 15k to 40k chars to capture charts that appear later in articles.
+
+### Changed
+- **source_type consolidation**: Simplified enum from 6 types to 3:
+  - `tweet` - Twitter/X posts
+  - `article` - All external crawled content (was: news, substack, growsf)
+  - `blog_post` - Our own published posts
+- **Added `ContentSource::ARTICLE_TYPES`** constant and `article?` helper method.
+- **Migration**: `20260129041903_rename_news_to_article_source_type.rb` updates existing records.
+
+### Added
+- **Mocha gem** for test mocking/stubbing.
+- **Global test stubs** in `test_helper.rb` for external services:
+  - `XApiService`: `fetch_tweet`, `fetch_thread`, `fetch_user_tweets`
+  - `FirecrawlService`: `scrape`
+  - `AnthropicAdapter`: `chat`
+  - `EmbeddingService`: `embed`, `embed_batch`
+- **Reingest logging**: Detailed logs to `log/reingest.log` for debugging.
+- **CLAUDE.md**: Documented external service stubs and testing guidelines.
+
+## [0.11.0.0] - 2026-01-28
+
+### Changed
+
+#### Phase 1 Outline Now Authoritative for Media & Tweet Decisions
+- **Outlines are now REQUIRED**: Removed `skip_outline` option. Every post gets a planning phase, even for simple tweets.
+- **Featured image decision moved to Phase 1**: `featured_media_id` is now set in the outline (research phase), not Phase 2 (write phase). Phase 2 must use this ID.
+- **Tweet embed planning**: New `tweet_embeds` array in outline with `tweet_url`, `mode` (expanded/compact), and `rationale`
+- **Compact mode for tweet embeds**: Use `{{tweet:URL|compact}}` to hide media cards when tweet's image duplicates featured or another embed
+
+#### Post Generation Pipeline
+- **PostResearchService**: Outline schema expanded with `featured_media_rationale` and `tweet_embeds`. Sections now allow 1-6 (was 2-6) for simple content.
+- **PostGenerationCore**: Removed `featured_media_id` from Phase 2 tool schema. Added `apply_tweet_embed_modes()` post-processing to enforce outline's embed plan.
+- **PostPromptBuilder**: New "Tweet Embed Plan" section in outline display. Phase 2 prompt instructs following the planned modes.
+
+### Added
+
+#### Tweet Embed Compact Mode (UI)
+- **`{{tweet:URL|compact}}` syntax**: Hides Twitter media cards in embed
+- **Use case**: When a tweet's attached image is already shown as the featured image or inline media, use compact to avoid duplication
+- **ApplicationHelper**: `render_tweet_embed_with_fallback` now accepts `compact:` parameter, adds `data-cards="hidden"` attribute
+
+#### Read Time Estimates (Medium-style)
+- **`read_time_minutes`**: New field in Phase 2 tool output. LLM estimates reading time at ~200 wpm.
+- **`Post#read_time_minutes`**: Returns stored value or calculates from body word count as fallback
+- **Feed cards**: Display "X min read" next to date
+
+#### Feed Card Design Improvements
+- **Bigger subtitle**: Now uses `text-lg` for more prominence
+- **Read time badge**: Shows estimated reading time (e.g., "3 min read")
+
+#### Eval Test Infrastructure
+- **New expectation types**: `has_outline`, `outline_has_featured_media`, `outline_has_tweet_embeds`
+- **New eval case**: `outline_always_created.yml` - verifies simple content gets outline
+- **Updated eval case**: `featured_image_selection.yml` - now checks outline has `featured_media_id`
+
+### Architecture Decisions
+
+#### Phase 1 as Single Source of Truth for Media Decisions
+- **Problem**: Phase 2 was re-selecting `featured_media_id` independently, causing bad decisions (Post #192 picked screenshot over editorial photo)
+- **Solution**: Move ALL media and tweet embed decisions to Phase 1 outline. Phase 2 becomes pure execution.
+- **Benefit**: Phase 1 has full research context when making decisions. Phase 2 can't override with less context.
+
+#### Tweet Embed Mode Planning
+- **Problem**: Tweet embeds sometimes showed duplicate images (tweet media = featured image)
+- **Solution**: Phase 1 plans which mode each tweet embed should use. `compact` hides media when redundant.
+- **Post-processing**: Even if Phase 2 doesn't use correct mode, `apply_tweet_embed_modes()` fixes it.
+
+## [0.10.2] - 2026-01-28
+
+### Changed
+
+#### Concurrent Mode Now Default
+- **XIngestionJob**: `sequential: false` is now the default (was `concurrent: true` opt-in)
+- **x:debug rake task**: Use `sequential=true` to opt into sequential mode (was `concurrent=true`)
+- Stage 3.5 (video transcription) now runs inside TweetIngestionJob workers, not as a separate stage
+
+### Fixed
+
+#### Tweet Classification x_account Linkage
+- **Bug**: `classify_tweets` wasn't passing `x_account:` when storing tweets, causing `x_account_id: nil`
+- **Impact**: Tweets failed the `eligible` scope (requires `x_accounts.is_garry: true` via join), so classifier never saw them
+- **Fix**: Pass `x_account: x_account` to `XPost.retrieve_from_data`
+
+#### Race Condition on Body Images
+- **Bug**: Multiple concurrent TweetIngestionJobs processing tweets linking to the same article caused `PG::UniqueViolation` on media
+- **Fix**: Atomic claim pattern using `update_all` with WHERE clause, plus `rescue ActiveRecord::RecordNotUnique` safety net
+
+### Added
+
+#### Post Card UX Improvements
+- **Entire card clickable**: Title link uses stretched pseudo-element to cover whole card
+- **Variable height images**: Container queries cap image height at 3:2 ratio (was fixed 16:9)
+
+## [0.10.1] - 2026-01-28
+
+### Added
+
+#### Async Admin Regenerate/Reingest
+- **PostRegenerationJob** and **PostReingestJob**: Background jobs for post regeneration and reingest (no more 30-60s browser blocking)
+- **Turbo Stream responses**: Clicking Regenerate/Reingest instantly shows a spinner with elapsed time via Stimulus polling controller
+- **Unified admin bar**: Shared `_admin_actions.html.erb` partial used on post show page, edit page, and pending table
+- **Per-post DOM IDs**: `admin-actions-{post.id}` enables Turbo Stream targeting on listing pages with multiple posts
+- **Completion redirect**: Polls `/admin/posts/:id/generation_status.json`, redirects to post show page on completion
+
+### Fixed
+
+#### Solid Queue Workers Not Processing Jobs
+- **Root cause**: `config/queue.yml` used `queues: "high,default"` (comma-separated string). Solid Queue does NOT split these — it polled for a queue literally named `"high,default"` which never has jobs. Workers appeared healthy (registered, heartbeating, "waiting for jobs") but silently never claimed anything.
+- **Fix**: Changed to proper YAML arrays in `queue.yml` for both default and production configs
+- **Affected all environments** including production
+
+## [0.10.0] - 2026-01-28
+
+### Added
+
+#### Channel-Based Classification
+- **XPostClassifierService** now classifies tweets into specific Channels (housing, public_safety, elections, etc.) instead of binary worthy/not-worthy
+- **"ignored" channel**: System channel for non-political content (replaces `garrylist_worthy: false`)
+- **XPost.channel_id**: FK to Channel, set during classification. Channels are the organizing primitive from tweet ingestion onward
+- **Backward compatible**: `garrylist_worthy` boolean still populated for existing code paths
+
+#### Concurrent Processing
+- **Two-priority queue system**: `high` (post generation, RAG sync) and `low` (X sync, scraping, ingestion)
+- **TweetIngestionJob**: New per-conversation job for parallel tweet processing
+- **XIngestionJob**: Refactored as fan-out dispatcher. Groups tweets by conversation_id, enqueues TweetIngestionJob per conversation
+- **concurrent=true mode**: `concurrent=true bin/rails "x:debug[2026-01-01]"` fans out Stage 3 to workers
+- Sequential mode preserved as default for debugging
+
+#### Race Condition Safety (DB Unique Indexes)
+- **content_bundle_items**: Unique index on `(content_bundle_id, content_source_id)` prevents duplicate items
+- **content_media**: Unique partial index on `(content_source_id, original_url) WHERE deleted_at IS NULL`
+- **posts**: Unique partial index on `content_bundle_id WHERE NOT NULL` - one post per bundle
+- **RecordNotUnique rescues**: ThreadIngestionService gracefully handles race conditions by finding existing records
+
+#### Error Discipline
+- **Sentry context on all jobs**: ApplicationJob sets job_class, queue, arguments as Sentry tags
+- **Sentry Cron check-ins**: XSyncAllJob and NewsCrawlJob report to Sentry Crons for uptime monitoring
+- **Sentry.capture_exception**: Added to all `rescue => e` blocks that previously swallowed errors silently
+- **sentry.rake tasks**: `sentry:issues`, `sentry:issue[ID]`, `sentry:resolve[ID]` for terminal-based triage
+- **Deadlock retry**: ApplicationJob retries on ActiveRecord::Deadlocked
+
+#### Post Generation Safety
+- **Stability delay**: GeneratePostFromBundleJob waits 2 minutes after bundle last modified before generating
+- **Concurrency guard**: `limits_concurrency to: 1` per bundle prevents duplicate post generation
+- **RecordNotUnique rescue**: Catches the case where another job already created a post
+
+### Changed
+- All jobs explicitly assigned to `high` or `low` queue (was `default`)
+- XPostClassifierService prompt now returns channel names instead of boolean worthy
+- config/queue.yml: Two worker groups with separate thread pools
+- config/recurring.yml: Cron jobs routed to `low` queue
+- Sentry initializer: Enhanced with traces_sampler (50% jobs, 10% web)
+
 ## [0.9.4] - 2026-01-28
 
 ### Fixed

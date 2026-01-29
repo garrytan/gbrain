@@ -20,10 +20,21 @@
 class ContentBundleReingestService
   attr_reader :post, :bundle, :verbose
 
+  LOG_FILE = Rails.root.join("log", "reingest.log")
+
   def initialize(post, verbose: false, logger: nil)
     @post = post
     @bundle = post.content_bundle
     @verbose = verbose
+    setup_file_logger
+  end
+
+  def setup_file_logger
+    @log_file = File.open(LOG_FILE, "a")
+    @log_file.sync = true
+    @log_file.puts "\n#{'=' * 60}"
+    @log_file.puts "[#{Time.current.strftime('%Y-%m-%d %H:%M:%S')}] Starting reingest for Post ##{@post.id}"
+    @log_file.puts "#{'=' * 60}"
   end
 
   # Full reingest in place - refreshes all sources, regenerates post
@@ -60,10 +71,9 @@ class ContentBundleReingestService
     refresh_stats = { tweets: 0, articles: 0, media: 0, errors: [] }
 
     @bundle.content_sources.each do |source|
-      case source.source_type
-      when "tweet"
+      if source.source_type == "tweet"
         refresh_tweet_source!(source, refresh_stats)
-      when "news", "article"
+      elsif source.article?
         refresh_article_source!(source, refresh_stats)
       end
     end
@@ -89,11 +99,14 @@ class ContentBundleReingestService
     PostRegenerationService.new(@post).regenerate!
 
     log "Reingest complete for post ##{@post.id}"
+    close_log
     { success: true, post: @post, bundle: @bundle }
   rescue => e
     log "Error during reingest: #{e.message}"
-    log e.backtrace.first(5).join("\n") if @verbose
+    log e.backtrace.first(10).join("\n")
+    Sentry.capture_exception(e, extra: { post_id: @post&.id, bundle_id: @bundle&.id })
     @post.update!(generation_status: "failed") if @post.persisted?
+    close_log
     { success: false, error: e.message }
   end
 
@@ -150,12 +163,20 @@ class ContentBundleReingestService
 
   def refresh_article_source!(source, stats)
     url = source.source_url
-    log "  Refreshing article #{url.truncate(60)}..."
+    log ""
+    log "=" * 60
+    log "REFRESHING ARTICLE: #{url}"
+    log "=" * 60
+    log "  Source ID: #{source.id}"
+    log "  Current media count: #{source.content_media.count}"
 
     # Re-crawl via Firecrawl
+    log "  Calling Firecrawl..."
     begin
       result = FirecrawlService.scrape(url)
+      log "  Firecrawl returned #{result[:content]&.length || 0} chars"
     rescue FirecrawlService::Error => e
+      log "  Firecrawl ERROR: #{e.message}"
       stats[:errors] << "Failed to crawl #{url}: #{e.message}"
       return
     end
@@ -173,11 +194,15 @@ class ContentBundleReingestService
     )
 
     stats[:articles] += 1
+    log "  Crawled #{result[:content]&.length || 0} chars"
 
     # Re-process media (og:image + body images) using ContentMediaProcessor
-    # This matches ThreadIngestionService behavior and handles og_image extraction internally
-    ContentMediaProcessor.process(source, verbose: @verbose)
+    # Share our log file so we can see detailed image processing logs
+    ContentMediaProcessor.shared_log_file = @log_file
+    ContentMediaProcessor.process(source, verbose: true)
+    ContentMediaProcessor.shared_log_file = nil
   rescue => e
+    log "  ERROR: #{e.message}"
     stats[:errors] << "Article #{source.source_url.truncate(40)}: #{e.message}"
   end
 
@@ -335,9 +360,22 @@ class ContentBundleReingestService
   end
 
   def log(message)
-    return unless @verbose
-    puts "[ReingestService] #{message}"
-    $stdout.flush
+    timestamp = Time.current.strftime("%H:%M:%S")
+    formatted = "[#{timestamp}] #{message}"
+
+    # Always write to log file
+    @log_file&.puts(formatted)
+
+    # Also write to stdout if verbose
+    if @verbose
+      puts "[ReingestService] #{message}"
+      $stdout.flush
+    end
+
     Rails.logger.info "[ReingestService] #{message}"
+  end
+
+  def close_log
+    @log_file&.close
   end
 end

@@ -76,6 +76,10 @@
         <span class="text-fog-dark">&middot;</span>
         <% date = @post.display_date || @post.published_at %>
         <time datetime="<%= date&.iso8601 %>"><%= date&.strftime("%b %d, %Y") %></time>
+        <% if @post.read_time_minutes.present? %>
+          <span class="text-fog-dark">&middot;</span>
+          <span><%= @post.read_time_minutes %> min read</span>
+        <% end %>
       </div>
 
       <!-- Share buttons -->
@@ -94,18 +98,41 @@
   </header>
 
   <% if @post.featured_image.attached? %>
+    <%
+      # Get source URL from featured media if available
+      featured_media_id = @post.outline&.dig("featured_media_id")
+      featured_media = ContentMedia.find_by(id: featured_media_id) if featured_media_id
+      featured_source_url = featured_media&.content_source&.source_url
+      featured_source_domain = begin
+        URI.parse(featured_source_url).host&.sub(/^www\./, "") if featured_source_url
+      rescue
+        nil
+      end
+    %>
     <figure class="flex items-end gap-6 mb-8">
       <div class="flex-1 max-w-3xl">
         <%= image_tag @post.featured_image_url(:hero) || @post.featured_image.variant(:hero), class: "max-w-full h-auto", style: "max-height: 80vh;" %>
       </div>
-      <% if @post.image_caption.present? %>
-        <figcaption class="hidden lg:block w-48 pb-5">
-          <p class="text-sm text-hills leading-relaxed"><%= @post.image_caption %></p>
+      <% if @post.image_caption.present? || featured_source_domain.present? %>
+        <figcaption class="hidden lg:block w-48 pb-5 text-sm">
+          <% if @post.image_caption.present? %>
+            <p class="italic text-gray-600 leading-relaxed"><%= @post.image_caption %></p>
+          <% end %>
+          <% if featured_source_domain.present? %>
+            <p class="text-gray-400 mt-1">Source: <%= link_to featured_source_domain, featured_source_url, target: "_blank", rel: "noopener", class: "hover:underline" %></p>
+          <% end %>
         </figcaption>
       <% end %>
     </figure>
-    <% if @post.image_caption.present? %>
-      <p class="lg:hidden text-sm text-hills leading-relaxed mb-8"><%= @post.image_caption %></p>
+    <% if @post.image_caption.present? || featured_source_domain.present? %>
+      <div class="lg:hidden text-sm mb-8">
+        <% if @post.image_caption.present? %>
+          <p class="italic text-gray-600 leading-relaxed"><%= @post.image_caption %></p>
+        <% end %>
+        <% if featured_source_domain.present? %>
+          <p class="text-gray-400 mt-1">Source: <%= link_to featured_source_domain, featured_source_url, target: "_blank", rel: "noopener", class: "hover:underline" %></p>
+        <% end %>
+      </div>
     <% end %>
   <% end %>
 

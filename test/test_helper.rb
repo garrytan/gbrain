@@ -1,6 +1,7 @@
 ENV["RAILS_ENV"] ||= "test"
 require_relative "../config/environment"
 require "rails/test_help"
+require "mocha/minitest"
 require_relative "test_helpers/session_test_helper"
 
 module ActiveSupport
@@ -12,5 +13,37 @@ module ActiveSupport
     fixtures :all
 
     # Add more helper methods to be used by all tests here...
+
+    # ─────────────────────────────────────────────────────────
+    # Global stubs for external services
+    # Tests should NEVER call real APIs unless explicitly testing integrations.
+    # Use PROMPT_EVAL=1 for eval tests that need real LLM calls.
+    # ─────────────────────────────────────────────────────────
+    setup do
+      unless ENV["PROMPT_EVAL"]
+        # Stub X/Twitter API - only stub methods that make network calls
+        # NOTE: full_text is NOT stubbed - it just parses data, no network call
+        XApiService.any_instance.stubs(:fetch_tweet).returns(nil)
+        XApiService.any_instance.stubs(:fetch_thread).returns([])
+        XApiService.any_instance.stubs(:fetch_user_tweets).returns([])
+
+        # Stub Firecrawl (web scraping)
+        FirecrawlService.stubs(:scrape).returns({
+          content: "Stubbed article content",
+          title: "Stubbed Title",
+          metadata: {}
+        })
+
+        # Stub LLM adapters (not LlmClient - it's just a wrapper)
+        AnthropicAdapter.any_instance.stubs(:chat).returns({
+          content: "Stubbed LLM response",
+          tool_use: nil
+        })
+
+        # Stub embedding service (OpenAI)
+        EmbeddingService.stubs(:embed).returns([0.1] * 1536)
+        EmbeddingService.stubs(:embed_batch).returns([[0.1] * 1536])
+      end
+    end
   end
 end

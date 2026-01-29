@@ -21,8 +21,9 @@ Garry's List is a 501(c)(4) civic engagement platform for the Bay Area and Calif
 - `ContentBundleItem` - Bundle membership with role (root, quoted, thread_item, linked_article)
 - `XAccount` - Tracked X/Twitter accounts with organization links
 - `TweetLink` - Tweet→article relationships with sentiment analysis
-- `Channel` - Content classification ontology (types: issue, race, proposition, politician)
+- `Channel` - Content classification ontology (types: issue, race, proposition, politician, system). The "ignored" channel (type: system) marks non-political content
 - `PostClassification` - Maps Post → Channel (inherited from bundles or manual)
+- `XPost` - Cached tweets with `channel_id` FK for channel-based classification
 
 ### Key Controllers
 - `PagesController` - Homepage, team page
@@ -223,6 +224,17 @@ PROMPT_EVAL=1 bin/rails test test/evals/eval_test.rb -n /rich_embeds/
 - Simplify to essential searchable terms
 - Keep content short but distinctive enough for vector search
 
+### Writing New Eval Tests
+
+**Parallelization is REQUIRED for LLM evals.** Always add this to new eval test classes:
+
+```ruby
+# LLM evals are I/O bound (waiting on API), so parallelize aggressively
+parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 8).to_i, threshold: 0)
+```
+
+This runs 8 eval cases concurrently, dramatically reducing total runtime.
+
 ### Running Evals Properly
 
 Due to non-deterministic LLM calls and judges:
@@ -376,6 +388,7 @@ skip_fetch=true skip_transcribe=true bin/rails "x:debug[2026-01-01]"
 | `skip_transcribe=true` | Skip Stage 3.5 (video transcription via Whisper API) |
 | `full_reingest=true` | Delete all processed data in date range and re-ingest from scratch |
 | `inline_generate=true` | Generate posts inline after each bundle (Stage 4 catches remaining) |
+| `sequential=true` | Run Stage 3 sequentially with full logging (default is concurrent) |
 
 **Processing Order:** Always **newest first** - both API fetch and ingestion sort by date descending.
 
@@ -413,14 +426,37 @@ skip_fetch=true skip_transcribe=true bin/rails "x:debug[2026-01-01]"
 - `lib/tasks/x.rake` - Manual sync tasks
 - `config/recurring.yml` - Solid Queue cron configuration
 
-### 3-State Classification (v0.10.0)
+### Idempotent Re-ingest Principle
 
-**Problem:** Binary classification (worthy/not_worthy) lost borderline tweets that might be relevant.
+**Goal: Get MORE content, never LOSE content, no duplicates.**
 
-**Solution:** 3-state classification with confidence levels:
-- `garrylist_worthy: true` - Clearly political/civic content
-- `garrylist_worthy: false` - Clearly not political
-- `garrylist_worthy: nil` - Borderline/unclear (still ingested, PostWorthinessEvaluator decides)
+Re-ingest and refresh operations must be:
+1. **Additive** - Discover and add missing content (new images, quotes, articles)
+2. **Non-destructive** - Never delete existing content that was successfully processed
+3. **Idempotent** - Running twice produces same result; skip already-processed items
+
+**Implementation patterns:**
+- Check `source.content_media.exists?(original_url: url)` before downloading
+- Use `ContentSource.url_exists?(url)` before crawling articles
+- Use DB unique indexes as safety net (`content_media(source_id, original_url)`)
+- `rescue ActiveRecord::RecordNotUnique` to find existing records gracefully
+
+**Re-ingest from admin panel should:**
+- Re-fetch fresh data from APIs (X, Firecrawl)
+- Re-run media processing (may find new images with improved prompts/filters)
+- Skip downloading media that already exists
+- Add newly-discovered content to existing bundle
+
+### Channel-Based Classification (v0.10.0)
+
+**Replaces binary worthiness with channel assignment.** Instead of "is this political?" (binary), the classifier asks "which channel?" and assigns a specific Channel record or "ignored".
+
+**3-state output:**
+- `channel_id` = real channel → political, ingest it (`garrylist_worthy: true`)
+- `channel_id` = "ignored" channel → not political, skip (`garrylist_worthy: false`)
+- `channel_id` = nil + classified_at set → unclear, still ingest (`garrylist_worthy: nil`)
+
+**Legacy compatibility:** `garrylist_worthy` boolean is still populated for backward compat. New code should use `channel_id`.
 
 **Scopes:**
 ```ruby
@@ -428,16 +464,104 @@ XPost.worthy         # garrylist_worthy = true
 XPost.not_worthy     # garrylist_worthy = false
 XPost.unclear        # garrylist_worthy = nil AND classified_at != nil
 XPost.should_ingest  # worthy OR unclear (excludes only not_worthy)
+XPost.with_channel   # has a channel_id assigned
+XPost.ignored        # classified into "ignored" system channel
 ```
 
-**Pipeline Impact:** Stage 3 now ingests both worthy AND unclear tweets. Stage 4 evaluates all bundles with PostWorthinessEvaluator for final filtering.
+**Key Files:**
+- `app/services/x_post_classifier_service.rb` - Channel-based prompt, returns channel_name
+- `app/models/x_post.rb` - `belongs_to :channel`, scopes
+- `app/models/channel.rb` - `has_many :x_posts`, `find_or_create_ignored!`, system type
+- `lib/tasks/x.rake` - Stage 2 uses channel classifier
 
-**Confidence Column:** `classification_confidence` stores "high", "medium", or "low" from the LLM.
+### Concurrent Processing (v0.10.0)
+
+**Two-priority queue system** for Solid Queue:
+
+| Queue | Purpose | Threads |
+|-------|---------|---------|
+| `high` | User-facing: post generation, RAG sync, worthiness evaluation | 3 |
+| `low` | Background: X sync, scraping, ingestion, classification, news crawl | `LOW_CONCURRENCY` env (default 5) |
+
+**Fan-out by conversation:**
+```
+XIngestionJob (dispatcher)
+  → fetch all tweets
+  → classify into channels
+  → group by conversation_id
+  → enqueue TweetIngestionJob per conversation → low queue
+  → workers process conversations in parallel
+```
+
+**x:debug modes:**
+- Default: concurrent (fans out to workers)
+- `sequential=true bin/rails "x:debug[2026-01-01]"`: sequential with full logging
+
+**Race condition safety (DB unique indexes):**
+- `content_bundle_items(bundle_id, source_id)` - prevents duplicate items
+- `content_media(source_id, original_url) WHERE deleted_at IS NULL` - prevents duplicate media
+- `posts(content_bundle_id) WHERE NOT NULL` - one post per bundle
+- `rescue ActiveRecord::RecordNotUnique` in ThreadIngestionService finds existing records
 
 **Key Files:**
-- `app/services/x_post_classifier_service.rb` - Updated prompt for 3-state
-- `app/models/x_post.rb` - New scopes
-- `lib/tasks/x.rake` - Stage 3 uses `should_ingest` scope
+- `config/queue.yml` - Two worker groups (high + low)
+- `app/jobs/tweet_ingestion_job.rb` - Per-conversation parallel job
+- `app/jobs/x_ingestion_job.rb` - Dispatcher with sequential/concurrent modes
+- `app/jobs/generate_post_from_bundle_job.rb` - Stability delay + dedup
+
+### Error Discipline (v0.10.0)
+
+**Principle: Every exception reaches Sentry.** No silent swallowing.
+
+**ApplicationJob base class:**
+- `before_perform` sets Sentry tags (job_class, queue, arguments)
+- `retry_on ActiveRecord::Deadlocked` with polynomial backoff
+
+**Service-level rescues:** Any `rescue => e` that continues MUST call `Sentry.capture_exception(e, level: :warning)`.
+
+**Sentry Cron monitoring:** XSyncAllJob and NewsCrawlJob report check-ins.
+
+**Convenience rake tasks:**
+```bash
+rake sentry:issues          # List top 10 unresolved
+rake sentry:issue[ID]       # Show stack trace
+rake sentry:resolve[ID]     # Mark resolved
+```
+
+**Daily operational loop:**
+1. `rake sentry:issues` - check for unresolved errors
+2. Read stack trace, understand root cause
+3. Fix the code
+4. Re-run affected job (idempotent)
+5. Verify fix in Sentry
+6. `rake sentry:resolve[ID]`
+
+**Key Files:**
+- `config/initializers/sentry.rb` - Enhanced config with traces_sampler
+- `app/jobs/application_job.rb` - Sentry context, deadlock retry
+- `lib/tasks/sentry.rake` - Terminal-based triage
+
+### Solid Queue Monitoring
+
+**Queue status tasks:**
+```bash
+rake queue:status        # One-time status check
+rake queue:watch         # Live dashboard (refreshes every 3s)
+rake queue:failures      # Detailed failure info with backtraces
+rake queue:retry_failed  # Retry all failed jobs
+rake queue:clear_failed  # Clear failed jobs without retrying
+```
+
+**Stuck job recovery:** Jobs claimed for >1 hour are likely stuck (worker died). Release them:
+```bash
+bin/rails runner "SolidQueue::ClaimedExecution.where('created_at < ?', 1.hour.ago).destroy_all"
+```
+
+**Web dashboard:** `/jobs` (admin only) - Mission Control for Solid Queue
+
+**Key Files:**
+- `lib/tasks/queue.rake` - Queue management tasks
+- `config/initializers/mission_control.rb` - Dashboard auth config
 
 ### Video Transcription (v0.10.0)
 
@@ -548,7 +672,20 @@ fly logs                     # Tail logs
 3. **Update VERSION + CHANGELOG together** - For feature work, bump VERSION file and add CHANGELOG entry. These must stay in sync.
 4. **THEN ask permission** - Only after steps 1-3 are complete, ask "Ready to commit?"
 
+**Versioning Policy (4-digit: MAJOR.MINOR.PATCH.MICRO):**
+- **MICRO** (0.1.0.0 → 0.1.0.1): Super incremental - CSS tweaks, typo fixes, trivial changes
+- **PATCH** (0.1.0.0 → 0.1.1.0): Medium changes - ~100 lines of code, small features, bug fixes
+- **MINOR** (0.1.0.0 → 0.2.0.0): Major changes - large refactors, big features, architecture changes
+- **MAJOR** (0.x.y.z → 1.0.0.0): Reserved for major milestones (e.g., public launch)
+
 Never commit and push in one step without confirming the above.
+
+### Database Modifications
+- **NEVER run ad-hoc `rails runner` commands to modify data** - Use migrations for schema/data changes
+- **Development DB is not a playground** - Don't modify data "just to see what happens"
+- **Migrations > runner commands** - Even for one-off data fixes, create a migration so it's tracked and repeatable
+- **If exploring data, use read-only queries** - `SELECT` and `.count` are fine; `UPDATE`/`DELETE` are not
+- **Tests over console experiments** - If you need to verify behavior, write a test instead of mutating dev data
 
 ### UX Preferences
 - **Stay in context** - After taking an action (delete, approve, reject, etc.), redirect back to where the user was, not to a default page. Use `redirect_back fallback_location:` or pass page/context params through forms.
@@ -612,7 +749,7 @@ task :my_task => :environment do
     # ... task body ...
   rescue => e
     log.call "FATAL: #{e.class}: #{e.message}"
-    log.call e.backtrace.first(15).join("\n")
+    log.call e.backtrace.join("\n")
     raise
   end
 end
@@ -695,6 +832,27 @@ end
 - **Test before committing** - Run the relevant test suite before updating changelog, architecture docs, or writing commits.
 - **Eval tests for AI services** - Services that use LLM calls (PostGenerationService, AffinityScoreAgent, etc.) should have eval tests in `test/evals/`. Run with `PROMPT_EVAL=1`.
 
+**CRITICAL: No external API calls in tests**
+
+Tests should NEVER call real external APIs. External calls make tests slow, brittle, and waste expensive API credits (X API is especially costly at $5k/month for Pro tier).
+
+**External Services & Test Handling:**
+
+| Service | How Handled in Tests |
+|---------|---------------------|
+| X/Twitter API | Stubbed via `XApiService.any_instance.stubs(...)` in `test_helper.rb` |
+| Firecrawl | Stubbed via `FirecrawlService.stubs(:scrape)` in `test_helper.rb` |
+| Anthropic (LLM) | Stubbed via `AnthropicAdapter.any_instance.stubs(:chat)` in `test_helper.rb` |
+| OpenAI (Embeddings) | Stubbed via `EmbeddingService.stubs(:embed)` in `test_helper.rb` |
+| AWS S3 | Uses `:test` service (local disk) via `config.active_storage.service = :test` |
+| Sentry | Disabled in test via `config.enabled_environments = %w[production]` |
+
+**When writing new tests:**
+- Global stubs are configured in `test/test_helper.rb` via Mocha gem
+- Eval tests use `PROMPT_EVAL=1` to bypass LLM stubs for real prompt testing
+- If a test needs real fixture data (not API calls), use `define_singleton_method` to mock specific methods
+- For error handling tests, unstub then stub with error: `Service.unstub(:method); Service.stubs(:method).raises(Error)`
+
 ### Bash Guidelines
 
 **IMPORTANT: Avoid commands that cause output buffering issues**
@@ -707,6 +865,11 @@ end
 - Run commands directly without pipes when possible
 - If you need to limit output, use command-specific flags (e.g., `git log -n 10` instead of `git log | head -10`)
 - Avoid chained pipes that can cause output to buffer indefinitely
+
+### Debugging
+- **Listen to Garry's hypotheses first.** If Garry says "it's looking at the wrong queue" or points you in a direction, CHECK THAT FIRST before going down your own rabbit holes. He's usually right — he knows this codebase and has good instincts. Don't waste hours on fork supervisors and PostGIS adapters when the user already told you where the bug is.
+- **Instrument early, theorize late.** When something isn't working, the first step should be adding debug logging to see what's actually happening — not reading gem source code and speculating about edge cases. Print what the code is doing, then reason about why.
+- **Check the simple stuff first.** Config files, env vars, typos. The most common bugs are the dumbest ones.
 
 ### Decision Making
 - **Document architecture decisions** in CLAUDE.md with rationale and tradeoffs.
@@ -735,6 +898,30 @@ end
 - Promote important plans to `docs/` if they have lasting value
 
 ## Known Issues
+
+### Solid Queue `queue.yml` — NEVER Use Comma-Separated Queue Strings
+
+**This caused a multi-hour debugging session.** Solid Queue does NOT split comma-separated queue names. If you write:
+
+```yaml
+# BAD — workers silently poll for a queue literally named "high,default"
+workers:
+  - queues: "high,default"
+```
+
+Workers will start, register, heartbeat, and show "waiting for jobs in high,default" — everything looks healthy. But they never pick up any jobs because no queue is actually named `"high,default"`. Zero errors, zero warnings, completely silent failure.
+
+```yaml
+# GOOD — proper YAML array, each queue is a separate element
+workers:
+  - queues:
+      - high
+      - default
+```
+
+**Why it's hard to catch:** `ps` shows workers alive with CPU usage, `SolidQueue::Process` records exist with heartbeats, ready executions pile up, but claimed executions stay at zero. The only way to diagnose is to inspect the actual queue names the worker is polling with — `queues=["high,default"]` (one element) vs `queues=["high", "default"]` (two elements).
+
+**This affects ALL environments** including production. If you see jobs stuck in `solid_queue_ready_executions`, check `config/queue.yml` first.
 
 ### Bash Command Construction
 - Do NOT construct bash commands that mix `&&` chains with pipes like `| head` or `| tail`

@@ -136,6 +136,7 @@ module ChatTools
         begin
           sync_memory_to_channel_preference(memory)
         rescue StandardError => e
+          Sentry.capture_exception(e, level: :warning, extra: { memory_id: memory.id, channel_id: channel&.id })
           Rails.logger.warn("[SaveMemoryTool] Channel sync failed (non-blocking): #{e.message}")
         end
       end
@@ -143,7 +144,8 @@ module ChatTools
       "Saved new #{input['memory_type']}: #{memory.content.truncate(80)}"
     rescue StandardError => e
       Rails.logger.error("[SaveMemoryTool] Error: #{e.class}: #{e.message}")
-      Rails.logger.error(e.backtrace.first(5).join("\n"))
+      Rails.logger.error(e.backtrace.join("\n"))
+      Sentry.capture_exception(e)
       "Error saving memory: #{e.message}"
     end
 

@@ -1,0 +1,36 @@
+name: outline_always_created
+description: |
+  Tests that outlines are always created, even for simple content.
+  Previously skip_outline could bypass planning. Now every post gets an outline.
+
+  Uses the Jane Kim bundle which is simple/short content that previously
+  would have been skipped for outline generation.
+
+bundle_id: 9999
+fixture_name: bundle_jane_kim_insurance
+
+expectations:
+  # MUST have an outline - this is the new requirement
+  - type: has_outline
+    required_fields:
+      - hook
+      - sections
+      - closing
+      - cta_recommendation
+
+  # Basic quality checks still apply
+  - type: has_title
+    min_words: 3
+    max_words: 15
+
+  - type: has_tldr
+    min_chars: 30
+    max_chars: 500
+
+  # Should still generate valid body
+  - type: body_contains_any
+    patterns:
+      - "/insurance/i"
+      - "/Kim/i"
+      - "/health/i"
+      - "/California/i"

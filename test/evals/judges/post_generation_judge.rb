@@ -8,7 +8,7 @@ class PostGenerationJudge
   CRITERIA = {
     no_embed_repetition: {
       description: "Text around {{tweet:URL}} embeds does NOT repeat the tweet content. The embed shows the full tweet, so surrounding text should add context/analysis, not echo it.",
-      weight: 0.25
+      weight: 0.20
     },
     uses_article_facts: {
       description: "Incorporates specific facts, quotes, or numbers from linked article content when available. Should weave article data into the narrative.",
@@ -16,15 +16,19 @@ class PostGenerationJudge
     },
     attribution_accuracy: {
       description: "Only attributes specific claims to sources whose content was provided. Doesn't make up or hallucinate source attributions.",
-      weight: 0.25
+      weight: 0.20
     },
     voice_fidelity: {
       description: "Sounds like Garry Tan - direct, punchy, occasionally spicy. Not corporate, journalistic, or hedging. Takes strong positions.",
-      weight: 0.20
+      weight: 0.15
     },
     valid_structure: {
       description: "Has title, tldr, body with proper markdown. Tweet embeds use {{tweet:URL}} format correctly.",
       weight: 0.10
+    },
+    caption_quality: {
+      description: "Featured image caption goes beyond visual description to connect the image to the article's thesis. Not just 'A photo of X' but explaining WHY the image matters to the argument.",
+      weight: 0.15
     }
   }.freeze
 
@@ -33,7 +37,8 @@ class PostGenerationJudge
     uses_article_facts: 0.6,
     attribution_accuracy: 0.8,
     voice_fidelity: 0.6,
-    valid_structure: 0.8
+    valid_structure: 0.8,
+    caption_quality: 0.6
   }.freeze
 
   def initialize(model: MODEL)
@@ -101,6 +106,9 @@ class PostGenerationJudge
   def build_evaluation_prompt(post, source_context)
     structured = post.structured_content || {}
     body = structured['body'] || ""
+    outline = post.outline || {}
+    caption = outline["featured_media_caption"] || post.image_caption || ""
+    post_title = post.title || ""
 
     # Extract URLs from source context for verification
     source_urls = source_context.scan(/https?:\/\/[^\s\)]+/).uniq
@@ -110,6 +118,12 @@ class PostGenerationJudge
 
     <<~PROMPT
       You are evaluating a generated blog post. Rate each criterion 0.0 to 1.0.
+
+      ## POST TITLE:
+      #{post_title}
+
+      ## FEATURED IMAGE CAPTION:
+      #{caption.presence || "(no caption)"}
 
       ## SOURCE URLS PROVIDED TO GENERATOR:
       #{source_urls.join("\n")}
@@ -160,8 +174,17 @@ class PostGenerationJudge
       - Score 1.0 if has proper markdown, {{tweet:URL}} embeds formatted correctly
       - Score 0.0 if malformed
 
+      **6. caption_quality** (0.0-1.0):
+      Look at the FEATURED IMAGE CAPTION above.
+      - Score 1.0 if: Caption explains WHY the image matters to the article's argument (not just what's shown). Example: "The contrast says it all: inherited wealth toasts champagne while workers build engines. This is the real class war."
+      - Score 0.7 if: Caption goes beyond visual description but connection to thesis is implicit
+      - Score 0.4 if: Caption only describes the image without connecting to the argument. Example: "A photo of people at a meeting"
+      - Score 0.0 if: No caption provided
+
+      A good caption should answer: "Why does this image matter to the article's point?"
+
       Respond with ONLY a JSON object:
-      {"no_embed_repetition": X, "uses_article_facts": X, "attribution_accuracy": X, "voice_fidelity": X, "valid_structure": X}
+      {"no_embed_repetition": X, "uses_article_facts": X, "attribution_accuracy": X, "voice_fidelity": X, "valid_structure": X, "caption_quality": X}
     PROMPT
   end
 

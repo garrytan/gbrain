@@ -81,6 +81,9 @@ group :test do
   # Use system testing [https://guides.rubyonrails.org/testing.html#system-testing]
   gem "capybara"
   gem "selenium-webdriver"
+
+  # Mocking and stubbing
+  gem "mocha"
 end
 gem "redcarpet"
 gem "csv"
@@ -89,3 +92,5 @@ gem 'aws-sdk-s3'
 # Error tracking
 gem "sentry-ruby"
 gem "sentry-rails"
+
+gem "mission_control-jobs", "~> 1.1"

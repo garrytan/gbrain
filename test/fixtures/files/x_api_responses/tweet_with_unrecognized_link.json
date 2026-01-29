@@ -1,0 +1,23 @@
+{
+  "id": "2016687205721481702",
+  "text": "Hilarious https://t.co/Er2EFVMstm",
+  "author_id": "11768582",
+  "conversation_id": "2016687205721481702",
+  "created_at": "2026-01-27T22:15:00.000Z",
+  "author": {
+    "id": "11768582",
+    "username": "garrytan",
+    "name": "Garry Tan"
+  },
+  "public_metrics": {
+    "like_count": 150,
+    "retweet_count": 10,
+    "reply_count": 5,
+    "impression_count": 50000
+  },
+  "entities": {
+    "urls": []
+  },
+  "referenced_tweets": [],
+  "_comment": "This fixture demonstrates the X API bug where t.co URLs in tweet text are not expanded in entities. The https://t.co/Er2EFVMstm URL should resolve to https://x.com/BillAckman/status/1826361874654658880 but X API returned empty entities.urls array."
+}

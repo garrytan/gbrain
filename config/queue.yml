@@ -1,12 +1,23 @@
+# IMPORTANT: queues must be a YAML array, NOT a comma-separated string.
+# "high,default" looks like it should work but Solid Queue treats it as a
+# single queue name literally called "high,default" — workers silently
+# poll for a queue that doesn't exist and never pick up jobs.
 default: &default
   dispatchers:
     - polling_interval: 1
       batch_size: 500
   workers:
-    - queues: "*"
+    - queues:
+        - high
+        - default
       threads: 3
-      processes: <%= ENV.fetch("JOB_CONCURRENCY", 1) %>
+      processes: 1
       polling_interval: 0.1
+    - queues:
+        - low
+      threads: <%= ENV.fetch("LOW_CONCURRENCY", 5) %>
+      processes: 1
+      polling_interval: 0.5
 
 development:
   <<: *default
@@ -16,3 +27,15 @@ test:
 
 production:
   <<: *default
+  workers:
+    - queues:
+        - high
+        - default
+      threads: 3
+      processes: 1
+      polling_interval: 0.1
+    - queues:
+        - low
+      threads: <%= ENV.fetch("LOW_CONCURRENCY", 5) %>
+      processes: <%= ENV.fetch("JOB_CONCURRENCY", 1) %>
+      polling_interval: 0.5

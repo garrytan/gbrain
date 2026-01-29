@@ -1,0 +1,42 @@
+name: featured_image_caption
+description: |
+  Tests that the post generator creates meaningful captions for featured images.
+
+  Good captions should:
+  1. Explain what's shown in the image
+  2. Connect the image to the article's thesis/argument
+  3. Include source attribution (article or tweet)
+
+  **BAD captions** (just describe):
+  - "A photo of people at a meeting"
+  - "Screenshot of a news headline"
+
+  **GOOD captions** (add meaning + source):
+  - "The contrast says it all: inherited wealth toasts champagne while working
+    people build engines. This is the real class war. Image: AI-generated"
+  - "Board members vote 8-3 against housing. The same faces that claim to
+    support affordable housing keep killing actual units. Photo: SF Chronicle"
+
+bundle_id: 10001
+fixture_name: bundle_uc_regents_sat
+
+expectations:
+  # Outline must exist with featured image planning
+  - type: has_outline
+    required_fields:
+      - hook
+      - sections
+      - featured_media_id
+
+  # Featured image caption must exist in outline
+  - type: has_featured_caption
+    min_chars: 40  # Captions should be substantive
+
+  # Basic post quality checks
+  - type: has_title
+    min_words: 4
+    max_words: 12
+
+  - type: has_tldr
+    min_chars: 50
+    max_chars: 400

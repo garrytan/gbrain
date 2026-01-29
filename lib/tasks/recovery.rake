@@ -100,7 +100,8 @@ namespace :recovery do
         puts "  -> Success"
       rescue => e
         media.mark_error!(e.message)
-        puts "  -> ERROR: #{e.message.truncate(100)}"
+        puts "  -> ERROR: #{e.class}: #{e.message}"
+        puts "    #{e.backtrace.first(20).join("\n    ")}"
       end
     end
 
@@ -143,7 +144,8 @@ namespace :recovery do
         end
       rescue => e
         article.mark_crawl_error!(e.message)
-        puts "  -> ERROR: #{e.message.truncate(100)}"
+        puts "  -> ERROR: #{e.class}: #{e.message}"
+        puts "    #{e.backtrace.first(20).join("\n    ")}"
       end
 
       sleep(1) # Rate limit

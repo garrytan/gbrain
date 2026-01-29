@@ -46,11 +46,24 @@ class ContentSourceTest < ActiveSupport::TestCase
   # Enums
   test "source_type enum includes all types" do
     assert_equal "tweet", ContentSource.source_types[:tweet]
-    assert_equal "news", ContentSource.source_types[:news]
+    assert_equal "article", ContentSource.source_types[:article]
     assert_equal "blog_post", ContentSource.source_types[:blog_post]
-    assert_equal "substack", ContentSource.source_types[:substack]
-    assert_equal "growsf", ContentSource.source_types[:growsf]
-    assert_equal "cayimby", ContentSource.source_types[:cayimby]
+  end
+
+  test "ARTICLE_TYPES constant includes all article types" do
+    assert_includes ContentSource::ARTICLE_TYPES, "article"
+    assert_includes ContentSource::ARTICLE_TYPES, "blog_post"
+    assert_not_includes ContentSource::ARTICLE_TYPES, "tweet"
+  end
+
+  test "article? returns true for article types" do
+    article = ContentSource.new(source_type: :article)
+    blog_post = ContentSource.new(source_type: :blog_post)
+    tweet = ContentSource.new(source_type: :tweet)
+
+    assert article.article?
+    assert blog_post.article?
+    assert_not tweet.article?
   end
 
   # Scopes
@@ -221,7 +234,7 @@ class ContentSourceTest < ActiveSupport::TestCase
   test "mark_crawl_error! stores error message and metadata" do
     source = ContentSource.create!(
       source_url: "https://example.com/error-test-article",
-      source_type: :news,
+      source_type: :article,
       crawl_status: :crawling
     )
 
@@ -244,7 +257,7 @@ class ContentSourceTest < ActiveSupport::TestCase
   test "mark_crawl_error! increments error_count on each call" do
     source = ContentSource.create!(
       source_url: "https://example.com/retry-test-article",
-      source_type: :news,
+      source_type: :article,
       crawl_status: :crawling
     )
 
@@ -261,7 +274,7 @@ class ContentSourceTest < ActiveSupport::TestCase
   test "reset_crawl_for_retry! clears error state including metadata" do
     source = ContentSource.create!(
       source_url: "https://example.com/reset-test-article",
-      source_type: :news,
+      source_type: :article,
       crawl_status: :crawl_error,
       last_error: "Previous error",
       error_metadata: { http_status: 500, error_type: "server_error" },
@@ -279,7 +292,7 @@ class ContentSourceTest < ActiveSupport::TestCase
   test "crawl_retriable? returns true when error_count below max" do
     source = ContentSource.create!(
       source_url: "https://example.com/retriable-test",
-      source_type: :news,
+      source_type: :article,
       crawl_status: :crawl_error,
       error_count: 1
     )
@@ -290,7 +303,7 @@ class ContentSourceTest < ActiveSupport::TestCase
   test "crawl_retriable? returns false when error_count at max" do
     source = ContentSource.create!(
       source_url: "https://example.com/failed-test",
-      source_type: :news,
+      source_type: :article,
       crawl_status: :crawl_error,
       error_count: AppConstants.max_retry_count
     )
@@ -302,14 +315,14 @@ class ContentSourceTest < ActiveSupport::TestCase
   test "crawl_retriable scope finds retriable articles" do
     retriable = ContentSource.create!(
       source_url: "https://example.com/scope-retriable",
-      source_type: :news,
+      source_type: :article,
       crawl_status: :crawl_error,
       error_count: 1
     )
 
     failed = ContentSource.create!(
       source_url: "https://example.com/scope-failed",
-      source_type: :news,
+      source_type: :article,
       crawl_status: :crawl_error,
       error_count: AppConstants.max_retry_count
     )

@@ -41,7 +41,7 @@ garry_downtown_tweet:
 
 growsf_article:
   source_url: "https://growsf.org/news/housing-wins"
-  source_type: growsf
+  source_type: article
   title: "Housing Wins in SF"
   author: GrowSF
   raw_content: "San Francisco approved 500 new units this month. This is great progress for housing affordability."
@@ -55,7 +55,7 @@ growsf_article:
 
 growsf_article_2:
   source_url: "https://growsf.org/news/transit-update"
-  source_type: growsf
+  source_type: article
   title: "Transit Update"
   author: GrowSF
   raw_content: "MUNI improvements are on track."
@@ -82,7 +82,7 @@ unscored_article:
 
 news_article:
   source_url: "https://sfstandard.com/politics/housing-debate"
-  source_type: news
+  source_type: article
   title: "Housing Debate Continues"
   author: SF Standard
   raw_content: "The debate over housing policy continues at City Hall."
@@ -124,7 +124,7 @@ la_fire_permits_tweet:
 
 growsf_police_article:
   source_url: "https://growsf.org/news/sfpd-staffing-crisis"
-  source_type: growsf
+  source_type: article
   title: "SFPD Staffing Crisis: Why San Francisco Needs More Police Officers"
   author: GrowSF
   raw_content: "San Francisco's police department is critically understaffed. SFPD is hundreds of officers below authorized strength, with retirements outpacing hiring. The result is longer 911 response times and less proactive policing. GrowSF supports hiring more police officers to meet the city's public safety needs. Communities like the Tenderloin and Bayview are hit hardest by the staffing shortage."

@@ -310,6 +310,16 @@ class PostGenerationEvalRunner
       evaluate_has_channels(expectation, post)
     when "has_meta_feedback"
       evaluate_has_meta_feedback(expectation, post)
+    when "has_outline"
+      evaluate_has_outline(expectation, post)
+    when "outline_has_featured_media"
+      evaluate_outline_has_featured_media(expectation, post)
+    when "outline_has_tweet_embeds"
+      evaluate_outline_has_tweet_embeds(expectation, post)
+    when "has_read_time"
+      evaluate_has_read_time(expectation, post)
+    when "has_featured_caption"
+      evaluate_has_featured_caption(expectation, post)
     else
       { type: :unknown, error: "Unknown expectation type: #{expectation['type']}" }
     end
@@ -696,5 +706,149 @@ class PostGenerationEvalRunner
         description: f[:description]
       }
     end
+  end
+
+  # Check that outline exists and has required fields
+  def evaluate_has_outline(expectation, post)
+    outline = post.outline
+
+    return { type: :has_outline, error: "No outline present" } unless outline.present?
+
+    required_fields = expectation["required_fields"] || []
+    missing = required_fields.reject { |f| outline[f].present? }
+
+    if missing.any?
+      return { type: :has_outline, error: "Missing outline fields: #{missing.join(', ')}" }
+    end
+
+    nil
+  end
+
+  # Check that outline has a featured_media_id and optionally verify visual type
+  def evaluate_outline_has_featured_media(expectation, post)
+    outline = post.outline
+
+    return { type: :outline_has_featured_media, error: "No outline found" } unless outline.present?
+
+    featured_id = outline["featured_media_id"]
+    return { type: :outline_has_featured_media, error: "No featured_media_id in outline" } unless featured_id.present?
+
+    # Verify by visual description if specified
+    if expectation["expect_visual_contains"].present?
+      media = ContentMedia.find_by(id: featured_id)
+      desc = media&.visual_description&.downcase || ""
+
+      matches = expectation["expect_visual_contains"].any? { |term| desc.include?(term.downcase) }
+      unless matches
+        return {
+          type: :outline_has_featured_media,
+          error: "Featured media (ID #{featured_id}) doesn't match expected visual type. " \
+                 "Expected one of: #{expectation['expect_visual_contains'].join(', ')}. " \
+                 "Got: #{desc.truncate(100)}"
+        }
+      end
+    end
+
+    # Verify it doesn't contain excluded terms
+    if expectation["expect_visual_excludes"].present?
+      media = ContentMedia.find_by(id: featured_id)
+      desc = media&.visual_description&.downcase || ""
+
+      excluded = expectation["expect_visual_excludes"].select { |term| desc.include?(term.downcase) }
+      if excluded.any?
+        return {
+          type: :outline_has_featured_media,
+          error: "Featured media (ID #{featured_id}) contains excluded visual terms: #{excluded.join(', ')}. " \
+                 "Description: #{desc.truncate(100)}"
+        }
+      end
+    end
+
+    nil
+  end
+
+  # Check that outline has tweet_embeds array
+  def evaluate_outline_has_tweet_embeds(expectation, post)
+    outline = post.outline
+
+    return { type: :outline_has_tweet_embeds, error: "No outline found" } unless outline.present?
+
+    tweet_embeds = outline["tweet_embeds"]
+    return { type: :outline_has_tweet_embeds, error: "No tweet_embeds in outline" } unless tweet_embeds.is_a?(Array)
+
+    min_embeds = expectation["min_embeds"] || 1
+    if tweet_embeds.length < min_embeds
+      return { type: :outline_has_tweet_embeds, error: "Too few embeds: #{tweet_embeds.length} (min: #{min_embeds})" }
+    end
+
+    # Check for specific mode requirements
+    if expectation["has_compact"].present?
+      compact_count = tweet_embeds.count { |e| e["mode"] == "compact" }
+      if expectation["has_compact"] && compact_count == 0
+        return { type: :outline_has_tweet_embeds, error: "Expected at least one compact embed, found none" }
+      end
+    end
+
+    nil
+  end
+
+  # Check that post has read_time_minutes
+  def evaluate_has_read_time(expectation, post)
+    read_time = post.read_time_minutes
+
+    return { type: :has_read_time, error: "No read_time_minutes present" } unless read_time.present?
+
+    if expectation["min_minutes"] && read_time < expectation["min_minutes"]
+      return { type: :has_read_time, error: "Read time too short: #{read_time} (min: #{expectation['min_minutes']})" }
+    end
+
+    if expectation["max_minutes"] && read_time > expectation["max_minutes"]
+      return { type: :has_read_time, error: "Read time too long: #{read_time} (max: #{expectation['max_minutes']})" }
+    end
+
+    nil
+  end
+
+  # Check that featured image has a caption from outline that adds meaning
+  def evaluate_has_featured_caption(expectation, post)
+    # First check outline for caption (Phase 1 planning)
+    outline = post.outline
+    caption = outline&.dig("featured_media_caption") || post.image_caption
+
+    return { type: :has_featured_caption, error: "No featured_media_caption in outline and no image_caption on post" } unless caption.present?
+
+    # Check minimum length (captions should be substantive, not just "A photo")
+    min_chars = expectation["min_chars"] || 30
+    if caption.length < min_chars
+      return {
+        type: :has_featured_caption,
+        error: "Caption too short: #{caption.length} chars (min: #{min_chars}). Caption: \"#{caption.truncate(100)}\""
+      }
+    end
+
+    # Check for required patterns (e.g., source attribution)
+    if expectation["require_source_attribution"]
+      source_patterns = [
+        /Photo:\s*[@\w]+/i,        # Photo: SF Chronicle or Photo: @garrytan
+        /Image:\s*[@\w]+/i,        # Image: SFist or Image: @BillAckman
+        /Illustration:\s*[@\w]+/i, # Illustration: AI-generated
+        /Source:\s*[@\w]+/i,       # Source: NYT
+        /via\s+[@\w]+/i,           # via @username
+        /from\s+[@\w]+/i,          # from SF Chronicle
+        /@\w+\s+tweet/i,           # @garrytan tweet
+        /\w+\s+Chronicle/i,        # SF Chronicle
+        /\w+\s+Times/i,            # NY Times
+        /AI-generated/i            # AI-generated
+      ]
+      has_source = source_patterns.any? { |p| caption.match?(p) }
+      unless has_source
+        return {
+          type: :has_featured_caption,
+          error: "Caption missing source attribution. Caption: \"#{caption.truncate(150)}\""
+        }
+      end
+    end
+
+    nil
   end
 end

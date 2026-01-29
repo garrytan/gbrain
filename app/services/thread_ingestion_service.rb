@@ -237,6 +237,12 @@ class ThreadIngestionService
       process_quote_tweet(tweet_data, bundle, depth)
     end
 
+    # 4. Tweet links in text that X API missed (t.co → x.com/twitter.com tweets)
+    # X's API sometimes fails to recognize tweet links as quote tweets
+    if depth < self.class.max_quote_depth
+      process_text_tweet_links(tweet_data, bundle, depth)
+    end
+
     # Note: Reposts handled at process_post() level, not here
     # (Garry's reposts trigger bundle creation with reposted tweet as root)
   end
@@ -370,6 +376,97 @@ class ThreadIngestionService
     count
   end
 
+  # Process tweet URLs in text that X's API missed
+  # X sometimes fails to recognize tweet links as quote tweets, returning no
+  # referenced_tweets entry and no entities.urls expansion. This method scans
+  # the raw text for t.co URLs, resolves them, and processes any that point
+  # to tweets as if they were quote tweets.
+  def process_text_tweet_links(tweet_data, bundle, depth)
+    text = tweet_data["text"] || ""
+
+    # Extract t.co URLs from text
+    tco_urls = text.scan(%r{https://t\.co/\w+})
+    return 0 if tco_urls.empty?
+
+    # Get URLs that X API already knows about (to avoid duplicates)
+    known_urls = Set.new
+    tweet_data.dig("entities", "urls")&.each do |url_entity|
+      known_urls << url_entity["url"]
+      known_urls << url_entity["expanded_url"] if url_entity["expanded_url"]
+    end
+
+    # Get tweet IDs already processed via referenced_tweets
+    known_tweet_ids = Set.new
+    tweet_data["referenced_tweets"]&.each do |ref|
+      known_tweet_ids << ref["id"]
+    end
+
+    count = 0
+    tco_urls.each do |tco_url|
+      # Skip if X API already expanded this URL
+      next if known_urls.include?(tco_url)
+
+      # Resolve t.co URL to see where it points
+      expanded_url = resolve_tco_url(tco_url)
+      next unless expanded_url
+
+      # Check if it's a tweet URL
+      tweet_id = extract_tweet_id_from_url(expanded_url)
+      next unless tweet_id
+
+      # Skip if already processed via referenced_tweets
+      next if known_tweet_ids.include?(tweet_id)
+      next if @processed_tweets[tweet_id]
+
+      log "    Found unrecognized tweet link: #{expanded_url}"
+
+      # Fetch and process like a quote tweet
+      xpost = XPost.retrieve(tweet_id)
+      next unless xpost
+
+      linked_tweet = xpost.raw_api_response
+      next unless linked_tweet
+
+      log "    Processing linked tweet #{tweet_id} (X API missed this)"
+
+      # RECURSIVE: full process_post (can trigger its own thread)
+      linked_source = process_post(linked_tweet, bundle: bundle, depth: depth + 1)
+      count += 1 if linked_source
+    end
+
+    count
+  end
+
+  # Resolve a t.co URL by following redirects
+  def resolve_tco_url(tco_url)
+    uri = URI.parse(tco_url)
+    response = Net::HTTP.start(uri.host, uri.port, use_ssl: true, open_timeout: 5, read_timeout: 5) do |http|
+      http.head(uri.request_uri)
+    end
+
+    # Follow redirect
+    if response.is_a?(Net::HTTPRedirection)
+      return response["location"]
+    end
+
+    nil
+  rescue => e
+    log "    Failed to resolve #{tco_url}: #{e.message}"
+    nil
+  end
+
+  # Extract tweet ID from x.com or twitter.com URL
+  def extract_tweet_id_from_url(url)
+    return nil unless url
+
+    # Match x.com/username/status/ID or twitter.com/username/status/ID
+    if url =~ %r{(?:x\.com|twitter\.com)/\w+/status/(\d+)}
+      return $1
+    end
+
+    nil
+  end
+
   # ═══════════════════════════════════════════════════════════════════════════
   # URL handling (INLINE during recursion)
   # ═══════════════════════════════════════════════════════════════════════════
@@ -417,9 +514,17 @@ class ThreadIngestionService
         create_tweet_link(tweet_source, existing_source)
 
         # Process body images if never done (backfill for old articles)
-        if existing_source.body_images_processed_at.nil? && existing_source.raw_content.present?
-          ContentMediaProcessor.process(existing_source, verbose: @verbose)
-          existing_source.update!(body_images_processed_at: Time.current)
+        # Atomic claim: only one concurrent job processes body images
+        if existing_source.raw_content.present?
+          rows = ContentSource.where(id: existing_source.id, body_images_processed_at: nil)
+            .update_all(body_images_processed_at: Time.current)
+          if rows > 0
+            begin
+              ContentMediaProcessor.process(existing_source, verbose: @verbose)
+            rescue ActiveRecord::RecordNotUnique
+              log "      [URL] Media already processed by another job"
+            end
+          end
         end
 
         return existing_source
@@ -430,16 +535,23 @@ class ThreadIngestionService
 
     # Create or find placeholder ContentSource to track crawl status
     org = OrganizationMatcher.find_for_url(url)
-    linked_source = existing_source || ContentSource.create!(
-      source_url: url,
-      source_type: determine_source_type(url),
-      organization: org,
-      crawl_status: :crawling,
-      metadata: {
-        linked_from_tweet: tweet_source.id,
-        crawled_via: "recursive_ingestion"
-      }
-    )
+    begin
+      linked_source = existing_source || ContentSource.create!(
+        source_url: url,
+        source_type: determine_source_type(url),
+        organization: org,
+        crawl_status: :crawling,
+        metadata: {
+          linked_from_tweet: tweet_source.id,
+          crawled_via: "recursive_ingestion"
+        }
+      )
+    rescue ActiveRecord::RecordNotUnique
+      # Race condition: another job created this ContentSource.
+      linked_source = ContentSource.find_by_url(url)
+      return linked_source if linked_source && !linked_source.crawl_crawl_error?
+      return nil unless linked_source
+    end
     linked_source.mark_crawling!
 
     begin
@@ -477,14 +589,16 @@ class ThreadIngestionService
 
       linked_source
     rescue FirecrawlService::Error => e
-      log "      [URL] FIRECRAWL ERROR: #{e.message.truncate(60)}"
+      log "      [URL] FIRECRAWL ERROR: #{e.message}"
+      # Transient external service error - don't report to Sentry (tracked in content_source.last_error)
       linked_source.mark_crawl_error!(e.message, metadata: HttpErrorMetadata.from_firecrawl(
         firecrawl_response: { "success" => false, "error" => e.message },
         request_url: url
       ))
       nil
     rescue => e
-      log "      [URL] ERROR: #{e.message.truncate(60)}"
+      log "      [URL] ERROR: #{e.message}"
+      Sentry.capture_exception(e, level: :warning, extra: { url: url })
       Rails.logger.error "[ThreadIngestion] Unexpected error crawling #{url}: #{e.message}"
       linked_source.mark_crawl_error!(e.message, metadata: HttpErrorMetadata.build(
         exception: e,
@@ -499,10 +613,10 @@ class ThreadIngestionService
     host = uri.host.to_s.downcase
 
     if host.include?("substack.com")
-      :substack
+      :article
     elsif host.include?("sfstandard.com") || host.include?("sfexaminer.com") ||
           host.include?("sfchronicle.com") || host.include?("missionlocal.org")
-      :news
+      :article
     else
       :blog_post
     end
@@ -598,9 +712,23 @@ class ThreadIngestionService
     end
 
     tweet_source
+  rescue ActiveRecord::RecordNotUnique => e
+    # Expected race condition: another job created the same ContentSource.
+    # Find and return the existing record.
+    existing = ContentSource.find_by_url(tweet_url)
+    if existing
+      log "    [ContentSource] Race: found existing #{existing.id} for tweet #{tweet_id}"
+      @processed_tweets[tweet_id] = existing
+      existing
+    else
+      # RecordNotUnique but can't find the record - this IS a bug, report it
+      Sentry.capture_exception(e, extra: { tweet_id: tweet_id, tweet_url: tweet_url })
+      nil
+    end
   rescue => e
+    Sentry.capture_exception(e, level: :warning, extra: { tweet_id: tweet_id })
     Rails.logger.error "[ThreadIngestion] Failed to create source for tweet #{tweet_id}: #{e.message}"
-    Rails.logger.error e.backtrace.first(5).join("\n")
+    Rails.logger.error e.backtrace.join("\n")
     nil
   end
 
@@ -646,6 +774,10 @@ class ThreadIngestionService
       position: position,
       role: role
     )
+  rescue ActiveRecord::RecordNotUnique
+    # Race condition: another job already added this source to the bundle.
+    # Safe to ignore - the record already exists.
+    log "    [BundleItem] Race: source #{source.id} already in bundle #{bundle.id}"
   end
 
   def determine_bundle_type(tweet_data)
@@ -811,6 +943,7 @@ class ThreadIngestionService
       sleep(wait_time)
       fetch_thread(conversation_id, author_id, retries: retries + 1)
     else
+      # X API error (non-rate-limit) - transient, don't report to Sentry
       log "    ERROR fetching thread: #{e.message}"
       []
     end

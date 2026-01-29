@@ -37,7 +37,7 @@ class PostGenerationService
       post.update!(
         title: result[:structured][:title],
         subtitle: result[:structured][:subtitle],
-        structured_content: build_structured_content(result[:structured]),
+        structured_content: build_structured_content(result[:structured], outline: result[:outline]),
         research_context: build_research_context(result[:research]),
         outline: build_outline_data(result[:outline]),
         generation_prompt: result[:generation_prompt],
@@ -46,8 +46,14 @@ class PostGenerationService
         generated_at: Time.current
       )
 
-      # Attach featured image if selected
-      attach_featured_image(post, result[:structured][:featured_media_id])
+      # Attach featured image and caption from outline (Phase 1 decisions)
+      featured_media_id = result[:outline]&.dig(:featured_media_id)
+      attach_featured_image(post, featured_media_id)
+
+      # Set image caption from outline
+      if result[:outline]&.dig(:featured_media_caption).present?
+        post.update!(image_caption: result[:outline][:featured_media_caption])
+      end
 
       # Save channel classifications
       save_channel_classifications(post, result[:structured][:channels])

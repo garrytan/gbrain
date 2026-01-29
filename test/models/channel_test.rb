@@ -42,11 +42,12 @@ class ChannelTest < ActiveSupport::TestCase
   end
 
   # Channel types
-  test "CHANNEL_TYPES includes all types" do
+  test "CHANNEL_TYPES includes all types including system" do
     assert_includes Channel::CHANNEL_TYPES, "issue"
     assert_includes Channel::CHANNEL_TYPES, "race"
     assert_includes Channel::CHANNEL_TYPES, "proposition"
     assert_includes Channel::CHANNEL_TYPES, "politician"
+    assert_includes Channel::CHANNEL_TYPES, "system"
   end
 
   # Scopes
@@ -142,5 +143,65 @@ class ChannelTest < ActiveSupport::TestCase
     # Partial match on display_name
     channel = Channel.find_for_issue("YIMBY")
     assert_equal @housing, channel
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # System/Ignored channel (v0.10.0 concurrency)
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "system type is valid" do
+    channel = Channel.new(name: "test_system", display_name: "Test System", channel_type: "system")
+    channel.valid?
+    assert_not_includes channel.errors[:channel_type], "is not included in the list"
+  end
+
+  test "ignored class method returns the ignored channel" do
+    ignored = channels(:ignored)
+    assert_equal ignored, Channel.ignored
+  end
+
+  test "find_or_create_ignored! returns existing ignored channel" do
+    existing = channels(:ignored)
+    result = Channel.find_or_create_ignored!
+    assert_equal existing.id, result.id
+    assert_equal "system", result.channel_type
+    assert_equal "ignored", result.name
+  end
+
+  test "find_or_create_ignored! creates ignored channel if missing" do
+    # Delete the fixture
+    Channel.find_by(name: "ignored")&.destroy!
+
+    result = Channel.find_or_create_ignored!
+    assert result.persisted?
+    assert_equal "ignored", result.name
+    assert_equal "system", result.channel_type
+    assert_equal "Ignored", result.display_name
+    assert_equal false, result.is_active
+    assert_equal 9999, result.position
+  end
+
+  test "ignored? returns true for ignored channel" do
+    ignored = channels(:ignored)
+    assert ignored.ignored?
+    assert_not @housing.ignored?
+  end
+
+  test "system? returns true for system channels" do
+    ignored = channels(:ignored)
+    assert ignored.system?
+    assert_not @housing.system?
+  end
+
+  test "real scope excludes system channels" do
+    real = Channel.real
+    assert_includes real, @housing
+    assert_includes real, @public_safety
+    assert_not_includes real, channels(:ignored)
+  end
+
+  test "has_many x_posts association" do
+    assert_respond_to @housing, :x_posts
+    assert_kind_of ActiveRecord::Associations::CollectionProxy, @housing.x_posts
   end
 end

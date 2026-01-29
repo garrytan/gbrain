@@ -27,7 +27,9 @@ class Post < ApplicationRecord
     begin
       variant = featured_image.variant(size).processed
       self.class.cloudfront_url(variant.key)
-    rescue ActiveStorage::InvariableError
+    rescue ActiveStorage::InvariableError, ActiveStorage::FileNotFoundError
+      # InvariableError: file type can't be transformed
+      # FileNotFoundError: file was deleted (e.g., after re-ingest)
       self.class.cloudfront_url(featured_image.key)
     end
   end
@@ -140,6 +142,21 @@ class Post < ApplicationRecord
 
   def related_links
     structured_content["related_links"] || []
+  end
+
+  # Reading time in minutes - from structured_content or calculated from body/content
+  # Uses ~200 words per minute (average adult reading speed)
+  def read_time_minutes
+    stored = structured_content&.dig("read_time_minutes")
+    return stored if stored.present?
+
+    # Fallback: calculate from body (generated posts) or content (manual posts)
+    text = body.presence || content&.to_plain_text
+    return nil if text.blank?
+
+    word_count = text.split.length
+    minutes = (word_count / 200.0).ceil
+    [minutes, 1].max  # Minimum 1 minute
   end
 
   def has_related_links?

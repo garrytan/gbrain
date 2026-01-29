@@ -179,4 +179,14 @@ class ContentMediaProcessorTest < ActiveSupport::TestCase
     assert_not processor.send(:skip_image_url?, "https://example.com/chart.png")
     assert_not processor.send(:skip_image_url?, "https://example.com/infographic.webp")
   end
+
+  test "skip_image_url allows GIF charts and infographics" do
+    # GIFs should NOT be filtered - many data visualizations use GIF format
+    # e.g., Heritage Foundation's billionaire wealth charts
+    processor = ContentMediaProcessor.new(@source, verbose: false)
+
+    assert_not processor.send(:skip_image_url?, "https://heritage.org/BG-billionaires-chart-1.gif")
+    assert_not processor.send(:skip_image_url?, "https://example.com/data-table.gif")
+    assert_not processor.send(:skip_image_url?, "https://example.com/infographic.gif")
+  end
 end

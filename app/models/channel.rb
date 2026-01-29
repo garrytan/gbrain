@@ -2,9 +2,10 @@ class Channel < ApplicationRecord
   has_many :post_classifications, dependent: :destroy
   has_many :posts, through: :post_classifications
   has_many :user_channel_preferences, dependent: :destroy
+  has_many :x_posts
   has_neighbors :embedding
 
-  CHANNEL_TYPES = %w[issue race proposition politician].freeze
+  CHANNEL_TYPES = %w[issue race proposition politician system].freeze
 
   validates :channel_type, presence: true, inclusion: { in: CHANNEL_TYPES }
   validates :name, presence: true, uniqueness: true
@@ -16,6 +17,23 @@ class Channel < ApplicationRecord
   scope :races, -> { where(channel_type: "race") }
   scope :propositions, -> { where(channel_type: "proposition") }
   scope :politicians, -> { where(channel_type: "politician") }
+  scope :real, -> { where.not(channel_type: "system") }
+
+  # The "ignored" channel is a system channel for non-political content.
+  # Content classified as "ignored" is NOT ingested.
+  def self.ignored
+    find_by(name: "ignored")
+  end
+
+  def self.find_or_create_ignored!
+    find_or_create_by!(name: "ignored") do |ch|
+      ch.channel_type = "system"
+      ch.display_name = "Ignored"
+      ch.description = "Non-political content that doesn't fit any real channel"
+      ch.is_active = false
+      ch.position = 9999
+    end
+  end
 
   # Find a channel matching a user's issue/politician mention
   # Uses fuzzy matching on name, display_name, and keywords
@@ -74,5 +92,13 @@ class Channel < ApplicationRecord
 
   def politician?
     channel_type == "politician"
+  end
+
+  def system?
+    channel_type == "system"
+  end
+
+  def ignored?
+    name == "ignored"
   end
 end

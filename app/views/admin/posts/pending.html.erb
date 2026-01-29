@@ -94,7 +94,16 @@
       <h1 class="text-xl font-semibold">Pending Review</h1>
       <p class="text-muted text-sm">AI-generated posts awaiting approval</p>
     </div>
-    <%= link_to "All Posts", admin_posts_path, class: "btn btn-secondary" %>
+    <div class="flex items-center gap-3">
+      <% garry = XAccount.garry_account %>
+      <% if garry&.last_synced_at %>
+        <span class="text-muted text-sm">Last sync: <%= time_ago_in_words(garry.last_synced_at) %> ago</span>
+      <% end %>
+      <div id="sync-garry-container">
+        <%= button_to "Resync @garrytan", sync_garry_admin_posts_path, method: :post, class: "btn btn-primary", data: { turbo_submits_with: "Syncing..." } %>
+      </div>
+      <%= link_to "All Posts", admin_posts_path, class: "btn btn-secondary" %>
+    </div>
   </div>
 
   <% if @posts.any? %>
@@ -142,7 +151,7 @@
                 <% end %>
               </td>
               <td style="text-align: right;">
-                <%= render "admin/posts/admin_actions_table", post: post %>
+                <%= render "admin/posts/admin_actions", post: post, context: :table %>
               </td>
             </tr>
           <% end %>
