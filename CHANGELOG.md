@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.11.0.5] - 2026-01-29
+
+### Changed
+- **CLAUDE.md**: Restored operational guidelines (TODOS.md priority, docs conventions, bash guidelines, eval testing, UX prefs, rate limits, code prefs). Requirements in CLAUDE.md, code patterns in EVOLUTION with pointers.
+- **CLAUDE-EVOLUTION.md**: Updated X sync pipeline to concurrent model, removed redundant sections.
+
 ## [0.11.0.4] - 2026-01-29
 
 ### Added

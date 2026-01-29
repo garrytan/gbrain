@@ -157,9 +157,35 @@ PROMPT_EVAL=1 EVAL_CACHE=1 bin/rails test ...                      # Cached
 
 **Categories:** tool_usage, voice_fidelity, onboarding, disagreement, group_recommendations
 
+**When to Run Evals:**
+- Before/after prompt changes - verify you didn't break existing behavior
+- Adding new behavior - write the eval first, then update the prompt
+- Debugging agent issues - add a case that reproduces the bug
+
+**Adding New Eval Cases:**
+1. Create YAML file in `test/evals/cases/<category>/`
+2. Define user state, message, and expectations
+3. Run: `PROMPT_EVAL=1 bin/rails test test/evals/eval_test.rb -n test_<category>_<name>`
+
 **Fixtures:** Never use dev DB. Add to `test/fixtures/content_sources.yml`, run `bin/rails test:generate_chunk_fixtures`
 
+**Finding good fixture content:**
+- Look at development DB for representative examples
+- Simplify to essential searchable terms
+- Keep content short but distinctive enough for vector search
+
+**Running Evals Properly** (non-deterministic LLM calls):
+1. Always use verbose logging: `EVAL_VERBOSE=1`
+2. Run in background: `PROMPT_EVAL=1 EVAL_VERBOSE=1 bin/rails test ... &`
+3. Monitor and report: which test, tool calls made, search results, pass/fail, failure analysis
+
 **Parallelization REQUIRED:** Add `parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 8).to_i, threshold: 0)`
+
+**Writing New Tests:**
+- Global stubs in `test/test_helper.rb` via Mocha
+- `PROMPT_EVAL=1` bypasses stubs for real LLM testing
+- Use `define_singleton_method` for fixture data mocks
+- Error tests: `Service.unstub(:method); Service.stubs(:method).raises(Error)`
 
 ## Working Style with Garry
 
@@ -185,10 +211,59 @@ PROMPT_EVAL=1 EVAL_CACHE=1 bin/rails test ...                      # Cached
 ### Planning
 - At END of plan, ask "Is this over-engineered?" - give chance to simplify
 
+### UX Preferences
+- **Stay in context** - After actions (delete, approve, reject), redirect back to where user was. Use `redirect_back fallback_location:` or pass page/context params.
+
+### Rate Limits & External APIs
+- **Don't just accept constraints** - Upgrade tiers if math makes sense ($5k for 50 hours saved)
+- **Smart retry logic** - Exponential backoff for transient errors, wait for actual reset time when rate limited
+- **Calculate time estimates** - Before batch jobs, estimate total time so Garry can decide if worth it
+
+### Code Preferences
+- **Staged pipelines** - Break imports into stages (filter → import → enrich → crawl → bundle) that run independently
+- **Standalone tasks** - Each stage has own rake task for re-running without repeating earlier stages
+- **Progress persistence** - Write progress to JSON so crashed jobs can report what completed
+- **No inline progress with `\r`** - Use regular `puts` so each line is visible in logs
+
 ### Debugging
 - **Listen to Garry's hypotheses first** - he knows this codebase
 - **Instrument early, theorize late** - add debug logging before reading gem source
 - **Check simple stuff first** - config, env vars, typos
+
+### Task & Documentation Management
+
+**TODOS.md Priority System:**
+- **P0: Blocking** - Cannot ship without this. Drop everything.
+- **P1: Should do** - Important for quality. Do before other work.
+- **P2: Must do before launch** - Required, but can sequence after P0/P1.
+- **P3: Nice to have** - Would be good, but won't block launch.
+
+**TODOS.md Conventions:**
+- Add new tasks under appropriate priority section
+- Move completed tasks to "## Completed" with version tag
+- Keep descriptions concise (1-2 lines max)
+
+**docs/ Directory:**
+- Use `docs/` for long-range plans and design documents
+- Active plans stay in `docs/` root
+- Completed/superseded plans move to `docs/archived/`
+
+**Plan Files (~/.claude/plans/):**
+- SESSION plans - temporary working docs
+- Promote important plans to `docs/` if they have lasting value
+
+### Bash Guidelines
+
+**Avoid output buffering issues:**
+- DO NOT pipe through `head`, `tail`, `less`, `more`
+- DO NOT use `| head -n X` or `| tail -n X`
+- Let commands complete fully, or use command-specific flags
+- For log monitoring, read files directly
+
+**When checking output:**
+- Run commands without pipes when possible
+- Use command flags (`git log -n 10` not `git log | head -10`)
+- Avoid chained pipes that buffer indefinitely
 
 ## Batch Processing & Long-Running Tasks
 
@@ -196,13 +271,20 @@ PROMPT_EVAL=1 EVAL_CACHE=1 bin/rails test ...                      # Cached
 
 **Log Format:** `[timestamp] [TaskName] [N/total] (pct%) ETA: Xm Ys - description`
 
-**MANDATORY Rake Task Requirements:**
-- Log to `log/<task_name>.log` (tee stdout + stderr)
-- Use `file.sync = true` (no buffering)
-- Top-level begin/rescue with backtrace
-- Print log file path at start
+**MANDATORY Rake Task Requirements** (see [CLAUDE-EVOLUTION.md](docs/meta/CLAUDE-EVOLUTION.md#rake-task-logging-pattern-mandatory) for full code pattern):
+- MUST log to `log/<task_name>.log` (gitignored, overwrites each run)
+- MUST tee to both stdout AND file
+- MUST capture stderr (errors often go to stderr)
+- MUST use `file.sync = true` for auto-flush
+- MUST have top-level begin/rescue with backtrace
+- MUST print log file path at start
+- Inner rescue blocks should log `e.class`, `e.message`, AND first 3 backtrace lines
 
-**Graceful Shutdown:** Include `GracefulShutdown`, define `kill_file_name`, check `should_stop?` in loops
+**Graceful Shutdown** (see [CLAUDE-EVOLUTION.md](docs/meta/CLAUDE-EVOLUTION.md#gracefulshutdown-service-pattern) for full code pattern):
+- Include `GracefulShutdown` concern
+- Define `kill_file_name` for a short, memorable name
+- Check `should_stop?` at start of each iteration
+- MUST clean up kill file after graceful shutdown
 
 **Kill files:** `touch tmp/.kill.ocr` (specific) or `touch tmp/.kill` (global)
 
@@ -241,6 +323,14 @@ rake sentry:issues / sentry:issue[ID] / sentry:resolve[ID]
 
 **Web dashboard:** `/jobs` (admin only)
 
+**Sentry Daily Loop:**
+1. `rake sentry:issues` - check for unresolved errors
+2. Read stack trace, understand root cause
+3. Fix the code
+4. Re-run affected job (idempotent)
+5. Verify fix in Sentry
+6. `rake sentry:resolve[ID]`
+
 ## Known Issues
 
 ### Solid Queue queue.yml
@@ -258,6 +348,6 @@ workers:
       - default
 ```
 
-### Bash
+### Bash Command Construction
 - Don't mix `&&` with `| head` or `| tail`
 - Use command flags instead of pipes (`git log -n 10` not `git log | head`)

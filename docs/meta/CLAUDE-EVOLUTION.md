@@ -196,14 +196,13 @@ Stage 2: CLASSIFY (3-state: worthy/not_worthy/unclear)
    └── Returns: true (political), false (not), null (unclear)
    └── Saves confidence level: high/medium/low
 
-Stage 3: INGEST WORTHY + UNCLEAR TWEETS
-   └── For each worthy OR unclear tweet:
-       ├── Create ContentSource record
-       ├── Fetch thread context (self-replies)
-       ├── Fetch quoted tweets
-       ├── Fetch reposted tweets (with fallback if expansion missing)
-       ├── Crawl linked URLs → download article + body images + OCR
-       └── Create ContentBundle (AFTER all downloads complete)
+Stage 3: INGEST (CONCURRENT by conversation_id)
+   └── XIngestionJob groups tweets by conversation_id
+   └── Enqueues TweetIngestionJob per conversation → low queue
+   └── Workers process conversations in parallel:
+       ├── ThreadIngestionService.process_post() handles each tweet
+       ├── Recursive: threads, quotes, URLs crawled inline
+       └── Creates ContentBundle after all content processed
 
 Stage 3.5: VIDEO TRANSCRIPTION (optional)
    └── Transcribe videos using OpenAI Whisper API
@@ -215,6 +214,8 @@ Stage 4: GENERATE POSTS
        ├── PostWorthinessEvaluator checks civic relevance
        └── If worthy → PostGenerationService creates draft post
 ```
+
+**Note:** Use `sequential=true` with x:debug for step-by-step logging instead of concurrent processing.
 
 **Why ingest unclear?** Borderline tweets might be relevant - let PostWorthinessEvaluator make the final call with full bundle context.
 
@@ -278,14 +279,6 @@ Views use pattern:
 4. Re-run affected job (idempotent)
 5. Verify fix in Sentry
 6. `rake sentry:resolve[ID]`
-
-### Verification Flow
-
-1. User signs up (unverified)
-2. User uploads donation receipts at `/verification`
-3. Admin reviews receipts in admin panel
-4. When approved receipts total $1,000+, user becomes verified
-5. Verified users can comment and access members-only posts
 
 ### Common Tasks
 
