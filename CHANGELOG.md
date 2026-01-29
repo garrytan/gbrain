@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.11.0.3] - 2026-01-29
+
+### Changed
+- **CLAUDE.md compacted**: Reduced from 931 to 262 lines (72% reduction). Removed duplicates, converted lists to tables, removed verbose code examples.
+
 ## [0.11.0.2] - 2026-01-29
 
 ### Fixed
