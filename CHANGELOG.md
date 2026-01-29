@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.11.0.4] - 2026-01-29
+
+### Added
+- **docs/meta/CLAUDE-EVOLUTION.md**: Deep details document with full code patterns, verbose explanations, and historical context extracted from CLAUDE.md compaction.
+
 ## [0.11.0.3] - 2026-01-29
 
 ### Changed

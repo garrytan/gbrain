@@ -1,5 +1,7 @@
 # Claude Context for Garry's List
 
+> **Deep Details:** See [docs/meta/CLAUDE-EVOLUTION.md](docs/meta/CLAUDE-EVOLUTION.md) for full code patterns, verbose explanations, and historical context.
+
 ## Project Overview
 Garry's List is a 501(c)(4) civic engagement platform for the Bay Area and California. Users sign up, get verified by uploading donation receipts ($1,000+ threshold), and access members-only content.
 
