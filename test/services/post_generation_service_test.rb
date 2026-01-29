@@ -395,4 +395,91 @@ class PostGenerationServiceTest < ActiveSupport::TestCase
 
     assert_equal "top-10-things-about-2026", slug
   end
+
+  # ─────────────────────────────────────────────────────────
+  # apply_tweet_embed_modes tests
+  # ─────────────────────────────────────────────────────────
+
+  class TweetEmbedModesTest < ActiveSupport::TestCase
+    include PostGenerationCore
+
+    # Stub logging for tests
+    def log_info(msg); end
+
+    test "apply_tweet_embed_modes adds compact suffix when planned" do
+      body = "Check this: {{tweet:https://x.com/garrytan/status/123}}"
+      tweet_embeds = [{ tweet_url: "https://x.com/garrytan/status/123", mode: "compact" }]
+
+      result = apply_tweet_embed_modes(body, tweet_embeds)
+
+      assert_equal "Check this: {{tweet:https://x.com/garrytan/status/123|compact}}", result
+    end
+
+    test "apply_tweet_embed_modes leaves expanded tweets unchanged" do
+      body = "Check this: {{tweet:https://x.com/garrytan/status/123}}"
+      tweet_embeds = [{ tweet_url: "https://x.com/garrytan/status/123", mode: "expanded" }]
+
+      result = apply_tweet_embed_modes(body, tweet_embeds)
+
+      assert_equal "Check this: {{tweet:https://x.com/garrytan/status/123}}", result
+    end
+
+    test "apply_tweet_embed_modes normalizes x.com to twitter.com for matching" do
+      body = "Check this: {{tweet:https://twitter.com/garrytan/status/123}}"
+      tweet_embeds = [{ tweet_url: "https://x.com/garrytan/status/123", mode: "compact" }]
+
+      result = apply_tweet_embed_modes(body, tweet_embeds)
+
+      assert_equal "Check this: {{tweet:https://twitter.com/garrytan/status/123|compact}}", result
+    end
+
+    test "apply_tweet_embed_modes handles tweets not in plan (defaults to expanded)" do
+      body = "Check this: {{tweet:https://x.com/garrytan/status/999}}"
+      tweet_embeds = [{ tweet_url: "https://x.com/garrytan/status/123", mode: "compact" }]
+
+      result = apply_tweet_embed_modes(body, tweet_embeds)
+
+      # Tweet 999 not in plan, should stay as expanded (no suffix)
+      assert_equal "Check this: {{tweet:https://x.com/garrytan/status/999}}", result
+    end
+
+    test "apply_tweet_embed_modes handles multiple tweets with mixed modes" do
+      body = <<~BODY
+        First: {{tweet:https://x.com/garrytan/status/111}}
+        Second: {{tweet:https://x.com/garrytan/status/222}}
+        Third: {{tweet:https://x.com/garrytan/status/333}}
+      BODY
+
+      tweet_embeds = [
+        { tweet_url: "https://x.com/garrytan/status/111", mode: "compact" },
+        { tweet_url: "https://x.com/garrytan/status/222", mode: "expanded" },
+        { tweet_url: "https://x.com/garrytan/status/333", mode: "compact" }
+      ]
+
+      result = apply_tweet_embed_modes(body, tweet_embeds)
+
+      assert_includes result, "{{tweet:https://x.com/garrytan/status/111|compact}}"
+      assert_includes result, "{{tweet:https://x.com/garrytan/status/222}}"
+      assert_includes result, "{{tweet:https://x.com/garrytan/status/333|compact}}"
+    end
+
+    test "apply_tweet_embed_modes returns body unchanged when no tweet_embeds" do
+      body = "Check this: {{tweet:https://x.com/garrytan/status/123}}"
+
+      result = apply_tweet_embed_modes(body, nil)
+      assert_equal body, result
+
+      result = apply_tweet_embed_modes(body, [])
+      assert_equal body, result
+    end
+
+    test "apply_tweet_embed_modes handles string keys in tweet_embeds" do
+      body = "Check this: {{tweet:https://x.com/garrytan/status/123}}"
+      tweet_embeds = [{ "tweet_url" => "https://x.com/garrytan/status/123", "mode" => "compact" }]
+
+      result = apply_tweet_embed_modes(body, tweet_embeds)
+
+      assert_equal "Check this: {{tweet:https://x.com/garrytan/status/123|compact}}", result
+    end
+  end
 end

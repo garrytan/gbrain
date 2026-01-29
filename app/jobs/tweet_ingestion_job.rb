@@ -78,9 +78,6 @@ class TweetIngestionJob < ApplicationJob
   end
 
   def log(message)
-    ts = Time.current.strftime("%H:%M:%S")
-    puts "[#{ts}] [TweetIngestionJob] #{message}"
-    $stdout.flush
     Rails.logger.info "[TweetIngestionJob] #{message}"
   end
 end

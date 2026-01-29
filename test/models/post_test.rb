@@ -569,4 +569,20 @@ class PostTest < ActiveSupport::TestCase
 
     assert_equal 2, post.read_time_minutes
   end
+
+  test "read_time_minutes falls back to content for manual posts" do
+    # Manual posts have content (ActionText) instead of structured_content body
+    # 400 words at 200 wpm = 2 minutes
+    content_text = "word " * 400
+    post = Post.create!(
+      title: "Manual Post",
+      author: @author,
+      status: "draft",
+      visibility: "public",
+      content: content_text,
+      structured_content: {}  # No body in structured_content
+    )
+
+    assert_equal 2, post.read_time_minutes
+  end
 end

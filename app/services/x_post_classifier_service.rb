@@ -162,15 +162,19 @@ class XPostClassifierService
     return nil if channel_name.nil?                     # unclear
     return @ignored_channel if channel_name == "ignored" # not political
 
-    # Find the real channel by name
+    # Find the real channel by name (exact match)
     ch = @channels.find { |c| c[:name] == channel_name }
     return Channel.find(ch[:id]) if ch
 
     # Fuzzy fallback: try partial match
     ch = @channels.find { |c| c[:name].include?(channel_name) || channel_name.include?(c[:name]) }
-    return Channel.find(ch[:id]) if ch
+    if ch
+      Rails.logger.warn "[XPostClassifier] Fuzzy channel match: '#{channel_name}' → '#{ch[:name]}'"
+      return Channel.find(ch[:id])
+    end
 
     # Unknown channel name from LLM → treat as unclear
+    Rails.logger.warn "[XPostClassifier] Unknown channel name from LLM: '#{channel_name}' → treating as unclear"
     nil
   end
 
