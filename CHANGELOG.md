@@ -4,6 +4,31 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.11.0.2] - 2026-01-29
+
+### Fixed
+- **JSONB metadata check bug**: Fixed duplicate key violation during reingest. Changed `exists?(metadata: {...})` (exact match) to PostgreSQL `@>` contains operator.
+- **GIF filter removed**: Charts/infographics in GIF format are no longer filtered out during article image processing.
+- **Truncation limit increased**: Article content truncation increased from 15k to 40k chars to capture charts that appear later in articles.
+
+### Changed
+- **source_type consolidation**: Simplified enum from 6 types to 3:
+  - `tweet` - Twitter/X posts
+  - `article` - All external crawled content (was: news, substack, growsf)
+  - `blog_post` - Our own published posts
+- **Added `ContentSource::ARTICLE_TYPES`** constant and `article?` helper method.
+- **Migration**: `20260129041903_rename_news_to_article_source_type.rb` updates existing records.
+
+### Added
+- **Mocha gem** for test mocking/stubbing.
+- **Global test stubs** in `test_helper.rb` for external services:
+  - `XApiService`: `fetch_tweet`, `fetch_thread`, `fetch_user_tweets`
+  - `FirecrawlService`: `scrape`
+  - `AnthropicAdapter`: `chat`
+  - `EmbeddingService`: `embed`, `embed_batch`
+- **Reingest logging**: Detailed logs to `log/reingest.log` for debugging.
+- **CLAUDE.md**: Documented external service stubs and testing guidelines.
+
 ## [0.11.0.0] - 2026-01-28
 
 ### Changed

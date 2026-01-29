@@ -132,12 +132,11 @@ module ChatTools
     private
 
     def build_embed_hint(source)
-      case source.source_type.to_sym
-      when :tweet
+      if source.source_type == "tweet"
         # Extract tweet URL from metadata or source_url
         tweet_url = source.source_url
         "Embed: {{tweet:#{tweet_url}}}"
-      when :news, :substack, :blog_post, :growsf, :cayimby
+      elsif source.article?
         # Check if source has an og:image
         has_image = source.content_media.photos.any? ||
                     source.metadata&.dig("ogImage").present? ||

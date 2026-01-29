@@ -1,6 +1,12 @@
 require "test_helper"
 
 class EmbeddingServiceTest < ActiveSupport::TestCase
+  setup do
+    # Unstub - these tests verify the service's input validation logic
+    EmbeddingService.unstub(:embed)
+    EmbeddingService.unstub(:embed_batch)
+  end
+
   test "defines model constant" do
     assert_equal "text-embedding-3-small", EmbeddingService::MODEL
   end

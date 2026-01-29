@@ -10,6 +10,9 @@ require "ostruct"
 class ContentMediaProcessor
   attr_reader :source, :context, :verbose
 
+  # Shared log file for detailed debugging (set by ReingestService)
+  class_attribute :shared_log_file, default: nil
+
   def initialize(content_source, context: {}, verbose: false)
     @source = content_source
     @context = context
@@ -20,11 +23,18 @@ class ContentMediaProcessor
     new(content_source, context: context, verbose: verbose).process
   end
 
+  def self.with_log_file(file)
+    old_file = shared_log_file
+    self.shared_log_file = file
+    yield
+  ensure
+    self.shared_log_file = old_file
+  end
+
   def process
-    case source.source_type.to_sym
-    when :tweet
+    if source.source_type == "tweet"
       process_tweet_media
-    when :news, :substack, :blog_post
+    elsif source.article?
       process_article_media
     end
 
@@ -112,11 +122,17 @@ class ContentMediaProcessor
   # ─────────────────────────────────────────────────────────
 
   def process_article_media
+    log "=" * 50
+    log "Processing article: #{source.source_url}"
+    log "Title: #{source.title}"
+    log "Raw content length: #{source.raw_content&.length || 0} chars"
     position = 0
 
     # 1. Process og:image (featured image) - only if not already present
-    unless source.content_media.exists?(metadata: { "og_image" => true })
+    # NOTE: Use @> contains operator for JSONB, not exact match
+    unless source.content_media.where("metadata @> ?", { "og_image" => true }.to_json).exists?
       image_url = extract_og_image_url
+      log "OG image URL: #{image_url || 'none found'}"
       if image_url
         download_and_attach_media(
           url: image_url,
@@ -130,40 +146,67 @@ class ContentMediaProcessor
         position += 1
       end
     else
+      log "OG image already exists, skipping"
       position = source.content_media.maximum(:position).to_i + 1
     end
 
     # 2. Extract and process images from article body
     process_body_images(position)
+    log "=" * 50
   end
 
   def process_body_images(starting_position)
-    return unless source.raw_content.present?
+    log "--- Body Image Processing ---"
+    unless source.raw_content.present?
+      log "No raw_content, skipping body images"
+      return
+    end
 
     # Extract image URLs from markdown: ![alt](url) or <img src="url">
     image_urls = extract_body_image_urls(source.raw_content)
+    log "Extracted #{image_urls.count} image URLs from content"
+
+    # Log all found URLs
+    image_urls.each_with_index do |img, i|
+      log "  [#{i + 1}] #{img[:url].truncate(80)}"
+    end
 
     # Filter out obvious UI/icon images first
+    skipped = image_urls.select { |img| skip_image_url?(img[:url]) }
     candidates = image_urls.reject { |img| skip_image_url?(img[:url]) }
 
+    if skipped.any?
+      log "Filtered out #{skipped.count} URLs:"
+      skipped.each { |img| log "  SKIP: #{img[:url].split('/').last.truncate(60)}" }
+    end
+
     if candidates.empty?
-      log "No candidate body images found, extracting clean text only"
-      # Still extract clean text even without images
+      log "No candidate body images after filtering, extracting clean text only"
       extract_clean_content_only
       return
     end
 
-    log "Found #{candidates.count} candidate body images"
+    log "#{candidates.count} candidates after filtering:"
+    candidates.each_with_index do |img, i|
+      log "  [#{i + 1}] #{img[:url].split('/').last.truncate(60)}"
+    end
 
     # Use LLM to select images AND extract clean text in one call
+    log "Calling LLM to select images (this may take a while)..."
+    llm_start = Time.current
     selected = select_images_with_llm(candidates)
+    llm_duration = (Time.current - llm_start).round(1)
+    log "LLM call completed in #{llm_duration}s"
 
     if selected.empty?
-      log "  LLM selected 0 images to process"
+      log "LLM selected 0 images to process"
       return
     end
 
-    log "  LLM selected #{selected.count} images to process"
+    log "LLM selected #{selected.count} images:"
+    selected.each do |img|
+      log "  SELECTED: #{img[:url].split('/').last.truncate(50)} - #{img[:reason]}"
+    end
 
     selected.each_with_index do |selection, idx|
       url = selection[:url]
@@ -197,7 +240,7 @@ class ContentMediaProcessor
     return if source.clean_content.present?  # Already extracted
     return unless source.raw_content.present?
 
-    content = source.raw_content.to_s.truncate(15000)
+    content = source.raw_content.to_s.truncate(40000)
 
     prompt = <<~PROMPT
       Extract the clean article text from this web page content. Remove:
@@ -235,8 +278,11 @@ class ContentMediaProcessor
     # Build URL lookup for matching responses
     url_lookup = candidates.index_by { |c| c[:url] } if candidates.any?
 
-    # Use larger context for article extraction (keep ~15k chars)
-    content = source.raw_content.to_s.truncate(15000)
+    # Use 40k chars - covers ~90% of articles at only ~10k tokens (well within Sonnet's 200k limit)
+    content = source.raw_content.to_s.truncate(40000)
+
+    # Build candidate list so LLM sees ALL images even if they appear late in the article
+    candidate_list = candidates.map { |c| "- #{c[:url]}" }.join("\n")
 
     prompt = <<~PROMPT
       You are processing an article for a political activism blog. Two tasks:
@@ -251,18 +297,22 @@ class ContentMediaProcessor
          Keep: The main article body text, key quotes, statistics, facts, names, dates.
          Format: Clean paragraphs. Preserve paragraph breaks. Remove all markdown/HTML.
 
-      2. **SELECT IMAGES WITH CONTEXT** - Pick images worth downloading for the blog post:
+      2. **SELECT IMAGES FROM THIS LIST** - Review these candidate image URLs and pick which ones are worth downloading:
+         #{candidate_list}
+
+         SELECT images that are:
          - Photos clearly related to the article's subject (politicians, locations, events)
-         - Infographics, charts, data visualizations
+         - Infographics, charts, data visualizations (GIFs can be charts!)
          - Large feature images with meaningful content
 
-         SKIP: Author headshots, stock photos, thumbnails, decorative, icons, ads, logos.
+         SKIP images that are:
+         - Author headshots, stock photos, thumbnails, decorative, icons, ads, logos
 
-         **IMPORTANT: For each selected image, provide:**
-         - `subject`: Who or what is shown (e.g., "Mayor London Breed", "SF City Hall", "chart of housing prices")
-         - `caption`: A caption suitable for a blog (e.g., "Mayor Breed speaks at the January 15 press conference")
+         **For each selected image, provide:**
+         - `subject`: Who or what is shown (e.g., "Mayor London Breed", "chart of billionaire wealth growth")
+         - `caption`: A caption suitable for a blog (e.g., "Mayor Breed announces the new housing initiative")
          - `context`: The paragraph or sentence near this image in the article (helps identify relevance)
-         - `photo_credit`: Photographer name if mentioned (e.g., "Photo: Jane Smith / SF Chronicle") - null if not found
+         - `photo_credit`: Photographer name if mentioned - null if not found
 
       ---
 
@@ -294,37 +344,79 @@ class ContentMediaProcessor
       If no photo credit is visible, use: "photo_credit": null
     PROMPT
 
-    llm = LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_SONNET))
-    response = llm.chat(
-      messages: [{ role: :user, content: prompt }]
+    # Use tool_use for reliable structured output
+    tools = [
+      {
+        name: "process_article",
+        description: "Process the article content and select images",
+        input_schema: {
+          type: "object",
+          properties: {
+            clean_text: {
+              type: "string",
+              description: "The extracted clean article text, removing navigation, ads, etc."
+            },
+            selected_images: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  url: { type: "string", description: "The image URL from the candidate list" },
+                  subject: { type: "string", description: "Who or what is shown" },
+                  caption: { type: "string", description: "A caption suitable for a blog" },
+                  context: { type: "string", description: "The paragraph near this image" },
+                  photo_credit: { type: ["string", "null"], description: "Photographer credit if found" }
+                },
+                required: ["url", "subject", "caption"]
+              }
+            }
+          },
+          required: ["clean_text", "selected_images"]
+        }
+      }
+    ]
+
+    client = Anthropic::Client.new(api_key: Rails.application.credentials.anthropic[:api_key])
+    response = client.messages.create(
+      model: AnthropicAdapter::MODEL_SONNET,
+      max_tokens: 8000,
+      tools: tools,
+      tool_choice: { type: "tool", name: "process_article" },
+      messages: [{ role: "user", content: prompt }]
     )
 
-    text = response[:content] || ""
-    log "  LLM response: #{text.gsub(/\s+/, ' ').truncate(300)}"
+    # Extract tool use result
+    log "  Response stop_reason: #{response.stop_reason}"
+    log "  Response content: #{response.content.inspect.truncate(500)}"
 
-    # Parse the JSON response
-    json_match = text.match(/\{[\s\S]*\}/m)
-    unless json_match
-      log "  No JSON object found in response"
+    # SDK uses method access - find tool_use content block
+    tool_use = response.content.find { |c| c.type.to_s == "tool_use" }
+    unless tool_use
+      log "  No tool_use found"
       return []
     end
 
-    parsed = JSON.parse(json_match[0])
+    # tool_use.input can be a hash with string or symbol keys depending on SDK version
+    input = tool_use.input
+    input = input.transform_keys(&:to_s) if input.is_a?(Hash) && input.keys.first.is_a?(Symbol)
+
+    log "  Input keys: #{input.keys.inspect}" if input.is_a?(Hash)
+    log "  Selected images: #{input['selected_images']&.inspect&.truncate(200)}"
 
     # Save clean text to content source
-    if parsed["clean_text"].present?
-      clean_text = parsed["clean_text"].strip
+    if input["clean_text"].present?
+      clean_text = input["clean_text"].to_s.strip
       source.update!(clean_content: clean_text)
       log "  Saved clean_content (#{clean_text.length} chars)"
     end
 
     # Process selected images
-    selected_images = parsed["selected_images"] || []
+    selected_images = input["selected_images"] || []
+    log "  Tool returned #{selected_images.size} image selections"
     return [] if selected_images.empty? || url_lookup.nil?
 
-    log "  LLM returned #{selected_images.size} image selections"
-
     selected_images.filter_map do |item|
+      item = item.transform_keys(&:to_s) if item.is_a?(Hash) && item.keys.first.is_a?(Symbol)
       url = item["url"]
       normalized_url = normalize_image_url(url)
       candidate = url_lookup[normalized_url]
@@ -342,9 +434,6 @@ class ContentMediaProcessor
         reason: item["reason"] || item["subject"] || "selected"
       }
     end
-  rescue JSON::ParserError => e
-    log "  JSON parse error: #{e.message}"
-    []
   rescue => e
     log "  LLM selection error: #{e.message}"
     []
@@ -415,7 +504,8 @@ class ContentMediaProcessor
       /avatar/i,
       /emoji/i,
       /\.svg$/i,
-      /\.gif$/i,  # Usually animations/spinners
+      # NOTE: Don't filter out .gif - many charts and infographics use GIF format
+      # The LLM will filter out animations/spinners based on content
       /1x1/,
       /spacer/i,
       /gravatar\.com/i,
@@ -662,6 +752,15 @@ class ContentMediaProcessor
   end
 
   def log(message)
+    timestamp = Time.current.strftime("%H:%M:%S")
+    formatted = "[#{timestamp}] [MediaProcessor] #{message}"
+
+    # Write to shared log file if set (from ReingestService)
+    if self.class.shared_log_file
+      self.class.shared_log_file.puts(formatted)
+      self.class.shared_log_file.flush
+    end
+
     if verbose
       puts "    [MediaProcessor] #{message}"
       $stdout.flush

@@ -1,0 +1,22 @@
+name: heritage_charts
+description: |
+  Tests that LLM image selection correctly identifies data visualization GIFs.
+  The Heritage Foundation article has 3 important charts in GIF format.
+  Previously these were filtered out by a blanket .gif exclusion pattern.
+
+  NOTE: The fix removes the .gif filter. This eval verifies at least 1 chart
+  is selected (LLM selection is non-deterministic, so we don't require all 3).
+
+fixture: article_heritage_billionaires.json
+
+expectations:
+  - type: selects_expected_images
+    # At least 1 of the 3 charts should be selected
+    expected_filenames:
+      - BG-billionaires-companies-wealth-growth-table-1.gif
+      - BG-billionaires-companies-wealth-growth-chart-1-page1.gif
+      - BG-billionaires-companies-wealth-growth-chart-1-page2.gif
+    min_selected: 1
+
+  - type: extracts_clean_content
+    min_length: 3000  # Article is substantial

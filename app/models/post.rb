@@ -27,7 +27,9 @@ class Post < ApplicationRecord
     begin
       variant = featured_image.variant(size).processed
       self.class.cloudfront_url(variant.key)
-    rescue ActiveStorage::InvariableError
+    rescue ActiveStorage::InvariableError, ActiveStorage::FileNotFoundError
+      # InvariableError: file type can't be transformed
+      # FileNotFoundError: file was deleted (e.g., after re-ingest)
       self.class.cloudfront_url(featured_image.key)
     end
   end

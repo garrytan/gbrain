@@ -30,9 +30,14 @@ class PostRegenerationService
         generated_at: Time.current
       )
 
-      # Attach new featured image from outline (Phase 1 decision, not Phase 2)
+      # Attach new featured image and caption from outline (Phase 1 decisions)
       featured_media_id = result[:outline]&.dig(:featured_media_id)
       attach_featured_image(@post, featured_media_id)
+
+      # Set image caption from outline
+      if result[:outline]&.dig(:featured_media_caption).present?
+        @post.update!(image_caption: result[:outline][:featured_media_caption])
+      end
 
       # Update channel classifications (replace old ones)
       save_channel_classifications(@post, result[:structured][:channels], replace: true)

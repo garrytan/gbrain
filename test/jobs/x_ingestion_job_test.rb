@@ -468,16 +468,16 @@ class ThreadIngestionServiceMethodsTest < ActiveSupport::TestCase
   end
 
   # Source type determination
-  test "determine_source_type returns substack for substack URLs" do
-    assert_equal :substack, @service.send(:determine_source_type, "https://example.substack.com/p/article")
-    assert_equal :substack, @service.send(:determine_source_type, "https://SUBSTACK.COM/article")
+  test "determine_source_type returns article for substack URLs" do
+    assert_equal :article, @service.send(:determine_source_type, "https://example.substack.com/p/article")
+    assert_equal :article, @service.send(:determine_source_type, "https://SUBSTACK.COM/article")
   end
 
-  test "determine_source_type returns news for known news sites" do
-    assert_equal :news, @service.send(:determine_source_type, "https://sfstandard.com/article")
-    assert_equal :news, @service.send(:determine_source_type, "https://www.sfexaminer.com/news")
-    assert_equal :news, @service.send(:determine_source_type, "https://sfchronicle.com/local")
-    assert_equal :news, @service.send(:determine_source_type, "https://missionlocal.org/2024/01/article")
+  test "determine_source_type returns article for known news sites" do
+    assert_equal :article, @service.send(:determine_source_type, "https://sfstandard.com/article")
+    assert_equal :article, @service.send(:determine_source_type, "https://www.sfexaminer.com/news")
+    assert_equal :article, @service.send(:determine_source_type, "https://sfchronicle.com/local")
+    assert_equal :article, @service.send(:determine_source_type, "https://missionlocal.org/2024/01/article")
   end
 
   test "determine_source_type returns blog_post for unknown URLs" do

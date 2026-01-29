@@ -447,6 +447,64 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
   end
 
   # ─────────────────────────────────────────────────────────
+  # sync_garry tests
+  # ─────────────────────────────────────────────────────────
+
+  test "sync_garry enqueues XIngestionJob for garry account" do
+    garry = x_accounts(:garrytan)
+
+    assert_enqueued_with(job: XIngestionJob, args: [garry.id]) do
+      post sync_garry_admin_posts_path
+    end
+
+    assert_redirected_to pending_admin_posts_path
+    assert_match /sync started/i, flash[:notice]
+  end
+
+  test "sync_garry handles missing garry account" do
+    # Temporarily unmark Garry's account so garry_account returns nil
+    x_accounts(:garrytan).update_column(:is_garry, false)
+
+    post sync_garry_admin_posts_path
+
+    assert_redirected_to pending_admin_posts_path
+    assert_match /not found/i, flash[:alert]
+  end
+
+  test "non-admin cannot sync_garry" do
+    sign_out_and_sign_in_as(users(:verified_user))
+
+    assert_no_enqueued_jobs(only: XIngestionJob) do
+      post sync_garry_admin_posts_path
+    end
+
+    assert_response :redirect
+  end
+
+  test "sync_garry returns turbo_stream response" do
+    garry = x_accounts(:garrytan)
+
+    assert_enqueued_with(job: XIngestionJob, args: [garry.id]) do
+      post sync_garry_admin_posts_path, as: :turbo_stream
+    end
+
+    assert_response :success
+    assert_match /turbo-stream/, response.content_type
+    assert_match /sync-garry-container/, response.body
+    assert_match /Sync initiated/, response.body
+  end
+
+  test "sync_garry turbo_stream handles missing garry account" do
+    x_accounts(:garrytan).update_column(:is_garry, false)
+
+    post sync_garry_admin_posts_path, as: :turbo_stream
+
+    assert_response :success
+    assert_match /turbo-stream/, response.content_type
+    assert_match /not found/i, response.body
+  end
+
+  # ─────────────────────────────────────────────────────────
   # Access control tests
   # ─────────────────────────────────────────────────────────
 

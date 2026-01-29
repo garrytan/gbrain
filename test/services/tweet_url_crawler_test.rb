@@ -18,29 +18,29 @@ class TweetUrlCrawlerTest < ActiveSupport::TestCase
   end
 
   # determine_source_type tests
-  test "determine_source_type returns substack for substack URLs" do
+  test "determine_source_type returns article for substack URLs" do
     result = @crawler.determine_source_type("https://example.substack.com/p/article")
-    assert_equal :substack, result
+    assert_equal :article, result
   end
 
-  test "determine_source_type returns news for SF Standard" do
+  test "determine_source_type returns article for SF Standard" do
     result = @crawler.determine_source_type("https://sfstandard.com/article")
-    assert_equal :news, result
+    assert_equal :article, result
   end
 
-  test "determine_source_type returns news for SF Examiner" do
+  test "determine_source_type returns article for SF Examiner" do
     result = @crawler.determine_source_type("https://sfexaminer.com/article")
-    assert_equal :news, result
+    assert_equal :article, result
   end
 
-  test "determine_source_type returns news for SF Chronicle" do
+  test "determine_source_type returns article for SF Chronicle" do
     result = @crawler.determine_source_type("https://sfchronicle.com/article")
-    assert_equal :news, result
+    assert_equal :article, result
   end
 
-  test "determine_source_type returns news for Mission Local" do
+  test "determine_source_type returns article for Mission Local" do
     result = @crawler.determine_source_type("https://missionlocal.org/article")
-    assert_equal :news, result
+    assert_equal :article, result
   end
 
   test "determine_source_type returns blog_post for other URLs" do
@@ -89,9 +89,11 @@ class TweetUrlCrawlerTest < ActiveSupport::TestCase
   end
 
   test "crawl_linked_url logs errors for invalid URLs" do
-    # Use an obviously invalid URL that will fail
-    invalid_url = "not-a-valid-url"
+    # Unstub Firecrawl to test real error handling
+    FirecrawlService.unstub(:scrape)
+    FirecrawlService.stubs(:scrape).raises(FirecrawlService::Error.new("Invalid URL"))
 
+    invalid_url = "not-a-valid-url"
     result = @crawler.crawl_linked_url(invalid_url, @tweet)
 
     # Should handle gracefully and return nil

@@ -66,7 +66,7 @@ class PostWorthinessEvaluator
 
   def prompt
     <<~PROMPT
-      Evaluate whether this content should become a blog post on Garry's List, a civic engagement platform for Bay Area politics.
+      Evaluate whether this content should become a blog post on Garry's List.
 
       ## Content
 
@@ -74,20 +74,24 @@ class PostWorthinessEvaluator
 
       ## Criteria
 
+      BE PERMISSIVE. When in doubt, include it. Human editors will filter later.
+
       INCLUDE (worthy: true):
-      - Political commentary on SF/Bay Area/California issues
-      - Takes on local politicians, policies, ballot measures
-      - Calls to action (email supervisors, attend meetings, vote)
-      - Substantive threads explaining political situations
-      - Endorsements or critiques of political figures/orgs
+      - Politics at any level (local, state, national, international)
+      - Policy discussions (taxes, housing, crime, regulation, trade, etc.)
+      - Capitalism, economics, markets
+      - History, political history, American history
+      - Political philosophy, justice, liberty
+      - Biographies or commentary on political/historical figures
+      - Media criticism
+      - Civic engagement, calls to action
 
       EXCLUDE (worthy: false):
-      - Personal/lifestyle content (food, travel, family)
-      - Tech/startup content (YC, investing, company news)
+      - Personal/lifestyle content (food, travel, family photos)
+      - Pure tech/startup content (YC, investing, company news) with no broader angle
       - Simple retweets without meaningful commentary
-      - Minor replies or acknowledgments
-      - National politics without local angle
-      - Jokes or memes without substance
+      - Minor replies or acknowledgments ("thanks!", "congrats!")
+      - Pure jokes or memes without substance
 
       Use the evaluate_worthiness tool to return your assessment.
     PROMPT

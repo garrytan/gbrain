@@ -90,6 +90,7 @@ Rails.application.routes.draw do
         get :pending
         get :archived
         get :rejected
+        post :sync_garry
       end
     end
     resources :donation_receipts, only: %i[index show] do

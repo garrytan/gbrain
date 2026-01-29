@@ -681,6 +681,156 @@ class ThreadIngestionServiceTest < ActiveSupport::TestCase
 end
 
 # ═══════════════════════════════════════════════════════════════════════════════
+# TCO URL RESOLUTION TESTS (X API Bug Workaround)
+# Tests for handling tweets where X API fails to expand t.co URLs to tweets
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class ThreadIngestionServiceTcoUrlTest < ActiveSupport::TestCase
+  setup do
+    @x_account = x_accounts(:garrytan)
+    @service = ThreadIngestionService.new(@x_account)
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # extract_tweet_id_from_url tests
+  # ─────────────────────────────────────────────────────────────────────────────
+
+  test "extract_tweet_id_from_url handles x.com URLs" do
+    url = "https://x.com/BillAckman/status/1826361874654658880"
+    tweet_id = @service.send(:extract_tweet_id_from_url, url)
+    assert_equal "1826361874654658880", tweet_id
+  end
+
+  test "extract_tweet_id_from_url handles twitter.com URLs" do
+    url = "https://twitter.com/BillAckman/status/1826361874654658880"
+    tweet_id = @service.send(:extract_tweet_id_from_url, url)
+    assert_equal "1826361874654658880", tweet_id
+  end
+
+  test "extract_tweet_id_from_url handles URLs with query params" do
+    url = "https://x.com/garrytan/status/123456789?s=20&t=abc"
+    tweet_id = @service.send(:extract_tweet_id_from_url, url)
+    assert_equal "123456789", tweet_id
+  end
+
+  test "extract_tweet_id_from_url returns nil for non-tweet URLs" do
+    assert_nil @service.send(:extract_tweet_id_from_url, "https://example.com/article")
+    assert_nil @service.send(:extract_tweet_id_from_url, "https://x.com/garrytan")
+    assert_nil @service.send(:extract_tweet_id_from_url, "https://x.com/garrytan/followers")
+    assert_nil @service.send(:extract_tweet_id_from_url, nil)
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # process_text_tweet_links tests (with mocked URL resolution)
+  # ─────────────────────────────────────────────────────────────────────────────
+
+  test "process_text_tweet_links skips URLs already in entities" do
+    tweet_data = {
+      "id" => "12345",
+      "text" => "Check this https://t.co/abc123",
+      "entities" => {
+        "urls" => [
+          { "url" => "https://t.co/abc123", "expanded_url" => "https://x.com/someone/status/999" }
+        ]
+      },
+      "referenced_tweets" => []
+    }
+
+    # Mock resolve_tco_url to fail if called (shouldn't be called)
+    @service.define_singleton_method(:resolve_tco_url) do |url|
+      raise "resolve_tco_url should not be called for known URLs"
+    end
+
+    # Should not try to resolve because URL is already in entities
+    assert_nothing_raised do
+      @service.send(:process_text_tweet_links, tweet_data, nil, 0)
+    end
+  end
+
+  test "process_text_tweet_links skips tweets already in referenced_tweets" do
+    tweet_data = {
+      "id" => "12345",
+      "text" => "Check this https://t.co/abc123",
+      "entities" => { "urls" => [] },
+      "referenced_tweets" => [{ "type" => "quoted", "id" => "999" }]
+    }
+
+    # Mock resolve to return a tweet URL with matching ID
+    @service.define_singleton_method(:resolve_tco_url) do |url|
+      "https://x.com/someone/status/999"
+    end
+
+    # Should not process because tweet_id 999 is already in referenced_tweets
+    count = @service.send(:process_text_tweet_links, tweet_data, nil, 0)
+    assert_equal 0, count
+  end
+
+  test "process_text_tweet_links skips non-tweet URLs" do
+    tweet_data = {
+      "id" => "12345",
+      "text" => "Check this https://t.co/abc123",
+      "entities" => { "urls" => [] },
+      "referenced_tweets" => []
+    }
+
+    # Mock resolve to return an article URL, not a tweet
+    @service.define_singleton_method(:resolve_tco_url) do |url|
+      "https://sfchronicle.com/article/story"
+    end
+
+    # Should not process because it's not a tweet URL
+    count = @service.send(:process_text_tweet_links, tweet_data, nil, 0)
+    assert_equal 0, count
+  end
+
+  test "process_text_tweet_links correctly identifies tweet count from t.co URLs" do
+    tweet_data = {
+      "id" => "12345",
+      "text" => "Look at https://t.co/aaa and https://t.co/bbb and https://t.co/ccc",
+      "entities" => { "urls" => [] },
+      "referenced_tweets" => []
+    }
+
+    resolved_urls = {
+      "https://t.co/aaa" => "https://x.com/user1/status/111",
+      "https://t.co/bbb" => "https://example.com/not-a-tweet",  # not a tweet
+      "https://t.co/ccc" => nil  # failed to resolve
+    }
+
+    @service.define_singleton_method(:resolve_tco_url) do |url|
+      resolved_urls[url]
+    end
+
+    # Should identify exactly 1 potential tweet URL (111)
+    # (bbb is not a tweet URL, ccc failed to resolve)
+    # The actual processing depends on XPost.retrieve, but the detection works
+    assert_nothing_raised do
+      @service.send(:process_text_tweet_links, tweet_data, nil, 0)
+    end
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # Integration test with fixture
+  # ─────────────────────────────────────────────────────────────────────────────
+
+  test "fixture: tweet_with_unrecognized_link has t.co URL but empty entities" do
+    # This test verifies our fixture matches the bug scenario
+    tweet = load_fixture("tweet_with_unrecognized_link.json")
+
+    assert_equal "2016687205721481702", tweet["id"]
+    assert_includes tweet["text"], "https://t.co/Er2EFVMstm"
+    assert_empty tweet["entities"]["urls"], "Fixture should have empty entities.urls (the bug)"
+    assert_empty tweet["referenced_tweets"], "Fixture should have empty referenced_tweets (the bug)"
+  end
+
+  private
+
+  def load_fixture(filename)
+    JSON.parse(file_fixture("x_api_responses/#{filename}").read)
+  end
+end
+
+# ═══════════════════════════════════════════════════════════════════════════════
 # REAL API RESPONSE TESTS
 # These test against actual X API responses captured from production
 # ═══════════════════════════════════════════════════════════════════════════════

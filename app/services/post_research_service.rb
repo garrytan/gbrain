@@ -207,6 +207,25 @@ class PostResearchService
       - Tweet C is text-only → mode doesn't matter, use `expanded`
 
       **IMPORTANT:** The goal is to avoid showing the same image twice in the post.
+
+      ## Featured Image Captions
+
+      ALWAYS write a `featured_media_caption` for the featured image. Captions serve two purposes:
+      1. **Explain what's shown** - Help readers understand the image
+      2. **Connect to the thesis** - Explain why it matters to the article
+
+      **BAD captions** (just describe the image):
+      - "A photo of people at a city council meeting"
+      - "Screenshot of the SF Chronicle headline"
+
+      **GOOD captions** (add meaning + source):
+      - "The contrast says it all: inherited wealth toasts champagne while working people build engines. This is the real class war playing out in California's tax debates. Image: AI-generated illustration"
+      - "Board of Supervisors members vote 8-3 against the housing project. The same faces that claim to support affordable housing keep killing actual units. Photo: SF Chronicle"
+
+      **Source attribution:** Always include the source:
+      - From article: "Photo: SF Chronicle" or "Image: SFist"
+      - From tweet: "Image: @garrytan tweet" or "Photo: @BillAckman"
+      - AI-generated: "Illustration: AI-generated"
     PROMPT
   end
 
@@ -601,6 +620,10 @@ class PostResearchService
                 type: "string",
                 description: "Brief explanation of why this media was chosen for the featured image (e.g., 'Editorial photo showing street scene' or 'High-res infographic with key stats')."
               },
+              featured_media_caption: {
+                type: "string",
+                description: "Caption for the featured image that adds context and meaning to the article. Should explain what's shown AND connect to the article's thesis. Don't just describe the image - explain why it matters. Example: 'The contrast says it all: inherited wealth toasts itself while working people build engines. This is the real class war.' Include source attribution if from an article (e.g., 'Photo: SF Chronicle')."
+              },
               tweet_embeds: {
                 type: "array",
                 description: "Plan which tweets to embed and their display mode. Phase 2 will use these exact settings.",
@@ -651,6 +674,10 @@ class PostResearchService
                     suggested_media_id: {
                       type: "integer",
                       description: "ContentMedia ID to embed inline in this section. Use null if no media fits. Do NOT reuse featured_media_id or any ID used in another section."
+                    },
+                    suggested_media_caption: {
+                      type: "string",
+                      description: "Caption for the inline media. Like featured_media_caption, should explain why the image matters to THIS section's argument, not just describe it. Include source attribution (e.g., 'Photo: @username' or 'Image: SF Chronicle')."
                     }
                   },
                   required: ["header", "theme", "key_points"]

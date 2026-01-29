@@ -138,8 +138,9 @@ class VideoTranscriber
       :skipped
     end
   rescue => e
-    log "  ERROR: #{e.message}" if @verbose
-    Rails.logger.error "[VideoTranscriber] Error transcribing media #{media.id}: #{e.message}"
+    log_error "Media #{media.id}: #{e.class}: #{e.message}"
+    log_error e.backtrace.first(3).join("\n") if e.backtrace
+    Sentry.capture_exception(e, level: :warning, extra: { media_id: media.id })
     @stats[:errors] += 1
     :error
   end
@@ -183,6 +184,7 @@ class VideoTranscriber
       file_path = extract_audio(tempfile.path)
 
       # Call Whisper API
+      log "  Calling Whisper API..." if @verbose
       response = openai_client.audio.transcribe(
         parameters: {
           model: WHISPER_MODEL,
@@ -194,7 +196,14 @@ class VideoTranscriber
       # Clean up extracted audio
       File.delete(file_path) if file_path != tempfile.path && File.exist?(file_path)
 
-      response.to_s.strip.presence
+      transcript = response.to_s.strip.presence
+      if transcript
+        log "  Transcript: #{transcript.truncate(100)}" if @verbose
+        Rails.logger.info "[VideoTranscriber] Media ##{media.id}: transcribed #{transcript.length} chars"
+      else
+        Rails.logger.info "[VideoTranscriber] Media ##{media.id}: no transcript (silent video?)"
+      end
+      transcript
     rescue Faraday::BadRequestError => e
       # Log detailed error info for 400 errors
       error_body = e.response&.dig(:body) rescue nil
@@ -257,5 +266,12 @@ class VideoTranscriber
       $stdout.flush
     end
     Rails.logger.info "[VideoTranscriber] #{message}"
+  end
+
+  def log_error(message)
+    # Errors always go to stdout, not just when verbose
+    puts "[VideoTranscriber] ERROR: #{message}"
+    $stdout.flush
+    Rails.logger.error "[VideoTranscriber] #{message}"
   end
 end

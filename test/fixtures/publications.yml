@@ -13,7 +13,7 @@ sf_standard:
   name: SF Standard
   slug: sf-standard
   root_url: "https://sfstandard.com"
-  source_type: news
+  source_type: article
   active: true
   status: idle
   organization: null

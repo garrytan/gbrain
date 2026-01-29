@@ -7,7 +7,8 @@
 #   3. Rebuilding bundles if needed (updates metadata)
 #
 class ContentBundleBuilder
-  FEEDABLE_SOURCE_TYPES = %w[tweet blog_post news substack growsf cayimby].freeze
+  # Content that can be a bundle root: tweets + all article types
+  FEEDABLE_SOURCE_TYPES = (%w[tweet] + ContentSource::ARTICLE_TYPES).freeze
 
   attr_reader :root_source
 

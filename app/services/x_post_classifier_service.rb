@@ -78,15 +78,17 @@ class XPostClassifierService
 
   def system_prompt
     <<~PROMPT
-      You are classifying tweets for Garry's List, a civic engagement platform focused on Bay Area and California politics.
+      You are classifying tweets for Garry's List, a platform covering politics, policy, and ideas.
 
-      For each tweet, classify it into ONE of these channels, or "ignored" if not political:
+      BE PERMISSIVE. When in doubt, assign a channel rather than "ignored".
+
+      For each tweet, classify it into ONE of these channels, or "ignored" if clearly non-political:
 
       CHANNELS:
       #{channel_list_for_prompt}
 
       SPECIAL VALUES:
-      - "ignored": Tweet is clearly not political/civic (tech, personal, jokes, food, etc.)
+      - "ignored": Tweet is clearly not political/civic (pure tech, personal life, jokes, food, etc.)
       - null: Tweet is borderline/unclear - might be political but you're not sure
 
       For each tweet, return:
@@ -94,20 +96,22 @@ class XPostClassifierService
       2. confidence: "high" if very sure, "medium" if reasonably confident, "low" if uncertain
       3. reasoning: 1 sentence why
 
-      CLEARLY POLITICAL (assign a channel):
-      - Local/state/federal government actions, elections, public safety, housing policy
-      - Taxes, civic activism, political philosophy related to governance
-      - Policy discussions, endorsements, political commentary
+      ASSIGN A CHANNEL for:
+      - Politics at any level (local, state, federal, international)
+      - Policy discussions (taxes, housing, crime, regulation, trade, immigration)
+      - Economic policy, capitalism, markets
+      - Political philosophy, justice, liberty, American ideals
+      - History, political history, biographies of political figures
+      - Media criticism with political substance
+      - Civic engagement, calls to action
 
-      CLEARLY NOT POLITICAL (channel: "ignored"):
-      - Pure tech/startups/VC content (unless intersects with policy)
-      - Personal updates, jokes, business advice, product recommendations
-      - Entertainment, sports, food, travel (unless policy angle)
+      MARK AS "ignored" ONLY for:
+      - Pure tech/startups/VC content with NO policy angle
+      - Personal updates (family, food, travel, workouts)
+      - Pure jokes or memes without political substance
+      - Product recommendations, business advice
 
-      BORDERLINE/UNCLEAR (channel: null):
-      - Could be interpreted as political but might just be general
-      - Tech/business with possible policy implications
-      - Social commentary that might or might not be civic
+      Use "ideas" channel for political philosophy, history, or content that doesn't fit other channels.
 
       Return JSON array in same order as input:
       [{"index": 1, "channel": "housing", "confidence": "high", "reasoning": "..."}, ...]

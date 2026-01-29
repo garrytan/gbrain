@@ -224,6 +224,17 @@ PROMPT_EVAL=1 bin/rails test test/evals/eval_test.rb -n /rich_embeds/
 - Simplify to essential searchable terms
 - Keep content short but distinctive enough for vector search
 
+### Writing New Eval Tests
+
+**Parallelization is REQUIRED for LLM evals.** Always add this to new eval test classes:
+
+```ruby
+# LLM evals are I/O bound (waiting on API), so parallelize aggressively
+parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 8).to_i, threshold: 0)
+```
+
+This runs 8 eval cases concurrently, dramatically reducing total runtime.
+
 ### Running Evals Properly
 
 Due to non-deterministic LLM calls and judges:
@@ -415,6 +426,27 @@ skip_fetch=true skip_transcribe=true bin/rails "x:debug[2026-01-01]"
 - `lib/tasks/x.rake` - Manual sync tasks
 - `config/recurring.yml` - Solid Queue cron configuration
 
+### Idempotent Re-ingest Principle
+
+**Goal: Get MORE content, never LOSE content, no duplicates.**
+
+Re-ingest and refresh operations must be:
+1. **Additive** - Discover and add missing content (new images, quotes, articles)
+2. **Non-destructive** - Never delete existing content that was successfully processed
+3. **Idempotent** - Running twice produces same result; skip already-processed items
+
+**Implementation patterns:**
+- Check `source.content_media.exists?(original_url: url)` before downloading
+- Use `ContentSource.url_exists?(url)` before crawling articles
+- Use DB unique indexes as safety net (`content_media(source_id, original_url)`)
+- `rescue ActiveRecord::RecordNotUnique` to find existing records gracefully
+
+**Re-ingest from admin panel should:**
+- Re-fetch fresh data from APIs (X, Firecrawl)
+- Re-run media processing (may find new images with improved prompts/filters)
+- Skip downloading media that already exists
+- Add newly-discovered content to existing bundle
+
 ### Channel-Based Classification (v0.10.0)
 
 **Replaces binary worthiness with channel assignment.** Instead of "is this political?" (binary), the classifier asks "which channel?" and assigns a specific Channel record or "ignored".
@@ -508,6 +540,28 @@ rake sentry:resolve[ID]     # Mark resolved
 - `config/initializers/sentry.rb` - Enhanced config with traces_sampler
 - `app/jobs/application_job.rb` - Sentry context, deadlock retry
 - `lib/tasks/sentry.rake` - Terminal-based triage
+
+### Solid Queue Monitoring
+
+**Queue status tasks:**
+```bash
+rake queue:status        # One-time status check
+rake queue:watch         # Live dashboard (refreshes every 3s)
+rake queue:failures      # Detailed failure info with backtraces
+rake queue:retry_failed  # Retry all failed jobs
+rake queue:clear_failed  # Clear failed jobs without retrying
+```
+
+**Stuck job recovery:** Jobs claimed for >1 hour are likely stuck (worker died). Release them:
+```bash
+bin/rails runner "SolidQueue::ClaimedExecution.where('created_at < ?', 1.hour.ago).destroy_all"
+```
+
+**Web dashboard:** `/jobs` (admin only) - Mission Control for Solid Queue
+
+**Key Files:**
+- `lib/tasks/queue.rake` - Queue management tasks
+- `config/initializers/mission_control.rb` - Dashboard auth config
 
 ### Video Transcription (v0.10.0)
 
@@ -625,6 +679,13 @@ fly logs                     # Tail logs
 - **MAJOR** (0.x.y.z → 1.0.0.0): Reserved for major milestones (e.g., public launch)
 
 Never commit and push in one step without confirming the above.
+
+### Database Modifications
+- **NEVER run ad-hoc `rails runner` commands to modify data** - Use migrations for schema/data changes
+- **Development DB is not a playground** - Don't modify data "just to see what happens"
+- **Migrations > runner commands** - Even for one-off data fixes, create a migration so it's tracked and repeatable
+- **If exploring data, use read-only queries** - `SELECT` and `.count` are fine; `UPDATE`/`DELETE` are not
+- **Tests over console experiments** - If you need to verify behavior, write a test instead of mutating dev data
 
 ### UX Preferences
 - **Stay in context** - After taking an action (delete, approve, reject, etc.), redirect back to where the user was, not to a default page. Use `redirect_back fallback_location:` or pass page/context params through forms.
@@ -770,6 +831,27 @@ end
 - **Always verify tests pass** - When writing tests, you're not done until all tests pass. Run the tests and confirm they work.
 - **Test before committing** - Run the relevant test suite before updating changelog, architecture docs, or writing commits.
 - **Eval tests for AI services** - Services that use LLM calls (PostGenerationService, AffinityScoreAgent, etc.) should have eval tests in `test/evals/`. Run with `PROMPT_EVAL=1`.
+
+**CRITICAL: No external API calls in tests**
+
+Tests should NEVER call real external APIs. External calls make tests slow, brittle, and waste expensive API credits (X API is especially costly at $5k/month for Pro tier).
+
+**External Services & Test Handling:**
+
+| Service | How Handled in Tests |
+|---------|---------------------|
+| X/Twitter API | Stubbed via `XApiService.any_instance.stubs(...)` in `test_helper.rb` |
+| Firecrawl | Stubbed via `FirecrawlService.stubs(:scrape)` in `test_helper.rb` |
+| Anthropic (LLM) | Stubbed via `AnthropicAdapter.any_instance.stubs(:chat)` in `test_helper.rb` |
+| OpenAI (Embeddings) | Stubbed via `EmbeddingService.stubs(:embed)` in `test_helper.rb` |
+| AWS S3 | Uses `:test` service (local disk) via `config.active_storage.service = :test` |
+| Sentry | Disabled in test via `config.enabled_environments = %w[production]` |
+
+**When writing new tests:**
+- Global stubs are configured in `test/test_helper.rb` via Mocha gem
+- Eval tests use `PROMPT_EVAL=1` to bypass LLM stubs for real prompt testing
+- If a test needs real fixture data (not API calls), use `define_singleton_method` to mock specific methods
+- For error handling tests, unstub then stub with error: `Service.unstub(:method); Service.stubs(:method).raises(Error)`
 
 ### Bash Guidelines
 

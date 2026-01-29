@@ -99,10 +99,10 @@ class TweetUrlCrawler
     host = uri.host.to_s.downcase
 
     if host.include?("substack.com")
-      :substack
+      :article
     elsif host.include?("sfstandard.com") || host.include?("sfexaminer.com") ||
           host.include?("sfchronicle.com") || host.include?("missionlocal.org")
-      :news
+      :article
     else
       :blog_post
     end

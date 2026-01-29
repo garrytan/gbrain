@@ -318,6 +318,8 @@ class PostGenerationEvalRunner
       evaluate_outline_has_tweet_embeds(expectation, post)
     when "has_read_time"
       evaluate_has_read_time(expectation, post)
+    when "has_featured_caption"
+      evaluate_has_featured_caption(expectation, post)
     else
       { type: :unknown, error: "Unknown expectation type: #{expectation['type']}" }
     end
@@ -802,6 +804,49 @@ class PostGenerationEvalRunner
 
     if expectation["max_minutes"] && read_time > expectation["max_minutes"]
       return { type: :has_read_time, error: "Read time too long: #{read_time} (max: #{expectation['max_minutes']})" }
+    end
+
+    nil
+  end
+
+  # Check that featured image has a caption from outline that adds meaning
+  def evaluate_has_featured_caption(expectation, post)
+    # First check outline for caption (Phase 1 planning)
+    outline = post.outline
+    caption = outline&.dig("featured_media_caption") || post.image_caption
+
+    return { type: :has_featured_caption, error: "No featured_media_caption in outline and no image_caption on post" } unless caption.present?
+
+    # Check minimum length (captions should be substantive, not just "A photo")
+    min_chars = expectation["min_chars"] || 30
+    if caption.length < min_chars
+      return {
+        type: :has_featured_caption,
+        error: "Caption too short: #{caption.length} chars (min: #{min_chars}). Caption: \"#{caption.truncate(100)}\""
+      }
+    end
+
+    # Check for required patterns (e.g., source attribution)
+    if expectation["require_source_attribution"]
+      source_patterns = [
+        /Photo:\s*[@\w]+/i,        # Photo: SF Chronicle or Photo: @garrytan
+        /Image:\s*[@\w]+/i,        # Image: SFist or Image: @BillAckman
+        /Illustration:\s*[@\w]+/i, # Illustration: AI-generated
+        /Source:\s*[@\w]+/i,       # Source: NYT
+        /via\s+[@\w]+/i,           # via @username
+        /from\s+[@\w]+/i,          # from SF Chronicle
+        /@\w+\s+tweet/i,           # @garrytan tweet
+        /\w+\s+Chronicle/i,        # SF Chronicle
+        /\w+\s+Times/i,            # NY Times
+        /AI-generated/i            # AI-generated
+      ]
+      has_source = source_patterns.any? { |p| caption.match?(p) }
+      unless has_source
+        return {
+          type: :has_featured_caption,
+          error: "Caption missing source attribution. Caption: \"#{caption.truncate(150)}\""
+        }
+      end
     end
 
     nil

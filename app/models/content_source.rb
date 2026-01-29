@@ -1,4 +1,8 @@
 class ContentSource < ApplicationRecord
+  # All source types that are articles (crawled via Firecrawl, processed for media/OCR)
+  # Use this constant instead of enumerating types - avoids forgetting one
+  ARTICLE_TYPES = %w[article blog_post].freeze
+
   belongs_to :publication, optional: true
   belongs_to :organization, optional: true
   belongs_to :parent_content_source, class_name: "ContentSource", optional: true
@@ -24,12 +28,9 @@ class ContentSource < ApplicationRecord
   validates :affinity_score, inclusion: { in: -100..100 }, allow_nil: true
 
   enum :source_type, {
-    blog_post: "blog_post",
-    substack: "substack",
     tweet: "tweet",
-    growsf: "growsf",
-    cayimby: "cayimby",
-    news: "news"
+    article: "article",     # All external crawled content (news, substack, etc.)
+    blog_post: "blog_post"  # Our own published posts synced to RAG
   }
 
   enum :crawl_status, {
@@ -57,8 +58,14 @@ class ContentSource < ApplicationRecord
   scope :in_conversation, ->(conv_id) { where(conversation_id: conv_id) }
   scope :thread_ordered, -> { order(thread_position: :asc) }
   scope :tweets, -> { where(source_type: :tweet) }
+  scope :articles, -> { where(source_type: ARTICLE_TYPES) }
   scope :classified, -> { where.not(classified_at: nil) }
   scope :unclassified, -> { where(classified_at: nil) }
+
+  # Check if this is an article type (crawled, has body images, etc.)
+  def article?
+    source_type.in?(ARTICLE_TYPES)
+  end
 
   def to_s
     title || source_url

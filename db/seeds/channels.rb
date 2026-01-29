@@ -153,10 +153,31 @@ ISSUE_CHANNELS = [
     position: 21
   },
   {
-    name: "uncategorized",
-    display_name: "Uncategorized",
-    description: "Content that doesn't fit other categories",
-    keywords: [],
+    name: "economic_policy",
+    display_name: "Economic Policy & Capitalism",
+    description: "Economic policy, capitalism, free markets, regulation, trade policy",
+    keywords: ["capitalism", "free market", "economics", "trade", "tariff", "regulation", "gdp", "recession", "inflation"],
+    position: 22
+  },
+  {
+    name: "international",
+    display_name: "International Politics",
+    description: "International affairs, foreign policy, geopolitics, global issues",
+    keywords: ["china", "russia", "europe", "foreign policy", "geopolitics", "international", "nato", "trade war", "sanctions"],
+    position: 23
+  },
+  {
+    name: "american_ideals",
+    display_name: "American Ideals & Founding",
+    description: "American founding principles, constitution, liberty, patriotism",
+    keywords: ["constitution", "founding fathers", "liberty", "freedom", "patriot", "american dream", "declaration", "bill of rights"],
+    position: 24
+  },
+  {
+    name: "ideas",
+    display_name: "Ideas & Political Philosophy",
+    description: "Political philosophy, history, justice, biographies, and ideas that don't fit other categories",
+    keywords: ["philosophy", "history", "justice", "liberty", "biography", "political theory"],
     position: 100
   }
 ].freeze

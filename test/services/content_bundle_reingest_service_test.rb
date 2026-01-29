@@ -3,6 +3,12 @@ require "test_helper"
 class ContentBundleReingestServiceTest < ActiveSupport::TestCase
   setup do
     @garry_account = x_accounts(:garrytan)
+
+    # Stub PostRegenerationService to skip LLM calls
+    PostRegenerationService.any_instance.stubs(:regenerate!).returns({ success: true })
+
+    # Stub ContentMediaProcessor to skip downloads
+    ContentMediaProcessor.stubs(:process).returns(0)
   end
 
   test "returns error for post without content bundle" do
@@ -19,7 +25,7 @@ class ContentBundleReingestServiceTest < ActiveSupport::TestCase
     # Create a news-based bundle
     news_source = ContentSource.create!(
       source_url: "https://example.com/news-#{SecureRandom.hex(8)}",
-      source_type: "news",
+      source_type: "article",
       title: "Test News Article",
       raw_content: "Test content"
     )
@@ -482,7 +488,7 @@ class ContentBundleReingestServiceTest < ActiveSupport::TestCase
     # Create a news-based bundle
     news_source = ContentSource.create!(
       source_url: "https://example.com/news-#{SecureRandom.hex(8)}",
-      source_type: "news",
+      source_type: "article",
       title: "Test News Article",
       raw_content: "Test content"
     )

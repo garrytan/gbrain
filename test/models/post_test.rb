@@ -350,10 +350,10 @@ class PostTest < ActiveSupport::TestCase
   end
 
   test "root_xpost returns nil for non-tweet bundles" do
-    # Create a news-based bundle
+    # Create an article-based bundle
     source = ContentSource.create!(
       source_url: "https://example.com/news-#{SecureRandom.hex(8)}",
-      source_type: "news",
+      source_type: "article",
       title: "Test Article",
       raw_content: "Test content"
     )
