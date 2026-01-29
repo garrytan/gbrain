@@ -377,7 +377,7 @@ skip_fetch=true skip_transcribe=true bin/rails "x:debug[2026-01-01]"
 | `skip_transcribe=true` | Skip Stage 3.5 (video transcription via Whisper API) |
 | `full_reingest=true` | Delete all processed data in date range and re-ingest from scratch |
 | `inline_generate=true` | Generate posts inline after each bundle (Stage 4 catches remaining) |
-| `concurrent=true` | Fan out Stage 3 to TweetIngestionJob per conversation (parallel) |
+| `sequential=true` | Run Stage 3 sequentially with full logging (default is concurrent) |
 
 **Processing Order:** Always **newest first** - both API fetch and ingestion sort by date descending.
 
@@ -462,8 +462,8 @@ XIngestionJob (dispatcher)
 ```
 
 **x:debug modes:**
-- Default: sequential (full logging, inline post generation)
-- `concurrent=true bin/rails "x:debug[2026-01-01]"`: fans out to workers
+- Default: concurrent (fans out to workers)
+- `sequential=true bin/rails "x:debug[2026-01-01]"`: sequential with full logging
 
 **Race condition safety (DB unique indexes):**
 - `content_bundle_items(bundle_id, source_id)` - prevents duplicate items
@@ -777,6 +777,11 @@ end
 - Run commands directly without pipes when possible
 - If you need to limit output, use command-specific flags (e.g., `git log -n 10` instead of `git log | head -10`)
 - Avoid chained pipes that can cause output to buffer indefinitely
+
+### Debugging
+- **Listen to Garry's hypotheses first.** If Garry says "it's looking at the wrong queue" or points you in a direction, CHECK THAT FIRST before going down your own rabbit holes. He's usually right — he knows this codebase and has good instincts. Don't waste hours on fork supervisors and PostGIS adapters when the user already told you where the bug is.
+- **Instrument early, theorize late.** When something isn't working, the first step should be adding debug logging to see what's actually happening — not reading gem source code and speculating about edge cases. Print what the code is doing, then reason about why.
+- **Check the simple stuff first.** Config files, env vars, typos. The most common bugs are the dumbest ones.
 
 ### Decision Making
 - **Document architecture decisions** in CLAUDE.md with rationale and tradeoffs.

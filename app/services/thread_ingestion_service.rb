@@ -417,9 +417,17 @@ class ThreadIngestionService
         create_tweet_link(tweet_source, existing_source)
 
         # Process body images if never done (backfill for old articles)
-        if existing_source.body_images_processed_at.nil? && existing_source.raw_content.present?
-          ContentMediaProcessor.process(existing_source, verbose: @verbose)
-          existing_source.update!(body_images_processed_at: Time.current)
+        # Atomic claim: only one concurrent job processes body images
+        if existing_source.raw_content.present?
+          rows = ContentSource.where(id: existing_source.id, body_images_processed_at: nil)
+            .update_all(body_images_processed_at: Time.current)
+          if rows > 0
+            begin
+              ContentMediaProcessor.process(existing_source, verbose: @verbose)
+            rescue ActiveRecord::RecordNotUnique
+              log "      [URL] Media already processed by another job"
+            end
+          end
         end
 
         return existing_source

@@ -1,19 +1,19 @@
 class XIngestionJob < ApplicationJob
   queue_as :low
 
-  # concurrent: false (default) = sequential processing with full logging
-  # concurrent: true = fan-out to TweetIngestionJob per conversation
-  def perform(x_account_id, verbose: false, concurrent: false)
+  # sequential: false (default) = fan-out to TweetIngestionJob per conversation
+  # sequential: true = sequential processing with full logging
+  def perform(x_account_id, verbose: false, sequential: false, api_service: nil)
     @verbose = verbose
-    @concurrent = concurrent
+    @sequential = sequential
     setup_file_logging
 
     x_account = XAccount.find(x_account_id)
     return log_warn("Account @#{x_account.username} is inactive, skipping") unless x_account.active?
 
-    log "Starting sync for @#{x_account.username} (mode: #{concurrent ? 'concurrent' : 'sequential'})..."
+    log "Starting sync for @#{x_account.username} (mode: #{sequential ? 'sequential' : 'concurrent'})..."
 
-    service = XApiService.new
+    service = api_service || XApiService.new
 
     # Ensure we have the user_id
     if x_account.user_id.blank?
@@ -31,12 +31,39 @@ class XIngestionJob < ApplicationJob
       end
     end
 
-    # Fetch tweets since last sync
+    # Fetch tweets since last sync via user timeline (fast, cheap)
     log "  Fetching tweets#{x_account.last_tweet_id ? " since #{x_account.last_tweet_id}" : " (full history)"}..."
     tweets = service.fetch_user_tweets(
       user_id: x_account.user_id,
       since_id: x_account.last_tweet_id
     )
+
+    # The user timeline endpoint is unreliable — it can silently return 0 when
+    # tweets exist. Fall back to full archive search (Pro tier) with a generous
+    # overlap window. Re-fetching known tweets is harmless; missing them is not.
+    if tweets.empty? && x_account.last_synced_at.present?
+      search_start = 25.hours.ago
+      log "  Timeline returned 0, falling back to search (since #{search_start.strftime('%Y-%m-%d %H:%M')})..."
+      search_tweets = service.search_user_tweets(
+        username: x_account.username,
+        start_time: search_start,
+        include_retweets: true
+      )
+
+      # Dedupe against tweets already in x_posts
+      existing_ids = XPost.where(tweet_id: search_tweets.map { |t| t["id"] }).pluck(:tweet_id).to_set
+      new_tweets = search_tweets.reject { |t| existing_ids.include?(t["id"]) }
+
+      if new_tweets.any?
+        log_warn "User timeline returned 0 but search found #{new_tweets.count} new tweets (#{existing_ids.size} already known)"
+        Sentry.capture_message(
+          "X user timeline missed #{new_tweets.count} tweets, caught by search fallback",
+          level: :warning,
+          extra: { username: x_account.username, since_id: x_account.last_tweet_id, search_count: search_tweets.count, new_count: new_tweets.count }
+        )
+        tweets = new_tweets
+      end
+    end
 
     log "  Found #{tweets.count} tweets to process"
 
@@ -46,6 +73,13 @@ class XIngestionJob < ApplicationJob
       return
     end
 
+    # Advance last_tweet_id to the newest FETCHED tweet immediately,
+    # regardless of worthiness. Otherwise not-worthy tweets at the end
+    # of a batch prevent the cursor from advancing and get re-fetched forever.
+    newest_fetched_id = tweets.map { |t| t["id"].to_i }.max.to_s
+    x_account.update!(last_tweet_id: newest_fetched_id, last_synced_at: Time.current)
+    log "  Advanced last_tweet_id to #{newest_fetched_id}"
+
     # Classify into channels (replaces old politics filter)
     log "  Classifying tweets into channels..."
     classify_tweets(tweets, x_account)
@@ -53,18 +87,16 @@ class XIngestionJob < ApplicationJob
     log "  #{ingestion_tweets.count} tweets to ingest (#{tweets.count - ingestion_tweets.count} ignored)"
 
     if ingestion_tweets.empty?
-      x_account.update!(last_synced_at: Time.current)
       log "  No tweets to ingest, done!"
       return
     end
 
-    if @concurrent
-      fan_out_concurrent(x_account, ingestion_tweets)
-    else
+    if @sequential
       process_sequential(x_account, ingestion_tweets, tweets)
+    else
+      fan_out_concurrent(x_account, ingestion_tweets)
     end
 
-    x_account.update!(last_synced_at: Time.current)
     log "Completed sync for @#{x_account.username}"
 
   rescue XApiService::ApiError => e
@@ -127,8 +159,6 @@ class XIngestionJob < ApplicationJob
         generate_post_for_bundle(bundle)
       end
 
-      # Update last_tweet_id after each tweet so we don't re-process on crash
-      x_account.update!(last_tweet_id: tweet_data["id"], last_synced_at: Time.current)
     end
   end
 
@@ -158,10 +188,6 @@ class XIngestionJob < ApplicationJob
       job_count += 1
     end
 
-    # Update last_tweet_id to newest tweet
-    newest = ingestion_tweets.order(created_at: :desc).first
-    x_account.update!(last_tweet_id: newest.tweet_id) if newest
-
     log "  Fan-out: #{job_count} jobs queued for #{ingestion_tweets.count} tweets"
   end
 
@@ -172,7 +198,7 @@ class XIngestionJob < ApplicationJob
   def classify_tweets(tweets, x_account)
     # Store tweets as XPosts first (needed for classification)
     tweets.each do |tweet_data|
-      XPost.retrieve_from_data(tweet_data)
+      XPost.retrieve_from_data(tweet_data, x_account: x_account)
     end
 
     # Run channel-based classification

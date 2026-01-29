@@ -46,6 +46,9 @@ class TweetIngestionJob < ApplicationJob
       end
     end
 
+    # Transcribe any videos before evaluation (transcript feeds into post generation)
+    transcribe_videos(conversation_id)
+
     # Evaluate + generate posts for any bundles created
     ContentBundle.where(
       root_content_source: ContentSource.where(conversation_id: conversation_id)
@@ -58,6 +61,21 @@ class TweetIngestionJob < ApplicationJob
   end
 
   private
+
+  def transcribe_videos(conversation_id)
+    videos = ContentMedia.needs_transcript
+      .joins(:content_source)
+      .where(content_sources: { conversation_id: conversation_id })
+
+    return if videos.empty?
+
+    log "  Transcribing #{videos.count} video(s)..."
+    transcriber = VideoTranscriber.new(verbose: false)
+    videos.find_each do |media|
+      result = transcriber.transcribe_single(media)
+      log "    Video #{media.id}: #{result}"
+    end
+  end
 
   def log(message)
     ts = Time.current.strftime("%H:%M:%S")

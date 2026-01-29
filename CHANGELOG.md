@@ -4,6 +4,32 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.10.2] - 2026-01-28
+
+### Changed
+
+#### Concurrent Mode Now Default
+- **XIngestionJob**: `sequential: false` is now the default (was `concurrent: true` opt-in)
+- **x:debug rake task**: Use `sequential=true` to opt into sequential mode (was `concurrent=true`)
+- Stage 3.5 (video transcription) now runs inside TweetIngestionJob workers, not as a separate stage
+
+### Fixed
+
+#### Tweet Classification x_account Linkage
+- **Bug**: `classify_tweets` wasn't passing `x_account:` when storing tweets, causing `x_account_id: nil`
+- **Impact**: Tweets failed the `eligible` scope (requires `x_accounts.is_garry: true` via join), so classifier never saw them
+- **Fix**: Pass `x_account: x_account` to `XPost.retrieve_from_data`
+
+#### Race Condition on Body Images
+- **Bug**: Multiple concurrent TweetIngestionJobs processing tweets linking to the same article caused `PG::UniqueViolation` on media
+- **Fix**: Atomic claim pattern using `update_all` with WHERE clause, plus `rescue ActiveRecord::RecordNotUnique` safety net
+
+### Added
+
+#### Post Card UX Improvements
+- **Entire card clickable**: Title link uses stretched pseudo-element to cover whole card
+- **Variable height images**: Container queries cap image height at 3:2 ratio (was fixed 16:9)
+
 ## [0.10.1] - 2026-01-28
 
 ### Added

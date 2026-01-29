@@ -1,7 +1,9 @@
-<article class="bg-white rounded-xl border border-fog-dark overflow-hidden hover:shadow-lg transition-shadow">
+<article class="relative bg-white rounded-xl border border-fog-dark overflow-hidden hover:shadow-lg transition-shadow group">
   <% if post.featured_image.attached? %>
-    <div class="aspect-video overflow-hidden">
-      <%= image_tag post.featured_image_url(:card) || post.featured_image.variant(:card), class: "w-full h-full object-cover" %>
+    <div class="overflow-hidden [container-type:inline-size]">
+      <%= image_tag post.featured_image_url(:card) || post.featured_image.variant(:card),
+          class: "w-full object-cover",
+          style: "max-height: 66cqi;" %>
     </div>
   <% end %>
   <div class="p-6">
@@ -16,7 +18,7 @@
       </span>
     </div>
     <h3 class="text-lg font-display font-semibold text-earth-dark mb-2">
-      <%= link_to post.title, post_path(post), class: "hover:text-earth" %>
+      <%= link_to post.title, post_path(post), class: "hover:text-earth after:absolute after:inset-0" %>
     </h3>
     <% if post.subtitle.present? %>
       <p class="text-earth text-sm mb-2"><%= post.subtitle %></p>
@@ -26,9 +28,9 @@
       <p class="text-earth text-sm line-clamp-2"><%= post.content.to_plain_text.truncate(150) %></p>
     <% end %>
     <div class="mt-4">
-      <%= link_to post_path(post), class: "text-bridge hover:text-bridge-dark font-medium text-sm inline-flex items-center gap-1" do %>
+      <span class="text-bridge group-hover:text-bridge-dark font-medium text-sm inline-flex items-center gap-1">
         Read more <span>&rarr;</span>
-      <% end %>
+      </span>
     </div>
   </div>
 </article>

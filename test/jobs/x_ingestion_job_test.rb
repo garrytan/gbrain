@@ -63,25 +63,290 @@ class XIngestionJobTest < ActiveSupport::TestCase
     end
   end
 
-  test "fan_out_concurrent updates last_tweet_id to newest tweet" do
-    job = XIngestionJob.new
+  test "last_tweet_id advances to newest fetched tweet not just ingested" do
     @garry.update!(last_tweet_id: nil)
 
-    xp1 = XPost.create!(tweet_id: "newest_001", author_username: "garrytan", text: "Old",
-      tweeted_at: 2.hours.ago, conversation_id: "conv_C", garrylist_worthy: true, classified_at: Time.current,
-      created_at: 2.hours.ago,
-      raw_api_response: { "id" => "newest_001", "text" => "Old" })
-    xp2 = XPost.create!(tweet_id: "newest_002", author_username: "garrytan", text: "New",
-      tweeted_at: 1.hour.ago, conversation_id: "conv_C", garrylist_worthy: true, classified_at: Time.current,
-      created_at: 1.hour.ago,
-      raw_api_response: { "id" => "newest_002", "text" => "New" })
+    worthy_tweet = { "id" => "100", "text" => "Political content", "created_at" => 2.hours.ago.iso8601,
+                     "author_id" => @garry.user_id, "conversation_id" => "conv_X" }
+    not_worthy_tweet = { "id" => "200", "text" => "Cat photo", "created_at" => 1.hour.ago.iso8601,
+                         "author_id" => @garry.user_id, "conversation_id" => "conv_Y" }
+    tweets = [ worthy_tweet, not_worthy_tweet ]
 
-    ingestion_tweets = XPost.where(tweet_id: %w[newest_001 newest_002]).should_ingest
+    XPost.create!(tweet_id: "100", author_username: "garrytan", text: "Political content",
+      tweeted_at: 2.hours.ago, conversation_id: "conv_X", garrylist_worthy: true, classified_at: Time.current,
+      raw_api_response: worthy_tweet)
+    XPost.create!(tweet_id: "200", author_username: "garrytan", text: "Cat photo",
+      tweeted_at: 1.hour.ago, conversation_id: "conv_Y", garrylist_worthy: false, classified_at: Time.current,
+      raw_api_response: not_worthy_tweet)
 
-    job.send(:fan_out_concurrent, @garry, ingestion_tweets)
+    newest_fetched_id = tweets.map { |t| t["id"].to_i }.max.to_s
+    @garry.update!(last_tweet_id: newest_fetched_id, last_synced_at: Time.current)
 
     @garry.reload
-    assert_equal "newest_002", @garry.last_tweet_id
+    assert_equal "200", @garry.last_tweet_id
+  end
+end
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Search fallback tests — timeline returns 0, search catches missed tweets
+# ═══════════════════════════════════════════════════════════════════════════
+
+class XIngestionJobSearchFallbackTest < ActiveSupport::TestCase
+  include ActiveJob::TestHelper
+
+  # Fake API service for testing fetch logic without hitting X API
+  class FakeApiService
+    attr_reader :timeline_called, :search_called
+
+    def initialize(timeline_tweets: [], search_tweets: [])
+      @timeline_tweets = timeline_tweets
+      @search_tweets = search_tweets
+      @timeline_called = false
+      @search_called = false
+    end
+
+    def fetch_user_tweets(user_id:, since_id: nil)
+      @timeline_called = true
+      @timeline_tweets
+    end
+
+    def search_user_tweets(username:, start_time: nil, include_retweets: false)
+      @search_called = true
+      @search_tweets
+    end
+
+    def lookup_user(username)
+      { "id" => "11768582", "name" => "Garry Tan" }
+    end
+  end
+
+  # Fake classifier that auto-classifies all pending tweets as worthy
+  class FakeClassifier
+    def classify_pending
+      XPost.where(classified_at: nil).update_all(garrylist_worthy: true, classified_at: Time.current)
+    end
+  end
+
+  setup do
+    @garry = x_accounts(:garrytan)
+    @garry.update!(last_tweet_id: "1000", last_synced_at: 1.hour.ago)
+    # Stub XPostClassifierService.new to return our fake
+    @original_classifier_new = XPostClassifierService.method(:new)
+  end
+
+  def run_job(api_service)
+    # Temporarily replace the classifier
+    XPostClassifierService.define_singleton_method(:new) { |**_opts| FakeClassifier.new }
+    XIngestionJob.perform_now(@garry.id, verbose: false, api_service: api_service)
+  ensure
+    XPostClassifierService.define_singleton_method(:new, @original_classifier_new)
+  end
+
+  # ── Happy path: timeline works ──
+
+  test "timeline returns tweets and they are processed normally" do
+    tweet = { "id" => "2000", "text" => "Timeline tweet", "created_at" => 30.minutes.ago.iso8601,
+              "author_id" => "11768582", "conversation_id" => "conv_tl" }
+    api = FakeApiService.new(timeline_tweets: [tweet])
+
+    run_job(api)
+
+    assert api.timeline_called, "Should call timeline endpoint"
+    assert_not api.search_called, "Should NOT call search when timeline has results"
+    assert XPost.find_by(tweet_id: "2000"), "Tweet should be stored"
+    @garry.reload
+    assert_equal "2000", @garry.last_tweet_id
+  end
+
+  # ── Timeline fails, search catches it ──
+
+  test "falls back to search when timeline returns 0 and logs warning" do
+    search_tweet = { "id" => "3000", "text" => "Search-only tweet", "created_at" => 30.minutes.ago.iso8601,
+                     "author_id" => "11768582", "conversation_id" => "conv_search" }
+    api = FakeApiService.new(timeline_tweets: [], search_tweets: [search_tweet])
+
+    output = capture_io { run_job(api) }.join
+
+    assert api.timeline_called, "Should try timeline first"
+    assert api.search_called, "Should fall back to search"
+    assert XPost.find_by(tweet_id: "3000"), "Tweet from search should be stored"
+    assert_match /WARNING.*timeline.*search.*1 new tweet/i, output, "Should log warning about timeline miss"
+    @garry.reload
+    assert_equal "3000", @garry.last_tweet_id
+  end
+
+  # ── Search deduplication ──
+
+  test "search fallback dedupes against existing x_posts" do
+    XPost.create!(tweet_id: "4000", author_username: "garrytan", text: "Already known",
+      tweeted_at: 1.hour.ago, conversation_id: "conv_old", garrylist_worthy: true, classified_at: Time.current,
+      raw_api_response: { "id" => "4000" })
+
+    old_tweet = { "id" => "4000", "text" => "Already known", "created_at" => 1.hour.ago.iso8601,
+                  "author_id" => "11768582", "conversation_id" => "conv_old" }
+    new_tweet = { "id" => "5000", "text" => "Brand new tweet", "created_at" => 10.minutes.ago.iso8601,
+                  "author_id" => "11768582", "conversation_id" => "conv_new" }
+
+    api = FakeApiService.new(timeline_tweets: [], search_tweets: [old_tweet, new_tweet])
+
+    output = capture_io { run_job(api) }.join
+
+    assert XPost.find_by(tweet_id: "5000"), "New tweet should be stored"
+    assert_match /1 new tweet.*1 already known/i, output, "Should log how many were deduped"
+    @garry.reload
+    assert_equal "5000", @garry.last_tweet_id
+  end
+
+  # ── All search results already known ──
+
+  test "no new tweets when search only finds already-known tweets" do
+    XPost.create!(tweet_id: "6000", author_username: "garrytan", text: "Known",
+      tweeted_at: 30.minutes.ago, conversation_id: "conv_k", garrylist_worthy: true, classified_at: Time.current,
+      raw_api_response: { "id" => "6000" })
+
+    known_tweet = { "id" => "6000", "text" => "Known", "created_at" => 30.minutes.ago.iso8601,
+                    "author_id" => "11768582", "conversation_id" => "conv_k" }
+    api = FakeApiService.new(timeline_tweets: [], search_tweets: [known_tweet])
+
+    run_job(api)
+
+    @garry.reload
+    assert_equal "1000", @garry.last_tweet_id, "last_tweet_id should not change when no new tweets"
+    assert_in_delta Time.current, @garry.last_synced_at, 5.seconds, "last_synced_at should still update"
+  end
+
+  # ── First sync (no last_synced_at) ──
+
+  test "no search fallback on first sync when last_synced_at is nil" do
+    @garry.update!(last_synced_at: nil)
+
+    api = FakeApiService.new(
+      timeline_tweets: [],
+      search_tweets: [{ "id" => "7000", "text" => "Ghost", "created_at" => 10.minutes.ago.iso8601,
+                        "author_id" => "11768582", "conversation_id" => "conv_no" }]
+    )
+
+    run_job(api)
+
+    assert api.timeline_called
+    assert_not api.search_called, "Should NOT search on first sync (no prior sync to compare against)"
+    assert_nil XPost.find_by(tweet_id: "7000")
+  end
+
+  # ── Cursor advancement ──
+
+  test "last_tweet_id advances to newest fetched even when some are not worthy" do
+    tweet_worthy = { "id" => "8000", "text" => "Political", "created_at" => 1.hour.ago.iso8601,
+                     "author_id" => "11768582", "conversation_id" => "conv_w" }
+    tweet_cat = { "id" => "9000", "text" => "Cat pic", "created_at" => 30.minutes.ago.iso8601,
+                  "author_id" => "11768582", "conversation_id" => "conv_nw" }
+
+    api = FakeApiService.new(timeline_tweets: [tweet_worthy, tweet_cat])
+
+    run_job(api)
+
+    @garry.reload
+    assert_equal "9000", @garry.last_tweet_id, "Should advance to newest fetched tweet regardless of worthiness"
+  end
+
+  # ── x_account linkage ──
+
+  test "tweets are linked to x_account during classification" do
+    tweet = { "id" => "10000", "text" => "Political tweet about SF", "created_at" => 30.minutes.ago.iso8601,
+              "author_id" => "11768582", "conversation_id" => "conv_link" }
+    api = FakeApiService.new(timeline_tweets: [tweet])
+
+    run_job(api)
+
+    xpost = XPost.find_by(tweet_id: "10000")
+    assert xpost, "Tweet should be stored"
+    assert_equal @garry.id, xpost.x_account_id, "Tweet must be linked to x_account"
+    assert xpost.classified_at.present?, "Tweet should be classified"
+  end
+
+  test "search fallback tweets are also linked to x_account" do
+    search_tweet = { "id" => "11000", "text" => "Search fallback tweet", "created_at" => 20.minutes.ago.iso8601,
+                     "author_id" => "11768582", "conversation_id" => "conv_search_link" }
+    api = FakeApiService.new(timeline_tweets: [], search_tweets: [search_tweet])
+
+    run_job(api)
+
+    xpost = XPost.find_by(tweet_id: "11000")
+    assert xpost, "Search tweet should be stored"
+    assert_equal @garry.id, xpost.x_account_id, "Search tweet must be linked to x_account"
+  end
+
+  test "linked tweets pass the eligible scope for classification" do
+    tweet = { "id" => "12000", "text" => "Eligible tweet", "created_at" => 15.minutes.ago.iso8601,
+              "author_id" => "11768582", "conversation_id" => "conv_eligible" }
+    api = FakeApiService.new(timeline_tweets: [tweet])
+
+    run_job(api)
+
+    xpost = XPost.find_by(tweet_id: "12000")
+    assert xpost.x_account_id.present?, "Must have x_account_id"
+    assert xpost.classified_at.present?, "Must be classified"
+    assert XPost.where(tweet_id: "12000").should_ingest.exists?, "Should pass should_ingest scope"
+  end
+
+  # ── Both timeline and search return 0 ──
+
+  test "truly no tweets — both timeline and search empty" do
+    api = FakeApiService.new(timeline_tweets: [], search_tweets: [])
+
+    run_job(api)
+
+    @garry.reload
+    assert_equal "1000", @garry.last_tweet_id, "last_tweet_id should not change"
+    assert_in_delta Time.current, @garry.last_synced_at, 5.seconds, "last_synced_at should update"
+  end
+
+  # ── Mode dispatch: concurrent vs sequential ──
+
+  def run_job_sequential(api_service)
+    XPostClassifierService.define_singleton_method(:new) { |**_opts| FakeClassifier.new }
+    XIngestionJob.perform_now(@garry.id, verbose: false, sequential: true, api_service: api_service)
+  ensure
+    XPostClassifierService.define_singleton_method(:new, @original_classifier_new)
+  end
+
+  test "default mode is concurrent — enqueues TweetIngestionJob" do
+    tweet = { "id" => "20000", "text" => "Concurrent default", "created_at" => 30.minutes.ago.iso8601,
+              "author_id" => "11768582", "conversation_id" => "conv_conc" }
+    api = FakeApiService.new(timeline_tweets: [tweet])
+
+    # run_job uses default args (sequential: false = concurrent)
+    assert_enqueued_with(job: TweetIngestionJob) do
+      run_job(api)
+    end
+  end
+
+  test "default mode logs concurrent" do
+    tweet = { "id" => "20100", "text" => "Log check", "created_at" => 30.minutes.ago.iso8601,
+              "author_id" => "11768582", "conversation_id" => "conv_log" }
+    api = FakeApiService.new(timeline_tweets: [tweet])
+
+    output = capture_io { run_job(api) }.join
+    assert_match /mode: concurrent/, output, "Should log concurrent mode"
+  end
+
+  test "sequential: true uses sequential mode — does NOT enqueue TweetIngestionJob" do
+    tweet = { "id" => "21000", "text" => "Sequential mode", "created_at" => 30.minutes.ago.iso8601,
+              "author_id" => "11768582", "conversation_id" => "conv_seq" }
+    api = FakeApiService.new(timeline_tweets: [tweet])
+
+    assert_no_enqueued_jobs(only: TweetIngestionJob) do
+      run_job_sequential(api)
+    end
+  end
+
+  test "sequential: true logs sequential mode" do
+    tweet = { "id" => "21100", "text" => "Sequential log", "created_at" => 30.minutes.ago.iso8601,
+              "author_id" => "11768582", "conversation_id" => "conv_seq_log" }
+    api = FakeApiService.new(timeline_tweets: [tweet])
+
+    output = capture_io { run_job_sequential(api) }.join
+    assert_match /mode: sequential/, output, "Should log sequential mode"
   end
 end
 

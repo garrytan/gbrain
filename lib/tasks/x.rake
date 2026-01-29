@@ -309,7 +309,7 @@ namespace :x do
   #                           Only affects tweets >= since_date (preserves archive)
   #   skip_transcribe=true  - Skip stage 3.5 (video transcription)
   #   inline_generate=true  - Generate posts inline after each bundle (skips Stage 4)
-  #   concurrent=true       - Fan out Stage 3 to TweetIngestionJob per conversation (parallel)
+  #   sequential=true       - Run Stage 3 sequentially with full logging (default is concurrent)
   #
   # Examples:
   #   bin/rails "x:debug[2026-01-01]"                           # Full pipeline Jan 1 to today
@@ -318,7 +318,7 @@ namespace :x do
   #   full_reingest=true bin/rails "x:debug[2026-01-01]"       # Delete & re-ingest from date
   #   skip_transcribe=true bin/rails "x:debug[2026-01-01]"     # Skip video transcription
   #   inline_generate=true bin/rails "x:debug[2026-01-01]"     # Generate posts immediately
-  #   concurrent=true bin/rails "x:debug[2026-01-01]"          # Parallel ingestion via workers
+  #   sequential=true bin/rails "x:debug[2026-01-01]"          # Sequential ingestion with full logging
   # ============================================================
 
   desc "DEBUG: Full pipeline with verbose logging"
@@ -329,7 +329,8 @@ namespace :x do
     full_reingest = ENV["full_reingest"] == "true" || ENV["FULL_REINGEST"] == "true"
     skip_transcribe = ENV["skip_transcribe"] == "true" || ENV["SKIP_TRANSCRIBE"] == "true"
     inline_generate = ENV["inline_generate"] == "true" || ENV["INLINE_GENERATE"] == "true"
-    concurrent = ENV["concurrent"] == "true" || ENV["CONCURRENT"] == "true"
+    sequential = ENV["sequential"] == "true" || ENV["SEQUENTIAL"] == "true"
+    concurrent = !sequential
     account = XAccount.find_by!(username: "garrytan")
 
     # Log ALL output (including service puts) to file AND stdout
@@ -414,7 +415,7 @@ namespace :x do
     log.call "Full reingest: #{full_reingest}"
     log.call "Skip transcribe: #{skip_transcribe}"
     log.call "Inline generate: #{inline_generate}"
-    log.call "Concurrent: #{concurrent}"
+    log.call "Mode: #{concurrent ? 'concurrent (default)' : 'sequential'}"
     log.call "Processing: NEWEST FIRST"
     log.call ""
     log.call "To stop gracefully: touch tmp/.kill or tmp/.kill.x_debug"
@@ -632,9 +633,8 @@ namespace :x do
     # ============================================================
     if concurrent
       log.call ""
-      log.call "STAGE 3.5: SKIPPED (concurrent mode - workers still processing)"
+      log.call "STAGE 3.5: HANDLED BY WORKERS (transcription runs inside TweetIngestionJob)"
       log.call "-" * 50
-      log.call "Run separately after workers finish: rake transcription:run"
     elsif skip_transcribe
       log.call ""
       log.call "STAGE 3.5: SKIPPED (skip_transcribe=true)"
