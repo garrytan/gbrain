@@ -201,12 +201,22 @@ class PostResearchService
         - Another inline media embed
         - Another tweet's expanded media
 
+      **QUOTE TWEETS - CRITICAL:**
+      When a tweet **quotes** another tweet (is_quote_tweet: true), the quoted tweet's content
+      is shown INLINE inside the quoting tweet's embed. This happens regardless of mode.
+
+      Therefore:
+      - If you embed a quote tweet, the quoted content is ALREADY visible
+      - DO NOT also include media from the quoted tweet as a separate {{media:ID}} embed
+      - DO NOT embed the quoted tweet separately - it's already shown inside the quote
+
       **Example decisions:**
       - Tweet A has an image you're using as featured_media → use `compact` for Tweet A
       - Tweet B has a unique image not shown elsewhere → use `expanded`
       - Tweet C is text-only → mode doesn't matter, use `expanded`
+      - Tweet D quotes Tweet E → only embed Tweet D, DO NOT also use Tweet E's media separately
 
-      **IMPORTANT:** The goal is to avoid showing the same image twice in the post.
+      **IMPORTANT:** The goal is to avoid showing the same content twice in the post.
 
       ## Featured Image Captions
 
