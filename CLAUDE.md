@@ -618,6 +618,12 @@ fly logs                     # Tail logs
 3. **Update VERSION + CHANGELOG together** - For feature work, bump VERSION file and add CHANGELOG entry. These must stay in sync.
 4. **THEN ask permission** - Only after steps 1-3 are complete, ask "Ready to commit?"
 
+**Versioning Policy (4-digit: MAJOR.MINOR.PATCH.MICRO):**
+- **MICRO** (0.1.0.0 → 0.1.0.1): Super incremental - CSS tweaks, typo fixes, trivial changes
+- **PATCH** (0.1.0.0 → 0.1.1.0): Medium changes - ~100 lines of code, small features, bug fixes
+- **MINOR** (0.1.0.0 → 0.2.0.0): Major changes - large refactors, big features, architecture changes
+- **MAJOR** (0.x.y.z → 1.0.0.0): Reserved for major milestones (e.g., public launch)
+
 Never commit and push in one step without confirming the above.
 
 ### UX Preferences

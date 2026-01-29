@@ -94,10 +94,20 @@ class PostResearchService
       break
     end
 
-    # If we didn't get a structured result, return empty research
+    # If we didn't get a structured result, return empty research with minimal outline
     if research_result.nil?
       Rails.logger.warn "[PostResearchService] No research summary generated after #{iterations} iterations"
-      research_result = { prior_takes: [], related_context: [], key_facts: [], skip_outline: true, skip_outline_reason: "Research failed" }
+      research_result = {
+        prior_takes: [],
+        related_context: [],
+        key_facts: [],
+        outline: {
+          hook: "Research phase failed - Phase 2 should create appropriate hook",
+          sections: [{ header: "Main Content", theme: "Primary theme", key_points: ["Analyze main source content"] }],
+          closing: "Standard closing with CTA",
+          cta_recommendation: "read"
+        }
+      }
     end
 
     research_result[:tool_log] = @tool_log
@@ -162,22 +172,41 @@ class PostResearchService
 
       When done searching, use the complete_research tool to compile your findings.
 
-      ## Outline Decision
+      ## Outline Decision (REQUIRED)
 
-      In your complete_research response, you must decide whether to include an outline.
+      You MUST ALWAYS include an outline in your complete_research response. Every post needs planning.
 
-      **INCLUDE an outline when:**
-      - There's a substantial linked article (#{stats[:article_words]} words - if 1000+, DEFINITELY include)
-      - Multiple complex themes need to be organized (e.g., exodus + destinations + political causes)
-      - The content would benefit from structured 2-4 section treatment
-      - A long thread (5+ tweets) covers different angles
+      **Outline structure by content complexity:**
 
-      **SKIP outline (set skip_outline: true) when:**
-      - Source content is under 500 words total (#{stats[:total_words]} words currently)
-      - It's a single straightforward tweet or very short thread
-      - The take is simple and doesn't need multi-section treatment
+      #{content_complexity_hint(stats)}
 
-      **Current content assessment:** #{content_complexity_hint(stats)}
+      **For SIMPLE content (short tweets, no substantial article):**
+      - Create a minimal outline with 1-2 sections
+      - Hook + 1 section + closing is fine
+      - Still helps Phase 2 make consistent decisions
+
+      **For COMPLEX content (articles 1000+ words, multiple themes):**
+      - Create detailed outline with 3-6 sections
+      - Each section should have specific key_points
+      - Plan featured_media_id and suggested_media_id carefully
+
+      ## Tweet Embed Planning
+
+      In the outline, plan which tweets to embed using the `tweet_embeds` array.
+
+      **MODES:**
+      - `expanded` (default): Shows the tweet with media cards (images/videos visible)
+      - `compact`: Hides media cards - use when the tweet's attached media would duplicate:
+        - The featured image
+        - Another inline media embed
+        - Another tweet's expanded media
+
+      **Example decisions:**
+      - Tweet A has an image you're using as featured_media → use `compact` for Tweet A
+      - Tweet B has a unique image not shown elsewhere → use `expanded`
+      - Tweet C is text-only → mode doesn't matter, use `expanded`
+
+      **IMPORTANT:** The goal is to avoid showing the same image twice in the post.
     PROMPT
   end
 
@@ -555,10 +584,10 @@ class PostResearchService
             description: "Specific facts, numbers, or quotes worth including"
           },
 
-          # Outline (optional - for complex content)
+          # Outline (REQUIRED - all posts need planning)
           outline: {
             type: "object",
-            description: "Include for complex content (1000+ word articles, multiple themes). Omit for simple tweets.",
+            description: "REQUIRED. Every post needs an outline for Phase 2 to follow. Even simple tweets need minimal planning.",
             properties: {
               hook: {
                 type: "string",
@@ -566,7 +595,34 @@ class PostResearchService
               },
               featured_media_id: {
                 type: "integer",
-                description: "ContentMedia ID for hero/featured image. Check 'Available Media' table for IDs. Prefer editorial photos over screenshots or images with text overlays."
+                description: "ContentMedia ID for hero/featured image. Check 'Available Media' table for IDs. Prefer editorial photos over screenshots or images with text overlays. This is a FINAL decision - Phase 2 must use this ID."
+              },
+              featured_media_rationale: {
+                type: "string",
+                description: "Brief explanation of why this media was chosen for the featured image (e.g., 'Editorial photo showing street scene' or 'High-res infographic with key stats')."
+              },
+              tweet_embeds: {
+                type: "array",
+                description: "Plan which tweets to embed and their display mode. Phase 2 will use these exact settings.",
+                items: {
+                  type: "object",
+                  properties: {
+                    tweet_url: {
+                      type: "string",
+                      description: "Full URL of the tweet to embed (from Available Tweets)"
+                    },
+                    mode: {
+                      type: "string",
+                      enum: ["expanded", "compact"],
+                      description: "Display mode: 'expanded' shows media cards (default), 'compact' hides media cards (use when tweet's media duplicates featured image or another embed)"
+                    },
+                    rationale: {
+                      type: "string",
+                      description: "Why this mode was chosen (e.g., 'Has unique image not shown elsewhere' or 'Image same as featured, use compact')"
+                    }
+                  },
+                  required: ["tweet_url", "mode"]
+                }
               },
               sections: {
                 type: "array",
@@ -599,7 +655,7 @@ class PostResearchService
                   },
                   required: ["header", "theme", "key_points"]
                 },
-                minItems: 2,
+                minItems: 1,
                 maxItems: 6
               },
               closing: {
@@ -615,17 +671,8 @@ class PostResearchService
             required: ["hook", "sections", "closing", "cta_recommendation"]
           },
 
-          # Skip outline flag
-          skip_outline: {
-            type: "boolean",
-            description: "Set to true if content is too simple to need an outline (short tweet, no article, straightforward take)"
-          },
-          skip_outline_reason: {
-            type: "string",
-            description: "Brief reason for skipping outline (if skip_outline is true)"
-          }
         },
-        required: ["prior_takes", "related_context", "key_facts"]
+        required: ["prior_takes", "related_context", "key_facts", "outline"]
       }
     }
   end

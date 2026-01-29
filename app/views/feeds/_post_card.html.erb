@@ -16,14 +16,16 @@
       <span class="text-hills text-sm">
         <%= (post.display_date || post.published_at)&.strftime("%B %d, %Y") %>
       </span>
+      <% if post.read_time_minutes %>
+        <span class="text-hills text-sm">&middot;</span>
+        <span class="text-hills text-sm"><%= post.read_time_minutes %> min read</span>
+      <% end %>
     </div>
     <h3 class="text-lg font-display font-semibold text-earth-dark mb-2">
       <%= link_to post.title, post_path(post), class: "hover:text-earth after:absolute after:inset-0" %>
     </h3>
     <% if post.subtitle.present? %>
-      <p class="text-earth text-sm mb-2"><%= post.subtitle %></p>
-    <% elsif post.tldr.present? %>
-      <p class="text-earth text-sm line-clamp-2"><%= post.tldr %></p>
+      <p class="text-earth text-lg mb-3"><%= post.subtitle %></p>
     <% elsif post.content.present? %>
       <p class="text-earth text-sm line-clamp-2"><%= post.content.to_plain_text.truncate(150) %></p>
     <% end %>

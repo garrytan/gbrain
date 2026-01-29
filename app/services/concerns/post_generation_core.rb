@@ -25,13 +25,15 @@ module PostGenerationCore
     tool_calls = research[:tool_log]&.length || 0
     log_info "Research complete: #{prior_takes_count} prior takes, #{context_count} context items, #{facts_count} key facts (#{tool_calls} tool calls)"
 
-    # Outline comes from research phase (may be nil for simple content)
+    # Outline comes from research phase (REQUIRED - all posts need planning)
     outline = research[:outline]
     if outline
       sections = outline[:sections]&.map { |s| s[:header] }&.join(", ") || "none"
-      log_info "Outline generated with #{outline[:sections]&.length || 0} sections: #{sections}"
+      featured = outline[:featured_media_id] ? "media ID #{outline[:featured_media_id]}" : "none"
+      tweet_embeds = outline[:tweet_embeds]&.length || 0
+      log_info "Outline: #{outline[:sections]&.length || 0} sections (#{sections}), featured: #{featured}, #{tweet_embeds} tweet embeds planned"
     else
-      log_info "No outline (skip_outline: #{research[:skip_outline]}, reason: #{research[:skip_outline_reason]})"
+      log_warn "No outline returned from research phase - this should not happen"
     end
 
     # ─────────────────────────────────────────────────────────────
@@ -42,6 +44,11 @@ module PostGenerationCore
     log_info "Prompt built (#{generation_prompt.length} chars)"
 
     structured, raw_response = generate_with_tool_use(generation_prompt)
+
+    # Post-process: apply tweet embed modes from outline
+    if outline&.dig(:tweet_embeds).present? && structured[:body].present?
+      structured[:body] = apply_tweet_embed_modes(structured[:body], outline[:tweet_embeds])
+    end
 
     # Log generation results
     log_info "Generated: \"#{structured[:title]}\" (#{structured[:body]&.length || 0} chars body)"
@@ -77,8 +84,6 @@ module PostGenerationCore
       "related_context" => research[:related_context],
       "key_facts" => research[:key_facts],
       "tool_log" => research[:tool_log],
-      "skip_outline" => research[:skip_outline],
-      "skip_outline_reason" => research[:skip_outline_reason],
       "research_prompt" => research[:research_prompt],
       "research_response" => research[:research_response]
     }
@@ -91,6 +96,8 @@ module PostGenerationCore
     {
       "hook" => outline[:hook],
       "featured_media_id" => outline[:featured_media_id],
+      "featured_media_rationale" => outline[:featured_media_rationale],
+      "tweet_embeds" => outline[:tweet_embeds],
       "sections" => outline[:sections],
       "closing" => outline[:closing],
       "cta_recommendation" => outline[:cta_recommendation]
@@ -98,16 +105,20 @@ module PostGenerationCore
   end
 
   # Build the structured_content hash for storage
-  def build_structured_content(structured)
-    {
+  # Note: featured_media_id is now in the outline (Phase 1 decision), not Phase 2 output
+  def build_structured_content(structured, outline: nil)
+    content = {
       "tldr" => structured[:tldr],
       "body" => structured[:body],
       "call_to_action" => structured[:call_to_action],
       "related_links" => structured[:related_links],
-      "featured_media_id" => structured[:featured_media_id],
       "channels" => structured[:channels],
+      "read_time_minutes" => structured[:read_time_minutes],
       "meta" => structured[:meta]
     }
+    # Include outline's featured_media_id for backward compatibility
+    content["featured_media_id"] = outline[:featured_media_id] if outline&.dig(:featured_media_id)
+    content
   end
 
   def generate_with_tool_use(generation_prompt)
@@ -140,8 +151,7 @@ module PostGenerationCore
           title: { type: "string", description: "Incendiary, punchy headline, 5-10 words. Make it provocative and attention-grabbing." },
           subtitle: { type: "string", description: "Provocative deck/subtitle, 100-150 characters. Should hook readers and add urgency." },
           tldr: { type: "string", description: "1-2 sentence summary that captures the key point. Be direct and specific." },
-          body: { type: "string", description: "Full markdown body with inline links, tweet embeds ({{tweet:URL}}), inline media embeds ({{media:ID}}), and formatting. NEVER embed the featured_media_id in the body - it already appears as the hero image." },
-          featured_media_id: { type: "integer", description: "ContentMedia ID for the hero image (from Available Media table). Prefer large editorial photographs. ALWAYS select one if media is available. Do NOT use this ID as inline media." },
+          body: { type: "string", description: "Full markdown body with inline links, tweet embeds ({{tweet:URL}} or {{tweet:URL|compact}}), inline media embeds ({{media:ID}}), and formatting. NEVER embed the featured_media_id from the outline in the body - it already appears as the hero image. Use the tweet_embeds plan from the outline for embed modes." },
           call_to_action: {
             type: "object",
             properties: {
@@ -173,6 +183,10 @@ module PostGenerationCore
             type: "array",
             description: "1-3 channel names this post belongs to. Use exact names from the provided list.",
             items: { type: "string" }
+          },
+          read_time_minutes: {
+            type: "integer",
+            description: "Estimated reading time in minutes. Calculate based on ~200 words per minute. Round up to nearest minute. Minimum 1 minute."
           },
           meta: {
             type: "object",
@@ -208,6 +222,53 @@ module PostGenerationCore
         required: ["title", "subtitle", "tldr", "body", "channels"]
       }
     }
+  end
+
+  # Apply tweet embed modes from outline to the body
+  # Converts {{tweet:URL}} to {{tweet:URL|compact}} based on outline's tweet_embeds plan
+  def apply_tweet_embed_modes(body, tweet_embeds)
+    return body if tweet_embeds.blank?
+
+    # Build a map of tweet URL to mode
+    # Normalize URLs (x.com vs twitter.com)
+    mode_map = {}
+    tweet_embeds.each do |embed|
+      url = embed[:tweet_url] || embed["tweet_url"]
+      mode = embed[:mode] || embed["mode"]
+      next unless url && mode
+
+      # Normalize both x.com and twitter.com versions
+      normalized = url.gsub("twitter.com", "x.com")
+      mode_map[normalized] = mode
+      mode_map[url] = mode
+    end
+
+    # Find all tweet embeds in the body and apply modes
+    # Match {{tweet:URL}} or {{tweet:URL|mode}} - we'll override existing modes if needed
+    processed = body.gsub(/\{\{tweet:(https?:\/\/(?:twitter\.com|x\.com)\/\w+\/status\/\d+)(?:\|(\w+))?\}\}/) do |match|
+      url = $1
+      existing_mode = $2
+
+      # Normalize URL for lookup
+      normalized_url = url.gsub("twitter.com", "x.com")
+
+      # Check if we have a planned mode for this tweet
+      planned_mode = mode_map[url] || mode_map[normalized_url]
+
+      if planned_mode == "compact"
+        "{{tweet:#{url}|compact}}"
+      else
+        # Keep expanded (no suffix) - this is the default
+        "{{tweet:#{url}}}"
+      end
+    end
+
+    if processed != body
+      compact_count = processed.scan(/\|compact\}\}/).length
+      log_info "Applied tweet embed modes: #{compact_count} compact embeds"
+    end
+
+    processed
   end
 
   def attach_featured_image(post, media_id)

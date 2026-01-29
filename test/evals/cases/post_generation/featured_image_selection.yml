@@ -29,6 +29,16 @@ bundle_id: 10001
 fixture_name: bundle_uc_regents_sat
 
 expectations:
+  # NEW: Verify outline exists and has featured_media_id (Phase 1 planning)
+  - type: has_outline
+    required_fields:
+      - hook
+      - sections
+      - featured_media_id
+
+  # Verify featured_media_id is in outline (source of truth for Phase 2)
+  - type: outline_has_featured_media
+
   - type: has_featured_image
     expect_index_in: [0, 1]  # SAT answer sheet or student photo - both are editorial photos from linked articles
 

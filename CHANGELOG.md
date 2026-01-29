@@ -4,6 +4,54 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.11.0.0] - 2026-01-28
+
+### Changed
+
+#### Phase 1 Outline Now Authoritative for Media & Tweet Decisions
+- **Outlines are now REQUIRED**: Removed `skip_outline` option. Every post gets a planning phase, even for simple tweets.
+- **Featured image decision moved to Phase 1**: `featured_media_id` is now set in the outline (research phase), not Phase 2 (write phase). Phase 2 must use this ID.
+- **Tweet embed planning**: New `tweet_embeds` array in outline with `tweet_url`, `mode` (expanded/compact), and `rationale`
+- **Compact mode for tweet embeds**: Use `{{tweet:URL|compact}}` to hide media cards when tweet's image duplicates featured or another embed
+
+#### Post Generation Pipeline
+- **PostResearchService**: Outline schema expanded with `featured_media_rationale` and `tweet_embeds`. Sections now allow 1-6 (was 2-6) for simple content.
+- **PostGenerationCore**: Removed `featured_media_id` from Phase 2 tool schema. Added `apply_tweet_embed_modes()` post-processing to enforce outline's embed plan.
+- **PostPromptBuilder**: New "Tweet Embed Plan" section in outline display. Phase 2 prompt instructs following the planned modes.
+
+### Added
+
+#### Tweet Embed Compact Mode (UI)
+- **`{{tweet:URL|compact}}` syntax**: Hides Twitter media cards in embed
+- **Use case**: When a tweet's attached image is already shown as the featured image or inline media, use compact to avoid duplication
+- **ApplicationHelper**: `render_tweet_embed_with_fallback` now accepts `compact:` parameter, adds `data-cards="hidden"` attribute
+
+#### Read Time Estimates (Medium-style)
+- **`read_time_minutes`**: New field in Phase 2 tool output. LLM estimates reading time at ~200 wpm.
+- **`Post#read_time_minutes`**: Returns stored value or calculates from body word count as fallback
+- **Feed cards**: Display "X min read" next to date
+
+#### Feed Card Design Improvements
+- **Bigger subtitle**: Now uses `text-lg` for more prominence
+- **Read time badge**: Shows estimated reading time (e.g., "3 min read")
+
+#### Eval Test Infrastructure
+- **New expectation types**: `has_outline`, `outline_has_featured_media`, `outline_has_tweet_embeds`
+- **New eval case**: `outline_always_created.yml` - verifies simple content gets outline
+- **Updated eval case**: `featured_image_selection.yml` - now checks outline has `featured_media_id`
+
+### Architecture Decisions
+
+#### Phase 1 as Single Source of Truth for Media Decisions
+- **Problem**: Phase 2 was re-selecting `featured_media_id` independently, causing bad decisions (Post #192 picked screenshot over editorial photo)
+- **Solution**: Move ALL media and tweet embed decisions to Phase 1 outline. Phase 2 becomes pure execution.
+- **Benefit**: Phase 1 has full research context when making decisions. Phase 2 can't override with less context.
+
+#### Tweet Embed Mode Planning
+- **Problem**: Tweet embeds sometimes showed duplicate images (tweet media = featured image)
+- **Solution**: Phase 1 plans which mode each tweet embed should use. `compact` hides media when redundant.
+- **Post-processing**: Even if Phase 2 doesn't use correct mode, `apply_tweet_embed_modes()` fixes it.
+
 ## [0.10.2] - 2026-01-28
 
 ### Changed

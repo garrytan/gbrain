@@ -95,7 +95,9 @@ class PostPromptBuilder
       For shorter content (just tweets, no substantial article), keep it tight at 3-6 paragraphs without headers.
 
       **TWEET EMBEDS:**
-      - Use `{{tweet:URL}}` to embed tweets
+      - Use `{{tweet:URL}}` for expanded mode or `{{tweet:URL|compact}}` for compact mode
+      - **IF the outline has a Tweet Embed Plan section, you MUST use those exact URLs and modes**
+      - Compact mode hides media cards - use when the tweet's image duplicates the featured image or another embed
       - For SHORT tweets (<280 chars): The embed shows full text, so don't repeat it
       - For LONG tweets (marked as LONG in Available Tweets): The embed shows only ~200 chars
       - **DO NOT repeat the tweet's text** in the surrounding paragraphs
@@ -107,6 +109,7 @@ class PostPromptBuilder
       Don't mention truncation - just seamlessly continue the thought.
 
       **WHICH TWEETS TO EMBED:**
+      - **If outline has tweet_embeds planned, use those exact tweets and modes**
       - NEVER embed the same tweet URL twice
       - If this is a QUOTE TWEET: Embed the QUOTED tweet (the one being commented on)
       - If this is a THREAD: Embed the most important 1-2 tweets
@@ -838,7 +841,24 @@ class PostPromptBuilder
     parts << ""
 
     if @outline[:featured_media_id].present?
-      parts << "**Featured Image:** Use media ID #{@outline[:featured_media_id]} as the hero image"
+      parts << "**Featured Image:** Media ID #{@outline[:featured_media_id]} (FINAL - do not change)"
+      if @outline[:featured_media_rationale].present?
+        parts << "  Rationale: #{@outline[:featured_media_rationale]}"
+      end
+      parts << "  **CRITICAL:** Do NOT embed media ID #{@outline[:featured_media_id]} in the body - it's the hero image."
+      parts << ""
+    end
+
+    # Tweet embed plan from Phase 1
+    if @outline[:tweet_embeds].present?
+      parts << "### Tweet Embed Plan (MUST FOLLOW)"
+      parts << "Use these exact embed modes - Phase 1 analyzed media duplication:"
+      parts << ""
+      @outline[:tweet_embeds].each do |embed|
+        mode_suffix = embed[:mode] == "compact" ? "|compact" : ""
+        parts << "- `{{tweet:#{embed[:tweet_url]}#{mode_suffix}}}`"
+        parts << "  Mode: #{embed[:mode]} (#{embed[:rationale] || 'default'})"
+      end
       parts << ""
     end
 

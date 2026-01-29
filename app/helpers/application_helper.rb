@@ -50,16 +50,18 @@ module ApplicationHelper
   end
 
   # Render markdown with tweet embeds and inline media
-  # Converts {{tweet:URL}} to Twitter/X embed blockquotes
+  # Converts {{tweet:URL}} or {{tweet:URL|compact}} to Twitter/X embed blockquotes
+  # compact mode hides media cards (use when tweet's media is shown elsewhere)
   # Converts {{media:ID}} to inline images or videos
   def markdown_with_embeds(text, bundle: nil)
     return "" if text.blank?
 
     # Extract tweet placeholders before markdown processing (autolink mangles them)
-    tweet_urls = []
-    protected = text.gsub(/\{\{tweet:(https?:\/\/(?:twitter\.com|x\.com)\/\w+\/status\/\d+[^}]*)\}\}/) do |_match|
-      tweet_urls << $1
-      "TWEET_EMBED_PLACEHOLDER_#{tweet_urls.length - 1}"
+    # Supports {{tweet:URL}} or {{tweet:URL|compact}}
+    tweet_entries = []
+    protected = text.gsub(/\{\{tweet:(https?:\/\/(?:twitter\.com|x\.com)\/\w+\/status\/\d+)(?:\|(\w+))?\}\}/) do |_match|
+      tweet_entries << { url: $1, mode: $2 }
+      "TWEET_EMBED_PLACEHOLDER_#{tweet_entries.length - 1}"
     end
 
     # Extract media placeholders: {{media:ID}} or {{media:ID|caption}}
@@ -80,8 +82,9 @@ module ApplicationHelper
     html = markdown(protected)
 
     # Replace tweet placeholders with actual Twitter embeds
-    tweet_urls.each_with_index do |url, idx|
-      embed_html = render_tweet_embed_with_fallback(url, bundle: bundle)
+    tweet_entries.each_with_index do |entry, idx|
+      compact = entry[:mode] == "compact"
+      embed_html = render_tweet_embed_with_fallback(entry[:url], bundle: bundle, compact: compact)
       placeholder = "TWEET_EMBED_PLACEHOLDER_#{idx}"
       # Remove surrounding <p> tags if the placeholder is alone in a paragraph (we add our own)
       html = html.gsub(/<p>\s*#{placeholder}\s*<\/p>/, embed_html)
@@ -111,7 +114,7 @@ module ApplicationHelper
     end
 
     # Mark that we need Twitter widgets script
-    @needs_twitter_widgets = tweet_urls.any?
+    @needs_twitter_widgets = tweet_entries.any?
 
     html.html_safe
   end
@@ -165,13 +168,18 @@ module ApplicationHelper
   end
 
   # Render a tweet embed with fallback for deleted tweets
-  def render_tweet_embed_with_fallback(url, bundle: nil)
+  # compact: true hides media cards (use when tweet's media is shown elsewhere in the post)
+  def render_tweet_embed_with_fallback(url, bundle: nil, compact: false)
     # Normalize x.com to twitter.com for embeds
     normalized_url = url.gsub("x.com", "twitter.com")
     escaped_url = ERB::Util.html_escape(normalized_url)
 
     # Extract tweet_id from URL
     tweet_id = url[/status\/(\d+)/, 1]
+
+    # Build data attributes - compact mode hides media cards
+    data_attrs = 'data-conversation="none"'
+    data_attrs += ' data-cards="hidden"' if compact
 
     # Try to find cached tweet content
     tweet_data = find_cached_tweet(tweet_id, bundle: bundle, url: url)
@@ -187,12 +195,12 @@ module ApplicationHelper
       # Styled blockquote that looks nice as fallback but gets replaced by Twitter widget
       # Wrapped in <p> for consistent block-level spacing in article body
       <<~HTML
-        <p><blockquote class="twitter-tweet" data-conversation="none" style="border: 1px solid #e5e7eb; border-radius: 12px; padding: 16px; background: white; max-width: 550px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
+        <p><blockquote class="twitter-tweet" #{data_attrs} style="border: 1px solid #e5e7eb; border-radius: 12px; padding: 16px; background: white; max-width: 550px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
           <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 12px;">
             <svg style="width: 20px; height: 20px; color: #536471;" fill="currentColor" viewBox="0 0 24 24"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>
             <span style="font-size: 14px; color: #536471;">Archived tweet</span>
           </div>
-          <p style="margin: 0 0 12px 0; font-size: 15px; line-height: 1.4; color: #0f1419;">#{text}</p>
+          <p style="margin: 0 0 12px 0; font-size: 15px; line-height: 1.4; color: #0f1019;">#{text}</p>
           <div style="display: flex; align-items: center; justify-content: space-between; font-size: 14px; color: #536471;">
             <a href="#{escaped_url}" target="_blank" rel="noopener" style="text-decoration: none; color: inherit;">
               <span style="font-weight: 600; color: #0f1419;">#{author_name}</span>
@@ -204,7 +212,7 @@ module ApplicationHelper
       HTML
     else
       # No cached data, just render URL
-      %(<p><blockquote class="twitter-tweet" data-conversation="none"><a href="#{escaped_url}">#{escaped_url}</a></blockquote></p>)
+      %(<p><blockquote class="twitter-tweet" #{data_attrs}><a href="#{escaped_url}">#{escaped_url}</a></blockquote></p>)
     end
   end
 

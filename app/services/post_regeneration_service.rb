@@ -21,7 +21,7 @@ class PostRegenerationService
       @post.update!(
         title: result[:structured][:title],
         subtitle: result[:structured][:subtitle],
-        structured_content: build_structured_content(result[:structured]),
+        structured_content: build_structured_content(result[:structured], outline: result[:outline]),
         research_context: build_research_context(result[:research]),
         outline: build_outline_data(result[:outline]),
         generation_prompt: result[:generation_prompt],
@@ -30,8 +30,9 @@ class PostRegenerationService
         generated_at: Time.current
       )
 
-      # Attach new featured image if selected
-      attach_featured_image(@post, result[:structured][:featured_media_id])
+      # Attach new featured image from outline (Phase 1 decision, not Phase 2)
+      featured_media_id = result[:outline]&.dig(:featured_media_id)
+      attach_featured_image(@post, featured_media_id)
 
       # Update channel classifications (replace old ones)
       save_channel_classifications(@post, result[:structured][:channels], replace: true)

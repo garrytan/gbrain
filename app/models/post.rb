@@ -142,6 +142,20 @@ class Post < ApplicationRecord
     structured_content["related_links"] || []
   end
 
+  # Reading time in minutes - from structured_content or calculated from body
+  # Uses ~200 words per minute (average adult reading speed)
+  def read_time_minutes
+    stored = structured_content&.dig("read_time_minutes")
+    return stored if stored.present?
+
+    # Fallback: calculate from body text
+    return nil if body.blank?
+
+    word_count = body.split.length
+    minutes = (word_count / 200.0).ceil
+    [minutes, 1].max  # Minimum 1 minute
+  end
+
   def has_related_links?
     related_links.present?
   end
