@@ -145,6 +145,7 @@
   <div class="mb-4 flex gap-4" style="border-bottom: 1px solid var(--fog-dark);">
     <%= link_to "All", admin_content_sources_path, class: "btn btn-tab #{@source_type.blank? ? 'btn-tab-active' : ''}" %>
     <% @stats[:by_type].each do |type, count| %>
+      <% next if type.blank? %>
       <%= link_to "#{type.titleize} (#{count})", admin_content_sources_path(type: type), class: "btn btn-tab #{@source_type == type ? 'btn-tab-active' : ''}" %>
     <% end %>
   </div>
