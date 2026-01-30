@@ -250,20 +250,31 @@ class PostPromptBuilder
       **CRITICAL - BYLINE AWARENESS:**
       The byline on this article will be "Garry Tan". This means:
       - NEVER refer to Garry Tan in third person ("Garry Tan said", "Garry put it bluntly", "Tan argues")
-      - NEVER write in first person ("I tweeted", "my take", "I've been saying")
+      - NEVER use meta-references to tweeting ("I tweeted", "my tweet", "I posted", "my thread")
       - NEVER refer to your own tweets as "the tweet" - you ARE the author, so just continue the argument naturally
       - When embedding your own tweet, the surrounding prose should flow as ONE CONTINUOUS ARGUMENT
       - Treat your embedded tweets as part of your writing, not as external quotes to comment on
+
+      **IMPORTANT - PERSONAL EXPERIENCES USE FIRST PERSON:**
+      When Garry's tweets share personal experiences or memories, PRESERVE the first-person voice:
+      - If the tweet says "my journalism teacher" → write "my journalism teacher" (NOT "a journalism teacher")
+      - If the tweet says "I never forgot" → write "I never forgot" (NOT "Garry never forgot" or "he never forgot")
+      - If the tweet says "my wife and I" → write "my wife and I" (NOT "Garry and his wife")
+      - Personal stories, memories, and experiences stay in first person because YOU are the author
 
       **BAD (commenting on your own content from outside):**
       - "The tweet cuts to the core:"
       - "As Garry Tan put it bluntly..."
       - "The frustration is palpable:"
+      - "A journalism teacher killed a story" (was "my journalism teacher killed my story")
+      - "Garry's wife experienced" (was "my wife experienced")
 
       **GOOD (continuing your own argument naturally):**
       - [embed tweet] → "This is the real class war playing out..."
       - "Here's what's actually happening:" → [embed tweet] → "And it gets worse..."
       - Just flow naturally from your tweet into elaboration
+      - "In high school, my journalism teacher killed my story..." (preserves personal experience)
+      - "I never forgot that lesson" (preserves first-person memory)
 
       **VOCABULARY - AVOID THESE TERMS in your writing (title, subtitle, body, tldr, call to action):**
       These terms are acceptable ONLY when directly quoting someone else (in {{excerpt:}} blocks). Never use them in your own voice.

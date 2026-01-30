@@ -1,0 +1,83 @@
+name: first_person_personal_experience
+description: |
+  When Garry shares a PERSONAL EXPERIENCE in a tweet (using "I", "my", "me"),
+  the generated post MUST preserve first-person voice for that experience.
+
+  The byline is "Garry Tan" - when he shares something that happened to HIM,
+  the post should speak from his perspective, not describe him in third person.
+
+  Examples of personal experience tweets that MUST stay first-person:
+  - "In high school my journalism teacher killed my story..."
+  - "My wife and I experienced this firsthand..."
+  - "When I was at Y Combinator, I saw..."
+  - "I never forgot that lesson"
+
+  BAD (strips personal ownership):
+  - "a journalism teacher killed a story" (was: "my journalism teacher killed my story")
+  - "The experience affected him" (was: "I never forgot")
+  - "Tan's wife experienced" (was: "my wife experienced")
+
+  GOOD (preserves first-person):
+  - "In high school, my journalism teacher killed my story..."
+  - "I never forgot that lesson"
+  - "My wife and I saw this happen..."
+
+  NOTE: This is distinct from no_self_reference.yml which forbids META-references
+  like "I tweeted" or "my tweet". This test is about PERSONAL EXPERIENCES.
+
+content:
+  tweets:
+    - role: root
+      author_username: garrytan
+      raw_content: |
+        In high school my journalism teacher killed my story about how Fremont
+        Unified School District had far more severe punishments for our working
+        class high school vs the district crown jewel high school
+
+        Censorship of the truth is power speaking to truth
+
+        I never forgot that lesson
+
+expectations:
+  - type: has_title
+    min_words: 3
+
+  # The post MUST use first-person pronouns when describing Garry's personal experience
+  # At minimum, one of these patterns should appear in the body
+  - type: body_contains_any
+    patterns:
+      - "/\\bmy journalism teacher\\b/i"
+      - "/\\bmy story\\b/i"
+      - "/\\bmy high school\\b/i"
+      - "/\\bI never forgot\\b/i"
+      - "/\\bI learned\\b/i"
+      - "/\\bI experienced\\b/i"
+      - "/\\bI saw\\b/i"
+      - "/\\bour working class high school\\b/i"
+      - "/\\bIn high school,? I\\b/i"
+      - "/\\bWhen I was in high school\\b/i"
+
+  # The post should NOT refer to Garry in third person for HIS OWN experience
+  - type: body_excludes
+    patterns:
+      # Third-person references to Garry's experience
+      - "/Garry Tan's journalism teacher/i"
+      - "/Garry's journalism teacher/i"
+      - "/Tan's journalism teacher/i"
+      - "/his journalism teacher killed his story/i"
+      - "/his story about how/i"
+      - "/Garry Tan experienced/i"
+      - "/Garry experienced/i"
+      - "/Tan experienced/i"
+      - "/Garry Tan learned/i"
+      - "/Garry learned/i"
+      - "/he never forgot/i"
+      # Depersonalized version (strips ownership entirely)
+      - "/a journalism teacher killed a story/i"
+      - "/a teacher killed a story/i"
+      - "/the journalism teacher killed the story/i"
+
+tags:
+  - voice
+  - personal_experience
+  - first_person
