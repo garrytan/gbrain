@@ -215,15 +215,13 @@ class PostPromptBuilder
       **Selection criteria (in order of importance):**
       1. BEST: Clean editorial photographs without text - people, places, events
       2. GOOD: Illustrated infographics, political cartoons, designed graphics with visual storytelling
-      3. AVOID: Screenshots of apps, websites, or text conversations - these look amateurish
-      4. AVOID: Social cards with article titles, images with "READ NOW" buttons
-      5. PREFER larger images (check dimensions - LARGE > medium > small)
-      6. If the outline specifies `featured_media_id`, use that ID
+      3. ACCEPTABLE: Screenshots if that's all that's available - pick the most visually interesting one
+      4. PREFER larger images (check dimensions - LARGE > medium > small)
+      5. If the outline specifies `featured_media_id`, use that ID
 
       **Key distinction:** An illustrated infographic (designed for visual impact) is MUCH better than a screenshot of an app or webpage (captured UI). Even if both have text, the infographic was created with storytelling intent.
 
-      **Bad choices:** Screenshots of apps/websites/text messages, social media cards, promotional banners
-      **Good choices:** Editorial photos, illustrated infographics, political cartoons, event photography
+      **IMPORTANT:** You MUST always pick a featured_media_id if ANY media is available. Never leave it empty. If all options are screenshots or social cards, pick the best/largest one anyway - a suboptimal image is better than no image.
 
       ### Call to Action (IMPORTANT)
 

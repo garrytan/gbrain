@@ -624,7 +624,7 @@ class PostResearchService
               },
               featured_media_id: {
                 type: "integer",
-                description: "ContentMedia ID for hero/featured image. Check 'Available Media' table for IDs. Prefer editorial photos over screenshots or images with text overlays. This is a FINAL decision - Phase 2 must use this ID."
+                description: "ContentMedia ID for hero/featured image. REQUIRED if any media exists. Check 'Available Media' table for IDs. Prefer editorial photos over screenshots, but ALWAYS pick something if media is available - a screenshot is better than nothing. This is a FINAL decision - Phase 2 must use this ID."
               },
               featured_media_rationale: {
                 type: "string",
