@@ -1,0 +1,135 @@
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Fraunces:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600&display=swap');
+
+  .admin-panel {
+    --bridge: #B04A32;
+    --bridge-dark: #8A3A28;
+    --fog: #E2DFDA;
+    --fog-dark: #C9C5C0;
+    --water: #9E9A94;
+    --earth-dark: #2F2C27;
+    --earth-mid: #4A4840;
+    --hills: #7A7570;
+    background: var(--fog);
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--earth-mid);
+  }
+  .admin-panel h1, .admin-panel h2, .admin-panel h3 {
+    font-family: 'Fraunces', Georgia, serif;
+    color: var(--earth-dark);
+  }
+  .admin-panel .card {
+    background: white;
+    border: 1px solid var(--fog-dark);
+    border-radius: 6px;
+    overflow: hidden;
+  }
+  .admin-panel .text-primary { color: var(--earth-dark); }
+  .admin-panel .text-muted { color: var(--hills); }
+  .admin-panel .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 4px 10px;
+    font-size: 12px;
+    font-weight: 500;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .admin-panel .btn-primary { background: var(--bridge); color: white; }
+  .admin-panel .btn-primary:hover { background: var(--bridge-dark); }
+  .admin-panel .btn-danger { background: #FFEBEE; color: #C62828; border-color: #FFCDD2; }
+  .admin-panel .btn-danger:hover { background: #FFCDD2; }
+  .admin-panel table { width: 100%; border-collapse: collapse; }
+  .admin-panel th {
+    padding: 8px 12px;
+    text-align: left;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--hills);
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    background: var(--fog);
+    border-bottom: 1px solid var(--fog-dark);
+  }
+  .admin-panel td {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--fog);
+  }
+  .admin-panel tr:last-child td { border-bottom: none; }
+  .admin-panel .pagination {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    margin-top: 16px;
+  }
+  .admin-panel .pagination a {
+    padding: 6px 12px;
+    font-size: 12px;
+    background: white;
+    border: 1px solid var(--fog-dark);
+    border-radius: 4px;
+    color: var(--earth-mid);
+  }
+  .admin-panel .pagination a:hover { background: var(--fog); }
+</style>
+
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
+    <div>
+      <h1 class="text-xl font-semibold">Waitlist</h1>
+      <p class="text-muted"><%= @waitlist_entries.total_count %> people waiting</p>
+    </div>
+    <%= link_to "Export CSV", export_admin_waitlist_entries_path(format: :csv), class: "btn btn-primary" %>
+  </div>
+
+  <!-- Desktop Table -->
+  <div class="hidden md:block card">
+    <table>
+      <thead>
+        <tr>
+          <th>Email</th>
+          <th>Signed Up</th>
+          <th style="text-align: right;">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        <% @waitlist_entries.each do |entry| %>
+          <tr>
+            <td class="text-primary font-medium"><%= entry.email %></td>
+            <td class="text-muted"><%= entry.created_at.strftime("%b %d, %Y at %l:%M %p") %></td>
+            <td style="text-align: right;">
+              <%= button_to "Remove", admin_waitlist_entry_path(entry), method: :delete, class: "btn btn-danger", data: { turbo_confirm: "Remove #{entry.email} from waitlist?" } %>
+            </td>
+          </tr>
+        <% end %>
+      </tbody>
+    </table>
+  </div>
+
+  <!-- Mobile Cards -->
+  <div class="md:hidden space-y-2">
+    <% @waitlist_entries.each do |entry| %>
+      <div class="card p-3">
+        <div class="flex justify-between items-start">
+          <div>
+            <div class="text-primary font-medium"><%= entry.email %></div>
+            <div class="text-xs text-muted mt-1"><%= entry.created_at.strftime("%b %d, %Y") %></div>
+          </div>
+          <%= button_to "Remove", admin_waitlist_entry_path(entry), method: :delete, class: "btn btn-danger", data: { turbo_confirm: "Remove #{entry.email} from waitlist?" } %>
+        </div>
+      </div>
+    <% end %>
+  </div>
+
+  <% if @waitlist_entries.total_pages > 1 %>
+    <div class="pagination">
+      <%= paginate @waitlist_entries %>
+    </div>
+  <% end %>
+</div>

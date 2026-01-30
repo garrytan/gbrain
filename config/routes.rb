@@ -20,6 +20,7 @@ Rails.application.routes.draw do
   get "team", to: "team#index"
   post "invite", to: "invite_codes#create", as: :invite
   delete "invite", to: "invite_codes#destroy", as: :forget_invite
+  post "waitlist", to: "waitlist_entries#create", as: :waitlist
   get "terms", to: "pages#terms"
   get "privacy", to: "pages#privacy"
   get "manifesto", to: "pages#manifesto"

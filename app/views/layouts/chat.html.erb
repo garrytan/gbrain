@@ -8,6 +8,7 @@
     <meta name="mobile-web-app-capable" content="yes">
     <%= csrf_meta_tags %>
     <%= csp_meta_tag %>
+    <meta name="turbo-visit-control" content="reload">
 
     <%= yield :head %>
 
@@ -36,8 +37,17 @@
       }(document, "script", "twitter-wjs"));
     </script>
     <style>
-      /* Prevent horizontal scroll */
-      html, body { overflow-x: hidden; max-width: 100vw; }
+      /* Force full viewport height - dvh handles mobile browser chrome */
+      html, body {
+        height: 100dvh;
+        height: 100vh; /* fallback for older browsers */
+        overflow: hidden;
+        overflow-x: hidden;
+        max-width: 100vw;
+      }
+      @supports (height: 100dvh) {
+        html, body { height: 100dvh; }
+      }
 
       /* Mobile: smaller chat text */
       .chat-message { font-size: 14px; line-height: 1.4; }

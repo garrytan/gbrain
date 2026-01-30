@@ -13,6 +13,12 @@
     </div>
   <% end %>
 
+  <% if flash[:notice] %>
+    <div class="bg-fog text-earth-dark px-4 py-3 rounded-md text-sm mb-6">
+      <%= flash[:notice] %>
+    </div>
+  <% end %>
+
   <%= form_with url: invite_path, method: :post, class: "space-y-4" do |form| %>
     <div>
       <label for="code" class="block text-sm font-medium text-earth mb-1 text-left">Invite Code</label>
@@ -23,4 +29,14 @@
       Enter
     </button>
   <% end %>
+
+  <div class="mt-10 border border-fog-dark rounded-lg p-5">
+    <p class="text-hills text-sm mb-3">Want to be notified when we launch?</p>
+    <%= form_with url: waitlist_path, method: :post, class: "flex gap-2" do |form| %>
+      <input type="email" name="email" id="waitlist_email" class="flex-1 text-sm px-3 py-1.5 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-fog-dark/50 focus:border-fog-dark" placeholder="your@email.com">
+      <button type="submit" class="bg-fog hover:bg-fog-dark text-earth px-3 py-1.5 rounded-md text-sm cursor-pointer transition-colors">
+        Join Waitlist
+      </button>
+    <% end %>
+  </div>
 </div>
