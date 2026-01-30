@@ -1,39 +1,26 @@
-<div class="flex gap-2 <%= message.user? ? 'flex-row-reverse' : '' %>" id="message_<%= message.id %>">
+<div id="message_<%= message.id %>" class="<%= message.user? ? 'flex justify-end' : '' %>">
   <% if message.user? %>
-    <div class="w-6 h-6 bg-bridge rounded-full flex items-center justify-center flex-shrink-0">
-      <span class="text-white text-xs font-medium"><%= message.chat_conversation.user.name&.first&.upcase || "U" %></span>
+    <%# User message: gray bubble, right aligned %>
+    <div class="max-w-[85%] bg-fog text-earth-dark rounded-2xl px-4 py-2">
+      <div class="chat-message">
+        <%= simple_format(message.content, {}, wrapper_tag: "div") %>
+      </div>
     </div>
   <% else %>
-    <div class="w-6 h-6 bg-earth-dark rounded-full flex items-center justify-center flex-shrink-0">
-      <svg class="w-3 h-3 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z"/>
-      </svg>
+    <%# Assistant message: full width, no bubble, just text %>
+    <div class="chat-message text-earth-dark">
+      <%= markdown_with_chat_embeds(message.content, message.cited_sources) %>
     </div>
-  <% end %>
-
-  <div class="max-w-[75%]">
-    <div class="<%= message.user? ? 'bg-bridge text-white rounded-2xl rounded-tr-none' : 'bg-fog text-earth-dark rounded-2xl rounded-tl-none' %> px-3 py-3">
-      <% if message.user? %>
-        <div class="chat-message">
-          <%= simple_format(message.content, {}, wrapper_tag: "div") %>
-        </div>
-      <% else %>
-        <div class="chat-message">
-          <%= markdown_with_chat_embeds(message.content, message.cited_sources) %>
-        </div>
-      <% end %>
-    </div>
-    <%# Only show footnotes that were actually cited, with renumbered citations %>
-    <% if message.assistant? && message.has_citations? %>
+    <%# Citations %>
+    <% if message.has_citations? %>
       <% cited_sources = cited_sources_with_numbers(message.cited_sources) %>
       <% if cited_sources.any? %>
-        <div class="mt-1.5 text-[10px] text-hills space-y-0.5">
+        <div class="mt-2 text-[10px] text-hills space-y-0.5">
           <% cited_sources.each do |display_num, source| %>
             <% url = source.source_url.start_with?('garryslist://') ? post_path(source.source_url.split('/').last) : source.source_url %>
             <% is_internal = source.source_url.start_with?('garryslist://') %>
             <% domain = is_internal ? "garryslist.org" : URI.parse(source.source_url).host.sub(/^www\./, '') rescue source.source_url %>
             <% domain_base = domain.sub(/\.(com|org|net|io|co|news)$/, '') %>
-            <%# Clean title: remove trailing site attribution that matches domain or contains TLDs %>
             <% raw_title = source.title || source.source_type.titleize %>
             <% clean_title = raw_title.sub(/\s*[\|\-–—]\s*[^|\-–—]*$/i, '') if raw_title =~ /[\|\-–—]\s*[^|\-–—]*#{Regexp.escape(domain_base)}/i || raw_title =~ /[\|\-–—]\s*[^|\-–—]*\.(com|org|net|io)\b/i %>
             <% clean_title ||= raw_title %>
@@ -47,5 +34,5 @@
         </div>
       <% end %>
     <% end %>
-  </div>
+  <% end %>
 </div>

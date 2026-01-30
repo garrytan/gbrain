@@ -1,0 +1,226 @@
+require "test_helper"
+
+class ChannelsControllerTest < ActionDispatch::IntegrationTest
+  include SessionTestHelper
+
+  setup do
+    @admin = users(:admin_user)
+    @housing = channels(:housing)
+    @public_safety = channels(:public_safety)
+  end
+
+  test "index returns success for anonymous user" do
+    get channels_path
+    assert_response :success
+  end
+
+  test "index shows page title 'Issues'" do
+    get channels_path
+    assert_select "h1", text: "Issues"
+  end
+
+  test "index does not show channels with no posts" do
+    # Make sure public_safety has no posts
+    @public_safety.posts.destroy_all
+
+    # Create a post for housing
+    Post.create!(
+      title: "Housing Post",
+      status: "published",
+      visibility: "public",
+      published_at: 1.day.ago,
+      author: @admin
+    ).tap { |p| p.channels << @housing }
+
+    get channels_path
+
+    assert_response :success
+    # Note: & is escaped as &amp; in HTML
+    assert_match /Housing .* YIMBY/, response.body
+    assert_no_match /Public Safety .* Policing/, response.body
+  end
+
+  test "index shows channels ordered by post count" do
+    # Clear existing posts
+    Post.destroy_all
+
+    # Create 3 posts for housing
+    3.times do |i|
+      Post.create!(
+        title: "Housing Post #{i}",
+        status: "published",
+        visibility: "public",
+        published_at: i.days.ago,
+        author: @admin
+      ).tap { |p| p.channels << @housing }
+    end
+
+    # Create 1 post for public_safety
+    Post.create!(
+      title: "Safety Post",
+      status: "published",
+      visibility: "public",
+      published_at: 1.day.ago,
+      author: @admin
+    ).tap { |p| p.channels << @public_safety }
+
+    get channels_path
+
+    assert_response :success
+
+    # Housing (3 posts) should appear before public_safety (1 post)
+    # Note: & is escaped as &amp; in HTML
+    housing_position = response.body.index("Housing")
+    safety_position = response.body.index("Public Safety")
+
+    assert_not_nil housing_position, "Housing channel should appear"
+    assert_not_nil safety_position, "Public Safety channel should appear"
+    assert housing_position < safety_position, "Channel with more posts should appear first"
+  end
+
+  test "index does not show inactive channels" do
+    inactive = channels(:inactive_channel)
+
+    # Even if inactive channel has posts, it shouldn't show
+    Post.create!(
+      title: "Inactive Channel Post",
+      status: "published",
+      visibility: "public",
+      published_at: 1.day.ago,
+      author: @admin
+    ).tap { |p| p.channels << inactive }
+
+    get channels_path
+
+    assert_response :success
+    assert_no_match /Inactive Channel/, response.body
+  end
+
+  test "index does not show system channels" do
+    ignored = channels(:ignored)
+
+    get channels_path
+
+    assert_response :success
+    assert_no_match /Ignored/, response.body
+  end
+
+  test "index shows channel summary when present" do
+    @housing.update!(summary: "Recent housing policy updates in this channel.")
+
+    Post.create!(
+      title: "Housing Post",
+      status: "published",
+      visibility: "public",
+      published_at: 1.day.ago,
+      author: @admin
+    ).tap { |p| p.channels << @housing }
+
+    get channels_path
+
+    assert_response :success
+    assert_match /Recent housing policy updates in this channel/, response.body
+  end
+
+  test "index shows recent posts for each channel" do
+    post = Post.create!(
+      title: "Important Housing Update",
+      status: "published",
+      visibility: "public",
+      published_at: 1.day.ago,
+      author: @admin
+    )
+    post.channels << @housing
+
+    get channels_path
+
+    assert_response :success
+    assert_match /Important Housing Update/, response.body
+  end
+
+  test "index shows post count for each channel" do
+    3.times do |i|
+      Post.create!(
+        title: "Housing Post #{i}",
+        status: "published",
+        visibility: "public",
+        published_at: i.days.ago,
+        author: @admin
+      ).tap { |p| p.channels << @housing }
+    end
+
+    get channels_path
+
+    assert_response :success
+    assert_match /3 posts/, response.body
+  end
+
+  test "index shows 'See all' link when channel has more than 4 posts" do
+    5.times do |i|
+      Post.create!(
+        title: "Housing Post #{i}",
+        status: "published",
+        visibility: "public",
+        published_at: i.days.ago,
+        author: @admin
+      ).tap { |p| p.channels << @housing }
+    end
+
+    get channels_path
+
+    assert_response :success
+    assert_match /See all 5 posts/, response.body
+  end
+
+  test "index does not show 'See all' link when channel has 4 or fewer posts" do
+    4.times do |i|
+      Post.create!(
+        title: "Housing Post #{i}",
+        status: "published",
+        visibility: "public",
+        published_at: i.days.ago,
+        author: @admin
+      ).tap { |p| p.channels << @housing }
+    end
+
+    get channels_path
+
+    assert_response :success
+    assert_no_match /See all/, response.body
+  end
+
+  test "admin sees edit link for channels" do
+    sign_in_as(@admin)
+
+    Post.create!(
+      title: "Housing Post",
+      status: "published",
+      visibility: "public",
+      published_at: 1.day.ago,
+      author: @admin
+    ).tap { |p| p.channels << @housing }
+
+    get channels_path
+
+    assert_response :success
+    assert_select "a", text: "Edit"
+  end
+
+  test "non-admin does not see edit link" do
+    user = users(:verified_user)
+    sign_in_as(user)
+
+    Post.create!(
+      title: "Housing Post",
+      status: "published",
+      visibility: "public",
+      published_at: 1.day.ago,
+      author: @admin
+    ).tap { |p| p.channels << @housing }
+
+    get channels_path
+
+    assert_response :success
+    assert_select "a", text: "Edit", count: 0
+  end
+end

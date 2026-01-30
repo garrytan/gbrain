@@ -1,23 +1,20 @@
 <% if conversation.persisted? %>
-  <%= form_with url: chat_conversation_messages_path(conversation), class: "flex gap-3", data: { chat_target: "form", action: "submit->chat#submit" } do |f| %>
+  <%= form_with url: chat_conversation_messages_path(conversation), class: "flex gap-2", data: { chat_target: "form", action: "submit->chat#submit" } do |f| %>
     <%= f.text_field :content,
-        placeholder: "Ask about candidates, measures, or endorsements...",
-        class: "flex-1 px-4 py-3 border border-fog-dark rounded-xl focus:outline-none focus:ring-2 focus:ring-bridge focus:border-transparent",
+        placeholder: "Ask anything...",
+        class: "flex-1 px-3 py-2 text-sm border border-fog-dark rounded-lg focus:outline-none focus:ring-2 focus:ring-bridge focus:border-transparent",
         data: { chat_target: "input" },
         autocomplete: "off",
         autofocus: true %>
-    <button type="submit" class="bg-bridge hover:bg-bridge-dark text-white px-6 py-3 rounded-xl font-medium transition-colors flex items-center gap-2" data-chat-target="submitButton">
-      <span>Send</span>
-      <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8"/>
-      </svg>
+    <button type="submit" class="bg-bridge hover:bg-bridge-dark text-white px-4 py-2 rounded-lg text-sm font-medium transition-colors" data-chat-target="submitButton">
+      Send
     </button>
   <% end %>
 <% else %>
-  <%= form_with url: chat_conversations_path, method: :post, class: "flex gap-3" do %>
-    <input type="text" disabled placeholder="Start a new conversation..." class="flex-1 px-4 py-3 border border-fog-dark rounded-xl bg-fog cursor-not-allowed">
-    <button type="submit" class="bg-bridge hover:bg-bridge-dark text-white px-6 py-3 rounded-xl font-medium transition-colors">
-      Start Chat
+  <%= form_with url: chat_conversations_path, method: :post, class: "flex gap-2" do %>
+    <input type="text" disabled placeholder="Start a new conversation..." class="flex-1 px-3 py-2 text-sm border border-fog-dark rounded-lg bg-fog cursor-not-allowed">
+    <button type="submit" class="bg-bridge hover:bg-bridge-dark text-white px-4 py-2 rounded-lg text-sm font-medium transition-colors">
+      Start
     </button>
   <% end %>
 <% end %>

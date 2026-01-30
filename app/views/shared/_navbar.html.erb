@@ -1,0 +1,135 @@
+<%# Shared navigation bar partial
+    Local variables:
+    - compact: boolean - uses smaller logo and tighter spacing (default: false)
+    - show_flash_bubble: boolean - shows flash as speech bubble vs banner (default: !compact)
+%>
+<% compact ||= false %>
+<% show_flash_bubble = local_assigns.fetch(:show_flash_bubble, !compact) %>
+
+<% if !compact && impersonating? %>
+  <div class="bg-amber-500 text-white px-4 py-2 text-center text-sm font-medium sticky top-0 z-[100]">
+    Impersonating <%= impersonated_user.name || "User" %> (<%= impersonated_user.email_address %>) (User Id: <%= impersonated_user.id %>)
+    —
+    <%= link_to "Stop Impersonating", admin_stop_impersonating_path, method: :post, class: "underline hover:no-underline font-semibold", data: { turbo_method: :post } %>
+  </div>
+<% end %>
+
+<nav class="bg-white <%= compact ? 'border-b border-fog-dark shrink-0' : 'sticky top-0 z-50 border-b border-fog-dark' %>" data-controller="mobile-menu">
+  <div class="<%= compact ? 'px-3 py-1' : 'max-w-6xl mx-auto px-4 sm:px-6' %>">
+    <div class="flex justify-between items-center <%= 'py-1 sm:py-2' unless compact %>">
+      <div class="flex items-center <%= compact ? 'gap-4' : 'gap-4 sm:gap-8' %>">
+        <div class="relative">
+          <%= link_to root_path, class: "flex items-center" do %>
+            <%= image_tag "logo.png", alt: "Garry's List", class: compact ? "h-7" : "h-10 sm:h-20" %>
+          <% end %>
+          <% if show_flash_bubble && !content_for?(:suppress_flash) %>
+            <% if flash[:alert] || flash[:notice] %>
+              <%# Speech bubble coming from the logo %>
+              <div class="absolute left-4 top-full mt-2 z-50 animate-bounce-in max-w-[calc(100vw-2rem)]" data-controller="dismissable">
+                <div class="relative bg-bridge text-white rounded-xl px-5 py-3 shadow-lg sm:whitespace-nowrap flex items-center gap-3">
+                  <%# Triangle pointer pointing up toward logo %>
+                  <div class="absolute -top-[10px] left-8 w-0 h-0 border-l-[10px] border-r-[10px] border-b-[10px] border-transparent border-b-bridge"></div>
+                  <p class="text-base font-semibold"><%= flash[:alert] || flash[:notice] %></p>
+                  <button type="button" data-action="click->dismissable#dismiss" class="ml-2 hover:bg-white/20 rounded-full p-1 transition-colors">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+                    </svg>
+                  </button>
+                </div>
+              </div>
+            <% end %>
+          <% end %>
+        </div>
+        <div class="hidden sm:flex items-center <%= compact ? 'gap-4 text-sm' : 'gap-6' %>">
+          <% if has_invite? %>
+            <%= link_to "Issues", channels_path, class: "text-earth hover:text-earth-dark text-sm font-medium" %>
+          <% end %>
+          <% if authenticated? %>
+            <%= link_to "Feed", root_path, class: "text-earth hover:text-earth-dark text-sm font-medium" %>
+            <%= link_to "Chat", chat_path, class: "text-earth hover:text-earth-dark text-sm font-medium", data: { turbo: false } %>
+          <% end %>
+        </div>
+      </div>
+
+      <% if has_invite? || authenticated? %>
+        <div class="flex items-center <%= compact ? 'gap-3 text-sm' : 'gap-4' %>">
+          <div class="hidden sm:flex items-center <%= compact ? 'gap-3' : 'gap-4' %>">
+            <%= link_to "Manifesto", manifesto_path, class: "text-earth hover:text-earth text-sm" %>
+          </div>
+          <% if authenticated? %>
+            <% if current_user.admin? %>
+              <%= link_to "Admin", admin_root_path, class: "hidden sm:inline text-earth hover:text-earth-dark text-sm font-medium" %>
+            <% end %>
+            <% if current_user.verified? %>
+              <span class="hidden sm:inline-flex items-center gap-1 text-xs font-medium text-bridge <%= 'bg-fog px-2 py-1 rounded-full' unless compact %>">
+                <svg class="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd"/></svg>
+                Verified
+              </span>
+            <% else %>
+              <%= link_to "Get Verified", verification_path, class: "hidden sm:inline text-earth hover:text-earth-dark text-sm font-medium" %>
+            <% end %>
+            <span class="hidden sm:inline text-fog-dark">|</span>
+            <%= link_to account_path, class: "hidden sm:inline text-earth hover:text-earth-dark text-sm font-medium" do %>
+              <%= current_user.name.presence || current_user.email_address.split('@').first %>
+            <% end %>
+            <%= button_to "Log out", session_path, method: :delete, class: "hidden sm:inline text-hills hover:text-earth text-sm" %>
+          <% else %>
+            <%= link_to "Log in", new_session_path, class: "hidden sm:inline text-earth hover:text-earth-dark text-sm font-medium" %>
+            <%= link_to "Join", new_registration_path, class: "bg-earth-dark hover:bg-earth text-white px-4 py-2 rounded-lg text-sm font-semibold transition-colors" %>
+          <% end %>
+          <!-- Mobile hamburger -->
+          <button type="button" data-action="click->mobile-menu#toggle" class="sm:hidden p-2 text-earth hover:text-earth-dark" aria-label="Open menu">
+            <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"/>
+            </svg>
+          </button>
+        </div>
+      <% end %>
+    </div>
+  </div>
+
+  <% if has_invite? || authenticated? %>
+    <!-- Mobile menu overlay -->
+    <div data-mobile-menu-target="overlay" data-action="click->mobile-menu#close" class="hidden fixed inset-0 bg-black/50 z-40 sm:hidden"></div>
+
+    <!-- Mobile menu dropdown -->
+    <div data-mobile-menu-target="menu" class="hidden absolute top-full left-0 right-0 bg-white border-b border-fog-dark shadow-lg z-50 sm:hidden">
+      <div class="px-4 py-4 space-y-1">
+        <%= link_to "Issues", channels_path, class: "block py-3 text-earth-dark font-medium border-b border-fog" %>
+        <% if authenticated? %>
+          <%= link_to "Feed", root_path, class: "block py-3 text-earth-dark font-medium border-b border-fog" %>
+          <%= link_to "Chat", chat_path, class: "block py-3 text-earth-dark font-medium border-b border-fog", data: { turbo: false } %>
+        <% end %>
+        <%= link_to "Manifesto", manifesto_path, class: "block py-3 text-earth-dark font-medium border-b border-fog" %>
+        <% if authenticated? %>
+          <% if current_user.admin? %>
+            <%= link_to "Admin", admin_root_path, class: "block py-3 text-earth-dark font-medium border-b border-fog" %>
+          <% end %>
+          <% unless current_user.verified? %>
+            <%= link_to "Get Verified", verification_path, class: "block py-3 text-bridge font-medium border-b border-fog" %>
+          <% end %>
+          <%= link_to account_path, class: "block py-3 text-earth-dark font-medium border-b border-fog" do %>
+            <%= current_user.name.presence || "Account" %>
+          <% end %>
+          <%= button_to "Log out", session_path, method: :delete, class: "block w-full text-left py-3 text-hills hover:text-earth font-medium" %>
+        <% else %>
+          <%= link_to "Log in", new_session_path, class: "block py-3 text-earth-dark font-medium border-b border-fog" %>
+          <%= link_to "Join", new_registration_path, class: "block py-3 text-bridge font-semibold" %>
+        <% end %>
+      </div>
+    </div>
+  <% end %>
+</nav>
+
+<% if compact && !show_flash_bubble %>
+  <% if flash[:alert] %>
+    <div class="px-4 py-2 bg-bridge/10 border-b border-bridge/20 text-bridge-dark text-sm shrink-0">
+      <%= flash[:alert] %>
+    </div>
+  <% end %>
+  <% if flash[:notice] %>
+    <div class="px-4 py-2 bg-fog border-b border-fog-dark text-earth-dark text-sm shrink-0">
+      <%= flash[:notice] %>
+    </div>
+  <% end %>
+<% end %>

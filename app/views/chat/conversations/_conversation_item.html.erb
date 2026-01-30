@@ -1,6 +1,6 @@
-<div id="<%= dom_id(conversation) %>" class="group flex items-center mb-1 rounded-lg <%= conversation == current ? 'bg-white' : 'hover:bg-white/50' %>">
+<div id="<%= dom_id(conversation) %>" class="group flex items-start mb-1 rounded-lg <%= conversation == current ? 'bg-white' : 'hover:bg-white/50' %>">
   <%= link_to chat_conversation_path(conversation),
-      class: "flex-1 block px-3 py-2 text-sm truncate #{ conversation == current ? 'text-earth-dark' : 'text-earth' }" do %>
+      class: "flex-1 block px-3 py-2 text-sm line-clamp-3 #{ conversation == current ? 'text-earth-dark' : 'text-earth' }" do %>
     <%= conversation.title || "New conversation" %>
   <% end %>
   <%= button_to chat_conversation_path(conversation),

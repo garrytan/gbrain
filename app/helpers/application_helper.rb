@@ -212,7 +212,7 @@ module ApplicationHelper
       HTML
     else
       # No cached data, just render URL
-      %(<p><blockquote class="twitter-tweet" #{data_attrs}><a href="#{escaped_url}">#{escaped_url}</a></blockquote></p>)
+      %(<p><blockquote class="twitter-tweet" #{data_attrs}><a href="#{escaped_url}" target="_blank" rel="noopener">#{escaped_url}</a></blockquote></p>)
     end
   end
 
@@ -474,7 +474,7 @@ module ApplicationHelper
       escaped_url = ERB::Util.html_escape(normalized_url)
       # Twitter widget will replace this blockquote with the embed
       # data-width makes it smaller, data-conversation="none" hides thread, data-cards="hidden" hides media
-      embed_html = %(<p class="tweet-embed-wrapper my-2"><blockquote class="twitter-tweet" data-width="500" data-conversation="none" data-cards="hidden"><a href="#{escaped_url}">#{escaped_url}</a></blockquote></p>)
+      embed_html = %(<p class="tweet-embed-wrapper my-2"><blockquote class="twitter-tweet" data-width="500" data-conversation="none" data-cards="hidden"><a href="#{escaped_url}" target="_blank" rel="noopener">#{escaped_url}</a></blockquote></p>)
       placeholder = "TWEET_EMBED_PLACEHOLDER_#{idx}"
       # Remove surrounding <p> tags if the placeholder is alone in a paragraph
       html = html.gsub(/<p>\s*#{placeholder}\s*<\/p>/, embed_html)

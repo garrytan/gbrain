@@ -5,46 +5,58 @@ class ChannelSummaryJob < ApplicationJob
     channel = Channel.find_by(id: channel_id)
     return unless channel
 
-    # Get recent posts for this channel
+    # Get 5 most recent posts with full content
     recent_posts = channel.posts
       .published
       .newest_first
-      .limit(10)
-      .pluck(:title, :subtitle)
+      .limit(5)
+      .includes(:rich_text_content)
 
     return if recent_posts.empty?
 
-    # Build context for summarization
-    post_context = recent_posts.map do |title, subtitle|
-      subtitle.present? ? "- #{title}: #{subtitle}" : "- #{title}"
-    end.join("\n")
+    # Build context with full post content
+    post_context = recent_posts.map.with_index do |post, i|
+      date = (post.display_date || post.published_at)&.strftime("%B %d, %Y")
+
+      # Get body text - prefer structured_content, fall back to ActionText
+      body = post.body.presence || post.content&.to_plain_text
+      body = body.to_s.truncate(2000) if body.present?
+
+      <<~POST
+        ## Post #{i + 1}: #{post.title}
+        Date: #{date}
+        #{post.subtitle.present? ? "Subtitle: #{post.subtitle}\n" : ""}
+        #{body.present? ? "Content:\n#{body}" : ""}
+      POST
+    end.join("\n---\n\n")
 
     prompt = <<~PROMPT
-      You are summarizing a topic channel for a California politics website.
+      You are writing a brief summary for a topic channel on Garry's List, a California politics website.
 
       Channel: #{channel.display_name}
       Type: #{channel.channel_type}
-      Description: #{channel.description || 'N/A'}
+      #{channel.description.present? ? "Description: #{channel.description}" : ""}
 
-      Recent posts in this channel:
+      Here are the most recent posts in this channel (newest first):
+
       #{post_context}
 
       Write a 2-3 sentence summary that:
-      1. Explains what this topic covers
-      2. Mentions any recent developments or themes from the posts
-      3. Helps readers understand why they might be interested in this topic
+      1. Leads with what's happening RIGHT NOW - the most recent and important developments
+      2. Gives readers a reason to care about this topic
 
-      Keep the tone informative but engaging. Write in third person.
+      Focus on the NEWS - what's new, what changed, what matters today. Don't just describe the topic in general terms.
+
+      Write in a direct, journalistic style. No fluff. Start with the most important thing.
     PROMPT
 
-    adapter = AnthropicAdapter.new(model: "claude-3-5-haiku-20241022")
+    adapter = AnthropicAdapter.new(model: AnthropicAdapter::MODEL_SONNET)
     response = adapter.chat(
-      [{ role: "user", content: prompt }],
-      temperature: 0.3,
-      max_tokens: 200
+      messages: [{ role: "user", content: prompt }],
+      max_tokens: 250
     )
 
-    summary = response.dig(:content, 0, :text)
+    summary = response[:content]
     channel.update(summary: summary) if summary.present?
   end
 end

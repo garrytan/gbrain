@@ -72,6 +72,22 @@ class FeedDisplayTest < ActionDispatch::IntegrationTest
     assert_select "footer a", text: "News Feed"
   end
 
+  test "navigation shows Issues link for all users with invite" do
+    # Anonymous user with invite sees Issues
+    get root_path
+    assert_response :success
+    assert_select "nav a", text: "Issues"
+  end
+
+  test "navigation does not show Issues without invite" do
+    Rails.application.config.prelaunch_mode = true
+    get root_path
+    assert_response :success
+    assert_select "nav a", text: "Issues", count: 0
+  ensure
+    Rails.application.config.prelaunch_mode = false
+  end
+
   test "blog post cards display correctly when in feed" do
     user = users(:admin_user)
     post = Post.create!(
