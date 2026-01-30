@@ -139,6 +139,11 @@ Rails.application.routes.draw do
         post :regenerate_summary
       end
     end
+    resources :waitlist_entries, only: [:index, :destroy] do
+      collection do
+        get :export
+      end
+    end
   end
 
   # Health checks

@@ -1,7 +1,7 @@
 module Admin
   class WaitlistEntriesController < Admin::BaseController
     def index
-      @waitlist_entries = WaitlistEntry.recent.page(params[:page]).per(50)
+      @waitlist_entries = WaitlistEntry.recent
     end
 
     def destroy
