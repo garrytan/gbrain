@@ -111,17 +111,37 @@ class PublicationSyncJob < ApplicationJob
       end
 
       # Create content source with markdown from Firecrawl
-      source = ContentSource.create!(
-        publication: publication,
-        organization: publication.organization,
-        source_url: url,
-        source_type: publication.source_type,
-        title: article_data[:title],
-        author: article_data[:author] || publication.name,
-        raw_content: article_data[:content],
-        published_at: article_data[:published_at],
-        metadata: article_data[:metadata]
-      )
+      # Use find_or_create pattern for idempotent re-ingest
+      source = ContentSource.find_by(source_url: url)
+      if source
+        # Update existing source with fresh content
+        source.update!(
+          publication: publication,
+          organization: publication.organization,
+          title: article_data[:title],
+          author: article_data[:author] || publication.name,
+          raw_content: article_data[:content],
+          published_at: article_data[:published_at],
+          metadata: article_data[:metadata]
+        )
+      else
+        begin
+          source = ContentSource.create!(
+            publication: publication,
+            organization: publication.organization,
+            source_url: url,
+            source_type: publication.source_type,
+            title: article_data[:title],
+            author: article_data[:author] || publication.name,
+            raw_content: article_data[:content],
+            published_at: article_data[:published_at],
+            metadata: article_data[:metadata]
+          )
+        rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotUnique
+          # Race condition - another worker created it, find and use existing
+          source = ContentSource.find_by!(source_url: url)
+        end
+      end
 
       article_crawl.update!(content_source: source)
       article_crawl.update_status!(:embedding)

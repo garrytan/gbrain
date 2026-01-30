@@ -7,23 +7,22 @@
     </div>
   <% end %>
   <div class="p-6">
-    <div class="flex items-center gap-2 mb-2">
+    <div class="flex flex-wrap items-center gap-2 mb-2">
       <% post.channels.limit(2).each do |channel| %>
-        <span class="inline-flex items-center px-2 py-1 text-xs font-medium text-bridge bg-bridge/10 rounded-full">
+        <span class="inline-flex items-center px-2 py-1 text-xs font-medium text-bridge bg-bridge/10 rounded">
           <%= channel.display_name %>
         </span>
       <% end %>
-      <span class="text-hills text-sm">
-        <%= (post.display_date || post.published_at)&.strftime("%B %d, %Y") %>
+      <span class="hidden sm:inline text-hills text-sm">
+        <%= (post.display_date || post.published_at)&.strftime("%B %d, %Y") %><% if post.read_time_minutes %> · <%= post.read_time_minutes %> min read<% end %>
       </span>
-      <% if post.read_time_minutes %>
-        <span class="text-hills text-sm">&middot;</span>
-        <span class="text-hills text-sm"><%= post.read_time_minutes %> min read</span>
-      <% end %>
     </div>
-    <h3 class="text-lg font-display font-semibold text-earth-dark mb-2">
+    <h3 class="text-lg font-display font-semibold text-earth-dark mb-1 sm:mb-2">
       <%= link_to post.title, post_path(post), class: "hover:text-earth after:absolute after:inset-0" %>
     </h3>
+    <div class="sm:hidden text-hills text-sm mb-2">
+      <%= (post.display_date || post.published_at)&.strftime("%B %d, %Y") %><% if post.read_time_minutes %> · <%= post.read_time_minutes %> min read<% end %>
+    </div>
     <% if post.subtitle.present? %>
       <p class="text-earth text-lg mb-3"><%= post.subtitle %></p>
     <% elsif post.content.present? %>

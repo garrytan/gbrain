@@ -5,18 +5,18 @@
 <% context ||= :show %>
 
 <div class="bg-earth-dark text-white rounded-lg p-4 mb-6">
-  <div class="flex flex-wrap items-center justify-between gap-4">
-    <div class="flex items-center gap-4">
-      <span class="text-sm font-medium opacity-80">Admin</span>
-      <span class="px-2 py-1 text-xs font-medium rounded <%= post.draft? ? 'bg-amber-500' : post.published? ? 'bg-green-500' : post.archived? ? 'bg-gray-500' : 'bg-red-500' %>">
-        <%= post.status.titleize %>
+  <div class="flex flex-wrap items-center gap-2 mb-3">
+    <span class="text-sm font-medium opacity-80">Admin</span>
+    <span class="px-2 py-1 text-xs font-medium rounded <%= post.draft? ? 'bg-amber-500' : post.published? ? 'bg-green-500' : post.archived? ? 'bg-gray-500' : 'bg-red-500' %>">
+      <%= post.status.titleize %>
+    </span>
+    <% if post.generation_status.present? %>
+      <span class="px-2 py-1 text-xs font-medium rounded <%= post.generation_status_reingesting? ? 'bg-purple-600 animate-pulse' : 'bg-bridge/80' %>">
+        <%= post.generation_status.titleize %>
       </span>
-      <% if post.generation_status.present? %>
-        <span class="px-2 py-1 text-xs font-medium rounded <%= post.generation_status_reingesting? ? 'bg-purple-600 animate-pulse' : 'bg-bridge/80' %>">
-          <%= post.generation_status.titleize %>
-        </span>
-      <% end %>
-    </div>
+    <% end %>
+  </div>
+  <div>
     <%= render "admin/posts/admin_actions", post: post, context: context %>
   </div>
   <% if post.content_bundle.present? %>

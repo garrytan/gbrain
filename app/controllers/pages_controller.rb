@@ -1,15 +1,20 @@
 class PagesController < ApplicationController
-  include InviteGate
   allow_unauthenticated_access
-  before_action :require_invite_or_login, only: :home
   rate_limit to: 10, within: 3.minutes, only: :capture_email, with: -> { redirect_to root_path, alert: "Try again later." }
 
   def home
     if authenticated? && current_user
       # Logged-in users see feed of published posts
       @posts = Post.published.newest_first.limit(20)
-      # Admins also see pending posts for inline review (newest content first)
-      @pending_posts = current_user.admin? ? Post.pending_review.newest_first : []
+      # Admins see up to 5 pending posts for inline review (newest content first)
+      # Full list available at /posts/drafts
+      if current_user.admin?
+        @pending_posts = Post.pending_review.newest_first.limit(5)
+        @total_pending_count = Post.pending_review.count
+      else
+        @pending_posts = []
+        @total_pending_count = 0
+      end
       @conversation = current_user.chat_conversations.first_or_create!
       @messages = @conversation.chat_messages.by_created
       @needs_greeting = @messages.empty?
@@ -30,6 +35,9 @@ class PagesController < ApplicationController
   end
 
   def state_privacy
+  end
+
+  def manifesto
   end
 
   def capture_email

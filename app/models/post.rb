@@ -15,13 +15,18 @@ class Post < ApplicationRecord
     attachable.variant :hero, resize_to_limit: [1500, 1500]    # Full-width hero images
     attachable.variant :card, resize_to_fill: [800, 450]       # List/card thumbnails
     attachable.variant :thumb, resize_to_limit: [400, 400]     # Small thumbnails
+    attachable.variant :og, resize_to_fill: [1200, 630]        # Open Graph social sharing
   end
+
+  # Standard OG image dimensions
+  OG_IMAGE_WIDTH = 1200
+  OG_IMAGE_HEIGHT = 630
 
   # CloudFront CDN URL for featured images
   # Returns CDN URL when CloudFront is configured; otherwise returns nil (use Rails helpers)
   def featured_image_url(size = :hero)
     return nil unless featured_image.attached?
-    return nil unless size.in?([:hero, :card, :thumb])
+    return nil unless size.in?([:hero, :card, :thumb, :og])
     return nil unless self.class.cloudfront_enabled?
 
     begin

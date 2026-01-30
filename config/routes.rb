@@ -19,8 +19,10 @@ Rails.application.routes.draw do
   get "join", to: "pages#join"
   get "team", to: "team#index"
   post "invite", to: "invite_codes#create", as: :invite
+  delete "invite", to: "invite_codes#destroy", as: :forget_invite
   get "terms", to: "pages#terms"
   get "privacy", to: "pages#privacy"
+  get "manifesto", to: "pages#manifesto"
   get "privacy/state", to: "pages#state_privacy", as: :state_privacy
 
   # Feed
@@ -35,8 +37,14 @@ Rails.application.routes.draw do
 
   # Blog
   resources :posts, only: %i[index show] do
+    collection do
+      get :drafts
+    end
     resources :comments, only: %i[create destroy]
   end
+
+  # Channels (Browse by Topic)
+  resources :channels, only: [:index]
 
   # Chat
   get "chat", to: "chat/conversations#index", as: :chat
@@ -123,6 +131,11 @@ Rails.application.routes.draw do
       end
       collection do
         post :sync_all
+      end
+    end
+    resources :channels, only: [:index, :edit, :update] do
+      member do
+        post :regenerate_summary
       end
     end
   end

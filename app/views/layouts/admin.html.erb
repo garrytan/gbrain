@@ -120,14 +120,43 @@
         border-bottom: 8px solid transparent;
         border-right: 8px solid white;
       }
+      /* Mobile: no arrow on flash */
+      @media (max-width: 767px) {
+        .admin-flash::before, .admin-flash::after { display: none; }
+      }
     </style>
   </head>
 
-  <body class="min-h-screen" style="background: var(--fog);">
+  <body class="min-h-screen" style="background: var(--fog);" data-controller="sidebar">
     <div class="flex">
+      <!-- Mobile header -->
+      <div class="md:hidden fixed top-0 left-0 right-0 z-40 bg-earth-dark flex items-center justify-between px-4 py-3">
+        <button type="button" data-action="click->sidebar#toggle" class="p-1 text-fog-dark hover:text-white" aria-label="Open menu">
+          <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"/>
+          </svg>
+        </button>
+        <%= link_to root_path do %>
+          <span class="brand" style="font-family: 'Fraunces', Georgia, serif; font-weight: 600; color: white; font-size: 16px;">Garry's List</span>
+          <span style="color: var(--water); font-size: 11px; margin-left: 6px;">Admin</span>
+        <% end %>
+        <div style="width: 24px;"></div>
+      </div>
+
+      <!-- Mobile sidebar overlay -->
+      <div data-sidebar-target="overlay" data-action="click->sidebar#close" class="hidden fixed inset-0 bg-black/50 z-40 md:hidden"></div>
+
       <!-- Sidebar -->
-      <aside class="admin-sidebar w-64 min-h-screen fixed">
-        <div class="p-4">
+      <aside data-sidebar-target="menu" class="admin-sidebar w-64 min-h-screen fixed hidden md:block z-50">
+        <!-- Close button for mobile -->
+        <div class="md:hidden flex justify-end p-2">
+          <button type="button" data-action="click->sidebar#close" class="p-2 text-fog-dark hover:text-white">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+            </svg>
+          </button>
+        </div>
+        <div class="p-4 pt-0 md:pt-4">
           <%= link_to root_path do %>
             <span class="brand">Garry's List</span>
             <span class="brand-sub">Admin</span>
@@ -201,6 +230,12 @@
             </svg>
             RAG Sources
           <% end %>
+          <%= link_to admin_channels_path, class: "nav-item #{controller_name == 'channels' ? 'active' : ''}" do %>
+            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z" />
+            </svg>
+            Channels
+          <% end %>
         </nav>
         <div class="absolute bottom-0 w-64 p-4" style="border-top: 1px solid var(--earth-mid);">
           <div class="user-info mb-2"><%= current_user.email_address %></div>
@@ -209,9 +244,9 @@
       </aside>
 
       <!-- Main content -->
-      <main class="admin-main ml-64 flex-1 min-h-screen">
+      <main class="admin-main md:ml-64 flex-1 min-h-screen pt-14 md:pt-0">
         <% if flash[:alert] || flash[:notice] %>
-          <div class="mx-6 mt-6">
+          <div class="mx-4 md:mx-6 mt-4 md:mt-6">
             <div class="admin-flash" role="alert">
               <%= flash[:alert] || flash[:notice] %>
             </div>

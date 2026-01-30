@@ -3,8 +3,8 @@
 <div class="max-w-6xl mx-auto px-4 sm:px-6 py-8">
   <div class="flex flex-col md:flex-row md:gap-24">
 
-    <%# Left column: Welcome message %>
-    <div class="md:w-5/12 mb-8 md:mb-0">
+    <%# Left column: Welcome message (hidden on mobile to keep form above fold) %>
+    <div class="hidden md:block md:w-5/12">
       <h2 class="font-display text-3xl text-earth-dark mb-6">Welcome to Garry's List</h2>
 
       <div class="text-earth leading-relaxed">
@@ -36,9 +36,11 @@
           </div>
         <% end %>
 
-        <h1 class="font-display text-2xl font-medium text-earth-dark mb-6">
+        <h1 class="font-display text-2xl font-medium text-earth-dark mb-2 md:mb-6">
           <%= @completing_signup ? "Complete your signup" : "Create an account" %>
         </h1>
+        <%# Mobile-only tagline %>
+        <p class="md:hidden text-earth text-sm mb-4">You're one page away from joining the common sense citizen's union.</p>
         <% if @completing_signup %>
           <p class="text-hills mb-6 text-sm">Just add a password to finish creating your account.</p>
         <% end %>
@@ -56,12 +58,12 @@
 
           <div class="mb-4">
             <%= form.label :name, class: "block text-sm font-medium text-earth mb-1" %>
-            <%= form.text_field :name, required: true, class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge", placeholder: "Your name" %>
+            <%= form.text_field :name, required: true, class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-base", placeholder: "Your name" %>
           </div>
 
           <div class="mb-4">
             <%= form.label :zip_code, "ZIP Code", class: "block text-sm font-medium text-earth mb-1" %>
-            <%= form.text_field :zip_code, id: "zip_code_field", required: true, class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge", placeholder: "e.g. 94107", maxlength: 10 %>
+            <%= form.text_field :zip_code, id: "zip_code_field", required: true, class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-base", placeholder: "e.g. 94107", maxlength: 10 %>
             <label class="flex items-center mt-2 cursor-pointer">
               <%= form.check_box :non_us_resident, { id: "non_us_checkbox", class: "mr-2", onchange: "toggleZipCode(this)" }, "1", "0" %>
               <span class="text-xs text-hills">I don't live in the USA</span>
@@ -87,15 +89,15 @@
           <div class="mb-4">
             <%= form.label :email_address, "Email", class: "block text-sm font-medium text-earth mb-1" %>
             <% if @completing_signup %>
-              <%= form.email_field :email_address, required: true, readonly: true, class: "w-full px-3 py-2 border border-fog-dark rounded-md bg-fog text-earth cursor-not-allowed" %>
+              <%= form.email_field :email_address, required: true, readonly: true, class: "w-full px-3 py-2 border border-fog-dark rounded-md bg-fog text-earth cursor-not-allowed text-base" %>
             <% else %>
-              <%= form.email_field :email_address, required: true, autofocus: true, autocomplete: "email", class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge", placeholder: "you@example.com" %>
+              <%= form.email_field :email_address, required: true, autofocus: true, autocomplete: "email", class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-base", placeholder: "you@example.com" %>
             <% end %>
           </div>
 
           <div class="mb-5">
             <%= form.label :password, class: "block text-sm font-medium text-earth mb-1" %>
-            <%= form.password_field :password, required: true, autocomplete: "new-password", autofocus: @completing_signup, class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge", placeholder: "At least 8 characters" %>
+            <%= form.password_field :password, required: true, autocomplete: "new-password", autofocus: @completing_signup, class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-base", placeholder: "At least 8 characters" %>
           </div>
 
           <%= form.submit(@completing_signup ? "Complete Signup" : "Create Account", class: "w-full bg-bridge hover:bg-bridge-dark text-white px-4 py-2.5 rounded-md font-medium cursor-pointer transition-colors") %>

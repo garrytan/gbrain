@@ -2,13 +2,17 @@ module InviteGate
   extend ActiveSupport::Concern
 
   included do
-    helper_method :prelaunch_mode?
+    helper_method :prelaunch_mode?, :has_invite?
   end
 
   private
 
   def prelaunch_mode?
     Rails.application.config.respond_to?(:prelaunch_mode) && Rails.application.config.prelaunch_mode
+  end
+
+  def has_invite?
+    !prelaunch_mode? || authenticated? || cookies[:invited] == "true"
   end
 
   def require_invite_or_login

@@ -3,6 +3,15 @@ require "test_helper"
 class FeedDisplayTest < ActionDispatch::IntegrationTest
   include SessionTestHelper
 
+  setup do
+    # Disable prelaunch mode for these tests since they test anonymous access
+    Rails.application.config.prelaunch_mode = false
+  end
+
+  teardown do
+    Rails.application.config.prelaunch_mode = false
+  end
+
   # Helper to create a mock feed for testing
   def mock_explainer_feed(options = {})
     [{
@@ -53,14 +62,14 @@ class FeedDisplayTest < ActionDispatch::IntegrationTest
 
     assert_response :success
     assert_select "nav a", text: "Feed"
-    assert_select "nav a", text: "Blog"
+    assert_select "nav a", text: "Chat"
   end
 
-  test "navigation shows Blog link for anonymous users" do
+  test "footer shows News Feed link" do
     get root_path
 
     assert_response :success
-    assert_select "nav a", text: "Blog"
+    assert_select "footer a", text: "News Feed"
   end
 
   test "blog post cards display correctly when in feed" do

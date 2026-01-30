@@ -92,11 +92,11 @@
   .admin-panel .pagination a:hover { background: var(--fog); }
 </style>
 
-<div class="admin-panel min-h-screen p-6">
+<div class="admin-panel min-h-screen p-4 md:p-6">
   <%# Header %>
-  <div class="flex justify-between items-center mb-4">
+  <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
     <h1 class="text-xl font-semibold">Users</h1>
-    <div class="flex gap-1">
+    <div class="flex gap-1 flex-wrap">
       <%= link_to "All", admin_users_path, class: "btn #{params[:status].blank? ? 'btn-tab-active' : 'btn-tab'}" %>
       <%= link_to "Verified", admin_users_path(status: "verified"), class: "btn #{params[:status] == 'verified' ? 'btn-tab-active' : 'btn-tab'}" %>
       <%= link_to "Pending", admin_users_path(status: "pending_review"), class: "btn #{params[:status] == 'pending_review' ? 'btn-tab-active' : 'btn-tab'}" %>
@@ -104,8 +104,8 @@
     </div>
   </div>
 
-  <%# Table %>
-  <div class="card">
+  <%# Desktop Table %>
+  <div class="hidden md:block card">
     <table>
       <thead>
         <tr>
@@ -143,6 +143,37 @@
         <% end %>
       </tbody>
     </table>
+  </div>
+
+  <%# Mobile Cards %>
+  <div class="md:hidden space-y-0">
+    <% @users.each do |user| %>
+      <div class="bg-white border-b border-fog-dark py-4 first:border-t">
+        <div class="flex items-start justify-between gap-3">
+          <div class="flex-1 min-w-0">
+            <div class="font-medium text-primary"><%= user.name || "No name" %></div>
+            <div class="text-xs text-muted truncate"><%= user.email_address %></div>
+          </div>
+          <div class="flex gap-1 flex-shrink-0">
+            <% case user.verification_status %>
+            <% when "verified" %>
+              <span class="badge badge-success">Verified</span>
+            <% when "pending_review" %>
+              <span class="badge badge-warning">Pending</span>
+            <% else %>
+              <span class="badge badge-neutral">Unverified</span>
+            <% end %>
+            <% if user.admin? %>
+              <span class="badge badge-purple">Admin</span>
+            <% end %>
+          </div>
+        </div>
+        <div class="mt-2 flex items-center justify-between">
+          <span class="text-sm text-muted">Joined <%= user.created_at.strftime("%d %b %Y") %></span>
+          <%= link_to "View →", admin_user_path(user), class: "link text-sm" %>
+        </div>
+      </div>
+    <% end %>
   </div>
 
   <%# Pagination %>

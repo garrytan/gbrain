@@ -62,6 +62,22 @@ Garry's List is a 501(c)(4) civic engagement platform for the Bay Area and Calif
 - Nav links: all same color (earth)
 - Avoid boxes/cards, prefer open layouts
 - Left-align text (center alignment rare)
+- Body text: 14px mobile, 16px desktop
+
+**Visual Hierarchy (least → most emphasis):**
+1. Spacing & grouping first (20-30px between logical areas)
+2. Horizontal rules if grouping alone isn't enough
+3. Boxes (borders) for contained sections
+4. Boxes with shading for strong emphasis / CTA
+5. Inverted colors (dark bg, white text) for maximum emphasis
+
+Avoid unnecessary boxes - use spacing and contrast first.
+
+**Mobile Responsive:**
+- All layouts are mobile-first with sm/md/lg breakpoints
+- Navigation uses hamburger menu on mobile (`sidebar_controller.js`)
+- Chat/Admin sidebars slide in as drawers on mobile
+- Admin tables switch to card layout on mobile
 
 ## File Locations
 | Path | Content |
@@ -128,6 +144,24 @@ Replaces binary worthiness with channel assignment:
 - `{{tweet:URL}}` → embedded tweet (60% scale via CSS transform)
 - `{{card:URL}}` → link preview card with og:image
 - Plain Twitter URLs auto-converted to embeds
+
+### Prelaunch Mode (v0.12)
+Invite-code gated access for pre-launch. Configured via `INVITE_CODE` env var.
+
+- `prelaunch_mode?` - true when `INVITE_CODE` is set
+- `has_invite?` - true if not prelaunch OR authenticated OR has invite cookie
+- `require_invite_or_login` - before_action in ApplicationController
+
+**Without invite:** Only post show pages accessible. Everything else shows "under construction" page.
+
+**To test locally:** `INVITE_CODE=commonsense bin/dev`
+
+### OG Tags (v0.12)
+Social sharing meta tags for all pages.
+
+- **Posts:** Custom OG tags with `:og` variant (1200x630), fallback to `og-default.png`
+- **Other pages:** Default OG tags from layout when no `content_for :head`
+- **Constants:** `Post::OG_IMAGE_WIDTH` (1200), `Post::OG_IMAGE_HEIGHT` (630)
 
 ### Fly.io Deployment
 **Stack:** Fly.io (web+worker), Managed Postgres (external), AWS S3, CloudFront (optional)

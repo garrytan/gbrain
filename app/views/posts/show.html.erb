@@ -12,9 +12,13 @@
     <meta property="og:description" content="<%= @post.tldr.truncate(200) %>">
   <% end %>
   <% if @post.featured_image.attached? %>
-    <% og_image_url = @post.featured_image_url(:card) || url_for(@post.featured_image.variant(:card)) %>
+    <% og_image_url = @post.featured_image_url(:og) || url_for(@post.featured_image.variant(:og)) %>
     <meta property="og:image" content="<%= og_image_url %>">
+  <% else %>
+    <meta property="og:image" content="<%= image_url('og-default.png') %>">
   <% end %>
+  <meta property="og:image:width" content="<%= Post::OG_IMAGE_WIDTH %>">
+  <meta property="og:image:height" content="<%= Post::OG_IMAGE_HEIGHT %>">
 
   <%# Twitter Card meta tags %>
   <meta name="twitter:card" content="summary_large_image">
@@ -26,7 +30,9 @@
     <meta name="twitter:description" content="<%= @post.tldr.truncate(200) %>">
   <% end %>
   <% if @post.featured_image.attached? %>
-    <meta name="twitter:image" content="<%= @post.featured_image_url(:card) || url_for(@post.featured_image.variant(:card)) %>">
+    <meta name="twitter:image" content="<%= @post.featured_image_url(:og) || url_for(@post.featured_image.variant(:og)) %>">
+  <% else %>
+    <meta name="twitter:image" content="<%= image_url('og-default.png') %>">
   <% end %>
 
   <%# Article-specific metadata %>

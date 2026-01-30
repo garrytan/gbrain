@@ -96,4 +96,87 @@ namespace :channels do
     puts "This task is deprecated. To reclassify content, regenerate the posts."
     puts "Channel classification now happens during post generation via LLM."
   end
+
+  desc "Generate summaries for all channels (missing_only=true to skip channels with summaries)"
+  task generate_summaries: :environment do
+    log_file = Rails.root.join("log/channel_summaries.log")
+    file = File.open(log_file, "w")
+    file.sync = true
+
+    log = ->(msg) {
+      line = "[#{Time.current.strftime('%H:%M:%S')}] #{msg}"
+      puts line
+      file.puts line
+      $stdout.flush
+    }
+
+    begin
+      log.call "Log file: #{log_file}"
+      missing_only = ENV["missing_only"] == "true"
+
+      channels = Channel.real.active
+      channels = channels.where(summary: [nil, ""]) if missing_only
+
+      total = channels.count
+      log.call "Generating summaries for #{total} channels#{' (missing only)' if missing_only}..."
+
+      completed = 0
+      skipped = 0
+      failed = 0
+      start_time = Time.current
+
+      channels.find_each.with_index do |channel, i|
+        posts_count = channel.posts.published.count
+        if posts_count == 0
+          log.call "[#{i + 1}/#{total}] #{channel.display_name} - skipped (no posts)"
+          skipped += 1
+          next
+        end
+
+        begin
+          log.call "[#{i + 1}/#{total}] #{channel.display_name} (#{posts_count} posts)..."
+          ChannelSummaryJob.perform_now(channel.id)
+          channel.reload
+          log.call "  → #{channel.summary&.truncate(80) || 'no summary generated'}"
+          completed += 1
+        rescue => e
+          failed += 1
+          log.call "  ERROR: #{e.class}: #{e.message}"
+          e.backtrace.first(3).each { |line| log.call "    #{line}" }
+        end
+
+        # ETA calculation
+        elapsed = Time.current - start_time
+        rate = (i + 1) / elapsed
+        remaining = (total - i - 1) / rate
+        log.call "  ETA: #{(remaining / 60).floor}m #{(remaining % 60).round}s" if i > 0 && i < total - 1
+      end
+
+      log.call "Done. Completed: #{completed}, Skipped: #{skipped}, Failed: #{failed}"
+    rescue => e
+      log.call "FATAL: #{e.class}: #{e.message}"
+      e.backtrace.each { |line| log.call "  #{line}" }
+      raise
+    ensure
+      file.close
+    end
+  end
+
+  desc "Queue summary generation for all channels (async, missing_only=true to skip existing)"
+  task queue_summaries: :environment do
+    missing_only = ENV["missing_only"] == "true"
+
+    channels = Channel.real.active
+    channels = channels.where(summary: [nil, ""]) if missing_only
+
+    count = 0
+    channels.find_each do |channel|
+      next if channel.posts.published.count == 0
+
+      ChannelSummaryJob.perform_later(channel.id)
+      count += 1
+    end
+
+    puts "Queued #{count} channel summary jobs."
+  end
 end

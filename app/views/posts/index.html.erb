@@ -1,6 +1,19 @@
-<div class="max-w-3xl mx-auto px-4 sm:px-6 py-8">
-  <div class="flex justify-between items-center mb-10 border-b border-fog-dark pb-6">
-    <h1 class="font-display text-4xl text-earth-dark">Blog</h1>
+<div class="max-w-4xl mx-auto px-4 sm:px-6 py-8">
+  <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center mb-8 gap-4">
+    <div>
+      <% if @channel %>
+        <div class="flex items-center gap-2 mb-1">
+          <%= link_to "← All Topics", channels_path, class: "text-sm text-hills hover:text-earth" %>
+        </div>
+        <h1 class="font-display text-3xl text-earth-dark"><%= @channel.display_name %></h1>
+        <% if @channel.summary.present? %>
+          <p class="text-earth mt-2"><%= @channel.summary %></p>
+        <% end %>
+      <% else %>
+        <h1 class="font-display text-3xl text-earth-dark">News Feed</h1>
+        <p class="text-hills mt-1">The latest on California politics</p>
+      <% end %>
+    </div>
     <% if current_user&.verified? || current_user&.admin? %>
       <div class="flex gap-4">
         <%= link_to "All Posts", posts_path, class: "text-sm font-medium #{params[:filter].blank? ? 'text-bridge' : 'text-hills hover:text-earth'}" %>
@@ -14,35 +27,9 @@
       <p class="text-hills">No posts yet.</p>
     </div>
   <% else %>
-    <div class="space-y-10">
+    <div class="space-y-6">
       <% @posts.each do |post| %>
-        <article class="border-b border-fog-dark pb-10 last:border-b-0">
-          <% if post.featured_image.attached? %>
-            <div class="mb-6 -mx-4 sm:mx-0">
-              <%= link_to post_path(post) do %>
-                <%= image_tag post.featured_image_url(:card) || post.featured_image.variant(:card), class: "w-full" %>
-              <% end %>
-            </div>
-          <% end %>
-
-          <div class="flex items-center gap-3 mb-3 text-sm">
-            <% if post.members_only? %>
-              <span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-bridge/10 text-bridge">Members Only</span>
-            <% end %>
-            <time class="text-hills"><%= (post.display_date || post.published_at)&.strftime("%B %d, %Y") %></time>
-          </div>
-
-          <h2 class="font-display text-2xl sm:text-3xl text-earth-dark mb-3 leading-tight">
-            <%= link_to post.title, post_path(post), class: "hover:text-bridge transition-colors" %>
-          </h2>
-
-          <p class="text-earth text-lg leading-relaxed mb-4"><%= post.content.to_plain_text.truncate(200) %></p>
-
-          <div class="flex items-center justify-between">
-            <span class="text-sm text-hills">By <span class="text-earth-dark"><%= post.author.name || post.author.email_address %></span></span>
-            <%= link_to "Read more →", post_path(post), class: "text-bridge hover:underline text-sm font-medium" %>
-          </div>
-        </article>
+        <%= render "feeds/post_card", post: post %>
       <% end %>
     </div>
 

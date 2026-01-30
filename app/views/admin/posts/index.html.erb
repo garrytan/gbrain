@@ -94,15 +94,15 @@
   .admin-panel .pagination a:hover { background: var(--fog); }
 </style>
 
-<div class="admin-panel min-h-screen p-6">
+<div class="admin-panel min-h-screen p-4 md:p-6">
   <%# Header %>
   <div class="flex justify-between items-center mb-4">
     <h1 class="text-xl font-semibold">Posts</h1>
     <%= link_to "New Post", new_admin_post_path, class: "btn btn-primary" %>
   </div>
 
-  <%# Table %>
-  <div class="card">
+  <%# Desktop Table %>
+  <div class="hidden md:block card">
     <table>
       <thead>
         <tr>
@@ -155,6 +155,47 @@
         <% end %>
       </tbody>
     </table>
+  </div>
+
+  <%# Mobile Cards %>
+  <div class="md:hidden space-y-0">
+    <% @posts.each do |post| %>
+      <div class="bg-white border-b border-fog-dark py-4 first:border-t">
+        <div class="flex items-start justify-between gap-3">
+          <div class="flex-1 min-w-0">
+            <%= link_to post_path(post), target: "_blank", class: "font-medium text-primary hover:underline block truncate" do %>
+              <%= post.title %>
+            <% end %>
+            <div class="text-xs text-light truncate"><%= post.slug %></div>
+          </div>
+          <div class="flex gap-1 flex-shrink-0">
+            <% case post.status %>
+            <% when "published" %>
+              <span class="badge badge-success">Published</span>
+            <% when "draft" %>
+              <span class="badge badge-warning">Draft</span>
+            <% when "archived" %>
+              <span class="badge badge-neutral">Archived</span>
+            <% when "rejected" %>
+              <span class="badge" style="background: #FFEBEE; color: #C62828;">Rejected</span>
+            <% end %>
+          </div>
+        </div>
+        <div class="mt-2 text-sm text-muted flex items-center gap-3">
+          <span><%= (post.display_date || post.created_at)&.strftime("%b %d, %Y") %></span>
+          <% if post.members_only? %>
+            <span class="badge badge-purple">Members</span>
+          <% end %>
+        </div>
+        <div class="mt-3 flex gap-4">
+          <%= link_to "Edit", edit_admin_post_path(post), class: "link text-sm" %>
+          <% if post.published? %>
+            <%= button_to "Archive", archive_admin_post_path(post, page: params[:page]), method: :patch, class: "text-sm", style: "background: none; border: none; padding: 0; font-size: inherit; cursor: pointer; color: var(--hills);", data: { turbo_confirm: "Archive this published post?" } %>
+          <% end %>
+          <%= link_to "Delete", admin_post_path(post, page: params[:page]), class: "link-danger text-sm", data: { turbo_method: :delete, turbo_confirm: "Delete this post?" } %>
+        </div>
+      </div>
+    <% end %>
   </div>
 
   <%# Pagination %>

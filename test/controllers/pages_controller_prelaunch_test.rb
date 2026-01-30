@@ -47,8 +47,7 @@ class PagesControllerPrelaunchTest < ActionDispatch::IntegrationTest
       get root_path
       # Should render prelaunch template
       assert_response :success
-      assert_match "Coming Soon", response.body
-      assert_match "Invite Code", response.body
+      assert_match "under construction", response.body
     end
   end
 
@@ -58,7 +57,7 @@ class PagesControllerPrelaunchTest < ActionDispatch::IntegrationTest
       get root_path
       assert_response :success
       # Should NOT show prelaunch page
-      assert_no_match(/Invite Code/, response.body)
+      assert_no_match(/under construction/, response.body)
     end
   end
 
@@ -71,7 +70,7 @@ class PagesControllerPrelaunchTest < ActionDispatch::IntegrationTest
       get root_path
       assert_response :success
       # Should show feed, not prelaunch
-      assert_no_match(/Coming Soon/, response.body)
+      assert_no_match(/under construction/, response.body)
     end
   end
 
@@ -81,7 +80,7 @@ class PagesControllerPrelaunchTest < ActionDispatch::IntegrationTest
 
     get root_path
     assert_response :success
-    assert_no_match(/Invite Code/, response.body)
+    assert_no_match(/under construction/, response.body)
   end
 
   # Footer content (test on terms page which uses main layout)

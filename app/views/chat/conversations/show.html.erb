@@ -1,13 +1,22 @@
-<div class="flex h-full overflow-hidden" data-controller="chat" data-chat-conversation-id-value="<%= @conversation.id %>" data-chat-needs-greeting-value="<%= @needs_greeting ? 'true' : 'false' %>">
-  <!-- Sidebar - fixed width, internal scroll -->
-  <div class="w-64 bg-fog border-r border-fog-dark flex flex-col flex-shrink-0">
-    <div class="p-4 border-b border-fog-dark flex-shrink-0">
-      <%= link_to chat_conversations_path, data: { turbo_method: :post }, class: "w-full flex items-center justify-center gap-2 bg-bridge hover:bg-bridge-dark text-white px-4 py-2 rounded-lg font-medium transition-colors" do %>
+<div class="flex h-full overflow-hidden" data-controller="chat sidebar" data-chat-conversation-id-value="<%= @conversation.id %>" data-chat-needs-greeting-value="<%= @needs_greeting ? 'true' : 'false' %>">
+  <!-- Mobile sidebar overlay -->
+  <div data-sidebar-target="overlay" data-action="click->sidebar#close" class="hidden fixed inset-0 bg-black/50 z-40 sm:hidden"></div>
+
+  <!-- Sidebar - hidden on mobile, slide-out drawer when toggled -->
+  <div data-sidebar-target="menu" class="hidden sm:flex w-64 bg-fog border-r border-fog-dark flex-col flex-shrink-0 fixed sm:relative inset-y-0 left-0 z-50 sm:z-auto">
+    <div class="p-4 border-b border-fog-dark flex-shrink-0 flex items-center justify-between">
+      <%= link_to chat_conversations_path, data: { turbo_method: :post }, class: "flex-1 flex items-center justify-center gap-2 bg-bridge hover:bg-bridge-dark text-white px-4 py-2 rounded-lg font-medium transition-colors" do %>
         <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/>
         </svg>
         New Chat
       <% end %>
+      <!-- Close button for mobile -->
+      <button type="button" data-action="click->sidebar#close" class="sm:hidden ml-2 p-2 text-hills hover:text-earth-dark">
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+        </svg>
+      </button>
     </div>
 
     <div class="flex-1 overflow-y-auto p-2 min-h-0">
@@ -20,8 +29,14 @@
   <!-- Main chat area - flex column, no scroll on this container -->
   <div class="flex-1 flex flex-col min-w-0 min-h-0">
     <!-- Chat header - fixed at top -->
-    <div class="px-6 py-3 border-b border-fog-dark flex items-center justify-between bg-white flex-shrink-0">
+    <div class="px-4 sm:px-6 py-3 border-b border-fog-dark flex items-center justify-between bg-white flex-shrink-0">
       <div class="flex items-center gap-3">
+        <!-- Mobile hamburger to open sidebar -->
+        <button type="button" data-action="click->sidebar#toggle" class="sm:hidden p-1 -ml-1 text-hills hover:text-earth-dark" aria-label="Open conversations">
+          <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"/>
+          </svg>
+        </button>
         <div class="w-10 h-10 bg-earth-dark rounded-full flex items-center justify-center">
           <svg class="w-6 h-6 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z"/>
@@ -41,7 +56,7 @@
     </div>
 
     <!-- Messages - THIS is the only thing that scrolls -->
-    <div id="messages_<%= @conversation.id %>" class="flex-1 overflow-y-auto p-6 space-y-4 min-h-0" data-chat-target="messages">
+    <div id="messages_<%= @conversation.id %>" class="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4 min-h-0" data-chat-target="messages">
       <% @messages.each do |message| %>
         <%= render partial: "chat/messages/message", locals: { message: message } %>
       <% end %>

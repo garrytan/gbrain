@@ -9,6 +9,23 @@
     <%= csrf_meta_tags %>
     <%= csp_meta_tag %>
 
+    <%# Default Open Graph tags (pages can override via content_for :head) %>
+    <% unless content_for?(:head) %>
+      <meta property="og:title" content="<%= content_for(:title) || "Garry's List" %>">
+      <meta property="og:type" content="website">
+      <meta property="og:url" content="<%= request.original_url %>">
+      <meta property="og:site_name" content="Garry's List">
+      <meta property="og:description" content="A 501(c)(4) civic engagement organization for the Bay Area and California.">
+      <meta property="og:image" content="<%= image_url('og-default.png') %>">
+      <meta property="og:image:width" content="1200">
+      <meta property="og:image:height" content="630">
+      <meta name="twitter:card" content="summary_large_image">
+      <meta name="twitter:site" content="@garryslist">
+      <meta name="twitter:title" content="<%= content_for(:title) || "Garry's List" %>">
+      <meta name="twitter:description" content="A 501(c)(4) civic engagement organization for the Bay Area and California.">
+      <meta name="twitter:image" content="<%= image_url('og-default.png') %>">
+    <% end %>
+
     <%= yield :head %>
 
     <link rel="icon" href="/icon.png" type="image/png">
@@ -21,6 +38,16 @@
 
     <%= stylesheet_link_tag :app, "data-turbo-track": "reload" %>
     <%= javascript_importmap_tags %>
+
+    <%# PostHog Analytics %>
+    <script>
+      !function(t,e){var o,n,p,r;e.__SV||(window.posthog && window.posthog.__loaded)||(window.posthog=e,e._i=[],e.init=function(i,s,a){function g(t,e){var o=e.split(".");2==o.length&&(t=t[o[0]],e=o[1]),t[e]=function(){t.push([e].concat(Array.prototype.slice.call(arguments,0)))}}(p=t.createElement("script")).type="text/javascript",p.crossOrigin="anonymous",p.async=!0,p.src=s.api_host.replace(".i.posthog.com","-assets.i.posthog.com")+"/static/array.js",(r=t.getElementsByTagName("script")[0]).parentNode.insertBefore(p,r);var u=e;for(void 0!==a?u=e[a]=[]:a="posthog",u.people=u.people||[],u.toString=function(t){var e="posthog";return"posthog"!==a&&(e+="."+a),t||(e+=" (stub)"),e},u.people.toString=function(){return u.toString(1)+".people (stub)"},o="init rs ls bi ns us ts ss capture calculateEventProperties vs register register_once register_for_session unregister unregister_for_session gs getFeatureFlag getFeatureFlagPayload getFeatureFlagResult isFeatureEnabled reloadFeatureFlags updateFlags updateEarlyAccessFeatureEnrollment getEarlyAccessFeatures on onFeatureFlags onSurveysLoaded onSessionId getSurveys getActiveMatchingSurveys renderSurvey displaySurvey cancelPendingSurvey canRenderSurvey canRenderSurveyAsync identify setPersonProperties group resetGroups setPersonPropertiesForFlags resetPersonPropertiesForFlags setGroupPropertiesForFlags resetGroupPropertiesForFlags reset get_distinct_id getGroups get_session_id get_session_replay_url alias set_config startSessionRecording stopSessionRecording sessionRecordingStarted captureException startExceptionAutocapture stopExceptionAutocapture loadToolbar get_property getSessionProperty fs ds createPersonProfile ps Qr opt_in_capturing opt_out_capturing has_opted_in_capturing has_opted_out_capturing get_explicit_consent_status is_capturing clear_opt_in_out_capturing hs debug O cs getPageViewId captureTraceFeedback captureTraceMetric Kr".split(" "),n=0;n<o.length;n++)g(u,o[n]);e._i.push([i,s,a])},e.__SV=1)}(document,window.posthog||[]);
+      posthog.init('phc_oTIFT0ZjuHtkTe6hqaqyRxl75nvidJYFXWdRchXu9Sq', {
+        api_host: 'https://us.i.posthog.com',
+        defaults: '2025-11-30',
+        person_profiles: 'identified_only',
+      })
+    </script>
 
     <!-- Twitter Embedded Tweets -->
     <script>
@@ -72,7 +99,7 @@
     <% end %>
 
     <!-- Navigation -->
-    <nav class="bg-white sticky top-0 z-50 border-b border-fog-dark">
+    <nav class="bg-white sticky top-0 z-50 border-b border-fog-dark" data-controller="sidebar">
       <div class="max-w-6xl mx-auto px-4 sm:px-6">
         <div class="flex justify-between items-center py-2">
           <div class="flex items-center gap-8">
@@ -83,8 +110,8 @@
               <% unless content_for?(:suppress_flash) %>
                 <% if flash[:alert] || flash[:notice] %>
                   <%# Speech bubble coming from the logo %>
-                  <div class="absolute left-4 top-full mt-2 z-50 animate-bounce-in" data-controller="dismissable">
-                    <div class="relative bg-bridge text-white rounded-xl px-5 py-3 shadow-lg whitespace-nowrap flex items-center gap-3">
+                  <div class="absolute left-4 top-full mt-2 z-50 animate-bounce-in max-w-[calc(100vw-2rem)]" data-controller="dismissable">
+                    <div class="relative bg-bridge text-white rounded-xl px-5 py-3 shadow-lg sm:whitespace-nowrap flex items-center gap-3">
                       <%# Triangle pointer pointing up toward logo %>
                       <div class="absolute -top-[10px] left-8 w-0 h-0 border-l-[10px] border-r-[10px] border-b-[10px] border-transparent border-b-bridge"></div>
                       <p class="text-base font-semibold"><%= flash[:alert] || flash[:notice] %></p>
@@ -105,60 +132,103 @@
               <% end %>
             </div>
           </div>
-          <div class="flex items-center gap-4">
-            <div class="hidden sm:flex items-center gap-4">
-              <%= link_to "Blog", posts_path, class: "text-hills hover:text-earth text-sm" %>
-              <%= link_to "Team", team_path, class: "text-hills hover:text-earth text-sm" %>
+          <% if has_invite? %>
+            <div class="flex items-center gap-4">
+              <div class="hidden sm:flex items-center gap-4">
+                <%= link_to "Manifesto", manifesto_path, class: "text-earth hover:text-earth text-sm" %>
+              </div>
+              <% if authenticated? %>
+                <% if current_user.admin? %>
+                  <%= link_to "Admin", admin_root_path, class: "hidden sm:inline text-earth hover:text-earth-dark text-sm font-medium" %>
+                <% end %>
+                <% if current_user.verified? %>
+                  <span class="hidden sm:inline-flex items-center gap-1 text-xs font-medium text-bridge bg-fog px-2 py-1 rounded-full">
+                    <svg class="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd"/></svg>
+                    Verified
+                  </span>
+                <% else %>
+                  <%= link_to "Get Verified", verification_path, class: "hidden sm:inline text-earth hover:text-earth-dark text-sm font-medium" %>
+                <% end %>
+                <span class="hidden sm:inline text-fog-dark">|</span>
+                <%= link_to account_path, class: "hidden sm:inline text-earth hover:text-earth-dark text-sm font-medium" do %>
+                  <%= current_user.name.presence || "Account" %>
+                <% end %>
+                <%= button_to "Log out", session_path, method: :delete, class: "hidden sm:inline text-hills hover:text-earth text-sm" %>
+              <% else %>
+                <%= link_to "Log in", new_session_path, class: "hidden sm:inline text-earth hover:text-earth-dark text-sm font-medium" %>
+                <%= link_to "Join", new_registration_path, class: "bg-earth-dark hover:bg-earth text-white px-4 py-2 rounded-lg text-sm font-semibold transition-colors" %>
+              <% end %>
+              <!-- Mobile hamburger -->
+              <button type="button" data-action="click->sidebar#toggle" class="sm:hidden p-2 text-earth hover:text-earth-dark" aria-label="Open menu">
+                <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"/>
+                </svg>
+              </button>
             </div>
+          <% end %>
+        </div>
+      </div>
+
+      <% if has_invite? %>
+        <!-- Mobile menu overlay -->
+        <div data-sidebar-target="overlay" data-action="click->sidebar#close" class="hidden fixed inset-0 bg-black/50 z-40 sm:hidden"></div>
+
+        <!-- Mobile menu dropdown -->
+        <div data-sidebar-target="menu" class="hidden absolute top-full left-0 right-0 bg-white border-b border-fog-dark shadow-lg z-50 sm:hidden">
+          <div class="px-4 py-4 space-y-1">
+            <% if authenticated? %>
+              <%= link_to "Feed", root_path, class: "block py-3 text-earth-dark font-medium border-b border-fog" %>
+              <%= link_to "Chat", chat_path, class: "block py-3 text-earth-dark font-medium border-b border-fog", data: { turbo: false } %>
+            <% end %>
+            <%= link_to "Manifesto", manifesto_path, class: "block py-3 text-earth-dark font-medium border-b border-fog" %>
             <% if authenticated? %>
               <% if current_user.admin? %>
-                <%= link_to "Admin", admin_root_path, class: "text-earth hover:text-earth-dark text-sm font-medium" %>
+                <%= link_to "Admin", admin_root_path, class: "block py-3 text-earth-dark font-medium border-b border-fog" %>
               <% end %>
-              <% if current_user.verified? %>
-                <span class="inline-flex items-center gap-1 text-xs font-medium text-bridge bg-fog px-2 py-1 rounded-full">
-                  <svg class="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd"/></svg>
-                  Verified
-                </span>
-              <% else %>
-                <%= link_to "Get Verified", verification_path, class: "text-earth hover:text-earth-dark text-sm font-medium" %>
+              <% unless current_user.verified? %>
+                <%= link_to "Get Verified", verification_path, class: "block py-3 text-bridge font-medium border-b border-fog" %>
               <% end %>
-              <span class="text-fog-dark">|</span>
-              <%= link_to account_path, class: "text-earth hover:text-earth-dark text-sm font-medium" do %>
+              <%= link_to account_path, class: "block py-3 text-earth-dark font-medium border-b border-fog" do %>
                 <%= current_user.name.presence || "Account" %>
               <% end %>
-              <%= button_to "Log out", session_path, method: :delete, class: "text-hills hover:text-earth text-sm" %>
+              <%= button_to "Log out", session_path, method: :delete, class: "block w-full text-left py-3 text-hills hover:text-earth font-medium" %>
             <% else %>
-              <%= link_to "Log in", new_session_path, class: "text-earth hover:text-earth-dark text-sm font-medium" %>
-              <%= link_to "Join", new_registration_path, class: "bg-earth-dark hover:bg-earth text-white px-4 py-2 rounded-lg text-sm font-semibold transition-colors" %>
+              <%= link_to "Log in", new_session_path, class: "block py-3 text-earth-dark font-medium border-b border-fog" %>
+              <%= link_to "Join", new_registration_path, class: "block py-3 text-bridge font-semibold" %>
             <% end %>
           </div>
         </div>
-      </div>
+      <% end %>
     </nav>
 
 
-    <main class="flex-grow">
+    <main class="flex-grow overflow-x-hidden">
       <%= yield %>
     </main>
 
     <footer class="bg-earth-dark mt-auto">
       <div class="max-w-6xl mx-auto px-4 sm:px-6 py-12">
-        <div class="flex flex-col md:flex-row justify-between items-start md:items-center gap-6">
-          <div>
-            <%= image_tag "logo-dark.png", alt: "Garry's List", class: "h-12 mb-3" %>
-            <p class="text-sm text-water-light">A 501(c)(4) civic engagement organization for the Bay Area and California.</p>
+        <% if has_invite? %>
+          <div class="flex flex-col md:flex-row justify-between items-start md:items-center gap-6">
+            <div>
+              <%= image_tag "logo-dark.png", alt: "Garry's List", class: "h-12 mb-3" %>
+              <p class="text-sm text-water-light">A 501(c)(4) civic engagement organization for the Bay Area and California.</p>
+            </div>
+            <div class="flex gap-8 text-sm">
+              <%= link_to "News Feed", posts_path, class: "text-water-light hover:text-white transition-colors" %>
+              <%= link_to "Team", team_path, class: "text-water-light hover:text-white transition-colors" %>
+              <%= link_to "Terms", terms_path, class: "text-water-light hover:text-white transition-colors" %>
+              <%= link_to "Privacy", privacy_path, class: "text-water-light hover:text-white transition-colors" %>
+            </div>
           </div>
-          <div class="flex gap-8 text-sm">
-            <%= link_to "Blog", posts_path, class: "text-water-light hover:text-white transition-colors" %>
-            <%= link_to "Team", team_path, class: "text-water-light hover:text-white transition-colors" %>
-            <%= link_to "Terms", terms_path, class: "text-water-light hover:text-white transition-colors" %>
-            <%= link_to "Privacy", privacy_path, class: "text-water-light hover:text-white transition-colors" %>
+          <div class="mt-8 pt-8 border-t border-earth text-sm text-hills">
+            <p class="mb-2">Paid for by Garry's List, a 501(c)(4) non-profit organization.</p>
+            <p>&copy; <%= Time.current.year %> Garry's List. All rights reserved.</p>
+            <% if Rails.env.development? && cookies[:invited] == "true" %>
+              <p class="mt-4"><%= button_to "Forget Invite Code", forget_invite_path, method: :delete, class: "text-hills/50 hover:text-hills text-xs underline", data: { turbo_confirm: "Clear invite code cookie?" } %></p>
+            <% end %>
           </div>
-        </div>
-        <div class="mt-8 pt-8 border-t border-earth text-sm text-hills">
-          <p class="mb-2">Paid for by Garry's List, a 501(c)(4) non-profit organization.</p>
-          <p>&copy; <%= Time.current.year %> Garry's List. All rights reserved.</p>
-        </div>
+        <% end %>
       </div>
     </footer>
   </body>

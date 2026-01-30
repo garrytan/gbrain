@@ -3,8 +3,8 @@
 <div class="max-w-6xl mx-auto px-4 sm:px-6 py-8">
   <div class="flex flex-col md:flex-row md:gap-24">
 
-    <%# Left column: Welcome message %>
-    <div class="md:w-5/12 mb-8 md:mb-0">
+    <%# Left column: Welcome message (hidden on mobile to keep form above fold) %>
+    <div class="hidden md:block md:w-5/12">
       <h2 class="font-display text-3xl text-earth-dark mb-6">Welcome back!</h2>
 
       <div class="text-earth leading-relaxed">
@@ -36,17 +36,20 @@
           </div>
         <% end %>
 
+        <%# Mobile-only tagline %>
+        <p class="md:hidden text-earth text-sm mb-4">Your personalized guide to California politics.</p>
+
         <h1 class="font-display text-2xl font-medium text-earth-dark mb-6">Sign in</h1>
 
         <%= form_with url: session_url do |form| %>
           <div class="mb-4">
             <%= form.label :email_address, "Email", class: "block text-sm font-medium text-earth mb-1" %>
-            <%= form.email_field :email_address, required: true, autofocus: true, autocomplete: "username", value: params[:email_address], class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge", placeholder: "you@example.com" %>
+            <%= form.email_field :email_address, required: true, autofocus: true, autocomplete: "username", value: params[:email_address], class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-base", placeholder: "you@example.com" %>
           </div>
 
           <div class="mb-4">
             <%= form.label :password, class: "block text-sm font-medium text-earth mb-1" %>
-            <%= form.password_field :password, required: true, autocomplete: "current-password", maxlength: 72, class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge", placeholder: "Your password" %>
+            <%= form.password_field :password, required: true, autocomplete: "current-password", maxlength: 72, class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-base", placeholder: "Your password" %>
           </div>
 
           <div class="mb-5">

@@ -4,6 +4,35 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.12.0.0] - 2026-01-29
+
+### Added
+- **Prelaunch/invite code system**: Users without invite code see "under construction" page. Only post show pages accessible without invite. Authenticated users bypass requirement.
+- **OG tags for social sharing**: Full Open Graph and Twitter Card meta tags on all pages. Posts use `:og` variant (1200x630). Default tags for non-post pages.
+- **PostHog analytics**: Added to all pages for web analytics.
+- **Manifesto page**: New `/manifesto` route with citizen's union messaging.
+- **Admin channels section**: Browse/edit channels with summaries, regenerate summary button.
+- **Channels public page**: `/channels` for browsing by topic.
+- **Mobile responsive navigation**: Hamburger menu with slide-out drawer for main nav, chat sidebar, and admin sidebar.
+- **Sidebar Stimulus controller**: Reusable `sidebar_controller.js` for mobile menu toggling.
+- **Chat modal controller**: Full-screen modal on mobile tap for homepage chat widget.
+- **Channel summary job**: `ChannelSummaryJob` for AI-generated channel summaries.
+- **Tests**: Prelaunch access tests, OG tags tests.
+
+### Changed
+- **Homepage hero**: Smaller text on mobile to fit chat widget above fold.
+- **Post cards**: Channel badges less rounded (`rounded` vs `rounded-full`), date/time below title on mobile.
+- **Pending review section**: Compact list format with circular approve/reject buttons.
+- **Admin bar**: Better mobile stacking for status badges and action buttons.
+- **Login/signup pages**: Added `text-base` to inputs (prevents iOS zoom), condensed welcome text on mobile.
+- **Footer renamed**: "Blog" → "News Feed".
+- **Post model**: Added `:og` variant (1200x630) and `OG_IMAGE_WIDTH`/`OG_IMAGE_HEIGHT` constants.
+
+### Fixed
+- **iOS Safari input zoom**: All form inputs now use 16px minimum font size.
+- **iOS horizontal overflow**: Added `overflow-x: hidden` to html/body, fixed inline padding issues.
+- **Hamburger menu clipping**: Removed `overflow-x-hidden` from nav element that clipped dropdown.
+
 ## [0.11.0.5] - 2026-01-29
 
 ### Changed

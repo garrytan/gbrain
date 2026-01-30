@@ -1,0 +1,77 @@
+<div class="max-w-4xl mx-auto px-4 sm:px-6 py-8">
+  <div class="mb-8">
+    <h1 class="font-display text-3xl text-earth-dark">Browse by Topic</h1>
+    <p class="text-hills mt-1">Explore California politics by issue, race, or politician</p>
+  </div>
+
+  <% channel_type_labels = { "issue" => "Issues", "race" => "Races", "proposition" => "Propositions", "politician" => "Politicians" } %>
+
+  <% %w[issue race proposition politician].each do |type| %>
+    <% channels = @channels_by_type[type] %>
+    <% if channels.present? %>
+      <div class="mb-10">
+        <h2 class="text-lg font-display font-semibold text-earth-dark mb-4 pb-2 border-b border-fog-dark">
+          <%= channel_type_labels[type] %>
+        </h2>
+        <div class="space-y-6">
+          <% channels.each do |channel| %>
+            <% posts_count = channel.posts.published.count %>
+            <% next if posts_count == 0 %>
+            <div class="group">
+              <div class="flex items-start justify-between gap-4">
+                <div class="flex-1">
+                  <h3 class="font-semibold text-earth-dark group-hover:text-bridge transition-colors">
+                    <%= link_to channel.display_name, posts_path(channel: channel.name) %>
+                  </h3>
+                  <% if channel.summary.present? %>
+                    <p class="text-sm text-earth mt-1 line-clamp-2"><%= channel.summary %></p>
+                  <% elsif channel.description.present? %>
+                    <p class="text-sm text-earth mt-1 line-clamp-2"><%= channel.description %></p>
+                  <% end %>
+                  <% if current_user&.admin? && channel.summary.blank? %>
+                    <p class="text-xs text-hills mt-1 italic">No summary yet</p>
+                  <% end %>
+                </div>
+                <div class="flex-shrink-0 text-right">
+                  <span class="text-sm text-hills"><%= posts_count %> <%= "post".pluralize(posts_count) %></span>
+                  <% if current_user&.admin? %>
+                    <%= link_to "Edit", edit_admin_channel_path(channel), class: "ml-2 text-xs text-bridge hover:underline" %>
+                  <% end %>
+                </div>
+              </div>
+
+              <%# Show up to 2 recent posts for this channel %>
+              <% recent_posts = channel.posts.published.newest_first.limit(2) %>
+              <% if recent_posts.any? %>
+                <div class="mt-3 grid gap-3 sm:grid-cols-2">
+                  <% recent_posts.each do |post| %>
+                    <article class="bg-fog/50 rounded-lg p-4 hover:bg-fog transition-colors">
+                      <h4 class="text-sm font-medium text-earth-dark line-clamp-2">
+                        <%= link_to post.title, post_path(post), class: "hover:text-bridge" %>
+                      </h4>
+                      <p class="text-xs text-hills mt-1">
+                        <%= (post.display_date || post.published_at)&.strftime("%b %d, %Y") %>
+                      </p>
+                    </article>
+                  <% end %>
+                </div>
+              <% end %>
+
+              <% if posts_count > 2 %>
+                <div class="mt-2">
+                  <%= link_to "See all #{posts_count} posts →", posts_path(channel: channel.name), class: "text-sm text-bridge hover:text-bridge-dark" %>
+                </div>
+              <% end %>
+            </div>
+          <% end %>
+        </div>
+      </div>
+    <% end %>
+  <% end %>
+
+  <% if @channels.empty? %>
+    <div class="text-center py-12 bg-fog rounded-lg">
+      <p class="text-hills">No topics yet. Check back soon.</p>
+    </div>
+  <% end %>
+</div>

@@ -1,0 +1,131 @@
+<style>
+  .admin-panel {
+    --bridge: #B04A32;
+    --bridge-dark: #8A3A28;
+    --fog: #E2DFDA;
+    --fog-dark: #C9C5C0;
+    --water: #9E9A94;
+    --earth-dark: #2F2C27;
+    --earth-mid: #4A4840;
+    --hills: #7A7570;
+    background: var(--fog);
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--earth-mid);
+  }
+  .admin-panel h1, .admin-panel h2, .admin-panel h3 {
+    font-family: 'Fraunces', Georgia, serif;
+    color: var(--earth-dark);
+  }
+  .admin-panel .card {
+    background: white;
+    border: 1px solid var(--fog-dark);
+    border-radius: 6px;
+    padding: 20px;
+  }
+  .admin-panel .text-primary { color: var(--earth-dark); }
+  .admin-panel .text-muted { color: var(--hills); }
+  .admin-panel a.link { color: var(--bridge); }
+  .admin-panel a.link:hover { color: var(--bridge-dark); }
+  .admin-panel .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 8px 16px;
+    font-size: 13px;
+    font-weight: 500;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .admin-panel .btn-primary { background: var(--bridge); color: white; border-color: var(--bridge); }
+  .admin-panel .btn-primary:hover { background: var(--bridge-dark); border-color: var(--bridge-dark); }
+  .admin-panel .btn-secondary { background: white; color: var(--earth-mid); border-color: var(--fog-dark); }
+  .admin-panel .btn-secondary:hover { background: var(--fog); }
+  .admin-panel input[type="text"],
+  .admin-panel textarea {
+    width: 100%;
+    padding: 8px 12px;
+    border: 1px solid var(--fog-dark);
+    border-radius: 4px;
+    font-size: 13px;
+    font-family: inherit;
+  }
+  .admin-panel input[type="text"]:focus,
+  .admin-panel textarea:focus {
+    outline: none;
+    border-color: var(--bridge);
+    box-shadow: 0 0 0 2px rgba(176, 74, 50, 0.1);
+  }
+  .admin-panel label {
+    display: block;
+    font-weight: 500;
+    color: var(--earth-dark);
+    margin-bottom: 4px;
+  }
+  .admin-panel .form-group {
+    margin-bottom: 16px;
+  }
+  .admin-panel .form-hint {
+    font-size: 11px;
+    color: var(--hills);
+    margin-top: 4px;
+  }
+</style>
+
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <div class="flex items-center gap-4 mb-4">
+    <%= link_to "← Back", admin_channels_path, class: "link text-sm" %>
+    <h1 class="text-xl font-semibold">Edit Channel</h1>
+  </div>
+
+  <div class="max-w-2xl">
+    <div class="card">
+      <%= form_with model: [:admin, @channel], local: true do |f| %>
+        <div class="form-group">
+          <%= f.label :display_name %>
+          <%= f.text_field :display_name, class: "w-full" %>
+        </div>
+
+        <div class="form-group">
+          <%= f.label :description %>
+          <%= f.text_area :description, rows: 3, class: "w-full" %>
+          <div class="form-hint">Brief description of this channel</div>
+        </div>
+
+        <div class="form-group">
+          <%= f.label :summary %>
+          <%= f.text_area :summary, rows: 4, class: "w-full" %>
+          <div class="form-hint">AI-generated summary shown on the public channels page. Click regenerate to update.</div>
+        </div>
+
+        <div class="form-group">
+          <%= f.label :position %>
+          <%= f.number_field :position, class: "w-24" %>
+          <div class="form-hint">Lower numbers appear first</div>
+        </div>
+
+        <div class="form-group">
+          <%= f.label :is_active %>
+          <label class="flex items-center gap-2 mt-1">
+            <%= f.check_box :is_active %>
+            <span class="text-sm">Channel is active</span>
+          </label>
+        </div>
+
+        <div class="flex items-center gap-3 mt-6">
+          <%= f.submit "Save Changes", class: "btn btn-primary" %>
+          <%= button_to "Regenerate Summary", regenerate_summary_admin_channel_path(@channel), method: :post, class: "btn btn-secondary" %>
+        </div>
+      <% end %>
+    </div>
+
+    <div class="mt-6 text-sm text-muted">
+      <p><strong>Name:</strong> <%= @channel.name %> (read-only)</p>
+      <p><strong>Type:</strong> <%= @channel.channel_type.titleize %></p>
+      <p><strong>Posts:</strong> <%= @channel.posts.count %></p>
+    </div>
+  </div>
+</div>

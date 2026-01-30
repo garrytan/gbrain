@@ -1,8 +1,16 @@
 class PostsController < ApplicationController
-  allow_unauthenticated_access
+  allow_unauthenticated_access only: [:index, :show]
+  skip_before_action :require_invite_or_login, only: [:show]
+  before_action :require_admin, only: [:drafts]
 
   def index
-    posts = Post.published.newest_first.includes(:author)
+    posts = Post.published.newest_first.includes(:author, :channels)
+
+    # Filter by channel if specified
+    if params[:channel].present?
+      @channel = Channel.find_by(name: params[:channel])
+      posts = posts.joins(:channels).where(channels: { name: params[:channel] }) if @channel
+    end
 
     if params[:filter] == "members" && (current_user&.verified? || current_user&.admin?)
       posts = posts.members_only
@@ -12,6 +20,16 @@ class PostsController < ApplicationController
 
     @page = (params[:page] || 1).to_i
     @per_page = 10
+    @total_count = posts.count
+    @total_pages = (@total_count / @per_page.to_f).ceil
+    @posts = posts.offset((@page - 1) * @per_page).limit(@per_page)
+  end
+
+  def drafts
+    posts = Post.pending_review.newest_first.includes(:author, :channels)
+
+    @page = (params[:page] || 1).to_i
+    @per_page = 20
     @total_count = posts.count
     @total_pages = (@total_count / @per_page.to_f).ceil
     @posts = posts.offset((@page - 1) * @per_page).limit(@per_page)
