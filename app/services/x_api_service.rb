@@ -212,12 +212,32 @@ class XApiService
            []
 
     urls.filter_map do |url|
-      expanded_url = url["expanded_url"] || url["url"]
+      expanded_url = url["expanded_url"]
+
+      # If no expanded_url, try to resolve the t.co URL ourselves
+      if expanded_url.blank? && url["url"]&.include?("t.co/")
+        expanded_url = resolve_tco_url(url["url"])
+      end
+
+      expanded_url ||= url["url"]
       next if expanded_url.blank?
       next if twitter_url?(expanded_url)
 
       expanded_url
     end
+  end
+
+  # Resolve a t.co URL by following the redirect
+  def resolve_tco_url(tco_url)
+    uri = URI.parse(tco_url)
+    response = Net::HTTP.start(uri.host, uri.port, use_ssl: true, open_timeout: 5, read_timeout: 5) do |http|
+      http.head(uri.request_uri)
+    end
+
+    response["location"] if response.is_a?(Net::HTTPRedirection)
+  rescue => e
+    log "[XApiService] Failed to resolve #{tco_url}: #{e.message}"
+    nil
   end
 
   # Get full text from tweet (handles long tweets with note_tweet)

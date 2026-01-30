@@ -106,9 +106,17 @@ class ThreadIngestionService
            []
 
     urls.filter_map do |url_entity|
-      expanded = url_entity["expanded_url"] || url_entity["url"]
+      expanded = url_entity["expanded_url"]
+
+      # If no expanded_url, try to resolve the t.co URL ourselves
+      if expanded.blank? && url_entity["url"]&.include?("t.co/")
+        expanded = resolve_tco_url_sync(url_entity["url"])
+      end
+
+      expanded ||= url_entity["url"]
       next if expanded.blank?
-      # Skip Twitter URLs
+
+      # Skip Twitter URLs (including t.co)
       begin
         uri = URI.parse(expanded)
         host = uri.host.to_s.downcase
@@ -118,6 +126,19 @@ class ThreadIngestionService
       end
       ContentSource.canonicalize_url(expanded)
     end.uniq
+  end
+
+  # Resolve a t.co URL by following the redirect (class method)
+  def self.resolve_tco_url_sync(tco_url)
+    uri = URI.parse(tco_url)
+    response = Net::HTTP.start(uri.host, uri.port, use_ssl: true, open_timeout: 5, read_timeout: 5) do |http|
+      http.head(uri.request_uri)
+    end
+
+    response["location"] if response.is_a?(Net::HTTPRedirection)
+  rescue => e
+    Rails.logger.warn "[ThreadIngestionService] Failed to resolve #{tco_url}: #{e.message}"
+    nil
   end
 
   private
