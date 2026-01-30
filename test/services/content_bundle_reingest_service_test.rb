@@ -513,4 +513,17 @@ class ContentBundleReingestServiceTest < ActiveSupport::TestCase
     assert_equal 0, stats[:added_articles]
     assert_empty stats[:errors]
   end
+
+  test "reingest clears async_job_fields on failure" do
+    post = posts(:published_post)
+    post.update!(content_bundle: nil, async_job_type: "reingesting", async_job_started_at: Time.current)
+
+    service = ContentBundleReingestService.new(post)
+    result = service.reingest!
+
+    assert_equal false, result[:success]
+    post.reload
+    assert_nil post.async_job_type
+    assert_nil post.async_job_started_at
+  end
 end

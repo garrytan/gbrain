@@ -1,0 +1,23 @@
+<%# Collapsible textarea with copy button %>
+<%# Params: title (string), content (string), height (optional, default 600px) %>
+
+<div data-controller="clipboard">
+  <details>
+    <summary class="cursor-pointer text-xs font-medium select-none" style="color: var(--hills);">
+      <%= title %>
+    </summary>
+    <div class="flex justify-end my-1">
+      <button type="button"
+              data-action="clipboard#copy"
+              data-clipboard-target="button"
+              class="text-xs px-2 py-0.5 rounded border cursor-pointer"
+              style="border-color: var(--fog-dark); background: var(--fog); color: var(--earth-mid);">
+        Copy
+      </button>
+    </div>
+    <textarea data-clipboard-target="source"
+              readonly
+              class="w-full font-mono text-xs border rounded p-2 resize-y"
+              style="height: <%= height || '600px' %>; border-color: var(--fog-dark); background: #FAFAFA;"><%= content %></textarea>
+  </details>
+</div>

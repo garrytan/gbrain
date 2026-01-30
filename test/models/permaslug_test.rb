@@ -22,8 +22,8 @@ class PermaslugTest < ActiveSupport::TestCase
     primary_count = Permaslug.primary.count
     all_count = Permaslug.count
 
-    # All fixtures are primary, so counts should match
-    assert_equal all_count, primary_count
+    # We have one non-primary fixture (published_post_old_permaslug), so primary should be one less
+    assert_equal all_count - 1, primary_count
   end
 
   test "find_post_by_slug returns correct post" do

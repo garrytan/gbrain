@@ -8,6 +8,7 @@ export default class extends Controller {
 
   connect() {
     this.startedAt = Date.now()
+    this.serverStartTime = null
     this.poll()
     this.interval = setInterval(() => this.poll(), 2000)
     this.updateElapsed()
@@ -28,6 +29,11 @@ export default class extends Controller {
 
       const data = await response.json()
 
+      // Use server's start time for accurate elapsed display (survives page reload)
+      if (data.async_job_started_at && !this.serverStartTime) {
+        this.serverStartTime = new Date(data.async_job_started_at).getTime()
+      }
+
       if (data.status === "generated" || data.status === "edited") {
         clearInterval(this.interval)
         clearInterval(this.elapsedInterval)
@@ -43,7 +49,8 @@ export default class extends Controller {
   }
 
   updateElapsed() {
-    const elapsed = Math.floor((Date.now() - this.startedAt) / 1000)
+    const startTime = this.serverStartTime || this.startedAt
+    const elapsed = Math.floor((Date.now() - startTime) / 1000)
     const el = this.element.querySelector("[data-elapsed]")
     if (el) el.textContent = `${elapsed}s`
   }

@@ -112,7 +112,11 @@ class Admin::PostsController < Admin::BaseController
       return
     end
 
-    @post.update!(generation_status: :generating)
+    @post.update!(
+      generation_status: :generating,
+      async_job_type: "regenerating",
+      async_job_started_at: Time.current
+    )
     PostRegenerationJob.perform_later(@post.id)
 
     respond_to do |format|
@@ -127,7 +131,12 @@ class Admin::PostsController < Admin::BaseController
       return
     end
 
-    @post.update!(generation_status: :reingesting, status: :draft)
+    @post.update!(
+      generation_status: :reingesting,
+      status: :draft,
+      async_job_type: "reingesting",
+      async_job_started_at: Time.current
+    )
     PostReingestJob.perform_later(@post.id)
 
     respond_to do |format|
@@ -139,7 +148,8 @@ class Admin::PostsController < Admin::BaseController
   def generation_status
     render json: {
       status: @post.generation_status,
-      updated_at: @post.updated_at.iso8601
+      updated_at: @post.updated_at.iso8601,
+      async_job_started_at: @post.async_job_started_at&.iso8601
     }
   end
 

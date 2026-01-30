@@ -42,16 +42,19 @@ class ContentBundleReingestService
   # Returns hash with :success, :post, :bundle, :error
   def reingest!
     unless @bundle
+      clear_async_job_fields
       return { success: false, error: "Post has no content bundle" }
     end
 
     root_source = @bundle.root_content_source
     unless root_source&.source_type == "tweet"
+      clear_async_job_fields
       return { success: false, error: "Bundle root is not a tweet" }
     end
 
     root_tweet_id = root_source.metadata&.dig("tweet_id")
     unless root_tweet_id
+      clear_async_job_fields
       return { success: false, error: "Root source has no tweet_id" }
     end
 
@@ -106,6 +109,7 @@ class ContentBundleReingestService
     log e.backtrace.first(10).join("\n")
     Sentry.capture_exception(e, extra: { post_id: @post&.id, bundle_id: @bundle&.id })
     @post.update!(generation_status: "failed") if @post.persisted?
+    clear_async_job_fields
     close_log
     { success: false, error: e.message }
   end
@@ -373,6 +377,11 @@ class ContentBundleReingestService
     end
 
     Rails.logger.info "[ReingestService] #{message}"
+  end
+
+  def clear_async_job_fields
+    return unless @post&.persisted?
+    @post.update!(async_job_type: nil, async_job_started_at: nil)
   end
 
   def close_log

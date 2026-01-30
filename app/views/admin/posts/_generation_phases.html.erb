@@ -16,12 +16,14 @@
     </div>
     <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
       <div>
-        <div style="font-size: 11px; font-weight: 500; color: var(--hills); margin-bottom: 4px;">Research Prompt (System + User)</div>
-        <textarea readonly style="width: 100%; height: 600px; font-size: 11px; font-family: monospace; border: 1px solid var(--fog-dark); border-radius: 4px; padding: 8px; resize: vertical; background: #FAFAFA;"><%= @post.research_context["research_prompt"] || "No prompt stored (generated before v0.12)" %></textarea>
+        <%= render "admin/posts/copyable_textarea",
+            title: "Research Prompt (System + User)",
+            content: @post.research_context["research_prompt"] || "No prompt stored (generated before v0.12)" %>
       </div>
       <div>
-        <div style="font-size: 11px; font-weight: 500; color: var(--hills); margin-bottom: 4px;">LLM Response (complete_research JSON)</div>
-        <textarea readonly style="width: 100%; height: 600px; font-size: 11px; font-family: monospace; border: 1px solid var(--fog-dark); border-radius: 4px; padding: 8px; resize: vertical; background: #FAFAFA;"><%= @post.research_context["research_response"] || "No response stored (generated before v0.12)" %></textarea>
+        <%= render "admin/posts/copyable_textarea",
+            title: "LLM Response (complete_research JSON)",
+            content: @post.research_context["research_response"] || "No response stored (generated before v0.12)" %>
       </div>
     </div>
 
@@ -99,12 +101,14 @@ Reason: <%= @post.research_context["skip_outline_reason"] || "Simple content" %>
     </div>
     <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
       <div>
-        <div style="font-size: 11px; font-weight: 500; color: var(--hills); margin-bottom: 4px;">Generation Prompt</div>
-        <textarea readonly style="width: 100%; height: 600px; font-size: 11px; font-family: monospace; border: 1px solid var(--fog-dark); border-radius: 4px; padding: 8px; resize: vertical; background: #FAFAFA;"><%= @post.generation_prompt || "No prompt stored" %></textarea>
+        <%= render "admin/posts/copyable_textarea",
+            title: "Generation Prompt",
+            content: @post.generation_prompt || "No prompt stored" %>
       </div>
       <div>
-        <div style="font-size: 11px; font-weight: 500; color: var(--hills); margin-bottom: 4px;">LLM Response (JSON)</div>
-        <textarea readonly style="width: 100%; height: 600px; font-size: 11px; font-family: monospace; border: 1px solid var(--fog-dark); border-radius: 4px; padding: 8px; resize: vertical; background: #FAFAFA;"><%= @post.generation_response || "No response stored" %></textarea>
+        <%= render "admin/posts/copyable_textarea",
+            title: "LLM Response (JSON)",
+            content: @post.generation_response || "No response stored" %>
       </div>
     </div>
   </div>
@@ -113,12 +117,16 @@ Reason: <%= @post.research_context["skip_outline_reason"] || "Simple content" %>
   <%# OLD 1-PHASE POSTS: Just show prompt/response side by side %>
   <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px;">
     <div style="background: #FAFAFA; border: 1px solid var(--fog-dark); border-radius: 6px; padding: 16px;">
-      <div class="font-medium mb-2" style="color: var(--earth-dark);">Generation Prompt</div>
-      <textarea readonly style="width: 100%; height: 800px; font-size: 11px; font-family: monospace; border: 1px solid var(--fog-dark); border-radius: 4px; padding: 8px; resize: vertical;"><%= @post.generation_prompt %></textarea>
+      <%= render "admin/posts/copyable_textarea",
+          title: "Generation Prompt",
+          content: @post.generation_prompt,
+          height: "800px" %>
     </div>
     <div style="background: #FAFAFA; border: 1px solid var(--fog-dark); border-radius: 6px; padding: 16px;">
-      <div class="font-medium mb-2" style="color: var(--earth-dark);">LLM Response (JSON)</div>
-      <textarea readonly style="width: 100%; height: 800px; font-size: 11px; font-family: monospace; border: 1px solid var(--fog-dark); border-radius: 4px; padding: 8px; resize: vertical;"><%= @post.generation_response %></textarea>
+      <%= render "admin/posts/copyable_textarea",
+          title: "LLM Response (JSON)",
+          content: @post.generation_response,
+          height: "800px" %>
     </div>
   </div>
 

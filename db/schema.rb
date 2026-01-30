@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_01_30_050456) do
+ActiveRecord::Schema[8.1].define(version: 2026_01_30_191945) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -490,6 +490,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_30_050456) do
   create_table "posts", force: :cascade do |t|
     t.datetime "approved_at"
     t.bigint "approved_by_id"
+    t.datetime "async_job_started_at"
+    t.string "async_job_type"
     t.bigint "author_id", null: false
     t.string "category"
     t.bigint "content_bundle_id"

@@ -62,7 +62,7 @@ class FeedDisplayTest < ActionDispatch::IntegrationTest
 
     assert_response :success
     assert_select "nav a", text: "Feed"
-    assert_select "nav a", text: "Chat"
+    assert_select "nav a", text: "Your Political AI"
   end
 
   test "footer shows News Feed link" do

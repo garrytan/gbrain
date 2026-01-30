@@ -446,6 +446,46 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_equal "reingesting", json["status"]
   end
 
+  test "generation_status returns async_job_started_at when set" do
+    started_at = 2.minutes.ago
+    @new_post.update!(
+      generation_status: "reingesting",
+      async_job_type: "reingesting",
+      async_job_started_at: started_at
+    )
+
+    get generation_status_admin_post_path(@new_post), as: :json
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert_equal "reingesting", json["status"]
+    assert json["async_job_started_at"].present?
+  end
+
+  test "regenerate sets async_job fields" do
+    post_with_bundle = create_post_with_bundle("Async Regen", generation_status: "generated")
+
+    assert_enqueued_with(job: PostRegenerationJob) do
+      post regenerate_admin_post_path(post_with_bundle)
+    end
+
+    post_with_bundle.reload
+    assert_equal "regenerating", post_with_bundle.async_job_type
+    assert_not_nil post_with_bundle.async_job_started_at
+  end
+
+  test "reingest sets async_job fields" do
+    post_with_bundle = create_post_with_bundle("Async Reingest", generation_status: "generated")
+
+    assert_enqueued_with(job: PostReingestJob) do
+      post reingest_admin_post_path(post_with_bundle)
+    end
+
+    post_with_bundle.reload
+    assert_equal "reingesting", post_with_bundle.async_job_type
+    assert_not_nil post_with_bundle.async_job_started_at
+  end
+
   # ─────────────────────────────────────────────────────────
   # sync_garry tests
   # ─────────────────────────────────────────────────────────

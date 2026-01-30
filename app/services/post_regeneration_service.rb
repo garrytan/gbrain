@@ -27,7 +27,9 @@ class PostRegenerationService
         generation_prompt: result[:generation_prompt],
         generation_response: result[:raw_response],
         generation_status: :generated,
-        generated_at: Time.current
+        generated_at: Time.current,
+        async_job_type: nil,
+        async_job_started_at: nil
       )
 
       # Attach new featured image and caption from outline (Phase 1 decisions)
@@ -43,7 +45,7 @@ class PostRegenerationService
       save_channel_classifications(@post, result[:structured][:channels], replace: true)
 
     rescue => e
-      @post.update!(generation_status: :failed)
+      @post.update!(generation_status: :failed, async_job_type: nil, async_job_started_at: nil)
       Rails.logger.error("[PostRegeneration] Failed for post #{@post.id}: #{e.message}")
       raise
     end
