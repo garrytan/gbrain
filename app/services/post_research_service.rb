@@ -186,9 +186,26 @@ class PostResearchService
       - Still helps Phase 2 make consistent decisions
 
       **For COMPLEX content (articles 1000+ words, multiple themes):**
-      - Create detailed outline with 3-6 sections
-      - Each section should have specific key_points
+      - Create detailed outline with 4-8 sections - MORE sections = deeper article
+      - Each section should have specific key_points that BUILD on each other
       - Plan featured_media_id and suggested_media_id carefully
+      - Include experimental_ideas for Phase 2 to consider
+
+      **NOTABLE FIGURES - Feature Their Words:**
+      If the content includes quotes/arguments from influential figures (Marc Andreessen, Elon Musk,
+      prominent politicians, respected experts), LIST THEM in notable_figures. Their words should be:
+      - Prominently featured with direct quotes
+      - Given their own section if the quote is substantial enough
+      - Used as anchor points in your argument
+
+      **BUILD TO A CRESCENDO:**
+      Structure the article as a RISING TIDE that builds toward ACTION:
+      1. Hook catches attention
+      2. Early sections establish facts and stakes
+      3. Middle sections deepen the argument with evidence
+      4. Later sections raise the emotional stakes
+      5. Closing is the CRESCENDO - the most powerful, action-compelling moment
+      Don't let the energy peter out. Each section should build on the last.
 
       ## Tweet Embed Planning
 
@@ -241,15 +258,15 @@ class PostResearchService
 
   def content_complexity_hint(stats)
     if stats[:article_words] >= 3000
-      "VERY LONG ARTICLE (#{stats[:article_words]} words) - MUST include outline with 4-6 sections, 600-800 word target"
+      "VERY LONG ARTICLE (#{stats[:article_words]} words) - MUST include outline with 5-8 sections, 800-1100 word target"
     elsif stats[:article_words] >= 2000
-      "LONG ARTICLE (#{stats[:article_words]} words) - MUST include outline with 3-5 sections, 500-700 word target"
+      "LONG ARTICLE (#{stats[:article_words]} words) - MUST include outline with 4-6 sections, 650-900 word target"
     elsif stats[:article_words] >= 1000
-      "SUBSTANTIAL ARTICLE (#{stats[:article_words]} words) - Should include outline with 2-4 sections, 400-600 word target"
+      "SUBSTANTIAL ARTICLE (#{stats[:article_words]} words) - Should include outline with 3-5 sections, 500-750 word target"
     elsif stats[:total_words] >= 500 || stats[:thread_length] >= 5
-      "MODERATE CONTENT - Consider outline if multiple themes present"
+      "MODERATE CONTENT - Consider outline with 2-4 sections if multiple themes present"
     else
-      "SIMPLE CONTENT (#{stats[:total_words]} words, #{stats[:thread_length]} tweets) - Likely skip outline unless complex themes"
+      "SIMPLE CONTENT (#{stats[:total_words]} words, #{stats[:thread_length]} tweets) - Likely 2-3 sections unless complex themes"
     end
   end
 
@@ -659,7 +676,7 @@ class PostResearchService
               },
               sections: {
                 type: "array",
-                description: "2-6 themed sections covering different angles from the source. Use more sections for deeper articles.",
+                description: "2-8 themed sections covering different angles from ALL the sources (tweets, articles, video transcripts, research context). Use more sections for deeper, longer articles. Each section should build toward the closing crescendo.",
                 items: {
                   type: "object",
                   properties: {
@@ -693,16 +710,26 @@ class PostResearchService
                   required: ["header", "theme", "key_points"]
                 },
                 minItems: 1,
-                maxItems: 6
+                maxItems: 8
               },
               closing: {
                 type: "string",
-                description: "Closing angle - what action readers should take or what to watch for"
+                description: "Closing angle - the CRESCENDO. Build to a powerful call that compels ACTION. Don't let the energy fizzle. End with fire."
               },
               cta_recommendation: {
                 type: "string",
                 enum: ["read", "sign", "attend", "apply", "email", "call", "share"],
                 description: "Recommended CTA type: read=link to source article, sign=petitions, attend=events, etc."
+              },
+              notable_figures: {
+                type: "array",
+                items: { type: "string" },
+                description: "List any notable/influential figures whose quotes or arguments should be prominently featured (e.g., 'Marc Andreessen', 'Elon Musk', 'Governor Newsom'). Their words carry weight - use them."
+              },
+              experimental_ideas: {
+                type: "array",
+                items: { type: "string" },
+                description: "2-4 'wild card' ideas that MIGHT make this article more compelling. Angles not in the main sections but worth considering. Phase 2 can use these if they fit. Examples: 'Could tie to the Prop 13 debate', 'The irony of progressives opposing housing', 'Historical parallel to 1970s rent control failure'"
               }
             },
             required: ["hook", "sections", "closing", "cta_recommendation"]

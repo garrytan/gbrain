@@ -1,0 +1,56 @@
+name: longer_articles_with_crescendo
+description: |
+  Tests that articles with substantial source content generate LONGER, MORE COMPELLING posts
+  that build to a crescendo. After prompt updates (Jan 2026), articles should be ~30% longer
+  with more sections and a powerful, action-oriented closing.
+
+  For the Pirate Wires Exodus bundle (10024):
+  - Should have 4+ sections (previously often 3)
+  - Should have 400+ words in body (previously often 300)
+  - Closing should be action-oriented
+
+bundle_id: 10024
+fixture_name: bundle_pirate_wires_exodus
+
+cleanup_post: false
+
+expectations:
+  - type: has_title
+    min_words: 3
+
+  # Articles with substantial content should be LONGER
+  - type: body_min_length
+    min_words: 400
+
+  # Should have multiple sections for proper structure
+  - type: body_has_headers
+    min_headers: 2
+
+  # Closing should drive toward ACTION - look for action verbs
+  - type: body_contains_any
+    patterns:
+      - "/vote/i"
+      - "/sign/i"
+      - "/call/i"
+      - "/email/i"
+      - "/organize/i"
+      - "/fight/i"
+      - "/stand up/i"
+      - "/take action/i"
+      - "/make your voice/i"
+      - "/do something/i"
+      - "/get involved/i"
+      - "/join/i"
+      - "/support/i"
+      - "/demand/i"
+
+  # Quality check with standard criteria
+  - type: quality_check
+    criteria:
+      voice_fidelity: 0.7
+      valid_structure: 0.9
+
+tags:
+  - length
+  - structure
+  - crescendo

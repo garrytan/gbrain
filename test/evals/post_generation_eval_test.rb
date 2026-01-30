@@ -71,18 +71,31 @@ class PostGenerationEvalTest < ActiveSupport::TestCase
     def run_post_generation_eval(test_case)
       cache_enabled = ENV["EVAL_CACHE"] == "1"
 
+      puts "\n" + "=" * 60
+      puts "[EVAL] Starting: #{test_case['name']}"
+      puts "[EVAL] Bundle ID: #{test_case['bundle_id'] || 'ephemeral'}"
+      puts "[EVAL] Cache: #{cache_enabled ? 'enabled' : 'disabled'}"
+
       # Load fixture if bundle doesn't exist
       if test_case["bundle_id"]
+        puts "[EVAL] Loading bundle fixture..."
         ensure_bundle_exists(test_case["bundle_id"], test_case["fixture_name"])
       end
 
       runner = PostGenerationEvalRunner.new(test_case, cache_enabled: cache_enabled)
+
+      puts "[EVAL] Running Phase 1 (research/outline) + Phase 2 (generation)..."
+      puts "[EVAL] This may take 1-2 minutes..."
+      start_time = Time.current
 
       begin
         result = runner.run
       rescue PostGenerationEvalRunner::BundleNotFound => e
         skip "#{e.message} (run with RAILS_ENV=development or create test fixtures)"
       end
+
+      elapsed = (Time.current - start_time).round(1)
+      puts "[EVAL] Completed in #{elapsed}s"
 
       @@results << result.to_h
 

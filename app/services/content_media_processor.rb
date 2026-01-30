@@ -492,6 +492,11 @@ class ContentMediaProcessor
   def skip_image_url?(url)
     return true if url.blank?
 
+    # Skip data URIs and placeholder text (Firecrawl replaces base64 images with placeholders)
+    return true if url.start_with?("data:")
+    return true if url.include?("Base64") || url.include?("base64")
+    return true unless url.start_with?("http://") || url.start_with?("https://") || url.start_with?("/")
+
     # Skip common icon/badge/tracking patterns
     skip_patterns = [
       /icon/i,

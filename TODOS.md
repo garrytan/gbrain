@@ -15,6 +15,7 @@ Tracked tasks and future work for Garry's List.
 
 ### Eval Tests
 - [ ] **Featured image selection eval test** - Create fixture from bundle 27 (UC Regents SAT post) and test that LLM picks appropriate featured images (editorial photos, not screenshots). See plan file: `~/.claude/plans/tidy-riding-wolf.md`
+- [ ] **Analyze meta.confusion from LLM responses** - Both Phase 1 and Phase 2 have a 'meta' field in their response JSON. Run generator on multiple drafts, collect all meta.confusion feedback, and identify 10 improvements needed for prompts/data. Add 'meta' response to Phase 1 if not already present.
 
 ### RAG & Chat
 - [ ] **Worthiness-aware RAG** - Use XPost worthiness classification to filter what goes into RAG and/or what SearchKnowledgeTool returns in chat. Prevent low-quality/off-topic content from polluting search results.

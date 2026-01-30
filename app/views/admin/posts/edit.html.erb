@@ -120,8 +120,10 @@
               <%= button_to set_featured_image_admin_post_path(@post, media_id: img.id), method: :post, style: "background: none; border: none; padding: 0; cursor: pointer;" do %>
                 <% if img.file.attached? %>
                   <%= image_tag img.file, style: "max-width: 200px; max-height: 150px; border-radius: 4px; border: #{is_featured ? '3px solid #2E7D32' : '1px solid var(--fog-dark)'}; transition: all 0.15s;" %>
-                <% elsif img.original_url.present? %>
+                <% elsif img.original_url.present? && img.original_url.start_with?('http') %>
                   <%= image_tag img.original_url, style: "max-width: 200px; max-height: 150px; border-radius: 4px; border: #{is_featured ? '3px solid #2E7D32' : '1px solid var(--fog-dark)'}; transition: all 0.15s;" %>
+                <% else %>
+                  <div style="width: 100px; height: 75px; background: var(--fog); border-radius: 4px; display: flex; align-items: center; justify-content: center; color: var(--hills); font-size: 10px;">No image</div>
                 <% end %>
               <% end %>
               <div style="font-size: 11px; color: var(--hills); margin-top: 4px;">

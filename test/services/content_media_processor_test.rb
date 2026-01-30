@@ -189,4 +189,45 @@ class ContentMediaProcessorTest < ActiveSupport::TestCase
     assert_not processor.send(:skip_image_url?, "https://example.com/data-table.gif")
     assert_not processor.send(:skip_image_url?, "https://example.com/infographic.gif")
   end
+
+  # ─────────────────────────────────────────────────────────
+  # Base64 and Data URI Filtering
+  # ─────────────────────────────────────────────────────────
+
+  test "skip_image_url filters data URIs" do
+    processor = ContentMediaProcessor.new(@source, verbose: false)
+
+    assert processor.send(:skip_image_url?, "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg...")
+    assert processor.send(:skip_image_url?, "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQA...")
+    assert processor.send(:skip_image_url?, "data:image/gif;base64,R0lGODlhAQABAIAAAP...")
+  end
+
+  test "skip_image_url filters Firecrawl base64 placeholder" do
+    # Firecrawl replaces base64 images with this placeholder
+    processor = ContentMediaProcessor.new(@source, verbose: false)
+
+    assert processor.send(:skip_image_url?, "<Base64-Image-Removed>")
+    assert processor.send(:skip_image_url?, "Base64-Image-Removed")
+  end
+
+  test "skip_image_url filters URLs containing base64" do
+    processor = ContentMediaProcessor.new(@source, verbose: false)
+
+    assert processor.send(:skip_image_url?, "https://example.com/image.php?base64=abc123")
+    assert processor.send(:skip_image_url?, "/images/Base64EncodedImage.png")
+  end
+
+  test "skip_image_url requires valid URL protocol" do
+    processor = ContentMediaProcessor.new(@source, verbose: false)
+
+    # Only http://, https://, or relative URLs starting with / are allowed
+    assert processor.send(:skip_image_url?, "javascript:alert(1)")
+    assert processor.send(:skip_image_url?, "file:///etc/passwd")
+    assert processor.send(:skip_image_url?, "ftp://example.com/image.jpg")
+
+    # These should pass (valid protocols)
+    assert_not processor.send(:skip_image_url?, "https://example.com/photo.jpg")
+    assert_not processor.send(:skip_image_url?, "http://example.com/photo.jpg")
+    assert_not processor.send(:skip_image_url?, "/images/photo.jpg")
+  end
 end

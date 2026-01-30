@@ -186,6 +186,7 @@ class PostGenerationEvalRunner
     cache_key = generate_cache_key
 
     if @cache_enabled && cached = read_cache(cache_key)
+      puts "    [RUNNER] Using cached result"
       return [build_post_from_cache(cached), bundle]
     end
 
@@ -193,6 +194,7 @@ class PostGenerationEvalRunner
     # We need to save the bundle temporarily if it's not persisted
     @was_ephemeral = bundle.new_record?
     if @was_ephemeral
+      puts "    [RUNNER] Saving ephemeral bundle..."
       # Save content sources first (bundle has foreign keys to them)
       bundle.content_bundle_items.each { |item| item.content_source.save! }
       bundle.root_content_source&.save! unless bundle.root_content_source&.persisted?
@@ -200,7 +202,10 @@ class PostGenerationEvalRunner
     end
 
     ensure_garry_tan_exists
+    puts "    [RUNNER] Calling PostGenerationService (Phase 1 + 2)..."
+    $stdout.flush
     post = PostGenerationService.new(bundle).generate!
+    puts "    [RUNNER] Generation complete: \"#{post.title}\""
 
     cache_data = extract_post_data(post)
     write_cache(cache_key, cache_data) if @cache_enabled
@@ -546,7 +551,8 @@ class PostGenerationEvalRunner
     body = post.structured_content&.dig("body") || ""
 
     # Match markdown headers (## or ###)
-    headers = body.scan(/^##+ .+$/m)
+    # Use [^\n] instead of . because Ruby's m flag makes . match newlines
+    headers = body.scan(/^##+ [^\n]+$/m)
     header_count = headers.length
 
     min_headers = expectation["min_headers"] || 2

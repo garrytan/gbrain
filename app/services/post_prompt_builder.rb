@@ -113,7 +113,14 @@ class PostPromptBuilder
       - NEVER embed the same tweet URL twice
       - If this is a QUOTE TWEET: Embed the QUOTED tweet (the one being commented on)
       - If this is a THREAD: Embed the most important 1-2 tweets
-      - Always include at least ONE @garrytan tweet embed if available
+
+      **EMBEDDING @garrytan's OWN TWEETS - BE SPARING:**
+      For posts generated from @garrytan's feed, be selective about embedding his own tweets:
+      - **Fresh tweets (<1 month old):** Use sparingly or not at all. The prose should continue the argument naturally without needing to show the tweet. You ARE Garry - just write the argument.
+      - **Old tweets (>1 month old):** Fine to embed freely - these are historical context worth surfacing
+      - **Viral/high-engagement tweets:** Worth embedding regardless of age - the social proof matters
+      - **Tweets with images/video:** More valuable to embed since prose can't capture the media
+      - When in doubt, let the prose carry the argument rather than relying on tweet embeds
 
       **INLINE MEDIA (Images & Videos):**
       When the outline includes `suggested_media_id` for a section, embed media using `{{media:ID|caption}}` syntax.
@@ -426,6 +433,11 @@ class PostPromptBuilder
       is_quote = tweet.metadata&.dig("referenced_tweets")&.any? { |rt| rt["type"] == "quoted" }
       is_reply = tweet.parent_content_source_id.present?
 
+      # Calculate tweet age and engagement for embed decisions
+      tweet_date = tweet.published_at
+      days_old = tweet_date ? ((Time.current - tweet_date) / 1.day).to_i : 0
+      likes = tweet.metadata&.dig("public_metrics", "like_count") || 0
+
       data = {
         username: username,
         url: tweet.source_url,
@@ -436,6 +448,15 @@ class PostPromptBuilder
       data[:type] = "quote_tweet" if is_quote
       data[:type] = "reply" if is_reply && !is_quote
       data[:embed_warning] = "embed will truncate after ~200 chars" if is_long
+
+      # Add age indicator for @garrytan tweets (helps LLM decide on embed usage)
+      if username == "garrytan"
+        data[:days_old] = days_old
+        data[:is_old] = days_old > 30
+        data[:likes] = likes
+        data[:is_viral] = likes >= 1000
+      end
+
       data
     end
 
@@ -901,15 +922,32 @@ class PostPromptBuilder
       parts << ""
     end
 
-    parts << "### Closing"
+    parts << "### Closing (THE CRESCENDO)"
     parts << @outline[:closing]
+    parts << "**Build to this moment. Don't let the energy fizzle. End with FIRE.**"
     parts << ""
 
     parts << "### Recommended CTA"
     parts << "Type: #{@outline[:cta_recommendation]}"
     parts << ""
 
-    parts << "**Follow this outline exactly. Expand each section's key points into flowing prose. Keep the headers.**"
+    # Notable figures to quote prominently
+    if @outline[:notable_figures].present?
+      parts << "### Notable Figures to Feature"
+      parts << "These influential voices should be prominently quoted. Their words carry weight:"
+      @outline[:notable_figures].each { |figure| parts << "- #{figure}" }
+      parts << ""
+    end
+
+    # Experimental ideas for Phase 2 to consider
+    if @outline[:experimental_ideas].present?
+      parts << "### Experimental Ideas (OPTIONAL - use if they fit)"
+      parts << "Phase 1 brainstormed these angles. Consider weaving in if they strengthen the argument:"
+      @outline[:experimental_ideas].each { |idea| parts << "- #{idea}" }
+      parts << ""
+    end
+
+    parts << "**Follow this outline structure. Expand each section's key points into flowing prose (100-150 words per section). Keep the headers. BUILD TO THE CRESCENDO.**"
     parts << ""
 
     parts.join("\n")
