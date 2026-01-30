@@ -1069,3 +1069,277 @@ class ThreadIngestionServiceRealApiTest < ActiveSupport::TestCase
     JSON.parse(file_fixture("x_api_responses/#{filename}").read)
   end
 end
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# GARRYSLIST URL RESOLUTION TESTS
+# Tests for detecting and resolving garryslist.org blog post URLs during ingestion
+# Prevents duplicate ContentSources when tweets link to existing posts
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class ThreadIngestionServiceGarryslistUrlTest < ActiveSupport::TestCase
+  setup do
+    @x_account = x_accounts(:garrytan)
+    @service = ThreadIngestionService.new(@x_account)
+    @post = posts(:published_post)
+    @primary_slug = permaslugs(:published_post_permaslug).slug
+    @old_slug = permaslugs(:published_post_old_permaslug).slug
+
+    # Create a ContentSource for the post (as BlogPostRagService would)
+    @post_content_source = ContentSource.create!(
+      source_url: "https://garryslist.org/posts/#{@primary_slug}",
+      source_type: :blog_post,
+      title: @post.title,
+      raw_content: "Test content for blog post"
+    )
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # resolve_garryslist_url basic tests
+  # ─────────────────────────────────────────────────────────────────────────────
+
+  test "resolve_garryslist_url returns ContentSource for primary slug URL" do
+    url = "https://garryslist.org/posts/#{@primary_slug}"
+
+    result = @service.send(:resolve_garryslist_url, url)
+
+    assert_not_nil result
+    assert_equal @post_content_source.id, result.id
+  end
+
+  test "resolve_garryslist_url returns ContentSource for non-primary slug URL" do
+    url = "https://garryslist.org/posts/#{@old_slug}"
+
+    result = @service.send(:resolve_garryslist_url, url)
+
+    assert_not_nil result
+    assert_equal @post_content_source.id, result.id, "Should resolve to same ContentSource as primary slug"
+  end
+
+  test "resolve_garryslist_url handles trailing slash" do
+    url = "https://garryslist.org/posts/#{@primary_slug}/"
+
+    result = @service.send(:resolve_garryslist_url, url)
+
+    assert_not_nil result
+    assert_equal @post_content_source.id, result.id
+  end
+
+  test "resolve_garryslist_url handles www subdomain" do
+    url = "https://www.garryslist.org/posts/#{@primary_slug}"
+
+    result = @service.send(:resolve_garryslist_url, url)
+
+    assert_not_nil result
+    assert_equal @post_content_source.id, result.id
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # resolve_garryslist_url negative cases
+  # ─────────────────────────────────────────────────────────────────────────────
+
+  test "resolve_garryslist_url returns nil for non-garryslist.org URLs" do
+    urls = [
+      "https://example.com/posts/some-slug",
+      "https://sfchronicle.com/article/story",
+      "https://x.com/garrytan/status/123",
+      "https://substack.com/posts/thing"
+    ]
+
+    urls.each do |url|
+      result = @service.send(:resolve_garryslist_url, url)
+      assert_nil result, "Should return nil for #{url}"
+    end
+  end
+
+  test "resolve_garryslist_url returns nil for non-existent slug" do
+    url = "https://garryslist.org/posts/totally-fake-slug-does-not-exist"
+
+    result = @service.send(:resolve_garryslist_url, url)
+
+    assert_nil result
+  end
+
+  test "resolve_garryslist_url returns nil for non-post paths" do
+    urls = [
+      "https://garryslist.org/",
+      "https://garryslist.org/about",
+      "https://garryslist.org/admin/posts/#{@primary_slug}",
+      "https://garryslist.org/users/garry"
+    ]
+
+    urls.each do |url|
+      result = @service.send(:resolve_garryslist_url, url)
+      assert_nil result, "Should return nil for non-post path: #{url}"
+    end
+  end
+
+  test "resolve_garryslist_url returns nil for invalid URLs" do
+    urls = [
+      nil,
+      "",
+      "not-a-url",
+      "://missing-scheme"
+    ]
+
+    urls.each do |url|
+      result = @service.send(:resolve_garryslist_url, url)
+      assert_nil result, "Should return nil for invalid URL: #{url.inspect}"
+    end
+  end
+
+  test "resolve_garryslist_url returns nil when Post exists but ContentSource doesn't" do
+    # Create a post without a corresponding ContentSource
+    new_post = Post.create!(
+      title: "New Post Without ContentSource",
+      author: users(:admin_user),
+      status: :published,
+      visibility: :public,
+      published_at: 1.hour.ago
+    )
+    Permaslug.create!(post: new_post, slug: "new-post-no-source", primary: true)
+
+    url = "https://garryslist.org/posts/new-post-no-source"
+
+    result = @service.send(:resolve_garryslist_url, url)
+
+    assert_nil result, "Should return nil when ContentSource doesn't exist"
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # Integration: crawl_url uses resolve_garryslist_url
+  # ─────────────────────────────────────────────────────────────────────────────
+
+  test "crawl_url returns existing ContentSource for garryslist.org URL without re-crawling" do
+    url = "https://garryslist.org/posts/#{@primary_slug}"
+
+    # Create a mock tweet source to link from
+    tweet_source = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/12345",
+      source_type: :tweet,
+      raw_content: "Check out my blog post!",
+      metadata: { tweet_id: "12345", author_username: "garrytan" }
+    )
+
+    # Track original content to ensure we didn't re-crawl
+    original_content = @post_content_source.raw_content
+
+    result = @service.send(:crawl_url, url, tweet_source)
+
+    assert_not_nil result
+    assert_equal @post_content_source.id, result.id
+    assert_equal original_content, result.reload.raw_content, "Should not modify existing ContentSource"
+  end
+
+  test "crawl_url resolves non-primary slug to existing ContentSource" do
+    url = "https://garryslist.org/posts/#{@old_slug}"
+
+    tweet_source = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/67890",
+      source_type: :tweet,
+      raw_content: "Sharing an older link",
+      metadata: { tweet_id: "67890", author_username: "garrytan" }
+    )
+
+    result = @service.send(:crawl_url, url, tweet_source)
+
+    assert_not_nil result
+    assert_equal @post_content_source.id, result.id
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # Integration: Full tweet ingestion with garryslist.org URLs
+  # ─────────────────────────────────────────────────────────────────────────────
+
+  test "ingesting tweet with garryslist.org URL links to existing post ContentSource" do
+    tweet_with_garryslist_url = {
+      "id" => "GL_TEST_1",
+      "text" => "Read my latest post https://garryslist.org/posts/#{@primary_slug}",
+      "author_id" => "11768582",
+      "conversation_id" => "GL_TEST_1",
+      "created_at" => "2026-01-30T12:00:00.000Z",
+      "author" => { "id" => "11768582", "username" => "garrytan", "name" => "Garry Tan" },
+      "entities" => {
+        "urls" => [
+          { "url" => "https://t.co/abc", "expanded_url" => "https://garryslist.org/posts/#{@primary_slug}" }
+        ]
+      }
+    }
+
+    # Create service with mocked thread fetching but real URL handling
+    service = ThreadIngestionService.new(@x_account)
+    service.define_singleton_method(:fetch_thread) { |*| [] }
+    service.define_singleton_method(:process_media) { |*| nil }
+
+    source = service.ingest_tweet_with_context(tweet_with_garryslist_url)
+    bundle = service.created_bundle
+
+    assert_not_nil bundle
+
+    # Check the linked article is our existing ContentSource
+    linked_items = bundle.content_bundle_items.where(role: :linked_article)
+    assert_equal 1, linked_items.count
+    assert_equal @post_content_source.id, linked_items.first.content_source.id
+
+    # Verify no duplicate ContentSource was created
+    garryslist_sources = ContentSource.where("source_url LIKE ?", "%garryslist.org%")
+    assert_equal 1, garryslist_sources.count, "Should not create duplicate ContentSource"
+  end
+
+  test "ingesting tweet with non-primary garryslist.org slug links to existing post" do
+    tweet_with_old_slug = {
+      "id" => "GL_TEST_2",
+      "text" => "Old link still works https://garryslist.org/posts/#{@old_slug}",
+      "author_id" => "11768582",
+      "conversation_id" => "GL_TEST_2",
+      "created_at" => "2026-01-30T12:00:00.000Z",
+      "author" => { "id" => "11768582", "username" => "garrytan", "name" => "Garry Tan" },
+      "entities" => {
+        "urls" => [
+          { "url" => "https://t.co/xyz", "expanded_url" => "https://garryslist.org/posts/#{@old_slug}" }
+        ]
+      }
+    }
+
+    service = ThreadIngestionService.new(@x_account)
+    service.define_singleton_method(:fetch_thread) { |*| [] }
+    service.define_singleton_method(:process_media) { |*| nil }
+
+    service.ingest_tweet_with_context(tweet_with_old_slug)
+    bundle = service.created_bundle
+
+    # The old slug URL should resolve to the same ContentSource
+    linked_items = bundle.content_bundle_items.where(role: :linked_article)
+    assert_equal 1, linked_items.count
+    assert_equal @post_content_source.id, linked_items.first.content_source.id
+
+    # Still only one garryslist ContentSource
+    garryslist_sources = ContentSource.where("source_url LIKE ?", "%garryslist.org%")
+    assert_equal 1, garryslist_sources.count
+  end
+
+  test "TweetLink is created when linking to garryslist.org post" do
+    tweet_with_garryslist_url = {
+      "id" => "GL_TEST_3",
+      "text" => "Another post link https://garryslist.org/posts/#{@primary_slug}",
+      "author_id" => "11768582",
+      "conversation_id" => "GL_TEST_3",
+      "created_at" => "2026-01-30T13:00:00.000Z",
+      "author" => { "id" => "11768582", "username" => "garrytan", "name" => "Garry Tan" },
+      "entities" => {
+        "urls" => [
+          { "url" => "https://t.co/link", "expanded_url" => "https://garryslist.org/posts/#{@primary_slug}" }
+        ]
+      }
+    }
+
+    service = ThreadIngestionService.new(@x_account)
+    service.define_singleton_method(:fetch_thread) { |*| [] }
+    service.define_singleton_method(:process_media) { |*| nil }
+
+    source = service.ingest_tweet_with_context(tweet_with_garryslist_url)
+
+    # Verify TweetLink was created
+    tweet_link = TweetLink.find_by(tweet: source, linked_content: @post_content_source)
+    assert_not_nil tweet_link, "Should create TweetLink between tweet and post ContentSource"
+  end
+end

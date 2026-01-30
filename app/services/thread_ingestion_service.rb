@@ -488,6 +488,47 @@ class ThreadIngestionService
     nil
   end
 
+  # Resolve a garryslist.org post URL to its ContentSource
+  # Handles both primary and non-primary permaslugs
+  def resolve_garryslist_url(url)
+    return nil unless url
+
+    # Parse the URL and check if it's a garryslist.org post
+    uri = URI.parse(url)
+    host = uri.host&.downcase
+    return nil unless host&.include?("garryslist.org")
+
+    # Extract slug from path: /posts/some-slug or /posts/some-slug/
+    path = uri.path
+    return nil unless path =~ %r{^/posts/([^/]+)/?$}
+    slug = $1
+
+    # Look up the post by any permaslug (including non-primary ones)
+    post = Post.find_by_slug(slug)
+    return nil unless post
+
+    # Find the existing ContentSource for this post
+    # BlogPostRagService creates ContentSources with the PRIMARY slug URL
+    primary_slug = post.slug
+    primary_url = "https://garryslist.org/posts/#{primary_slug}"
+    existing_source = ContentSource.find_by_url(primary_url)
+
+    if existing_source
+      log "      [GARRYSLIST] Found existing ContentSource ##{existing_source.id} for Post ##{post.id}"
+      if slug != primary_slug
+        log "      [GARRYSLIST] Resolved non-primary slug '#{slug}' -> '#{primary_slug}'"
+      end
+      return existing_source
+    end
+
+    # No existing ContentSource - this shouldn't happen for published posts
+    # since BlogPostRagService should have created one, but handle gracefully
+    log "      [GARRYSLIST] Post ##{post.id} found but no ContentSource exists"
+    nil
+  rescue URI::InvalidURIError
+    nil
+  end
+
   # ═══════════════════════════════════════════════════════════════════════════
   # URL handling (INLINE during recursion)
   # ═══════════════════════════════════════════════════════════════════════════
@@ -517,6 +558,14 @@ class ThreadIngestionService
   end
 
   def crawl_url(url, tweet_source)
+    # Special handling for garryslist.org blog post URLs
+    # These may use non-primary slugs, so we need to resolve to the actual Post
+    if (garryslist_source = resolve_garryslist_url(url))
+      log "      [URL] GARRYSLIST POST: #{url.truncate(60)}"
+      create_tweet_link(tweet_source, garryslist_source)
+      return garryslist_source
+    end
+
     # Check if we already have this URL
     existing_source = ContentSource.find_by_url(url)
 

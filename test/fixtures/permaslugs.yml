@@ -15,3 +15,9 @@ draft_post_permaslug:
   post: draft_post
   slug: draft-post
   primary: true
+
+# Non-primary slug for testing slug resolution
+published_post_old_permaslug:
+  post: published_post
+  slug: old-published-post-slug
+  primary: false
