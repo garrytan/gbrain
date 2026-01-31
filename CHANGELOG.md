@@ -4,6 +4,22 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.13.2.3] - 2026-01-30
+
+### Added
+- **Skip bundle creation for self-shares**: When Garry tweets a link to an existing garryslist.org post, no new bundle is created (prevents duplicate post generation).
+- **`shares_own_post?` helper**: Detects tweets that link to existing garryslist.org posts.
+- **`garryslist_post_url?` helper**: Validates garryslist.org post URLs against existing posts.
+- **10 new tests**: Comprehensive tests for garryslist.org self-share detection and bundle skipping.
+
+### Changed
+- **AdminBar page reload on completion**: When regeneration/reingest completes:
+  - On show page: reloads the page to display updated content
+  - On edit page: redirects to show page
+- **Deprecated news_crawl job**: Commented out in `recurring.yml` (not currently needed).
+
+---
+
 ## [0.13.2.2] - 2026-01-30
 
 ### Added

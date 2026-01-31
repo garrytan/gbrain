@@ -210,6 +210,14 @@ class ThreadIngestionService
           return source
         end
       elsif !is_reply
+        # Check if tweet is just sharing an existing garryslist.org post
+        if shares_own_post?(tweet_data)
+          log "  Garry's tweet shares existing garryslist.org post: skipping bundle creation"
+          # Still process URLs to create TweetLink, but no bundle
+          ingest_tasks(tweet_data, source, nil, depth)
+          return source
+        end
+
         # Garry's own non-reply tweet → create bundle with this as root
         log "  Garry's original tweet: creating bundle"
         bundle = create_bundle(source, bundle_type: determine_bundle_type(tweet_data))
@@ -486,6 +494,34 @@ class ThreadIngestionService
     end
 
     nil
+  end
+
+  # Check if a tweet is primarily sharing an existing garryslist.org post
+  # Returns true if the tweet contains a garryslist.org URL that resolves to an existing post
+  def shares_own_post?(tweet_data)
+    urls = x_api_service.extract_urls(tweet_data)
+    return false if urls.empty?
+
+    urls.any? { |url| garryslist_post_url?(url) }
+  end
+
+  # Check if a URL is a garryslist.org post URL that resolves to an existing post
+  def garryslist_post_url?(url)
+    return false unless url
+
+    uri = URI.parse(url)
+    host = uri.host&.downcase
+    return false unless host&.include?("garryslist.org")
+
+    # Must be a /posts/ path
+    path = uri.path
+    return false unless path =~ %r{^/posts/([^/]+)/?$}
+    slug = $1
+
+    # Must resolve to an existing post
+    Post.find_by_slug(slug).present?
+  rescue URI::InvalidURIError
+    false
   end
 
   # Resolve a garryslist.org post URL to its ContentSource

@@ -1250,7 +1250,7 @@ class ThreadIngestionServiceGarryslistUrlTest < ActiveSupport::TestCase
   # Integration: Full tweet ingestion with garryslist.org URLs
   # ─────────────────────────────────────────────────────────────────────────────
 
-  test "ingesting tweet with garryslist.org URL links to existing post ContentSource" do
+  test "ingesting tweet with garryslist.org URL skips bundle but creates TweetLink" do
     tweet_with_garryslist_url = {
       "id" => "GL_TEST_1",
       "text" => "Read my latest post https://garryslist.org/posts/#{@primary_slug}",
@@ -1271,21 +1271,23 @@ class ThreadIngestionServiceGarryslistUrlTest < ActiveSupport::TestCase
     service.define_singleton_method(:process_media) { |*| nil }
 
     source = service.ingest_tweet_with_context(tweet_with_garryslist_url)
-    bundle = service.created_bundle
 
-    assert_not_nil bundle
+    # Tweet ContentSource should be created
+    assert_not_nil source
 
-    # Check the linked article is our existing ContentSource
-    linked_items = bundle.content_bundle_items.where(role: :linked_article)
-    assert_equal 1, linked_items.count
-    assert_equal @post_content_source.id, linked_items.first.content_source.id
+    # NO bundle should be created (sharing existing post)
+    assert_nil service.created_bundle, "Should not create bundle for tweet sharing garryslist.org post"
+
+    # TweetLink should still be created
+    tweet_link = TweetLink.find_by(tweet: source, linked_content: @post_content_source)
+    assert_not_nil tweet_link, "Should create TweetLink to existing post"
 
     # Verify no duplicate ContentSource was created
     garryslist_sources = ContentSource.where("source_url LIKE ?", "%garryslist.org%")
     assert_equal 1, garryslist_sources.count, "Should not create duplicate ContentSource"
   end
 
-  test "ingesting tweet with non-primary garryslist.org slug links to existing post" do
+  test "ingesting tweet with non-primary garryslist.org slug creates TweetLink to existing post" do
     tweet_with_old_slug = {
       "id" => "GL_TEST_2",
       "text" => "Old link still works https://garryslist.org/posts/#{@old_slug}",
@@ -1304,13 +1306,14 @@ class ThreadIngestionServiceGarryslistUrlTest < ActiveSupport::TestCase
     service.define_singleton_method(:fetch_thread) { |*| [] }
     service.define_singleton_method(:process_media) { |*| nil }
 
-    service.ingest_tweet_with_context(tweet_with_old_slug)
-    bundle = service.created_bundle
+    source = service.ingest_tweet_with_context(tweet_with_old_slug)
 
-    # The old slug URL should resolve to the same ContentSource
-    linked_items = bundle.content_bundle_items.where(role: :linked_article)
-    assert_equal 1, linked_items.count
-    assert_equal @post_content_source.id, linked_items.first.content_source.id
+    # NO bundle should be created
+    assert_nil service.created_bundle, "Should not create bundle for tweet sharing garryslist.org post"
+
+    # TweetLink should resolve old slug to same ContentSource
+    tweet_link = TweetLink.find_by(tweet: source, linked_content: @post_content_source)
+    assert_not_nil tweet_link, "Should create TweetLink via non-primary slug"
 
     # Still only one garryslist ContentSource
     garryslist_sources = ContentSource.where("source_url LIKE ?", "%garryslist.org%")
@@ -1341,5 +1344,162 @@ class ThreadIngestionServiceGarryslistUrlTest < ActiveSupport::TestCase
     # Verify TweetLink was created
     tweet_link = TweetLink.find_by(tweet: source, linked_content: @post_content_source)
     assert_not_nil tweet_link, "Should create TweetLink between tweet and post ContentSource"
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # shares_own_post? tests - Skip bundle creation for self-shares
+  # ─────────────────────────────────────────────────────────────────────────────
+
+  test "shares_own_post? returns true for tweet with garryslist.org post URL" do
+    tweet_data = {
+      "id" => "TEST_SHARE_1",
+      "text" => "Read my latest post https://garryslist.org/posts/#{@primary_slug}",
+      "entities" => {
+        "urls" => [
+          { "url" => "https://t.co/abc", "expanded_url" => "https://garryslist.org/posts/#{@primary_slug}" }
+        ]
+      }
+    }
+
+    result = @service.send(:shares_own_post?, tweet_data)
+
+    assert result, "Should detect tweet sharing garryslist.org post"
+  end
+
+  test "shares_own_post? returns false for tweet with external URLs only" do
+    tweet_data = {
+      "id" => "TEST_SHARE_2",
+      "text" => "Check out this article https://sfchronicle.com/article",
+      "entities" => {
+        "urls" => [
+          { "url" => "https://t.co/xyz", "expanded_url" => "https://sfchronicle.com/article" }
+        ]
+      }
+    }
+
+    result = @service.send(:shares_own_post?, tweet_data)
+
+    refute result, "Should not detect external URL as self-share"
+  end
+
+  test "shares_own_post? returns false for tweet with no URLs" do
+    tweet_data = {
+      "id" => "TEST_SHARE_3",
+      "text" => "Just a thought for today"
+    }
+
+    result = @service.send(:shares_own_post?, tweet_data)
+
+    refute result, "Should not detect tweet with no URLs as self-share"
+  end
+
+  test "shares_own_post? returns false for garryslist.org non-post URL" do
+    tweet_data = {
+      "id" => "TEST_SHARE_4",
+      "text" => "Visit our homepage https://garryslist.org/about",
+      "entities" => {
+        "urls" => [
+          { "url" => "https://t.co/home", "expanded_url" => "https://garryslist.org/about" }
+        ]
+      }
+    }
+
+    result = @service.send(:shares_own_post?, tweet_data)
+
+    refute result, "Should not detect non-post garryslist.org URL as self-share"
+  end
+
+  test "shares_own_post? returns false for garryslist.org URL with non-existent slug" do
+    tweet_data = {
+      "id" => "TEST_SHARE_5",
+      "text" => "This post doesn't exist https://garryslist.org/posts/fake-slug-not-real",
+      "entities" => {
+        "urls" => [
+          { "url" => "https://t.co/fake", "expanded_url" => "https://garryslist.org/posts/fake-slug-not-real" }
+        ]
+      }
+    }
+
+    result = @service.send(:shares_own_post?, tweet_data)
+
+    refute result, "Should not detect URL to non-existent post as self-share"
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # Integration: Verify no bundle created for self-shares
+  # ─────────────────────────────────────────────────────────────────────────────
+
+  test "ingesting tweet that shares garryslist.org post does NOT create bundle" do
+    tweet_sharing_post = {
+      "id" => "GL_NO_BUNDLE_1",
+      "text" => "Read my latest post on housing! https://garryslist.org/posts/#{@primary_slug}",
+      "author_id" => "11768582",
+      "conversation_id" => "GL_NO_BUNDLE_1",
+      "created_at" => "2026-01-30T14:00:00.000Z",
+      "author" => { "id" => "11768582", "username" => "garrytan", "name" => "Garry Tan" },
+      "entities" => {
+        "urls" => [
+          { "url" => "https://t.co/selfshare", "expanded_url" => "https://garryslist.org/posts/#{@primary_slug}" }
+        ]
+      }
+    }
+
+    service = ThreadIngestionService.new(@x_account)
+    service.define_singleton_method(:fetch_thread) { |*| [] }
+    service.define_singleton_method(:process_media) { |*| nil }
+
+    initial_bundle_count = ContentBundle.count
+
+    source = service.ingest_tweet_with_context(tweet_sharing_post)
+
+    # Tweet ContentSource should be created
+    assert_not_nil source
+    assert_equal "tweet", source.source_type
+
+    # But NO new bundle should be created
+    assert_equal initial_bundle_count, ContentBundle.count, "Should NOT create bundle for tweet sharing existing post"
+
+    # service.created_bundle should be nil
+    assert_nil service.created_bundle, "created_bundle should be nil for self-share tweets"
+
+    # TweetLink should still be created
+    tweet_link = TweetLink.find_by(tweet: source, linked_content: @post_content_source)
+    assert_not_nil tweet_link, "Should still create TweetLink between tweet and existing post"
+  end
+
+  test "ingesting tweet with BOTH garryslist.org and external URL still skips bundle" do
+    tweet_with_mixed_urls = {
+      "id" => "GL_MIXED_URLS",
+      "text" => "My take on this article https://example.com/news - full thoughts at https://garryslist.org/posts/#{@primary_slug}",
+      "author_id" => "11768582",
+      "conversation_id" => "GL_MIXED_URLS",
+      "created_at" => "2026-01-30T15:00:00.000Z",
+      "author" => { "id" => "11768582", "username" => "garrytan", "name" => "Garry Tan" },
+      "entities" => {
+        "urls" => [
+          { "url" => "https://t.co/ext", "expanded_url" => "https://example.com/news" },
+          { "url" => "https://t.co/gl", "expanded_url" => "https://garryslist.org/posts/#{@primary_slug}" }
+        ]
+      }
+    }
+
+    FirecrawlService.stubs(:scrape).returns({
+      "success" => true,
+      "data" => {
+        "markdown" => "External article content",
+        "metadata" => { "title" => "News Article", "ogImage" => nil }
+      }
+    })
+
+    service = ThreadIngestionService.new(@x_account)
+    service.define_singleton_method(:fetch_thread) { |*| [] }
+    service.define_singleton_method(:process_media) { |*| nil }
+
+    initial_bundle_count = ContentBundle.count
+
+    source = service.ingest_tweet_with_context(tweet_with_mixed_urls)
+
+    # No bundle should be created (because garryslist.org link is present)
+    assert_equal initial_bundle_count, ContentBundle.count, "Should NOT create bundle when garryslist.org link is present"
   end
 end

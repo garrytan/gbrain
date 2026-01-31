@@ -20,8 +20,8 @@ production:
     queue: low
     schedule: every hour at minute 0
 
-  # News publication crawl - crawl news sites every 6 hours
-  news_crawl:
-    class: NewsCrawlJob
-    queue: low
-    schedule: every 6 hours at minute 30
+  # DEPRECATED: News publication crawl - disabled, not currently needed
+  # news_crawl:
+  #   class: NewsCrawlJob
+  #   queue: low
+  #   schedule: every 6 hours at minute 30
