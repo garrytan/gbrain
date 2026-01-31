@@ -136,10 +136,32 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_not_nil @new_post.published_at
   end
 
+  test "approve returns turbo_stream that removes row" do
+    patch approve_admin_post_path(@new_post), as: :turbo_stream
+
+    assert_response :success
+    assert_match "turbo-stream", response.body
+    assert_match "remove", response.body
+    assert_match "post_row_#{@new_post.id}", response.body
+    @new_post.reload
+    assert @new_post.published?
+  end
+
   test "reject sets post status to rejected" do
     patch reject_admin_post_path(@new_post)
 
     assert_redirected_to pending_admin_posts_path
+    @new_post.reload
+    assert_equal "rejected", @new_post.status
+  end
+
+  test "reject returns turbo_stream that removes row" do
+    patch reject_admin_post_path(@new_post), as: :turbo_stream
+
+    assert_response :success
+    assert_match "turbo-stream", response.body
+    assert_match "remove", response.body
+    assert_match "post_row_#{@new_post.id}", response.body
     @new_post.reload
     assert_equal "rejected", @new_post.status
   end
@@ -154,12 +176,36 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_equal "archived", @new_post.status
   end
 
+  test "archive returns turbo_stream that removes row" do
+    @new_post.update!(status: "published", published_at: Time.current)
+
+    patch archive_admin_post_path(@new_post), as: :turbo_stream
+
+    assert_response :success
+    assert_match "turbo-stream", response.body
+    assert_match "remove", response.body
+    @new_post.reload
+    assert_equal "archived", @new_post.status
+  end
+
   test "unreject moves rejected post back to draft" do
     @new_post.update!(status: "rejected")
 
     patch unreject_admin_post_path(@new_post)
 
     assert_redirected_to rejected_admin_posts_path
+    @new_post.reload
+    assert_equal "draft", @new_post.status
+  end
+
+  test "unreject returns turbo_stream that removes row" do
+    @new_post.update!(status: "rejected")
+
+    patch unreject_admin_post_path(@new_post), as: :turbo_stream
+
+    assert_response :success
+    assert_match "turbo-stream", response.body
+    assert_match "remove", response.body
     @new_post.reload
     assert_equal "draft", @new_post.status
   end
