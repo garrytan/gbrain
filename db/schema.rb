@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_01_30_191945) do
+ActiveRecord::Schema[8.1].define(version: 2026_01_31_021605) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -516,7 +516,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_30_191945) do
     t.jsonb "pending_content_urls", default: []
     t.datetime "published_at"
     t.jsonb "research_context"
-    t.jsonb "revision_instructions", default: []
+    t.text "revision_instructions"
     t.string "status", default: "draft", null: false
     t.jsonb "structured_content", default: {}, null: false
     t.text "subtitle"
