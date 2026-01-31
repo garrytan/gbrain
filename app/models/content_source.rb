@@ -122,7 +122,8 @@ class ContentSource < ApplicationRecord
   end
 
   # Get video ID for YouTube sources
-  # Falls back to extracting from source_url if metadata is empty
+  # Falls back to extracting from source_url if metadata is empty (handles edge cases
+  # where source was created without metadata, e.g., during URL normalization)
   def youtube_video_id
     return nil unless youtube?
     metadata&.dig("video_id") || YoutubeUrlDetector.extract_video_id(source_url)
@@ -142,7 +143,8 @@ class ContentSource < ApplicationRecord
   end
 
   # Override Chunkable concern - chunk when garrylist_worthy with content.
-  # Blog posts are handled separately by BlogPostRagService.
+  # This includes: tweets, articles, pdf_documents, youtube_videos (all with transcripts/content).
+  # Blog posts are excluded - handled separately by BlogPostRagService.
   def chunkable?
     garrylist_worthy? && raw_content.present? && !blog_post?
   end

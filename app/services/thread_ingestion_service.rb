@@ -734,37 +734,38 @@ class ThreadIngestionService
     linked_source.mark_crawling!
 
     begin
-      article_data = FirecrawlService.scrape(url)
+      # Delegate to UrlContentFetcher for actual fetching (handles redirects to YouTube/PDF)
+      fetcher = UrlContentFetcher.new(url, source: linked_source, verbose: @verbose)
+      fetched_source = fetcher.fetch
 
-      unless article_data[:content].present?
+      unless fetched_source&.raw_content.present?
         log "      [URL] NO CONTENT: #{url.truncate(60)}"
-        linked_source.mark_crawl_error!("No content returned", metadata: HttpErrorMetadata.from_firecrawl(
-          firecrawl_response: { "success" => true, "error" => "Empty content" },
-          request_url: url
-        ))
+        linked_source.mark_crawl_error!("No content returned") unless linked_source.crawl_crawl_error?
         return nil
       end
 
-      # Update with crawled content
-      linked_source.update!(
-        title: article_data[:title],
-        author: article_data[:author],
-        raw_content: article_data[:content],
-        published_at: article_data[:published_at],
-        metadata: linked_source.metadata.merge(article_data[:metadata] || {})
-      )
-      linked_source.mark_crawl_complete!
+      # If UrlContentFetcher created a different source (e.g., redirect to YouTube),
+      # use that instead and clean up our placeholder
+      if fetched_source.id != linked_source.id
+        log "      [URL] REDIRECTED TO: #{fetched_source.source_type} [ContentSource:#{fetched_source.id}]"
+        linked_source.destroy! if linked_source.persisted? && linked_source.raw_content.blank?
+        linked_source = fetched_source
+      end
 
-      log "      [URL] CREATED [ContentSource:#{linked_source.id}]: #{linked_source.title&.truncate(40) || 'untitled'} (#{article_data[:content].length} chars)"
+      log "      [URL] CREATED [ContentSource:#{linked_source.id}]: #{linked_source.title&.truncate(40) || 'untitled'} (#{linked_source.raw_content.length} chars)"
 
-      ContentIngestionService.new(linked_source).ingest
+      # Tweet-specific post-processing (not in UrlContentFetcher)
+      # YouTube sources already have thumbnail processing done
+      unless linked_source.youtube_video?
+        ContentIngestionService.new(linked_source).ingest
 
-      # Download og:image and body images, run OCR
-      ContentMediaProcessor.process(linked_source, verbose: @verbose)
-      linked_source.update!(body_images_processed_at: Time.current)
+        # Download og:image and body images, run OCR
+        ContentMediaProcessor.process(linked_source, verbose: @verbose)
+        linked_source.update!(body_images_processed_at: Time.current)
+      end
 
       create_tweet_link(tweet_source, linked_source)
-      AffinityScoreAgent.new(linked_source).score!
+      AffinityScoreAgent.new(linked_source).score! unless linked_source.youtube_video?
 
       linked_source
     rescue FirecrawlService::Error => e
@@ -787,6 +788,9 @@ class ThreadIngestionService
     end
   end
 
+  # Determine source type for external URLs
+  # All external crawled content should be :article (not :blog_post)
+  # :blog_post is reserved for our own garryslist.org posts synced via BlogPostRagService
   def determine_source_type(url)
     uri = URI.parse(url)
     host = uri.host.to_s.downcase
@@ -797,10 +801,10 @@ class ThreadIngestionService
           host.include?("sfchronicle.com") || host.include?("missionlocal.org")
       :article
     else
-      :blog_post
+      :article  # External URLs default to article, not blog_post
     end
   rescue URI::InvalidURIError
-    :blog_post
+    :article  # Default to article on parse error
   end
 
   # ═══════════════════════════════════════════════════════════════════════════

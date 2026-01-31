@@ -299,4 +299,40 @@ class UrlContentFetcherTest < ActiveSupport::TestCase
     source.reload
     assert_equal "crawl_error", source.crawl_status
   end
+
+  # ============================================
+  # Thumbnail Error Resilience
+  # ============================================
+
+  test "youtube thumbnail failure does not fail the fetch" do
+    YoutubeTranscriptService.any_instance.stubs(:fetch_transcript).returns({
+      success: true,
+      transcript: "Test transcript for thumbnail error test",
+      title: "Test Video",
+      channel: "Test Channel",
+      source: "manual"
+    })
+
+    # Make thumbnail processing fail
+    ContentMediaProcessor.stubs(:process).raises(StandardError.new("thumbnail download failed"))
+
+    # Sentry should capture the exception as warning
+    Sentry.expects(:capture_exception).with(
+      instance_of(StandardError),
+      has_entries(level: :warning)
+    )
+
+    video_id = "thumbfail11"  # 11-char video ID
+    result = UrlContentFetcher.fetch(
+      "https://www.youtube.com/watch?v=#{video_id}",
+      verbose: false
+    )
+
+    # Should still succeed and return the source
+    assert_not_nil result
+    assert_kind_of ContentSource, result
+    assert_equal "crawl_complete", result.crawl_status
+    assert_equal "Test transcript for thumbnail error test", result.raw_content
+    assert_equal video_id, result.youtube_video_id
+  end
 end

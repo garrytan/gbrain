@@ -39,6 +39,7 @@ Tracked tasks and future work for Garry's List.
 - [x] **Quoted tweet media expansion** - FIXED: XPost.retrieve now detects incomplete expansion data and fetches full tweet from API to get media
 - [ ] **Unify ingest/reingest into one idempotent method** - Currently two separate code paths; consider merging into a single idempotent ingestion method that handles both fresh ingest and refresh
 - [ ] **Better error display for failed posts** - Show more context about why generation failed in admin UI
+- [ ] **Full URL processing consolidation** - Move ALL URL processing logic to `UrlContentFetcher`, making `ThreadIngestionService.crawl_url` a thin wrapper that only handles tweet-specific concerns (TweetLink creation, bundle management). Would eliminate duplicate caching/dedup logic and make UrlContentFetcher the single source of truth for URL → ContentSource conversion. See v0.13.4 refactor notes.
 
 ## Pre-Launch (P2)
 

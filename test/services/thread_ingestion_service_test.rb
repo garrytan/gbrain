@@ -629,6 +629,30 @@ class ThreadIngestionServiceTest < ActiveSupport::TestCase
     assert_includes urls, "https://example.com/real"
   end
 
+  # ═══════════════════════════════════════════════════════════════════════════
+  # DETERMINE_SOURCE_TYPE TESTS
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "determine_source_type returns article for unknown domains" do
+    service = ThreadIngestionService.new(@x_account)
+
+    # Unknown domains should be :article, not :blog_post
+    assert_equal :article, service.send(:determine_source_type, "https://randomsite.com/page")
+    assert_equal :article, service.send(:determine_source_type, "https://news.ycombinator.com/item?id=123")
+    assert_equal :article, service.send(:determine_source_type, "https://techcrunch.com/article")
+    assert_equal :article, service.send(:determine_source_type, "https://nytimes.com/article")
+
+    # Known domains still work
+    assert_equal :article, service.send(:determine_source_type, "https://sfstandard.com/article")
+    assert_equal :article, service.send(:determine_source_type, "https://example.substack.com/p/post")
+  end
+
+  test "determine_source_type handles invalid URIs" do
+    service = ThreadIngestionService.new(@x_account)
+    assert_equal :article, service.send(:determine_source_type, "not a valid url at all ::::")
+    assert_equal :article, service.send(:determine_source_type, "://missing-scheme")
+  end
+
   private
 
   def load_fixture(filename)
@@ -980,6 +1004,69 @@ class ThreadIngestionServiceTcoUrlTest < ActiveSupport::TestCase
     # Verify no ContentChunks were created
     youtube_source.reload
     assert youtube_source.content_chunks.empty?, "Failed YouTube source should not have ContentChunks (status=#{youtube_source.crawl_status})"
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # crawl_url delegation to UrlContentFetcher tests
+  # ─────────────────────────────────────────────────────────────────────────────
+
+  test "crawl_url handles redirect to YouTube via UrlContentFetcher" do
+    service = ThreadIngestionService.new(@x_account)
+
+    # Create tweet source to link from
+    tweet_source = ContentSource.create!(
+      source_url: "https://x.com/test/status/redirect_yt_test",
+      source_type: :tweet,
+      raw_content: "Check out this video"
+    )
+
+    # Create a YouTube source that UrlContentFetcher would return
+    unique_video_id = "redir#{SecureRandom.hex(3)}"
+    youtube_source = ContentSource.create!(
+      source_url: "https://www.youtube.com/watch?v=#{unique_video_id}",
+      source_type: :youtube_video,
+      raw_content: "Transcript here",
+      crawl_status: :crawl_complete,
+      metadata: { "video_id" => unique_video_id }
+    )
+
+    # Mock UrlContentFetcher to return the YouTube source
+    UrlContentFetcher.any_instance.stubs(:fetch).returns(youtube_source)
+
+    result = service.send(:crawl_url, "https://example.com/video", tweet_source)
+
+    assert_equal youtube_source.id, result.id
+    assert_equal "youtube_video", result.source_type
+
+    # TweetLink should be created
+    assert TweetLink.exists?(tweet: tweet_source, linked_content: youtube_source),
+      "Should create TweetLink to YouTube source"
+  end
+
+  test "crawl_url skips ContentIngestionService for YouTube sources" do
+    service = ThreadIngestionService.new(@x_account)
+
+    tweet_source = ContentSource.create!(
+      source_url: "https://x.com/test/status/yt_skip_ingest_#{SecureRandom.hex(4)}",
+      source_type: :tweet,
+      raw_content: "Check out this video"
+    )
+
+    unique_video_id = "skip#{SecureRandom.hex(3)}"
+    youtube_source = ContentSource.create!(
+      source_url: "https://www.youtube.com/watch?v=#{unique_video_id}",
+      source_type: :youtube_video,
+      raw_content: "Transcript here",
+      crawl_status: :crawl_complete,
+      metadata: { "video_id" => unique_video_id }
+    )
+
+    UrlContentFetcher.any_instance.stubs(:fetch).returns(youtube_source)
+
+    # ContentIngestionService should NOT be called for YouTube
+    ContentIngestionService.any_instance.expects(:ingest).never
+
+    service.send(:crawl_url, "https://example.com/video", tweet_source)
   end
 
   private

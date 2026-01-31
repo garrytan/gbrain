@@ -4,6 +4,26 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.13.4.1] - 2026-01-31
+
+### Changed
+- **ThreadIngestionService.crawl_url**: Now delegates to `UrlContentFetcher` for all URL fetching, enabling automatic redirect handling to YouTube/PDF content.
+- **determine_source_type**: External URLs now default to `:article` instead of `:blog_post`. `:blog_post` is reserved for garryslist.org posts only.
+
+### Fixed
+- **P1: External URLs incorrectly typed as blog_post**: Unknown domains were being assigned `source_type: :blog_post` instead of `:article`.
+- **P3: YouTube thumbnail failures**: Thumbnail processing errors no longer fail the entire YouTube fetch. Errors are logged to Sentry as warnings.
+
+### Added
+- **Documentation comments**: Added clarifying comments to prevent future re-flagging of intentional patterns:
+  - `YoutubeTranscriptService.fetch_and_store` - legacy ContentMedia flow for rake tasks
+  - `UrlContentFetcher` thumbnail guard - intentional skip on crawl_error
+  - `ContentSource.youtube_video_id` fallback - handles edge case metadata
+  - `ContentSource.chunkable?` - includes YouTube with transcripts
+- **Technical debt TODO**: Added future URL processing consolidation task to TODOS.md
+
+---
+
 ## [0.13.4.0] - 2026-01-31
 
 ### Changed

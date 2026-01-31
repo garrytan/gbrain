@@ -143,11 +143,24 @@ class UrlContentFetcher
       end
     end
 
-    # Process thumbnail (download, OCR, describe)
+    # Only process thumbnail if transcript succeeded - the guard condition
+    # intentionally skips thumbnail processing when crawl_status is :crawl_error
     if youtube_source.crawl_status == "crawl_complete"
-      indent do
-        log "[UrlContentFetcher].fetch_youtube - processing thumbnail..."
-        ContentMediaProcessor.process(youtube_source, verbose: @verbose)
+      begin
+        indent do
+          log "[UrlContentFetcher].fetch_youtube - processing thumbnail..."
+          ContentMediaProcessor.process(youtube_source, verbose: @verbose)
+        end
+      rescue => e
+        # Thumbnail is non-critical - log warning but don't fail the fetch
+        indent do
+          log "[UrlContentFetcher].fetch_youtube - thumbnail processing failed: #{e.message}"
+        end
+        Sentry.capture_exception(e, level: :warning, extra: {
+          source_id: youtube_source.id,
+          video_id: video_id,
+          stage: "thumbnail_processing"
+        })
       end
     end
 

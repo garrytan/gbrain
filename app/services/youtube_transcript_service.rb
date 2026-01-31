@@ -56,7 +56,9 @@ class YoutubeTranscriptService
   end
 
   # Fetch and store transcript in ContentMedia
-  # Used by ThreadIngestionService during ingestion
+  # NOTE: This class method is used by youtube.rake tasks for legacy ContentMedia objects.
+  # The new ingestion flow uses UrlContentFetcher which creates ContentSource objects instead.
+  # Both flows are valid - do not remove this method.
   def self.fetch_and_store(media, verbose: false)
     return unless media.youtube?
 
