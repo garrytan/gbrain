@@ -145,6 +145,18 @@ class ThreadIngestionServiceTest < ActiveSupport::TestCase
     assert linked_articles.count >= 1, "Should have linked article from quoted tweet URL"
   end
 
+  test "quote tweet creates bundle ready for evaluation (worthiness_evaluated_at is nil)" do
+    tweet = load_fixture("quote_tweet_with_url.json")
+    service = create_service_with_mocks
+
+    service.ingest_tweet_with_context(tweet)
+    bundle = service.created_bundle
+
+    assert_not_nil bundle, "Should create bundle for quote tweet"
+    assert_nil bundle.worthiness_evaluated_at, "Bundle should be unevaluated (ready for x:evaluate_all)"
+    assert_nil bundle.post_worthy, "Bundle post_worthy should be nil until evaluated"
+  end
+
   test "nested quote tweets are processed recursively" do
     # Quote of a quote scenario
     outer_tweet = {
@@ -212,6 +224,18 @@ class ThreadIngestionServiceTest < ActiveSupport::TestCase
     assert_not_nil source
     assert_equal "garrytan", source.metadata["author_username"]
     refute bundle.content_sources.include?(source), "Garry's repost should not be in bundle"
+  end
+
+  test "repost creates bundle ready for evaluation (worthiness_evaluated_at is nil)" do
+    tweet = load_fixture("repost_simple.json")
+    service = create_service_with_mocks
+
+    service.ingest_tweet_with_context(tweet)
+    bundle = service.created_bundle
+
+    assert_not_nil bundle, "Should create bundle for repost"
+    assert_nil bundle.worthiness_evaluated_at, "Bundle should be unevaluated (ready for x:evaluate_all)"
+    assert_nil bundle.post_worthy, "Bundle post_worthy should be nil until evaluated"
   end
 
   test "repost of mid-thread reply fetches whole thread for context" do
@@ -906,6 +930,23 @@ class ThreadIngestionServiceRealApiTest < ActiveSupport::TestCase
     assert_includes root.raw_content, "Smart thoughts on the FDE model"
   end
 
+  test "real repost: creates bundle ready for evaluation workflow" do
+    tweet = load_real_fixture("real_repost.json")
+    service = create_service_with_mocks
+
+    service.ingest_tweet_with_context(tweet)
+    bundle = service.created_bundle
+
+    # Bundle should be unevaluated and ready for x:evaluate_all
+    assert_not_nil bundle
+    assert_nil bundle.worthiness_evaluated_at, "Bundle should be unevaluated initially"
+    assert_nil bundle.post_worthy, "post_worthy should be nil until evaluated"
+
+    # Bundle should have content (not incomplete)
+    assert bundle.content_bundle_items.count >= 1, "Bundle should have content items"
+    assert_not_nil bundle.root_content_source, "Bundle should have root source"
+  end
+
   # ─────────────────────────────────────────────────────────────────────────────
   # REAL QUOTE TWEET TEST
   # ─────────────────────────────────────────────────────────────────────────────
@@ -949,6 +990,24 @@ class ThreadIngestionServiceRealApiTest < ActiveSupport::TestCase
 
     # Verify content is preserved
     assert_includes quoted_source.raw_content, "i love this section of the new @ycombinator landing page"
+  end
+
+  test "real quote tweet: creates bundle ready for evaluation workflow" do
+    tweet = load_real_fixture("real_quote_tweet.json")
+    service = create_service_with_mocks
+
+    service.ingest_tweet_with_context(tweet)
+    bundle = service.created_bundle
+
+    # Bundle should be unevaluated and ready for x:evaluate_all
+    assert_not_nil bundle
+    assert_nil bundle.worthiness_evaluated_at, "Bundle should be unevaluated initially"
+    assert_nil bundle.post_worthy, "post_worthy should be nil until evaluated"
+
+    # Bundle should have proper structure for evaluation
+    assert_equal "quote_thread", bundle.bundle_type
+    assert bundle.content_bundle_items.count >= 2, "Should have root + quoted content"
+    assert_not_nil bundle.root_content_source, "Bundle should have root source"
   end
 
   # ─────────────────────────────────────────────────────────────────────────────

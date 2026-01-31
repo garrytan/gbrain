@@ -1,0 +1,221 @@
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Fraunces:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600&display=swap');
+
+  .admin-panel {
+    --bridge: #B04A32;
+    --bridge-dark: #8A3A28;
+    --fog: #E2DFDA;
+    --fog-dark: #C9C5C0;
+    --water: #9E9A94;
+    --earth-dark: #2F2C27;
+    --earth-mid: #4A4840;
+    --hills: #7A7570;
+    background: var(--fog);
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--earth-mid);
+  }
+  .admin-panel h1, .admin-panel h2, .admin-panel h3 {
+    font-family: 'Fraunces', Georgia, serif;
+    color: var(--earth-dark);
+  }
+  .admin-panel .card {
+    background: white;
+    border: 1px solid var(--fog-dark);
+    border-radius: 6px;
+    overflow: hidden;
+  }
+  .admin-panel .text-primary { color: var(--earth-dark); }
+  .admin-panel .text-muted { color: var(--hills); }
+  .admin-panel .text-light { color: var(--water); }
+  .admin-panel .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 500;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .admin-panel .btn-secondary { background: var(--fog); color: var(--earth-mid); border-color: var(--fog-dark); }
+  .admin-panel .btn-secondary:hover { background: var(--fog-dark); }
+  .admin-panel .btn-primary { background: var(--bridge); color: white; border-color: var(--bridge); }
+  .admin-panel .btn-primary:hover { background: var(--bridge-dark); }
+  .admin-panel .badge {
+    display: inline-block;
+    padding: 3px 8px;
+    font-size: 11px;
+    font-weight: 500;
+    border-radius: 3px;
+  }
+  .admin-panel .badge-success { background: #E8F5E9; color: #2E7D32; }
+  .admin-panel .badge-warning { background: #FFF3E0; color: #E65100; }
+  .admin-panel .badge-danger { background: #FFEBEE; color: #C62828; }
+  .admin-panel .badge-info { background: #E3F2FD; color: #1565C0; }
+  .admin-panel .badge-purple { background: #F3E5F5; color: #7B1FA2; }
+  .admin-panel .badge-neutral { background: var(--fog); color: var(--earth-mid); }
+  .admin-panel a.link { color: var(--bridge); }
+  .admin-panel a.link:hover { color: var(--bridge-dark); }
+  .bundle-item {
+    border-left: 3px solid var(--fog-dark);
+    padding-left: 16px;
+    margin-bottom: 16px;
+  }
+  .bundle-item.root { border-left-color: var(--bridge); }
+  .bundle-item.quoted { border-left-color: #7B1FA2; }
+  .bundle-item.thread_item { border-left-color: #1565C0; }
+  .bundle-item.linked_article { border-left-color: #2E7D32; }
+  .bundle-item.reposted { border-left-color: #E65100; }
+</style>
+
+<div class="admin-panel min-h-screen p-6">
+  <%# Header %>
+  <div class="flex justify-between items-center mb-4">
+    <div>
+      <div class="flex items-center gap-3">
+        <%= link_to "Content Bundles", admin_content_bundles_path, class: "text-muted hover:text-earth-dark" %>
+        <span class="text-muted">/</span>
+        <h1 class="text-xl font-semibold">Bundle #<%= @bundle.id %></h1>
+      </div>
+      <div class="flex items-center gap-2 mt-2">
+        <span class="badge badge-info"><%= @bundle.bundle_type.titleize %></span>
+        <% if @bundle.post_worthy == true %>
+          <span class="badge badge-success">Worthy</span>
+        <% elsif @bundle.post_worthy == false %>
+          <span class="badge badge-danger">Not Worthy</span>
+        <% else %>
+          <span class="badge badge-warning">Unevaluated</span>
+        <% end %>
+        <% if @bundle.completeness_bundle_complete? %>
+          <span class="badge badge-success">Complete</span>
+        <% elsif @bundle.completeness_incomplete? %>
+          <span class="badge badge-danger">Incomplete</span>
+        <% end %>
+      </div>
+    </div>
+    <div class="flex gap-2">
+      <% if @bundle.post %>
+        <%= link_to "View Post", post_path(@bundle.post), class: "btn btn-secondary", target: "_blank" %>
+        <%= link_to "Edit Post", edit_admin_post_path(@bundle.post), class: "btn btn-primary" %>
+      <% end %>
+    </div>
+  </div>
+
+  <%# Bundle Info Card %>
+  <div class="card p-4 mb-6">
+    <div class="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
+      <div>
+        <div class="text-muted text-xs uppercase tracking-wide mb-1">Created</div>
+        <div><%= @bundle.created_at.strftime("%b %d, %Y %H:%M") %></div>
+      </div>
+      <div>
+        <div class="text-muted text-xs uppercase tracking-wide mb-1">Items</div>
+        <div><%= @bundle.content_bundle_items.size %></div>
+      </div>
+      <% if @bundle.post %>
+        <div>
+          <div class="text-muted text-xs uppercase tracking-wide mb-1">Post Status</div>
+          <div><span class="badge badge-<%= @bundle.post.published? ? 'success' : 'warning' %>"><%= @bundle.post.status.titleize %></span></div>
+        </div>
+      <% end %>
+      <% if @bundle.root_content_source %>
+        <div>
+          <div class="text-muted text-xs uppercase tracking-wide mb-1">Root Source</div>
+          <div><%= link_to @bundle.root_content_source.source_type.titleize, admin_content_source_path(@bundle.root_content_source), class: "link" %></div>
+        </div>
+      <% end %>
+    </div>
+
+    <% if @bundle.completeness_incomplete? && @bundle.incomplete_issues.any? %>
+      <div class="mt-4 p-3 bg-red-50 rounded text-sm">
+        <div class="font-medium text-red-800 mb-2">Incomplete Reasons:</div>
+        <ul class="list-disc list-inside text-red-700 text-xs space-y-1">
+          <% @bundle.incomplete_issues.each do |issue| %>
+            <li><%= issue %></li>
+          <% end %>
+        </ul>
+      </div>
+    <% end %>
+  </div>
+
+  <%# Bundle Items %>
+  <h2 class="text-lg font-semibold mb-4">Bundle Items (<%= @bundle.content_bundle_items.size %>)</h2>
+
+  <div class="space-y-4">
+    <% @bundle.content_bundle_items.each do |item| %>
+      <% source = item.content_source %>
+      <div class="card p-4 bundle-item <%= item.role %>">
+        <div class="flex items-start justify-between gap-4">
+          <div class="flex-1 min-w-0">
+            <%# Header %>
+            <div class="flex items-center gap-2 mb-2">
+              <span class="badge badge-<%= item.role == 'root' ? 'purple' : 'neutral' %>">
+                <%= item.role.titleize %>
+              </span>
+              <span class="badge badge-info"><%= source.source_type.titleize %></span>
+              <span class="text-xs text-muted">#<%= item.position %></span>
+            </div>
+
+            <%# Title %>
+            <% if source.title.present? %>
+              <h3 class="font-medium text-primary mb-1"><%= source.title %></h3>
+            <% end %>
+
+            <%# Content preview %>
+            <% if source.raw_content.present? %>
+              <div class="text-sm text-muted mb-2 whitespace-pre-wrap">
+                <%= truncate(source.raw_content, length: 500) %>
+              </div>
+            <% end %>
+
+            <%# Metadata %>
+            <div class="flex flex-wrap items-center gap-3 text-xs text-light">
+              <% if source.metadata&.dig("author_name") %>
+                <span>By <%= source.metadata["author_name"] %></span>
+              <% end %>
+              <% if source.metadata&.dig("author_username") %>
+                <span>@<%= source.metadata["author_username"] %></span>
+              <% end %>
+              <% if source.published_at %>
+                <span><%= source.published_at.strftime("%b %d, %Y") %></span>
+              <% end %>
+              <%= link_to "Source", source.source_url, class: "link", target: "_blank" %>
+              <%= link_to "Admin", admin_content_source_path(source), class: "link" %>
+            </div>
+
+            <%# Media %>
+            <% if source.content_media.any? %>
+              <div class="mt-3 flex flex-wrap gap-2">
+                <% source.content_media.each do |media| %>
+                  <% if media.file.attached? && media.media_type&.start_with?("image") %>
+                    <%= image_tag media.file, class: "h-16 w-auto rounded border border-fog-dark object-cover" %>
+                  <% elsif media.media_type&.start_with?("video") %>
+                    <div class="h-16 w-24 rounded border border-fog-dark bg-gray-100 flex items-center justify-center text-xs text-muted">
+                      Video
+                    </div>
+                  <% end %>
+                <% end %>
+              </div>
+            <% end %>
+          </div>
+        </div>
+      </div>
+    <% end %>
+  </div>
+
+  <%# Formatted Context %>
+  <% if @bundle.formatted_context.present? %>
+    <details class="mt-6">
+      <summary class="cursor-pointer text-sm font-medium text-muted hover:text-earth-dark">
+        View Formatted AI Context
+      </summary>
+      <div class="mt-2 card p-4">
+        <pre class="text-xs whitespace-pre-wrap overflow-x-auto"><%= @bundle.formatted_context %></pre>
+      </div>
+    </details>
+  <% end %>
+</div>

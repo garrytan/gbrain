@@ -4,6 +4,17 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.13.2.4] - 2026-01-30
+
+### Added
+- **`x:evaluate_all` rake task**: Evaluates ALL unevaluated bundles (including reposts and quote tweets from other accounts) and generates posts for worthy content.
+- **Evaluation workflow tests**: 4 new tests verifying bundles from reposts/quote tweets are properly set up for evaluation (worthiness_evaluated_at is nil).
+
+### Fixed
+- **Content bundles show page**: Fixed `source.content` → `source.raw_content` to properly display content preview.
+
+---
+
 ## [0.13.2.3] - 2026-01-30
 
 ### Added

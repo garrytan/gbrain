@@ -810,6 +810,49 @@ namespace :x do
     end
   end
 
+  desc "Evaluate ALL unevaluated bundles (reposts, quotes, etc) and generate posts"
+  task :evaluate_all => :environment do
+    include GracefulShutdown
+    define_method(:kill_file_name) { "evaluate_all" }
+
+    log_file = Rails.root.join("log", "x_evaluate_all.log")
+    file = File.open(log_file, "w")
+    file.sync = true
+
+    original_stdout = $stdout
+    $stdout = Class.new do
+      def initialize(file, original)
+        @file = file
+        @original = original
+      end
+      def write(str)
+        @file.write(str)
+        @original.write(str)
+      end
+      def flush
+        @file.flush
+        @original.flush
+      end
+    end.new(file, original_stdout)
+
+    at_exit { $stdout = original_stdout; file.close }
+
+    log = ->(msg) { puts "[#{Time.current.strftime('%H:%M:%S')}] #{msg}" }
+
+    log.call "Log file: #{log_file}"
+    log.call "Evaluating ALL unevaluated bundles (including reposts/quotes)"
+    log.call kill_file_instructions
+
+    # Get ALL unevaluated bundles, not just garrytan's
+    bundles = ContentBundle
+      .where(worthiness_evaluated_at: nil)
+      .order(created_at: :desc)
+
+    generate_posts_from_bundles(bundles: bundles, stage_name: "Evaluate All", log: log)
+
+    cleanup_kill_file
+  end
+
   desc "Re-evaluate worthiness for bundles before DATE (no post generation)"
   task :reeval_worthiness, [:before_date] => :environment do |_task, args|
     before_date = args[:before_date] ? Date.parse(args[:before_date]) : Date.new(2026, 1, 1)
