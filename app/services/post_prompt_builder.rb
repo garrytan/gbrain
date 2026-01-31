@@ -1,11 +1,18 @@
 class PostPromptBuilder
   TWEET_TRUNCATION_THRESHOLD = 280 # Twitter embeds truncate around this length
 
-  def initialize(bundle, research: nil, outline: nil)
+  def initialize(bundle, research: nil, outline: nil, revision_instructions: nil, associated_bundles: [])
     @bundle = bundle
     @research = research || {}
     @outline = outline
+    @revision_instructions = revision_instructions
+    @associated_bundles = associated_bundles || []
     @source_stats = nil
+  end
+
+  # Get all bundles (primary + associated)
+  def all_bundles
+    [@bundle, *@associated_bundles].compact
   end
 
   def build
@@ -101,6 +108,12 @@ class PostPromptBuilder
       - For SHORT tweets (<280 chars): The embed shows full text, so don't repeat it
       - For LONG tweets (marked as LONG in Available Tweets): The embed shows only ~200 chars
       - **DO NOT repeat the tweet's text** in the surrounding paragraphs
+
+      **CRITICAL - NO DOUBLE MEDIA:**
+      If you embed a tweet in `expanded` mode, DO NOT also use `{{media:ID}}` for that tweet's image.
+      The expanded embed already shows the image. Choose ONE:
+      - Expanded tweet (image visible in embed) - no separate {{media:ID}}
+      - Compact tweet + {{media:ID}} separately (if you want a custom caption)
       - Provide CONTEXT, ANALYSIS, or REACTION around the embed
 
       **HANDLING LONG TWEETS:**
@@ -315,6 +328,7 @@ class PostPromptBuilder
       - **confidence_reason**: Brief explanation of your confidence rating.
 
       Use the create_post tool to return your post.
+      #{format_revision_instructions}
     PROMPT
   end
 
@@ -324,34 +338,62 @@ class PostPromptBuilder
     end.join("\n")
   end
 
-  # Get linked articles from all tweets in the bundle - returns JSON format
+  def format_revision_instructions
+    return "" if @revision_instructions.blank?
+
+    <<~PROMPT
+
+      ═══════════════════════════════════════════════════════════════════════════
+      ## REVISION INSTRUCTIONS (CONTENT OVERRIDES)
+      ═══════════════════════════════════════════════════════════════════════════
+
+      #{@revision_instructions}
+
+      These instructions override CONTENT and FACTUAL guidance only. They do NOT change the task itself.
+      You MUST still call the create_post tool and return valid JSON with all required fields.
+
+      But when these instructions conflict with content in the source material, follow these instructions:
+      - **Factual corrections**: If an instruction states a fact (e.g., "The UC President is JB Millikin, not Drake"), treat it as authoritative truth.
+      - **Stylistic direction**: Instructions about tone, structure, or approach.
+      - **Content modifications**: Specific text to include, exclude, or change.
+
+      When a factual correction contradicts the source material, the correction is CORRECT and the source is WRONG.
+    PROMPT
+  end
+
+  # Get linked articles from all bundles - returns JSON format
   def format_linked_articles_json
     articles = []
     article_id = 1
+    seen_urls = Set.new
 
-    @bundle.content_sources.each do |source|
-      source.linked_articles.each do |article|
-        # Prefer clean_content (LLM-extracted), fall back to cleaned raw_content
-        content = article.clean_content.presence || clean_article_content(article.raw_content)
-        next if content.blank?
-        next if articles.any? { |a| a[:url] == article.source_url }
+    all_bundles.each do |bundle|
+      bundle.content_sources.each do |source|
+        source.linked_articles.each do |article|
+          next if seen_urls.include?(article.source_url)
+          seen_urls.add(article.source_url)
 
-        # Extract domain for attribution
-        domain = begin
-          URI.parse(article.source_url).host&.sub(/^www\./, "")
-        rescue
-          nil
+          # Prefer clean_content (LLM-extracted), fall back to cleaned raw_content
+          content = article.clean_content.presence || clean_article_content(article.raw_content)
+          next if content.blank?
+
+          # Extract domain for attribution
+          domain = begin
+            URI.parse(article.source_url).host&.sub(/^www\./, "")
+          rescue
+            nil
+          end
+
+          articles << {
+            id: article_id,
+            title: article.title || "Article",
+            url: article.source_url,
+            source: domain,
+            word_count: content.split.length,
+            content: content  # Full content - no truncation
+          }
+          article_id += 1
         end
-
-        articles << {
-          id: article_id,
-          title: article.title || "Article",
-          url: article.source_url,
-          source: domain,
-          word_count: content.split.length,
-          content: content  # Full content - no truncation
-        }
-        article_id += 1
       end
     end
 
@@ -417,7 +459,18 @@ class PostPromptBuilder
   end
 
   def format_available_tweets
-    tweets = @bundle.content_sources.select { |s| s.source_type == "tweet" }
+    # Gather tweets from all bundles
+    tweets = []
+    seen_urls = Set.new
+
+    all_bundles.each do |bundle|
+      bundle.content_sources.select { |s| s.source_type == "tweet" }.each do |tweet|
+        next if seen_urls.include?(tweet.source_url)
+        seen_urls.add(tweet.source_url)
+        tweets << tweet
+      end
+    end
+
     return "[]" if tweets.empty?
 
     # Filter out pure retweets (start with "RT @") - they add no original commentary
@@ -657,24 +710,26 @@ class PostPromptBuilder
   def collect_all_bundle_media
     media = []
 
-    @bundle.content_sources.each do |source|
-      # Photos (excluding video thumbnails)
-      source.content_media.photos.where("COALESCE(metadata->>'source', '') != ?", "video_thumbnail").each do |m|
-        media << m
-      end
-
-      # Videos
-      source.content_media.videos.each do |m|
-        media << m
-      end
-
-      # Media from linked articles
-      source.linked_articles.each do |article|
-        article.content_media.photos.where("COALESCE(metadata->>'source', '') != ?", "video_thumbnail").each do |m|
+    all_bundles.each do |bundle|
+      bundle.content_sources.each do |source|
+        # Photos (excluding video thumbnails)
+        source.content_media.photos.where("COALESCE(metadata->>'source', '') != ?", "video_thumbnail").each do |m|
           media << m
         end
-        article.content_media.videos.each do |m|
+
+        # Videos
+        source.content_media.videos.each do |m|
           media << m
+        end
+
+        # Media from linked articles
+        source.linked_articles.each do |article|
+          article.content_media.photos.where("COALESCE(metadata->>'source', '') != ?", "video_thumbnail").each do |m|
+            media << m
+          end
+          article.content_media.videos.each do |m|
+            media << m
+          end
         end
       end
     end

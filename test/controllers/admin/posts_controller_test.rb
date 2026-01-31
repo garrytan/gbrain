@@ -545,6 +545,79 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
   end
 
   # ─────────────────────────────────────────────────────────
+  # Revision Instructions tests
+  # ─────────────────────────────────────────────────────────
+
+  test "save_revision stores revision instructions as plain text" do
+    patch save_revision_admin_post_path(@new_post), params: {
+      revision_instructions: "Fix the author name\nhttps://x.com/garrytan/status/123\nMake tone measured"
+    }
+
+    assert_response :redirect
+    @new_post.reload
+
+    assert_equal "Fix the author name\nhttps://x.com/garrytan/status/123\nMake tone measured", @new_post.revision_instructions
+  end
+
+  test "save_revision can clear instructions" do
+    @new_post.update!(revision_instructions: "Some old instructions")
+
+    patch save_revision_admin_post_path(@new_post), params: {
+      revision_instructions: ""
+    }
+
+    @new_post.reload
+    assert_equal "", @new_post.revision_instructions
+  end
+
+  test "save_revision preserves existing instructions when updated" do
+    @new_post.update!(revision_instructions: "Original instruction")
+
+    patch save_revision_admin_post_path(@new_post), params: {
+      revision_instructions: "Original instruction\nNew instruction added"
+    }
+
+    @new_post.reload
+    assert_equal "Original instruction\nNew instruction added", @new_post.revision_instructions
+  end
+
+  test "extract_urls_from_instructions extracts URLs from text" do
+    @new_post.update!(revision_instructions: "Fix this https://x.com/garrytan/status/123 and check https://example.com/article")
+
+    urls = @new_post.extract_urls_from_instructions
+
+    assert_equal 2, urls.length
+    assert_includes urls, "https://x.com/garrytan/status/123"
+    assert_includes urls, "https://example.com/article"
+  end
+
+  test "regenerate saves revision instructions before enqueueing job" do
+    post_with_bundle = create_post_with_bundle("Regen With Instructions", generation_status: "generated")
+
+    assert_enqueued_with(job: PostRegenerationJob) do
+      post regenerate_admin_post_path(post_with_bundle), params: {
+        revision_instructions: "New instructions for regen"
+      }
+    end
+
+    post_with_bundle.reload
+    assert_equal "New instructions for regen", post_with_bundle.revision_instructions
+  end
+
+  test "reingest saves revision instructions before enqueueing job" do
+    post_with_bundle = create_post_with_bundle("Reingest With Instructions", generation_status: "generated")
+
+    assert_enqueued_with(job: PostReingestJob) do
+      post reingest_admin_post_path(post_with_bundle), params: {
+        revision_instructions: "New instructions for reingest"
+      }
+    end
+
+    post_with_bundle.reload
+    assert_equal "New instructions for reingest", post_with_bundle.revision_instructions
+  end
+
+  # ─────────────────────────────────────────────────────────
   # Access control tests
   # ─────────────────────────────────────────────────────────
 

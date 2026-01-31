@@ -11,11 +11,22 @@ module PostGenerationCore
     bundle_id = @bundle.id
     post_id = @post&.id
 
+    # Get revision instructions and associated bundles from post (for regeneration)
+    revision_instructions = @post&.revision_instructions.presence
+    associated_bundles = @post&.associated_bundles.to_a || []
+
+    if revision_instructions.present?
+      log_info "Found revision instructions (#{revision_instructions.length} chars)"
+    end
+    if associated_bundles.any?
+      log_info "Found #{associated_bundles.length} associated bundles"
+    end
+
     # ─────────────────────────────────────────────────────────────
     # PHASE 1: RESEARCH + PLANNING (Agentic, includes optional outline)
     # ─────────────────────────────────────────────────────────────
     log_info "Phase 1: Research + Planning for bundle #{bundle_id}" + (post_id ? " (post #{post_id})" : "")
-    research_service = PostResearchService.new(@bundle, llm: @llm)
+    research_service = PostResearchService.new(@bundle, llm: @llm, post: @post, associated_bundles: associated_bundles)
     research = research_service.research!
 
     # Log research results
@@ -27,8 +38,10 @@ module PostGenerationCore
 
     # Outline comes from research phase (REQUIRED - all posts need planning)
     outline = research[:outline]
+    # Ensure outline has symbol keys (may have string keys if from JSON parsing)
+    outline = outline.deep_symbolize_keys if outline.is_a?(Hash)
     if outline
-      sections = outline[:sections]&.map { |s| s[:header] }&.join(", ") || "none"
+      sections = outline[:sections]&.map { |s| s.is_a?(Hash) ? (s[:header] || s["header"]) : nil }&.compact&.join(", ") || "none"
       featured = outline[:featured_media_id] ? "media ID #{outline[:featured_media_id]}" : "none"
       tweet_embeds = outline[:tweet_embeds]&.length || 0
       log_info "Outline: #{outline[:sections]&.length || 0} sections (#{sections}), featured: #{featured}, #{tweet_embeds} tweet embeds planned"
@@ -40,7 +53,13 @@ module PostGenerationCore
     # PHASE 2: WRITE (Single call with structured tool)
     # ─────────────────────────────────────────────────────────────
     log_info "Phase 2: Write for bundle #{bundle_id}"
-    generation_prompt = PostPromptBuilder.new(@bundle, research: research, outline: outline).build
+    generation_prompt = PostPromptBuilder.new(
+      @bundle,
+      research: research,
+      outline: outline,
+      revision_instructions: revision_instructions,
+      associated_bundles: associated_bundles
+    ).build
     log_info "Prompt built (#{generation_prompt.length} chars)"
 
     structured, raw_response = generate_with_tool_use(generation_prompt)

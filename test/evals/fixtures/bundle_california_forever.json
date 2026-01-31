@@ -1,0 +1,1190 @@
+{
+  "bundle": {
+    "id": 135,
+    "bundle_type": "thread",
+    "feed_eligible": true,
+    "post_worthy": null
+  },
+  "content_sources": [
+    {
+      "role": "root",
+      "source_type": "tweet",
+      "source_url": "https://x.com/jansramek/status/2013994444681593140",
+      "raw_content": "1/ For 250 years, America has been forged by partnerships of American business and labor. 🇺🇸\n\nToday, business and labor have come together in the largest construction labor agreement in history to build the next great American city, and call on California to break ground in 2026. https://t.co/7UDICSyWQC",
+      "title": "Tweet by @jansramek",
+      "author": "Jan Sramek 🇺🇲 🌁 ⛰️",
+      "conversation_id": "2013994444681593140",
+      "thread_position": 1,
+      "metadata": {
+        "tweet_id": "2013994444681593140",
+        "author_id": "607238967",
+        "author_bio": "Founder & CEO, @CAForever. Raised $1bn+ to build a new city on 100+ square miles an hour north of SF/SV. For those who believe California's best days are ahead.",
+        "tweet_type": "original",
+        "author_name": "Jan Sramek 🇺🇲 🌁 ⛰️",
+        "refreshed_at": "2026-01-26T19:42:33Z",
+        "public_metrics": {
+          "like_count": 1548,
+          "quote_count": 75,
+          "reply_count": 157,
+          "retweet_count": 157,
+          "bookmark_count": 355,
+          "impression_count": 4608941
+        },
+        "author_username": "jansramek",
+        "author_followers": 14239
+      }
+    },
+    {
+      "role": "thread_context",
+      "source_type": "tweet",
+      "source_url": "https://x.com/jansramek/status/2014011869749534846",
+      "raw_content": "@wackawacka23 Thank you!",
+      "title": "Tweet by @jansramek",
+      "author": "Jan Sramek 🇺🇲 🌁 ⛰️",
+      "conversation_id": "2013994444681593140",
+      "thread_position": 1,
+      "metadata": {
+        "tweet_id": "2014011869749534846",
+        "author_id": "607238967",
+        "author_bio": "Founder & CEO, @CAForever. Raised $1bn+ to build a new city on 100+ square miles an hour north of SF/SV. For those who believe California's best days are ahead.",
+        "tweet_type": "reply",
+        "author_name": "Jan Sramek 🇺🇲 🌁 ⛰️",
+        "public_metrics": {
+          "like_count": 3,
+          "quote_count": 0,
+          "reply_count": 1,
+          "retweet_count": 0,
+          "bookmark_count": 0,
+          "impression_count": 1045
+        },
+        "author_username": "jansramek",
+        "author_followers": 14242,
+        "referenced_tweets": [
+          {
+            "id": "2014011539854942276",
+            "type": "replied_to"
+          }
+        ],
+        "in_reply_to_user_id": "20114276"
+      }
+    },
+    {
+      "role": "thread_context",
+      "source_type": "tweet",
+      "source_url": "https://x.com/jansramek/status/2014011944911462724",
+      "raw_content": "@spacenvazion Challenged accepted!",
+      "title": "Tweet by @jansramek",
+      "author": "Jan Sramek 🇺🇲 🌁 ⛰️",
+      "conversation_id": "2013994444681593140",
+      "thread_position": 2,
+      "metadata": {
+        "tweet_id": "2014011944911462724",
+        "author_id": "607238967",
+        "author_bio": "Founder & CEO, @CAForever. Raised $1bn+ to build a new city on 100+ square miles an hour north of SF/SV. For those who believe California's best days are ahead.",
+        "tweet_type": "reply",
+        "author_name": "Jan Sramek 🇺🇲 🌁 ⛰️",
+        "public_metrics": {
+          "like_count": 12,
+          "quote_count": 0,
+          "reply_count": 1,
+          "retweet_count": 0,
+          "bookmark_count": 0,
+          "impression_count": 812
+        },
+        "author_username": "jansramek",
+        "author_followers": 14242,
+        "referenced_tweets": [
+          {
+            "id": "2014010979114246516",
+            "type": "replied_to"
+          }
+        ],
+        "in_reply_to_user_id": "1559524491075665920"
+      }
+    },
+    {
+      "role": "thread_context",
+      "source_type": "tweet",
+      "source_url": "https://x.com/jansramek/status/2014027728496828513",
+      "raw_content": "@TheOmniZaddy We're really focused on enabling homeownership, so not doing anything different in that regard. Goal is to sell homes in fee simple to the next generation of Californians!",
+      "title": "Tweet by @jansramek",
+      "author": "Jan Sramek 🇺🇲 🌁 ⛰️",
+      "conversation_id": "2013994444681593140",
+      "thread_position": 3,
+      "metadata": {
+        "tweet_id": "2014027728496828513",
+        "author_id": "607238967",
+        "author_bio": "Founder & CEO, @CAForever. Raised $1bn+ to build a new city on 100+ square miles an hour north of SF/SV. For those who believe California's best days are ahead.",
+        "tweet_type": "reply",
+        "author_name": "Jan Sramek 🇺🇲 🌁 ⛰️",
+        "public_metrics": {
+          "like_count": 5,
+          "quote_count": 0,
+          "reply_count": 1,
+          "retweet_count": 0,
+          "bookmark_count": 0,
+          "impression_count": 357
+        },
+        "author_username": "jansramek",
+        "author_followers": 14242,
+        "referenced_tweets": [
+          {
+            "id": "2014026860032577961",
+            "type": "replied_to"
+          }
+        ],
+        "in_reply_to_user_id": "1258525855644626946"
+      }
+    },
+    {
+      "role": "thread_context",
+      "source_type": "tweet",
+      "source_url": "https://x.com/jansramek/status/2014029183052140723",
+      "raw_content": "@BillCrosby Hopefully by having California break new ground once again!",
+      "title": "Tweet by @jansramek",
+      "author": "Jan Sramek 🇺🇲 🌁 ⛰️",
+      "conversation_id": "2013994444681593140",
+      "thread_position": 4,
+      "metadata": {
+        "tweet_id": "2014029183052140723",
+        "author_id": "607238967",
+        "author_bio": "Founder & CEO, @CAForever. Raised $1bn+ to build a new city on 100+ square miles an hour north of SF/SV. For those who believe California's best days are ahead.",
+        "tweet_type": "reply",
+        "author_name": "Jan Sramek 🇺🇲 🌁 ⛰️",
+        "public_metrics": {
+          "like_count": 2,
+          "quote_count": 0,
+          "reply_count": 1,
+          "retweet_count": 0,
+          "bookmark_count": 0,
+          "impression_count": 1246
+        },
+        "author_username": "jansramek",
+        "author_followers": 14242,
+        "referenced_tweets": [
+          {
+            "id": "2014028812523077825",
+            "type": "replied_to"
+          }
+        ],
+        "in_reply_to_user_id": "15433037"
+      }
+    },
+    {
+      "role": "thread_context",
+      "source_type": "tweet",
+      "source_url": "https://x.com/jansramek/status/2014036778420736405",
+      "raw_content": "@lonnieg Thank you! Like the best of 🇺🇸.",
+      "title": "Tweet by @jansramek",
+      "author": "Jan Sramek 🇺🇲 🌁 ⛰️",
+      "conversation_id": "2013994444681593140",
+      "thread_position": 5,
+      "metadata": {
+        "tweet_id": "2014036778420736405",
+        "author_id": "607238967",
+        "author_bio": "Founder & CEO, @CAForever. Raised $1bn+ to build a new city on 100+ square miles an hour north of SF/SV. For those who believe California's best days are ahead.",
+        "tweet_type": "reply",
+        "author_name": "Jan Sramek 🇺🇲 🌁 ⛰️",
+        "public_metrics": {
+          "like_count": 1,
+          "quote_count": 0,
+          "reply_count": 0,
+          "retweet_count": 0,
+          "bookmark_count": 0,
+          "impression_count": 619
+        },
+        "author_username": "jansramek",
+        "author_followers": 14242,
+        "referenced_tweets": [
+          {
+            "id": "2014035414693150728",
+            "type": "replied_to"
+          }
+        ],
+        "in_reply_to_user_id": "15814417"
+      }
+    },
+    {
+      "role": "thread_context",
+      "source_type": "tweet",
+      "source_url": "https://x.com/jansramek/status/2014036954803818643",
+      "raw_content": "@TheOmniZaddy Yes. Build a lot more homes. States that build have more affordable housing, across America. We just need to build more.",
+      "title": "Tweet by @jansramek",
+      "author": "Jan Sramek 🇺🇲 🌁 ⛰️",
+      "conversation_id": "2013994444681593140",
+      "thread_position": 6,
+      "metadata": {
+        "tweet_id": "2014036954803818643",
+        "author_id": "607238967",
+        "author_bio": "Founder & CEO, @CAForever. Raised $1bn+ to build a new city on 100+ square miles an hour north of SF/SV. For those who believe California's best days are ahead.",
+        "tweet_type": "reply",
+        "author_name": "Jan Sramek 🇺🇲 🌁 ⛰️",
+        "public_metrics": {
+          "like_count": 4,
+          "quote_count": 0,
+          "reply_count": 1,
+          "retweet_count": 0,
+          "bookmark_count": 0,
+          "impression_count": 106
+        },
+        "author_username": "jansramek",
+        "author_followers": 14242,
+        "referenced_tweets": [
+          {
+            "id": "2014033250121838897",
+            "type": "replied_to"
+          }
+        ],
+        "in_reply_to_user_id": "1258525855644626946"
+      }
+    },
+    {
+      "role": "thread_context",
+      "source_type": "tweet",
+      "source_url": "https://x.com/jansramek/status/2014037252587004046",
+      "raw_content": "@evenbev That's the great thing about America - people who are inspired by this and want to come will, and those who aren't don't have to!",
+      "title": "Tweet by @jansramek",
+      "author": "Jan Sramek 🇺🇲 🌁 ⛰️",
+      "conversation_id": "2013994444681593140",
+      "thread_position": 7,
+      "metadata": {
+        "tweet_id": "2014037252587004046",
+        "author_id": "607238967",
+        "author_bio": "Founder & CEO, @CAForever. Raised $1bn+ to build a new city on 100+ square miles an hour north of SF/SV. For those who believe California's best days are ahead.",
+        "tweet_type": "reply",
+        "author_name": "Jan Sramek 🇺🇲 🌁 ⛰️",
+        "public_metrics": {
+          "like_count": 8,
+          "quote_count": 0,
+          "reply_count": 3,
+          "retweet_count": 0,
+          "bookmark_count": 0,
+          "impression_count": 383
+        },
+        "author_username": "jansramek",
+        "author_followers": 14242,
+        "referenced_tweets": [
+          {
+            "id": "2014032766384443894",
+            "type": "replied_to"
+          }
+        ],
+        "in_reply_to_user_id": "594683722"
+      }
+    },
+    {
+      "role": "thread_context",
+      "source_type": "tweet",
+      "source_url": "https://x.com/jansramek/status/2014043382918815947",
+      "raw_content": "@TheOmniZaddy We can't solve all problems with land use in California generally, but our approach is pretty simple – we bought nearly 70,000 acres (2.5x SF), so there is plenty of land to build on for everyone who wants to come!",
+      "title": "Tweet by @jansramek",
+      "author": "Jan Sramek 🇺🇲 🌁 ⛰️",
+      "conversation_id": "2013994444681593140",
+      "thread_position": 8,
+      "metadata": {
+        "tweet_id": "2014043382918815947",
+        "author_id": "607238967",
+        "author_bio": "Founder & CEO, @CAForever. Raised $1bn+ to build a new city on 100+ square miles an hour north of SF/SV. For those who believe California's best days are ahead.",
+        "tweet_type": "reply",
+        "author_name": "Jan Sramek 🇺🇲 🌁 ⛰️",
+        "public_metrics": {
+          "like_count": 3,
+          "quote_count": 0,
+          "reply_count": 1,
+          "retweet_count": 0,
+          "bookmark_count": 0,
+          "impression_count": 88
+        },
+        "author_username": "jansramek",
+        "author_followers": 14242,
+        "referenced_tweets": [
+          {
+            "id": "2014037899096858714",
+            "type": "replied_to"
+          }
+        ],
+        "in_reply_to_user_id": "1258525855644626946"
+      }
+    },
+    {
+      "role": "thread_context",
+      "source_type": "tweet",
+      "source_url": "https://x.com/jansramek/status/2014049580682453092",
+      "raw_content": "@DanBiancoNYC @BayAreaCouncil @CAForever Except $215 billion includes not just homes but also Solano Foundry, America’s largest advanced manufacturing park, and Solano Shipyard, its largest shipyard, and offices, and retail, and hotels, and public buildings, etc, etc, so your math is 100% wrong…",
+      "title": "Tweet by @jansramek",
+      "author": "Jan Sramek 🇺🇲 🌁 ⛰️",
+      "conversation_id": "2013994444681593140",
+      "thread_position": 1,
+      "metadata": {
+        "tweet_id": "2014049580682453092",
+        "author_id": "607238967",
+        "author_bio": "Founder & CEO, @CAForever. Raised $1bn+ to build a new city on 100+ square miles an hour north of SF/SV. For those who believe California's best days are ahead.",
+        "tweet_type": "reply",
+        "author_name": "Jan Sramek 🇺🇲 🌁 ⛰️",
+        "public_metrics": {
+          "like_count": 1,
+          "quote_count": 0,
+          "reply_count": 0,
+          "retweet_count": 0,
+          "bookmark_count": 0,
+          "impression_count": 36
+        },
+        "author_username": "jansramek",
+        "author_followers": 14242,
+        "referenced_tweets": [
+          {
+            "id": "2014047223848317198",
+            "type": "replied_to"
+          }
+        ],
+        "in_reply_to_user_id": "30291916"
+      }
+    },
+    {
+      "role": "thread_context",
+      "source_type": "tweet",
+      "source_url": "https://x.com/jansramek/status/2014054179300581589",
+      "raw_content": "@nadirabid @UrbanCourtyard 100%.",
+      "title": "Tweet by @jansramek",
+      "author": "Jan Sramek 🇺🇲 🌁 ⛰️",
+      "conversation_id": "2013994444681593140",
+      "thread_position": 2,
+      "metadata": {
+        "tweet_id": "2014054179300581589",
+        "author_id": "607238967",
+        "author_bio": "Founder & CEO, @CAForever. Raised $1bn+ to build a new city on 100+ square miles an hour north of SF/SV. For those who believe California's best days are ahead.",
+        "tweet_type": "reply",
+        "author_name": "Jan Sramek 🇺🇲 🌁 ⛰️",
+        "public_metrics": {
+          "like_count": 2,
+          "quote_count": 0,
+          "reply_count": 0,
+          "retweet_count": 0,
+          "bookmark_count": 0,
+          "impression_count": 360
+        },
+        "author_username": "jansramek",
+        "author_followers": 14242,
+        "referenced_tweets": [
+          {
+            "id": "2014051101037797432",
+            "type": "replied_to"
+          }
+        ],
+        "in_reply_to_user_id": "265044937"
+      }
+    },
+    {
+      "role": "linked_article",
+      "source_type": "blog_post",
+      "source_url": "https://californiaforever.com/breakgroundnow",
+      "raw_content": "Announcing the largest construction labor agreement in history [Details here](https://californiaforever.com/california-forever-napa-solano-building-trades-council-and-northern-california-carpenters-union-sign-largest-construction-labor-agreement-in-history/).\n\n\n- [Home](https://californiaforever.com/)\n- [Foundry](https://californiaforever.com/foundry/)\n- [Shipyard](https://californiaforever.com/shipyard/)\n- [Living](https://californiaforever.com/living/)\n- [About](https://californiaforever.com/about/)\n\n[Join the call to break ground](https://californiaforever.com/breakgroundnow/)\n\n# California, let’s build the next great American city\n\n[Sign now](https://californiaforever.com/breakgroundnow/#pledge-form)\n\n![Golden Gate Bridge Construction](https://californiaforever.com/wp-content/uploads/2025/12/golden-gate-bridge-construction.jpg)\n\n1932 \\| SAN FRANCISCO\n\n![World War 2 Freedom Forge](https://californiaforever.com/wp-content/uploads/2025/12/world-war-2-freedom-forge.jpg)\n\n1942 \\| RICHMOND\n\n![The Space Race](https://californiaforever.com/wp-content/uploads/2025/12/the-space-race.jpg)\n\n1969 \\| THE MOON\n\nFor over a century, California has been more than a state. We’ve been a promise.\n\nA symbol. A dare – to dream big, and to build even bigger. From the shipyards of the Bay Area to the studios of Hollywood, from rockets in the Mojave to microchips in Silicon Valley, from the Golden Gate Bridge to the University of California.\n\nCalifornia dreamed.\n\nCalifornia designed.\n\nCalifornia built.\n\nRising on 100 square miles in Solano County, halfway between Silicon Valley and Sacramento, the city will include America’s largest advanced manufacturing park, its largest shipyard, and the first walkable city built in a century.\n\nOver the next four decades, this historic $215 billion private investment will create 530,000 new jobs, 170,000 new homes, and more than $16 billion in annual local, state, and federal tax revenues.\n\nThe land is ready.\n\nThe plans are ready.\n\nThe workers are ready.\n\nAll we need is permission to get to work.\n\n**This is our moment, California. Tell our government to say yes.**\n\nThere is no better time to break ground on the next great American city than 2026, our nation’s 250th anniversary. To all the builders, makers, employers, future residents, engineers, dreamers, and everyone else who wants our state to build again.\n\n##### Come join us.\n\n![Golden Gate Bridge Construction](https://californiaforever.com/wp-content/uploads/2025/12/golden-gate-bridge-construction.jpg)\n\n1932 \\| SAN FRANCISCO\n\n![World War 2 Freedom Forge](https://californiaforever.com/wp-content/uploads/2025/12/world-war-2-freedom-forge.jpg)\n\n1942 \\| RICHMOND\n\n![The Space Race](https://californiaforever.com/wp-content/uploads/2025/12/the-space-race.jpg)\n\n1969 \\| THE MOON\n\n![Painted Ladies Bw](https://californiaforever.com/wp-content/uploads/2026/01/painted-ladies-bw.jpg)\n\n1990 \\| SAN FRANCISCO\n\n## Join the call to break ground\n\nAn open call to action to California electeds to break ground in 2026.\n\n1,149Signatories\n\nShare\n\n[Share on Facebook](https://www.facebook.com/sharer/sharer.php?u=https%3A%2F%2Fcaliforniaforever.com%2Fbreakgroundnow%2F)[Share on X](https://twitter.com/intent/tweet?url=https%3A%2F%2Fcaliforniaforever.com%2Fbreakgroundnow%2F&text=I+just+signed+the+pledge+to+support+California+Forever+and+break+ground+in+2026%21)[Share on LinkedIn](https://www.linkedin.com/shareArticle?mini=true&url=https%3A%2F%2Fcaliforniaforever.com%2Fbreakgroundnow%2F&title=Join+the+call+to+break+ground+-+California+Forever)\n\nX/Twitter\n\nThis field is for validation purposes and should be left unchanged.\n\nFirst Name(Required)\n\nLast Name(Required)\n\nEmail(Required)\n\nOrganization\n\nPosition\n\nZip Code\n\nSubmissions are reviewed before being added to the public list.\n\n## Signatories\n\n#### Robert Hertzberg\n\n\"For generations, California was known as the place that built bigger, better, faster than anywhere...\"\"For generations, California was known as the place that built bigger, better, faster than anywhere else – and with it, lifted millions of Americans into the middle class. It’s time to go back to that heritage.\"\n\nmore\n\nFormer Speaker of the California Assembly and Majority Leader of the California Senate, and co-author of the Cortese-Knox-Hertzberg Act that governs city formations and expansions in California\n\n#### Jay Bradshaw\n\nExecutive Officer\n\nNor Cal Carpenters Union\n\n#### Danny Bernardini\n\n\"This isn’t just a construction project; it’s a multi-generational promise to the working families of...\"\"This isn’t just a construction project; it’s a multi-generational promise to the working families of Solano County. With this partnership, we are ensuring that the men and women of the building trades have decades of stable, high-paying work right here in their own backyard.\"\n\nmore\n\nBusiness Manager\n\nNapa-Solano Building and Construction Trades Council\n\n#### Alain Bertaud\n\n\"Many plans for new cities are utopian fantasies. This one is real, and ready to...\"\"Many plans for new cities are utopian fantasies. This one is real, and ready to build. It will provide affordable, high-quality housing in a walkable environment and a large number of diverse new jobs in an area with high demand. Why wait?\"\n\nmore\n\nUrbanist, former Principal Planner at the World Bank\n\n#### Dolores Huerta\n\nLabor and Civil Rights Leader\n\n#### Bill Dodd\n\n\"I’m incredibly excited by the amazing progress California Forever has made in how they have...\"\"I’m incredibly excited by the amazing progress California Forever has made in how they have partnered with Solano County, Suisun City, and the entire community, and their plans to create good jobs in manufacturing and a residential area that offers great quality of life at attainable prices for workers. Restoring our region’s shipbuilding legacy underscores the unique promise the project offers.\n\nThe agreement with the California Building Trades Council and the Northern California Carpenters Union is simply historic in its scale and the opportunities it creates.\"\n\nmore\n\nFormer State Senator\n\nCalifornia, District 3 (including Solano County)\n\n#### Dan Dunmoyer\n\n\"The only way California can build more housing for more Californians is for its government,...\"\"The only way California can build more housing for more Californians is for its government, state and local, to remove the self-imposed impediments to building. We call on government to be part of the solution and no longer the reason why we have a housing policy crisis.\"\n\nmore\n\nPresident and CEO\n\nCalifornia Building Industry Association (CBIA)\n\n#### Jermaine Dowdell\n\n\"As a carpenter living right here in Fairfield, this project is personal. It means, Carpenters...\"\"As a carpenter living right here in Fairfield, this project is personal. It means, Carpenters like me can put their skills to work building the future of our community instead of driving hours away every morning. This is more than just a paycheck; it’s the pride of knowing that local union carpenter hands helped build the homes and neighborhoods where my neighbors will live and grow.\n\nLet's get to work.\"\n\nmore\n\nLocal Carpenter Union Representative, and Fairfield Resident\n\nNor Cal Carpenters Union\n\n#### Alicia Mijares\n\n\"This project represents an investment in opportunity—creating well-paid, stable careers in the trades for people...\"\"This project represents an investment in opportunity—creating well-paid, stable careers in the trades for people across our community. It means more local workers can build a solid middle-class life without having to drive hours away to earn a living wage, and it provides the kind of long-term, steady work that sustains families and communities. It’s a chance to change the trajectory of Fairfield, of Solano County, and of California, and I’m proud to be part of it.\"\n\nmore\n\nBusiness Representative\n\nSheet Metal Workers Local 104 (Fairfield)\n\n#### Lance Hastings\n\n\"Manufacturing is critical to California’s economy from start to finish and throughout the entire value...\"\"Manufacturing is critical to California’s economy from start to finish and throughout the entire value chain. California Forever captures that sentiment and will ensure the state’s economic leadership position well into the future.\"\n\nmore\n\nPresident/CEO\n\nCalifornia Manufacturers & Technology Association\n\n#### Ruth Forney\n\n\"This is our time in 2026. We need to utilize our skilled union brothers and...\"\"This is our time in 2026. We need to utilize our skilled union brothers and sisters. This also helps the communities they live and work in. Let's Go!\"\n\nmore\n\nFormer Solano County Supervisor\n\nSudie M Smith Foundation\n\n#### Terry Curtola\n\n\"California Forever’s plan is the Best thing to happen to Solano County since Marine World-...\"\"California Forever’s plan is the Best thing to happen to Solano County since Marine World- Africa USA came to Vallejo in 1984 , I can’t believe people in my native county are opposed to it 🤷‍♂️ Terry Curtola ( former Mayor of Vallejo 1978-1988)\"\n\nmore\n\nFormer Mayor ( 1978 - 1988 )\n\nCity of Vallejo\n\n#### Anecia Frias\n\nPresident\n\nFilipino Community Of Solano County Inc.\n\n#### Rozzana Verder-Aliga\n\nFormer Vice Mayor\n\nCity of Vallejo\n\n#### Anna Eaton\n\n\"I support efforts that expand opportunities and choices for the next generation. This initiative creates...\"\"I support efforts that expand opportunities and choices for the next generation. This initiative creates immediate career pathways within the growing trades industry while enabling individuals to remain local and strengthen their community.\"\n\nmore\n\nCEO\n\nThe Vacaville Neighborhood Boys & Girls Club\n\n#### Bobby Winston\n\n\"I cheer on the California Forever Plan for creating well-paid, union careers and reviving vocational...\"\"I cheer on the California Forever Plan for creating well-paid, union careers and reviving vocational education.\"\n\nmore\n\nCo-Founder\n\nWorking Waterfront Coalition, Mare Island\n\n#### Bill Whitney\n\n\"As a former Building Trades Executive, I am happy to support the California Forever project...\"\"As a former Building Trades Executive, I am happy to support the California Forever project and the thousands of jobs it will provide to working men and women.\"\n\nmore\n\nFormer Benicia City Councilmember, Retired Building Trades Executive\n\n#### Cynthia Murray\n\n\"The North Bay economy needs to stop lagging behind the rest of the Bay Area...\"\"The North Bay economy needs to stop lagging behind the rest of the Bay Area and this project will create good paying jobs that will give our region the boost it needs.\"\n\nmore\n\nFormer CEO, North Bay Leadership Council and Marin County Supervisor\n\n#### Pippin Dew\n\n\"This is a bold, forward-looking vision that speaks directly to California’s legacy as a place...\"\"This is a bold, forward-looking vision that speaks directly to California’s legacy as a place that builds, innovates, and leads. At a moment when Solano County and our state need jobs, housing, and long-term economic stability, this proposal offers scale, ambition, and opportunity. Thoughtful planning and collaboration can help ensure this moment truly benefits workers, families, and future generations.\"\n\nmore\n\nChair of the Public Policy Forum and State Director for C.A.R.\n\n#### Ana Petero\n\n\"Our school districts have and continue to educate, train, and prepare a diverse workforce who...\"\"Our school districts have and continue to educate, train, and prepare a diverse workforce who are ready to catapult Solano County into a prosperous, thriving future with progressive partners like California Forever.\"\n\nmore\n\nFormer Fairfield-Suisun Unified School District Governing Board President, Trustee, Area 6\n\n#### Julian Canete\n\nPresident & CEO\n\nCalifornia Hispanic Chambers of Commerce\n\n#### Solano Hispanic Chamber of Commerce\n\nSolano County\n\n#### Mike Ghilotti\n\n\"California Forever is a generational investment in union-built infrastructure and long-term economic growth for Solano...\"\"California Forever is a generational investment in union-built infrastructure and long-term economic growth for Solano County and California. Ghilotti Bros., Inc. supports projects that strengthen communities through safe, high-quality heavy civil construction.\"\n\nmore\n\nChief Executive Officer\n\nGhilotti Bros., Inc.\n\n#### Nancy Rogers\n\nCEO/President\n\nNorth Bay Black Chamber of Commerce\n\n#### Bill T. Dutra\n\nExecutive Chairman\n\nThe Dutra Group\n\n#### Avi Eliahu\n\n#### Ronav Raval\n\n#### Thomas Zoeller\n\n\"I would love to see the pioneering spirit back alive in California. Let's do something...\"\"I would love to see the pioneering spirit back alive in California. Let's do something together no one else can.\"\n\nmore\n\n#### Rich Lamphere\n\nCEO\n\nTL Pacific, LLC\n\n#### Aaron Kulkarni\n\n#### Andrew Reeves\n\n\"We desperately need to get back to building in California. This project represents the best...\"\"We desperately need to get back to building in California. This project represents the best possible opportunity for bringing new housing, new jobs, and new prosperity to our state at a time when our local government seems desperate to push business and growth out.\"\n\nmore\n\n#### Melvin Cowan\n\n#### Steve Moore\n\n\"People need places to live. People need jobs. We need more smart development. How can...\"\"People need places to live.\nPeople need jobs.\nWe need more smart development.\nHow can we say no to development when our children, grandchildren and beyond will have no place to live unless we say YES.\"\n\nmore\n\nOwner\n\n#### Collin Vine\n\n#### William Sarraf\n\n#### William Sarraf\n\n#### dean rotondo\n\njourneyman (retired)\n\nSheetmetal local #104\n\n#### Thomas edwards\n\n\"As a union sheet metal worker for 25 years quality has always been and always...\"\"As a union sheet metal worker for 25 years quality has always been and always will be job 1 we will always build the best product at the best price . We guarantee our work.\"\n\nmore\n\nRetired\n\nThomas edwards\n\n#### Mike ORiley\n\nSmw104\n\n#### Sohil Sathe\n\n#### joseph lostrie\n\njourneyman\n\nlocal 104 sheet metal workers\n\n#### Lorna Wilson\n\nFamily member\n\nSheet Metal Workers' Local 104\n\n#### Cassidy Rodriguez\n\nApprentice\n\nSheet Metal Workers Local 104\n\n#### Dave Bassett\n\nForeman\n\nSMW 104\n\n#### David Durinick\n\nApprentice\n\nSheet metal workers 104\n\n#### Frank Talavera\n\nApprentice\n\nSmw104\n\n#### Rahul Reddy\n\n\"I want our state to lead the nation again in building great new places for...\"\"I want our state to lead the nation again in building great new places for Americans to live\"\n\nmore\n\n#### Aastha Jha\n\n#### Aaron Eliahu\n\n#### Justin Prescott\n\n\"To have work for local 104 sheet metal for as many years as possible!\"\n\nSheet metal worker\n\nLocal 104 hvac/sheet metal\n\n#### Tom Bashor\n\nRetired\n\nSheet metal workers union\n\n#### Daniel Eliahu\n\n#### Kyle Thomas\n\n#### Hemant Uchil\n\n#### Jerry Vachaparambil\n\nSpecialist\n\nILARNG\n\n#### Raymond Arechiga\n\nRetired\n\nSMW LOCAL 104\n\n#### Deborah McGuire\n\n#### Paul McGuire\n\n#### Dave Maquinalez\n\nJourneyman\n\nBoneso Plumbing and Mechanical\n\n#### Ryan Cox\n\nCo-Founder\n\nThe Independent\n\nShow more Loading...\n\n[**Napa-Solano Building Trades and NorCal Carpenters join our call with a historic labor agreement**](https://vimeo.com/1156732084?fl=pl&fe=sh)\n\nNotifications",
+      "title": "Break ground now on the next great American city",
+      "author": "Grain & Mortar - https://grainandmortar.com",
+      "conversation_id": null,
+      "thread_position": null,
+      "metadata": {
+        "url": "https://californiaforever.com/breakgroundnow/",
+        "title": "Break ground now on the next great American city",
+        "author": "Grain & Mortar - https://grainandmortar.com",
+        "og:url": "https://californiaforever.com/breakgroundnow/",
+        "robots": "index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1",
+        "favicon": "https://californiaforever.com/wp-content/uploads/2025/12/cropped-CF-Avitar-32x32.png",
+        "og:type": "article",
+        "language": "en-US",
+        "og:image": "https://californiaforever.com/wp-content/uploads/2026/01/break-ground-now-share.jpg",
+        "og:title": "Break ground now on the next great American city",
+        "viewport": "width=device-width, initial-scale=1.0",
+        "cached_at": "2026-01-25T08:56:53.701Z",
+        "generator": "WordPress 6.9",
+        "og:locale": "en_US",
+        "scrape_id": "019bfae0-006d-73fd-acd9-e3a5a8567a25",
+        "proxy_used": "basic",
+        "source_url": "https://californiaforever.com/breakgroundnow",
+        "cache_state": "hit",
+        "crawled_via": "recursive_ingestion",
+        "description": "The land is ready. The plans are ready. The workers are ready. All we need is permission to get to work. This is our moment, California. Tell our government to say yes. Join the call to break ground in 2026.",
+        "status_code": 200,
+        "content_type": "text/html; charset=UTF-8",
+        "credits_used": 1,
+        "og:site_name": "California Forever",
+        "twitter:card": "summary_large_image",
+        "twitter:site": "@CAForever",
+        "modified_time": "2026-01-24T06:20:18+00:00",
+        "og:image:type": "image/jpeg",
+        "twitter:data1": "3 minutes",
+        "twitter:image": "https://californiaforever.com/wp-content/uploads/2026/01/break-ground-now-share-x.jpg",
+        "twitter:title": "Break ground now on the next great American city",
+        "og:description": "The land is ready. The plans are ready. The workers are ready. All we need is permission to get to work. This is our moment, California. Tell our government to say yes. Join the call to break ground in 2026.",
+        "og:image:width": "1200",
+        "twitter:label1": "Est. reading time",
+        "og:image:height": "630",
+        "article:publisher": "https://www.facebook.com/californiaforever/",
+        "linked_from_tweet": 337,
+        "concurrency_limited": false,
+        "twitter:description": "The land is ready. The plans are ready. The workers are ready. All we need is permission to get to work. This is our moment, California. Tell our government to say yes. Join the call to break ground in 2026.",
+        "article:modified_time": "2026-01-24T06:20:18+00:00",
+        "msapplication-tile_image": "https://californiaforever.com/wp-content/uploads/2025/12/cropped-CF-Avitar-270x270.png"
+      }
+    },
+    {
+      "role": "thread_context",
+      "source_type": "tweet",
+      "source_url": "https://x.com/jansramek/status/2014067436774105252",
+      "raw_content": "@farazamiruddin Let's make it sooner! Sign here and get all of your friends to do the same: https://t.co/flfNCZWxgC",
+      "title": "Tweet by @jansramek",
+      "author": "Jan Sramek 🇺🇲 🌁 ⛰️",
+      "conversation_id": "2013994444681593140",
+      "thread_position": 3,
+      "metadata": {
+        "tweet_id": "2014067436774105252",
+        "author_id": "607238967",
+        "author_bio": "Founder & CEO, @CAForever. Raised $1bn+ to build a new city on 100+ square miles an hour north of SF/SV. For those who believe California's best days are ahead.",
+        "tweet_type": "reply",
+        "author_name": "Jan Sramek 🇺🇲 🌁 ⛰️",
+        "public_metrics": {
+          "like_count": 4,
+          "quote_count": 0,
+          "reply_count": 0,
+          "retweet_count": 0,
+          "bookmark_count": 1,
+          "impression_count": 828
+        },
+        "author_username": "jansramek",
+        "author_followers": 14242,
+        "referenced_tweets": [
+          {
+            "id": "2014063034910618111",
+            "type": "replied_to"
+          }
+        ],
+        "in_reply_to_user_id": "3160121316"
+      }
+    },
+    {
+      "role": "thread_context",
+      "source_type": "tweet",
+      "source_url": "https://x.com/jansramek/status/2014076417114247459",
+      "raw_content": "@stephwakefield_ Thank you ❤️",
+      "title": "Tweet by @jansramek",
+      "author": "Jan Sramek 🇺🇲 🌁 ⛰️",
+      "conversation_id": "2013994444681593140",
+      "thread_position": 4,
+      "metadata": {
+        "tweet_id": "2014076417114247459",
+        "author_id": "607238967",
+        "author_bio": "Founder & CEO, @CAForever. Raised $1bn+ to build a new city on 100+ square miles an hour north of SF/SV. For those who believe California's best days are ahead.",
+        "tweet_type": "reply",
+        "author_name": "Jan Sramek 🇺🇲 🌁 ⛰️",
+        "public_metrics": {
+          "like_count": 2,
+          "quote_count": 0,
+          "reply_count": 0,
+          "retweet_count": 0,
+          "bookmark_count": 0,
+          "impression_count": 1107
+        },
+        "author_username": "jansramek",
+        "author_followers": 14242,
+        "referenced_tweets": [
+          {
+            "id": "2014076057838645518",
+            "type": "replied_to"
+          }
+        ],
+        "in_reply_to_user_id": "15876774"
+      }
+    },
+    {
+      "role": "thread_context",
+      "source_type": "tweet",
+      "source_url": "https://x.com/jansramek/status/2014090358464901475",
+      "raw_content": "@ChrisCallais1 It’s changing fast! Just look at the people who have signed the open letter calling to break ground in 2026: https://t.co/D8l80yMTB3",
+      "title": "Tweet by @jansramek",
+      "author": "Jan Sramek 🇺🇲 🌁 ⛰️",
+      "conversation_id": "2013994444681593140",
+      "thread_position": 5,
+      "metadata": {
+        "tweet_id": "2014090358464901475",
+        "author_id": "607238967",
+        "author_bio": "Founder & CEO, @CAForever. Raised $1bn+ to build a new city on 100+ square miles an hour north of SF/SV. For those who believe California's best days are ahead.",
+        "tweet_type": "reply",
+        "author_name": "Jan Sramek 🇺🇲 🌁 ⛰️",
+        "public_metrics": {
+          "like_count": 0,
+          "quote_count": 0,
+          "reply_count": 3,
+          "retweet_count": 0,
+          "bookmark_count": 0,
+          "impression_count": 273
+        },
+        "author_username": "jansramek",
+        "author_followers": 14242,
+        "referenced_tweets": [
+          {
+            "id": "2014088357932843033",
+            "type": "replied_to"
+          }
+        ],
+        "in_reply_to_user_id": "1410426635346530306"
+      }
+    },
+    {
+      "role": "thread_context",
+      "source_type": "tweet",
+      "source_url": "https://x.com/jansramek/status/2014090467848466444",
+      "raw_content": "@dickclucas Thank you!",
+      "title": "Tweet by @jansramek",
+      "author": "Jan Sramek 🇺🇲 🌁 ⛰️",
+      "conversation_id": "2013994444681593140",
+      "thread_position": 6,
+      "metadata": {
+        "tweet_id": "2014090467848466444",
+        "author_id": "607238967",
+        "author_bio": "Founder & CEO, @CAForever. Raised $1bn+ to build a new city on 100+ square miles an hour north of SF/SV. For those who believe California's best days are ahead.",
+        "tweet_type": "reply",
+        "author_name": "Jan Sramek 🇺🇲 🌁 ⛰️",
+        "public_metrics": {
+          "like_count": 3,
+          "quote_count": 0,
+          "reply_count": 0,
+          "retweet_count": 0,
+          "bookmark_count": 0,
+          "impression_count": 1436
+        },
+        "author_username": "jansramek",
+        "author_followers": 14242,
+        "referenced_tweets": [
+          {
+            "id": "2014084394559078811",
+            "type": "replied_to"
+          }
+        ],
+        "in_reply_to_user_id": "108839094"
+      }
+    },
+    {
+      "role": "thread_context",
+      "source_type": "tweet",
+      "source_url": "https://x.com/jansramek/status/2014090846321385842",
+      "raw_content": "@arthurdutra Thank you! Couldn’t have put it better myself.",
+      "title": "Tweet by @jansramek",
+      "author": "Jan Sramek 🇺🇲 🌁 ⛰️",
+      "conversation_id": "2013994444681593140",
+      "thread_position": 7,
+      "metadata": {
+        "tweet_id": "2014090846321385842",
+        "author_id": "607238967",
+        "author_bio": "Founder & CEO, @CAForever. Raised $1bn+ to build a new city on 100+ square miles an hour north of SF/SV. For those who believe California's best days are ahead.",
+        "tweet_type": "reply",
+        "author_name": "Jan Sramek 🇺🇲 🌁 ⛰️",
+        "public_metrics": {
+          "like_count": 1,
+          "quote_count": 0,
+          "reply_count": 0,
+          "retweet_count": 0,
+          "bookmark_count": 0,
+          "impression_count": 409
+        },
+        "author_username": "jansramek",
+        "author_followers": 14242,
+        "referenced_tweets": [
+          {
+            "id": "2014079349264199986",
+            "type": "replied_to"
+          }
+        ],
+        "in_reply_to_user_id": "21793702"
+      }
+    },
+    {
+      "role": "thread_context",
+      "source_type": "tweet",
+      "source_url": "https://x.com/jansramek/status/2014093029221568871",
+      "raw_content": "@tyler_lasicki Thank you!",
+      "title": "Tweet by @jansramek",
+      "author": "Jan Sramek 🇺🇲 🌁 ⛰️",
+      "conversation_id": "2013994444681593140",
+      "thread_position": 8,
+      "metadata": {
+        "tweet_id": "2014093029221568871",
+        "author_id": "607238967",
+        "author_bio": "Founder & CEO, @CAForever. Raised $1bn+ to build a new city on 100+ square miles an hour north of SF/SV. For those who believe California's best days are ahead.",
+        "tweet_type": "reply",
+        "author_name": "Jan Sramek 🇺🇲 🌁 ⛰️",
+        "public_metrics": {
+          "like_count": 1,
+          "quote_count": 0,
+          "reply_count": 0,
+          "retweet_count": 0,
+          "bookmark_count": 0,
+          "impression_count": 387
+        },
+        "author_username": "jansramek",
+        "author_followers": 14242,
+        "referenced_tweets": [
+          {
+            "id": "2014092076237963512",
+            "type": "replied_to"
+          }
+        ],
+        "in_reply_to_user_id": "808840568277188609"
+      }
+    },
+    {
+      "role": "thread_context",
+      "source_type": "tweet",
+      "source_url": "https://x.com/jansramek/status/2014095409832948137",
+      "raw_content": "@lancelands Hi Lance! It’s changing fast. Just look at the list of leaders including politicians who have signed the letter calling on California to break ground this year (and please sign too!): https://t.co/D8l80yMTB3",
+      "title": "Tweet by @jansramek",
+      "author": "Jan Sramek 🇺🇲 🌁 ⛰️",
+      "conversation_id": "2013994444681593140",
+      "thread_position": 9,
+      "metadata": {
+        "tweet_id": "2014095409832948137",
+        "author_id": "607238967",
+        "author_bio": "Founder & CEO, @CAForever. Raised $1bn+ to build a new city on 100+ square miles an hour north of SF/SV. For those who believe California's best days are ahead.",
+        "tweet_type": "reply",
+        "author_name": "Jan Sramek 🇺🇲 🌁 ⛰️",
+        "public_metrics": {
+          "like_count": 1,
+          "quote_count": 0,
+          "reply_count": 1,
+          "retweet_count": 0,
+          "bookmark_count": 0,
+          "impression_count": 168
+        },
+        "author_username": "jansramek",
+        "author_followers": 14242,
+        "referenced_tweets": [
+          {
+            "id": "2014094855585092011",
+            "type": "replied_to"
+          }
+        ],
+        "in_reply_to_user_id": "19880772"
+      }
+    },
+    {
+      "role": "thread_context",
+      "source_type": "tweet",
+      "source_url": "https://x.com/jansramek/status/2014100679917269483",
+      "raw_content": "@crapshoot101 Thank you!",
+      "title": "Tweet by @jansramek",
+      "author": "Jan Sramek 🇺🇲 🌁 ⛰️",
+      "conversation_id": "2013994444681593140",
+      "thread_position": 10,
+      "metadata": {
+        "tweet_id": "2014100679917269483",
+        "author_id": "607238967",
+        "author_bio": "Founder & CEO, @CAForever. Raised $1bn+ to build a new city on 100+ square miles an hour north of SF/SV. For those who believe California's best days are ahead.",
+        "tweet_type": "reply",
+        "author_name": "Jan Sramek 🇺🇲 🌁 ⛰️",
+        "public_metrics": {
+          "like_count": 1,
+          "quote_count": 0,
+          "reply_count": 0,
+          "retweet_count": 0,
+          "bookmark_count": 0,
+          "impression_count": 372
+        },
+        "author_username": "jansramek",
+        "author_followers": 14242,
+        "referenced_tweets": [
+          {
+            "id": "2014100493736288297",
+            "type": "replied_to"
+          }
+        ],
+        "in_reply_to_user_id": "85761083"
+      }
+    },
+    {
+      "role": "thread_context",
+      "source_type": "tweet",
+      "source_url": "https://x.com/jansramek/status/2014116392367251869",
+      "raw_content": "@hangcat2 @evenbev No",
+      "title": "Tweet by @jansramek",
+      "author": "Jan Sramek 🇺🇲 🌁 ⛰️",
+      "conversation_id": "2013994444681593140",
+      "thread_position": 11,
+      "metadata": {
+        "tweet_id": "2014116392367251869",
+        "author_id": "607238967",
+        "author_bio": "Founder & CEO, @CAForever. Raised $1bn+ to build a new city on 100+ square miles an hour north of SF/SV. For those who believe California's best days are ahead.",
+        "tweet_type": "reply",
+        "author_name": "Jan Sramek 🇺🇲 🌁 ⛰️",
+        "public_metrics": {
+          "like_count": 1,
+          "quote_count": 0,
+          "reply_count": 0,
+          "retweet_count": 0,
+          "bookmark_count": 0,
+          "impression_count": 46
+        },
+        "author_username": "jansramek",
+        "author_followers": 14242,
+        "referenced_tweets": [
+          {
+            "id": "2014112452389286300",
+            "type": "replied_to"
+          }
+        ],
+        "in_reply_to_user_id": "37976428"
+      }
+    },
+    {
+      "role": "thread_context",
+      "source_type": "tweet",
+      "source_url": "https://x.com/jansramek/status/2014132324686872732",
+      "raw_content": "@UnwashdVillager Absolutely not.",
+      "title": "Tweet by @jansramek",
+      "author": "Jan Sramek 🇺🇲 🌁 ⛰️",
+      "conversation_id": "2013994444681593140",
+      "thread_position": 1,
+      "metadata": {
+        "tweet_id": "2014132324686872732",
+        "author_id": "607238967",
+        "author_bio": "Founder & CEO, @CAForever. Raised $1bn+ to build a new city on 100+ square miles an hour north of SF/SV. For those who believe California's best days are ahead.",
+        "tweet_type": "reply",
+        "author_name": "Jan Sramek 🇺🇲 🌁 ⛰️",
+        "public_metrics": {
+          "like_count": 0,
+          "quote_count": 0,
+          "reply_count": 0,
+          "retweet_count": 0,
+          "bookmark_count": 0,
+          "impression_count": 167
+        },
+        "author_username": "jansramek",
+        "author_followers": 14242,
+        "referenced_tweets": [
+          {
+            "id": "2014128422151188755",
+            "type": "replied_to"
+          }
+        ],
+        "in_reply_to_user_id": "1944262185410240512"
+      }
+    },
+    {
+      "role": "thread_context",
+      "source_type": "tweet",
+      "source_url": "https://x.com/jansramek/status/2014144909863989573",
+      "raw_content": "@sandipa21233769 @sarthakgh Thanks!",
+      "title": "Tweet by @jansramek",
+      "author": "Jan Sramek 🇺🇲 🌁 ⛰️",
+      "conversation_id": "2013994444681593140",
+      "thread_position": 2,
+      "metadata": {
+        "tweet_id": "2014144909863989573",
+        "author_id": "607238967",
+        "author_bio": "Founder & CEO, @CAForever. Raised $1bn+ to build a new city on 100+ square miles an hour north of SF/SV. For those who believe California's best days are ahead.",
+        "tweet_type": "reply",
+        "author_name": "Jan Sramek 🇺🇲 🌁 ⛰️",
+        "public_metrics": {
+          "like_count": 0,
+          "quote_count": 0,
+          "reply_count": 0,
+          "retweet_count": 0,
+          "bookmark_count": 0,
+          "impression_count": 233
+        },
+        "author_username": "jansramek",
+        "author_followers": 14242,
+        "referenced_tweets": [
+          {
+            "id": "2014144816742072425",
+            "type": "replied_to"
+          }
+        ],
+        "in_reply_to_user_id": "1237966668527063045"
+      }
+    },
+    {
+      "role": "thread_context",
+      "source_type": "tweet",
+      "source_url": "https://x.com/jansramek/status/2014154508029567482",
+      "raw_content": "@clarkvanloewen Thanks! Subscribe / follow for now, and we’ll be posting openings and opportunities as we break ground.",
+      "title": "Tweet by @jansramek",
+      "author": "Jan Sramek 🇺🇲 🌁 ⛰️",
+      "conversation_id": "2013994444681593140",
+      "thread_position": 3,
+      "metadata": {
+        "tweet_id": "2014154508029567482",
+        "author_id": "607238967",
+        "author_bio": "Founder & CEO, @CAForever. Raised $1bn+ to build a new city on 100+ square miles an hour north of SF/SV. For those who believe California's best days are ahead.",
+        "tweet_type": "reply",
+        "author_name": "Jan Sramek 🇺🇲 🌁 ⛰️",
+        "public_metrics": {
+          "like_count": 1,
+          "quote_count": 0,
+          "reply_count": 1,
+          "retweet_count": 0,
+          "bookmark_count": 0,
+          "impression_count": 134
+        },
+        "author_username": "jansramek",
+        "author_followers": 14242,
+        "referenced_tweets": [
+          {
+            "id": "2014150933245014517",
+            "type": "replied_to"
+          }
+        ],
+        "in_reply_to_user_id": "1514667993359269897"
+      }
+    },
+    {
+      "role": "thread_context",
+      "source_type": "tweet",
+      "source_url": "https://x.com/jansramek/status/2014165056397693324",
+      "raw_content": "@AustinTunnell Thank you!",
+      "title": "Tweet by @jansramek",
+      "author": "Jan Sramek 🇺🇲 🌁 ⛰️",
+      "conversation_id": "2013994444681593140",
+      "thread_position": 4,
+      "metadata": {
+        "tweet_id": "2014165056397693324",
+        "author_id": "607238967",
+        "author_bio": "Founder & CEO, @CAForever. Raised $1bn+ to build a new city on 100+ square miles an hour north of SF/SV. For those who believe California's best days are ahead.",
+        "tweet_type": "reply",
+        "author_name": "Jan Sramek 🇺🇲 🌁 ⛰️",
+        "public_metrics": {
+          "like_count": 2,
+          "quote_count": 0,
+          "reply_count": 0,
+          "retweet_count": 0,
+          "bookmark_count": 0,
+          "impression_count": 1262
+        },
+        "author_username": "jansramek",
+        "author_followers": 14242,
+        "referenced_tweets": [
+          {
+            "id": "2014164516607537368",
+            "type": "replied_to"
+          }
+        ],
+        "in_reply_to_user_id": "1724951313778135042"
+      }
+    },
+    {
+      "role": "thread_context",
+      "source_type": "tweet",
+      "source_url": "https://x.com/jansramek/status/2014185643677769825",
+      "raw_content": "@jerome_massot Not right now but follow / subscribe to our updates and we’ll post them when they are. Thanks for the interest!",
+      "title": "Tweet by @jansramek",
+      "author": "Jan Sramek 🇺🇲 🌁 ⛰️",
+      "conversation_id": "2013994444681593140",
+      "thread_position": 5,
+      "metadata": {
+        "tweet_id": "2014185643677769825",
+        "author_id": "607238967",
+        "author_bio": "Founder & CEO, @CAForever. Raised $1bn+ to build a new city on 100+ square miles an hour north of SF/SV. For those who believe California's best days are ahead.",
+        "tweet_type": "reply",
+        "author_name": "Jan Sramek 🇺🇲 🌁 ⛰️",
+        "public_metrics": {
+          "like_count": 0,
+          "quote_count": 0,
+          "reply_count": 1,
+          "retweet_count": 0,
+          "bookmark_count": 0,
+          "impression_count": 90
+        },
+        "author_username": "jansramek",
+        "author_followers": 14242,
+        "referenced_tweets": [
+          {
+            "id": "2014181225473433809",
+            "type": "replied_to"
+          }
+        ],
+        "in_reply_to_user_id": "1506496889805451264"
+      }
+    },
+    {
+      "role": "thread_context",
+      "source_type": "tweet",
+      "source_url": "https://x.com/jansramek/status/2014188907580084649",
+      "raw_content": "@jacobscorners Thank you!",
+      "title": "Tweet by @jansramek",
+      "author": "Jan Sramek 🇺🇲 🌁 ⛰️",
+      "conversation_id": "2013994444681593140",
+      "thread_position": 6,
+      "metadata": {
+        "tweet_id": "2014188907580084649",
+        "author_id": "607238967",
+        "author_bio": "Founder & CEO, @CAForever. Raised $1bn+ to build a new city on 100+ square miles an hour north of SF/SV. For those who believe California's best days are ahead.",
+        "tweet_type": "reply",
+        "author_name": "Jan Sramek 🇺🇲 🌁 ⛰️",
+        "public_metrics": {
+          "like_count": 1,
+          "quote_count": 0,
+          "reply_count": 0,
+          "retweet_count": 0,
+          "bookmark_count": 0,
+          "impression_count": 101
+        },
+        "author_username": "jansramek",
+        "author_followers": 14242,
+        "referenced_tweets": [
+          {
+            "id": "2014187539297697962",
+            "type": "replied_to"
+          }
+        ],
+        "in_reply_to_user_id": "2515842500"
+      }
+    },
+    {
+      "role": "thread_context",
+      "source_type": "tweet",
+      "source_url": "https://x.com/jansramek/status/2014188950600982634",
+      "raw_content": "@Cicily_aura Thank you!",
+      "title": "Tweet by @jansramek",
+      "author": "Jan Sramek 🇺🇲 🌁 ⛰️",
+      "conversation_id": "2013994444681593140",
+      "thread_position": 7,
+      "metadata": {
+        "tweet_id": "2014188950600982634",
+        "author_id": "607238967",
+        "author_bio": "Founder & CEO, @CAForever. Raised $1bn+ to build a new city on 100+ square miles an hour north of SF/SV. For those who believe California's best days are ahead.",
+        "tweet_type": "reply",
+        "author_name": "Jan Sramek 🇺🇲 🌁 ⛰️",
+        "public_metrics": {
+          "like_count": 0,
+          "quote_count": 0,
+          "reply_count": 0,
+          "retweet_count": 0,
+          "bookmark_count": 0,
+          "impression_count": 83
+        },
+        "author_username": "jansramek",
+        "author_followers": 14242,
+        "referenced_tweets": [
+          {
+            "id": "2014186812042825740",
+            "type": "replied_to"
+          }
+        ],
+        "in_reply_to_user_id": "1877956698985607168"
+      }
+    },
+    {
+      "role": "thread_context",
+      "source_type": "tweet",
+      "source_url": "https://x.com/jansramek/status/2014202075023028564",
+      "raw_content": "@gatoradequate Yes to all of the above!",
+      "title": "Tweet by @jansramek",
+      "author": "Jan Sramek 🇺🇲 🌁 ⛰️",
+      "conversation_id": "2013994444681593140",
+      "thread_position": 8,
+      "metadata": {
+        "tweet_id": "2014202075023028564",
+        "author_id": "607238967",
+        "author_bio": "Founder & CEO, @CAForever. Raised $1bn+ to build a new city on 100+ square miles an hour north of SF/SV. For those who believe California's best days are ahead.",
+        "tweet_type": "reply",
+        "author_name": "Jan Sramek 🇺🇲 🌁 ⛰️",
+        "public_metrics": {
+          "like_count": 1,
+          "quote_count": 0,
+          "reply_count": 1,
+          "retweet_count": 0,
+          "bookmark_count": 0,
+          "impression_count": 475
+        },
+        "author_username": "jansramek",
+        "author_followers": 14242,
+        "referenced_tweets": [
+          {
+            "id": "2014199957998260355",
+            "type": "replied_to"
+          }
+        ],
+        "in_reply_to_user_id": "1678604104900411392"
+      }
+    },
+    {
+      "role": "thread_context",
+      "source_type": "tweet",
+      "source_url": "https://x.com/jansramek/status/2014361322511835222",
+      "raw_content": "@akifmalik Jim is awesome! We’re so excited to have him.",
+      "title": "Tweet by @jansramek",
+      "author": "Jan Sramek 🇺🇲 🌁 ⛰️",
+      "conversation_id": "2013994444681593140",
+      "thread_position": 9,
+      "metadata": {
+        "tweet_id": "2014361322511835222",
+        "author_id": "607238967",
+        "author_bio": "Founder & CEO, @CAForever. Raised $1bn+ to build a new city on 100+ square miles an hour north of SF/SV. For those who believe California's best days are ahead.",
+        "tweet_type": "reply",
+        "author_name": "Jan Sramek 🇺🇲 🌁 ⛰️",
+        "public_metrics": {
+          "like_count": 1,
+          "quote_count": 0,
+          "reply_count": 0,
+          "retweet_count": 0,
+          "bookmark_count": 0,
+          "impression_count": 55
+        },
+        "author_username": "jansramek",
+        "author_followers": 14242,
+        "referenced_tweets": [
+          {
+            "id": "2014310587594104835",
+            "type": "replied_to"
+          }
+        ],
+        "in_reply_to_user_id": "17303393"
+      }
+    },
+    {
+      "role": "thread_context",
+      "source_type": "tweet",
+      "source_url": "https://x.com/jansramek/status/2014550397550231923",
+      "raw_content": "@JKindependant Challenge accepted.",
+      "title": "Tweet by @jansramek",
+      "author": "Jan Sramek 🇺🇲 🌁 ⛰️",
+      "conversation_id": "2013994444681593140",
+      "thread_position": 10,
+      "metadata": {
+        "tweet_id": "2014550397550231923",
+        "author_id": "607238967",
+        "author_bio": "Founder & CEO, @CAForever. Raised $1bn+ to build a new city on 100+ square miles an hour north of SF/SV. For those who believe California's best days are ahead.",
+        "tweet_type": "reply",
+        "author_name": "Jan Sramek 🇺🇲 🌁 ⛰️",
+        "public_metrics": {
+          "like_count": 0,
+          "quote_count": 0,
+          "reply_count": 0,
+          "retweet_count": 0,
+          "bookmark_count": 0,
+          "impression_count": 74
+        },
+        "author_username": "jansramek",
+        "author_followers": 14242,
+        "referenced_tweets": [
+          {
+            "id": "2014498185146728659",
+            "type": "replied_to"
+          }
+        ],
+        "in_reply_to_user_id": "1991554346060840960"
+      }
+    },
+    {
+      "role": "thread_context",
+      "source_type": "tweet",
+      "source_url": "https://x.com/jansramek/status/2014550520434982968",
+      "raw_content": "@eurisko_eric73 @ChrisCallais1 I think California is awakening. It's all up to us.",
+      "title": "Tweet by @jansramek",
+      "author": "Jan Sramek 🇺🇲 🌁 ⛰️",
+      "conversation_id": "2013994444681593140",
+      "thread_position": 11,
+      "metadata": {
+        "tweet_id": "2014550520434982968",
+        "author_id": "607238967",
+        "author_bio": "Founder & CEO, @CAForever. Raised $1bn+ to build a new city on 100+ square miles an hour north of SF/SV. For those who believe California's best days are ahead.",
+        "tweet_type": "reply",
+        "author_name": "Jan Sramek 🇺🇲 🌁 ⛰️",
+        "public_metrics": {
+          "like_count": 1,
+          "quote_count": 0,
+          "reply_count": 1,
+          "retweet_count": 0,
+          "bookmark_count": 0,
+          "impression_count": 20
+        },
+        "author_username": "jansramek",
+        "author_followers": 14242,
+        "referenced_tweets": [
+          {
+            "id": "2014497335682756778",
+            "type": "replied_to"
+          }
+        ],
+        "in_reply_to_user_id": "2003679328106950656"
+      }
+    }
+  ],
+  "images": [
+    {
+      "content_source_index": 0,
+      "media_type": "photo",
+      "original_url": "https://pbs.twimg.com/media/G_MhmVIbYAAFG4d.jpg",
+      "extracted_text": "California, let's build\nthe next great American city\n\nFor over a century, California has been more than a state. We've been a promise. A symbol. A dare - to dream big, and to build even bigger. From the shipyards of the Bay Area to the studios of Hollywood, from rockets in the Mojave to microchips in Silicon Valley, from the Golden Gate Bridge to the University of California.\n\nCalifornia dreamed.\nCalifornia designed.\nCalifornia built.\n\nToday, American business and labor have come together in the largest construction labor agreement in history to build the next great American city, and lay the foundation for the next 100 years of California's promise.\n\nRising on 100 square miles in Solano County, halfway between Silicon Valley and Sacramento, the city will include America's largest advanced manufacturing park, its largest shipyard, and the first walkable city built in a century.\n\nOver the next four decades, this historic $215 billion private investment will create 530,000 new jobs, 170,000 new homes, and more than $16 billion in annual local, state, and federal tax revenue.\n\nThe land is ready.\nThe plans are ready.\nThe workers are ready.\n\nAll we need is permission to get to work.\n\nThis is our moment, California. Tell our government to say yes.\n\nJoin the call to break ground in 2026.\ncaliforniaforever.com/breakgroundnow\n\n[Various signatures and organizational logos are visible at the bottom, including references to California unions and officials]",
+      "visual_description": "This is a photo of a full-page newspaper advertisement that appears to be promoting a major urban development project in California. The ad has a professional, aspirational design with a gradient background transitioning from gray at the top to orange/amber at the bottom, with a silhouette of hills or mountains. The layout resembles a manifesto or call-to-action, with bold white text on the colored background. At the bottom of the ad are multiple signatures from what appear to be California officials and union representatives, along with various organizational logos including labor unions. The overall tone is promotional and civic-minded, positioning this as a historic opportunity for California to build a new major city. The ad uses patriotic and progressive language about California's legacy of innovation and dreams.",
+      "width": 605,
+      "height": 1200,
+      "metadata": {
+        "width": 605,
+        "format": "jpeg",
+        "height": 1200,
+        "source": "x_api_sync",
+        "alt_text": null,
+        "media_key": "3_2013990400755982336"
+      }
+    },
+    {
+      "content_source_index": 0,
+      "media_type": "photo",
+      "original_url": "https://pbs.twimg.com/amplify_video_thumb/2013990420645036033/img/OZ5sWlHkfxI7SoTs.jpg",
+      "extracted_text": null,
+      "visual_description": "This is an aerial photograph taken during sunset or sunrise showing a wind farm installation near a large body of water. The image is shot from very close to one wind turbine in the foreground, with its white tower and nacelle prominently featured on the right side. Multiple wind turbines are visible stretching across the landscape in the background. The scene includes a large lake or reservoir with green shoreline vegetation, and mountains or hills visible in the distance. Power transmission lines and towers can be seen crossing the landscape. The sky displays warm golden and orange hues typical of golden hour lighting, creating a dramatic and aesthetically pleasing composition that emphasizes renewable energy infrastructure in harmony with the natural landscape.",
+      "width": 1200,
+      "height": 675,
+      "metadata": {
+        "width": 1200,
+        "format": "jpeg",
+        "height": 675,
+        "source": "video_thumbnail",
+        "video_media_id": 232
+      }
+    },
+    {
+      "content_source_index": 0,
+      "media_type": "video",
+      "original_url": "https://video.twimg.com/amplify_video/2013990420645036033/vid/avc1/1920x1080/vxEYaMlMkIW-bTSB.mp4",
+      "extracted_text": "My vision for the future of Solano County is a vibrant manufacturing residential community that is growing, sustaining, and innovating better than anywhere in California or in the United States. I've dedicated the last decade of my life to the idea that Solano County can be the bridge between California's past and its future, and one of the most important places in America. Manufacturing for the 21st century, shipbuilding to secure America's freedom, home building and home ownership for the next generation of Californians, it can all happen right here in the next great American city. I believe there is great opportunity here, there's a lot of promise with our young people, there's a lot of space and land that would be beautiful to build on and build a future on. Solano County is a tremendous example of the world of the possible being lived out. It can be the center of many great things to come, and maybe it's time. You need a spark to make it happen, and California Forever can be that spark. My hope for our workers in Solano County is that they have jobs to go to, and it's not a job that's two hours away and three bridges away. We've got the right training, we've got the right mindset, we've got the future on our minds, and we're ready to grow and go further in the game, right? Yeah! Union Power! Union Power! The people who live 20 minutes from the new city, we need those opportunities. My whole family lives up here, but everyone commutes, so, you know, it would be nice if I would be able to, you know, walk my son to school or, you know, take him to the park when I get off work. You know, just the small little things that we just miss out on because half of my day goes to being in a vehicle. If we have jobs here, especially jobs that take 10, 20, 30 years for full build-out, I mean, that's a union career. That's a tradesperson's career. Solano County was one of the great shipbuilding regions. This is the time when the United States is ready to invest in a new era of producing naval vessels and commercial vessels at scale, and if we don't move quickly, we're going to miss the opportunity. When we get that shipyard done, you can bet that the vessels are going to be built on San Francisco Bay. This is an unprecedented situation that we're in. I don't think anything like this has been done in the nation. This area is bringing the American dream back, not only for labor, for construction workers, it's the American dream for everybody. If we come together and realize the potential, we could grow Solano County into something that everybody would want to come and live here. I believe in the future of Solano County with this great idea to build something good for next generation. I have an immigrant's love for this country and especially for California because this place more than anywhere else in the world for the last 150 years has been the place where dreamers and builders and doers have come to to build the future, and with it, we build the middle class. I consider myself a dreamer, every day, very positive with those dreams, and I see and have hopes for bigger and better things for us all.",
+      "visual_description": null,
+      "width": 1920,
+      "height": 1080,
+      "metadata": {
+        "width": 1920,
+        "height": 1080,
+        "source": "x_api_sync",
+        "alt_text": null,
+        "variants": [
+          {
+            "url": "https://video.twimg.com/amplify_video/2013990420645036033/vid/avc1/1920x1080/vxEYaMlMkIW-bTSB.mp4",
+            "bit_rate": 10368000,
+            "content_type": "video/mp4"
+          },
+          {
+            "url": "https://video.twimg.com/amplify_video/2013990420645036033/pl/-teSaNyC0KGfu1MT.m3u8?v=005",
+            "content_type": "application/x-mpegURL"
+          },
+          {
+            "url": "https://video.twimg.com/amplify_video/2013990420645036033/vid/avc1/480x270/Fs9SR2svDovFCC7E.mp4",
+            "bit_rate": 256000,
+            "content_type": "video/mp4"
+          },
+          {
+            "url": "https://video.twimg.com/amplify_video/2013990420645036033/vid/avc1/640x360/bNQJtGsj3kBtiynO.mp4",
+            "bit_rate": 832000,
+            "content_type": "video/mp4"
+          },
+          {
+            "url": "https://video.twimg.com/amplify_video/2013990420645036033/vid/avc1/1280x720/ZTHAGZzT6gJAJt0w.mp4",
+            "bit_rate": 2176000,
+            "content_type": "video/mp4"
+          }
+        ],
+        "media_key": "13_2013990420645036033",
+        "duration_millis": null,
+        "preview_image_url": "https://pbs.twimg.com/amplify_video_thumb/2013990420645036033/img/OZ5sWlHkfxI7SoTs.jpg"
+      }
+    }
+  ]
+}

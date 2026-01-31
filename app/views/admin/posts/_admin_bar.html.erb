@@ -5,19 +5,21 @@
 <% context ||= :show %>
 
 <div class="bg-earth-dark text-white rounded-lg p-4 mb-6">
-  <div class="flex flex-wrap items-center gap-2 mb-3">
-    <span class="text-sm font-medium opacity-80">Admin</span>
-    <span class="px-2 py-1 text-xs font-medium rounded <%= post.draft? ? 'bg-amber-500' : post.published? ? 'bg-green-500' : post.archived? ? 'bg-gray-500' : 'bg-red-500' %>">
-      <%= post.status.titleize %>
-    </span>
-    <% if post.generation_status.present? %>
-      <span class="px-2 py-1 text-xs font-medium rounded <%= post.generation_status_reingesting? ? 'bg-purple-600 animate-pulse' : 'bg-bridge/80' %>">
-        <%= post.generation_status.titleize %>
+  <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+    <div class="flex flex-wrap items-center gap-2">
+      <span class="text-sm font-medium opacity-80">Admin</span>
+      <span class="px-2 py-1 text-xs font-medium rounded <%= post.draft? ? 'bg-amber-500' : post.published? ? 'bg-green-500' : post.archived? ? 'bg-gray-500' : 'bg-red-500' %>">
+        <%= post.status.titleize %>
       </span>
-    <% end %>
-  </div>
-  <div>
-    <%= render "admin/posts/admin_actions", post: post, context: context %>
+      <% if post.generation_status.present? %>
+        <span class="px-2 py-1 text-xs font-medium rounded <%= post.generation_status_reingesting? ? 'bg-purple-600 animate-pulse' : 'bg-bridge/80' %>">
+          <%= post.generation_status.titleize %>
+        </span>
+      <% end %>
+    </div>
+    <div>
+      <%= render "admin/posts/admin_actions", post: post, context: context %>
+    </div>
   </div>
   <% if post.content_bundle.present? %>
     <div class="mt-3 pt-3 border-t border-white/20 text-sm opacity-80">
@@ -25,15 +27,41 @@
       <%= post.content_bundle.content_bundle_items.count %> items
       <% if post.generation_response.present? %>
         <% meta = JSON.parse(post.generation_response).dig('meta') rescue nil %>
-        <% if meta %>
+        <% if meta && meta['confidence'] %>
           &middot;
           <span class="<%= meta['confidence'] == 'high' ? 'text-green-400' : meta['confidence'] == 'medium' ? 'text-yellow-400' : 'text-red-400' %>">
             <%= meta['confidence']&.upcase %> confidence
           </span>
-          <details class="inline">
-            <summary class="cursor-pointer text-xs opacity-60 hover:opacity-100">[debug]</summary>
-            <div class="mt-2 p-2 bg-black/30 rounded text-xs font-mono">
-              <div class="mb-1"><strong>Reason:</strong> <%= meta['confidence_reason'] %></div>
+        <% end %>
+      <% end %>
+    </div>
+  <% end %>
+
+  <%# Revise Post Section %>
+  <style>
+    .revise-post-details[open] .revise-arrow { transform: rotate(90deg); }
+  </style>
+  <div class="mt-3 pt-3 border-t border-white/20">
+    <details class="revise-post-details" <%= 'open' if params[:revise_open].present? %>>
+      <summary class="cursor-pointer text-sm font-medium opacity-90 hover:opacity-100 flex items-center list-none">
+        <span class="revise-arrow inline-block transition-transform duration-200 mr-1" style="font-size: 10px;">▶</span>
+        Revise Post
+        <% if post.has_revision_instructions? || post.associated_bundles.any? %>
+          <span class="ml-2 text-xs opacity-70">
+            (<%= post.has_revision_instructions? ? "has instructions" : "" %><%= post.has_revision_instructions? && post.associated_bundles.any? ? ", " : "" %><%= post.associated_bundles.any? ? "#{post.associated_bundles.count} linked" : "" %>)
+          </span>
+        <% end %>
+      </summary>
+
+      <div class="mt-3 p-3 bg-black/20 rounded text-sm">
+        <%# Debug info from last generation %>
+        <% if post.generation_response.present? %>
+          <% meta = JSON.parse(post.generation_response).dig('meta') rescue nil %>
+          <% if meta && (meta['confidence_reason'].present? || meta['missing_info']&.any? || meta['confusion']&.any?) %>
+            <div class="mb-4 p-2 bg-black/20 rounded text-xs">
+              <% if meta['confidence_reason'].present? %>
+                <div class="mb-1 opacity-80"><strong>Last gen:</strong> <%= meta['confidence_reason'] %></div>
+              <% end %>
               <% if meta['missing_info']&.any? %>
                 <div class="mb-1 text-yellow-400"><strong>Missing info:</strong>
                   <ul class="ml-4 list-disc"><% meta['missing_info'].each do |item| %><li><%= item %></li><% end %></ul>
@@ -45,9 +73,64 @@
                 </div>
               <% end %>
             </div>
-          </details>
+          <% end %>
         <% end %>
-      <% end %>
-    </div>
-  <% end %>
+
+        <%# Linked Bundles (read-only display) %>
+        <% if post.associated_bundles.any? %>
+          <div class="mb-3 text-xs opacity-80">
+            <strong>Linked:</strong>
+            <% post.associated_bundles.each_with_index do |bundle, i| %>
+              <% linked_post = bundle.posts.first %>
+              <%= "," if i > 0 %>
+              <% if linked_post %>
+                <%= link_to linked_post.title.truncate(40), edit_admin_post_path(linked_post), class: "text-blue-300 hover:text-blue-200" %>
+              <% else %>
+                Bundle #<%= bundle.id %>
+              <% end %>
+            <% end %>
+          </div>
+        <% end %>
+
+        <%# Single textarea for revision instructions with auto-resize %>
+        <% if post.can_regenerate? %>
+          <textarea name="revision_instructions"
+              id="revision_instructions_<%= post.id %>"
+              form="revise_form_<%= post.id %>"
+              data-controller="autoresize"
+              placeholder="Add instructions or URLs. URLs are automatically processed on Regen/Reingest.
+
+Examples:
+The author is John Smith, not Jane Doe
+https://x.com/garrytan/status/123456
+Make the tone more measured"
+              class="w-full text-sm p-3 rounded bg-white/10 border border-white/20 text-white placeholder-white/40"
+              style="min-height: 100px; overflow: hidden;"><%= post.revision_instructions %></textarea>
+
+          <div class="flex gap-3 mt-3">
+            <form id="revise_form_<%= post.id %>" action="<%= regenerate_admin_post_path(post) %>" method="post" class="inline">
+              <input type="hidden" name="authenticity_token" value="<%= form_authenticity_token %>">
+              <button type="submit"
+                  class="px-4 py-2 font-medium bg-bridge hover:bg-bridge-dark rounded transition-colors"
+                  data-turbo-confirm="Regenerate post content with AI? URL preserved.">
+                Regenerate
+              </button>
+            </form>
+            <form action="<%= reingest_admin_post_path(post) %>" method="post" class="inline">
+              <input type="hidden" name="authenticity_token" value="<%= form_authenticity_token %>">
+              <input type="hidden" name="revision_instructions" id="reingest_instructions_<%= post.id %>">
+              <button type="submit"
+                  class="px-4 py-2 font-medium bg-purple-600 hover:bg-purple-700 rounded transition-colors"
+                  data-turbo-confirm="Re-download all source content and regenerate? Full refresh."
+                  onclick="document.getElementById('reingest_instructions_<%= post.id %>').value = document.getElementById('revision_instructions_<%= post.id %>').value;">
+                Reingest
+              </button>
+            </form>
+          </div>
+        <% else %>
+          <p class="text-sm opacity-60">Manual post - regeneration not available</p>
+        <% end %>
+      </div>
+    </details>
+  </div>
 </div>

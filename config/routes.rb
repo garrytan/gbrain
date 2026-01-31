@@ -94,6 +94,8 @@ Rails.application.routes.draw do
         post :add_permaslug
         patch "permaslugs/:permaslug_id/set_primary", action: :set_primary_permaslug, as: :set_primary_permaslug
         delete "permaslugs/:permaslug_id", action: :destroy_permaslug, as: :destroy_permaslug
+        # Revision instructions
+        patch :save_revision
       end
       collection do
         get :pending

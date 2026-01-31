@@ -14,6 +14,9 @@ class PostRegenerationService
     @post.update!(generation_status: :generating, status: :draft)
 
     begin
+      # Process any URLs found in revision instructions
+      PostContentAdderService.new(@post).process_pending!
+
       # Run the 2-phase pipeline
       result = run_generation_pipeline
 

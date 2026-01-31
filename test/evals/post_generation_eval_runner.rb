@@ -202,10 +202,16 @@ class PostGenerationEvalRunner
     end
 
     ensure_garry_tan_exists
-    puts "    [RUNNER] Calling PostGenerationService (Phase 1 + 2)..."
-    $stdout.flush
-    post = PostGenerationService.new(bundle).generate!
-    puts "    [RUNNER] Generation complete: \"#{post.title}\""
+
+    # Check if this is a revision instructions test
+    if @test_case["revision_instructions"].present?
+      post = generate_with_revision_instructions(bundle)
+    else
+      puts "    [RUNNER] Calling PostGenerationService (Phase 1 + 2)..."
+      $stdout.flush
+      post = PostGenerationService.new(bundle).generate!
+      puts "    [RUNNER] Generation complete: \"#{post.title}\""
+    end
 
     cache_data = extract_post_data(post)
     write_cache(cache_key, cache_data) if @cache_enabled
@@ -214,11 +220,72 @@ class PostGenerationEvalRunner
     [post, bundle]
   end
 
+  # Generate a post, add revision instructions and/or associated bundles, then regenerate
+  # This tests that revision instructions supersede original content
+  # and that associated bundle content is included in prompts
+  def generate_with_revision_instructions(bundle)
+    # revision_instructions can be string (new format) or array (legacy) - normalize to string
+    raw_instructions = @test_case["revision_instructions"]
+    instructions = if raw_instructions.is_a?(Array)
+      raw_instructions.join("\n")
+    else
+      raw_instructions.to_s
+    end
+    associated_bundle_ids = @test_case["associated_bundle_ids"] || []
+
+    # First, generate the post normally
+    puts "    [RUNNER] Step 1: Initial generation..."
+    $stdout.flush
+    post = PostGenerationService.new(bundle).generate!
+    puts "    [RUNNER] Initial: \"#{post.title}\""
+
+    # Store original content for comparison if needed
+    @original_body = post.structured_content&.dig("body")
+
+    # Add associated bundles if specified
+    if associated_bundle_ids.any?
+      puts "    [RUNNER] Step 2a: Linking #{associated_bundle_ids.length} associated bundles..."
+      associated_bundle_ids.each do |bundle_id|
+        assoc_bundle = ContentBundle.find_by(id: bundle_id)
+        if assoc_bundle
+          post.post_bundle_associations.find_or_create_by!(content_bundle: assoc_bundle)
+          puts "      Linked bundle ##{bundle_id}"
+        else
+          puts "      WARNING: Bundle ##{bundle_id} not found"
+        end
+      end
+    end
+
+    # Add revision instructions if specified
+    if instructions.present?
+      instruction_lines = instructions.strip.split("\n")
+      puts "    [RUNNER] Step 2b: Adding revision instructions (#{instruction_lines.length} lines)..."
+      post.update!(revision_instructions: instructions)
+      instruction_lines.each_with_index do |instr, i|
+        puts "      #{i + 1}. #{instr.truncate(60)}"
+      end
+    end
+
+    # Regenerate with instructions and/or associated bundles
+    puts "    [RUNNER] Step 3: Regenerating..."
+    $stdout.flush
+    PostRegenerationService.new(post).regenerate!
+    post.reload
+    puts "    [RUNNER] Regenerated: \"#{post.title}\""
+
+    # Store the prompts for verification
+    @research_prompt = post.research_context&.dig("research_prompt")
+    @generation_prompt = post.generation_prompt
+
+    post
+  end
+
   def generate_cache_key
     input = {
       name: @test_case["name"],
       bundle_id: @test_case["bundle_id"],
       content: @test_case["content"],
+      revision_instructions: @test_case["revision_instructions"],
       prompt_sha: prompt_sha
     }
     Digest::SHA256.hexdigest(input.to_json)[0..15]
@@ -325,6 +392,18 @@ class PostGenerationEvalRunner
       evaluate_has_read_time(expectation, post)
     when "has_featured_caption"
       evaluate_has_featured_caption(expectation, post)
+    when "research_prompt_contains"
+      evaluate_research_prompt_contains(expectation, post)
+    when "generation_prompt_contains"
+      evaluate_generation_prompt_contains(expectation, post)
+    when "research_prompt_excludes"
+      evaluate_research_prompt_excludes(expectation, post)
+    when "generation_prompt_excludes"
+      evaluate_generation_prompt_excludes(expectation, post)
+    when "research_completed"
+      evaluate_research_completed(expectation, post)
+    when "no_expanded_tweet_media_duplication"
+      evaluate_no_expanded_tweet_media_duplication(expectation, post)
     else
       { type: :unknown, error: "Unknown expectation type: #{expectation['type']}" }
     end
@@ -815,6 +894,75 @@ class PostGenerationEvalRunner
     nil
   end
 
+  # Check that Phase 1 research prompt contains specific patterns
+  def evaluate_research_prompt_contains(expectation, post)
+    prompt = @research_prompt || post.research_context&.dig("research_prompt") || ""
+    patterns = expectation["patterns"] || []
+
+    missing = patterns.reject do |pattern|
+      match_pattern?(prompt, pattern)
+    end
+
+    return nil if missing.empty?
+
+    { type: :research_prompt_contains, error: "Phase 1 research prompt missing patterns: #{missing.join(', ')}" }
+  end
+
+  # Check that Phase 2 generation prompt contains specific patterns
+  def evaluate_generation_prompt_contains(expectation, post)
+    prompt = @generation_prompt || post.generation_prompt || ""
+    patterns = expectation["patterns"] || []
+
+    missing = patterns.reject do |pattern|
+      match_pattern?(prompt, pattern)
+    end
+
+    return nil if missing.empty?
+
+    { type: :generation_prompt_contains, error: "Phase 2 generation prompt missing patterns: #{missing.join(', ')}" }
+  end
+
+  # Check that Phase 1 research prompt excludes specific patterns
+  def evaluate_research_prompt_excludes(expectation, post)
+    prompt = @research_prompt || post.research_context&.dig("research_prompt") || ""
+    patterns = expectation["patterns"] || []
+
+    found = patterns.select do |pattern|
+      match_pattern?(prompt, pattern)
+    end
+
+    return nil if found.empty?
+
+    { type: :research_prompt_excludes, error: "Phase 1 research prompt contains forbidden patterns: #{found.join(', ')}" }
+  end
+
+  # Check that Phase 2 generation prompt excludes specific patterns
+  def evaluate_generation_prompt_excludes(expectation, post)
+    prompt = @generation_prompt || post.generation_prompt || ""
+    patterns = expectation["patterns"] || []
+
+    found = patterns.select do |pattern|
+      match_pattern?(prompt, pattern)
+    end
+
+    return nil if found.empty?
+
+    { type: :generation_prompt_excludes, error: "Phase 2 generation prompt contains forbidden patterns: #{found.join(', ')}" }
+  end
+
+  # Helper to match patterns (string or regex)
+  def match_pattern?(text, pattern)
+    if pattern.start_with?("/") && pattern.end_with?("/i")
+      regex = Regexp.new(pattern[1..-3], Regexp::IGNORECASE)
+      text.match?(regex)
+    elsif pattern.start_with?("/") && pattern.end_with?("/")
+      regex = Regexp.new(pattern[1..-2])
+      text.match?(regex)
+    else
+      text.include?(pattern)
+    end
+  end
+
   # Check that featured image has a caption from outline that adds meaning
   def evaluate_has_featured_caption(expectation, post)
     # First check outline for caption (Phase 1 planning)
@@ -856,5 +1004,77 @@ class PostGenerationEvalRunner
     end
 
     nil
+  end
+
+  # Check that research phase completed successfully (complete_research was called)
+  # If revision instructions caused the research to fail, research_response will contain error JSON
+  def evaluate_research_completed(expectation, post)
+    research_response = post.research_context&.dig("research_response") || ""
+
+    # Check for the error marker we set when complete_research was never called
+    if research_response.include?("Research phase incomplete") ||
+       research_response.include?("complete_research tool was never called")
+      return {
+        type: :research_completed,
+        error: "Research phase failed - complete_research was never called. " \
+               "This may indicate revision instructions confused the model or broke the task flow."
+      }
+    end
+
+    # Also fail if research_response is empty (pre-fix code path)
+    if research_response.blank?
+      return {
+        type: :research_completed,
+        error: "Research response is empty - complete_research may not have been called."
+      }
+    end
+
+    nil
+  end
+
+  # Check that expanded tweet embeds don't have their media shown separately
+  # If a tweet is embedded in expanded mode, its image is already visible - don't also use {{media:ID}}
+  def evaluate_no_expanded_tweet_media_duplication(expectation, post)
+    body = post.structured_content&.dig("body") || ""
+    bundle = post.content_bundle
+    return nil unless bundle
+
+    # Find all expanded tweet embeds (no |compact suffix)
+    # Match {{tweet:URL}} but NOT {{tweet:URL|compact}}
+    expanded_tweets = body.scan(/\{\{tweet:(https?:\/\/[^\}|]+)\}\}/).flatten
+
+    return nil if expanded_tweets.empty?
+
+    # For each expanded tweet, find its media and check if also embedded separately
+    duplicates = []
+
+    expanded_tweets.each do |tweet_url|
+      # Find the content source for this tweet
+      source = bundle.content_sources.find { |s| s.source_url == tweet_url }
+      next unless source
+
+      # Get media IDs attached to this tweet
+      media_ids = source.content_media.pluck(:id)
+      next if media_ids.empty?
+
+      # Check if any of these media IDs appear in body as {{media:ID}}
+      media_ids.each do |media_id|
+        if body.match?(/\{\{media:#{media_id}(?:\|[^}]*)?\}\}/)
+          duplicates << {
+            tweet_url: tweet_url.truncate(60),
+            media_id: media_id
+          }
+        end
+      end
+    end
+
+    return nil if duplicates.empty?
+
+    {
+      type: :no_expanded_tweet_media_duplication,
+      error: "Found #{duplicates.length} duplicate(s): expanded tweet embeds that ALSO have their media shown separately. " \
+             "When using expanded mode, the tweet's image is already visible - don't also use {{media:ID}}. " \
+             "Duplicates: #{duplicates.map { |d| "tweet #{d[:tweet_url]} + media ##{d[:media_id]}" }.join('; ')}"
+    }
   end
 end

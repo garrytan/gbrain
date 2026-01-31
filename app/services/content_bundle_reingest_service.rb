@@ -64,6 +64,9 @@ class ContentBundleReingestService
     # Mark post as reingesting
     @post.update!(generation_status: "reingesting", status: "draft")
 
+    # Process any URLs found in revision instructions
+    PostContentAdderService.new(@post, verbose: @verbose).process_pending!
+
     # Ensure bundle items exist (repair orphaned bundles)
     ensure_bundle_items_exist!
 

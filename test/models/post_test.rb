@@ -585,4 +585,153 @@ class PostTest < ActiveSupport::TestCase
 
     assert_equal 2, post.read_time_minutes
   end
+
+  # ─────────────────────────────────────────────────────────
+  # Revision Instructions
+  # ─────────────────────────────────────────────────────────
+
+  test "has_revision_instructions? returns false for blank text" do
+    post = Post.create!(
+      title: "Test Post",
+      author: @author,
+      status: "draft",
+      visibility: "public",
+      revision_instructions: ""
+    )
+
+    assert_not post.has_revision_instructions?
+  end
+
+  test "has_revision_instructions? returns true when text present" do
+    post = Post.create!(
+      title: "Test Post",
+      author: @author,
+      status: "draft",
+      visibility: "public",
+      revision_instructions: "Fix the title\nAdd more detail"
+    )
+
+    assert post.has_revision_instructions?
+  end
+
+  test "formatted_revision_instructions returns text as-is" do
+    post = Post.create!(
+      title: "Test Post",
+      author: @author,
+      status: "draft",
+      visibility: "public",
+      revision_instructions: "Fix the title\nAdd more detail"
+    )
+
+    assert_equal "Fix the title\nAdd more detail", post.formatted_revision_instructions
+  end
+
+  test "extract_urls_from_instructions returns empty array for blank text" do
+    post = Post.create!(
+      title: "Test Post",
+      author: @author,
+      status: "draft",
+      visibility: "public",
+      revision_instructions: ""
+    )
+
+    assert_equal [], post.extract_urls_from_instructions
+  end
+
+  test "extract_urls_from_instructions extracts URLs from text" do
+    post = Post.create!(
+      title: "Test Post",
+      author: @author,
+      status: "draft",
+      visibility: "public",
+      revision_instructions: "Fix this https://x.com/garrytan/status/123 and check https://example.com/article"
+    )
+
+    urls = post.extract_urls_from_instructions
+    assert_equal 2, urls.length
+    assert_includes urls, "https://x.com/garrytan/status/123"
+    assert_includes urls, "https://example.com/article"
+  end
+
+  test "is_internal_url? detects production URLs" do
+    post = Post.create!(
+      title: "Test Post",
+      author: @author,
+      status: "draft",
+      visibility: "public"
+    )
+
+    # In test environment, localhost is internal
+    assert post.is_internal_url?("http://localhost:3000/posts/test")
+    assert post.is_internal_url?("http://127.0.0.1:3000/posts/test")
+
+    # External URLs should return false
+    assert_not post.is_internal_url?("https://x.com/garrytan/status/123")
+    assert_not post.is_internal_url?("https://example.com/article")
+  end
+
+  test "all_bundles includes primary and associated bundles" do
+    source = content_sources(:garry_tweet)
+    primary_bundle = ContentBundle.create!(root_content_source: source, bundle_type: :single)
+    associated_bundle = ContentBundle.create!(root_content_source: source, bundle_type: :single)
+
+    post = Post.create!(
+      title: "Test Post",
+      author: @author,
+      status: "draft",
+      visibility: "public",
+      content_bundle: primary_bundle
+    )
+
+    PostBundleAssociation.create!(post: post, content_bundle: associated_bundle)
+
+    assert_equal 2, post.all_bundles.count
+    assert_includes post.all_bundles, primary_bundle
+    assert_includes post.all_bundles, associated_bundle
+  end
+
+  test "all_bundles returns only primary when no associations" do
+    source = content_sources(:garry_tweet)
+    bundle = ContentBundle.create!(root_content_source: source, bundle_type: :single)
+
+    post = Post.create!(
+      title: "Test Post",
+      author: @author,
+      status: "draft",
+      visibility: "public",
+      content_bundle: bundle
+    )
+
+    assert_equal [bundle], post.all_bundles
+  end
+
+  test "all_bundles returns empty array for posts without bundle" do
+    post = Post.create!(
+      title: "Test Post",
+      author: @author,
+      status: "draft",
+      visibility: "public",
+      content_bundle: nil
+    )
+
+    assert_equal [], post.all_bundles
+  end
+
+  test "all_bundles returns unique bundles only" do
+    source = content_sources(:garry_tweet)
+    bundle = ContentBundle.create!(root_content_source: source, bundle_type: :single)
+
+    post = Post.create!(
+      title: "Test Post",
+      author: @author,
+      status: "draft",
+      visibility: "public",
+      content_bundle: bundle
+    )
+
+    # Even if we somehow tried to link the same bundle, all_bundles should be unique
+    # (The DB constraint prevents this, but all_bundles should handle it gracefully)
+    assert_equal 1, post.all_bundles.count
+    assert_equal [bundle], post.all_bundles
+  end
 end

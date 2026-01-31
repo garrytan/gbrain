@@ -9,6 +9,8 @@ class Post < ApplicationRecord
   has_many :post_classifications, dependent: :destroy
   has_many :channels, through: :post_classifications
   has_many :permaslugs, dependent: :destroy
+  has_many :post_bundle_associations, dependent: :destroy
+  has_many :associated_bundles, through: :post_bundle_associations, source: :content_bundle
   has_one :primary_permaslug, -> { where(primary: true) }, class_name: "Permaslug"
   has_rich_text :content
   has_one_attached :featured_image do |attachable|
@@ -232,6 +234,40 @@ class Post < ApplicationRecord
     return false unless user
 
     user.verified? || user.admin?
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Revision Instructions & Content Additions
+  # ─────────────────────────────────────────────────────────
+
+  # revision_instructions is stored as plain text (single string)
+  def has_revision_instructions?
+    revision_instructions.present?
+  end
+
+  def formatted_revision_instructions
+    revision_instructions
+  end
+
+  # Extract URLs from revision instructions text
+  def extract_urls_from_instructions
+    return [] unless revision_instructions.present?
+    revision_instructions.scan(/https?:\/\/\S+/)
+  end
+
+  def all_bundles
+    [content_bundle, *associated_bundles].compact
+  end
+
+  def is_internal_url?(url)
+    host = URI.parse(url).host rescue nil
+    return false unless host
+
+    if Rails.env.production?
+      host == "garryslist.org" || host == "www.garryslist.org"
+    else
+      host == "localhost" || host == "127.0.0.1"
+    end
   end
 
   # URL generation uses primary permaslug

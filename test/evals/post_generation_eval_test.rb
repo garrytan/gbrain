@@ -20,6 +20,8 @@ class PostGenerationEvalTest < ActiveSupport::TestCase
 
   # Map bundle IDs to fixture names
   BUNDLE_FIXTURES = {
+    84 => "bundle_sfusd_student_safety",
+    135 => "bundle_california_forever",
     1069 => "bundle_1069",
     9999 => "bundle_jane_kim_insurance",
     10001 => "bundle_uc_regents_sat",
@@ -80,6 +82,16 @@ class PostGenerationEvalTest < ActiveSupport::TestCase
       if test_case["bundle_id"]
         puts "[EVAL] Loading bundle fixture..."
         ensure_bundle_exists(test_case["bundle_id"], test_case["fixture_name"])
+      end
+
+      # Load associated bundle fixtures if needed
+      if test_case["associated_bundle_ids"]
+        associated_fixtures = test_case["associated_fixtures"] || []
+        test_case["associated_bundle_ids"].each_with_index do |bundle_id, i|
+          fixture_name = associated_fixtures[i]
+          puts "[EVAL] Loading associated bundle #{bundle_id}..."
+          ensure_bundle_exists(bundle_id, fixture_name)
+        end
       end
 
       runner = PostGenerationEvalRunner.new(test_case, cache_enabled: cache_enabled)

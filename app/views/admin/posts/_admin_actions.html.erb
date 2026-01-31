@@ -1,14 +1,12 @@
 <%# Shared admin action buttons - used by admin_bar (show/edit) and table rows %>
 <%# Pass locals: post, context (:show, :edit, :table) %>
 <%# Button style adapts: dark bg (show/edit) vs light bg (table) %>
+<%# Note: Regen/Reingest buttons are now in the Revision Instructions section of admin_bar %>
 
 <% dark = context != :table %>
 <% btn_nav = dark ? "inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium bg-white/20 hover:bg-white/30 rounded transition-colors" : "btn btn-secondary" %>
 <% btn_green = dark ? "inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium bg-green-600 hover:bg-green-700 rounded transition-colors" : "btn btn-success" %>
 <% btn_red = dark ? "inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium bg-red-600 hover:bg-red-700 rounded transition-colors" : "btn btn-danger" %>
-<% btn_regen = dark ? "inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium bg-bridge hover:bg-bridge-dark rounded transition-colors" : "btn btn-primary" %>
-<% btn_reingest = dark ? "inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium bg-purple-600 hover:bg-purple-700 rounded transition-colors" : "btn" %>
-<% reingest_style = dark ? "" : "background: #7B1FA2; color: white; border-color: #7B1FA2;" %>
 
 <div id="admin-actions-<%= post.id %>">
   <% if post.generation_status_generating? || post.generation_status_reingesting? %>
@@ -23,12 +21,6 @@
         <%= link_to "Edit", edit_admin_post_path(post), class: btn_nav %>
       <% else %>
         <%= link_to edit_admin_post_path(post), class: btn_nav do %>Edit<% end %>
-      <% end %>
-
-      <%# Regenerate / Reingest %>
-      <% if post.can_regenerate? %>
-        <%= button_to regenerate_admin_post_path(post), method: :post, class: btn_regen, data: { turbo_confirm: "Regenerate post content with AI? URL preserved." } do %>Regen<% end %>
-        <%= button_to reingest_admin_post_path(post), method: :post, class: btn_reingest, style: reingest_style, data: { turbo_confirm: "Re-download all source content and regenerate? Full refresh." } do %>Reingest<% end %>
       <% end %>
 
       <%# Status actions %>

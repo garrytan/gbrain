@@ -1,0 +1,39 @@
+name: revision_instructions_complete_research
+description: |
+  Tests that revision instructions do NOT prevent the research phase from completing.
+
+  The revision instructions should only affect CONTENT decisions, not the task itself.
+  The model must still:
+  1. Use search tools to gather context
+  2. Call complete_research with findings and outline
+  3. Produce a valid research_response
+
+  This tests the fix for the "pig latin" bug where confusing instructions caused
+  the model to never call complete_research.
+
+bundle_id: 1
+fixture_name: bundle_whentoletgo
+
+# Simple revision instruction that shouldn't break research
+revision_instructions: |
+  Make the tone more measured and less emphatic.
+  Avoid using exclamation points.
+
+cleanup_post: true
+
+expectations:
+  - type: has_title
+    min_words: 3
+
+  # The key test: research must complete successfully
+  - type: research_completed
+
+  # Body should exist and be substantive
+  - type: body_min_length
+    min_words: 100
+
+  # Revision instructions should appear in generation prompt
+  - type: generation_prompt_contains
+    patterns:
+      - "/REVISION INSTRUCTIONS/i"
+      - "/measured/i"

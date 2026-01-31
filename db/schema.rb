@@ -475,6 +475,16 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_30_191945) do
     t.index ["slug"], name: "index_permaslugs_on_slug", unique: true
   end
 
+  create_table "post_bundle_associations", force: :cascade do |t|
+    t.bigint "content_bundle_id", null: false
+    t.datetime "created_at", null: false
+    t.bigint "post_id", null: false
+    t.datetime "updated_at", null: false
+    t.index ["content_bundle_id"], name: "index_post_bundle_associations_on_content_bundle_id"
+    t.index ["post_id", "content_bundle_id"], name: "idx_post_bundle_assoc_unique", unique: true
+    t.index ["post_id"], name: "index_post_bundle_associations_on_post_id"
+  end
+
   create_table "post_classifications", force: :cascade do |t|
     t.bigint "channel_id", null: false
     t.float "confidence", default: 1.0, null: false
@@ -503,8 +513,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_30_191945) do
     t.string "generation_status", default: "manual", null: false
     t.text "image_caption"
     t.jsonb "outline"
+    t.jsonb "pending_content_urls", default: []
     t.datetime "published_at"
     t.jsonb "research_context"
+    t.jsonb "revision_instructions", default: []
     t.string "status", default: "draft", null: false
     t.jsonb "structured_content", default: {}, null: false
     t.text "subtitle"
@@ -817,6 +829,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_30_191945) do
   add_foreign_key "jurisdictions", "jurisdictions", column: "parent_id"
   add_foreign_key "offices", "jurisdictions"
   add_foreign_key "permaslugs", "posts"
+  add_foreign_key "post_bundle_associations", "content_bundles"
+  add_foreign_key "post_bundle_associations", "posts"
   add_foreign_key "post_classifications", "channels"
   add_foreign_key "post_classifications", "posts"
   add_foreign_key "posts", "content_bundles"

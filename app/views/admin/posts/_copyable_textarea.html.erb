@@ -1,5 +1,6 @@
 <%# Collapsible textarea with copy button %>
 <%# Params: title (string), content (string), height (optional, default 600px) %>
+<% textarea_height = local_assigns[:height] || '600px' %>
 
 <div data-controller="clipboard">
   <details>
@@ -18,6 +19,6 @@
     <textarea data-clipboard-target="source"
               readonly
               class="w-full font-mono text-xs border rounded p-2 resize-y"
-              style="height: <%= height || '600px' %>; border-color: var(--fog-dark); background: #FAFAFA;"><%= content %></textarea>
+              style="height: <%= textarea_height %>; border-color: var(--fog-dark); background: #FAFAFA;"><%= content %></textarea>
   </details>
 </div>

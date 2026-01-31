@@ -1,5 +1,5 @@
 class Admin::PostsController < Admin::BaseController
-  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :regenerate, :reingest, :generation_status, :set_featured_image, :add_permaslug, :set_primary_permaslug, :destroy_permaslug]
+  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :regenerate, :reingest, :generation_status, :set_featured_image, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision]
 
   def index
     posts = Post.newest_first.includes(:author)
@@ -112,11 +112,15 @@ class Admin::PostsController < Admin::BaseController
       return
     end
 
-    @post.update!(
+    # Save revision instructions if provided
+    updates = {
       generation_status: :generating,
       async_job_type: "regenerating",
       async_job_started_at: Time.current
-    )
+    }
+    updates[:revision_instructions] = params[:revision_instructions] if params[:revision_instructions].present?
+
+    @post.update!(updates)
     PostRegenerationJob.perform_later(@post.id)
 
     respond_to do |format|
@@ -131,12 +135,16 @@ class Admin::PostsController < Admin::BaseController
       return
     end
 
-    @post.update!(
+    # Save revision instructions if provided
+    updates = {
       generation_status: :reingesting,
       status: :draft,
       async_job_type: "reingesting",
       async_job_started_at: Time.current
-    )
+    }
+    updates[:revision_instructions] = params[:revision_instructions] if params[:revision_instructions].present?
+
+    @post.update!(updates)
     PostReingestJob.perform_later(@post.id)
 
     respond_to do |format|
@@ -258,6 +266,16 @@ class Admin::PostsController < Admin::BaseController
       format.turbo_stream { render turbo_stream: turbo_stream.update("permaslug-flash", partial: "admin/posts/permaslug_flash", locals: { type: :alert, message: "Slug not found" }) }
       format.html { redirect_to edit_admin_post_path(@post), alert: "Slug not found" }
     end
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Revision Instructions
+  # ─────────────────────────────────────────────────────────
+
+  def save_revision
+    # Store revision_instructions as plain text
+    @post.update!(revision_instructions: params[:revision_instructions].to_s)
+    redirect_back fallback_location: edit_admin_post_path(@post, revise_open: 1), notice: "Saved."
   end
 
   private

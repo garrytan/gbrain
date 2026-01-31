@@ -34,6 +34,7 @@ Tracked tasks and future work for Garry's List.
 - [ ] **Video max-height constraint** - Add 70vh max-height to inline videos (like we did for images at 80vh) to prevent tall videos from taking over the viewport. Test case: http://localhost:3000/posts/california-s-juvenile-justice-reforms-created-this-chaos
 
 ### Technical Debt
+- [ ] **Concurrency v3: Bundle completeness tracking** - Need a system to track when "all tasks are done or errored" for a bundle/XPost. This unlocks **parallel content scraping**: instead of synchronous Firecrawl → download → OCR → transcribe, spawn all jobs in parallel and only proceed to generation when complete. Massive speedup for user-facing generation/regeneration/reingest. Options: (1) Reference counting with DB (pending_task_count column, decrement on complete), (2) Redis-based tracking, (3) Job dependency graph (SolidQueue's `concurrency_controls`?). Also fixes the incomplete bundle linking issue in PostContentAdderService.
 - [ ] **Investigate Elmendorf thread expansion** - Research why the full thread by @Elmendorf wasn't properly pulled down for http://localhost:3000/posts/sf-s-permitting-miracle-has-a-name-lurie - thread context may be incomplete
 - [x] **Quoted tweet media expansion** - FIXED: XPost.retrieve now detects incomplete expansion data and fetches full tweet from API to get media
 - [ ] **Unify ingest/reingest into one idempotent method** - Currently two separate code paths; consider merging into a single idempotent ingestion method that handles both fresh ingest and refresh

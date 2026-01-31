@@ -1,4 +1,5 @@
 <%# Display generation debug info - supports both old (1-phase) and new (2-phase) posts %>
+<%# Note: Revision instructions UI is now in _admin_bar.html.erb %>
 
 <% if @post.research_context.present? %>
   <%# NEW 2-PHASE POSTS: Show Research + Write phases %>
@@ -18,12 +19,12 @@
       <div>
         <%= render "admin/posts/copyable_textarea",
             title: "Research Prompt (System + User)",
-            content: @post.research_context["research_prompt"] || "No prompt stored (generated before v0.12)" %>
+            content: @post.research_context["research_prompt"] || "No prompt stored" %>
       </div>
       <div>
         <%= render "admin/posts/copyable_textarea",
             title: "LLM Response (complete_research JSON)",
-            content: @post.research_context["research_response"] || "No response stored (generated before v0.12)" %>
+            content: @post.research_context["research_response"] || "No response stored" %>
       </div>
     </div>
 

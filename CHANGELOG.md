@@ -4,6 +4,59 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.13.0.1] - 2026-01-30
+
+### Changed
+- **PostResearchService**: Now uses content from ALL bundles (primary + associated) for research prompts. Previously only used primary bundle content.
+- **PostResearchService**: Now accepts `associated_bundles:` parameter to include content from linked posts.
+- **Phase 1 prompts**: Include articles, tweets, media, OCR, visual descriptions, and transcripts from all associated bundles.
+- **PostGenerationCore**: Fixed outline key handling to support both string and symbol keys (prevents errors when outline is reloaded from database).
+
+### Added
+- **Revision instructions eval test**: Comprehensive test verifying revision instructions supersede source content AND that both Phase 1 and Phase 2 prompts contain ALL content types from ALL bundles.
+- **Eval test fixtures**: Added `bundle_sfusd_student_safety.json` and `bundle_california_forever.json` with rich content (articles, images, videos, transcripts, OCR, visual descriptions).
+- **Associated fixture loading**: `PostGenerationEvalTest` now supports loading multiple bundle fixtures for associated bundle testing.
+
+## [0.13.0.0] - 2026-01-30
+
+### Added
+
+#### Post Revision Instructions
+- **Revision instructions**: Editorial direction stored per-post as JSONB array. Injected at the END of both Phase 1 (research) and Phase 2 (write) prompts to supersede all other guidance.
+- **Factual corrections**: Instructions explicitly marked as authoritative truth that override any contradicting source content.
+- **Admin UI**: Unified textarea in edit view for adding both text instructions and URLs. Individual deletion with × buttons.
+- **Post model helpers**: `has_revision_instructions?`, `formatted_revision_instructions` methods.
+
+#### Add More Content Feature
+- **Pending content URLs**: JSONB array on Post for URLs to process on regenerate.
+- **PostContentAdderService**: Processes pending URLs on regenerate. Handles:
+  - Tweet URLs → full recursive ingestion (thread, quotes, media) into primary bundle
+  - Article URLs → Firecrawl crawl + og:image processing into primary bundle
+  - Direct media URLs → download + OCR/transcribe into primary bundle
+  - Garry's List URLs → link as associated bundle (if bundle is complete)
+- **Race condition handling**: Uses `rescue ActiveRecord::RecordNotUnique` for concurrent requests.
+- **Smart deduplication**: If tweet already exists with a bundle, links it as associated bundle regardless of completeness status. Incomplete bundles still provide value as their content becomes available during processing.
+
+#### Associated Bundles
+- **PostBundleAssociation model**: Join table linking posts to multiple content bundles.
+- **Post associations**: `has_many :associated_bundles` through join table.
+- **all_bundles helper**: Returns primary + associated bundles for content gathering.
+- **PostPromptBuilder**: Gathers articles, tweets, and media from ALL bundles (primary + associated).
+
+#### Admin UI
+- **Revision Instructions section**: New panel in post edit view above generation phases.
+- **Unified input**: Single textarea parses text (→ instructions) vs URLs (→ pending content).
+- **Visual feedback**: Green for instructions, orange for pending URLs, blue for linked GL posts.
+- **Controller actions**: `add_items`, `remove_item`, `unlink_bundle`, `clear_items`.
+- **Routes**: RESTful member routes for all new actions.
+
+### Changed
+- **PostResearchService**: Now accepts `post:` parameter to access revision instructions.
+- **PostPromptBuilder**: Now accepts `revision_instructions:` and `associated_bundles:` parameters.
+- **PostGenerationCore**: Passes revision instructions and associated bundles through pipeline.
+- **PostRegenerationService**: Calls `PostContentAdderService.process_pending!` before regenerating.
+- **ContentBundleReingestService**: Calls `PostContentAdderService.process_pending!` before reingesting.
+
 ## [0.12.0.1] - 2026-01-29
 
 ### Added

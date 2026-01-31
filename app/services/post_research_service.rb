@@ -7,11 +7,18 @@
 class PostResearchService
   MAX_ITERATIONS = 5
 
-  def initialize(bundle, llm: nil)
+  def initialize(bundle, llm: nil, post: nil, associated_bundles: [])
     @bundle = bundle
+    @post = post
+    @associated_bundles = associated_bundles || []
     @llm = llm || LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_OPUS))
     @tool_log = []
     @source_stats = nil
+  end
+
+  # Returns all bundles (primary + associated) for content gathering
+  def all_bundles
+    [@bundle, *@associated_bundles].compact
   end
 
   # Returns a hash with research results and optional outline
@@ -97,6 +104,17 @@ class PostResearchService
     # If we didn't get a structured result, return empty research with minimal outline
     if research_result.nil?
       Rails.logger.warn "[PostResearchService] No research summary generated after #{iterations} iterations"
+
+      # Build debug info about what happened
+      tool_summary = @tool_log.group_by { |t| t["tool"] }.transform_values(&:count)
+      raw_response_json = {
+        error: "Research phase incomplete - complete_research tool was never called",
+        iterations: iterations,
+        max_iterations: MAX_ITERATIONS,
+        tool_calls: @tool_log.length,
+        tool_breakdown: tool_summary
+      }.to_json
+
       research_result = {
         prior_takes: [],
         related_context: [],
@@ -227,11 +245,19 @@ class PostResearchService
       - DO NOT also include media from the quoted tweet as a separate {{media:ID}} embed
       - DO NOT embed the quoted tweet separately - it's already shown inside the quote
 
+      **CRITICAL RULE - NO DOUBLE MEDIA:**
+      When you embed a tweet, you must choose ONE of:
+      - `expanded` mode (shows tweet WITH its image) - do NOT also use {{media:ID}} for that image
+      - `compact` mode (hides image) + {{media:ID}} separately if you want a custom caption
+
+      NEVER show both the tweet embed AND the same image separately. Pick one.
+
       **Example decisions:**
       - Tweet A has an image you're using as featured_media → use `compact` for Tweet A
-      - Tweet B has a unique image not shown elsewhere → use `expanded`
+      - Tweet B has a unique image not shown elsewhere → use `expanded`, NO separate {{media:ID}}
       - Tweet C is text-only → mode doesn't matter, use `expanded`
       - Tweet D quotes Tweet E → only embed Tweet D, DO NOT also use Tweet E's media separately
+      - You want Tweet F's image with custom caption → use `compact` for Tweet F, then {{media:ID}}
 
       **IMPORTANT:** The goal is to avoid showing the same content twice in the post.
 
@@ -253,6 +279,29 @@ class PostResearchService
       - From article: "Photo: SF Chronicle" or "Image: SFist"
       - From tweet: "Image: @garrytan tweet" or "Photo: @BillAckman"
       - AI-generated: "Illustration: AI-generated"
+      #{format_revision_instructions_for_research}
+    PROMPT
+  end
+
+  def format_revision_instructions_for_research
+    return "" unless @post&.has_revision_instructions?
+
+    <<~PROMPT
+
+      ═══════════════════════════════════════════════════════════════════════════
+      ## REVISION INSTRUCTIONS (CONTENT OVERRIDES)
+      ═══════════════════════════════════════════════════════════════════════════
+
+      #{@post.formatted_revision_instructions}
+
+      These instructions override CONTENT and FACTUAL guidance only. They do NOT change the task itself.
+      You MUST still:
+      - Use the search tools to gather context
+      - Call complete_research when done
+      - Include an outline in your response
+
+      But when these instructions conflict with content in the source material or earlier guidance
+      about WHAT to write, follow these instructions.
     PROMPT
   end
 
@@ -276,19 +325,22 @@ class PostResearchService
     has_article = false
     thread_length = 0
 
-    @bundle.content_sources.each do |source|
-      content = source.raw_content.to_s
-      total_words += content.split.length
+    # Include content from ALL bundles (primary + associated)
+    all_bundles.each do |bundle|
+      bundle.content_sources.each do |source|
+        content = source.raw_content.to_s
+        total_words += content.split.length
 
-      if source.source_type == "tweet"
-        thread_length += 1
-      end
+        if source.source_type == "tweet"
+          thread_length += 1
+        end
 
-      source.linked_articles.each do |article|
-        has_article = true
-        article_content = article.clean_content.presence || article.raw_content.to_s
-        article_words += article_content.split.length
-        total_words += article_content.split.length
+        source.linked_articles.each do |article|
+          has_article = true
+          article_content = article.clean_content.presence || article.raw_content.to_s
+          article_words += article_content.split.length
+          total_words += article_content.split.length
+        end
       end
     end
 
@@ -301,18 +353,26 @@ class PostResearchService
   end
 
   def format_source_content_json
-    # Group items by role
-    root_items = @bundle.content_bundle_items.where(role: :root).includes(:content_source)
-    quoted_items = @bundle.content_bundle_items.where(role: :quoted).includes(:content_source)
-    thread_items = @bundle.content_bundle_items.where(role: [:thread_item, :thread_context]).includes(:content_source)
-    linked_items = @bundle.content_bundle_items.where(role: :linked_article).includes(:content_source)
+    # Collect items from ALL bundles (primary + associated)
+    all_root_items = []
+    all_quoted_items = []
+    all_thread_items = []
+    all_linked_items = []
+
+    all_bundles.each do |bundle|
+      all_root_items += bundle.content_bundle_items.where(role: :root).includes(:content_source).to_a
+      all_quoted_items += bundle.content_bundle_items.where(role: :quoted).includes(:content_source).to_a
+      all_thread_items += bundle.content_bundle_items.where(role: [:thread_item, :thread_context]).includes(:content_source).to_a
+      all_linked_items += bundle.content_bundle_items.where(role: :linked_article).includes(:content_source).to_a
+    end
 
     data = {
       bundle_type: @bundle.bundle_type,
-      root_tweets: root_items.map { |item| format_tweet_json(item.content_source) },
-      quoted_tweets: quoted_items.map { |item| format_tweet_json(item.content_source) },
-      thread_tweets: thread_items.map { |item| format_tweet_json(item.content_source) },
-      linked_articles: format_linked_articles_json(linked_items)
+      bundle_count: all_bundles.length,
+      root_tweets: all_root_items.map { |item| format_tweet_json(item.content_source) },
+      quoted_tweets: all_quoted_items.map { |item| format_tweet_json(item.content_source) },
+      thread_tweets: all_thread_items.map { |item| format_tweet_json(item.content_source) },
+      linked_articles: format_linked_articles_json(all_linked_items)
     }
 
     JSON.pretty_generate(data)
@@ -369,30 +429,32 @@ class PostResearchService
       article_id += 1
     end
 
-    # Also get articles from tweet_links
-    @bundle.content_sources.each do |source|
-      source.linked_articles.each do |article|
-        next if all_articles.include?(article.source_url)
-        all_articles.add(article.source_url)
+    # Also get articles from tweet_links - from ALL bundles
+    all_bundles.each do |bundle|
+      bundle.content_sources.each do |source|
+        source.linked_articles.each do |article|
+          next if all_articles.include?(article.source_url)
+          all_articles.add(article.source_url)
 
-        content = article.clean_content.presence || article.raw_content.to_s
-        next if content.blank?
+          content = article.clean_content.presence || article.raw_content.to_s
+          next if content.blank?
 
-        domain = begin
-          URI.parse(article.source_url).host&.sub(/^www\./, "")
-        rescue
-          nil
+          domain = begin
+            URI.parse(article.source_url).host&.sub(/^www\./, "")
+          rescue
+            nil
+          end
+
+          articles << {
+            id: article_id,
+            title: article.title,
+            url: article.source_url,
+            source: domain,
+            word_count: content.split.length,
+            content: content  # Full content - no truncation
+          }
+          article_id += 1
         end
-
-        articles << {
-          id: article_id,
-          title: article.title,
-          url: article.source_url,
-          source: domain,
-          word_count: content.split.length,
-          content: content  # Full content - no truncation
-        }
-        article_id += 1
       end
     end
 
@@ -452,24 +514,27 @@ class PostResearchService
   def collect_all_bundle_media
     media = []
 
-    @bundle.content_sources.each do |source|
-      # Photos (excluding video thumbnails)
-      source.content_media.photos.where("COALESCE(metadata->>'source', '') != ?", "video_thumbnail").each do |m|
-        media << m
-      end
-
-      # Videos (with transcripts if available)
-      source.content_media.videos.each do |m|
-        media << m
-      end
-
-      # Media from linked articles
-      source.linked_articles.each do |article|
-        article.content_media.photos.where("COALESCE(metadata->>'source', '') != ?", "video_thumbnail").each do |m|
+    # Collect media from ALL bundles (primary + associated)
+    all_bundles.each do |bundle|
+      bundle.content_sources.each do |source|
+        # Photos (excluding video thumbnails)
+        source.content_media.photos.where("COALESCE(metadata->>'source', '') != ?", "video_thumbnail").each do |m|
           media << m
         end
-        article.content_media.videos.each do |m|
+
+        # Videos (with transcripts if available)
+        source.content_media.videos.each do |m|
           media << m
+        end
+
+        # Media from linked articles
+        source.linked_articles.each do |article|
+          article.content_media.photos.where("COALESCE(metadata->>'source', '') != ?", "video_thumbnail").each do |m|
+            media << m
+          end
+          article.content_media.videos.each do |m|
+            media << m
+          end
         end
       end
     end
@@ -524,7 +589,7 @@ class PostResearchService
   end
 
   def system_prompt
-    <<~PROMPT
+    base_prompt = <<~PROMPT
       You are a research assistant helping prepare background material for a Garry's List blog post.
 
       Your job is to:
@@ -541,6 +606,21 @@ class PostResearchService
 
       Always end by calling complete_research with your compiled findings AND your outline decision.
     PROMPT
+
+    # Add revision instructions notice if present
+    if @post&.has_revision_instructions?
+      base_prompt += <<~REVISION
+
+        **REVISION INSTRUCTIONS (CONTENT OVERRIDES)**
+
+        Revision instructions are provided at the END of the user prompt. They override CONTENT guidance only.
+        You must still complete the research task (search, then call complete_research with an outline).
+        But when instructions conflict with source material facts or content direction, follow the instructions.
+        Factual corrections in revision instructions are AUTHORITATIVE - treat them as ground truth.
+      REVISION
+    end
+
+    base_prompt
   end
 
   def tool_definitions

@@ -1,0 +1,30 @@
+name: no_expanded_tweet_media_duplication
+description: |
+  Tests that expanded tweet embeds don't have their media shown separately.
+
+  When a tweet is embedded in expanded mode ({{tweet:URL}}), the tweet's
+  attached image is already visible in the embed. Using {{media:ID}} to
+  show the same image separately is redundant.
+
+  The correct approaches are:
+  1. Use expanded tweet only (image visible in embed)
+  2. Use compact tweet + {{media:ID}} (if custom caption needed)
+
+  This tests the "double media" bug where the same image appeared twice:
+  once in the tweet embed, once as a separate {{media:ID}}.
+
+bundle_id: 1
+fixture_name: bundle_whentoletgo
+
+cleanup_post: true
+
+expectations:
+  - type: has_title
+    min_words: 3
+
+  # Body should exist
+  - type: body_min_length
+    min_words: 100
+
+  # The key test: no duplicate media from expanded tweets
+  - type: no_expanded_tweet_media_duplication
