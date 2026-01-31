@@ -79,6 +79,22 @@ class ChatTools::CandidateLookupToolTest < ActiveSupport::TestCase
     assert_includes result, "Daniel Lurie"
   end
 
+  # Nil/blank name handling
+  test "returns helpful message when name is nil" do
+    result = @tool.call({ "name" => nil })
+    assert_includes result, "Please provide a candidate name"
+  end
+
+  test "returns helpful message when name is empty string" do
+    result = @tool.call({ "name" => "" })
+    assert_includes result, "Please provide a candidate name"
+  end
+
+  test "returns helpful message when name key is missing" do
+    result = @tool.call({})
+    assert_includes result, "Please provide a candidate name"
+  end
+
   # SQL injection sanitization tests
   test "percent character in name does not cause wildcard matching" do
     # If not sanitized, "%" would match all candidates

@@ -73,6 +73,22 @@ class ChatTools::MeasureLookupToolTest < ActiveSupport::TestCase
     assert_includes result, "Prop A"
   end
 
+  # Nil/blank identifier handling
+  test "returns helpful message when identifier is nil" do
+    result = @tool.call({ "identifier" => nil })
+    assert_includes result, "Please provide a ballot measure identifier"
+  end
+
+  test "returns helpful message when identifier is empty string" do
+    result = @tool.call({ "identifier" => "" })
+    assert_includes result, "Please provide a ballot measure identifier"
+  end
+
+  test "returns helpful message when identifier key is missing" do
+    result = @tool.call({})
+    assert_includes result, "Please provide a ballot measure identifier"
+  end
+
   # SQL injection sanitization tests
   test "percent character in identifier does not cause wildcard matching" do
     # If not sanitized, "%" would match all measures

@@ -41,6 +41,14 @@ class OgTagsTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "post show page has OG image type" do
+    post = posts(:published_post)
+    get post_path(post)
+
+    assert_response :success
+    assert_select 'meta[property="og:image:type"][content="image/png"]'
+  end
+
   test "post show page has Twitter card tags" do
     post = posts(:published_post)
     get post_path(post)
@@ -117,6 +125,13 @@ class OgTagsTest < ActionDispatch::IntegrationTest
 
     assert_response :success
     assert_select 'meta[property="og:site_name"][content="Garry\'s List"]'
+  end
+
+  test "default pages have OG image type" do
+    get posts_path
+
+    assert_response :success
+    assert_select 'meta[property="og:image:type"][content="image/png"]'
   end
 
   # ============================================

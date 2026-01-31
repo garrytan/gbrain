@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.13.2.8] - 2026-01-31
+
+### Fixed
+- **Nil input guard for chat tools**: `CandidateLookupTool` and `MeasureLookupTool` now return helpful messages instead of crashing when LLM passes nil for required parameters
+
+### Added
+- **LinkedIn OG image support**: Added `og:image:type` meta tag to help LinkedIn show large image previews
+
+---
+
 ## [0.13.2.7] - 2026-01-31
 
 ### Security
