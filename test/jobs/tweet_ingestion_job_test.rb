@@ -53,11 +53,12 @@ class TweetIngestionJobTest < ActiveSupport::TestCase
       conversation_id: "conv_400",
       garrylist_worthy: true,
       classified_at: Time.current,
+      content_bundle: bundle,  # Link XPost to bundle (happens during ingestion)
       raw_api_response: { "id" => "eval_test_001", "text" => "Evaluate me", "created_at" => 1.hour.ago.iso8601 }
     )
 
     # The job will fail to ingest (no API), but should still queue evaluation
-    # for bundles with matching conversation_id
+    # for bundles linked to the XPosts we processed
     assert_enqueued_with(job: EvaluatePostWorthinessJob, args: [bundle.id]) do
       TweetIngestionJob.perform_now(@garry.id, "conv_400", ["eval_test_001"])
     end
@@ -84,5 +85,113 @@ class TweetIngestionJobTest < ActiveSupport::TestCase
 
     # No new sources should be created since the tweet was filtered out
     assert_equal initial_source_count, ContentSource.count
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # REPOST/QUOTE TWEET EVALUATION TESTS
+  # Bug: Bundles from reposts/quotes weren't being evaluated because the query
+  # only looked for bundles where root.conversation_id matched, but reposts
+  # create bundles with the REPOSTED user's tweet as root (different conv_id)
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "repost bundle is evaluated even when root is from different conversation" do
+    # Garry's repost has conversation_id "garry_conv"
+    # But the reposted tweet (Naval's) has conversation_id "naval_conv"
+    # The bundle's root is Naval's tweet, so root.conversation_id = "naval_conv"
+    # Bug: job only looked for root.conversation_id = "garry_conv" → missed it!
+
+    # Create Naval's tweet (the one being reposted)
+    naval_source = ContentSource.create!(
+      source_url: "https://x.com/naval/status/naval_tweet_001",
+      source_type: :tweet,
+      title: "Naval's tweet",
+      raw_content: "Original tweet by Naval",
+      conversation_id: "naval_conv",
+      metadata: { "author_username" => "naval", "tweet_id" => "naval_tweet_001" }
+    )
+
+    # Create bundle with Naval's tweet as root (this is what happens for reposts)
+    bundle = ContentBundle.create!(
+      bundle_type: "thread",
+      root_content_source: naval_source,
+      post_worthy: nil  # unevaluated
+    )
+    ContentBundleItem.create!(content_bundle: bundle, content_source: naval_source, role: :root, position: 0)
+
+    # Create Garry's repost XPost (different conversation_id!)
+    xpost = XPost.create!(
+      tweet_id: "garry_repost_001",
+      author_username: "garrytan",
+      text: "RT @naval: Original tweet by Naval",
+      tweeted_at: 1.hour.ago,
+      conversation_id: "garry_conv",  # Different from Naval's!
+      garrylist_worthy: true,
+      classified_at: Time.current,
+      content_bundle: bundle,  # Link to the bundle we created
+      raw_api_response: {
+        "id" => "garry_repost_001",
+        "text" => "RT @naval: Original tweet",
+        "created_at" => 1.hour.ago.iso8601,
+        "conversation_id" => "garry_conv"
+      }
+    )
+
+    # The job should queue evaluation for the bundle even though
+    # bundle.root.conversation_id != "garry_conv"
+    assert_enqueued_with(job: EvaluatePostWorthinessJob, args: [bundle.id]) do
+      TweetIngestionJob.perform_now(@garry.id, "garry_conv", ["garry_repost_001"])
+    end
+  end
+
+  test "quote tweet bundle is evaluated even when quoted tweet is from different conversation" do
+    # Similar to repost: Garry quotes someone, bundle root may have different conversation_id
+
+    quoted_source = ContentSource.create!(
+      source_url: "https://x.com/pmarca/status/pmarca_tweet_001",
+      source_type: :tweet,
+      title: "pmarca's tweet",
+      raw_content: "Original tweet by pmarca",
+      conversation_id: "pmarca_conv",
+      metadata: { "author_username" => "pmarca", "tweet_id" => "pmarca_tweet_001" }
+    )
+
+    garry_source = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/garry_quote_001",
+      source_type: :tweet,
+      title: "Garry's quote",
+      raw_content: "My thoughts on this",
+      conversation_id: "garry_quote_conv",
+      metadata: { "author_username" => "garrytan", "tweet_id" => "garry_quote_001" }
+    )
+
+    # For quote tweets, Garry's tweet is the root (unlike reposts)
+    bundle = ContentBundle.create!(
+      bundle_type: "quote_thread",
+      root_content_source: garry_source,
+      post_worthy: nil  # unevaluated
+    )
+    ContentBundleItem.create!(content_bundle: bundle, content_source: garry_source, role: :root, position: 0)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: quoted_source, role: :quoted, position: 1)
+
+    xpost = XPost.create!(
+      tweet_id: "garry_quote_001",
+      author_username: "garrytan",
+      text: "My thoughts on this",
+      tweeted_at: 1.hour.ago,
+      conversation_id: "garry_quote_conv",
+      garrylist_worthy: true,
+      classified_at: Time.current,
+      content_bundle: bundle,
+      raw_api_response: {
+        "id" => "garry_quote_001",
+        "text" => "My thoughts",
+        "created_at" => 1.hour.ago.iso8601,
+        "conversation_id" => "garry_quote_conv"
+      }
+    )
+
+    assert_enqueued_with(job: EvaluatePostWorthinessJob, args: [bundle.id]) do
+      TweetIngestionJob.perform_now(@garry.id, "garry_quote_conv", ["garry_quote_001"])
+    end
   end
 end

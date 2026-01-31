@@ -50,9 +50,10 @@ class TweetIngestionJob < ApplicationJob
     transcribe_videos(conversation_id)
 
     # Evaluate + generate posts for any bundles created
-    ContentBundle.where(
-      root_content_source: ContentSource.where(conversation_id: conversation_id)
-    ).worthiness_unevaluated.find_each do |bundle|
+    # Find bundles linked to any XPost we just processed (handles reposts/quotes
+    # where the bundle root may be from a different conversation)
+    bundle_ids = XPost.where(tweet_id: tweet_ids).where.not(content_bundle_id: nil).pluck(:content_bundle_id).uniq
+    ContentBundle.where(id: bundle_ids).worthiness_unevaluated.find_each do |bundle|
       EvaluatePostWorthinessJob.perform_later(bundle.id)
       log "  Queued EvaluatePostWorthinessJob for bundle #{bundle.id}"
     end

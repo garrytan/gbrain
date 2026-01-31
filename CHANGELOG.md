@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.13.2.5] - 2026-01-30
+
+### Fixed
+- **CRITICAL: Repost/quote tweet evaluation bug**: `TweetIngestionJob` now correctly evaluates bundles from reposts and quote tweets. Previously, bundles were missed because the query looked for `root.conversation_id` matching, but reposts create bundles where the root is the OTHER user's tweet (different conversation_id). Now uses `XPost.content_bundle_id` to find bundles.
+
+### Added
+- **Repost evaluation tests**: 2 new tests verifying bundles from reposts/quotes are properly queued for evaluation in `TweetIngestionJob`.
+
+---
+
 ## [0.13.2.4] - 2026-01-30
 
 ### Added
