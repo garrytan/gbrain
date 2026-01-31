@@ -15,4 +15,16 @@ class ContentBundleItem < ApplicationRecord
   validates :content_source_id, uniqueness: { scope: :content_bundle_id }
 
   default_scope { order(position: :asc) }
+
+  # Propagate worthiness from bundle root when item is added
+  after_commit :propagate_worthiness_from_root, on: :create
+
+  private
+
+  def propagate_worthiness_from_root
+    return if content_source.garrylist_worthy?  # Already worthy
+    return unless content_bundle.root_content_source&.x_post&.garrylist_worthy?
+
+    content_source.update!(garrylist_worthy: true)
+  end
 end

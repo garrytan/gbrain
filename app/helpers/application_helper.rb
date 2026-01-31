@@ -384,6 +384,20 @@ module ApplicationHelper
       "CARD_EMBED_PLACEHOLDER_#{card_urls.length - 1}"
     end
 
+    # Extract YouTube placeholders
+    youtube_entries = []
+    protected = protected.gsub(/\{\{youtube:([^}|]+)(?:\|([^}]+))?\}\}/) do |_match|
+      youtube_entries << { url_or_id: $1.strip, caption: $2 }
+      "YOUTUBE_CHAT_PLACEHOLDER_#{youtube_entries.length - 1}"
+    end
+
+    # Extract PDF placeholders
+    pdf_entries = []
+    protected = protected.gsub(/\{\{pdf:(https?:\/\/[^}|]+)(?:\|([^}]+))?\}\}/) do |_match|
+      pdf_entries << { url: $1.strip, caption: $2 }
+      "PDF_CHAT_PLACEHOLDER_#{pdf_entries.length - 1}"
+    end
+
     # Process citations
     @citation_formatter = CitationFormatter.new
     html = @citation_formatter.format(protected, sources)
@@ -404,6 +418,30 @@ module ApplicationHelper
       placeholder = "CARD_EMBED_PLACEHOLDER_#{idx}"
       html = html.gsub(/<p>\s*#{placeholder}\s*<\/p>/, card_html)
       html = html.gsub(placeholder, card_html)
+    end
+
+    # Replace YouTube placeholders
+    youtube_entries.each_with_index do |entry, idx|
+      video_id = extract_youtube_video_id(entry[:url_or_id])
+      if video_id
+        youtube_content = find_youtube_content(video_id)
+        embed_html = if youtube_content&.dig(:type) == :content_source
+          render_youtube_from_source(youtube_content[:record], caption: entry[:caption])
+        else
+          render_youtube_fallback(video_id, caption: entry[:caption])
+        end
+        placeholder = "YOUTUBE_CHAT_PLACEHOLDER_#{idx}"
+        html = html.gsub(/<p>\s*#{placeholder}\s*<\/p>/, embed_html)
+        html = html.gsub(placeholder, embed_html)
+      end
+    end
+
+    # Replace PDF placeholders
+    pdf_entries.each_with_index do |entry, idx|
+      embed_html = render_pdf_card(entry[:url], caption: entry[:caption])
+      placeholder = "PDF_CHAT_PLACEHOLDER_#{idx}"
+      html = html.gsub(/<p>\s*#{placeholder}\s*<\/p>/, embed_html)
+      html = html.gsub(placeholder, embed_html)
     end
 
     @needs_twitter_widgets = tweet_urls.any?

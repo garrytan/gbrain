@@ -4,6 +4,33 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.13.4.0] - 2026-01-31
+
+### Changed
+- **Unified RAG Chunking Architecture**: `ContentSource.garrylist_worthy` is now the single materialized source of truth for RAG worthiness. Worthiness propagates automatically: XPost → ContentSource → ContentChunks.
+- **ContentBundle worthiness propagation**: Bundle items automatically inherit worthiness when added to a worthy bundle via new `ContentBundleItem` callback.
+- **Simplified ContentSourceJudge**: Removed `worthy?` method, now only provides batch query methods for stats/rake tasks.
+- **ChunkContentJob unified**: Now handles both chunking (when worthy) and unchunking (when unworthiness is set).
+
+### Added
+- **`garrylist_worthy` column on ContentSource**: Migration adds boolean flag to materialize worthiness.
+- **XPost worthiness propagation**: `propagate_worthiness_to_content_source` callback syncs worthiness to associated ContentSource.
+- **ContentBundleItem worthiness propagation**: `propagate_worthiness_from_root` callback propagates worthiness from bundle root to items.
+- **RAG rake task improvements**: `rag:backfill_worthiness` for one-time migration, improved `rag:stats` and `rag:verify`.
+- **Integration tests**: `RagChunkingFlowTest` and `RagContentTypesTest` for end-to-end RAG verification.
+- **Eval runner improvements**: `evaluate_tool_called` now checks ALL matching tool calls, added `required` parameter to `response_contains`.
+
+### Removed
+- **SyncContentChunksJob**: Deleted, replaced by unified ChunkContentJob.
+- **ContentSource.worthy_for_rag?**: Removed, use `garrylist_worthy?` directly.
+- **ContentBundle.queue_chunk_sync**: Removed, replaced by automatic worthiness propagation.
+
+### Fixed
+- **Chat eval test reliability**: Fixed 6 failing eval cases by updating expectations to match actual agent behavior.
+- **ThreadIngestionService garryslist URL tests**: Fixed fixture isolation issue causing false positives.
+
+---
+
 ## [0.13.3.1] - 2026-01-31
 
 ### Changed

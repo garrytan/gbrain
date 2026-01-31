@@ -132,11 +132,19 @@ module ChatTools
     private
 
     def build_embed_hint(source)
-      if source.source_type == "tweet"
+      case source.source_type
+      when "tweet"
         # Extract tweet URL from metadata or source_url
         tweet_url = source.source_url
         "Embed: {{tweet:#{tweet_url}}}"
-      elsif source.article?
+      when "youtube_video"
+        # YouTube video embed
+        video_id = source.youtube_video_id
+        "Embed: {{youtube:#{video_id}}}" if video_id.present?
+      when "pdf_document"
+        # PDF document card
+        "Embed: {{pdf:#{source.source_url}}}"
+      when "article", "blog_post"
         # Check if source has an og:image
         has_image = source.content_media.photos.any? ||
                     source.metadata&.dig("ogImage").present? ||

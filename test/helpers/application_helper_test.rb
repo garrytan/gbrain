@@ -449,6 +449,29 @@ class ApplicationHelperTest < ActionView::TestCase
     assert_match %r{<p[^>]*>.*<blockquote class="twitter-tweet".*</blockquote>.*</p>}m, result
   end
 
+  test "markdown_with_chat_embeds handles youtube embed syntax" do
+    result = markdown_with_chat_embeds("Check out this video:\n\n{{youtube:dQw4w9WgXcQ}}", [])
+
+    assert_includes result, "youtube.com/embed/dQw4w9WgXcQ"
+    assert_includes result, "<iframe"
+    refute_includes result, "{{youtube"
+  end
+
+  test "markdown_with_chat_embeds handles youtube URL syntax" do
+    result = markdown_with_chat_embeds("{{youtube:https://www.youtube.com/watch?v=dQw4w9WgXcQ}}", [])
+
+    assert_includes result, "youtube.com/embed/dQw4w9WgXcQ"
+    assert_includes result, "<iframe"
+  end
+
+  test "markdown_with_chat_embeds handles pdf embed syntax" do
+    result = markdown_with_chat_embeds("Check out this document:\n\n{{pdf:https://example.com/doc.pdf}}", [])
+
+    # Should render a PDF card (link to the PDF)
+    assert_includes result, "example.com/doc.pdf"
+    refute_includes result, "{{pdf"
+  end
+
   test "render_tweet_embed_with_fallback wraps blockquote in p tag without cached data" do
     result = render_tweet_embed_with_fallback("https://twitter.com/user/status/999999999")
 

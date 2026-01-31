@@ -591,6 +591,8 @@ class ThreadIngestionService
           @processed_urls[url] = youtube_source
           create_tweet_link(source, youtube_source)
           add_to_bundle(bundle, youtube_source, :linked_article) if bundle
+          # Note: Chunking handled automatically by Chunkable concern after_commit
+
           log "      [URL] YouTube: #{youtube_source.youtube_video_id} (CS##{youtube_source.id})"
         end
         next
@@ -651,6 +653,7 @@ class ThreadIngestionService
 
     # Host PDF in S3 for permanence
     PdfHostingService.new(pdf_source, verbose: @verbose).host!
+    # Note: Chunking handled automatically by Chunkable concern after_commit
 
     create_tweet_link(tweet_source, pdf_source)
 

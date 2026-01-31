@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_01_31_181218) do
+ActiveRecord::Schema[8.1].define(version: 2026_01_31_205555) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -287,6 +287,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_31_181218) do
     t.integer "error_count", default: 0, null: false
     t.jsonb "error_metadata", default: {}
     t.string "extraction_status", default: "pending"
+    t.boolean "garrylist_worthy"
     t.text "generated_summary"
     t.string "in_reply_to_tweet_id"
     t.datetime "last_attempted_at"
@@ -315,6 +316,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_31_181218) do
     t.index ["conversation_id"], name: "index_content_sources_on_conversation_id"
     t.index ["crawl_status", "error_count"], name: "index_content_sources_on_crawl_status_and_error_count"
     t.index ["crawl_status"], name: "index_content_sources_on_crawl_status"
+    t.index ["garrylist_worthy"], name: "index_content_sources_on_garrylist_worthy", where: "(garrylist_worthy = true)"
     t.index ["organization_id"], name: "index_content_sources_on_organization_id"
     t.index ["parent_content_source_id"], name: "index_content_sources_on_parent_content_source_id"
     t.index ["pdf_hosted_file_id"], name: "index_content_sources_on_pdf_hosted_file_id"

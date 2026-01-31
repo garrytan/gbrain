@@ -1,6 +1,8 @@
 require "test_helper"
 
 class ContentSourceTest < ActiveSupport::TestCase
+  include ActiveJob::TestHelper
+
   setup do
     @tweet = content_sources(:garry_tweet)
     @article = content_sources(:growsf_article)
@@ -330,5 +332,142 @@ class ContentSourceTest < ActiveSupport::TestCase
     retriable_sources = ContentSource.crawl_retriable
     assert_includes retriable_sources, retriable
     assert_not_includes retriable_sources, failed
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # YouTube Sources
+  # ─────────────────────────────────────────────────────────
+
+  test "youtube? returns true for youtube_video source type" do
+    source = ContentSource.new(
+      source_url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+      source_type: :youtube_video
+    )
+    assert source.youtube?
+  end
+
+  test "youtube? returns false for non-youtube source types" do
+    assert_not @tweet.youtube?
+    assert_not @article.youtube?
+  end
+
+  test "youtube_video_id returns video_id from metadata" do
+    source = ContentSource.new(
+      source_url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+      source_type: :youtube_video,
+      metadata: { "video_id" => "dQw4w9WgXcQ" }
+    )
+    assert_equal "dQw4w9WgXcQ", source.youtube_video_id
+  end
+
+  test "youtube_video_id falls back to extracting from source_url" do
+    source = ContentSource.new(
+      source_url: "https://www.youtube.com/watch?v=abc12345678",
+      source_type: :youtube_video,
+      metadata: nil  # No metadata
+    )
+    assert_equal "abc12345678", source.youtube_video_id
+  end
+
+  test "youtube_video_id returns nil for non-youtube sources" do
+    assert_nil @tweet.youtube_video_id
+    assert_nil @article.youtube_video_id
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Chunkable Integration
+  # ─────────────────────────────────────────────────────────
+
+  test "chunkable? returns true when worthy with content" do
+    source = ContentSource.create!(
+      source_url: "https://example.com/chunkable-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      garrylist_worthy: true,
+      raw_content: "Test content for chunking",
+      crawl_status: :crawl_complete
+    )
+    assert source.chunkable?, "Should be chunkable when worthy with content"
+  end
+
+  test "chunkable? returns false when not worthy" do
+    source = ContentSource.create!(
+      source_url: "https://example.com/not-chunkable-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      garrylist_worthy: false,
+      raw_content: "Test content"
+    )
+    assert_not source.chunkable?, "Should not be chunkable when not worthy"
+  end
+
+  test "chunkable? returns false when no raw_content" do
+    source = ContentSource.create!(
+      source_url: "https://example.com/no-content-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      garrylist_worthy: true,
+      raw_content: nil
+    )
+    assert_not source.chunkable?, "Should not be chunkable without raw_content"
+  end
+
+  test "chunkable? returns false for blog_post type" do
+    source = ContentSource.create!(
+      source_url: "https://garryslist.org/posts/blog-#{SecureRandom.hex(4)}",
+      source_type: :blog_post,
+      garrylist_worthy: true,
+      raw_content: "Blog content"
+    )
+    assert_not source.chunkable?, "Blog posts should not be chunkable (handled by BlogPostRagService)"
+  end
+
+  test "queues ChunkContentJob when garrylist_worthy changes to true" do
+    source = ContentSource.create!(
+      source_url: "https://example.com/worthy-change-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      garrylist_worthy: false,
+      raw_content: "Test content"
+    )
+
+    assert_enqueued_with(job: ChunkContentJob, args: ["ContentSource", source.id]) do
+      source.update!(garrylist_worthy: true)
+    end
+  end
+
+  test "queues ChunkContentJob when garrylist_worthy changes to false" do
+    source = ContentSource.create!(
+      source_url: "https://example.com/unworthy-change-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      garrylist_worthy: true,
+      raw_content: "Test content"
+    )
+
+    assert_enqueued_with(job: ChunkContentJob, args: ["ContentSource", source.id]) do
+      source.update!(garrylist_worthy: false)
+    end
+  end
+
+  test "does not queue job when garrylist_worthy unchanged" do
+    source = ContentSource.create!(
+      source_url: "https://example.com/unchanged-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      garrylist_worthy: true,
+      raw_content: "Test content"
+    )
+
+    assert_no_enqueued_jobs(only: ChunkContentJob) do
+      source.update!(title: "New title")
+    end
+  end
+
+  test "does not queue job for blog_post when worthiness changes" do
+    source = ContentSource.create!(
+      source_url: "https://garryslist.org/posts/no-queue-#{SecureRandom.hex(4)}",
+      source_type: :blog_post,
+      garrylist_worthy: false,
+      raw_content: "Blog content"
+    )
+
+    assert_no_enqueued_jobs(only: ChunkContentJob) do
+      source.update!(garrylist_worthy: true)
+    end
   end
 end

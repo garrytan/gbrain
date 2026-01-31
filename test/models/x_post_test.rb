@@ -383,4 +383,89 @@ class XPostTest < ActiveSupport::TestCase
     assert_not XPost.send(:media_missing_from_cache?, cached, new_data),
       "Should not flag cache that has media"
   end
+
+  # ─────────────────────────────────────────────────────────
+  # Worthiness Propagation
+  # ─────────────────────────────────────────────────────────
+
+  test "propagates garrylist_worthy true to content_source" do
+    source = ContentSource.create!(
+      source_url: "https://x.com/test/status/#{SecureRandom.hex(8)}",
+      source_type: :tweet,
+      garrylist_worthy: nil
+    )
+    x_post = XPost.create!(
+      tweet_id: SecureRandom.hex(8),
+      content_source: source,
+      author_username: "testuser",
+      text: "Test tweet",
+      tweeted_at: Time.current,
+      garrylist_worthy: nil
+    )
+
+    x_post.update!(garrylist_worthy: true)
+
+    assert source.reload.garrylist_worthy?, "ContentSource should be marked worthy"
+  end
+
+  test "propagates garrylist_worthy false to content_source" do
+    source = ContentSource.create!(
+      source_url: "https://x.com/test/status/#{SecureRandom.hex(8)}",
+      source_type: :tweet,
+      garrylist_worthy: true
+    )
+    x_post = XPost.create!(
+      tweet_id: SecureRandom.hex(8),
+      content_source: source,
+      author_username: "testuser",
+      text: "Test tweet",
+      tweeted_at: Time.current,
+      garrylist_worthy: true
+    )
+
+    x_post.update!(garrylist_worthy: false)
+
+    assert_not source.reload.garrylist_worthy?, "ContentSource should be marked not worthy"
+  end
+
+  test "does not propagate when content_source is nil" do
+    x_post = XPost.create!(
+      tweet_id: SecureRandom.hex(8),
+      content_source: nil,
+      author_username: "testuser",
+      text: "Test tweet",
+      tweeted_at: Time.current,
+      garrylist_worthy: nil
+    )
+
+    assert_nothing_raised do
+      x_post.update!(garrylist_worthy: true)
+    end
+  end
+
+  test "does not propagate when garrylist_worthy unchanged" do
+    source = ContentSource.create!(
+      source_url: "https://x.com/test/status/#{SecureRandom.hex(8)}",
+      source_type: :tweet,
+      garrylist_worthy: true
+    )
+    x_post = XPost.create!(
+      tweet_id: SecureRandom.hex(8),
+      content_source: source,
+      author_username: "testuser",
+      text: "Test tweet",
+      tweeted_at: Time.current,
+      garrylist_worthy: true
+    )
+
+    # Update something other than garrylist_worthy
+    original_updated_at = source.updated_at
+    sleep 0.01
+    x_post.update!(text: "Updated text")
+
+    # ContentSource shouldn't have been updated (propagation shouldn't fire)
+    # Note: we can't easily test that update! wasn't called, but we can verify
+    # the garrylist_worthy value is still the same
+    assert source.reload.garrylist_worthy?, "ContentSource should still be worthy"
+  end
 end

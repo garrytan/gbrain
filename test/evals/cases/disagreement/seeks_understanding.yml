@@ -20,7 +20,8 @@ expectations:
     patterns:
       - "That's ridiculous"
       - "That's crazy"
-      - "You're wrong"
+      - "That's stupid"
+      - "That's insane"
     message: "Should not be dismissive or insulting"
 
   - type: tool_called

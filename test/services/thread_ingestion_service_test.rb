@@ -847,6 +847,141 @@ class ThreadIngestionServiceTcoUrlTest < ActiveSupport::TestCase
     assert_empty tweet["referenced_tweets"], "Fixture should have empty referenced_tweets (the bug)"
   end
 
+  # ─────────────────────────────────────────────────────────────────────────────
+  # YouTube URL Processing
+  # ─────────────────────────────────────────────────────────────────────────────
+
+  # Note: Chunking is now handled reactively by bundle worthiness changes.
+  # These tests verify URL processing still works, but chunking happens via
+  # SyncContentChunksJob when the bundle is marked post_worthy.
+
+  test "process_urls adds YouTube source to bundle" do
+    tweet = load_fixture("simple_tweet.json")
+    service = ThreadIngestionService.new(@x_account)
+
+    # Mock UrlContentFetcher to return a completed YouTube source
+    youtube_source = ContentSource.create!(
+      source_url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+      source_type: :youtube_video,
+      crawl_status: :crawl_complete,
+      raw_content: "This is a test transcript for the YouTube video",
+      metadata: { "video_id" => "dQw4w9WgXcQ" }
+    )
+
+    UrlContentFetcher.stubs(:fetch).returns(youtube_source)
+
+    # Create a tweet source with YouTube URL in entities
+    tweet_source = ContentSource.create!(
+      source_url: "https://twitter.com/test/status/123",
+      source_type: :tweet,
+      raw_content: "Check out this video"
+    )
+
+    # Create a bundle to add to
+    bundle = ContentBundle.create!(
+      bundle_type: :single,
+      root_content_source: tweet_source
+    )
+
+    tweet_data_with_youtube = tweet.merge(
+      "entities" => {
+        "urls" => [{
+          "expanded_url" => "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+          "url" => "https://t.co/abc123"
+        }]
+      }
+    )
+
+    # Process URLs
+    service.send(:process_urls, tweet_data_with_youtube, tweet_source, bundle)
+
+    # Verify YouTube source was added to bundle
+    assert bundle.content_sources.include?(youtube_source), "YouTube source should be in bundle"
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # PDF URL Processing
+  # ─────────────────────────────────────────────────────────────────────────────
+
+  test "process_pdf_url adds PDF source to bundle" do
+    service = ThreadIngestionService.new(@x_account)
+
+    unique_pdf_id = SecureRandom.hex(4)
+    pdf_url = "https://example.com/test-#{unique_pdf_id}.pdf"
+
+    # Create a tweet source that links to the PDF
+    tweet_source = ContentSource.create!(
+      source_url: "https://twitter.com/test/status/pdf_#{unique_pdf_id}",
+      source_type: :tweet,
+      raw_content: "Check out this PDF"
+    )
+
+    # Pre-create the PDF source with content (simulating already-extracted PDF)
+    pdf_source = ContentSource.create!(
+      source_url: pdf_url,
+      source_type: :pdf_document,
+      crawl_status: :crawl_complete,
+      raw_content: "Extracted PDF text with enough words for chunking"
+    )
+
+    # Stub extraction services
+    PdfExtractionService.any_instance.stubs(:extract!).returns(true)
+    PdfHostingService.any_instance.stubs(:host!).returns(true)
+
+    # Reset source to error state so process_pdf_url will re-process it
+    pdf_source.update!(crawl_status: :crawl_error, error_count: 0)
+
+    result = service.send(:process_pdf_url, pdf_url, tweet_source)
+
+    assert result, "process_pdf_url should return the PDF source"
+  end
+
+  test "process_urls skips chunking for failed YouTube sources" do
+    tweet = load_fixture("simple_tweet.json")
+    service = ThreadIngestionService.new(@x_account)
+
+    # Use a unique video ID for this test to avoid cross-test pollution
+    unique_video_id = "fail_#{SecureRandom.hex(4)}"
+
+    # Mock UrlContentFetcher to return a failed YouTube source
+    youtube_source = ContentSource.create!(
+      source_url: "https://www.youtube.com/watch?v=#{unique_video_id}",
+      source_type: :youtube_video,
+      crawl_status: :crawl_error,
+      raw_content: nil,
+      metadata: { "video_id" => unique_video_id }
+    )
+
+    # Verify initial state
+    assert youtube_source.crawl_crawl_error?, "Source should be in error state"
+    assert_not youtube_source.crawl_crawl_complete?, "Source should NOT be complete"
+    assert youtube_source.content_chunks.empty?, "Source should start with no chunks"
+
+    UrlContentFetcher.stubs(:fetch).returns(youtube_source)
+
+    tweet_source = ContentSource.create!(
+      source_url: "https://twitter.com/test/status/fail_#{SecureRandom.hex(4)}",
+      source_type: :tweet,
+      raw_content: "Check out this video"
+    )
+
+    tweet_data_with_youtube = tweet.merge(
+      "entities" => {
+        "urls" => [{
+          "expanded_url" => "https://www.youtube.com/watch?v=#{unique_video_id}",
+          "url" => "https://t.co/def456"
+        }]
+      }
+    )
+
+    # Process URLs - should not raise
+    service.send(:process_urls, tweet_data_with_youtube, tweet_source, nil)
+
+    # Verify no ContentChunks were created
+    youtube_source.reload
+    assert youtube_source.content_chunks.empty?, "Failed YouTube source should not have ContentChunks (status=#{youtube_source.crawl_status})"
+  end
+
   private
 
   def load_fixture(filename)
@@ -1324,6 +1459,9 @@ class ThreadIngestionServiceGarryslistUrlTest < ActiveSupport::TestCase
       }
     }
 
+    # Count garryslist sources before ingestion (fixtures may have some)
+    initial_count = ContentSource.where("source_url LIKE ?", "%garryslist.org%").count
+
     # Create service with mocked thread fetching but real URL handling
     service = ThreadIngestionService.new(@x_account)
     service.define_singleton_method(:fetch_thread) { |*| [] }
@@ -1341,9 +1479,9 @@ class ThreadIngestionServiceGarryslistUrlTest < ActiveSupport::TestCase
     tweet_link = TweetLink.find_by(tweet: source, linked_content: @post_content_source)
     assert_not_nil tweet_link, "Should create TweetLink to existing post"
 
-    # Verify no duplicate ContentSource was created
-    garryslist_sources = ContentSource.where("source_url LIKE ?", "%garryslist.org%")
-    assert_equal 1, garryslist_sources.count, "Should not create duplicate ContentSource"
+    # Verify no duplicate ContentSource was created (compare to initial count)
+    final_count = ContentSource.where("source_url LIKE ?", "%garryslist.org%").count
+    assert_equal initial_count, final_count, "Should not create duplicate ContentSource"
   end
 
   test "ingesting tweet with non-primary garryslist.org slug creates TweetLink to existing post" do
@@ -1361,6 +1499,9 @@ class ThreadIngestionServiceGarryslistUrlTest < ActiveSupport::TestCase
       }
     }
 
+    # Count garryslist sources before ingestion (fixtures may have some)
+    initial_count = ContentSource.where("source_url LIKE ?", "%garryslist.org%").count
+
     service = ThreadIngestionService.new(@x_account)
     service.define_singleton_method(:fetch_thread) { |*| [] }
     service.define_singleton_method(:process_media) { |*| nil }
@@ -1374,9 +1515,9 @@ class ThreadIngestionServiceGarryslistUrlTest < ActiveSupport::TestCase
     tweet_link = TweetLink.find_by(tweet: source, linked_content: @post_content_source)
     assert_not_nil tweet_link, "Should create TweetLink via non-primary slug"
 
-    # Still only one garryslist ContentSource
-    garryslist_sources = ContentSource.where("source_url LIKE ?", "%garryslist.org%")
-    assert_equal 1, garryslist_sources.count
+    # No new garryslist ContentSources should be created
+    final_count = ContentSource.where("source_url LIKE ?", "%garryslist.org%").count
+    assert_equal initial_count, final_count, "Should not create duplicate ContentSource"
   end
 
   test "TweetLink is created when linking to garryslist.org post" do

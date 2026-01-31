@@ -43,6 +43,15 @@ class BlogPostRagServiceTest < ActiveSupport::TestCase
     assert source.content_chunks.any?, "Should have created content chunks"
   end
 
+  test "sets garrylist_worthy true on ContentSource" do
+    @post.update_columns(status: "published", published_at: Time.current)
+
+    BlogPostRagService.sync_post(@post)
+
+    source = ContentSource.find_by(source_url: "#{post_url(@post)}")
+    assert source.garrylist_worthy?, "Blog post ContentSource should be marked worthy"
+  end
+
   test "skips unpublished posts" do
     # Post is already draft from setup
     result = BlogPostRagService.sync_post(@post)

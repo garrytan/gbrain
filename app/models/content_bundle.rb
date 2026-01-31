@@ -25,6 +25,8 @@ class ContentBundle < ApplicationRecord
 
   # Channel classification now happens during post generation (v0.12)
   after_create_commit :queue_worthiness_evaluation, if: :should_queue_evaluation?
+  # Propagate worthiness to all items when bundle is created/updated with worthy root
+  after_commit :propagate_worthiness_to_items, on: [:create, :update]
 
   scope :feed_eligible, -> { where(feed_eligible: true) }
   scope :by_published_at, -> { order(published_at: :desc) }
@@ -148,5 +150,15 @@ class ContentBundle < ApplicationRecord
 
   def queue_worthiness_evaluation
     EvaluatePostWorthinessJob.perform_later(id)
+  end
+
+  def propagate_worthiness_to_items
+    # Get worthiness from root's XPost
+    return unless root_content_source&.x_post&.garrylist_worthy?
+
+    # Mark all bundle items as worthy (they inherit worthiness from root)
+    content_sources.where(garrylist_worthy: [nil, false]).find_each do |source|
+      source.update!(garrylist_worthy: true)
+    end
   end
 end
