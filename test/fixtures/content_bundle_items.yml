@@ -1,0 +1,33 @@
+# Content Bundle Items - link content sources to bundles with roles
+
+# Main bundle items
+main_bundle_root:
+  content_bundle: main_test_bundle
+  content_source: garry_tweet
+  role: root
+  position: 0
+
+main_bundle_article_1:
+  content_bundle: main_test_bundle
+  content_source: paul_graham_great_work
+  role: linked_article
+  position: 1
+
+main_bundle_article_2:
+  content_bundle: main_test_bundle
+  content_source: article_without_author
+  role: linked_article
+  position: 2
+
+# Associated bundle items
+assoc_bundle_root:
+  content_bundle: associated_test_bundle
+  content_source: garry_housing_thread
+  role: root
+  position: 0
+
+assoc_bundle_article:
+  content_bundle: associated_test_bundle
+  content_source: article_without_title
+  role: linked_article
+  position: 1

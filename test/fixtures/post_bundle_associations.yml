@@ -1,0 +1,5 @@
+# Post Bundle Associations - link posts to additional bundles
+
+multi_bundle_post_association:
+  post: multi_bundle_post
+  content_bundle: associated_test_bundle

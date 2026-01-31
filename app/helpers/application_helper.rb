@@ -53,7 +53,9 @@ module ApplicationHelper
   # Converts {{tweet:URL}} or {{tweet:URL|compact}} to Twitter/X embed blockquotes
   # compact mode hides media cards (use when tweet's media is shown elsewhere)
   # Converts {{media:ID}} to inline images or videos
-  def markdown_with_embeds(text, bundle: nil)
+  # post: - for excerpt attribution, passes Post to access all bundles (main + associated)
+  # bundle: - legacy single bundle support
+  def markdown_with_embeds(text, post: nil, bundle: nil)
     return "" if text.blank?
 
     # Extract tweet placeholders before markdown processing (autolink mangles them)
@@ -106,7 +108,7 @@ module ApplicationHelper
 
     # Replace excerpt placeholders with styled cutout blocks
     excerpt_entries.each_with_index do |entry, idx|
-      embed_html = render_excerpt_cutout(entry[:text], article_id: entry[:article_id], bundle: bundle)
+      embed_html = render_excerpt_cutout(entry[:text], article_id: entry[:article_id], post: post, bundle: bundle)
       placeholder = "EXCERPT_EMBED_PLACEHOLDER_#{idx}"
       # Remove surrounding <p> tags if placeholder is alone in paragraph
       html = html.gsub(/<p>\s*#{placeholder}\s*<\/p>/, embed_html)
@@ -120,18 +122,38 @@ module ApplicationHelper
   end
 
   # Render an article excerpt as a styled cutout/pullquote with highlighter effect
-  def render_excerpt_cutout(text, article_id: nil, bundle: nil)
+  # post: - preferred, iterates through all bundles (main + associated) to match article IDs
+  # bundle: - legacy, only searches single bundle
+  def render_excerpt_cutout(text, article_id: nil, post: nil, bundle: nil)
     # Strip leading/trailing quotes - LLM sometimes includes them but we add our own
     cleaned_text = text.to_s.gsub(/\A["'""]+|["'""]+\z/, "").strip
     escaped_text = ERB::Util.html_escape(cleaned_text)
 
+    # Get all bundles to search (same as PostPromptBuilder.all_bundles)
+    # This ensures article IDs match what was assigned during generation
+    all_bundles = if post
+      [post.content_bundle, *post.associated_bundles].compact
+    elsif bundle
+      [bundle]
+    else
+      []
+    end
+
     # Try to get source attribution from the bundle's linked articles
+    # Articles are stored as ContentBundleItems with role 'linked_article'
     source_info = nil
-    if bundle && article_id
-      # Find the article by index in the bundle (1-indexed in prompt)
+    if all_bundles.any? && article_id
+      # Find the article by index across all bundles (1-indexed in prompt)
+      # Must match the iteration order in PostPromptBuilder.format_linked_articles_json
       idx = 0
-      bundle.content_sources.each do |source|
-        source.linked_articles.each do |article|
+      seen_urls = Set.new
+      all_bundles.each do |b|
+        b.content_bundle_items.where(role: "linked_article").includes(:content_source).each do |item|
+          article = item.content_source
+          next unless article
+          next if seen_urls.include?(article.source_url)
+          seen_urls.add(article.source_url)
+
           idx += 1
           if idx == article_id
             domain = begin
@@ -139,7 +161,12 @@ module ApplicationHelper
             rescue
               nil
             end
-            source_info = { title: article.title, url: article.source_url, domain: domain }
+            source_info = {
+              author: article.author,
+              title: article.title,
+              url: article.source_url,
+              domain: domain
+            }
             break
           end
         end
@@ -147,14 +174,12 @@ module ApplicationHelper
       end
     end
 
-    # Build attribution line
-    attribution = if source_info && source_info[:domain]
-      url = ERB::Util.html_escape(source_info[:url])
-      domain = ERB::Util.html_escape(source_info[:domain])
-      %(<span class="text-gray-500 text-sm mt-2 block">— <a href="#{url}" target="_blank" rel="noopener" class="hover:underline">#{domain}</a></span>)
-    else
-      ""
-    end
+    # Build attribution line with graceful degradation:
+    # Full: —Paul Graham, How to Do Great Work (paulgraham.com)
+    # No author: —How to Do Great Work (paulgraham.com)
+    # No title: —Paul Graham (paulgraham.com)
+    # Minimum: —paulgraham.com (linked)
+    attribution = build_excerpt_attribution(source_info)
 
     # Highlighter-style cutout: yellow/amber background, slight indent, nice typography
     <<~HTML
@@ -165,6 +190,42 @@ module ApplicationHelper
         #{attribution}
       </aside>
     HTML
+  end
+
+  # Build attribution for excerpt cutouts with graceful degradation
+  # Returns HTML string or empty string if no attribution info
+  def build_excerpt_attribution(source_info)
+    return "" unless source_info
+
+    parts = []
+
+    # Author name (regular weight, not linked)
+    if source_info[:author].present?
+      parts << ERB::Util.html_escape(source_info[:author])
+    end
+
+    # Article title (linked to URL if available)
+    if source_info[:title].present? && source_info[:url].present?
+      parts << "<a href=\"#{ERB::Util.html_escape(source_info[:url])}\" target=\"_blank\" rel=\"noopener\" class=\"hover:underline\">#{ERB::Util.html_escape(source_info[:title])}</a>"
+    elsif source_info[:title].present?
+      parts << ERB::Util.html_escape(source_info[:title])
+    end
+
+    # Domain in parentheses (linked if we have URL but no title link yet)
+    if source_info[:domain].present?
+      if source_info[:url].present? && source_info[:title].blank?
+        # Link the domain if title isn't linked
+        parts << "(<a href=\"#{ERB::Util.html_escape(source_info[:url])}\" target=\"_blank\" rel=\"noopener\" class=\"hover:underline\">#{ERB::Util.html_escape(source_info[:domain])}</a>)"
+      else
+        parts << "(#{ERB::Util.html_escape(source_info[:domain])})"
+      end
+    end
+
+    return "" if parts.empty?
+
+    # Join with comma-space, render in gray text
+    content = parts.join(", ").gsub(", (", " (") # Clean up spacing before parenthetical domain
+    %(<span class="text-gray-600 text-sm mt-2 block not-italic">— #{content}</span>)
   end
 
   # Render a tweet embed with fallback for deleted tweets

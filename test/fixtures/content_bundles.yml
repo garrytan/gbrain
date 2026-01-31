@@ -1,0 +1,35 @@
+# Content Bundles fixtures
+
+thread_bundle:
+  root_content_source: garry_housing_thread
+  bundle_type: thread
+  completeness_status: complete
+  post_worthy: true
+  feed_eligible: true
+  published_at: <%= 2.days.ago %>
+
+single_bundle:
+  root_content_source: garry_tweet
+  bundle_type: single
+  completeness_status: complete
+  post_worthy: false
+  feed_eligible: false
+  published_at: <%= 1.day.ago %>
+
+# Test bundle with linked articles for attribution tests
+main_test_bundle:
+  root_content_source: garry_tweet
+  bundle_type: single
+  completeness_status: complete
+  post_worthy: true
+  feed_eligible: true
+  published_at: <%= 1.day.ago %>
+
+# Associated bundle for multi-bundle tests
+associated_test_bundle:
+  root_content_source: garry_housing_thread
+  bundle_type: thread
+  completeness_status: complete
+  post_worthy: true
+  feed_eligible: true
+  published_at: <%= 2.days.ago %>

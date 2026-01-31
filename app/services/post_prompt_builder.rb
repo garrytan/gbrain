@@ -198,6 +198,16 @@ class PostPromptBuilder
       4. Don't repeat the excerpt content in your surrounding prose
       5. **DO NOT include quotation marks** - the styling already indicates it's a quote
 
+      **ATTRIBUTION IS AUTOMATIC:**
+      The rendering system adds attribution below each excerpt using the article's metadata:
+      - Full: "—Paul Graham, How to Do Great Work (paulgraham.com)"
+      - If author unknown: "—How to Do Great Work (paulgraham.com)"
+      - If title unknown: "—Paul Graham (paulgraham.com)"
+      - Minimum fallback: "—paulgraham.com"
+
+      The `author` field in the Linked Article Content JSON shows the author when available.
+      You do NOT need to include attribution in the excerpt text itself—it's automatic.
+
       Example:
       ```
       ## The Financial Impact
@@ -362,38 +372,41 @@ class PostPromptBuilder
   end
 
   # Get linked articles from all bundles - returns JSON format
+  # Articles are stored as ContentBundleItems with role 'linked_article'
   def format_linked_articles_json
     articles = []
     article_id = 1
     seen_urls = Set.new
 
     all_bundles.each do |bundle|
-      bundle.content_sources.each do |source|
-        source.linked_articles.each do |article|
-          next if seen_urls.include?(article.source_url)
-          seen_urls.add(article.source_url)
+      # Get linked articles from bundle items (the new way)
+      bundle.content_bundle_items.where(role: "linked_article").includes(:content_source).each do |item|
+        article = item.content_source
+        next unless article
+        next if seen_urls.include?(article.source_url)
+        seen_urls.add(article.source_url)
 
-          # Prefer clean_content (LLM-extracted), fall back to cleaned raw_content
-          content = article.clean_content.presence || clean_article_content(article.raw_content)
-          next if content.blank?
+        # Prefer clean_content (LLM-extracted), fall back to cleaned raw_content
+        content = article.clean_content.presence || clean_article_content(article.raw_content)
+        next if content.blank?
 
-          # Extract domain for attribution
-          domain = begin
-            URI.parse(article.source_url).host&.sub(/^www\./, "")
-          rescue
-            nil
-          end
-
-          articles << {
-            id: article_id,
-            title: article.title || "Article",
-            url: article.source_url,
-            source: domain,
-            word_count: content.split.length,
-            content: content  # Full content - no truncation
-          }
-          article_id += 1
+        # Extract domain for attribution
+        domain = begin
+          URI.parse(article.source_url).host&.sub(/^www\./, "")
+        rescue
+          nil
         end
+
+        articles << {
+          id: article_id,
+          title: article.title || "Article",
+          author: article.author,  # May be nil if not extracted
+          url: article.source_url,
+          source: domain,
+          word_count: content.split.length,
+          content: content  # Full content - no truncation
+        }
+        article_id += 1
       end
     end
 

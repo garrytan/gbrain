@@ -135,3 +135,42 @@ growsf_police_article:
   affinity_reasoning: "Pro-public safety, aligned with GL positions"
   scored_at: <%= 2.days.ago %>
   metadata: <%= { ogImage: "https://growsf.org/images/sfpd-staffing.jpg" }.to_json %>
+
+# Blockquote Attribution Test Fixtures
+
+paul_graham_great_work:
+  source_url: "https://paulgraham.com/greatwork.html"
+  source_type: article
+  title: "How to Do Great Work"
+  author: "Paul Graham"
+  raw_content: |
+    The core of being earnest is being intellectually honest. We're taught as children to be honest as an unselfish virtue—as a kind of sacrifice. But in fact it's a source of power too. To see new ideas, you need an exceptionally sharp eye for the truth.
+  published_at: <%= 1.week.ago %>
+  metadata: <%= { ogImage: "https://paulgraham.com/og-greatwork.png" }.to_json %>
+
+article_without_author:
+  source_url: "https://example.com/test-article-no-author"
+  source_type: article
+  title: "Test Article Without Author"
+  author: null
+  raw_content: "This is a test article that has no author attribution."
+  published_at: <%= 1.week.ago %>
+  metadata: <%= {}.to_json %>
+
+article_without_title:
+  source_url: "https://example.com/test-article-no-title"
+  source_type: article
+  title: null
+  author: "Jane Smith"
+  raw_content: "This is a test article that has no title but has an author."
+  published_at: <%= 1.week.ago %>
+  metadata: <%= {}.to_json %>
+
+article_minimal:
+  source_url: "https://example.com/minimal-article"
+  source_type: article
+  title: null
+  author: null
+  raw_content: "This is a minimal test article with only a URL."
+  published_at: <%= 1.week.ago %>
+  metadata: <%= {}.to_json %>

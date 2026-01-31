@@ -4,6 +4,119 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.13.2.2] - 2026-01-30
+
+### Added
+- **Multi-bundle test fixtures**: Comprehensive fixtures for testing multi-bundle attribution scenarios (`content_bundle_items.yml`, `content_bundles.yml`, `post_bundle_associations.yml`).
+- **Multi-bundle attribution tests**: 5 new tests verifying article attribution from both main and associated bundles.
+
+### Changed
+- **Drafts page spacing**: Increased spacing between posts from `space-y-6` to `space-y-12` for better visual separation.
+- **Drafts page Edit button**: Styled as proper button with icon to match Approve/Reject buttons.
+- **Post card links**: Added `turbo_frame: "_top"` to prevent Turbo Frames "Content missing" error when navigating from drafts page.
+
+### Fixed
+- **Post fixture format**: Fixed `structured_content` JSONB column fixture format (removed YAML multiline indicator that was causing string instead of hash).
+- **Content bundle items fixture**: Added required `position` field to all content_bundle_items fixtures.
+
+---
+
+## [0.13.2.1] - 2026-01-31
+
+### Added
+
+#### Blockquote Source Attribution Enhancement
+- **Author extraction**: `ContentMediaProcessor` now extracts article author from bylines during content processing.
+- **Full attribution rendering**: `render_excerpt_cutout` displays proper source attribution in format: "—Paul Graham, How to Do Great Work (paulgraham.com)" with linked title.
+- **Graceful degradation**: Attribution gracefully degrades when author/title missing:
+  - No author: "—Article Title (domain.com)"
+  - No title: "—Author Name (domain.com)" with linked domain
+  - Minimum: "—(domain.com)" with linked domain
+- **Prompt includes author**: `PostPromptBuilder` now includes `author` field in linked articles JSON.
+- **Updated prompt instructions**: Excerpt instructions now explain automatic attribution.
+- **PendingReviewWidget React component**: Interactive approve/reject buttons for pending posts on feed page with optimistic updates and 2.5-second success message display.
+
+### Changed
+- **`build_excerpt_attribution` helper**: New helper method for consistent attribution rendering.
+- **`select_images_with_llm`**: Updated tool schema to include `author_byline` extraction.
+- **`extract_clean_content_only`**: Updated to extract author along with clean text.
+- **`markdown_with_embeds`**: Now accepts `post:` parameter for multi-bundle support.
+- **`render_excerpt_cutout`**: Now accepts `post:` parameter and iterates through all bundles (main + associated).
+
+### Fixed
+- **Multi-bundle article lookup**: Fixed `format_linked_articles_json` and `render_excerpt_cutout` to use ContentBundleItems with role `linked_article` instead of the legacy `linked_articles` through association.
+- **`bundle.post` vs `bundle.posts`**: Fixed incorrect use of `posts.first` instead of `post` (singular `has_one` association) in admin bar and controller.
+
+---
+
+## [0.13.2.0] - 2026-01-31
+
+### Added
+
+#### AdminBar React Component
+- **AdminBar.tsx**: Full React component for the admin bar on post show/edit pages with:
+  - Complete state machine for all post status transitions (draft→published→hidden→published, draft→rejected→draft)
+  - Polling for generation/reingest completion (2-second intervals)
+  - Loading spinners during all actions (Approving..., Hiding..., Regenerating...)
+  - Elapsed time display during regeneration/reingest
+  - Revision instructions textarea with save functionality
+  - Bundle info display with confidence levels
+  - Linked bundles navigation
+- **AdminBar.test.tsx**: 22 comprehensive tests covering all state transitions and UI states.
+
+### Changed
+- **_admin_bar.html.erb**: Now renders React component via data attributes.
+- **Admin layouts**: Include AdminBar.js bundle for admin users.
+
+---
+
+## [0.13.1.0] - 2026-01-31
+
+### Added
+
+#### React Infrastructure
+- **React + TypeScript**: Added React 18 with TypeScript for interactive UI components.
+- **esbuild bundler**: Fast JS bundling via jsbundling-rails for React/TSX compilation.
+- **Vitest testing**: React component testing with Vitest + React Testing Library.
+- **AdminPostTable component**: React-powered table for admin post management with:
+  - Optimistic loading states with spinners during API calls
+  - Instant status updates (Hide/Unhide toggle without page reload)
+  - Automatic row removal on Archive with smooth transitions
+  - Confirmation dialogs for destructive actions
+- **JSON API endpoints**: Added JSON response format to approve/reject/archive/unreject/hide/unhide actions.
+
+#### Hidden Post Status
+- **Hidden status**: New post status for posts that are online but not listed in feeds. Hidden posts are accessible by direct URL but excluded from homepage, channel feeds, RSS, and chatbot recommendations.
+- **`Post#hidden?`**: Predicate method for hidden status.
+- **`Post#hide!` / `Post#unhide!`**: Methods to toggle between hidden and published status.
+- **`Post.hidden` scope**: Query scope for hidden posts.
+- **`Post.publicly_listed` scope**: Posts that appear in feeds (published only, excludes hidden).
+- **`Post.publicly_accessible` scope**: Posts viewable by URL (published and hidden).
+
+#### Published Admin Section
+- **Admin nav "Published" link**: New navigation item under Posts showing published and hidden posts with pagination.
+- **`Admin::PostsController#published`**: New action showing all publicly accessible posts.
+- **Hide/Unhide buttons**: Available in Published admin section and on post show/edit admin bars.
+- **Turbo Stream support**: Hide/unhide actions update the table row inline without page reload.
+
+#### AJAX Improvements for Drafts Page
+- **Turbo Frame wrapping**: Posts on `/posts/drafts` now wrapped in turbo_frames for AJAX approve/reject.
+- **Inline removal**: Clicking Approve or Reject removes the post from the list without page reload.
+
+#### RAG Access Control
+- **ContentChunk.search filtering**: RAG search now filters out chunks from non-published posts (draft, archived, rejected, hidden).
+- **Chatbot safety**: Hidden posts will not be recommended by the chatbot.
+
+#### Database Indexes
+- **`index_posts_on_status_and_display_date`**: Composite index for faster admin view queries.
+
+### Changed
+- **PostsController#show**: Now allows viewing hidden posts by direct URL (in addition to published).
+- **Post.feed_eligible**: Now uses `publicly_listed` scope (excludes hidden).
+- **RAG sync**: Hidden posts are removed from RAG when hidden (same behavior as archived).
+- **Dockerfile**: Added Node.js installation and `npm run build` step for React compilation.
+- **Procfile.dev**: Added `js: npm run watch` for development JS hot reload.
+
 ## [0.13.0.1] - 2026-01-30
 
 ### Changed

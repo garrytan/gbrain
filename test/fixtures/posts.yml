@@ -19,3 +19,13 @@ draft_post:
   author: admin_user
   status: draft
   visibility: public
+
+# Post with multiple bundles for attribution tests
+multi_bundle_post:
+  title: "Multi Bundle Test Post"
+  author: admin_user
+  status: published
+  visibility: public
+  published_at: <%= 1.day.ago %>
+  content_bundle: main_test_bundle
+  structured_content: <%= { "body" => "This post tests multi-bundle article attribution.\n\nHere's a quote from the first article:\n\n{{excerpt:1|The core of being earnest is being intellectually honest.}}\n\nAnd from the second article (no author):\n\n{{excerpt:2|This is a test article that has no author attribution.}}\n\nAnd from the associated bundle (article 3, no title):\n\n{{excerpt:3|This is a test article that has no title but has an author.}}" }.to_json %>

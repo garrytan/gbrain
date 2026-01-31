@@ -491,4 +491,225 @@ class ApplicationHelperTest < ActionView::TestCase
     assert_includes result, "twitter-tweet"
     refute_includes result, "data-cards"
   end
+
+  # Blockquote attribution tests
+  test "build_excerpt_attribution renders full attribution with author, title, and domain" do
+    source_info = {
+      author: "Paul Graham",
+      title: "How to Do Great Work",
+      url: "https://paulgraham.com/greatwork.html",
+      domain: "paulgraham.com"
+    }
+
+    result = build_excerpt_attribution(source_info)
+
+    assert_includes result, "Paul Graham"
+    assert_includes result, "How to Do Great Work"
+    assert_includes result, "paulgraham.com"
+    assert_includes result, 'href="https://paulgraham.com/greatwork.html"'
+    assert_includes result, "—"  # Em dash
+  end
+
+  test "build_excerpt_attribution gracefully degrades without author" do
+    source_info = {
+      author: nil,
+      title: "Test Article Title",
+      url: "https://example.com/article",
+      domain: "example.com"
+    }
+
+    result = build_excerpt_attribution(source_info)
+
+    refute_includes result, "nil"
+    assert_includes result, "Test Article Title"
+    assert_includes result, "(example.com)"
+    assert_includes result, 'href="https://example.com/article"'
+  end
+
+  test "build_excerpt_attribution gracefully degrades without title" do
+    source_info = {
+      author: "Jane Smith",
+      title: nil,
+      url: "https://example.com/article",
+      domain: "example.com"
+    }
+
+    result = build_excerpt_attribution(source_info)
+
+    assert_includes result, "Jane Smith"
+    refute_includes result, "nil"
+    # Domain should be linked since title isn't available
+    assert_includes result, 'href="https://example.com/article"'
+    assert_includes result, "example.com"
+  end
+
+  test "build_excerpt_attribution shows domain-only when no author or title" do
+    source_info = {
+      author: nil,
+      title: nil,
+      url: "https://example.com/article",
+      domain: "example.com"
+    }
+
+    result = build_excerpt_attribution(source_info)
+
+    assert_includes result, "example.com"
+    assert_includes result, 'href="https://example.com/article"'
+    refute_includes result, "nil"
+  end
+
+  test "build_excerpt_attribution returns empty string with no info" do
+    result = build_excerpt_attribution(nil)
+    assert_equal "", result
+
+    result = build_excerpt_attribution({})
+    assert_equal "", result
+  end
+
+  test "build_excerpt_attribution escapes HTML in author and title" do
+    source_info = {
+      author: "<script>alert('xss')</script>",
+      title: "Title with <b>HTML</b>",
+      url: "https://example.com/article",
+      domain: "example.com"
+    }
+
+    result = build_excerpt_attribution(source_info)
+
+    assert_includes result, "&lt;script&gt;"
+    refute_includes result, "<script>alert"
+    assert_includes result, "&lt;b&gt;"
+    refute_includes result, "<b>HTML</b>"
+  end
+
+  test "build_excerpt_attribution includes correct CSS classes" do
+    source_info = {
+      author: "Author Name",
+      title: "Title",
+      url: "https://example.com",
+      domain: "example.com"
+    }
+
+    result = build_excerpt_attribution(source_info)
+
+    assert_includes result, "text-gray-600"
+    assert_includes result, "text-sm"
+    assert_includes result, "not-italic"
+    assert_includes result, "block"
+  end
+
+  test "build_excerpt_attribution links title but not domain when title present" do
+    source_info = {
+      author: "Author",
+      title: "Article Title",
+      url: "https://example.com/article",
+      domain: "example.com"
+    }
+
+    result = build_excerpt_attribution(source_info)
+
+    # Title should be linked
+    assert_includes result, '<a href="https://example.com/article"'
+    assert_includes result, ">Article Title</a>"
+
+    # Domain should be in parentheses, not linked
+    assert_includes result, "(example.com)"
+    # There should only be one link (the title)
+    assert_equal 1, result.scan("<a href=").count
+  end
+
+  test "build_excerpt_attribution links domain when no title" do
+    source_info = {
+      author: "Author",
+      title: nil,
+      url: "https://example.com/article",
+      domain: "example.com"
+    }
+
+    result = build_excerpt_attribution(source_info)
+
+    # Domain should be linked since there's no title
+    assert_includes result, '<a href="https://example.com/article"'
+    assert_includes result, ">example.com</a>"
+  end
+
+  # Multi-bundle attribution tests using fixtures
+  test "render_excerpt_cutout finds article 1 from main bundle" do
+    post = posts(:multi_bundle_post)
+
+    result = render_excerpt_cutout("Test quote.", article_id: 1, post: post)
+
+    assert_includes result, "aside"
+    assert_includes result, "Test quote."
+    # Article 1 is paul_graham_great_work with author "Paul Graham" and title "How to Do Great Work"
+    assert_includes result, "Paul Graham"
+    assert_includes result, "How to Do Great Work"
+    assert_includes result, "paulgraham.com"
+  end
+
+  test "render_excerpt_cutout finds article 2 from main bundle (no author)" do
+    post = posts(:multi_bundle_post)
+
+    result = render_excerpt_cutout("Test quote.", article_id: 2, post: post)
+
+    # Article 2 is article_without_author - has title but no author
+    assert_includes result, "Test Article Without Author"
+    assert_includes result, "example.com"
+    refute_includes result, "nil"
+  end
+
+  test "render_excerpt_cutout finds article 3 from associated bundle (no title)" do
+    post = posts(:multi_bundle_post)
+
+    result = render_excerpt_cutout("Test quote.", article_id: 3, post: post)
+
+    # Article 3 is article_without_title - has author but no title
+    assert_includes result, "Jane Smith"
+    assert_includes result, "example.com"
+    refute_includes result, "nil"
+  end
+
+  test "markdown_with_embeds renders all excerpts with correct attribution" do
+    post = posts(:multi_bundle_post)
+
+    result = markdown_with_embeds(post.body, post: post)
+
+    # Should have 3 aside blocks (one per excerpt)
+    assert_equal 3, result.scan("<aside").count
+
+    # First excerpt should have Paul Graham attribution
+    assert_includes result, "Paul Graham"
+    assert_includes result, "How to Do Great Work"
+
+    # Second excerpt should have title but no author
+    assert_includes result, "Test Article Without Author"
+
+    # Third excerpt should have author but no title (domain linked)
+    assert_includes result, "Jane Smith"
+  end
+
+  test "PostPromptBuilder formats linked articles from multiple bundles" do
+    post = posts(:multi_bundle_post)
+    builder = PostPromptBuilder.new(post.content_bundle, associated_bundles: post.associated_bundles.to_a)
+
+    json = builder.format_linked_articles_json
+    articles = JSON.parse(json)
+
+    # Should have 3 articles total (2 from main, 1 from associated)
+    assert_equal 3, articles.length
+
+    # Article 1: Paul Graham
+    assert_equal 1, articles[0]["id"]
+    assert_equal "How to Do Great Work", articles[0]["title"]
+    assert_equal "Paul Graham", articles[0]["author"]
+
+    # Article 2: No author
+    assert_equal 2, articles[1]["id"]
+    assert_equal "Test Article Without Author", articles[1]["title"]
+    assert_nil articles[1]["author"]
+
+    # Article 3: No title (from associated bundle)
+    assert_equal 3, articles[2]["id"]
+    assert_equal "Jane Smith", articles[2]["author"]
+  end
 end
