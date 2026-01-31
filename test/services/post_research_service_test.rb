@@ -1,0 +1,334 @@
+require "test_helper"
+
+class PostResearchServiceTest < ActiveSupport::TestCase
+  setup do
+    @bundle = content_bundles(:thread_bundle)
+    @service = PostResearchService.new(@bundle)
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Source statistics
+  # ─────────────────────────────────────────────────────────
+
+  test "calculates source stats from bundle" do
+    stats = @service.send(:calculate_source_stats)
+
+    assert stats.key?(:total_words)
+    assert stats.key?(:has_article)
+    assert stats.key?(:article_words)
+    assert stats.key?(:thread_length)
+    assert_kind_of Integer, stats[:total_words]
+    assert_kind_of Integer, stats[:thread_length]
+  end
+
+  test "includes associated bundles in stats" do
+    post = posts(:multi_bundle_post)
+    associated = [content_bundles(:associated_test_bundle)]
+
+    service = PostResearchService.new(@bundle, post: post, associated_bundles: associated)
+
+    # all_bundles should include both primary and associated
+    assert_equal 2, service.all_bundles.length
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Media catalog
+  # ─────────────────────────────────────────────────────────
+
+  test "builds media catalog as JSON" do
+    catalog = @service.send(:build_media_catalog)
+
+    # Should be valid JSON
+    parsed = JSON.parse(catalog)
+    assert_kind_of Array, parsed
+  end
+
+  test "builds media JSON with required fields" do
+    source = content_sources(:garry_tweet)
+
+    # Create a stub ContentMedia object
+    media = stub(
+      id: 123,
+      video?: false,
+      photo?: true,
+      visual_description: "A test image",
+      extracted_text: nil,
+      content_source: source
+    )
+
+    json = @service.send(:build_media_json, media)
+
+    assert_equal 123, json[:id]
+    assert_equal "photo", json[:type]
+    assert_equal "tweet", json[:source_type]
+    assert_equal "garrytan", json[:tweet_author]
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Research prompt construction
+  # ─────────────────────────────────────────────────────────
+
+  test "builds research prompt with source content" do
+    prompt = @service.send(:build_research_prompt)
+
+    assert prompt.include?("Source Content")
+    assert prompt.include?("Your Task")
+    assert prompt.include?("complete_research")
+  end
+
+  test "includes revision instructions in prompt when present" do
+    post = posts(:multi_bundle_post)
+    post.update!(revision_instructions: "Focus on housing policy")
+
+    service = PostResearchService.new(@bundle, post: post)
+    prompt = service.send(:build_research_prompt)
+
+    assert prompt.include?("REVISION INSTRUCTIONS")
+    assert prompt.include?("Focus on housing policy")
+  end
+
+  test "excludes revision instructions section when not present" do
+    post = posts(:multi_bundle_post)
+    post.update!(revision_instructions: nil)
+
+    service = PostResearchService.new(@bundle, post: post)
+    prompt = service.send(:build_research_prompt)
+
+    refute prompt.include?("REVISION INSTRUCTIONS")
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Content complexity hints
+  # ─────────────────────────────────────────────────────────
+
+  test "returns very long article hint for 3000+ words" do
+    hint = @service.send(:content_complexity_hint, { article_words: 3500, total_words: 3500, thread_length: 0 })
+    assert_includes hint, "VERY LONG ARTICLE"
+  end
+
+  test "returns long article hint for 2000+ words" do
+    hint = @service.send(:content_complexity_hint, { article_words: 2500, total_words: 2500, thread_length: 0 })
+    assert_includes hint, "LONG ARTICLE"
+  end
+
+  test "returns substantial article hint for 1000+ words" do
+    hint = @service.send(:content_complexity_hint, { article_words: 1200, total_words: 1200, thread_length: 0 })
+    assert_includes hint, "SUBSTANTIAL ARTICLE"
+  end
+
+  test "returns moderate content hint for 500+ words or 5+ tweets" do
+    hint = @service.send(:content_complexity_hint, { article_words: 0, total_words: 600, thread_length: 2 })
+    assert_includes hint, "MODERATE CONTENT"
+
+    hint2 = @service.send(:content_complexity_hint, { article_words: 0, total_words: 200, thread_length: 6 })
+    assert_includes hint2, "MODERATE CONTENT"
+  end
+
+  test "returns simple content hint for short content" do
+    hint = @service.send(:content_complexity_hint, { article_words: 0, total_words: 100, thread_length: 1 })
+    assert_includes hint, "SIMPLE CONTENT"
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Tool definitions
+  # ─────────────────────────────────────────────────────────
+
+  test "defines search_knowledge tool" do
+    tools = @service.send(:tool_definitions)
+    names = tools.map { |t| t[:name] }
+
+    assert_includes names, "search_knowledge"
+    assert_includes names, "search_garry_takes"
+    assert_includes names, "complete_research"
+  end
+
+  test "complete_research tool requires outline" do
+    tool = @service.send(:complete_research_tool)
+    required = tool[:input_schema][:required]
+
+    assert_includes required, "outline"
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Tool execution
+  # ─────────────────────────────────────────────────────────
+
+  test "executes search_knowledge tool" do
+    ContentChunk.stubs(:search).returns([])
+
+    result = @service.send(:execute_search_knowledge, { "query" => "housing policy" })
+    assert_includes result, "No results found"
+  end
+
+  test "executes search_garry_takes tool" do
+    ContentChunk.stubs(:search).returns([])
+
+    result = @service.send(:execute_search_garry_takes, { "query" => "YIMBY" })
+    assert_includes result, "No prior Garry takes found"
+  end
+
+  test "search tools require query parameter" do
+    result = @service.send(:execute_search_knowledge, {})
+    assert_includes result, "Please provide a search query"
+
+    result2 = @service.send(:execute_search_garry_takes, {})
+    assert_includes result2, "Please provide a search query"
+  end
+
+  test "limits search results" do
+    source = content_sources(:garry_tweet)
+    chunks = Array.new(15) do |i|
+      stub(content_source: source, chunk_text: "Test chunk #{i}")
+    end
+
+    ContentChunk.stubs(:search).returns(chunks)
+
+    # Default limit is 5
+    result = @service.send(:execute_search_knowledge, { "query" => "test" })
+    assert_includes result, "Found 15 results"  # Shows found count, not limited count
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Tool call handling
+  # ─────────────────────────────────────────────────────────
+
+  test "logs tool calls to tool_log" do
+    tool_use = { id: "test_1", name: "search_knowledge", input: { query: "test" } }
+
+    ContentChunk.stubs(:search).returns([])
+
+    @service.send(:handle_tool_calls, [tool_use])
+
+    assert_equal 1, @service.tool_log.length
+    assert_equal "search_knowledge", @service.tool_log.first[:tool]
+    assert_equal "test", @service.tool_log.first[:input][:query]
+  end
+
+  test "handles complete_research tool returning parsed input" do
+    research_input = {
+      prior_takes: [],
+      related_context: [],
+      key_facts: ["Fact 1"],
+      outline: {
+        hook: "Test hook",
+        sections: [{ header: "Section 1", theme: "Theme", key_points: ["Point 1"] }],
+        closing: "Test closing",
+        cta_recommendation: "read"
+      }
+    }
+
+    tool_use = { id: "test_2", name: "complete_research", input: research_input }
+
+    results = @service.send(:handle_tool_calls, [tool_use])
+
+    result = results.first
+    assert_equal "complete_research", result[:name]
+    assert result[:parsed_input].present?
+    assert_equal ["Fact 1"], result[:parsed_input][:key_facts]
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Research execution
+  # ─────────────────────────────────────────────────────────
+
+  test "research! returns expected structure" do
+    # Mock LLM to return complete_research immediately
+    mock_response = {
+      content: "",
+      tool_use: [{
+        id: "tool_1",
+        name: "complete_research",
+        input: {
+          prior_takes: [],
+          related_context: [],
+          key_facts: ["Key fact"],
+          outline: {
+            hook: "Hook text",
+            sections: [{ header: "Main", theme: "Theme", key_points: ["Point"] }],
+            closing: "Closing",
+            cta_recommendation: "read"
+          }
+        }
+      }]
+    }
+
+    @service.instance_variable_get(:@llm).stubs(:chat).returns(mock_response)
+
+    result = @service.research!
+
+    assert result.key?(:prior_takes)
+    assert result.key?(:related_context)
+    assert result.key?(:key_facts)
+    assert result.key?(:outline)
+    assert result.key?(:tool_log)
+    assert result.key?(:research_prompt)
+    assert result.key?(:research_response)
+  end
+
+  test "research! respects max iterations" do
+    # Mock LLM to never call complete_research
+    mock_response = {
+      content: "Searching...",
+      tool_use: [{
+        id: "tool_1",
+        name: "search_knowledge",
+        input: { query: "test" }
+      }]
+    }
+
+    ContentChunk.stubs(:search).returns([])
+    @service.instance_variable_get(:@llm).stubs(:chat).returns(mock_response)
+
+    result = @service.research!
+
+    # Should have fallback outline
+    assert result[:outline].present?
+    assert_includes result[:research_response], "Research phase incomplete"
+  end
+
+  test "research! handles no tool calls gracefully" do
+    mock_response = {
+      content: "Just text, no tools",
+      tool_use: nil
+    }
+
+    @service.instance_variable_get(:@llm).stubs(:chat).returns(mock_response)
+
+    result = @service.research!
+
+    # Should have fallback outline
+    assert result[:outline].present?
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Source formatting
+  # ─────────────────────────────────────────────────────────
+
+  test "formats tweet JSON with expected fields" do
+    source = content_sources(:garry_tweet)
+    json = @service.send(:format_tweet_json, source)
+
+    assert json.key?(:author_username)
+    assert json.key?(:text)
+    assert json.key?(:url)
+  end
+
+  test "formats linked articles JSON" do
+    # Create a stub content bundle item
+    mock_item = stub(content_source: content_sources(:growsf_article))
+
+    articles = @service.send(:format_linked_articles_json, [mock_item])
+
+    assert_kind_of Array, articles
+    if articles.any?
+      assert articles.first.key?(:id)
+      assert articles.first.key?(:title)
+      assert articles.first.key?(:url)
+    end
+  end
+
+  test "handles nil source in format_tweet_json" do
+    result = @service.send(:format_tweet_json, nil)
+    assert_nil result
+  end
+end

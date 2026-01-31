@@ -46,7 +46,11 @@ class Admin::UsersController < Admin::BaseController
   def update
     @user = User.find(params[:id])
 
-    if @user.update(user_params)
+    # Handle admin flag separately to avoid mass assignment vulnerability
+    @user.assign_attributes(user_params)
+    @user.admin = params[:user][:admin] == "1" if params[:user].key?(:admin)
+
+    if @user.save
       redirect_to admin_user_path(@user), notice: "User updated successfully."
     else
       render :edit, status: :unprocessable_entity
@@ -86,7 +90,8 @@ class Admin::UsersController < Admin::BaseController
   private
 
   def user_params
-    params.require(:user).permit(:name, :admin, :verification_status)
+    # Note: :admin is handled separately in #update to avoid mass assignment vulnerability
+    params.require(:user).permit(:name, :verification_status)
   end
 
   def generate_user_summary

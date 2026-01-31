@@ -1,0 +1,436 @@
+import React, { useState, useCallback } from 'react';
+import { createRoot } from 'react-dom/client';
+
+type PostStatus = 'draft' | 'published' | 'archived' | 'rejected' | 'hidden';
+
+interface Post {
+  id: number;
+  title: string;
+  status: PostStatus;
+  tldr?: string;
+  published_at?: string;
+  channels: { id: number; name: string }[];
+  edit_url: string;
+  view_url: string;
+}
+
+interface ActionButtonProps {
+  onClick: () => void;
+  loading: boolean;
+  loadingText: string;
+  className: string;
+  children: React.ReactNode;
+  confirm?: string;
+}
+
+function ActionButton({ onClick, loading, loadingText, className, children, confirm }: ActionButtonProps) {
+  const handleClick = useCallback(() => {
+    if (confirm && !window.confirm(confirm)) return;
+    onClick();
+  }, [onClick, confirm]);
+
+  return (
+    <button
+      onClick={handleClick}
+      disabled={loading}
+      className={`${className} ${loading ? 'opacity-75 cursor-wait' : ''}`}
+    >
+      {loading ? (
+        <span className="flex items-center gap-2">
+          <Spinner />
+          {loadingText}
+        </span>
+      ) : (
+        children
+      )}
+    </button>
+  );
+}
+
+function Spinner() {
+  return (
+    <svg className="animate-spin h-4 w-4" viewBox="0 0 24 24" fill="none">
+      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+    </svg>
+  );
+}
+
+// Get success message for an action
+function getSuccessMessage(action: string, title: string): string {
+  const truncatedTitle = title.length > 40 ? title.slice(0, 40) + '...' : title;
+  switch (action) {
+    case 'approve':
+      return `"${truncatedTitle}" was approved`;
+    case 'reject':
+      return `"${truncatedTitle}" was rejected`;
+    case 'archive':
+      return `"${truncatedTitle}" was archived`;
+    case 'unreject':
+      return `"${truncatedTitle}" moved to drafts`;
+    case 'hide':
+      return `"${truncatedTitle}" was hidden`;
+    case 'unhide':
+      return `"${truncatedTitle}" is now visible`;
+    default:
+      return `Action completed`;
+  }
+}
+
+// Determine if a post should be removed from the current view based on its new status
+function shouldRemoveFromView(context: string, newStatus: PostStatus): boolean {
+  switch (context) {
+    case 'pending':
+      // Pending shows only drafts - approve or reject removes from this view
+      return newStatus !== 'draft';
+    case 'published':
+      // Published shows published AND hidden posts - only archive removes
+      return newStatus === 'archived';
+    case 'rejected':
+      // Rejected shows only rejected posts - unreject moves to draft
+      return newStatus !== 'rejected';
+    case 'archived':
+      // Archived shows only archived posts - republish moves to published
+      return newStatus !== 'archived';
+    case 'all':
+      // All posts view - never remove, just update status
+      return false;
+    default:
+      return false;
+  }
+}
+
+interface AdminPostRowProps {
+  post: Post;
+  context: 'all' | 'published' | 'pending' | 'rejected' | 'archived';
+  csrfToken: string;
+  onRemove?: () => void;
+  onUpdate?: (post: Post) => void;
+}
+
+function AdminPostRow({ post, context, csrfToken, onRemove, onUpdate }: AdminPostRowProps) {
+  const [currentPost, setCurrentPost] = useState(post);
+  const [loading, setLoading] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [removing, setRemoving] = useState(false);
+  const [successMessage, setSuccessMessage] = useState<string | null>(null);
+
+  const performAction = useCallback(async (action: string, method: string = 'PATCH') => {
+    setLoading(action);
+    setError(null);
+
+    try {
+      const response = await fetch(`/admin/posts/${currentPost.id}/${action}`, {
+        method,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': csrfToken,
+          'Accept': 'application/json',
+        },
+      });
+
+      if (!response.ok) {
+        throw new Error(`Action failed: ${response.statusText}`);
+      }
+
+      const data = await response.json();
+
+      if (data.removed || (data.post && shouldRemoveFromView(context, data.post.status as PostStatus))) {
+        // Show success message, then animate out after delay
+        const message = getSuccessMessage(action, currentPost.title);
+        setSuccessMessage(message);
+        setTimeout(() => {
+          setRemoving(true);
+          setTimeout(() => {
+            onRemove?.();
+          }, 300);
+        }, 1500); // Show message for 1.5 seconds before fading
+      } else if (data.post) {
+        setCurrentPost(data.post);
+        onUpdate?.(data.post);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Action failed');
+    } finally {
+      setLoading(null);
+    }
+  }, [currentPost.id, csrfToken, onRemove, onUpdate]);
+
+  const btnSecondary = "inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium bg-fog text-earth-mid border border-fog-dark rounded hover:bg-fog-dark transition-colors";
+  const btnSuccess = "inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium bg-emerald-600 text-white rounded hover:bg-emerald-700 transition-colors";
+  const btnDanger = "inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium bg-red-600 text-white rounded hover:bg-red-700 transition-colors";
+  const btnWarning = "inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium bg-orange-500 text-white rounded hover:bg-orange-600 transition-colors";
+
+  const rowStyle = removing ? {
+    opacity: 0,
+    transform: 'translateX(-20px)',
+    transition: 'opacity 0.3s ease-out, transform 0.3s ease-out',
+  } : {};
+
+  // Show success message row
+  if (successMessage) {
+    return (
+      <tr id={`post_row_${currentPost.id}`} style={rowStyle}>
+        <td colSpan={5} className="px-3 py-4 border-b border-fog">
+          <div className="flex items-center gap-2 text-emerald-700">
+            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+            </svg>
+            <span className="font-medium">{successMessage}</span>
+          </div>
+        </td>
+      </tr>
+    );
+  }
+
+  return (
+    <tr id={`post_row_${currentPost.id}`} style={rowStyle}>
+      <td className="px-3 py-2.5 border-b border-fog">
+        <div className="font-medium text-earth-dark">
+          <a href={currentPost.view_url} target="_blank" rel="noopener noreferrer" className="text-bridge hover:underline">
+            {currentPost.title}
+          </a>
+        </div>
+        {currentPost.tldr && (
+          <div className="text-xs text-hills mt-1" style={{ maxWidth: '400px' }}>
+            {currentPost.tldr.length > 100 ? `${currentPost.tldr.slice(0, 100)}...` : currentPost.tldr}
+          </div>
+        )}
+      </td>
+      <td className="px-3 py-2.5 border-b border-fog">
+        {currentPost.channels.length > 0 ? (
+          currentPost.channels.map((channel) => (
+            <span key={channel.id} className="inline-block px-2 py-0.5 text-xs font-medium bg-blue-50 text-blue-700 rounded mr-1">
+              {channel.name}
+            </span>
+          ))
+        ) : (
+          <span className="text-hills">-</span>
+        )}
+      </td>
+      <td className="px-3 py-2.5 border-b border-fog text-hills text-xs">
+        {currentPost.published_at ? new Date(currentPost.published_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '-'}
+      </td>
+      <td className="px-3 py-2.5 border-b border-fog">
+        {currentPost.status === 'hidden' && (
+          <span className="inline-block px-2 py-0.5 text-xs font-medium bg-orange-100 text-orange-700 rounded">Hidden</span>
+        )}
+        {currentPost.status === 'published' && (
+          <span className="inline-block px-2 py-0.5 text-xs font-medium bg-emerald-100 text-emerald-700 rounded">Published</span>
+        )}
+        {currentPost.status === 'draft' && (
+          <span className="inline-block px-2 py-0.5 text-xs font-medium bg-amber-100 text-amber-700 rounded">Draft</span>
+        )}
+        {currentPost.status === 'rejected' && (
+          <span className="inline-block px-2 py-0.5 text-xs font-medium bg-red-100 text-red-700 rounded">Rejected</span>
+        )}
+        {currentPost.status === 'archived' && (
+          <span className="inline-block px-2 py-0.5 text-xs font-medium bg-gray-100 text-gray-700 rounded">Archived</span>
+        )}
+      </td>
+      <td className="px-3 py-2.5 border-b border-fog text-right">
+        {error && (
+          <span className="text-xs text-red-600 mr-2">{error}</span>
+        )}
+        <div className="flex items-center justify-end gap-2">
+          <a href={currentPost.view_url} target="_blank" rel="noopener noreferrer" className={btnSecondary}>
+            View
+          </a>
+          <a href={currentPost.edit_url} className={btnSecondary}>
+            Edit
+          </a>
+
+          {/* Draft actions */}
+          {currentPost.status === 'draft' && (
+            <>
+              <ActionButton
+                onClick={() => performAction('approve')}
+                loading={loading === 'approve'}
+                loadingText="Approving..."
+                className={btnSuccess}
+              >
+                Approve
+              </ActionButton>
+              <ActionButton
+                onClick={() => performAction('reject')}
+                loading={loading === 'reject'}
+                loadingText="Rejecting..."
+                className={btnDanger}
+                confirm="Reject this post?"
+              >
+                Reject
+              </ActionButton>
+            </>
+          )}
+
+          {/* Published actions */}
+          {currentPost.status === 'published' && (
+            <>
+              <ActionButton
+                onClick={() => performAction('hide')}
+                loading={loading === 'hide'}
+                loadingText="Hiding..."
+                className={btnWarning}
+              >
+                Hide
+              </ActionButton>
+              <ActionButton
+                onClick={() => performAction('archive')}
+                loading={loading === 'archive'}
+                loadingText="Archiving..."
+                className={btnDanger}
+                confirm="Archive this post?"
+              >
+                Archive
+              </ActionButton>
+            </>
+          )}
+
+          {/* Hidden actions */}
+          {currentPost.status === 'hidden' && (
+            <>
+              <ActionButton
+                onClick={() => performAction('unhide')}
+                loading={loading === 'unhide'}
+                loadingText="Unhiding..."
+                className={btnSuccess}
+              >
+                Unhide
+              </ActionButton>
+              <ActionButton
+                onClick={() => performAction('archive')}
+                loading={loading === 'archive'}
+                loadingText="Archiving..."
+                className={btnDanger}
+                confirm="Archive this post?"
+              >
+                Archive
+              </ActionButton>
+            </>
+          )}
+
+          {/* Rejected actions */}
+          {currentPost.status === 'rejected' && (
+            <ActionButton
+              onClick={() => performAction('unreject')}
+              loading={loading === 'unreject'}
+              loadingText="Unrejecting..."
+              className={btnWarning}
+            >
+              Unreject
+            </ActionButton>
+          )}
+
+          {/* Archived actions */}
+          {currentPost.status === 'archived' && (
+            <ActionButton
+              onClick={() => performAction('approve')}
+              loading={loading === 'approve'}
+              loadingText="Republishing..."
+              className={btnSuccess}
+              confirm="Republish this post?"
+            >
+              Republish
+            </ActionButton>
+          )}
+        </div>
+      </td>
+    </tr>
+  );
+}
+
+interface AdminPostTableProps {
+  initialPosts: Post[];
+  context: 'all' | 'published' | 'pending' | 'rejected' | 'archived';
+  csrfToken: string;
+}
+
+function AdminPostTable({ initialPosts, context, csrfToken }: AdminPostTableProps) {
+  const [posts, setPosts] = useState(initialPosts);
+
+  const handleRemove = useCallback((postId: number) => {
+    setPosts((current) => current.filter((p) => p.id !== postId));
+  }, []);
+
+  const handleUpdate = useCallback((updatedPost: Post) => {
+    setPosts((current) =>
+      current.map((p) => (p.id === updatedPost.id ? updatedPost : p))
+    );
+  }, []);
+
+  if (posts.length === 0) {
+    return (
+      <div className="text-center py-12 text-hills">
+        <p className="text-lg mb-2">No posts</p>
+      </div>
+    );
+  }
+
+  return (
+    <table className="w-full">
+      <thead>
+        <tr className="bg-fog">
+          <th className="px-3 py-2 text-left text-xs font-medium text-hills uppercase tracking-wide border-b border-fog-dark">Title</th>
+          <th className="px-3 py-2 text-left text-xs font-medium text-hills uppercase tracking-wide border-b border-fog-dark">Channels</th>
+          <th className="px-3 py-2 text-left text-xs font-medium text-hills uppercase tracking-wide border-b border-fog-dark">Published</th>
+          <th className="px-3 py-2 text-left text-xs font-medium text-hills uppercase tracking-wide border-b border-fog-dark">Status</th>
+          <th className="px-3 py-2 text-right text-xs font-medium text-hills uppercase tracking-wide border-b border-fog-dark">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {posts.map((post) => (
+          <AdminPostRow
+            key={post.id}
+            post={post}
+            context={context}
+            csrfToken={csrfToken}
+            onRemove={() => handleRemove(post.id)}
+            onUpdate={handleUpdate}
+          />
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+// Mount function for Rails views
+function mountAdminPostTable(elementId: string) {
+  const container = document.getElementById(elementId);
+  if (!container) return;
+
+  const postsData = container.dataset.posts;
+  const context = container.dataset.context as 'all' | 'published' | 'pending' | 'rejected' | 'archived';
+  const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+
+  if (!postsData) {
+    console.error('No posts data found');
+    return;
+  }
+
+  const posts: Post[] = JSON.parse(postsData);
+
+  const root = createRoot(container);
+  root.render(
+    <AdminPostTable
+      initialPosts={posts}
+      context={context}
+      csrfToken={csrfToken}
+    />
+  );
+}
+
+// Auto-mount on DOMContentLoaded and Turbo navigations
+function initReactComponents() {
+  document.querySelectorAll('[data-react-component="AdminPostTable"]').forEach((el) => {
+    if (el.id && !el.hasAttribute('data-react-mounted')) {
+      el.setAttribute('data-react-mounted', 'true');
+      mountAdminPostTable(el.id);
+    }
+  });
+}
+
+document.addEventListener('DOMContentLoaded', initReactComponents);
+document.addEventListener('turbo:load', initReactComponents);
+document.addEventListener('turbo:render', initReactComponents);
+
+export { AdminPostTable, mountAdminPostTable };

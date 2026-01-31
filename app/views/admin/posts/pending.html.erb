@@ -107,58 +107,14 @@
   </div>
 
   <% if @posts.any? %>
-    <%# Table %>
+    <%# React-powered table %>
     <div class="card">
-      <table>
-        <thead>
-          <tr>
-            <th>Title</th>
-            <th>Channels</th>
-            <th>Date</th>
-            <th>Status</th>
-            <th style="text-align: right;">Actions</th>
-          </tr>
-        </thead>
-        <tbody id="pending-posts-tbody">
-          <% @posts.each do |post| %>
-            <%= turbo_frame_tag "post_row_#{post.id}" do %>
-              <tr id="post_row_<%= post.id %>">
-                <td>
-                  <div class="font-medium text-primary">
-                    <%= link_to post_path(post), target: "_blank", class: "link hover:underline" do %>
-                      <%= post.title %>
-                    <% end %>
-                  </div>
-                  <% if post.tldr.present? %>
-                    <div class="text-xs text-light mt-1" style="max-width: 400px;"><%= truncate(post.tldr, length: 100) %></div>
-                  <% end %>
-                </td>
-                <td>
-                  <% post.channels.each do |channel| %>
-                    <span class="badge badge-info mr-1"><%= channel.name %></span>
-                  <% end %>
-                  <% if post.channels.empty? %>
-                    <span class="text-light">-</span>
-                  <% end %>
-                </td>
-                <td class="text-muted">
-                  <%= (post.display_date || post.created_at)&.strftime("%b %d, %Y") %>
-                </td>
-                <td>
-                  <% if post.generation_status_generated? %>
-                    <span class="badge badge-warning">Generated</span>
-                  <% elsif post.generation_status_edited? %>
-                    <span class="badge badge-purple">Edited</span>
-                  <% end %>
-                </td>
-                <td style="text-align: right;">
-                  <%= render "admin/posts/admin_actions", post: post, context: :table %>
-                </td>
-              </tr>
-            <% end %>
-          <% end %>
-        </tbody>
-      </table>
+      <div
+        id="admin-posts-table"
+        data-react-component="AdminPostTable"
+        data-context="pending"
+        data-posts="<%= @posts.map { |p| { id: p.id, title: p.title, status: p.status, tldr: p.tldr, published_at: (p.display_date || p.created_at)&.iso8601, channels: p.channels.map { |c| { id: c.id, name: c.name } }, edit_url: edit_admin_post_path(p), view_url: post_path(p) } }.to_json %>"
+      ></div>
     </div>
   <% else %>
     <div class="card">

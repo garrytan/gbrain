@@ -7,6 +7,7 @@
 <% btn_nav = dark ? "inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium bg-white/20 hover:bg-white/30 rounded transition-colors" : "btn btn-secondary" %>
 <% btn_green = dark ? "inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium bg-green-600 hover:bg-green-700 rounded transition-colors" : "btn btn-success" %>
 <% btn_red = dark ? "inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium bg-red-600 hover:bg-red-700 rounded transition-colors" : "btn btn-danger" %>
+<% btn_orange = dark ? "inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium bg-orange-600 hover:bg-orange-700 rounded transition-colors" : "btn btn-warning" %>
 
 <div id="admin-actions-<%= post.id %>">
   <% if post.generation_status_generating? || post.generation_status_reingesting? %>
@@ -25,8 +26,16 @@
 
       <%# Status actions %>
       <% if post.draft? %>
-        <%= button_to approve_admin_post_path(post), method: :patch, class: btn_green do %>Approve<% end %>
-        <%= button_to reject_admin_post_path(post), method: :patch, class: btn_red, data: { turbo_confirm: "Reject this post?" } do %>Reject<% end %>
+        <%= button_to approve_admin_post_path(post), method: :patch, class: btn_green, data: { turbo_submits_with: "Approving..." } do %>Approve<% end %>
+        <%= button_to reject_admin_post_path(post), method: :patch, class: btn_red, data: { turbo_confirm: "Reject this post?", turbo_submits_with: "Rejecting..." } do %>Reject<% end %>
+      <% elsif post.published? %>
+        <%= button_to hide_admin_post_path(post), method: :patch, class: btn_orange, data: { turbo_submits_with: "Hiding..." } do %>Hide<% end %>
+        <%= button_to archive_admin_post_path(post), method: :patch, class: btn_red, data: { turbo_confirm: "Archive this post?", turbo_submits_with: "Archiving..." } do %>Archive<% end %>
+      <% elsif post.hidden? %>
+        <%= button_to unhide_admin_post_path(post), method: :patch, class: btn_green, data: { turbo_submits_with: "Unhiding..." } do %>Unhide<% end %>
+        <%= button_to archive_admin_post_path(post), method: :patch, class: btn_red, data: { turbo_confirm: "Archive this post?", turbo_submits_with: "Archiving..." } do %>Archive<% end %>
+      <% elsif post.rejected? %>
+        <%= button_to unreject_admin_post_path(post), method: :patch, class: btn_green, data: { turbo_submits_with: "Unrejecting..." } do %>Unreject<% end %>
       <% end %>
     </div>
   <% end %>

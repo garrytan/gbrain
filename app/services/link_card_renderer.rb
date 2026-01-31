@@ -1,0 +1,86 @@
+# Renders link preview cards with og:image metadata
+# Used by ApplicationHelper#render_link_card
+class LinkCardRenderer
+  class << self
+    # Render a link card for a URL
+    # Looks up ContentSource for og:image metadata
+    def render(url)
+      # Try to find the ContentSource for this URL
+      source = ContentSource.find_by_url(url)
+
+      # Get og:image from ContentMedia or metadata
+      og_image_url = find_og_image(source)
+
+      raw_title = source&.title || extract_title_from_url(url)
+      domain = extract_domain(url)
+      title = clean_title_for_display(raw_title, domain)
+
+      # Use the _link_card partial
+      ApplicationController.render(
+        partial: "shared/link_card",
+        locals: { url: url, title: title, domain: domain, og_image_url: og_image_url }
+      )
+    rescue => e
+      Rails.logger.error("LinkCardRenderer error for #{url}: #{e.message}")
+      # Fallback to simple link
+      %(<a href="#{ERB::Util.html_escape(url)}" target="_blank" rel="noopener" class="text-water hover:underline">#{ERB::Util.html_escape(url)}</a>)
+    end
+
+    def extract_title_from_url(url)
+      uri = URI.parse(url)
+      # Extract last path segment and humanize
+      path = uri.path.to_s.split("/").last
+      return uri.host if path.blank?
+      path.gsub(/[-_]/, " ").gsub(/\.\w+$/, "").titleize.truncate(60)
+    rescue
+      url.truncate(60)
+    end
+
+    def extract_domain(url)
+      URI.parse(url).host&.sub(/^www\./, "") || url
+    rescue
+      url
+    end
+
+    # Clean title by removing site attribution (e.g., "Title | GrowSF.org" → "Title")
+    def clean_title_for_display(raw_title, domain = nil)
+      return raw_title if raw_title.blank?
+
+      # Get domain base for matching (e.g., "growsf" from "growsf.org")
+      domain_base = domain&.sub(/\.(com|org|net|io|co|news)$/, "")
+
+      # Remove trailing site attribution that matches domain or contains TLDs
+      # Matches: " | GrowSF.org", " - SF Chronicle", " — Example.com"
+      clean = raw_title
+      if domain_base && raw_title =~ /[\|\-–—]\s*[^|\-–—]*#{Regexp.escape(domain_base)}/i
+        clean = raw_title.sub(/\s*[\|\-–—]\s*[^|\-–—]*$/i, "")
+      elsif raw_title =~ /[\|\-–—]\s*[^|\-–—]*\.(com|org|net|io|news)\b/i
+        clean = raw_title.sub(/\s*[\|\-–—]\s*[^|\-–—]*$/i, "")
+      end
+
+      # Clean up any trailing separators
+      clean.sub(/\s*[\|\-–—]\s*$/, "").strip
+    end
+
+    def default_url_host
+      Rails.env.production? ? "garryslist.org" : "localhost:3000"
+    end
+
+    private
+
+    def find_og_image(source)
+      return nil unless source
+
+      # Check for ContentMedia with og_image or featured_image
+      media = source.content_media.find_by("metadata->>'og_image' = ?", "true") ||
+              source.content_media.find_by("metadata->>'featured_image' = ?", "true") ||
+              source.content_media.photos.first
+
+      if media&.file&.attached?
+        Rails.application.routes.url_helpers.rails_blob_url(media.file, host: default_url_host)
+      elsif source.metadata
+        source.metadata["ogImage"] || source.metadata["og:image"]
+      end
+    end
+  end
+end

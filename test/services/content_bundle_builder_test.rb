@@ -44,19 +44,28 @@ class ContentBundleBuilderTest < ActiveSupport::TestCase
   # ═══════════════════════════════════════════════════════════════════════════
 
   test "returns existing bundle if one exists for the tweet" do
+    # Create a fresh tweet that has no fixture bundles
+    tweet = ContentSource.create!(
+      source_url: "https://x.com/testuser/status/existing_bundle_#{SecureRandom.hex(4)}",
+      source_type: :tweet,
+      title: "Test tweet",
+      raw_content: "Test content",
+      metadata: { tweet_id: "existing_bundle_test", author_username: "testuser" }
+    )
+
     bundle = ContentBundle.create!(
-      root_content_source: @garry_tweet,
+      root_content_source: tweet,
       bundle_type: :single,
       feed_eligible: true
     )
     ContentBundleItem.create!(
       content_bundle: bundle,
-      content_source: @garry_tweet,
+      content_source: tweet,
       position: 0,
       role: :root
     )
 
-    builder = ContentBundleBuilder.new(@garry_tweet)
+    builder = ContentBundleBuilder.new(tweet)
     result = builder.build
 
     assert_equal bundle.id, result.id
@@ -86,7 +95,17 @@ class ContentBundleBuilderTest < ActiveSupport::TestCase
   end
 
   test "sets feed metadata on bundle" do
-    bundle = ContentBundleBuilder.new(@garry_tweet).build
+    # Create a fresh tweet that has no fixture bundles
+    tweet = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/metadata_#{SecureRandom.hex(4)}",
+      source_type: :tweet,
+      title: "Test tweet",
+      raw_content: "Test content",
+      published_at: 1.day.ago,
+      metadata: { tweet_id: "metadata_test", author_username: "garrytan" }
+    )
+
+    bundle = ContentBundleBuilder.new(tweet).build
 
     assert bundle.feed_eligible
     assert_equal "garrytan", bundle.primary_author

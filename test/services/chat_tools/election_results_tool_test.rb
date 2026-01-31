@@ -80,4 +80,23 @@ class ChatTools::ElectionResultsToolTest < ActiveSupport::TestCase
   test "call method exists and accepts input" do
     assert_respond_to @tool, :call
   end
+
+  # SQL injection sanitization tests
+  test "percent character in candidate name does not cause wildcard matching" do
+    # If not sanitized, "%" would match all people
+    result = @tool.call({ "candidate_name" => "%" })
+    # Should not find anyone unless there's literally a % in their name
+    assert_includes result, "No candidates found"
+  end
+
+  test "percent character in race filter does not cause wildcard matching" do
+    result = @tool.call({ "race" => "%" })
+    assert_includes result, "No races found"
+  end
+
+  test "underscore character in input does not match single characters" do
+    # If not sanitized, "_" would match any single character
+    result = @tool.call({ "candidate_name" => "___" })
+    assert_includes result, "No candidates found"
+  end
 end

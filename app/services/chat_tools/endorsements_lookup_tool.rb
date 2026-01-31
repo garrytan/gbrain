@@ -33,8 +33,8 @@ module ChatTools
 
       # Get endorsed candidates
       candidates = Candidate.endorsed.includes(race: :election)
-      candidates = candidates.joins(:race).where("races.name ILIKE ?", "%#{race_filter}%") if race_filter.present?
-      candidates = candidates.joins(race: :election).where("elections.name ILIKE ?", "%#{election_filter}%") if election_filter.present?
+      candidates = candidates.joins(:race).where("races.name ILIKE ?", "%#{ActiveRecord::Base.sanitize_sql_like(race_filter)}%") if race_filter.present?
+      candidates = candidates.joins(race: :election).where("elections.name ILIKE ?", "%#{ActiveRecord::Base.sanitize_sql_like(election_filter)}%") if election_filter.present?
 
       if candidates.any?
         lines << "## Endorsed Candidates"
@@ -52,7 +52,7 @@ module ChatTools
 
       # Get ballot measure positions
       measures = BallotMeasure.where.not(gl_position: :no_position).includes(:election)
-      measures = measures.joins(:election).where("elections.name ILIKE ?", "%#{election_filter}%") if election_filter.present?
+      measures = measures.joins(:election).where("elections.name ILIKE ?", "%#{ActiveRecord::Base.sanitize_sql_like(election_filter)}%") if election_filter.present?
 
       if measures.any?
         lines << "## Ballot Measure Positions"

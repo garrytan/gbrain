@@ -56,7 +56,7 @@ class Post < ApplicationRecord
   end
 
   VISIBILITIES = %w[public members_only].freeze
-  STATUSES = %w[draft published archived rejected].freeze
+  STATUSES = %w[draft published archived rejected hidden].freeze
   GENERATION_STATUSES = %w[manual generating reingesting generated edited failed].freeze
 
   validates :title, presence: true
@@ -69,12 +69,17 @@ class Post < ApplicationRecord
   scope :drafts, -> { where(status: "draft") }
   scope :archived, -> { where(status: "archived") }
   scope :rejected, -> { where(status: "rejected") }
+  scope :hidden, -> { where(status: "hidden") }
+  # publicly_listed: appears in feeds (homepage, channel pages, RSS)
+  scope :publicly_listed, -> { published }
+  # publicly_accessible: can view by direct URL (published or hidden)
+  scope :publicly_accessible, -> { where(status: %w[published hidden]) }
   scope :public_posts, -> { where(visibility: "public") }
   scope :members_only, -> { where(visibility: "members_only") }
   scope :pending_review, -> { where(generation_status: %w[generated edited], status: "draft") }
   scope :newest_first, -> { order(Arel.sql("COALESCE(posts.display_date, posts.created_at) DESC")) }
-  # Feed-eligible: only published posts (not archived or rejected)
-  scope :feed_eligible, -> { published }
+  # Feed-eligible: only published posts (not archived, rejected, or hidden)
+  scope :feed_eligible, -> { publicly_listed }
 
   after_create_commit :classify_if_manual, unless: :content_bundle
 
@@ -103,6 +108,10 @@ class Post < ApplicationRecord
 
   def rejected?
     status == "rejected"
+  end
+
+  def hidden?
+    status == "hidden"
   end
 
   def members_only?
@@ -188,6 +197,14 @@ class Post < ApplicationRecord
 
   def unreject!
     update!(status: "draft")
+  end
+
+  def hide!
+    update!(status: "hidden")
+  end
+
+  def unhide!
+    update!(status: "published")
   end
 
   # ─────────────────────────────────────────────────────────
@@ -314,7 +331,7 @@ class Post < ApplicationRecord
     if published?
       SyncPostToRagJob.perform_later(id)
     else
-      # Unpublished - remove from RAG synchronously
+      # Unpublished (including hidden) - remove from RAG synchronously
       BlogPostRagService.new(self).remove
     end
   rescue => e

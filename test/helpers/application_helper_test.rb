@@ -1,6 +1,37 @@
 require "test_helper"
 
 class ApplicationHelperTest < ActionView::TestCase
+  # safe_external_url tests (prevents XSS via javascript: URLs)
+  test "safe_external_url allows http URLs" do
+    assert_equal "http://example.com", safe_external_url("http://example.com")
+  end
+
+  test "safe_external_url allows https URLs" do
+    assert_equal "https://example.com/path?query=1", safe_external_url("https://example.com/path?query=1")
+  end
+
+  test "safe_external_url rejects javascript URLs" do
+    assert_nil safe_external_url("javascript:alert('xss')")
+  end
+
+  test "safe_external_url rejects data URLs" do
+    assert_nil safe_external_url("data:text/html,<script>alert('xss')</script>")
+  end
+
+  test "safe_external_url returns nil for blank URLs" do
+    assert_nil safe_external_url(nil)
+    assert_nil safe_external_url("")
+  end
+
+  test "safe_external_url returns nil for invalid URLs" do
+    assert_nil safe_external_url("not a valid url ://")
+  end
+
+  test "safe_external_url handles case insensitively" do
+    assert_equal "HTTPS://EXAMPLE.COM", safe_external_url("HTTPS://EXAMPLE.COM")
+    assert_nil safe_external_url("JAVASCRIPT:alert(1)")
+  end
+
   # format_district_label tests
   test "formats sf_supervisor" do
     assert_equal "SF Supervisor", format_district_label("sf_supervisor")

@@ -40,9 +40,11 @@ class PostsController < ApplicationController
     @post = Post.find_by_slug_or_permaslug(params[:id])
 
     # 404 if not found or unauthorized
+    # published and hidden posts are publicly accessible by URL
+    # draft, archived, rejected only accessible by admins
     if @post.nil?
       raise ActiveRecord::RecordNotFound, "Post not found"
-    elsif !@post.published? && !current_user&.admin?
+    elsif !@post.published? && !@post.hidden? && !current_user&.admin?
       raise ActiveRecord::RecordNotFound, "Post not found"
     end
 

@@ -72,4 +72,28 @@ class ChatTools::EndorsementsLookupToolTest < ActiveSupport::TestCase
     # Should include some reasoning for endorsed candidates
     assert_includes result, "Tipping Point"
   end
+
+  # SQL injection sanitization tests
+  test "percent character in race filter does not cause wildcard matching" do
+    # If not sanitized, "%" would match all races - and we'd see endorsed candidates
+    result = @tool.call({ "race" => "%" })
+    # Should not find candidates - Daniel Lurie shouldn't appear
+    refute_includes result, "Daniel Lurie"
+    refute_includes result, "Endorsed Candidates"
+  end
+
+  test "percent character in election filter does not cause wildcard matching" do
+    result = @tool.call({ "election" => "%" })
+    # Should not find anything - no candidates or measures should match
+    refute_includes result, "Daniel Lurie"
+    refute_includes result, "Prop A"
+    assert_includes result, "No endorsements found"
+  end
+
+  test "underscore character does not match single characters" do
+    # If not sanitized, "_ayor" would match "Mayor" and return Daniel Lurie
+    result = @tool.call({ "race" => "_ayor" })
+    refute_includes result, "Daniel Lurie"
+    refute_includes result, "Endorsed Candidates"
+  end
 end

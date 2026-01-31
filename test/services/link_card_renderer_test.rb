@@ -1,0 +1,162 @@
+require "test_helper"
+
+class LinkCardRendererTest < ActiveSupport::TestCase
+  # ─────────────────────────────────────────────────────────
+  # Title extraction from URL
+  # ─────────────────────────────────────────────────────────
+
+  test "extract_title_from_url extracts and humanizes path segment" do
+    result = LinkCardRenderer.extract_title_from_url("https://example.com/articles/my-great-article")
+
+    assert_equal "My Great Article", result
+  end
+
+  test "extract_title_from_url removes file extensions" do
+    result = LinkCardRenderer.extract_title_from_url("https://example.com/page.html")
+
+    assert_equal "Page", result
+  end
+
+  test "extract_title_from_url returns host for empty path" do
+    result = LinkCardRenderer.extract_title_from_url("https://example.com/")
+
+    assert_equal "example.com", result
+  end
+
+  test "extract_title_from_url handles underscores" do
+    result = LinkCardRenderer.extract_title_from_url("https://example.com/my_cool_page")
+
+    assert_equal "My Cool Page", result
+  end
+
+  test "extract_title_from_url truncates long titles" do
+    long_path = "this-is-a-very-long-article-title-that-should-be-truncated-because-it-exceeds-sixty-characters"
+    result = LinkCardRenderer.extract_title_from_url("https://example.com/#{long_path}")
+
+    assert result.length <= 60
+    assert result.end_with?("...")
+  end
+
+  test "extract_title_from_url handles invalid URLs gracefully" do
+    result = LinkCardRenderer.extract_title_from_url("not a valid url")
+
+    assert_equal "not a valid url", result.truncate(60)
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Domain extraction
+  # ─────────────────────────────────────────────────────────
+
+  test "extract_domain returns domain without www" do
+    result = LinkCardRenderer.extract_domain("https://www.example.com/page")
+
+    assert_equal "example.com", result
+  end
+
+  test "extract_domain returns domain for non-www URLs" do
+    result = LinkCardRenderer.extract_domain("https://subdomain.example.com/page")
+
+    assert_equal "subdomain.example.com", result
+  end
+
+  test "extract_domain handles invalid URLs gracefully" do
+    result = LinkCardRenderer.extract_domain("not a url")
+
+    assert_equal "not a url", result
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Title cleaning
+  # ─────────────────────────────────────────────────────────
+
+  test "clean_title_for_display removes site attribution with pipe" do
+    result = LinkCardRenderer.clean_title_for_display("Article Title | GrowSF.org", "growsf.org")
+
+    assert_equal "Article Title", result
+  end
+
+  test "clean_title_for_display removes site attribution with dash" do
+    # Note: only removes if domain matches - "SF Chronicle" doesn't match "sfchronicle.com"
+    result = LinkCardRenderer.clean_title_for_display("Article Title - sfchronicle.com", "sfchronicle.com")
+
+    assert_equal "Article Title", result
+  end
+
+  test "clean_title_for_display removes site attribution with em dash" do
+    result = LinkCardRenderer.clean_title_for_display("Article Title — Example.com", "example.com")
+
+    assert_equal "Article Title", result
+  end
+
+  test "clean_title_for_display removes attribution matching domain TLD" do
+    result = LinkCardRenderer.clean_title_for_display("News Story | SomeNews.org")
+
+    assert_equal "News Story", result
+  end
+
+  test "clean_title_for_display preserves title without attribution" do
+    result = LinkCardRenderer.clean_title_for_display("Just a Title", "example.com")
+
+    assert_equal "Just a Title", result
+  end
+
+  test "clean_title_for_display returns blank titles unchanged" do
+    assert_nil LinkCardRenderer.clean_title_for_display(nil)
+    assert_equal "", LinkCardRenderer.clean_title_for_display("")
+  end
+
+  test "clean_title_for_display handles titles with hyphens" do
+    result = LinkCardRenderer.clean_title_for_display("The Title - Part 1 - SFGate.com", "sfgate.com")
+
+    assert_equal "The Title - Part 1", result
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Card rendering
+  # ─────────────────────────────────────────────────────────
+
+  test "render returns link for unknown URL" do
+    result = LinkCardRenderer.render("https://unknown-site-#{SecureRandom.hex(8)}.com/article")
+
+    # Should return something (either card or fallback link)
+    assert result.present?
+  end
+
+  test "render uses ContentSource title when available" do
+    source = content_sources(:growsf_article)
+
+    result = LinkCardRenderer.render(source.source_url)
+
+    assert_includes result, source.title
+  end
+
+  test "render handles errors gracefully with fallback link" do
+    # Stub ApplicationController.render to raise
+    ApplicationController.stubs(:render).raises(StandardError.new("Render failed"))
+
+    result = LinkCardRenderer.render("https://example.com/test")
+
+    assert_includes result, "href="
+    assert_includes result, "example.com"
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Default URL host
+  # ─────────────────────────────────────────────────────────
+
+  test "default_url_host returns localhost in development" do
+    Rails.stubs(:env).returns(ActiveSupport::StringInquirer.new("development"))
+
+    result = LinkCardRenderer.default_url_host
+
+    assert_equal "localhost:3000", result
+  end
+
+  test "default_url_host returns garryslist.org in production" do
+    Rails.stubs(:env).returns(ActiveSupport::StringInquirer.new("production"))
+
+    result = LinkCardRenderer.default_url_host
+
+    assert_equal "garryslist.org", result
+  end
+end

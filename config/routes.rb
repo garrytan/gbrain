@@ -87,6 +87,8 @@ Rails.application.routes.draw do
         patch :reject
         patch :archive
         patch :unreject
+        patch :hide
+        patch :unhide
         post :regenerate
         post :reingest
         get :generation_status
@@ -99,6 +101,7 @@ Rails.application.routes.draw do
       end
       collection do
         get :pending
+        get :published
         get :archived
         get :rejected
         post :sync_garry
@@ -141,6 +144,7 @@ Rails.application.routes.draw do
         post :regenerate_summary
       end
     end
+    resources :content_bundles, only: [:index, :show]
     resources :waitlist_entries, only: [:index, :destroy] do
       collection do
         get :export

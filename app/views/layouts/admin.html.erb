@@ -9,9 +9,11 @@
     <link rel="icon" href="/icon.png" type="image/png">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Fraunces:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,600;1,9..144,400&family=Source+Sans+3:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
     <%= stylesheet_link_tag :app, "data-turbo-track": "reload" %>
     <%= javascript_importmap_tags %>
+    <%= javascript_include_tag "AdminPostActions", "data-turbo-track": "reload", defer: true if File.exist?(Rails.root.join("app/assets/builds/AdminPostActions.js")) %>
+    <%= javascript_include_tag "AdminBar", "data-turbo-track": "reload", defer: true if File.exist?(Rails.root.join("app/assets/builds/AdminBar.js")) %>
 
     <style>
       :root {
@@ -188,6 +190,9 @@
             <% end %>
             Pending Review
           <% end %>
+          <%= link_to published_admin_posts_path, class: "nav-item #{action_name == 'published' ? 'active' : ''}", style: "padding-left: 44px;" do %>
+            Published
+          <% end %>
           <%= link_to archived_admin_posts_path, class: "nav-item #{action_name == 'archived' ? 'active' : ''}", style: "padding-left: 44px;" do %>
             Archived
           <% end %>
@@ -217,6 +222,12 @@
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" />
             </svg>
             Publications
+          <% end %>
+          <%= link_to admin_content_bundles_path, class: "nav-item #{controller_name == 'content_bundles' ? 'active' : ''}" do %>
+            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
+            </svg>
+            Bundles
           <% end %>
           <%= link_to admin_x_accounts_path, class: "nav-item #{controller_name == 'x_accounts' ? 'active' : ''}" do %>
             <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">

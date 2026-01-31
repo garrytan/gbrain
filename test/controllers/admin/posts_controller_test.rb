@@ -230,6 +230,67 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_no_match @new_post.title, response.body
   end
 
+  # ─────────────────────────────────────────────────────────
+  # Hide/Unhide tests
+  # ─────────────────────────────────────────────────────────
+
+  test "published collection shows published and hidden posts" do
+    @old_post.update!(status: "published", published_at: Time.current)
+    @new_post.update!(status: "hidden")
+
+    get published_admin_posts_path
+
+    assert_response :success
+    assert_match @old_post.title, response.body
+    assert_match @new_post.title, response.body
+  end
+
+  test "hide sets published post status to hidden" do
+    @new_post.update!(status: "published", published_at: Time.current)
+
+    patch hide_admin_post_path(@new_post)
+
+    assert_redirected_to published_admin_posts_path
+    @new_post.reload
+    assert_equal "hidden", @new_post.status
+  end
+
+  test "hide returns turbo_stream that replaces row with hidden badge" do
+    @new_post.update!(status: "published", published_at: Time.current)
+
+    patch hide_admin_post_path(@new_post), as: :turbo_stream
+
+    assert_response :success
+    assert_match "turbo-stream", response.body
+    assert_match "replace", response.body
+    assert_match "Hidden", response.body
+    @new_post.reload
+    assert_equal "hidden", @new_post.status
+  end
+
+  test "unhide sets hidden post status to published" do
+    @new_post.update!(status: "hidden")
+
+    patch unhide_admin_post_path(@new_post)
+
+    assert_redirected_to published_admin_posts_path
+    @new_post.reload
+    assert_equal "published", @new_post.status
+  end
+
+  test "unhide returns turbo_stream that replaces row with published badge" do
+    @new_post.update!(status: "hidden")
+
+    patch unhide_admin_post_path(@new_post), as: :turbo_stream
+
+    assert_response :success
+    assert_match "turbo-stream", response.body
+    assert_match "replace", response.body
+    assert_match "Published", response.body
+    @new_post.reload
+    assert_equal "published", @new_post.status
+  end
+
   test "destroy deletes post and permaslugs" do
     post = Post.create!(
       title: "To Delete",

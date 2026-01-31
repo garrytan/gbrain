@@ -72,4 +72,18 @@ class ChatTools::MeasureLookupToolTest < ActiveSupport::TestCase
     result = @tool.call({ "identifier" => "prop a" })
     assert_includes result, "Prop A"
   end
+
+  # SQL injection sanitization tests
+  test "percent character in identifier does not cause wildcard matching" do
+    # If not sanitized, "%" would match all measures
+    result = @tool.call({ "identifier" => "%" })
+    # Should not find anything unless there's literally a % in the identifier
+    assert_includes result, "No ballot measures found"
+  end
+
+  test "underscore character in identifier does not match single characters" do
+    # If not sanitized, "_rop A" would match "Prop A"
+    result = @tool.call({ "identifier" => "_rop A" })
+    assert_includes result, "No ballot measures found"
+  end
 end

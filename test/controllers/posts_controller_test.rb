@@ -47,6 +47,33 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
     assert_no_match(/Draft Post Should Not Show/, response.body)
   end
 
+  test "index does not show hidden posts" do
+    hidden = Post.create!(
+      title: "Hidden Post Should Not Show In Index",
+      status: "hidden",
+      visibility: "public",
+      author: @admin
+    )
+
+    get posts_path
+
+    assert_response :success
+    assert_no_match(/Hidden Post Should Not Show In Index/, response.body)
+  end
+
+  test "show allows viewing hidden post by direct URL" do
+    hidden = Post.create!(
+      title: "Hidden Post Viewable By URL",
+      status: "hidden",
+      visibility: "public",
+      author: @admin
+    )
+
+    get post_path(hidden.slug)
+    assert_response :success
+    assert_match hidden.title, response.body
+  end
+
   # Permaslug tests
   test "show finds post by primary slug" do
     get post_path(@new_post.slug)

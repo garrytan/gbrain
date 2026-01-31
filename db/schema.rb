@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_01_31_021605) do
+ActiveRecord::Schema[8.1].define(version: 2026_01_31_025114) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -528,6 +528,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_31_021605) do
     t.index ["content_bundle_id"], name: "idx_posts_unique_bundle", unique: true, where: "(content_bundle_id IS NOT NULL)"
     t.index ["content_bundle_id"], name: "index_posts_on_content_bundle_id"
     t.index ["generation_status"], name: "index_posts_on_generation_status"
+    t.index ["status", "display_date"], name: "index_posts_on_status_and_display_date"
     t.index ["status", "published_at"], name: "index_posts_on_status_and_published_at"
     t.index ["status"], name: "index_posts_on_status"
     t.index ["visibility"], name: "index_posts_on_visibility"

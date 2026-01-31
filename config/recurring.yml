@@ -25,3 +25,8 @@ production:
   #   class: NewsCrawlJob
   #   queue: low
   #   schedule: every 6 hours at minute 30
+
+  # Channel summaries - regenerate daily at 6am
+  channel_summaries_daily:
+    command: "Channel.real.active.find_each { |c| ChannelSummaryJob.perform_later(c.id) if c.posts.published.exists? }"
+    schedule: at 6am every day

@@ -64,6 +64,114 @@ class PostTest < ActiveSupport::TestCase
     assert_not ContentSource.exists?(source_url: post_url(post))
   end
 
+  test "removes from RAG when hidden" do
+    post = nil
+    # Create and sync the post
+    perform_enqueued_jobs do
+      post = Post.create!(
+        title: "Hide Test Post #{SecureRandom.hex(4)}",
+        content: "Test content.",
+        author: @author,
+        status: "published",
+        visibility: "public",
+        published_at: Time.current
+      )
+    end
+
+    # Should have content source after creation (callback runs)
+    assert ContentSource.exists?(source_url: post_url(post))
+
+    # Hide the post (removal is synchronous)
+    post.hide!
+
+    # Content source should be removed (hidden posts not in RAG)
+    assert_not ContentSource.exists?(source_url: post_url(post))
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Hidden Status & Scopes
+  # ─────────────────────────────────────────────────────────
+
+  test "hidden? returns true for hidden posts" do
+    post = Post.create!(
+      title: "Hidden Post",
+      author: @author,
+      status: "hidden",
+      visibility: "public"
+    )
+
+    assert post.hidden?
+    assert_not post.published?
+  end
+
+  test "hide! changes status to hidden" do
+    post = Post.create!(
+      title: "To Be Hidden",
+      author: @author,
+      status: "published",
+      visibility: "public"
+    )
+
+    post.hide!
+    assert_equal "hidden", post.status
+  end
+
+  test "unhide! changes status to published" do
+    post = Post.create!(
+      title: "To Be Unhidden",
+      author: @author,
+      status: "hidden",
+      visibility: "public"
+    )
+
+    post.unhide!
+    assert_equal "published", post.status
+  end
+
+  test "publicly_listed scope only includes published posts" do
+    published = Post.create!(title: "Published", author: @author, status: "published", visibility: "public")
+    hidden = Post.create!(title: "Hidden", author: @author, status: "hidden", visibility: "public")
+    draft = Post.create!(title: "Draft", author: @author, status: "draft", visibility: "public")
+
+    publicly_listed = Post.publicly_listed.where(id: [published.id, hidden.id, draft.id])
+
+    assert_includes publicly_listed, published
+    assert_not_includes publicly_listed, hidden
+    assert_not_includes publicly_listed, draft
+  end
+
+  test "publicly_accessible scope includes published and hidden posts" do
+    published = Post.create!(title: "Published", author: @author, status: "published", visibility: "public")
+    hidden = Post.create!(title: "Hidden", author: @author, status: "hidden", visibility: "public")
+    draft = Post.create!(title: "Draft", author: @author, status: "draft", visibility: "public")
+
+    publicly_accessible = Post.publicly_accessible.where(id: [published.id, hidden.id, draft.id])
+
+    assert_includes publicly_accessible, published
+    assert_includes publicly_accessible, hidden
+    assert_not_includes publicly_accessible, draft
+  end
+
+  test "hidden scope only includes hidden posts" do
+    published = Post.create!(title: "Published", author: @author, status: "published", visibility: "public")
+    hidden = Post.create!(title: "Hidden", author: @author, status: "hidden", visibility: "public")
+
+    hidden_posts = Post.hidden.where(id: [published.id, hidden.id])
+
+    assert_not_includes hidden_posts, published
+    assert_includes hidden_posts, hidden
+  end
+
+  test "feed_eligible uses publicly_listed scope" do
+    published = Post.create!(title: "Published", author: @author, status: "published", visibility: "public")
+    hidden = Post.create!(title: "Hidden", author: @author, status: "hidden", visibility: "public")
+
+    feed_posts = Post.feed_eligible.where(id: [published.id, hidden.id])
+
+    assert_includes feed_posts, published
+    assert_not_includes feed_posts, hidden
+  end
+
   test "removes from RAG when destroyed" do
     post = nil
     slug = nil

@@ -90,42 +90,14 @@
   </div>
 
   <% if @posts.any? %>
-    <%# Table %>
+    <%# React-powered table %>
     <div class="card">
-      <table>
-        <thead>
-          <tr>
-            <th>Title</th>
-            <th>Author</th>
-            <th>Date</th>
-            <th style="text-align: right;">Actions</th>
-          </tr>
-        </thead>
-        <tbody>
-          <% @posts.each do |post| %>
-            <tr>
-              <td>
-                <div class="font-medium text-primary">
-                  <%= link_to post_path(post), target: "_blank", class: "link hover:underline" do %>
-                    <%= post.title %>
-                  <% end %>
-                </div>
-                <div class="text-xs text-light"><%= post.slug %></div>
-              </td>
-              <td class="text-muted"><%= post.author.name || post.author.email_address %></td>
-              <td class="text-muted">
-                <%= (post.display_date || post.created_at)&.strftime("%b %d, %Y") %>
-              </td>
-              <td style="text-align: right;">
-                <div class="flex gap-2 justify-end">
-                  <%= link_to "Edit", edit_admin_post_path(post), class: "btn btn-secondary" %>
-                  <%= button_to "Republish", approve_admin_post_path(post), method: :patch, class: "btn btn-success", data: { turbo_confirm: "Republish this post?" } %>
-                </div>
-              </td>
-            </tr>
-          <% end %>
-        </tbody>
-      </table>
+      <div
+        id="admin-posts-table"
+        data-react-component="AdminPostTable"
+        data-context="archived"
+        data-posts="<%= @posts.map { |p| { id: p.id, title: p.title, status: p.status, tldr: p.tldr, published_at: (p.display_date || p.created_at)&.iso8601, channels: p.channels.map { |c| { id: c.id, name: c.name } }, edit_url: edit_admin_post_path(p), view_url: post_path(p) } }.to_json %>"
+      ></div>
     </div>
   <% else %>
     <div class="card">

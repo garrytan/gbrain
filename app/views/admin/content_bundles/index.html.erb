@@ -1,0 +1,211 @@
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Fraunces:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600&display=swap');
+
+  .admin-panel {
+    --bridge: #B04A32;
+    --bridge-dark: #8A3A28;
+    --fog: #E2DFDA;
+    --fog-dark: #C9C5C0;
+    --water: #9E9A94;
+    --earth-dark: #2F2C27;
+    --earth-mid: #4A4840;
+    --hills: #7A7570;
+    background: var(--fog);
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--earth-mid);
+  }
+  .admin-panel h1, .admin-panel h2, .admin-panel h3 {
+    font-family: 'Fraunces', Georgia, serif;
+    color: var(--earth-dark);
+  }
+  .admin-panel .card {
+    background: white;
+    border: 1px solid var(--fog-dark);
+    border-radius: 6px;
+    overflow: hidden;
+  }
+  .admin-panel .text-primary { color: var(--earth-dark); }
+  .admin-panel .text-muted { color: var(--hills); }
+  .admin-panel .text-light { color: var(--water); }
+  .admin-panel .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 500;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .admin-panel .btn-secondary { background: var(--fog); color: var(--earth-mid); border-color: var(--fog-dark); }
+  .admin-panel .btn-secondary:hover { background: var(--fog-dark); }
+  .admin-panel .badge {
+    display: inline-block;
+    padding: 3px 8px;
+    font-size: 11px;
+    font-weight: 500;
+    border-radius: 3px;
+  }
+  .admin-panel .badge-success { background: #E8F5E9; color: #2E7D32; }
+  .admin-panel .badge-warning { background: #FFF3E0; color: #E65100; }
+  .admin-panel .badge-danger { background: #FFEBEE; color: #C62828; }
+  .admin-panel .badge-info { background: #E3F2FD; color: #1565C0; }
+  .admin-panel .badge-purple { background: #F3E5F5; color: #7B1FA2; }
+  .admin-panel .badge-neutral { background: var(--fog); color: var(--earth-mid); }
+  .admin-panel table { width: 100%; border-collapse: collapse; }
+  .admin-panel th {
+    padding: 8px 12px;
+    text-align: left;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--hills);
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    background: var(--fog);
+    border-bottom: 1px solid var(--fog-dark);
+  }
+  .admin-panel td {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--fog);
+  }
+  .admin-panel tr:last-child td { border-bottom: none; }
+  .admin-panel a.link { color: var(--bridge); }
+  .admin-panel a.link:hover { color: var(--bridge-dark); }
+  .admin-panel select {
+    padding: 6px 10px;
+    font-size: 12px;
+    border: 1px solid var(--fog-dark);
+    border-radius: 4px;
+    background: white;
+  }
+</style>
+
+<div class="admin-panel min-h-screen p-6">
+  <%# Header %>
+  <div class="flex justify-between items-center mb-4">
+    <div>
+      <h1 class="text-xl font-semibold">Content Bundles</h1>
+      <p class="text-muted text-sm"><%= @total_count %> bundles total</p>
+    </div>
+  </div>
+
+  <%# Filters %>
+  <div class="flex flex-wrap gap-3 mb-4">
+    <%= form_with url: admin_content_bundles_path, method: :get, local: true, class: "flex flex-wrap gap-3" do %>
+      <select name="type" onchange="this.form.submit()">
+        <option value="">All Types</option>
+        <% ContentBundle.bundle_types.keys.each do |type| %>
+          <option value="<%= type %>" <%= params[:type] == type ? "selected" : "" %>><%= type.titleize %></option>
+        <% end %>
+      </select>
+
+      <select name="worthy" onchange="this.form.submit()">
+        <option value="">All Worthiness</option>
+        <option value="true" <%= params[:worthy] == "true" ? "selected" : "" %>>Worthy</option>
+        <option value="false" <%= params[:worthy] == "false" ? "selected" : "" %>>Not Worthy</option>
+        <option value="nil" <%= params[:worthy] == "nil" ? "selected" : "" %>>Unevaluated</option>
+      </select>
+
+      <select name="has_post" onchange="this.form.submit()">
+        <option value="">All</option>
+        <option value="true" <%= params[:has_post] == "true" ? "selected" : "" %>>Has Post</option>
+        <option value="false" <%= params[:has_post] == "false" ? "selected" : "" %>>No Post</option>
+      </select>
+
+      <% if params[:type].present? || params[:worthy].present? || params[:has_post].present? %>
+        <%= link_to "Clear Filters", admin_content_bundles_path, class: "btn btn-secondary" %>
+      <% end %>
+    <% end %>
+  </div>
+
+  <% if @bundles.any? %>
+    <div class="card">
+      <table>
+        <thead>
+          <tr>
+            <th>ID</th>
+            <th>Type</th>
+            <th>Root Source</th>
+            <th>Items</th>
+            <th>Status</th>
+            <th>Post</th>
+            <th>Created</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @bundles.each do |bundle| %>
+            <tr>
+              <td>
+                <%= link_to "##{bundle.id}", admin_content_bundle_path(bundle), class: "link font-medium" %>
+              </td>
+              <td>
+                <span class="badge badge-info"><%= bundle.bundle_type.titleize %></span>
+              </td>
+              <td class="max-w-xs">
+                <% if bundle.root_content_source %>
+                  <div class="text-sm truncate" title="<%= bundle.root_content_source.title %>">
+                    <%= truncate(bundle.root_content_source.title || bundle.root_content_source.source_url, length: 50) %>
+                  </div>
+                  <div class="text-xs text-light"><%= bundle.root_content_source.source_type %></div>
+                <% else %>
+                  <span class="text-light">-</span>
+                <% end %>
+              </td>
+              <td class="text-center">
+                <span class="badge badge-neutral"><%= bundle.content_bundle_items.size %></span>
+              </td>
+              <td>
+                <% if bundle.post_worthy == true %>
+                  <span class="badge badge-success">Worthy</span>
+                <% elsif bundle.post_worthy == false %>
+                  <span class="badge badge-danger">Not Worthy</span>
+                <% else %>
+                  <span class="badge badge-warning">Unevaluated</span>
+                <% end %>
+                <% if bundle.completeness_bundle_complete? %>
+                  <span class="badge badge-success ml-1">Complete</span>
+                <% elsif bundle.completeness_incomplete? %>
+                  <span class="badge badge-danger ml-1">Incomplete</span>
+                <% end %>
+              </td>
+              <td>
+                <% if bundle.post %>
+                  <%= link_to bundle.post.title.truncate(30), edit_admin_post_path(bundle.post), class: "link text-sm" %>
+                <% else %>
+                  <span class="text-light">-</span>
+                <% end %>
+              </td>
+              <td class="text-muted text-xs">
+                <%= bundle.created_at.strftime("%b %d, %Y") %>
+              </td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+
+    <%# Pagination %>
+    <% if @total_pages > 1 %>
+      <div class="mt-4 flex items-center justify-center gap-2">
+        <% if @page > 1 %>
+          <%= link_to "Previous", admin_content_bundles_path(page: @page - 1, type: params[:type], worthy: params[:worthy], has_post: params[:has_post]), class: "btn btn-secondary" %>
+        <% end %>
+        <span class="text-muted px-3">Page <%= @page %> of <%= @total_pages %></span>
+        <% if @page < @total_pages %>
+          <%= link_to "Next", admin_content_bundles_path(page: @page + 1, type: params[:type], worthy: params[:worthy], has_post: params[:has_post]), class: "btn btn-secondary" %>
+        <% end %>
+      </div>
+    <% end %>
+  <% else %>
+    <div class="card">
+      <div class="text-center py-12 text-hills">
+        <p class="text-lg mb-2">No content bundles found</p>
+        <p class="text-sm">Bundles are created when tweets are ingested.</p>
+      </div>
+    </div>
+  <% end %>
+</div>

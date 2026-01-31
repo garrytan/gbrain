@@ -4,6 +4,34 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.13.2.7] - 2026-01-31
+
+### Security
+- **SQL injection prevention**: Fixed 9 ILIKE patterns in 4 chat tools using `sanitize_sql_like`
+- **Mass assignment fix**: Admin user controller now handles `:admin` param separately
+- **Command injection fix**: `VideoTranscriber` uses `Open3` instead of shell interpolation for ffprobe
+- **XSS prevention**: Added `safe_external_url` helper to validate URLs before `link_to`
+- Brakeman now reports **0 warnings** (was 5)
+
+### Changed
+- **ApplicationHelper refactor**: Extracted 5 service classes (712 → 259 lines):
+  - `TweetEmbedRenderer` - Tweet embeds with fallback for deleted tweets
+  - `LinkCardRenderer` - Link preview cards with og:image
+  - `CitationFormatter` - Markdown citations with renumbering
+  - `InlineMediaRenderer` - Image/video embeds with captions
+  - `ExcerptRenderer` - Article excerpt cutouts with attribution
+- **Navbar order**: "Feed" now appears before "Issues" (homepage first)
+
+### Added
+- **Daily channel summaries cron**: `channels:queue_summaries` runs at 6am daily
+- **130+ new tests**: Full coverage for extracted services, chat tool sanitization, and test fixes
+
+### Fixed
+- `PostPromptBuilder` test: Use `ContentBundleItem` instead of `TweetLink` for linked articles
+- `ContentBundleBuilder` tests: Use fresh fixtures to avoid conflicts with existing bundles
+
+---
+
 ## [0.13.2.6] - 2026-01-30
 
 ### Changed

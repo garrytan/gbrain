@@ -8,18 +8,40 @@ class ContentChunk < ApplicationRecord
   scope :ordered, -> { order(:chunk_position) }
 
   # Search for similar chunks using vector similarity
+  # Filters out chunks from non-published posts (draft, archived, rejected, hidden)
   def self.search(query, limit: 5, weight_by_affinity: false)
     query_embedding = EmbeddingService.embed(query)
     return none if query_embedding.nil?
 
+    # Fetch extra to account for filtering out non-published posts
+    fetch_limit = (weight_by_affinity ? limit * 2 : limit) * 2
+
     chunks = nearest_neighbors(:embedding, query_embedding, distance: "cosine")
       .includes(:content_source)
-      .limit(weight_by_affinity ? limit * 2 : limit)
+      .limit(fetch_limit)
 
-    return chunks unless weight_by_affinity
+    # Filter to only include chunks from published posts
+    # ContentSource with source_type "blog_post" stores post_id in metadata
+    filtered_chunks = chunks.to_a.select do |chunk|
+      source = chunk.content_source
+      if source.source_type == "blog_post"
+        post_id = source.metadata&.dig("post_id")
+        if post_id
+          post = Post.find_by(id: post_id)
+          post&.published?
+        else
+          false
+        end
+      else
+        # Non-blog content (tweets, articles) are always included
+        true
+      end
+    end
+
+    return filtered_chunks.first(limit) unless weight_by_affinity
 
     # Re-rank by affinity_score when requested
-    chunks.to_a.sort_by do |chunk|
+    filtered_chunks.sort_by do |chunk|
       score = chunk.content_source.affinity_score || 0
       [-score, chunk.neighbor_distance]  # Higher affinity first, then by similarity
     end.first(limit)

@@ -29,8 +29,8 @@ module ChatTools
       name = input["name"]
       race_filter = input["race"]
 
-      candidates = Candidate.where("candidates.name ILIKE ?", "%#{name}%")
-      candidates = candidates.joins(:race).where("races.name ILIKE ?", "%#{race_filter}%") if race_filter.present?
+      candidates = Candidate.where("candidates.name ILIKE ?", "%#{ActiveRecord::Base.sanitize_sql_like(name)}%")
+      candidates = candidates.joins(:race).where("races.name ILIKE ?", "%#{ActiveRecord::Base.sanitize_sql_like(race_filter)}%") if race_filter.present?
 
       if candidates.empty?
         return "No candidates found matching '#{name}'#{race_filter ? " in race '#{race_filter}'" : ""}."

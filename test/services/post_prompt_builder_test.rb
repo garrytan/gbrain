@@ -61,10 +61,12 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
       title: "Test Article",
       raw_content: "This is the article content."
     )
-    TweetLink.create!(
-      tweet: @tweet,
-      linked_content: article,
-      x_account: x_accounts(:garrytan)
+    # Add as a linked_article via ContentBundleItem (format_linked_articles_json
+    # looks for ContentBundleItems with role: linked_article, not TweetLinks)
+    @bundle.content_bundle_items.create!(
+      content_source: article,
+      role: :linked_article,
+      position: 1
     )
 
     result = @builder.format_linked_articles

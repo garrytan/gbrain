@@ -97,10 +97,11 @@
             View on X
           <% end %>
           <% if @post.content_bundle %>
-            <div style="font-size: 10px; color: var(--hills); padding: 4px;">
+            <%= link_to admin_content_bundle_path(@post.content_bundle), style: "display: block; font-size: 10px; color: var(--bridge); padding: 4px; text-decoration: none;" do %>
               Bundle #<%= @post.content_bundle.id %><br>
-              <%= @post.content_bundle.bundle_type.humanize %>
-            </div>
+              <span style="color: var(--hills);"><%= @post.content_bundle.bundle_type.humanize %></span><br>
+              <span style="color: var(--hills);"><%= @post.content_bundle.content_bundle_items.count %> items</span>
+            <% end %>
           <% end %>
         </div>
       </div>

@@ -242,33 +242,79 @@ class ContentMediaProcessor
 
     content = source.raw_content.to_s.truncate(40000)
 
-    prompt = <<~PROMPT
-      Extract the clean article text from this web page content. Remove:
-      - Navigation, headers, footers, sidebars
-      - "Share this", "Subscribe", ads, related articles
-      - Author bios (but keep author NAME if relevant)
-      - Image captions
-      - Any HTML/markdown artifacts
+    # Use tool_use for structured extraction (consistent with select_images_with_llm)
+    tools = [
+      {
+        name: "extract_content",
+        description: "Extract clean article text and author",
+        input_schema: {
+          type: "object",
+          properties: {
+            clean_text: {
+              type: "string",
+              description: "The extracted clean article text, removing navigation, ads, etc."
+            },
+            author_byline: {
+              type: ["string", "null"],
+              description: "The article author's name (e.g., 'Paul Graham'), or null if not found"
+            }
+          },
+          required: ["clean_text"]
+        }
+      }
+    ]
 
-      Keep: The main article body text, key quotes, statistics, facts, names, dates.
-      Format: Clean paragraphs. Preserve paragraph breaks. No markdown.
+    prompt = <<~PROMPT
+      Extract the clean article text from this web page content. Two tasks:
+
+      1. **EXTRACT CLEAN ARTICLE TEXT** - Remove:
+         - Navigation, headers, footers, sidebars
+         - "Share this", "Subscribe", ads, related articles
+         - Author bios (but keep author NAME for next task)
+         - Image captions
+         - Any HTML/markdown artifacts
+
+         Keep: The main article body text, key quotes, statistics, facts, names, dates.
+         Format: Clean paragraphs. Preserve paragraph breaks. No markdown.
+
+      2. **EXTRACT AUTHOR NAME** - Find the article author's name from:
+         - Bylines like "By Paul Graham" or "Written by Sarah Chen"
+         - Author credit lines like "Author: John Smith"
+         - Return ONLY the name (e.g., "Paul Graham"), not titles, credentials, or "Staff Writer"
+         - Return null if no author found
 
       ARTICLE TITLE: #{source.title || "Unknown"}
       SOURCE: #{source.source_url}
 
       RAW CONTENT:
       #{content}
-
-      Return ONLY the clean article text, nothing else.
     PROMPT
 
-    llm = LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_HAIKU))
-    response = llm.chat(messages: [{ role: :user, content: prompt }])
+    client = Anthropic::Client.new(api_key: Rails.application.credentials.anthropic[:api_key])
+    response = client.messages.create(
+      model: AnthropicAdapter::MODEL_HAIKU,
+      max_tokens: 8000,
+      tools: tools,
+      tool_choice: { type: "tool", name: "extract_content" },
+      messages: [{ role: "user", content: prompt }]
+    )
 
-    clean_text = response[:content]&.strip
-    if clean_text.present?
+    # Extract tool use result
+    tool_use = response.content.find { |c| c.type.to_s == "tool_use" }
+    return unless tool_use
+
+    input = tool_use.input
+    input = input.transform_keys(&:to_s) if input.is_a?(Hash) && input.keys.first.is_a?(Symbol)
+
+    if input["clean_text"].present?
+      clean_text = input["clean_text"].to_s.strip
       source.update!(clean_content: clean_text)
       log "  Saved clean_content (#{clean_text.length} chars)"
+    end
+
+    if input["author_byline"].present?
+      source.update!(author: input["author_byline"])
+      log "  Saved author: #{input['author_byline']}"
     end
   rescue => e
     log "  Clean content extraction error: #{e.message}"
@@ -285,7 +331,7 @@ class ContentMediaProcessor
     candidate_list = candidates.map { |c| "- #{c[:url]}" }.join("\n")
 
     prompt = <<~PROMPT
-      You are processing an article for a political activism blog. Two tasks:
+      You are processing an article for a political activism blog. Three tasks:
 
       1. **EXTRACT CLEAN ARTICLE TEXT** - Extract ONLY the actual article content, removing:
          - Navigation, headers, footers, sidebars
@@ -297,7 +343,13 @@ class ContentMediaProcessor
          Keep: The main article body text, key quotes, statistics, facts, names, dates.
          Format: Clean paragraphs. Preserve paragraph breaks. Remove all markdown/HTML.
 
-      2. **SELECT IMAGES FROM THIS LIST** - Review these candidate image URLs and pick which ones are worth downloading:
+      2. **EXTRACT AUTHOR NAME** - Find the article author's name from:
+         - Bylines like "By Paul Graham" or "Written by Sarah Chen"
+         - Author credit lines like "Author: John Smith"
+         - Return ONLY the name (e.g., "Paul Graham"), not titles, credentials, or "Staff Writer"
+         - Return null if no author found
+
+      3. **SELECT IMAGES FROM THIS LIST** - Review these candidate image URLs and pick which ones are worth downloading:
          #{candidate_list}
 
          SELECT images that are:
@@ -356,6 +408,10 @@ class ContentMediaProcessor
               type: "string",
               description: "The extracted clean article text, removing navigation, ads, etc."
             },
+            author_byline: {
+              type: ["string", "null"],
+              description: "The article author's name (e.g., 'Paul Graham'), or null if not found"
+            },
             selected_images: {
               type: "array",
               items: {
@@ -408,6 +464,12 @@ class ContentMediaProcessor
       clean_text = input["clean_text"].to_s.strip
       source.update!(clean_content: clean_text)
       log "  Saved clean_content (#{clean_text.length} chars)"
+    end
+
+    # Save author to content source (overwrites if LLM finds one)
+    if input["author_byline"].present?
+      source.update!(author: input["author_byline"])
+      log "  Saved author: #{input['author_byline']}"
     end
 
     # Process selected images

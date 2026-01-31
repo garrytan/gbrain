@@ -227,19 +227,19 @@
       <% if @organization.website_url.present? || @organization.membership_url.present? %>
         <div class="card">
           <h2 class="text-sm font-semibold mb-3">Links</h2>
-          <% if @organization.website_url.present? %>
+          <% if (website_url = safe_external_url(@organization.website_url)) %>
             <div class="row">
               <span class="row-label">Website</span>
               <span class="row-value">
-                <%= link_to @organization.website_url.truncate(30), @organization.website_url, target: "_blank", style: "color: var(--bridge);" %>
+                <%= link_to website_url.truncate(30), website_url, target: "_blank", style: "color: var(--bridge);" %>
               </span>
             </div>
           <% end %>
-          <% if @organization.membership_url.present? %>
+          <% if (membership_url = safe_external_url(@organization.membership_url)) %>
             <div class="row">
               <span class="row-label">Join</span>
               <span class="row-value">
-                <%= link_to @organization.membership_url.truncate(30), @organization.membership_url, target: "_blank", style: "color: var(--bridge);" %>
+                <%= link_to membership_url.truncate(30), membership_url, target: "_blank", style: "color: var(--bridge);" %>
               </span>
             </div>
           <% end %>

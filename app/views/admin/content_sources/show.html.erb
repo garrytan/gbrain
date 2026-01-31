@@ -87,8 +87,8 @@
   <div class="flex justify-between items-center mb-4">
     <h1 class="text-xl font-semibold"><%= @content_source.title || "Untitled Source" %></h1>
     <div class="flex items-center gap-2">
-      <% if @content_source.source_url.present? && !@content_source.source_url.start_with?('garryslist://') %>
-        <%= link_to "View Original", @content_source.source_url, target: "_blank", rel: "noopener", class: "btn btn-secondary" %>
+      <% if (safe_url = safe_external_url(@content_source.source_url)) %>
+        <%= link_to "View Original", safe_url, target: "_blank", rel: "noopener", class: "btn btn-secondary" %>
       <% end %>
       <%= button_to "Delete", admin_content_source_path(@content_source), method: :delete, data: { turbo_confirm: "Are you sure?" }, class: "btn btn-danger" %>
     </div>

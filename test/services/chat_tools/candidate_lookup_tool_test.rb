@@ -78,4 +78,23 @@ class ChatTools::CandidateLookupToolTest < ActiveSupport::TestCase
     result = @tool.call({ "name" => "daniel lurie" })
     assert_includes result, "Daniel Lurie"
   end
+
+  # SQL injection sanitization tests
+  test "percent character in name does not cause wildcard matching" do
+    # If not sanitized, "%" would match all candidates
+    result = @tool.call({ "name" => "%" })
+    # Should not find anyone unless there's literally a % in their name
+    assert_includes result, "No candidates found"
+  end
+
+  test "percent character in race filter does not cause wildcard matching" do
+    result = @tool.call({ "name" => "Daniel Lurie", "race" => "%" })
+    assert_includes result, "No candidates found"
+  end
+
+  test "underscore character does not match single characters" do
+    # If not sanitized, "_aniel" would match "Daniel"
+    result = @tool.call({ "name" => "_aniel" })
+    assert_includes result, "No candidates found"
+  end
 end

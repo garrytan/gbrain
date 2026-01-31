@@ -250,8 +250,14 @@ class VideoTranscriber
 
   def has_audio_stream?(video_path)
     # Use ffprobe to check for audio streams
-    output = `ffprobe -v error -select_streams a -show_entries stream=codec_type -of csv=p=0 "#{video_path}" 2>&1`
-    output.strip == "audio"
+    # Use Open3 to avoid command injection vulnerability
+    require "open3"
+    stdout, _stderr, _status = Open3.capture3(
+      "ffprobe", "-v", "error", "-select_streams", "a",
+      "-show_entries", "stream=codec_type", "-of", "csv=p=0",
+      video_path
+    )
+    stdout.strip == "audio"
   end
 
   def openai_client

@@ -7,51 +7,26 @@
       </div>
     </div>
 
-    <%# Pending posts for admin review (limited to 5) %>
+    <%# Pending posts for admin review (React component) %>
     <% if @pending_posts.present? && @pending_posts.any? %>
-      <div class="mb-8">
-        <div class="flex items-center justify-between mb-4">
-          <div class="flex items-center gap-2">
-            <span class="inline-flex items-center justify-center w-6 h-6 rounded-full bg-bridge text-white text-xs font-bold"><%= @total_pending_count %></span>
-            <h2 class="text-lg font-display text-earth-dark">Pending Review</h2>
-          </div>
-          <% if @total_pending_count > 5 %>
-            <%= link_to "View all drafts →", drafts_posts_path, class: "text-sm text-bridge hover:text-bridge-dark font-medium" %>
-          <% end %>
-        </div>
-        <div class="space-y-3">
-          <% @pending_posts.each do |post| %>
-            <div class="flex items-center justify-between py-2 border-b border-fog-dark/50 last:border-0">
-              <div class="min-w-0 flex-1 mr-4">
-                <%= link_to post.title, post_path(post), class: "text-earth-dark hover:text-bridge font-medium line-clamp-1" %>
-                <div class="text-xs text-hills mt-0.5"><%= time_ago_in_words(post.created_at) %> ago</div>
-              </div>
-              <div class="flex items-center gap-2 flex-shrink-0">
-                <%= button_to approve_admin_post_path(post), method: :patch, form: { class: "inline" }, title: "Approve" do %>
-                  <span class="inline-flex items-center justify-center w-8 h-8 bg-emerald-600 hover:bg-emerald-700 text-white rounded-full transition-colors">
-                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/>
-                    </svg>
-                  </span>
-                <% end %>
-                <%= button_to reject_admin_post_path(post), method: :patch, form: { class: "inline" }, title: "Reject" do %>
-                  <span class="inline-flex items-center justify-center w-8 h-8 bg-earth-dark/40 hover:bg-earth-dark/60 text-white rounded-full transition-colors">
-                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
-                    </svg>
-                  </span>
-                <% end %>
-              </div>
-            </div>
-          <% end %>
-        </div>
-        <% if @total_pending_count > 5 %>
-          <div class="mt-4 text-center">
-            <%= link_to "View all #{@total_pending_count} drafts →", drafts_posts_path, class: "text-sm text-bridge hover:text-bridge-dark font-medium" %>
-          </div>
-        <% end %>
-      </div>
-      <hr class="border-fog-dark mb-8">
+      <%
+        pending_posts_json = @pending_posts.map do |post|
+          {
+            id: post.id,
+            title: post.title,
+            view_url: post_path(post),
+            created_at: post.created_at.iso8601
+          }
+        end.to_json
+      %>
+      <div
+        id="pending_review_widget"
+        data-react-component="PendingReviewWidget"
+        data-posts="<%= pending_posts_json %>"
+        data-total-count="<%= @total_pending_count %>"
+        data-drafts-url="<%= drafts_posts_path %>"
+      ></div>
+      <%= javascript_include_tag "PendingReviewWidget", defer: true %>
     <% end %>
 
     <div id="feed_items" class="space-y-6">

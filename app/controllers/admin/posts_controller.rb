@@ -1,5 +1,5 @@
 class Admin::PostsController < Admin::BaseController
-  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :regenerate, :reingest, :generation_status, :set_featured_image, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision]
+  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :hide, :unhide, :regenerate, :reingest, :generation_status, :set_featured_image, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision]
 
   def index
     posts = Post.newest_first.includes(:author)
@@ -22,6 +22,15 @@ class Admin::PostsController < Admin::BaseController
     @posts = Post.rejected.newest_first.includes(:author, :content_bundle)
   end
 
+  def published
+    posts = Post.publicly_accessible.newest_first.includes(:author, :channels)
+    @page = (params[:page] || 1).to_i
+    @per_page = 20
+    @total_count = posts.count
+    @total_pages = (@total_count / @per_page.to_f).ceil
+    @posts = posts.offset((@page - 1) * @per_page).limit(@per_page)
+  end
+
   def sync_garry
     @garry = XAccount.garry_account
     if @garry
@@ -39,6 +48,10 @@ class Admin::PostsController < Admin::BaseController
   end
 
   def show
+    respond_to do |format|
+      format.html
+      format.json { render json: { post: post_json_full(@post) } }
+    end
   end
 
   def new
@@ -89,6 +102,7 @@ class Admin::PostsController < Admin::BaseController
       approved_by: current_user
     )
     respond_to do |format|
+      format.json { render json: { removed: true, post: post_json(@post) } }
       format.turbo_stream { render turbo_stream: turbo_stream.remove("post_row_#{@post.id}") }
       format.html { redirect_back fallback_location: pending_admin_posts_path, notice: "Post published!" }
     end
@@ -97,6 +111,7 @@ class Admin::PostsController < Admin::BaseController
   def reject
     @post.reject!
     respond_to do |format|
+      format.json { render json: { removed: true, post: post_json(@post) } }
       format.turbo_stream { render turbo_stream: turbo_stream.remove("post_row_#{@post.id}") }
       format.html { redirect_back fallback_location: pending_admin_posts_path, notice: "Post rejected" }
     end
@@ -105,6 +120,7 @@ class Admin::PostsController < Admin::BaseController
   def archive
     @post.archive!
     respond_to do |format|
+      format.json { render json: { removed: true, post: post_json(@post) } }
       format.turbo_stream { render turbo_stream: turbo_stream.remove("post_row_#{@post.id}") }
       format.html { redirect_back fallback_location: admin_posts_path, notice: "Post archived" }
     end
@@ -113,14 +129,36 @@ class Admin::PostsController < Admin::BaseController
   def unreject
     @post.unreject!
     respond_to do |format|
+      format.json { render json: { removed: true, post: post_json(@post) } }
       format.turbo_stream { render turbo_stream: turbo_stream.remove("post_row_#{@post.id}") }
       format.html { redirect_back fallback_location: rejected_admin_posts_path, notice: "Post moved back to drafts" }
     end
   end
 
+  def hide
+    @post.hide!
+    respond_to do |format|
+      format.json { render json: { post: post_json(@post) } }
+      format.turbo_stream
+      format.html { redirect_back fallback_location: published_admin_posts_path, notice: "Post hidden from feeds" }
+    end
+  end
+
+  def unhide
+    @post.unhide!
+    respond_to do |format|
+      format.json { render json: { post: post_json(@post) } }
+      format.turbo_stream
+      format.html { redirect_back fallback_location: published_admin_posts_path, notice: "Post visible in feeds" }
+    end
+  end
+
   def regenerate
     unless @post.can_regenerate?
-      redirect_to edit_admin_post_path(@post), alert: "Cannot regenerate manual posts"
+      respond_to do |format|
+        format.json { render json: { error: "Cannot regenerate manual posts" }, status: :unprocessable_entity }
+        format.html { redirect_to edit_admin_post_path(@post), alert: "Cannot regenerate manual posts" }
+      end
       return
     end
 
@@ -138,6 +176,7 @@ class Admin::PostsController < Admin::BaseController
     PostRegenerationJob.perform_later(@post.id)
 
     respond_to do |format|
+      format.json { render json: { post: post_json_full(@post) } }
       format.turbo_stream
       format.html { redirect_to edit_admin_post_path(@post), notice: "Regeneration started..." }
     end
@@ -145,7 +184,10 @@ class Admin::PostsController < Admin::BaseController
 
   def reingest
     unless @post.can_regenerate?
-      redirect_to edit_admin_post_path(@post), alert: "Cannot reingest manual posts"
+      respond_to do |format|
+        format.json { render json: { error: "Cannot reingest manual posts" }, status: :unprocessable_entity }
+        format.html { redirect_to edit_admin_post_path(@post), alert: "Cannot reingest manual posts" }
+      end
       return
     end
 
@@ -163,6 +205,7 @@ class Admin::PostsController < Admin::BaseController
     PostReingestJob.perform_later(@post.id)
 
     respond_to do |format|
+      format.json { render json: { post: post_json_full(@post) } }
       format.turbo_stream
       format.html { redirect_to edit_admin_post_path(@post), notice: "Reingest started..." }
     end
@@ -307,5 +350,55 @@ class Admin::PostsController < Admin::BaseController
       channel_ids: [],
       structured_content: [:tldr, :body, call_to_action: [:type, :text, :url, :deadline]]
     )
+  end
+
+  def post_json(post)
+    {
+      id: post.id,
+      title: post.title,
+      status: post.status,
+      tldr: post.tldr,
+      published_at: post.published_at&.iso8601,
+      channels: post.channels.map { |c| { id: c.id, name: c.name } },
+      edit_url: edit_admin_post_path(post),
+      view_url: post_path(post)
+    }
+  end
+
+  def post_json_full(post)
+    meta = begin
+      JSON.parse(post.generation_response).dig("meta") if post.generation_response.present?
+    rescue
+      nil
+    end
+
+    {
+      id: post.id,
+      title: post.title,
+      status: post.status,
+      generation_status: post.generation_status,
+      can_regenerate: post.can_regenerate?,
+      revision_instructions: post.revision_instructions,
+      content_bundle: post.content_bundle ? {
+        id: post.content_bundle.id,
+        item_count: post.content_bundle.content_bundle_items.count
+      } : nil,
+      generation_meta: meta ? {
+        confidence: meta["confidence"],
+        confidence_reason: meta["confidence_reason"],
+        missing_info: meta["missing_info"],
+        confusion: meta["confusion"]
+      } : nil,
+      linked_bundles: post.associated_bundles.map do |bundle|
+        linked_post = bundle.post
+        {
+          id: bundle.id,
+          post_title: linked_post&.title&.truncate(40),
+          post_edit_url: linked_post ? edit_admin_post_path(linked_post) : nil
+        }
+      end,
+      edit_url: edit_admin_post_path(post),
+      view_url: post_path(post)
+    }
   end
 end

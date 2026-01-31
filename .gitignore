@@ -44,3 +44,4 @@
 /db/seeds/*.json
 /db/seeds/*/content_chunks.json
 /backups/
+/node_modules

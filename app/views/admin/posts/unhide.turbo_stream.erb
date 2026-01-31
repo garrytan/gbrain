@@ -1,0 +1,36 @@
+<%= turbo_stream.replace "post_row_#{@post.id}" do %>
+  <tr id="post_row_<%= @post.id %>">
+    <td>
+      <div class="font-medium text-primary">
+        <%= link_to post_path(@post), target: "_blank", class: "link hover:underline" do %>
+          <%= @post.title %>
+        <% end %>
+      </div>
+      <% if @post.tldr.present? %>
+        <div class="text-xs text-light mt-1" style="max-width: 400px;"><%= truncate(@post.tldr, length: 100) %></div>
+      <% end %>
+    </td>
+    <td>
+      <% @post.channels.each do |channel| %>
+        <span class="badge badge-info mr-1"><%= channel.name %></span>
+      <% end %>
+      <% if @post.channels.empty? %>
+        <span class="text-light">-</span>
+      <% end %>
+    </td>
+    <td class="text-muted">
+      <%= @post.published_at&.strftime("%b %d, %Y") || "-" %>
+    </td>
+    <td>
+      <span class="badge badge-success">Published</span>
+    </td>
+    <td style="text-align: right;">
+      <div class="flex items-center justify-end gap-2">
+        <%= link_to "View", post_path(@post), class: "btn btn-secondary", target: "_blank" %>
+        <%= link_to "Edit", edit_admin_post_path(@post), class: "btn btn-secondary" %>
+        <%= button_to hide_admin_post_path(@post), method: :patch, class: "btn btn-warning" do %>Hide<% end %>
+        <%= button_to archive_admin_post_path(@post), method: :patch, class: "btn btn-danger", data: { turbo_confirm: "Archive this post?" } do %>Archive<% end %>
+      </div>
+    </td>
+  </tr>
+<% end %>

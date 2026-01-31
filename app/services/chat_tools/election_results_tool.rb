@@ -50,7 +50,7 @@ module ChatTools
 
     def lookup_by_candidate(name, year = nil)
       # Find person by name
-      people = Person.where("name ILIKE ?", "%#{name}%")
+      people = Person.where("name ILIKE ?", "%#{ActiveRecord::Base.sanitize_sql_like(name)}%")
 
       if people.empty?
         return "No candidates found matching '#{name}'."
@@ -75,7 +75,7 @@ module ChatTools
 
     def lookup_by_race(race_filter, year = nil)
       races = Race.joins(:election).includes(:candidacies, candidacies: :person, election: [])
-      races = races.where("races.name ILIKE ?", "%#{race_filter}%")
+      races = races.where("races.name ILIKE ?", "%#{ActiveRecord::Base.sanitize_sql_like(race_filter)}%")
       races = races.where("EXTRACT(YEAR FROM elections.date) = ?", year) if year.present?
       races = races.order("elections.date DESC").limit(5)
 

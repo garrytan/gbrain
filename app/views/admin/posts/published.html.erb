@@ -1,0 +1,93 @@
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Fraunces:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600&display=swap');
+
+  .admin-panel {
+    --bridge: #B04A32;
+    --bridge-dark: #8A3A28;
+    --fog: #E2DFDA;
+    --fog-dark: #C9C5C0;
+    --water: #9E9A94;
+    --earth-dark: #2F2C27;
+    --earth-mid: #4A4840;
+    --hills: #7A7570;
+    background: var(--fog);
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--earth-mid);
+  }
+  .admin-panel h1, .admin-panel h2, .admin-panel h3 {
+    font-family: 'Fraunces', Georgia, serif;
+    color: var(--earth-dark);
+  }
+  .admin-panel .card {
+    background: white;
+    border: 1px solid var(--fog-dark);
+    border-radius: 6px;
+    overflow: hidden;
+  }
+  .admin-panel .text-primary { color: var(--earth-dark); }
+  .admin-panel .text-muted { color: var(--hills); }
+  .admin-panel .text-light { color: var(--water); }
+  .admin-panel .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 500;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .admin-panel .btn-primary { background: var(--bridge); color: white; border-color: var(--bridge); }
+  .admin-panel .btn-primary:hover { background: var(--bridge-dark); border-color: var(--bridge-dark); }
+  .admin-panel .btn-secondary { background: var(--fog); color: var(--earth-mid); border-color: var(--fog-dark); }
+  .admin-panel .btn-secondary:hover { background: var(--fog-dark); }
+</style>
+
+<div class="admin-panel min-h-screen p-6">
+  <%# Header %>
+  <div class="flex justify-between items-center mb-4">
+    <div>
+      <h1 class="text-xl font-semibold">Published Posts</h1>
+      <p class="text-muted text-sm"><%= @total_count %> posts published or hidden</p>
+    </div>
+    <div class="flex items-center gap-3">
+      <%= link_to "All Posts", admin_posts_path, class: "btn btn-secondary" %>
+    </div>
+  </div>
+
+  <% if @posts.any? %>
+    <%# React-powered table %>
+    <div class="card">
+      <div
+        id="admin-posts-table"
+        data-react-component="AdminPostTable"
+        data-context="published"
+        data-posts="<%= @posts.map { |p| { id: p.id, title: p.title, status: p.status, tldr: p.tldr, published_at: p.published_at&.iso8601, channels: p.channels.map { |c| { id: c.id, name: c.name } }, edit_url: edit_admin_post_path(p), view_url: post_path(p) } }.to_json %>"
+      ></div>
+    </div>
+
+    <%# Pagination %>
+    <% if @total_pages > 1 %>
+      <div class="mt-6 flex items-center justify-center gap-2">
+        <% if @page > 1 %>
+          <%= link_to "Previous", published_admin_posts_path(page: @page - 1), class: "btn btn-secondary" %>
+        <% end %>
+        <span class="text-muted px-3">Page <%= @page %> of <%= @total_pages %></span>
+        <% if @page < @total_pages %>
+          <%= link_to "Next", published_admin_posts_path(page: @page + 1), class: "btn btn-secondary" %>
+        <% end %>
+      </div>
+    <% end %>
+  <% else %>
+    <div class="card">
+      <div class="text-center py-12 text-hills">
+        <p class="text-lg mb-2">No published posts yet</p>
+        <p class="text-sm">Approve posts from the Pending Review queue to publish them.</p>
+      </div>
+    </div>
+  <% end %>
+</div>

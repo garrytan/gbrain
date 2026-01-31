@@ -24,8 +24,9 @@ module ChatTools
     def call(input)
       identifier = input["identifier"]
 
-      measures = BallotMeasure.where("identifier ILIKE ?", "%#{identifier}%")
-                              .or(BallotMeasure.where("title ILIKE ?", "%#{identifier}%"))
+      sanitized = ActiveRecord::Base.sanitize_sql_like(identifier)
+      measures = BallotMeasure.where("identifier ILIKE ?", "%#{sanitized}%")
+                              .or(BallotMeasure.where("title ILIKE ?", "%#{sanitized}%"))
 
       if measures.empty?
         return "No ballot measures found matching '#{identifier}'."
