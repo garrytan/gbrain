@@ -47,6 +47,22 @@ Garry's List is a 501(c)(4) civic engagement platform for the Bay Area and Calif
 - Rails 8 built-in auth + Google OAuth via `oauth2` gem
 - Controllers: `OauthController`, `RegistrationsController`, `Admin::*`
 
+### Frontend
+- **Stimulus**: Default Rails JS framework for simple interactivity
+- **React + TypeScript**: For complex interactive components (admin tables with optimistic updates)
+- **esbuild**: Bundles React/TSX files from `app/javascript/react/` to `app/assets/builds/`
+- **Vitest**: React component testing (`npm run test`)
+
+| Path | Content |
+|------|---------|
+| `app/javascript/react/` | React components (*.tsx) |
+| `app/javascript/react/test/` | Vitest tests (*.test.tsx) |
+| `app/assets/builds/` | Compiled JS bundles (gitignored) |
+| `vitest.config.ts` | Vitest configuration |
+
+**Dev workflow:** `bin/dev` runs `npm run watch` alongside Rails server.
+**Build:** `npm run build` (runs automatically in Dockerfile for production).
+
 ## Design System
 
 **Colors (Muted Patriotic):** Slate (700/800) primary, Rose (700/800) accent, Gray scale text
@@ -105,11 +121,16 @@ Stage 4: GENERATE → PostWorthinessEvaluator → PostGenerationService
 
 **Rake Tasks:**
 ```bash
-x:debug[2026-01-01]           # Full pipeline
-x:debug[2026-01-01,2026-01-15] # Date range
-skip_fetch=true x:debug[...]   # Use cached XPosts
-full_reingest=true x:debug[...] # Delete+recreate (preserves XPosts, S3)
+x:debug[2026-01-01]              # Full pipeline
+x:debug[2026-01-01,2026-01-15]   # Date range
+skip_fetch=true x:debug[...]     # Use cached XPosts
+full_reingest=true x:debug[...]  # Delete+recreate (preserves XPosts, S3)
 x:cron / x:stats / x:classify / x:reclassify
+
+# Evaluate unevaluated bundles (reposts, quotes from other accounts)
+x:evaluate_stats[2026-01-30]     # Preview what will be evaluated
+x:evaluate_all[2026-01-30]       # Evaluate + generate posts
+VERBOSE=true x:evaluate_all[...] # Show LLM call timings
 ```
 
 ### Recursive Ingestion (v0.11)

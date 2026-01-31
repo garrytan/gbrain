@@ -225,7 +225,7 @@ namespace :x do
 
   # Helper: Generate posts from unevaluated bundles
   # Used by both Stage 2.9 (catchup before ingestion) and Stage 4 (batch after ingestion)
-  def self.generate_posts_from_bundles(bundles:, stage_name:, log:)
+  def self.generate_posts_from_bundles(bundles:, stage_name:, log:, verbose: false)
     bundle_count = bundles.count
 
     if bundle_count == 0
@@ -246,52 +246,81 @@ namespace :x do
 
       bundle_start = Time.current
       root = bundle.root_content_source
-      preview = root&.raw_content&.gsub(/\s+/, " ")&.truncate(50) || "?"
+      author = root&.metadata&.dig("author_username") || "?"
+      preview = root&.raw_content&.gsub(/\s+/, " ")&.truncate(60) || "?"
 
       # Calculate ETA
       pct = ((i + 1).to_f / bundle_count * 100).round(1)
       if times.any?
         avg_time = times.sum / times.size
         remaining = (bundle_count - i - 1) * avg_time
-        eta = "ETA: #{(remaining / 60).floor}m #{(remaining % 60).round}s"
+        eta = "#{(remaining / 60).floor}m #{(remaining % 60).round}s"
       else
-        eta = "ETA: calculating..."
+        eta = "..."
       end
 
-      log.call "[#{i + 1}/#{bundle_count}] (#{pct}%) #{eta}"
-      log.call "  #{preview}"
+      log.call ""
+      log.call "[#{i + 1}/#{bundle_count}] (#{pct}%) ETA: #{eta} [ContentBundle:#{bundle.id}] @#{author}"
+      log.call "  \"#{preview}\""
 
       begin
-        is_worthy = PostWorthinessEvaluator.new(bundle).evaluate!
+        # Check if already evaluated
+        already_evaluated = bundle.worthiness_evaluated_at.present?
+        is_worthy = bundle.post_worthy
+
+        if already_evaluated && is_worthy
+          # Already evaluated as worthy but no post - skip to generation
+          log.call "  (already evaluated as worthy, generating post)" if verbose
+        elsif already_evaluated && !is_worthy
+          # Already evaluated as not worthy - shouldn't be in this list but skip
+          stats[:not_worthy] += 1
+          log.call "  ✗ Already evaluated as not worthy, skipping"
+          next
+        else
+          # Step 1: Evaluate worthiness (Haiku LLM call)
+          log.call "  ... evaluating worthiness (Haiku)" if verbose
+          eval_start = Time.current
+          is_worthy = PostWorthinessEvaluator.new(bundle).evaluate!
+          log.call "  ... evaluated in #{(Time.current - eval_start).round(1)}s → #{is_worthy ? 'worthy' : 'not worthy'}" if verbose
+        end
 
         elapsed = Time.current - bundle_start
         times << elapsed
         times.shift if times.size > 10  # Rolling average of last 10
 
         if is_worthy
+          # Step 2: Generate post (Opus LLM call - slower)
+          log.call "  ... generating post (Opus)" if verbose
+          gen_start = Time.current
           post = PostGenerationService.new(bundle).generate!
+          log.call "  ... generated in #{(Time.current - gen_start).round(1)}s" if verbose
           stats[:created] += 1
 
           XPost.where(content_bundle_id: bundle.id).update_all(
             post_id: post.id, post_generated_at: Time.current
           )
 
-          log.call "  → DRAFT: #{post.title.truncate(50)} (#{elapsed.round(1)}s)"
+          log.call "  ✓ DRAFT [Post:#{post.id}] #{post.title.truncate(50)} (#{elapsed.round(1)}s)"
+          log.call "  → /admin/posts/#{post.id}/edit"
         else
           stats[:not_worthy] += 1
-          log.call "  → Skip: #{bundle.post_worthy_reasoning&.truncate(50)} (#{elapsed.round(1)}s)"
+          reason = bundle.post_worthy_reasoning&.truncate(80) || "no reason"
+          log.call "  ✗ Not worthy: #{reason} (#{elapsed.round(1)}s)"
         end
       rescue => e
         stats[:errors] += 1
-        log.call "  → ERROR: #{e.class}: #{e.message}"
-        log.call "    #{e.backtrace.first(20).join("\n    ")}"
+        log.call "  ⚠ ERROR: #{e.class}: #{e.message}"
+        e.backtrace.first(3).each { |line| log.call "    #{line}" }
       end
     end
 
     log.call ""
+    log.call "=" * 60
     total_time = Time.current - start_time
     log.call "#{stage_name} complete in #{(total_time / 60).floor}m #{(total_time % 60).round}s"
-    log.call "  #{stats[:created]} posts created, #{stats[:not_worthy]} not worthy, #{stats[:errors]} errors"
+    log.call "  ✓ #{stats[:created]} drafts created"
+    log.call "  ✗ #{stats[:not_worthy]} not worthy"
+    log.call "  ⚠ #{stats[:errors]} errors" if stats[:errors] > 0
 
     stats
   end
@@ -810,17 +839,86 @@ namespace :x do
     end
   end
 
-  desc "Evaluate ALL unevaluated bundles (reposts, quotes, etc) and generate posts"
-  task :evaluate_all => :environment do
+  desc "Show stats for unevaluated bundles. Usage: x:evaluate_stats[2026-01-30] or x:evaluate_stats[2026-01-01,2026-01-30]"
+  task :evaluate_stats, [:since_date, :until_date] => :environment do |_task, args|
+    since_date = args[:since_date] ? Date.parse(args[:since_date]) : nil
+    until_date = args[:until_date] ? Date.parse(args[:until_date]) : nil
+
+    bundles = ContentBundle.where(worthiness_evaluated_at: nil)
+
+    if since_date && until_date
+      puts "Unevaluated bundles from #{since_date} to #{until_date}:"
+      bundles = bundles.where(created_at: since_date.beginning_of_day..until_date.end_of_day)
+    elsif since_date
+      puts "Unevaluated bundles on #{since_date}:"
+      bundles = bundles.where(created_at: since_date.beginning_of_day..since_date.end_of_day)
+    else
+      puts "All unevaluated bundles:"
+    end
+
+    total = bundles.count
+    puts "  Total: #{total}"
+    puts ""
+
+    if total == 0
+      puts "Nothing to evaluate!"
+      next
+    end
+
+    # Group by root author
+    by_author = bundles.includes(:root_content_source).group_by { |b| b.root_content_source&.metadata&.dig("author_username") || "unknown" }
+    puts "By root author:"
+    by_author.sort_by { |_, v| -v.size }.each do |author, author_bundles|
+      puts "  @#{author}: #{author_bundles.size}"
+    end
+    puts ""
+
+    # Group by bundle type
+    by_type = bundles.group(:bundle_type).count
+    puts "By bundle type:"
+    by_type.sort_by { |_, v| -v }.each do |type, count|
+      puts "  #{type}: #{count}"
+    end
+    puts ""
+
+    # Group by date
+    by_date = bundles.group("DATE(created_at)").count
+    puts "By date:"
+    by_date.sort_by { |d, _| d }.reverse.first(10).each do |date, count|
+      puts "  #{date}: #{count}"
+    end
+    puts "  ..." if by_date.size > 10
+    puts ""
+
+    # Sample of bundles
+    puts "Sample bundles (newest 10):"
+    bundles.order(created_at: :desc).limit(10).each do |bundle|
+      root = bundle.root_content_source
+      author = root&.metadata&.dig("author_username") || "?"
+      preview = root&.raw_content&.gsub(/\s+/, " ")&.truncate(50) || "?"
+      puts "  ##{bundle.id} [#{bundle.bundle_type}] @#{author}: #{preview}"
+    end
+  end
+
+  desc "Evaluate ALL unevaluated bundles (reposts, quotes, etc) and generate posts. Usage: x:evaluate_all[2026-01-30] or x:evaluate_all[2026-01-01,2026-01-30]"
+  task :evaluate_all, [:since_date, :until_date] => :environment do |_task, args|
     include GracefulShutdown
     define_method(:kill_file_name) { "evaluate_all" }
 
+    since_date = args[:since_date] ? Date.parse(args[:since_date]) : nil
+    until_date = args[:until_date] ? Date.parse(args[:until_date]) : nil
+    verbose = ENV["verbose"] == "true" || ENV["VERBOSE"] == "true"
+
+    # Log ALL output to file AND stdout
     log_file = Rails.root.join("log", "x_evaluate_all.log")
     file = File.open(log_file, "w")
     file.sync = true
 
+    # Tee: write to both original stdout/stderr and file
     original_stdout = $stdout
-    $stdout = Class.new do
+    original_stderr = $stderr
+
+    tee_class = Class.new do
       def initialize(file, original)
         @file = file
         @original = original
@@ -829,28 +927,95 @@ namespace :x do
         @file.write(str)
         @original.write(str)
       end
+      def puts(*args)
+        args.each { |a| write("#{a}\n") }
+      end
+      def print(*args)
+        args.each { |a| write(a.to_s) }
+      end
+      def printf(format, *args)
+        write(format % args)
+      end
       def flush
         @file.flush
         @original.flush
       end
-    end.new(file, original_stdout)
+      def tty?
+        @original.respond_to?(:tty?) && @original.tty?
+      end
+    end
 
-    at_exit { $stdout = original_stdout; file.close }
+    # Stderr goes to file only (silently) - keeps terminal clean
+    stderr_sink = Class.new do
+      def initialize(file)
+        @file = file
+      end
+      def write(str)
+        @file.write(str) unless str.strip.empty?
+      end
+      def puts(*args)
+        args.each { |a| @file.puts(a) unless a.to_s.strip.empty? }
+      end
+      def print(*args)
+        args.each { |a| @file.print(a) unless a.to_s.strip.empty? }
+      end
+      def printf(format, *args)
+        @file.printf(format, *args)
+      end
+      def flush
+        @file.flush
+      end
+      def tty?
+        false
+      end
+    end
+
+    $stdout = tee_class.new(file, original_stdout)
+    $stderr = stderr_sink.new(file)
+
+    at_exit { $stdout = original_stdout; $stderr = original_stderr; file.close }
 
     log = ->(msg) { puts "[#{Time.current.strftime('%H:%M:%S')}] #{msg}" }
 
-    log.call "Log file: #{log_file}"
-    log.call "Evaluating ALL unevaluated bundles (including reposts/quotes)"
-    log.call kill_file_instructions
+    begin
+      log.call "Log file: #{log_file}"
+      log.call "Verbose mode: ON (showing LLM call timings)" if verbose
 
-    # Get ALL unevaluated bundles, not just garrytan's
-    bundles = ContentBundle
-      .where(worthiness_evaluated_at: nil)
-      .order(created_at: :desc)
+      # Get bundles that need processing:
+      # 1. Never evaluated (worthiness_evaluated_at IS NULL)
+      # 2. OR evaluated as worthy but no post created yet (interrupted during generation)
+      unevaluated = ContentBundle.where(worthiness_evaluated_at: nil)
+      worthy_without_post = ContentBundle
+        .where(post_worthy: true)
+        .left_joins(:post)
+        .where(posts: { id: nil })
 
-    generate_posts_from_bundles(bundles: bundles, stage_name: "Evaluate All", log: log)
+      bundles = ContentBundle.where(id: unevaluated.select(:id))
+        .or(ContentBundle.where(id: worthy_without_post.select(:id)))
 
-    cleanup_kill_file
+      # Apply date filters if provided
+      if since_date && until_date
+        log.call "Processing bundles from #{since_date} to #{until_date} (newest first)"
+        bundles = bundles.where(created_at: since_date.beginning_of_day..until_date.end_of_day)
+      elsif since_date
+        log.call "Processing bundles on #{since_date} (newest first)"
+        bundles = bundles.where(created_at: since_date.beginning_of_day..since_date.end_of_day)
+      else
+        log.call "Processing ALL pending bundles (newest first)"
+      end
+
+      bundles = bundles.order(created_at: :desc)
+
+      log.call kill_file_instructions
+
+      generate_posts_from_bundles(bundles: bundles, stage_name: "Evaluate All", log: log, verbose: verbose)
+
+      cleanup_kill_file
+    rescue => e
+      log.call "FATAL ERROR: #{e.class}: #{e.message}"
+      e.backtrace.first(10).each { |line| log.call "  #{line}" }
+      raise
+    end
   end
 
   desc "Re-evaluate worthiness for bundles before DATE (no post generation)"

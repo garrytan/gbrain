@@ -4,6 +4,23 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.13.2.6] - 2026-01-30
+
+### Changed
+- **`x:evaluate_all` improvements**:
+  - Accepts date arguments: `x:evaluate_all[2026-01-30]` or `x:evaluate_all[2026-01-01,2026-01-30]`
+  - Resumes interrupted runs: finds bundles that are worthy but don't have posts yet
+  - Skips re-evaluation for already-evaluated bundles
+  - Better logging with `[ContentBundle:ID]` and `[Post:ID]` identifiers
+  - Shows edit URL for created drafts
+  - `VERBOSE=true` shows LLM call timings (Haiku eval, Opus generation)
+  - Proper stderr capture and begin/rescue with backtrace
+
+### Added
+- **`x:evaluate_stats` rake task**: Shows breakdown of unevaluated bundles by author, type, and date. Same date syntax as `x:evaluate_all`.
+
+---
+
 ## [0.13.2.5] - 2026-01-30
 
 ### Fixed
