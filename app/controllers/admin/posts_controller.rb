@@ -88,22 +88,34 @@ class Admin::PostsController < Admin::BaseController
       approved_at: Time.current,
       approved_by: current_user
     )
-    redirect_back fallback_location: pending_admin_posts_path, notice: "Post published!"
+    respond_to do |format|
+      format.turbo_stream { render turbo_stream: turbo_stream.remove("post_row_#{@post.id}") }
+      format.html { redirect_back fallback_location: pending_admin_posts_path, notice: "Post published!" }
+    end
   end
 
   def reject
     @post.reject!
-    redirect_back fallback_location: pending_admin_posts_path, notice: "Post rejected"
+    respond_to do |format|
+      format.turbo_stream { render turbo_stream: turbo_stream.remove("post_row_#{@post.id}") }
+      format.html { redirect_back fallback_location: pending_admin_posts_path, notice: "Post rejected" }
+    end
   end
 
   def archive
     @post.archive!
-    redirect_back fallback_location: admin_posts_path, notice: "Post archived"
+    respond_to do |format|
+      format.turbo_stream { render turbo_stream: turbo_stream.remove("post_row_#{@post.id}") }
+      format.html { redirect_back fallback_location: admin_posts_path, notice: "Post archived" }
+    end
   end
 
   def unreject
     @post.unreject!
-    redirect_back fallback_location: rejected_admin_posts_path, notice: "Post moved back to drafts"
+    respond_to do |format|
+      format.turbo_stream { render turbo_stream: turbo_stream.remove("post_row_#{@post.id}") }
+      format.html { redirect_back fallback_location: rejected_admin_posts_path, notice: "Post moved back to drafts" }
+    end
   end
 
   def regenerate
@@ -119,6 +131,8 @@ class Admin::PostsController < Admin::BaseController
       async_job_started_at: Time.current
     }
     updates[:revision_instructions] = params[:revision_instructions] if params[:revision_instructions].present?
+    # Update display_date for draft posts so they appear fresh in the queue
+    updates[:display_date] = Time.current if @post.draft?
 
     @post.update!(updates)
     PostRegenerationJob.perform_later(@post.id)
@@ -140,7 +154,8 @@ class Admin::PostsController < Admin::BaseController
       generation_status: :reingesting,
       status: :draft,
       async_job_type: "reingesting",
-      async_job_started_at: Time.current
+      async_job_started_at: Time.current,
+      display_date: Time.current  # Fresh date for the queue
     }
     updates[:revision_instructions] = params[:revision_instructions] if params[:revision_instructions].present?
 
