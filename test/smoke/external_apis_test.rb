@@ -128,8 +128,8 @@ class ExternalApisTest < ActiveSupport::TestCase
 
     service = XApiService.new
 
-    # Fetch recent tweets from a known active account
-    tweets = service.fetch_user_tweets("garrytan", max_results: 5)
+    # Fetch recent tweets from a known active account (uses keyword args)
+    tweets = service.fetch_user_tweets(username: "garrytan", max_results: 5)
 
     assert tweets.is_a?(Array), "Expected array of tweets"
     # Note: might be empty if rate limited or account issues
@@ -181,12 +181,52 @@ class ExternalApisTest < ActiveSupport::TestCase
 
     service = CiceroDistrictService.new
 
-    # SF City Hall address
-    result = service.lookup("1 Dr Carlton B Goodlett Pl, San Francisco, CA 94102")
+    # Use coordinates for SF City Hall (more reliable than address geocoding)
+    result = service.lookup_coordinates(lat: 37.7785, lng: -122.4180)
 
     assert result.present?, "Expected district result"
+    assert result[:districts].is_a?(Hash), "Expected districts hash"
+    assert result[:districts]["us_congress"].present?, "Expected congressional district"
 
-    puts "  [PASS] Cicero: #{result.inspect.truncate(100)}"
+    puts "  [PASS] Cicero: #{result[:districts].keys.join(', ')} (credits: #{result[:credit_balance]})"
+  end
+
+  # ============================================
+  # Google Maps + Cicero (Full Address Flow)
+  # ============================================
+
+  test "google maps geocodes address and cicero looks up districts" do
+    skip "GOOGLE_MAPS_API_KEY not configured" unless Rails.application.credentials.dig(:google, :maps_api_key)
+    skip "CICERO_API_KEY not configured" unless Rails.application.credentials.dig(:cicero, :api_key)
+
+    # Test Google Maps geocoding directly
+    api_key = Rails.application.credentials.dig(:google, :maps_api_key)
+    address = "1 Dr Carlton B Goodlett Pl, San Francisco, CA 94102"
+
+    uri = URI("https://maps.googleapis.com/maps/api/geocode/json")
+    uri.query = URI.encode_www_form(address: address, key: api_key)
+
+    http = Net::HTTP.new(uri.host, uri.port)
+    http.use_ssl = true
+    response = http.request(Net::HTTP::Get.new(uri))
+    data = JSON.parse(response.body)
+
+    assert_equal "OK", data["status"], "Expected OK status from Google Maps"
+    result = data["results"].first
+    location = result["geometry"]["location"]
+
+    # Verify coordinates are near SF City Hall
+    assert_in_delta 37.7785, location["lat"], 0.01, "Expected latitude near SF City Hall"
+    assert_in_delta(-122.418, location["lng"], 0.01, "Expected longitude near SF City Hall")
+
+    # Now verify Cicero can use these coordinates
+    cicero = CiceroDistrictService.new
+    districts = cicero.lookup_coordinates(lat: location["lat"], lng: location["lng"])
+
+    assert districts.present?, "Expected Cicero district result"
+    assert districts[:districts]["us_congress"].present?, "Expected congressional district"
+
+    puts "  [PASS] Google Maps + Cicero: (#{location['lat'].round(4)}, #{location['lng'].round(4)}) -> CD-#{districts[:districts]['us_congress']}"
   end
 
   # ============================================

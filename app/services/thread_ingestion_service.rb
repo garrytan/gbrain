@@ -585,8 +585,14 @@ class ThreadIngestionService
       end
 
       # Check for YouTube URLs first (deduplicate by video_id, not URL)
-      if (video_id = YoutubeUrlDetector.extract_video_id(url))
-        process_youtube_url(url, video_id, source, bundle)
+      if YoutubeUrlDetector.youtube_url?(url)
+        youtube_source = UrlContentFetcher.fetch(url, verbose: @verbose)
+        if youtube_source
+          @processed_urls[url] = youtube_source
+          create_tweet_link(source, youtube_source)
+          add_to_bundle(bundle, youtube_source, :linked_article) if bundle
+          log "      [URL] YouTube: #{youtube_source.youtube_video_id} (CS##{youtube_source.id})"
+        end
         next
       end
 
@@ -607,43 +613,6 @@ class ThreadIngestionService
       @processed_urls[url] = article
       add_to_bundle(bundle, article, :linked_article) if bundle
     end
-  end
-
-  # Process YouTube URL - creates ContentMedia attached to source
-  # Deduplicates by video_id, not URL (youtube.com and youtu.be are same video)
-  def process_youtube_url(url, video_id, source, bundle)
-    # Check for existing media by video_id (cross-ingestion dedup)
-    existing = ContentMedia.find_by(media_type: :youtube, source_id: video_id)
-    if existing
-      log "      [URL] YouTube CACHED: #{video_id} (CM##{existing.id})"
-      # Mark URL as processed but don't duplicate
-      @processed_urls[url] = existing.content_source
-      return existing
-    end
-
-    log "      [URL] YouTube NEW: #{video_id}"
-
-    # Create ContentMedia for YouTube
-    media = ContentMedia.create!(
-      content_source: source,
-      media_type: :youtube,
-      source_id: video_id,
-      original_url: url,
-      position: source.content_media.maximum(:position).to_i + 1,
-      processing_status: :pending
-    )
-
-    # Fetch transcript
-    YoutubeTranscriptService.fetch_and_store(media, verbose: @verbose)
-
-    @processed_urls[url] = source
-    media
-  rescue ActiveRecord::RecordNotUnique
-    # Race condition - another job created this
-    existing = ContentMedia.find_by(media_type: :youtube, source_id: video_id)
-    log "      [URL] YouTube RACE: #{video_id} (CM##{existing&.id})"
-    @processed_urls[url] = existing&.content_source || source
-    existing
   end
 
   # Process PDF URL - creates ContentSource with pdf_document type

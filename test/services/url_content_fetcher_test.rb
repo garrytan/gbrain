@@ -17,35 +17,97 @@ class UrlContentFetcherTest < ActiveSupport::TestCase
     YoutubeTranscriptService.any_instance.stubs(:fetch_transcript).returns({
       success: true,
       transcript: "Test transcript",
+      title: "Test Video",
+      channel: "Test Channel",
       source: "manual"
     })
 
     result = UrlContentFetcher.fetch(
       "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-      source: @tweet_source,
       verbose: false
     )
 
-    assert_kind_of ContentMedia, result
-    assert_equal "youtube", result.media_type
-    assert_equal "dQw4w9WgXcQ", result.source_id
+    assert_kind_of ContentSource, result
+    assert_equal "youtube_video", result.source_type
+    assert_equal "dQw4w9WgXcQ", result.youtube_video_id
   end
 
   test "routes youtu.be URLs to youtube fetcher" do
     YoutubeTranscriptService.any_instance.stubs(:fetch_transcript).returns({
       success: true,
       transcript: "Test transcript",
+      title: "Test Video",
       source: "manual"
     })
 
     result = UrlContentFetcher.fetch(
-      "https://youtu.be/dQw4w9WgXcQ",
-      source: @tweet_source,
+      "https://youtu.be/abc12345678",  # 11-char video ID
       verbose: false
     )
 
-    assert_kind_of ContentMedia, result
-    assert_equal "youtube", result.media_type
+    assert_kind_of ContentSource, result
+    assert_equal "youtube_video", result.source_type
+    assert_equal "abc12345678", result.youtube_video_id
+  end
+
+  test "youtube fetcher triggers thumbnail processing on success" do
+    YoutubeTranscriptService.any_instance.stubs(:fetch_transcript).returns({
+      success: true,
+      transcript: "Test transcript content for thumbnail test",
+      title: "Test Video With Thumbnail",
+      channel: "Test Channel",
+      source: "manual"
+    })
+
+    # Track if ContentMediaProcessor.process was called
+    processor_called = false
+    processor_source_type = nil
+    processor_video_id = nil
+
+    ContentMediaProcessor.stubs(:process).with { |source, **opts|
+      processor_called = true
+      processor_source_type = source.source_type
+      processor_video_id = source.youtube_video_id
+      true
+    }.returns(1)
+
+    result = UrlContentFetcher.fetch(
+      "https://www.youtube.com/watch?v=thumb12test",  # 11-char video ID
+      verbose: false
+    )
+
+    assert_kind_of ContentSource, result
+    assert_equal "crawl_complete", result.crawl_status
+    assert_equal "thumb12test", result.youtube_video_id
+    assert result.metadata["thumbnail_url"].present?, "Should store thumbnail URL in metadata"
+
+    # Verify ContentMediaProcessor was called with correct source
+    assert processor_called, "ContentMediaProcessor.process should be called"
+    assert_equal "youtube_video", processor_source_type
+    assert_equal "thumb12test", processor_video_id
+  end
+
+  test "youtube fetcher does not process thumbnail on failure" do
+    YoutubeTranscriptService.any_instance.stubs(:fetch_transcript).returns({
+      success: false,
+      error: "Video not found"
+    })
+
+    # Track if ContentMediaProcessor.process was called
+    processor_called = false
+    ContentMediaProcessor.stubs(:process).with { |source, **opts|
+      processor_called = true
+      true
+    }.returns(0)
+
+    result = UrlContentFetcher.fetch(
+      "https://www.youtube.com/watch?v=error1test1",  # 11-char video ID
+      verbose: false
+    )
+
+    assert_kind_of ContentSource, result
+    assert_equal "crawl_error", result.crawl_status
+    assert_not processor_called, "ContentMediaProcessor.process should NOT be called on error"
   end
 
   test "routes .pdf URLs to pdf fetcher" do
@@ -112,25 +174,26 @@ class UrlContentFetcherTest < ActiveSupport::TestCase
     YoutubeTranscriptService.any_instance.stubs(:fetch_transcript).returns({
       success: true,
       transcript: "Test transcript",
+      title: "Test Video",
       source: "manual"
     })
 
-    # First fetch creates media
+    video_id = "xyz98765432"  # 11-char video ID
+
+    # First fetch creates ContentSource
     result1 = UrlContentFetcher.fetch(
-      "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-      source: @tweet_source,
+      "https://www.youtube.com/watch?v=#{video_id}",
       verbose: false
     )
 
-    # Second fetch with different URL format returns same media
+    # Second fetch with different URL format returns same ContentSource
     result2 = UrlContentFetcher.fetch(
-      "https://youtu.be/dQw4w9WgXcQ",
-      source: @tweet_source,
+      "https://youtu.be/#{video_id}",
       verbose: false
     )
 
     assert_equal result1.id, result2.id
-    assert_equal 1, ContentMedia.where(source_id: "dQw4w9WgXcQ").count
+    assert_equal 1, ContentSource.youtube_videos.where("metadata->>'video_id' = ?", video_id).count
   end
 
   # ============================================
@@ -138,13 +201,6 @@ class UrlContentFetcherTest < ActiveSupport::TestCase
   # ============================================
 
   test "handles redirect to youtube" do
-    # Need a fresh source to attach YouTube media to
-    redirect_source = ContentSource.create!(
-      source_url: "https://x.com/test/status/#{SecureRandom.hex(8)}",
-      source_type: :tweet,
-      title: "Test Tweet for Redirect"
-    )
-
     # Article URL that redirects to YouTube
     FirecrawlService.stubs(:scrape).returns({
       title: "Redirected",
@@ -154,18 +210,18 @@ class UrlContentFetcherTest < ActiveSupport::TestCase
     YoutubeTranscriptService.any_instance.stubs(:fetch_transcript).returns({
       success: true,
       transcript: "Redirected video transcript",
+      title: "Redirected Video",
       source: "manual"
     })
 
     result = UrlContentFetcher.fetch(
       "https://t.co/shortened-#{SecureRandom.hex(4)}",
-      source: redirect_source,
       verbose: false
     )
 
-    assert_kind_of ContentMedia, result
-    assert_equal "youtube", result.media_type
-    assert_equal "redirect123", result.source_id
+    assert_kind_of ContentSource, result
+    assert_equal "youtube_video", result.source_type
+    assert_equal "redirect123", result.youtube_video_id
   end
 
   test "handles redirect to pdf" do
@@ -199,14 +255,27 @@ class UrlContentFetcherTest < ActiveSupport::TestCase
   # Error Handling
   # ============================================
 
-  test "returns nil for youtube without source" do
+  test "youtube creates ContentSource even without parent source" do
+    YoutubeTranscriptService.any_instance.stubs(:fetch_transcript).returns({
+      success: true,
+      transcript: "Test transcript",
+      title: "Standalone Video",
+      source: "manual"
+    })
+
+    video_id = "standalne11"  # Exactly 11 characters
+
     result = UrlContentFetcher.fetch(
-      "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+      "https://www.youtube.com/watch?v=#{video_id}",
       source: nil,
       verbose: false
     )
 
-    assert_nil result
+    assert_kind_of ContentSource, result
+    assert_equal "youtube_video", result.source_type
+    assert_equal video_id, result.youtube_video_id
+    assert_equal "Standalone Video", result.title
+    assert_equal "Test transcript", result.raw_content
   end
 
   test "propagates firecrawl errors" do

@@ -1,7 +1,7 @@
 {
   "bundle": {
     "id": 9997,
-    "bundle_type": "single_tweet",
+    "bundle_type": "single",
     "feed_eligible": true,
     "post_worthy": true
   },

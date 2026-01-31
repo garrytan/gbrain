@@ -136,9 +136,13 @@ module ApplicationHelper
     youtube_entries.each_with_index do |entry, idx|
       video_id = extract_youtube_video_id(entry[:url_or_id])
       if video_id
-        media = find_youtube_media(video_id, bundle: bundle)
-        embed_html = if media
-          InlineMediaRenderer.render(media, caption: entry[:caption])
+        youtube_content = find_youtube_content(video_id, bundle: bundle)
+        embed_html = if youtube_content
+          if youtube_content[:type] == :content_source
+            render_youtube_from_source(youtube_content[:record], caption: entry[:caption])
+          else
+            InlineMediaRenderer.render(youtube_content[:record], caption: entry[:caption])
+          end
         else
           # Fallback: render YouTube embed directly without stored metadata
           render_youtube_fallback(video_id, caption: entry[:caption])
@@ -176,11 +180,25 @@ module ApplicationHelper
     end
   end
 
-  # Find YouTube ContentMedia by video ID
-  def find_youtube_media(video_id, bundle: nil)
+  # Find YouTube content by video ID - returns ContentSource (new) or ContentMedia (old)
+  # Returns a hash with :type and :record for unified handling
+  def find_youtube_content(video_id, bundle: nil)
     return nil if video_id.blank?
 
-    # Try bundle first for better context
+    # Try ContentSource.youtube_video first (new data model)
+    if bundle
+      youtube_source = bundle.content_bundle_items
+        .joins(:content_source)
+        .where("content_sources.source_type = ? AND content_sources.metadata->>'video_id' = ?", "youtube_video", video_id)
+        .first&.content_source
+
+      return { type: :content_source, record: youtube_source } if youtube_source
+    end
+
+    youtube_source = ContentSource.youtube_videos.find_by("metadata->>'video_id' = ?", video_id)
+    return { type: :content_source, record: youtube_source } if youtube_source
+
+    # Fall back to ContentMedia.youtube (old data model)
     if bundle
       media = bundle.content_bundle_items
         .joins(:content_source)
@@ -189,11 +207,58 @@ module ApplicationHelper
         .select("content_media.*")
         .first
 
-      return ContentMedia.find(media.id) if media
+      return { type: :content_media, record: ContentMedia.find(media.id) } if media
     end
 
-    # Fall back to global search
-    ContentMedia.youtube.find_by(source_id: video_id)
+    media = ContentMedia.youtube.find_by(source_id: video_id)
+    return { type: :content_media, record: media } if media
+
+    nil
+  end
+
+  # Legacy method for backwards compatibility
+  def find_youtube_media(video_id, bundle: nil)
+    result = find_youtube_content(video_id, bundle: bundle)
+    return nil unless result
+
+    # Return ContentMedia for InlineMediaRenderer compatibility
+    result[:type] == :content_media ? result[:record] : nil
+  end
+
+  # Render YouTube embed from ContentSource (new data model)
+  def render_youtube_from_source(source, caption: nil)
+    return "" unless source&.youtube?
+
+    video_id = source.youtube_video_id
+    return "" unless video_id.present?
+
+    title = source.title || "YouTube Video"
+    youtube_url = source.source_url || "https://www.youtube.com/watch?v=#{video_id}"
+
+    # Build caption HTML
+    caption_html = if caption.present?
+      escaped_caption = ERB::Util.html_escape(caption)
+      %(<figcaption class="text-sm mt-2"><span class="italic text-gray-600">#{escaped_caption}</span> <span class="text-gray-300 mx-2">·</span> <span class="text-gray-400">Source: <a href="#{ERB::Util.html_escape(youtube_url)}" target="_blank" rel="noopener" class="hover:underline">youtube.com</a></span></figcaption>)
+    else
+      escaped_title = ERB::Util.html_escape(title)
+      %(<figcaption class="text-sm mt-2"><span class="text-gray-600">#{escaped_title}</span> <span class="text-gray-300 mx-2">·</span> <span class="text-gray-400">Source: <a href="#{ERB::Util.html_escape(youtube_url)}" target="_blank" rel="noopener" class="hover:underline">youtube.com</a></span></figcaption>)
+    end
+
+    <<~HTML
+      <figure class="my-6">
+        <div class="relative w-full" style="padding-bottom: 56.25%;">
+          <iframe
+            class="absolute top-0 left-0 w-full h-full rounded-lg"
+            src="https://www.youtube.com/embed/#{ERB::Util.html_escape(video_id)}"
+            title="#{ERB::Util.html_escape(title)}"
+            frameborder="0"
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+            allowfullscreen
+          ></iframe>
+        </div>
+        #{caption_html}
+      </figure>
+    HTML
   end
 
   # Fallback YouTube render when no ContentMedia exists

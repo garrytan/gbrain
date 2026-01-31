@@ -96,7 +96,7 @@ class UrlContentFetcher
       source_url: canonical_url,
       source_type: :youtube_video,
       crawl_status: :crawling,
-      metadata: { video_id: video_id }
+      metadata: { "video_id" => video_id }
     )
 
     indent do
@@ -115,11 +115,10 @@ class UrlContentFetcher
           crawl_status: :crawl_complete,
           last_fetched_at: Time.current,
           metadata: youtube_source.metadata.merge(
-            video_id: video_id,
-            channel: result[:channel],
-            duration_seconds: result[:duration],
-            transcript_source: result[:source],
-            thumbnail_url: YoutubeUrlDetector.thumbnail_url(video_id)
+            "channel" => result[:channel],
+            "duration_seconds" => result[:duration],
+            "transcript_source" => result[:source],
+            "thumbnail_url" => YoutubeUrlDetector.thumbnail_url(video_id)
           )
         )
 
@@ -141,6 +140,14 @@ class UrlContentFetcher
       youtube_source.mark_crawl_error!(e.message)
       indent do
         log "[UrlContentFetcher].fetch_youtube - ERROR: #{e.message}"
+      end
+    end
+
+    # Process thumbnail (download, OCR, describe)
+    if youtube_source.crawl_status == "crawl_complete"
+      indent do
+        log "[UrlContentFetcher].fetch_youtube - processing thumbnail..."
+        ContentMediaProcessor.process(youtube_source, verbose: @verbose)
       end
     end
 

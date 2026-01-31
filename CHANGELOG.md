@@ -4,6 +4,22 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.13.3.1] - 2026-01-31
+
+### Changed
+- **YouTube as ContentSource**: YouTube videos are now ingested as `ContentSource.youtube_video` instead of `ContentMedia.youtube`. This unifies URL handling through `UrlContentFetcher`.
+- **ThreadIngestionService**: Now uses `UrlContentFetcher` for YouTube URLs, creating ContentSource + TweetLink (same pattern as PDFs and articles)
+- **ApplicationHelper**: Updated `find_youtube_content` to look up both new ContentSource.youtube_video and legacy ContentMedia.youtube
+
+### Added
+- **YouTube migration rake tasks**: `youtube:migration_stats`, `youtube:migrate_to_content_source`, `youtube:verify_migration` for migrating existing ContentMedia.youtube to ContentSource.youtube_video
+- **`render_youtube_from_source` helper**: Renders YouTube embeds from ContentSource (new data model)
+
+### Fixed
+- **UrlContentFetcher duplicate key warning**: Fixed metadata merge that created duplicate `video_id` keys
+
+---
+
 ## [0.13.3.0] - 2026-01-31
 
 ### Added
