@@ -743,4 +743,199 @@ class ApplicationHelperTest < ActionView::TestCase
     assert_equal 3, articles[2]["id"]
     assert_equal "Jane Smith", articles[2]["author"]
   end
+
+  # ============================================
+  # YouTube embed tests
+  # ============================================
+
+  test "markdown_with_embeds parses youtube placeholder with URL" do
+    result = markdown_with_embeds("Here's a video: {{youtube:https://www.youtube.com/watch?v=dQw4w9WgXcQ}}")
+
+    assert_includes result, "<iframe"
+    assert_includes result, "youtube.com/embed/dQw4w9WgXcQ"
+    assert_includes result, "allowfullscreen"
+    refute_includes result, "{{youtube:"
+  end
+
+  test "markdown_with_embeds parses youtube placeholder with short URL" do
+    result = markdown_with_embeds("{{youtube:https://youtu.be/dQw4w9WgXcQ}}")
+
+    assert_includes result, "<iframe"
+    assert_includes result, "youtube.com/embed/dQw4w9WgXcQ"
+  end
+
+  test "markdown_with_embeds parses youtube placeholder with video ID only" do
+    result = markdown_with_embeds("{{youtube:dQw4w9WgXcQ}}")
+
+    assert_includes result, "<iframe"
+    assert_includes result, "youtube.com/embed/dQw4w9WgXcQ"
+  end
+
+  test "markdown_with_embeds parses youtube placeholder with caption" do
+    result = markdown_with_embeds("{{youtube:dQw4w9WgXcQ|Never Gonna Give You Up by Rick Astley}}")
+
+    assert_includes result, "<iframe"
+    assert_includes result, "figcaption"
+    assert_includes result, "Never Gonna Give You Up by Rick Astley"
+  end
+
+  test "markdown_with_embeds handles youtube video from ContentMedia" do
+    unique_video_id = "vid#{SecureRandom.hex(4)}"
+
+    # Create a ContentSource and ContentMedia for YouTube
+    source = ContentSource.create!(
+      source_url: "https://x.com/test/status/#{SecureRandom.hex(8)}",
+      source_type: :tweet,
+      title: "Test Tweet"
+    )
+    media = ContentMedia.create!(
+      content_source: source,
+      media_type: :youtube,
+      source_id: unique_video_id,
+      original_url: "https://www.youtube.com/watch?v=#{unique_video_id}",
+      position: 1,
+      metadata: { "title" => "Test Video Title" }
+    )
+
+    result = markdown_with_embeds("{{youtube:#{unique_video_id}}}")
+
+    assert_includes result, "<iframe"
+    assert_includes result, "youtube.com/embed/#{unique_video_id}"
+    # Should use stored title from metadata
+    assert_includes result, "Test Video Title"
+  ensure
+    # Must delete in correct order due to foreign key constraints
+    if defined?(media) && media
+      media.destroy!
+    end
+    if defined?(source) && source
+      source.reload.destroy! rescue nil
+    end
+  end
+
+  test "extract_youtube_video_id handles various URL formats" do
+    assert_equal "dQw4w9WgXcQ", extract_youtube_video_id("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+    assert_equal "dQw4w9WgXcQ", extract_youtube_video_id("https://youtu.be/dQw4w9WgXcQ")
+    assert_equal "dQw4w9WgXcQ", extract_youtube_video_id("https://youtube.com/embed/dQw4w9WgXcQ")
+    assert_equal "dQw4w9WgXcQ", extract_youtube_video_id("dQw4w9WgXcQ")  # Direct ID
+    assert_nil extract_youtube_video_id("https://example.com/not-youtube")
+    assert_nil extract_youtube_video_id(nil)
+    assert_nil extract_youtube_video_id("")
+  end
+
+  test "render_youtube_fallback creates responsive iframe" do
+    result = render_youtube_fallback("dQw4w9WgXcQ")
+
+    assert_includes result, "<figure"
+    assert_includes result, "<iframe"
+    assert_includes result, 'src="https://www.youtube.com/embed/dQw4w9WgXcQ"'
+    assert_includes result, "padding-bottom: 56.25%"  # 16:9 aspect ratio
+    assert_includes result, "relative"  # CSS class for positioning
+    assert_includes result, "allowfullscreen"
+  end
+
+  test "render_youtube_fallback includes caption when provided" do
+    result = render_youtube_fallback("dQw4w9WgXcQ", caption: "Great music video")
+
+    assert_includes result, "<figcaption"
+    assert_includes result, "Great music video"
+    assert_includes result, "italic"  # Caption is italicized
+  end
+
+  test "render_youtube_fallback escapes special characters" do
+    result = render_youtube_fallback("dQw4w9WgXcQ", caption: '<script>alert("xss")</script>')
+
+    refute_includes result, '<script>'
+    assert_includes result, "&lt;script&gt;"
+  end
+
+  # ============================================
+  # PDF embed tests
+  # ============================================
+
+  test "markdown_with_embeds parses pdf placeholder" do
+    result = markdown_with_embeds("Here's a PDF: {{pdf:https://example.com/document.pdf}}")
+
+    assert_includes result, "<figure"
+    assert_includes result, "PDF Document"  # Default title
+    assert_includes result, "href=\"https://example.com/document.pdf\""
+    refute_includes result, "{{pdf:"
+  end
+
+  test "markdown_with_embeds renders pdf with ContentSource data" do
+    source = ContentSource.create!(
+      source_url: "https://senate.gov/report-#{SecureRandom.hex(4)}.pdf",
+      source_type: :pdf_document,
+      title: "Annual Budget Report 2025",
+      pdf_page_count: 24,
+      word_count: 15000,
+      crawl_status: :crawl_complete
+    )
+
+    result = markdown_with_embeds("{{pdf:#{source.source_url}}}")
+
+    assert_includes result, "Annual Budget Report 2025"
+    assert_includes result, "24 pages"
+    assert_includes result, "senate.gov"
+  ensure
+    source&.destroy
+  end
+
+  test "markdown_with_embeds handles pdf without ContentSource" do
+    result = markdown_with_embeds("{{pdf:https://unknown.com/new.pdf}}")
+
+    assert_includes result, "PDF Document"  # Fallback title
+    assert_includes result, "unknown.com"
+    assert_includes result, "href=\"https://unknown.com/new.pdf\""
+  end
+
+  test "render_pdf_card renders card with metadata" do
+    source = ContentSource.create!(
+      source_url: "https://city.gov/budget-#{SecureRandom.hex(4)}.pdf",
+      source_type: :pdf_document,
+      title: "City Budget Overview",
+      pdf_page_count: 42,
+      word_count: 25000,
+      crawl_status: :crawl_complete
+    )
+
+    result = render_pdf_card(source.source_url)
+
+    assert_includes result, "City Budget Overview"
+    assert_includes result, "42 pages"
+    assert_includes result, "25.0k words"  # Word count formatted
+    assert_includes result, "city.gov"
+    assert_includes result, "<svg"  # PDF icon
+  ensure
+    source&.destroy
+  end
+
+  test "render_pdf_fallback_card renders basic card" do
+    result = render_pdf_fallback_card("https://docs.example.com/manual.pdf")
+
+    assert_includes result, "PDF Document"
+    assert_includes result, "docs.example.com"
+    assert_includes result, "href=\"https://docs.example.com/manual.pdf\""
+    assert_includes result, "<svg"  # PDF icon
+  end
+
+  test "markdown_with_embeds handles multiple youtube and pdf embeds" do
+    text = <<~TEXT
+      Check out this video:
+      {{youtube:dQw4w9WgXcQ}}
+
+      And this document:
+      {{pdf:https://example.com/report.pdf}}
+
+      And another video:
+      {{youtube:abcdef12345}}
+    TEXT
+
+    result = markdown_with_embeds(text)
+
+    assert_equal 2, result.scan("<iframe").count  # 2 YouTube embeds
+    assert_equal 1, result.scan("PDF Document").count  # 1 PDF embed
+    refute_includes result, "{{youtube:"
+    refute_includes result, "{{pdf:"
+  end
 end

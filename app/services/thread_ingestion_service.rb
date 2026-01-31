@@ -584,13 +584,114 @@ class ThreadIngestionService
         next
       end
 
-      # Crawl the URL
+      # Check for YouTube URLs first (deduplicate by video_id, not URL)
+      if (video_id = YoutubeUrlDetector.extract_video_id(url))
+        process_youtube_url(url, video_id, source, bundle)
+        next
+      end
+
+      # Check for PDF URLs
+      if PdfUrlDetector.pdf_url?(url)
+        article = process_pdf_url(url, source)
+        if article
+          @processed_urls[url] = article
+          add_to_bundle(bundle, article, :linked_article) if bundle
+        end
+        next
+      end
+
+      # Crawl the URL (articles)
       article = crawl_url(url, source)
       next unless article
 
       @processed_urls[url] = article
       add_to_bundle(bundle, article, :linked_article) if bundle
     end
+  end
+
+  # Process YouTube URL - creates ContentMedia attached to source
+  # Deduplicates by video_id, not URL (youtube.com and youtu.be are same video)
+  def process_youtube_url(url, video_id, source, bundle)
+    # Check for existing media by video_id (cross-ingestion dedup)
+    existing = ContentMedia.find_by(media_type: :youtube, source_id: video_id)
+    if existing
+      log "      [URL] YouTube CACHED: #{video_id} (CM##{existing.id})"
+      # Mark URL as processed but don't duplicate
+      @processed_urls[url] = existing.content_source
+      return existing
+    end
+
+    log "      [URL] YouTube NEW: #{video_id}"
+
+    # Create ContentMedia for YouTube
+    media = ContentMedia.create!(
+      content_source: source,
+      media_type: :youtube,
+      source_id: video_id,
+      original_url: url,
+      position: source.content_media.maximum(:position).to_i + 1,
+      processing_status: :pending
+    )
+
+    # Fetch transcript
+    YoutubeTranscriptService.fetch_and_store(media, verbose: @verbose)
+
+    @processed_urls[url] = source
+    media
+  rescue ActiveRecord::RecordNotUnique
+    # Race condition - another job created this
+    existing = ContentMedia.find_by(media_type: :youtube, source_id: video_id)
+    log "      [URL] YouTube RACE: #{video_id} (CM##{existing&.id})"
+    @processed_urls[url] = existing&.content_source || source
+    existing
+  end
+
+  # Process PDF URL - creates ContentSource with pdf_document type
+  def process_pdf_url(url, tweet_source)
+    log "      [URL] PDF DETECTED: #{url.truncate(60)}"
+
+    # Check cache first
+    existing = ContentSource.find_by_url(url)
+    if existing && !existing.crawl_crawl_error?
+      log "      [URL] PDF CACHED: #{url.truncate(60)}"
+      create_tweet_link(tweet_source, existing)
+      return existing
+    end
+
+    # Create ContentSource with source_type: pdf_document
+    org = OrganizationMatcher.find_for_url(url)
+    begin
+      pdf_source = existing || ContentSource.create!(
+        source_url: url,
+        source_type: :pdf_document,
+        organization: org,
+        crawl_status: :crawl_pending,
+        metadata: {
+          linked_from_tweet: tweet_source.id,
+          crawled_via: "recursive_ingestion"
+        }
+      )
+    rescue ActiveRecord::RecordNotUnique
+      pdf_source = ContentSource.find_by_url(url)
+      return pdf_source if pdf_source && !pdf_source.crawl_crawl_error?
+      return nil unless pdf_source
+    end
+
+    # Extract text + charts via Mistral OCR
+    PdfExtractionService.new(pdf_source, verbose: @verbose).extract!
+
+    # Host PDF in S3 for permanence
+    PdfHostingService.new(pdf_source, verbose: @verbose).host!
+
+    create_tweet_link(tweet_source, pdf_source)
+
+    log "      [URL] PDF CREATED [ContentSource:#{pdf_source.id}]: #{pdf_source.title&.truncate(40) || 'untitled'}"
+
+    pdf_source
+  rescue => e
+    log "      [URL] PDF ERROR: #{e.message}"
+    pdf_source&.mark_crawl_error!(e.message)
+    nil
   end
 
   def crawl_url(url, tweet_source)

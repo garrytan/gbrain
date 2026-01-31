@@ -3,6 +3,12 @@ class ContentSource < ApplicationRecord
   # Use this constant instead of enumerating types - avoids forgetting one
   ARTICLE_TYPES = %w[article blog_post].freeze
 
+  # All document types (PDFs, etc.)
+  DOCUMENT_TYPES = %w[pdf_document].freeze
+
+  # Media content types (YouTube videos, etc.)
+  MEDIA_TYPES = %w[youtube_video].freeze
+
   belongs_to :publication, optional: true
   belongs_to :organization, optional: true
   belongs_to :parent_content_source, class_name: "ContentSource", optional: true
@@ -20,6 +26,7 @@ class ContentSource < ApplicationRecord
   has_many :content_bundles, through: :content_bundle_items
   has_many :content_media, class_name: "ContentMedia", dependent: :destroy
   has_one_attached :archived_screenshot
+  belongs_to :pdf_hosted_file, optional: true
 
   before_validation :canonicalize_url
 
@@ -29,8 +36,10 @@ class ContentSource < ApplicationRecord
 
   enum :source_type, {
     tweet: "tweet",
-    article: "article",     # All external crawled content (news, substack, etc.)
-    blog_post: "blog_post"  # Our own published posts synced to RAG
+    article: "article",         # All external crawled content (news, substack, etc.)
+    blog_post: "blog_post",     # Our own published posts synced to RAG
+    pdf_document: "pdf_document", # PDF documents extracted via Mistral OCR
+    youtube_video: "youtube_video" # YouTube videos with transcripts
   }
 
   enum :crawl_status, {
@@ -41,6 +50,15 @@ class ContentSource < ApplicationRecord
     crawl_complete: "complete",
     crawl_error: "error"
   }, prefix: :crawl
+
+  # PDF extraction status (handles partial failures)
+  enum :extraction_status, {
+    extraction_pending: "pending",      # Not started
+    extraction_text_only: "text_only",  # Text succeeded, images failed
+    extraction_images_only: "images_only", # Images succeeded, text failed (rare)
+    extraction_complete: "complete",    # Everything succeeded
+    extraction_failed: "failed"         # Nothing worked
+  }, prefix: :extraction
 
   # Recovery scopes (use DB string values for where clauses)
   scope :crawl_errored, -> { where(crawl_status: "error") }
@@ -61,10 +79,46 @@ class ContentSource < ApplicationRecord
   scope :articles, -> { where(source_type: ARTICLE_TYPES) }
   scope :classified, -> { where.not(classified_at: nil) }
   scope :unclassified, -> { where(classified_at: nil) }
+  scope :pdfs, -> { where(source_type: :pdf_document) }
+  scope :documents, -> { where(source_type: DOCUMENT_TYPES) }
+  scope :youtube_videos, -> { where(source_type: :youtube_video) }
+  scope :media_sources, -> { where(source_type: MEDIA_TYPES) }
+  scope :needs_summary, -> { where(generated_summary: nil).where("word_count > ?", 20_000) }
 
   # Check if this is an article type (crawled, has body images, etc.)
   def article?
     source_type.in?(ARTICLE_TYPES)
+  end
+
+  # Check if this is a PDF document
+  def pdf?
+    source_type == "pdf_document"
+  end
+
+  # Check if this is any document type
+  def document?
+    source_type.in?(DOCUMENT_TYPES)
+  end
+
+  # Check if this is a YouTube video
+  def youtube?
+    source_type == "youtube_video"
+  end
+
+  # Check if this is a media type (YouTube, etc.)
+  def media_source?
+    source_type.in?(MEDIA_TYPES)
+  end
+
+  # Get video ID for YouTube sources
+  def youtube_video_id
+    return nil unless youtube?
+    metadata&.dig("video_id")
+  end
+
+  # Check if document is long enough to need summarization
+  def needs_summary?
+    generated_summary.blank? && word_count.to_i > 20_000
   end
 
   def to_s

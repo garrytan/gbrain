@@ -27,7 +27,9 @@ class ContentMedia < ApplicationRecord
     photo: "photo",
     video: "video",
     animated_gif: "animated_gif",
-    youtube: "youtube"
+    youtube: "youtube",
+    pdf_page: "pdf_page",    # Individual PDF page images
+    pdf_chart: "pdf_chart"   # Extracted charts/graphs from PDFs
   }
 
   enum :processing_status, {
@@ -48,6 +50,9 @@ class ContentMedia < ApplicationRecord
 
   scope :photos, -> { where(media_type: :photo) }
   scope :videos, -> { where(media_type: [:video, :animated_gif, :youtube]) }
+  scope :youtube, -> { where(media_type: :youtube) }
+  scope :pdf_media, -> { where(media_type: [:pdf_page, :pdf_chart]) }
+  scope :pdf_charts, -> { where(media_type: :pdf_chart) }
   scope :needs_ocr, -> { photos.where(ocr_completed_at: nil) }
   scope :needs_transcript, -> { videos.where(ocr_completed_at: nil) }
 

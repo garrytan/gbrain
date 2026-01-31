@@ -1,0 +1,59 @@
+name: youtube_embed
+description: |
+  Tests that post generation incorporates facts from YouTube video transcripts.
+  This tweet links to a YouTube interview with @pmarca about AI regulation.
+  The generated post should include substantive details from the transcript,
+  not just generic commentary about the video.
+
+  Key transcript details that should appear:
+  - Regulate actual problems, not hypothetical risks
+  - Autonomous vehicles example (safer than human drivers)
+  - China competition / American leadership concern
+  - Focus on deployment, not development
+  - Statistics: 70% of AI papers cite US institutions, China $15B investment
+
+bundle_id: 9998
+fixture_name: bundle_youtube_embed
+
+cleanup_post: false
+
+expectations:
+  - type: has_title
+    min_words: 3
+    max_words: 12
+
+  - type: has_tldr
+    min_chars: 50
+    max_chars: 300
+
+  # Must embed the source tweet
+  - type: body_contains
+    patterns:
+      - "{{tweet:"
+
+  # Should mention AI regulation (core topic)
+  - type: body_contains
+    patterns:
+      - "/ai regulation|regulating ai|ai policy/i"
+
+  # Should include at least ONE substantive detail from the YouTube transcript
+  # (any of these would indicate the transcript content was used)
+  - type: body_contains_any
+    patterns:
+      - "/hypothetical risk/i"
+      - "/actual harm|actual problem/i"
+      - "/autonomous vehicle/i"
+      - "/china/i"
+      - "/regulatory moat/i"
+      - "/deployment.*development/i"
+      - "/medical ai|financial ai/i"
+      - "/70.*percent|70%/i"
+      - "/\\$15.*billion|15b/i"
+
+  # LLM-as-judge quality check with focus on transcript usage
+  - type: quality_check
+    criteria:
+      uses_article_facts: 0.8  # MUST use transcript details (treated as article content)
+      attribution_accuracy: 0.8
+      voice_fidelity: 0.7
+      valid_structure: 0.9

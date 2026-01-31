@@ -4,6 +4,32 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.13.3.0] - 2026-01-31
+
+### Added
+- **YouTube transcript support**: New `YoutubeTranscriptService` fetches transcripts via Supadata API
+- **YouTube URL detection**: `YoutubeUrlDetector` normalizes and extracts video IDs from youtube.com, youtu.be, and shorts URLs
+- **PDF extraction via Mistral OCR**: `PdfExtractionService` extracts text and charts from PDF documents using Mistral's document understanding API
+- **PDF hosting service**: `PdfHostingService` uploads PDFs to S3 with content-hash deduplication
+- **PDF URL detection**: `PdfUrlDetector` identifies PDF URLs (extension, arxiv, known providers)
+- **Unified URL content fetcher**: `UrlContentFetcher` routes URLs to appropriate handler (YouTube, PDF, article)
+- **PDF card renderer**: `PdfCardRenderer` renders PDF preview cards with page count and hosted file link
+- **VerboseLogging concern**: Standardized logging pattern with indentation for nested operations
+- **YouTube embed support**: `{{youtube:URL}}` or `{{youtube:VIDEO_ID}}` syntax in post content
+- **PDF embed support**: `{{pdf:URL}}` syntax in post content with card rendering
+- **Content summarization**: `ContentSummarizer` for long documents (>20k words) using Claude
+- **Smoke tests**: `test/smoke/` directory with external API integration tests (run with `API_SMOKE=1`)
+- **PdfHostedFile model**: Tracks hosted PDFs with content hash for deduplication
+
+### Changed
+- **ThreadIngestionService**: Process YouTube and PDF URLs inline during tweet ingestion
+- **ContentSource model**: Added `youtube_video` source type, `youtube?` helper, `youtube_video_id` accessor
+- **ContentMedia model**: Added `youtube` media type for backward compatibility
+- **Admin content bundles view**: Enhanced to show YouTube and PDF content with metadata
+- **InlineMediaRenderer**: Extended to render YouTube embeds with video metadata
+
+---
+
 ## [0.13.2.8] - 2026-01-31
 
 ### Fixed

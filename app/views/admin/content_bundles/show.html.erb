@@ -58,6 +58,8 @@
   .admin-panel .badge-info { background: #E3F2FD; color: #1565C0; }
   .admin-panel .badge-purple { background: #F3E5F5; color: #7B1FA2; }
   .admin-panel .badge-neutral { background: var(--fog); color: var(--earth-mid); }
+  .admin-panel .badge-youtube { background: #FFEBEE; color: #CC0000; }
+  .admin-panel .badge-pdf { background: #FFF3E0; color: #D84315; }
   .admin-panel a.link { color: var(--bridge); }
   .admin-panel a.link:hover { color: var(--bridge-dark); }
   .bundle-item {
@@ -70,6 +72,33 @@
   .bundle-item.thread_item { border-left-color: #1565C0; }
   .bundle-item.linked_article { border-left-color: #2E7D32; }
   .bundle-item.reposted { border-left-color: #E65100; }
+  .expandable {
+    max-height: 200px;
+    overflow: hidden;
+    position: relative;
+    transition: max-height 0.3s ease;
+  }
+  .expandable.expanded {
+    max-height: none;
+  }
+  .expandable:not(.expanded)::after {
+    content: '';
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    height: 40px;
+    background: linear-gradient(transparent, white);
+  }
+  .expand-btn {
+    cursor: pointer;
+    color: var(--bridge);
+    font-size: 11px;
+    margin-top: 4px;
+  }
+  .expand-btn:hover {
+    color: var(--bridge-dark);
+  }
 </style>
 
 <div class="admin-panel min-h-screen p-6">
@@ -142,76 +171,190 @@
     <% end %>
   </div>
 
-  <%# Bundle Items %>
+  <%# Bundle Items - Full Debug View %>
   <h2 class="text-lg font-semibold mb-4">Bundle Items (<%= @bundle.content_bundle_items.size %>)</h2>
 
   <div class="space-y-4">
-    <% @bundle.content_bundle_items.each do |item| %>
+    <% @bundle.content_bundle_items.order(:position).each do |item| %>
       <% source = item.content_source %>
       <div class="card p-4 bundle-item <%= item.role %>">
-        <div class="flex items-start justify-between gap-4">
-          <div class="flex-1 min-w-0">
-            <%# Header %>
-            <div class="flex items-center gap-2 mb-2">
-              <span class="badge badge-<%= item.role == 'root' ? 'purple' : 'neutral' %>">
-                <%= item.role.titleize %>
-              </span>
-              <span class="badge badge-info"><%= source.source_type.titleize %></span>
-              <span class="text-xs text-muted">#<%= item.position %></span>
-            </div>
-
-            <%# Title %>
-            <% if source.title.present? %>
-              <h3 class="font-medium text-primary mb-1"><%= source.title %></h3>
-            <% end %>
-
-            <%# Content preview %>
-            <% if source.raw_content.present? %>
-              <div class="text-sm text-muted mb-2 whitespace-pre-wrap">
-                <%= truncate(source.raw_content, length: 500) %>
-              </div>
-            <% end %>
-
-            <%# Metadata %>
-            <div class="flex flex-wrap items-center gap-3 text-xs text-light">
-              <% if source.metadata&.dig("author_name") %>
-                <span>By <%= source.metadata["author_name"] %></span>
-              <% end %>
-              <% if source.metadata&.dig("author_username") %>
-                <span>@<%= source.metadata["author_username"] %></span>
-              <% end %>
-              <% if source.published_at %>
-                <span><%= source.published_at.strftime("%b %d, %Y") %></span>
-              <% end %>
-              <%= link_to "Source", source.source_url, class: "link", target: "_blank" %>
-              <%= link_to "Admin", admin_content_source_path(source), class: "link" %>
-            </div>
-
-            <%# Media %>
-            <% if source.content_media.any? %>
-              <div class="mt-3 flex flex-wrap gap-2">
-                <% source.content_media.each do |media| %>
-                  <% if media.file.attached? && media.media_type&.start_with?("image") %>
-                    <%= image_tag media.file, class: "h-16 w-auto rounded border border-fog-dark object-cover" %>
-                  <% elsif media.media_type&.start_with?("video") %>
-                    <div class="h-16 w-24 rounded border border-fog-dark bg-gray-100 flex items-center justify-center text-xs text-muted">
-                      Video
-                    </div>
-                  <% end %>
-                <% end %>
-              </div>
-            <% end %>
-          </div>
+        <%# Header with badges %>
+        <div class="flex items-center gap-2 mb-3">
+          <span class="badge badge-<%= item.role == 'root' ? 'purple' : 'neutral' %>">
+            <%= item.role.titleize %>
+          </span>
+          <span class="badge badge-<%= source.source_type == 'pdf_document' ? 'pdf' : 'info' %>">
+            <%= source.source_type.titleize %>
+          </span>
+          <span class="text-xs text-muted">#<%= item.position %> | Source #<%= source.id %></span>
+          <%= link_to "Admin", admin_content_source_path(source), class: "link text-xs" %>
+          <% if source.source_url.present? %>
+            <%= link_to "Source", source.source_url, class: "link text-xs", target: "_blank" %>
+          <% end %>
         </div>
+
+        <%# Title %>
+        <% if source.title.present? %>
+          <h3 class="font-medium text-primary mb-2"><%= source.title %></h3>
+        <% end %>
+
+        <%# Metadata Row %>
+        <div class="flex flex-wrap items-center gap-3 text-xs text-light mb-3">
+          <% if source.metadata&.dig("author_name") %>
+            <span>By <%= source.metadata["author_name"] %></span>
+          <% end %>
+          <% if source.metadata&.dig("author_username") %>
+            <span>@<%= source.metadata["author_username"] %></span>
+          <% end %>
+          <% if source.published_at %>
+            <span><%= source.published_at.strftime("%b %d, %Y") %></span>
+          <% end %>
+          <% if source.word_count.present? %>
+            <span><%= number_with_delimiter(source.word_count) %> words</span>
+          <% end %>
+          <% if source.pdf_page_count.present? %>
+            <span><%= source.pdf_page_count %> pages</span>
+          <% end %>
+        </div>
+
+        <%# Raw Content (expandable) %>
+        <% if source.raw_content.present? %>
+          <div class="mb-3">
+            <div class="text-xs font-medium text-muted mb-1">Raw Content (<%= source.raw_content.length %> chars)</div>
+            <div class="expandable" id="raw-content-<%= item.id %>">
+              <pre class="text-sm text-muted whitespace-pre-wrap bg-gray-50 p-2 rounded" style="font-family: 'Source Sans 3', sans-serif;"><%= source.raw_content %></pre>
+            </div>
+            <div class="expand-btn" onclick="toggleExpand('raw-content-<%= item.id %>', this)">Show more</div>
+          </div>
+        <% end %>
+
+        <%# Clean Content (if different) %>
+        <% if source.clean_content.present? && source.clean_content != source.raw_content %>
+          <div class="mb-3">
+            <div class="text-xs font-medium text-muted mb-1">Clean Content (<%= source.clean_content.length %> chars)</div>
+            <div class="expandable" id="clean-content-<%= item.id %>">
+              <pre class="text-sm text-muted whitespace-pre-wrap bg-gray-50 p-2 rounded" style="font-family: 'Source Sans 3', sans-serif;"><%= source.clean_content %></pre>
+            </div>
+            <div class="expand-btn" onclick="toggleExpand('clean-content-<%= item.id %>', this)">Show more</div>
+          </div>
+        <% end %>
+
+        <%# Generated Summary (for long documents) %>
+        <% if source.generated_summary.present? %>
+          <div class="mb-3">
+            <div class="text-xs font-medium text-muted mb-1">Generated Summary (<%= source.generated_summary.length %> chars)</div>
+            <div class="expandable" id="summary-<%= item.id %>">
+              <pre class="text-sm text-muted whitespace-pre-wrap bg-green-50 p-2 rounded" style="font-family: 'Source Sans 3', sans-serif;"><%= source.generated_summary %></pre>
+            </div>
+            <div class="expand-btn" onclick="toggleExpand('summary-<%= item.id %>', this)">Show more</div>
+          </div>
+        <% end %>
+
+        <%# Content Media %>
+        <% if source.content_media.any? %>
+          <div class="mb-3">
+            <div class="text-xs font-medium text-muted mb-2">Media (<%= source.content_media.count %>)</div>
+            <div class="space-y-3">
+              <% source.content_media.each do |media| %>
+                <div class="flex gap-3 p-2 bg-gray-50 rounded">
+                  <%# Thumbnail %>
+                  <div class="flex-shrink-0">
+                    <% if media.youtube? %>
+                      <div class="w-24 h-16 bg-red-100 rounded flex items-center justify-center">
+                        <span class="text-xs text-red-600">YouTube</span>
+                      </div>
+                    <% elsif media.pdf_chart? %>
+                      <div class="w-24 h-16 bg-orange-100 rounded flex items-center justify-center">
+                        <span class="text-xs text-orange-600">Chart</span>
+                      </div>
+                    <% elsif media.file.attached? %>
+                      <%= image_tag media.file, class: "h-16 w-auto rounded border border-fog-dark object-cover" %>
+                    <% elsif media.original_url.present? && media.original_url.start_with?('http') %>
+                      <%= image_tag media.original_url, class: "h-16 w-auto rounded border border-fog-dark object-cover" %>
+                    <% else %>
+                      <div class="w-24 h-16 bg-gray-200 rounded flex items-center justify-center">
+                        <span class="text-xs text-gray-500"><%= media.media_type %></span>
+                      </div>
+                    <% end %>
+                  </div>
+
+                  <%# Media Details %>
+                  <div class="flex-1 min-w-0">
+                    <div class="flex items-center gap-2 mb-1">
+                      <span class="badge badge-<%= media.youtube? ? 'youtube' : (media.pdf_chart? ? 'pdf' : 'neutral') %>"><%= media.media_type %></span>
+                      <span class="text-xs text-muted">CM#<%= media.id %></span>
+                      <% if media.source_id.present? %>
+                        <span class="text-xs text-light">src: <%= media.source_id.truncate(20) %></span>
+                      <% end %>
+                    </div>
+
+                    <%# Visual Description %>
+                    <% if media.visual_description.present? %>
+                      <div class="text-xs text-muted mb-1">
+                        <span class="font-medium">Description:</span> <%= media.visual_description.truncate(200) %>
+                      </div>
+                    <% end %>
+
+                    <%# Extracted Text / Transcript %>
+                    <% if media.extracted_text.present? %>
+                      <div class="mb-1">
+                        <div class="text-xs font-medium text-muted">
+                          <%= media.youtube? ? 'Transcript' : 'Extracted Text' %> (<%= media.extracted_text.length %> chars)
+                        </div>
+                        <div class="expandable" id="media-text-<%= media.id %>">
+                          <pre class="text-xs text-muted whitespace-pre-wrap bg-white p-1 rounded" style="font-family: 'Source Sans 3', sans-serif;"><%= media.extracted_text %></pre>
+                        </div>
+                        <div class="expand-btn" onclick="toggleExpand('media-text-<%= media.id %>', this)">Show more</div>
+                      </div>
+                    <% end %>
+
+                    <%# Media Metadata %>
+                    <% if media.metadata.present? && media.metadata.keys.any? %>
+                      <details class="text-xs">
+                        <summary class="cursor-pointer text-muted hover:text-earth-dark">Metadata</summary>
+                        <pre class="text-xs bg-white p-1 rounded mt-1 overflow-x-auto"><%= JSON.pretty_generate(media.metadata) %></pre>
+                      </details>
+                    <% end %>
+                  </div>
+                </div>
+              <% end %>
+            </div>
+          </div>
+        <% end %>
+
+        <%# Linked Articles %>
+        <% if source.linked_articles.any? %>
+          <div class="mb-3">
+            <div class="text-xs font-medium text-muted mb-1">Linked Articles (<%= source.linked_articles.count %>)</div>
+            <div class="space-y-1">
+              <% source.linked_articles.each do |linked| %>
+                <div class="text-xs p-1 bg-gray-50 rounded">
+                  <%= link_to admin_content_source_path(linked), class: "link" do %>
+                    <%= linked.title || linked.source_url.truncate(60) %>
+                  <% end %>
+                  <span class="text-light">(<%= linked.source_type %>)</span>
+                </div>
+              <% end %>
+            </div>
+          </div>
+        <% end %>
+
+        <%# Source Metadata JSON %>
+        <% if source.metadata.present? && source.metadata.keys.any? %>
+          <details class="text-xs">
+            <summary class="cursor-pointer text-muted hover:text-earth-dark font-medium">Source Metadata JSON</summary>
+            <pre class="text-xs bg-gray-50 p-2 rounded mt-1 overflow-x-auto"><%= JSON.pretty_generate(source.metadata) %></pre>
+          </details>
+        <% end %>
       </div>
     <% end %>
   </div>
 
-  <%# Formatted Context %>
+  <%# Formatted Context (AI Input) %>
   <% if @bundle.formatted_context.present? %>
     <details class="mt-6">
       <summary class="cursor-pointer text-sm font-medium text-muted hover:text-earth-dark">
-        View Formatted AI Context
+        View Formatted AI Context (<%= @bundle.formatted_context.length %> chars)
       </summary>
       <div class="mt-2 card p-4">
         <pre class="text-xs whitespace-pre-wrap overflow-x-auto"><%= @bundle.formatted_context %></pre>
@@ -219,3 +362,16 @@
     </details>
   <% end %>
 </div>
+
+<script>
+function toggleExpand(elementId, btn) {
+  const el = document.getElementById(elementId);
+  if (el.classList.contains('expanded')) {
+    el.classList.remove('expanded');
+    btn.textContent = 'Show more';
+  } else {
+    el.classList.add('expanded');
+    btn.textContent = 'Show less';
+  }
+}
+</script>

@@ -37,6 +37,11 @@ Garry's List is a 501(c)(4) civic engagement platform for the Bay Area and Calif
 | `ChannelClassificationService` | Two-pass classifier (keywords then Haiku LLM) |
 | `FirecrawlService` | Web scraping via Firecrawl API |
 | `BlogPostRagService` | Syncs published Posts to RAG |
+| `UrlContentFetcher` | Unified URL routing (article/PDF/YouTube) |
+| `YouTubeTranscriptService` | Supadata API for YouTube transcripts |
+| `PdfExtractionService` | Mistral OCR for PDF text + charts |
+| `PdfHostingService` | S3 hosting with content hash dedup |
+| `ContentSummarizer` | Long doc summarization (>20k words) |
 
 ### Chat Tools
 - `SaveMemoryTool` - Saves user facts, links to channels via `channel_id` FK. Categories: issue, politician, group, personal, behavior, voting, civic, influence, product
@@ -137,9 +142,26 @@ VERBOSE=true x:evaluate_all[...] # Show LLM call timings
 - `process_post()` - Entry: bundle creation + thread detection
 - `ingest_tasks()` - Content: media, URLs, quotes (no bundle creation)
 
-**Key Behaviors:** Reposts→reposted tweet is bundle root. Quotes→full recursive call. Thread items→`ingest_tasks()` only. URLs→crawled inline.
+**Key Behaviors:** Reposts→reposted tweet is bundle root. Quotes→full recursive call. Thread items→`ingest_tasks()` only. URLs→crawled inline (YouTube/PDF detected automatically).
 
 **State Tracking:** `@processed_tweets`, `@processed_urls`, `@processed_conversations` prevent duplicates.
+
+### ContentMedia Types
+| media_type | Description |
+|------------|-------------|
+| photo | Tweet/article images |
+| video | Tweet videos (Whisper transcribed) |
+| youtube | YouTube videos (transcript in extracted_text) |
+| pdf_page | Individual PDF page images |
+| pdf_chart | Extracted charts/graphs from PDFs |
+
+### ContentSource Types
+| source_type | Description |
+|-------------|-------------|
+| tweet | X/Twitter posts |
+| article | Web articles via Firecrawl |
+| blog_post | Our own published posts |
+| pdf_document | PDF documents via Mistral OCR |
 
 ### Channel Classification (v0.10)
 Replaces binary worthiness with channel assignment:
@@ -341,6 +363,36 @@ PROMPT_EVAL=1 EVAL_CACHE=1 bin/rails test ...                      # Cached
 - Check `should_stop?` at start of each iteration
 - MUST clean up kill file after graceful shutdown
 
+### Service Logging Pattern (MANDATORY for new services)
+
+All new services MUST include `VerboseLogging` concern and log with this format:
+- `[ClassName:id].method_name - description`
+- Use `indent do ... end` for nested operations
+- Log start, progress, and completion of each major operation
+- Log API calls with request/response details
+
+**Example output:**
+```
+[ThreadIngestionService].process_urls - 3 URLs found
+  [YouTubeUrlDetector].detect - YouTube video detected: abc123
+  [YouTubeTranscriptService:abc123].fetch_transcript - calling Supadata API
+    [YouTubeTranscriptService:abc123].fetch_transcript - success, 2345 chars
+```
+
+**Implementation:**
+```ruby
+class MyService
+  include VerboseLogging
+
+  def process
+    log "[MyService].process - starting"
+    indent do
+      log "[MyService].process - step 1"
+    end
+  end
+end
+```
+
 **Kill files:** `touch tmp/.kill.ocr` (specific) or `touch tmp/.kill` (global)
 
 | Job | Kill File |
@@ -353,8 +405,13 @@ PROMPT_EVAL=1 EVAL_CACHE=1 bin/rails test ...                      # Cached
 | Article Images | `.kill.images` |
 | Media Import | `.kill.media_import` |
 | Channel Classifier | `.kill.classifier` |
+| YouTube Transcript | `.kill.youtube` |
+| PDF Extraction | `.kill.pdf` |
+| URL Fetcher | `.kill.url_fetcher` |
 
 ## Testing
+
+**Stubbing:** Uses Mocha (`require "mocha/minitest"`), NOT WebMock. Use `.stubs()` and `.expects()` on instances/classes.
 
 **No external API calls** - all stubbed in `test_helper.rb`:
 | Service | Stub |
@@ -366,6 +423,21 @@ PROMPT_EVAL=1 EVAL_CACHE=1 bin/rails test ...                      # Cached
 | S3 | `:test` service (local disk) |
 
 **Eval tests:** Use `PROMPT_EVAL=1` to bypass stubs for real LLM testing
+
+**Smoke tests:** Use `API_SMOKE=1` to test external APIs with real calls:
+```bash
+API_SMOKE=1 bin/rails test test/smoke/external_apis_test.rb           # All APIs
+API_SMOKE=1 bin/rails test test/smoke/external_apis_test.rb -n /youtube/  # Just YouTube
+```
+
+| API | Service | Credential Path |
+|-----|---------|-----------------|
+| YouTube transcripts | Supadata | `supadata.api_key` |
+| PDF OCR | Mistral | `mistral.api_key` |
+| Web scraping | Firecrawl | `firecrawl.api_key` |
+| Twitter | X API | `x.bearer_token` |
+| Embeddings | OpenAI | `openai.api_key` |
+| Districts | Cicero | `cicero.api_key` |
 
 ## Queue Monitoring
 

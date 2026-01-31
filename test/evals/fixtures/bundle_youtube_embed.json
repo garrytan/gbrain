@@ -1,0 +1,48 @@
+{
+  "bundle": {
+    "id": 9998,
+    "bundle_type": "single_tweet",
+    "feed_eligible": true,
+    "post_worthy": true
+  },
+  "content_sources": [
+    {
+      "role": "root",
+      "source_type": "tweet",
+      "source_url": "https://x.com/garrytan/status/2020000000000000001",
+      "raw_content": "This interview with @pmarca is one of the most important conversations about AI regulation I've heard. The key insight: we're regulating based on fear of what AI might do, not what it actually does.\n\nWatch the full thing: https://t.co/abc123xyz",
+      "title": "Tweet by @garrytan",
+      "author": "Garry Tan",
+      "conversation_id": "2020000000000000001",
+      "thread_position": null,
+      "metadata": {
+        "tweet_id": "2020000000000000001",
+        "author_id": "11768582",
+        "tweet_type": "original",
+        "public_metrics": {
+          "like_count": 892,
+          "retweet_count": 156
+        },
+        "author_username": "garrytan"
+      }
+    }
+  ],
+  "linked_articles": [],
+  "images": [],
+  "youtube_media": [
+    {
+      "media_type": "youtube",
+      "source_id": "pGiNrIxxpe8",
+      "original_url": "https://www.youtube.com/watch?v=pGiNrIxxpe8",
+      "processing_status": "complete",
+      "extracted_text": "Marc Andreessen: The thing that concerns me about AI regulation is that we're making policy based on hypothetical risks rather than actual harms. When you look at the history of technology regulation, the best outcomes come from regulating actual problems, not imagined ones.\n\nInterviewer: Can you give an example?\n\nMarc Andreessen: Sure. Take autonomous vehicles. Early regulation proposals wanted to ban them entirely because of theoretical risks. But the actual data shows they're safer than human drivers. California initially wanted to require a human driver in every autonomous vehicle, which would have eliminated the entire benefit.\n\nInterviewer: So you're saying wait until problems emerge?\n\nMarc Andreessen: Not exactly. I'm saying regulate the actual problems. If an AI system discriminates, regulate discrimination. If it's used for fraud, enforce fraud laws. But creating preemptive regulations based on science fiction scenarios - that's how you kill innovation while solving nothing.\n\nInterviewer: What about existential risk?\n\nMarc Andreessen: Look, I take safety seriously. But the people most worried about existential risk are the incumbents who benefit from regulatory moats. It's suspiciously convenient that the 'responsible' path forward involves giving massive advantages to established players. The real existential risk is China dominating AI because we regulated ourselves into irrelevance.\n\nInterviewer: How would you approach AI safety differently?\n\nMarc Andreessen: Focus on deployment, not development. Let researchers research. When products go to market, ensure they meet standards for their specific use case. Medical AI should be held to medical standards. Financial AI to financial standards. But blanket AI regulations are like regulating 'software' - it's too broad to be useful.\n\nThe transcript continues with discussion of specific policy proposals, venture capital's role in AI development, and the importance of American technological leadership. Key statistics mentioned: 70% of AI research papers cite US institutions, China has invested $15 billion in AI infrastructure, and European AI startups are 40% less likely to reach scale due to regulatory burden.",
+      "metadata": {
+        "video_id": "pGiNrIxxpe8",
+        "title": "Marc Andreessen on AI Regulation and Innovation",
+        "channel": "Podcast Interview",
+        "duration_seconds": 3847,
+        "transcript_source": "manual"
+      }
+    }
+  ]
+}
