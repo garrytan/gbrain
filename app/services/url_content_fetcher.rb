@@ -167,6 +167,20 @@ class UrlContentFetcher
     youtube_source
   end
 
+  # Known paywalled domains that frequently block scrapers
+  PAYWALLED_DOMAINS = %w[
+    nytimes.com
+    wsj.com
+    washingtonpost.com
+    ft.com
+    economist.com
+    bloomberg.com
+    theathletic.com
+    newyorker.com
+    wired.com
+    thetimes.co.uk
+  ].freeze
+
   def fetch_article
     log "[UrlContentFetcher].fetch_article - #{@url.truncate(60)}"
 
@@ -197,9 +211,68 @@ class UrlContentFetcher
       update_source_with_article_data(result)
       @source
     rescue FirecrawlService::Error => e
-      @source.mark_crawl_error!(e.message)
-      raise
+      # Handle 403/paywall errors gracefully for known paywalled sites
+      if e.message.include?("403") && paywalled_domain?(@url)
+        handle_paywalled_article(e.message)
+        @source
+      else
+        @source.mark_crawl_error!(e.message)
+        raise
+      end
     end
+  end
+
+  def paywalled_domain?(url)
+    host = URI.parse(url).host&.downcase rescue nil
+    return false unless host
+    PAYWALLED_DOMAINS.any? { |domain| host.include?(domain) }
+  end
+
+  def handle_paywalled_article(error_message)
+    indent do
+      log "[UrlContentFetcher].fetch_article - paywalled site, storing URL only"
+    end
+
+    # Try to fetch basic metadata via simple HTTP request
+    title = fetch_og_title(@url)
+
+    @source.update!(
+      title: title || extract_title_from_url(@url),
+      crawl_status: :crawl_complete,
+      last_fetched_at: Time.current,
+      metadata: (@source.metadata || {}).merge(
+        "paywall_blocked" => true,
+        "paywall_error" => error_message,
+        "fetched_at" => Time.current.iso8601
+      )
+    )
+  end
+
+  def fetch_og_title(url)
+    require "net/http"
+    require "nokogiri"
+
+    uri = URI.parse(url)
+    response = Net::HTTP.get_response(uri)
+
+    return nil unless response.is_a?(Net::HTTPSuccess)
+
+    doc = Nokogiri::HTML(response.body)
+    og_title = doc.at('meta[property="og:title"]')&.[]("content")
+    og_title || doc.at("title")&.text
+  rescue => e
+    indent do
+      log "[UrlContentFetcher].fetch_og_title - failed: #{e.message}"
+    end
+    nil
+  end
+
+  def extract_title_from_url(url)
+    # Extract something readable from the URL path
+    path = URI.parse(url).path rescue ""
+    # Get last segment, replace hyphens with spaces, titleize
+    segment = path.split("/").last&.gsub(/\.html?$/, "")
+    segment&.gsub("-", " ")&.titleize
   end
 
   def ensure_source!(source_type:)

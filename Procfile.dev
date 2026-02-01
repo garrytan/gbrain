@@ -1,4 +1,4 @@
 web: bin/rails server
 css: bin/rails tailwindcss:watch 1>/dev/null
 js: npm run watch
-worker: bin/rails solid_queue:start
+worker: EAGER_LOAD=true bin/rails solid_queue:start

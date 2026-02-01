@@ -6,8 +6,11 @@ Rails.application.configure do
   # Make code changes take effect immediately without server restart.
   config.enable_reloading = true
 
-  # Do not eager load code on boot.
-  config.eager_load = false
+  # Eager load for Solid Queue workers to prevent class reloading issues
+  # (e.g., "XAccount(#123) expected, got XAccount(#456)" errors)
+  # Web process keeps reloading enabled for fast development
+  # Worker sets EAGER_LOAD=true in Procfile.dev
+  config.eager_load = ENV["EAGER_LOAD"] == "true"
 
   # Pre-launch mode: require invite code for anonymous visitors
   # Run with: INVITE_CODE=commonsense bin/dev
