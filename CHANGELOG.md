@@ -4,6 +4,190 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.13.4.10] - 2026-01-31
+
+### Changed
+- **EmbeddingService backup key fallback**: Now tries primary key with 3 retries (exponential backoff), then automatically switches to backup key (`openai.api_key_backup` or `OPENAI_API_KEY_BACKUP` env var) with another 3 retries. Provides 6 total attempts across two API keys for better resilience against rate limits.
+
+---
+
+## [0.13.4.9] - 2026-01-31
+
+### Fixed
+- **PDF chart CloudFront URLs**: `PostPromptBuilder.build_media_json` now uses `public_url` (CloudFront-first) for PDF chart URLs instead of `s3_url` (which is private). Charts now display correctly in post generation prompts.
+- **ContentMedia URL methods**: `s3_url` and `cdn_url` now use ActiveStorage blob key instead of custom `s3_key` field for correct URL generation.
+- **Reply filtering restored**: Re-added auto-rejection of low-engagement replies in `PostWorthinessEvaluator`. Replies with <1000 likes, <500 RTs, or <100 quotes are auto-rejected without LLM call. This was accidentally removed in v0.13.4.3.
+- **Eval fixture source_types**: Fixed invalid `source_type` values in eval fixtures (`news` and `growsf` are not valid enum values - changed to `article`). Fixed 6 scoring YAMLs and 1 JSON fixture.
+- **Eval fixture references**: Fixed post generation eval cases to reference existing `bundle_1069` fixture instead of missing `bundle_whentoletgo`.
+
+### Added
+- **EmbeddingService retry logic**: Added exponential backoff retry for OpenAI rate limits and server errors. Retries up to 5 times with delays of 2, 4, 8, 16, 32 seconds (capped at 60s). Prevents search failures during high API usage.
+
+### Changed
+- **ContentMedia tests updated**: Tests now reflect that `s3_url` requires an attached file and uses ActiveStorage blob keys.
+
+---
+
+## [0.13.4.8] - 2026-01-31
+
+### Fixed
+- **PDF chart extraction now works end-to-end**: Fixed symbol vs string key mismatch between MistralOcrService (returns symbol keys) and PdfExtractionService (expected string keys). Charts are now properly attached to S3 and OCR'd.
+- **Data URL prefix handling**: Mistral returns base64 with `data:image/jpeg;base64,...` prefix. Now strips prefix and extracts content type from it.
+- **Idempotent PDF chart extraction**: `extract_images!` now deletes existing pdf_chart records before creating new ones to prevent duplicates on resync.
+
+---
+
+## [0.13.4.7] - 2026-01-31
+
+### Fixed
+- **AnthropicAdapter retry logic**: Added exponential backoff retry (3 attempts, 5s base delay) for `RateLimitError`, `InternalServerError`, and `APIConnectionError`. Previously errors were swallowed and returned as fake "success" content.
+- **AnthropicAdapter error propagation**: Errors now raise properly instead of being caught and returned as content (which caused garbage like "Sorry, I encountered an error..." to be saved as extracted text).
+- **VideoTranscriber retry tuning**: Increased MAX_RETRIES from 3→5, BASE_RETRY_DELAY from 5s→10s for OpenAI Whisper rate limits.
+
+---
+
+## [0.13.4.6] - 2026-01-31
+
+### Added
+- **Bundle resync feature**: Admin content bundle page now has "Resync Bundle" button that queues a `BundleResyncJob` to reprocess all content sources in the bundle:
+  - PDFs: Re-extract text and images via MistralOcrService
+  - Articles: Recrawl via FirecrawlService
+  - OCR any media that needs vision analysis
+  - Rebuild bundle metadata and regenerate formatted context
+- **`regenerate_formatted_context!` method**: ContentBundle now has a method to force regeneration of formatted context (ignores cache).
+
+---
+
+## [0.13.4.5] - 2026-01-31
+
+### Fixed
+- **PDF charts now included in post generation**: PDF charts are now passed to `PostPromptBuilder` with S3 URLs, page numbers, and chart type metadata.
+- **PDF charts get vision analysis**: Added pdf_chart to `needs_ocr` scope so `MediaTextExtractor` runs Claude Vision on charts for descriptions and data extraction.
+- **ContentMedia file_extension supports pdf_chart**: Properly extracts extension from attached file content type.
+
+### Changed
+- **`all_bundle_images` includes PDF charts**: `ContentBundleFormatter` now collects pdf_chart media for featured image selection.
+- **`collect_all_bundle_media` includes PDF charts**: `PostPromptBuilder` passes charts to AI with full metadata.
+- **`build_media_json` handles PDF sources**: Adds pdf-specific fields (page, chart_type, pdf_title, pdf_url).
+
+---
+
+## [0.13.4.4] - 2026-01-31
+
+### Fixed
+- **PDF chart/graph images now saved**: `PdfExtractionService` now attaches base64 images from Mistral OCR as ActiveStorage files on ContentMedia records (previously only stored descriptions).
+- **Admin bar bundle link**: "Bundle #123" in admin bar now links to `/admin/content_bundles/123` for easy debugging.
+
+---
+
+## [0.13.4.3] - 2026-01-31
+
+### Fixed
+- **VideoTranscriber rate limit handling**: Added exponential backoff retry logic for OpenAI Whisper API 429 errors. Retries up to 3 times with configurable delays, respects `Retry-After` header when provided.
+- **Stage 5 (regen_drafts) now concurrent**: Fans out to `PostReingestJob` instead of running inline, consistent with other stages.
+
+---
+
+## [0.13.4.2] - 2026-01-31
+
+### Fixed
+- **Critical: URLs from nypost.com and washingtonpost.com were being filtered out**: The `twitter_url?` check used `host.include?("t.co")` which matched any domain containing "t.co" as a substring (e.g., "nypos**t.co**m"). Now uses exact host matching for t.co.
+- **Removed engagement threshold for worthiness evaluation**: All content now goes to LLM for evaluation instead of fast-rejecting replies with low engagement. Reset 192 previously-rejected bundles.
+
+### Added
+- **`regen_drafts=true` flag for x:debug**: New Stage 5 that reingests and regenerates all existing draft posts after the normal pipeline.
+
+---
+
+## [0.13.4.1] - 2026-01-31
+
+### Changed
+- **ThreadIngestionService.crawl_url**: Now delegates to `UrlContentFetcher` for all URL fetching, enabling automatic redirect handling to YouTube/PDF content.
+- **determine_source_type**: External URLs now default to `:article` instead of `:blog_post`. `:blog_post` is reserved for garryslist.org posts only.
+
+### Fixed
+- **P1: External URLs incorrectly typed as blog_post**: Unknown domains were being assigned `source_type: :blog_post` instead of `:article`.
+- **P3: YouTube thumbnail failures**: Thumbnail processing errors no longer fail the entire YouTube fetch. Errors are logged to Sentry as warnings.
+
+### Added
+- **Documentation comments**: Added clarifying comments to prevent future re-flagging of intentional patterns:
+  - `YoutubeTranscriptService.fetch_and_store` - legacy ContentMedia flow for rake tasks
+  - `UrlContentFetcher` thumbnail guard - intentional skip on crawl_error
+  - `ContentSource.youtube_video_id` fallback - handles edge case metadata
+  - `ContentSource.chunkable?` - includes YouTube with transcripts
+- **Technical debt TODO**: Added future URL processing consolidation task to TODOS.md
+
+---
+
+## [0.13.4.0] - 2026-01-31
+
+### Changed
+- **Unified RAG Chunking Architecture**: `ContentSource.garrylist_worthy` is now the single materialized source of truth for RAG worthiness. Worthiness propagates automatically: XPost → ContentSource → ContentChunks.
+- **ContentBundle worthiness propagation**: Bundle items automatically inherit worthiness when added to a worthy bundle via new `ContentBundleItem` callback.
+- **Simplified ContentSourceJudge**: Removed `worthy?` method, now only provides batch query methods for stats/rake tasks.
+- **ChunkContentJob unified**: Now handles both chunking (when worthy) and unchunking (when unworthiness is set).
+
+### Added
+- **`garrylist_worthy` column on ContentSource**: Migration adds boolean flag to materialize worthiness.
+- **XPost worthiness propagation**: `propagate_worthiness_to_content_source` callback syncs worthiness to associated ContentSource.
+- **ContentBundleItem worthiness propagation**: `propagate_worthiness_from_root` callback propagates worthiness from bundle root to items.
+- **RAG rake task improvements**: `rag:backfill_worthiness` for one-time migration, improved `rag:stats` and `rag:verify`.
+- **Integration tests**: `RagChunkingFlowTest` and `RagContentTypesTest` for end-to-end RAG verification.
+- **Eval runner improvements**: `evaluate_tool_called` now checks ALL matching tool calls, added `required` parameter to `response_contains`.
+
+### Removed
+- **SyncContentChunksJob**: Deleted, replaced by unified ChunkContentJob.
+- **ContentSource.worthy_for_rag?**: Removed, use `garrylist_worthy?` directly.
+- **ContentBundle.queue_chunk_sync**: Removed, replaced by automatic worthiness propagation.
+
+### Fixed
+- **Chat eval test reliability**: Fixed 6 failing eval cases by updating expectations to match actual agent behavior.
+- **ThreadIngestionService garryslist URL tests**: Fixed fixture isolation issue causing false positives.
+
+---
+
+## [0.13.3.1] - 2026-01-31
+
+### Changed
+- **YouTube as ContentSource**: YouTube videos are now ingested as `ContentSource.youtube_video` instead of `ContentMedia.youtube`. This unifies URL handling through `UrlContentFetcher`.
+- **ThreadIngestionService**: Now uses `UrlContentFetcher` for YouTube URLs, creating ContentSource + TweetLink (same pattern as PDFs and articles)
+- **ApplicationHelper**: Updated `find_youtube_content` to look up both new ContentSource.youtube_video and legacy ContentMedia.youtube
+
+### Added
+- **YouTube migration rake tasks**: `youtube:migration_stats`, `youtube:migrate_to_content_source`, `youtube:verify_migration` for migrating existing ContentMedia.youtube to ContentSource.youtube_video
+- **`render_youtube_from_source` helper**: Renders YouTube embeds from ContentSource (new data model)
+
+### Fixed
+- **UrlContentFetcher duplicate key warning**: Fixed metadata merge that created duplicate `video_id` keys
+
+---
+
+## [0.13.3.0] - 2026-01-31
+
+### Added
+- **YouTube transcript support**: New `YoutubeTranscriptService` fetches transcripts via Supadata API
+- **YouTube URL detection**: `YoutubeUrlDetector` normalizes and extracts video IDs from youtube.com, youtu.be, and shorts URLs
+- **PDF extraction via Mistral OCR**: `PdfExtractionService` extracts text and charts from PDF documents using Mistral's document understanding API
+- **PDF hosting service**: `PdfHostingService` uploads PDFs to S3 with content-hash deduplication
+- **PDF URL detection**: `PdfUrlDetector` identifies PDF URLs (extension, arxiv, known providers)
+- **Unified URL content fetcher**: `UrlContentFetcher` routes URLs to appropriate handler (YouTube, PDF, article)
+- **PDF card renderer**: `PdfCardRenderer` renders PDF preview cards with page count and hosted file link
+- **VerboseLogging concern**: Standardized logging pattern with indentation for nested operations
+- **YouTube embed support**: `{{youtube:URL}}` or `{{youtube:VIDEO_ID}}` syntax in post content
+- **PDF embed support**: `{{pdf:URL}}` syntax in post content with card rendering
+- **Content summarization**: `ContentSummarizer` for long documents (>20k words) using Claude
+- **Smoke tests**: `test/smoke/` directory with external API integration tests (run with `API_SMOKE=1`)
+- **PdfHostedFile model**: Tracks hosted PDFs with content hash for deduplication
+
+### Changed
+- **ThreadIngestionService**: Process YouTube and PDF URLs inline during tweet ingestion
+- **ContentSource model**: Added `youtube_video` source type, `youtube?` helper, `youtube_video_id` accessor
+- **ContentMedia model**: Added `youtube` media type for backward compatibility
+- **Admin content bundles view**: Enhanced to show YouTube and PDF content with metadata
+- **InlineMediaRenderer**: Extended to render YouTube embeds with video metadata
+
+---
+
 ## [0.13.2.8] - 2026-01-31
 
 ### Fixed

@@ -36,6 +36,8 @@ class ContentMediaProcessor
       process_tweet_media
     elsif source.article?
       process_article_media
+    elsif source.youtube_video?
+      process_youtube_thumbnail
     end
 
     # Run OCR on any new images
@@ -736,6 +738,49 @@ class ContentMediaProcessor
         request_url: url
       )
     }
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # YouTube Thumbnail
+  # ─────────────────────────────────────────────────────────
+
+  def process_youtube_thumbnail
+    log "=" * 50
+    log "Processing YouTube thumbnail: #{source.source_url}"
+    log "Title: #{source.title}"
+
+    # Skip if thumbnail already exists
+    if source.content_media.where("metadata @> ?", { "youtube_thumbnail" => true }.to_json).exists?
+      log "YouTube thumbnail already exists, skipping"
+      return
+    end
+
+    # Get thumbnail URL from metadata
+    video_id = source.metadata&.dig("video_id")
+    thumbnail_url = source.metadata&.dig("thumbnail_url")
+
+    # Generate thumbnail URL if not stored
+    if thumbnail_url.blank? && video_id.present?
+      thumbnail_url = YoutubeUrlDetector.thumbnail_url(video_id, quality: :maxresdefault)
+    end
+
+    if thumbnail_url.blank?
+      log "No thumbnail URL available"
+      return
+    end
+
+    log "Thumbnail URL: #{thumbnail_url}"
+
+    download_and_attach_media(
+      url: thumbnail_url,
+      position: 0,
+      media_type: "photo",
+      metadata: {
+        "youtube_thumbnail" => true,
+        "video_id" => video_id,
+        "source" => "youtube"
+      }
+    )
   end
 
   def run_ocr_on_new_images

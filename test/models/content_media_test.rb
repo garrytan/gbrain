@@ -338,14 +338,55 @@ class ContentMediaTest < ActiveSupport::TestCase
   # S3 URL
   # ─────────────────────────────────────────────────────────
 
-  test "s3_url returns original s3_key for duplicates" do
+  test "s3_url returns nil without attached file" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/a.jpg"
+    )
+
+    # s3_url requires an attached file (uses ActiveStorage blob key)
+    assert_nil media.s3_url
+    assert_nil media.cdn_url
+    assert_nil media.public_url
+  end
+
+  test "s3_url uses ActiveStorage blob key for attached files" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/a.jpg"
+    )
+
+    # Attach a test file
+    media.file.attach(
+      io: StringIO.new("test image data"),
+      filename: "test.jpg",
+      content_type: "image/jpeg"
+    )
+
+    # s3_url should use the blob key
+    assert media.s3_url.present?
+    assert_includes media.s3_url, media.file.blob.key
+    assert_includes media.s3_url, ".s3.amazonaws.com"
+  end
+
+  test "duplicates share s3_url with original via attached_file delegation" do
     original = ContentMedia.create!(
       content_source: @source,
       media_type: :photo,
       position: 0,
       original_url: "https://example.com/a.jpg",
-      content_hash: "unified3",
-      s3_key: "content_media/abc123.jpg"
+      content_hash: "unified3"
+    )
+
+    # Attach file to original
+    original.file.attach(
+      io: StringIO.new("test image data"),
+      filename: "test.jpg",
+      content_type: "image/jpeg"
     )
 
     duplicate = ContentMedia.create!(
@@ -357,8 +398,7 @@ class ContentMediaTest < ActiveSupport::TestCase
       duplicate_of: original
     )
 
-    # Both should have the same S3 URL (from original's s3_key)
-    assert_includes original.s3_url, "content_media/abc123.jpg"
+    # Both should have the same S3 URL (duplicate delegates to original's file)
     assert_equal original.s3_url, duplicate.s3_url
   end
 

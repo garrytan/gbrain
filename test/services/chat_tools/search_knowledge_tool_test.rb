@@ -104,6 +104,58 @@ class ChatTools::SearchKnowledgeToolTest < ActiveSupport::TestCase
     assert_kind_of String, result_low
   end
 
+  # ─────────────────────────────────────────────────────────
+  # Embed Hint Tests
+  # ─────────────────────────────────────────────────────────
+
+  test "build_embed_hint returns tweet embed for tweet source" do
+    source = ContentSource.new(
+      source_url: "https://twitter.com/garrytan/status/123456",
+      source_type: :tweet
+    )
+
+    hint = @tool.send(:build_embed_hint, source)
+
+    assert_equal "Embed: {{tweet:https://twitter.com/garrytan/status/123456}}", hint
+  end
+
+  test "build_embed_hint returns youtube embed for youtube source" do
+    source = ContentSource.new(
+      source_url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+      source_type: :youtube_video,
+      metadata: { "video_id" => "dQw4w9WgXcQ" }
+    )
+
+    hint = @tool.send(:build_embed_hint, source)
+
+    assert_equal "Embed: {{youtube:dQw4w9WgXcQ}}", hint
+  end
+
+  test "build_embed_hint returns pdf embed for pdf source" do
+    source = ContentSource.new(
+      source_url: "https://example.com/document.pdf",
+      source_type: :pdf_document
+    )
+
+    hint = @tool.send(:build_embed_hint, source)
+
+    assert_equal "Embed: {{pdf:https://example.com/document.pdf}}", hint
+  end
+
+  test "build_embed_hint returns card embed for article source" do
+    source = ContentSource.new(
+      source_url: "https://sfchronicle.com/article/test",
+      source_type: :article
+    )
+    # Mock content_media association
+    source.define_singleton_method(:content_media) { ContentMedia.none }
+    source.define_singleton_method(:metadata) { nil }
+
+    hint = @tool.send(:build_embed_hint, source)
+
+    assert_includes hint, "{{card:https://sfchronicle.com/article/test}}"
+  end
+
   private
 
   def can_embed?

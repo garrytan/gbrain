@@ -584,13 +584,86 @@ class ThreadIngestionService
         next
       end
 
-      # Crawl the URL
+      # Check for YouTube URLs first (deduplicate by video_id, not URL)
+      if YoutubeUrlDetector.youtube_url?(url)
+        youtube_source = UrlContentFetcher.fetch(url, verbose: @verbose)
+        if youtube_source
+          @processed_urls[url] = youtube_source
+          create_tweet_link(source, youtube_source)
+          add_to_bundle(bundle, youtube_source, :linked_article) if bundle
+          # Note: Chunking handled automatically by Chunkable concern after_commit
+
+          log "      [URL] YouTube: #{youtube_source.youtube_video_id} (CS##{youtube_source.id})"
+        end
+        next
+      end
+
+      # Check for PDF URLs
+      if PdfUrlDetector.pdf_url?(url)
+        article = process_pdf_url(url, source)
+        if article
+          @processed_urls[url] = article
+          add_to_bundle(bundle, article, :linked_article) if bundle
+        end
+        next
+      end
+
+      # Crawl the URL (articles)
       article = crawl_url(url, source)
       next unless article
 
       @processed_urls[url] = article
       add_to_bundle(bundle, article, :linked_article) if bundle
     end
+  end
+
+  # Process PDF URL - creates ContentSource with pdf_document type
+  def process_pdf_url(url, tweet_source)
+    log "      [URL] PDF DETECTED: #{url.truncate(60)}"
+
+    # Check cache first
+    existing = ContentSource.find_by_url(url)
+    if existing && !existing.crawl_crawl_error?
+      log "      [URL] PDF CACHED: #{url.truncate(60)}"
+      create_tweet_link(tweet_source, existing)
+      return existing
+    end
+
+    # Create ContentSource with source_type: pdf_document
+    org = OrganizationMatcher.find_for_url(url)
+    begin
+      pdf_source = existing || ContentSource.create!(
+        source_url: url,
+        source_type: :pdf_document,
+        organization: org,
+        crawl_status: :crawl_pending,
+        metadata: {
+          linked_from_tweet: tweet_source.id,
+          crawled_via: "recursive_ingestion"
+        }
+      )
+    rescue ActiveRecord::RecordNotUnique
+      pdf_source = ContentSource.find_by_url(url)
+      return pdf_source if pdf_source && !pdf_source.crawl_crawl_error?
+      return nil unless pdf_source
+    end
+
+    # Extract text + charts via Mistral OCR
+    PdfExtractionService.new(pdf_source, verbose: @verbose).extract!
+
+    # Host PDF in S3 for permanence
+    PdfHostingService.new(pdf_source, verbose: @verbose).host!
+    # Note: Chunking handled automatically by Chunkable concern after_commit
+
+    create_tweet_link(tweet_source, pdf_source)
+
+    log "      [URL] PDF CREATED [ContentSource:#{pdf_source.id}]: #{pdf_source.title&.truncate(40) || 'untitled'}"
+
+    pdf_source
+  rescue => e
+    log "      [URL] PDF ERROR: #{e.message}"
+    pdf_source&.mark_crawl_error!(e.message)
+    nil
   end
 
   def crawl_url(url, tweet_source)
@@ -661,37 +734,38 @@ class ThreadIngestionService
     linked_source.mark_crawling!
 
     begin
-      article_data = FirecrawlService.scrape(url)
+      # Delegate to UrlContentFetcher for actual fetching (handles redirects to YouTube/PDF)
+      fetcher = UrlContentFetcher.new(url, source: linked_source, verbose: @verbose)
+      fetched_source = fetcher.fetch
 
-      unless article_data[:content].present?
+      unless fetched_source&.raw_content.present?
         log "      [URL] NO CONTENT: #{url.truncate(60)}"
-        linked_source.mark_crawl_error!("No content returned", metadata: HttpErrorMetadata.from_firecrawl(
-          firecrawl_response: { "success" => true, "error" => "Empty content" },
-          request_url: url
-        ))
+        linked_source.mark_crawl_error!("No content returned") unless linked_source.crawl_crawl_error?
         return nil
       end
 
-      # Update with crawled content
-      linked_source.update!(
-        title: article_data[:title],
-        author: article_data[:author],
-        raw_content: article_data[:content],
-        published_at: article_data[:published_at],
-        metadata: linked_source.metadata.merge(article_data[:metadata] || {})
-      )
-      linked_source.mark_crawl_complete!
+      # If UrlContentFetcher created a different source (e.g., redirect to YouTube),
+      # use that instead and clean up our placeholder
+      if fetched_source.id != linked_source.id
+        log "      [URL] REDIRECTED TO: #{fetched_source.source_type} [ContentSource:#{fetched_source.id}]"
+        linked_source.destroy! if linked_source.persisted? && linked_source.raw_content.blank?
+        linked_source = fetched_source
+      end
 
-      log "      [URL] CREATED [ContentSource:#{linked_source.id}]: #{linked_source.title&.truncate(40) || 'untitled'} (#{article_data[:content].length} chars)"
+      log "      [URL] CREATED [ContentSource:#{linked_source.id}]: #{linked_source.title&.truncate(40) || 'untitled'} (#{linked_source.raw_content.length} chars)"
 
-      ContentIngestionService.new(linked_source).ingest
+      # Tweet-specific post-processing (not in UrlContentFetcher)
+      # YouTube sources already have thumbnail processing done
+      unless linked_source.youtube_video?
+        ContentIngestionService.new(linked_source).ingest
 
-      # Download og:image and body images, run OCR
-      ContentMediaProcessor.process(linked_source, verbose: @verbose)
-      linked_source.update!(body_images_processed_at: Time.current)
+        # Download og:image and body images, run OCR
+        ContentMediaProcessor.process(linked_source, verbose: @verbose)
+        linked_source.update!(body_images_processed_at: Time.current)
+      end
 
       create_tweet_link(tweet_source, linked_source)
-      AffinityScoreAgent.new(linked_source).score!
+      AffinityScoreAgent.new(linked_source).score! unless linked_source.youtube_video?
 
       linked_source
     rescue FirecrawlService::Error => e
@@ -714,6 +788,9 @@ class ThreadIngestionService
     end
   end
 
+  # Determine source type for external URLs
+  # All external crawled content should be :article (not :blog_post)
+  # :blog_post is reserved for our own garryslist.org posts synced via BlogPostRagService
   def determine_source_type(url)
     uri = URI.parse(url)
     host = uri.host.to_s.downcase
@@ -724,10 +801,10 @@ class ThreadIngestionService
           host.include?("sfchronicle.com") || host.include?("missionlocal.org")
       :article
     else
-      :blog_post
+      :article  # External URLs default to article, not blog_post
     end
   rescue URI::InvalidURIError
-    :blog_post
+    :article  # Default to article on parse error
   end
 
   # ═══════════════════════════════════════════════════════════════════════════

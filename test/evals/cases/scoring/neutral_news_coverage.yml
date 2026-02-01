@@ -4,7 +4,7 @@ description: Neutral factual news coverage should score near zero
 content:
   title: "City Budget Hearing Scheduled for Next Week"
   author: "City Hall Reporter"
-  source_type: news
+  source_type: article
   raw_content: |
     The San Francisco Board of Supervisors will hold a public hearing on the
     proposed city budget next Tuesday at 2pm. The hearing will take place in

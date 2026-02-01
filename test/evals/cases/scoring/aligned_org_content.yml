@@ -4,7 +4,7 @@ description: Content from aligned organization (GrowSF) should score highly
 content:
   title: "Why SF Needs More Housing"
   author: "GrowSF Team"
-  source_type: growsf
+  source_type: article
   organization: growsf
   raw_content: |
     San Francisco needs to build more housing at every income level. The housing

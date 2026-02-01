@@ -48,7 +48,8 @@ class BlogPostRagService
       raw_content: content_text,
       content_hash: content_hash,
       metadata: build_metadata,
-      last_fetched_at: Time.current
+      last_fetched_at: Time.current,
+      garrylist_worthy: true  # Blog posts are always worthy for RAG
     )
     source.save!
 

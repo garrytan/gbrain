@@ -1,0 +1,71 @@
+name: pdf_document
+description: |
+  Tests that post generation incorporates facts from PDF documents and their extracted charts.
+  This tweet links to a PDF report from SF Controller about city workforce.
+  The generated post should include substantive details from the PDF text AND
+  reference data from the extracted charts (vacancy rates, compensation trends, overtime).
+
+  Key PDF details that should appear:
+  - 34,892 FTE positions / $7.2 billion personnel costs
+  - 8.3% citywide vacancy rate
+  - Planning Department 25.3% vacancy (highest)
+  - 28% compensation growth vs 17% inflation
+  - $412 million overtime / Police 38%
+  - 287 days average permit processing time
+
+bundle_id: 9997
+fixture_name: bundle_pdf_document
+
+cleanup_post: false
+
+expectations:
+  - type: has_title
+    min_words: 3
+    max_words: 12
+
+  - type: has_tldr
+    min_chars: 50
+    max_chars: 300
+
+  # Must embed the source tweet
+  - type: body_contains
+    patterns:
+      - "{{tweet:"
+
+  # Should mention workforce/vacancy (core topic)
+  - type: body_contains
+    patterns:
+      - "/vacanc|workforce|staffing/i"
+
+  # Should include at least TWO substantive details from the PDF
+  # (demonstrates actual PDF content was used, not just generic commentary)
+  - type: body_contains_count
+    min_matches: 2
+    patterns:
+      - "/34,?892|35,?000.*fte|35.*thousand/i"
+      - "/\\$7\\.2.*billion|7\\.2b/i"
+      - "/8\\.3.*percent|8\\.3%/i"
+      - "/25\\.3.*percent|25\\.3%|25.*percent.*planning/i"
+      - "/planning.*vacanc/i"
+      - "/28.*percent.*growth|28%.*compensation/i"
+      - "/\\$412.*million|412m.*overtime/i"
+      - "/287.*day|permit.*time/i"
+      - "/18\\.7.*percent|sheriff.*vacanc/i"
+      - "/\\$206,?400|206k.*compensation/i"
+
+  # Should reference chart data (vacancy rates or compensation trends)
+  - type: body_contains_any
+    patterns:
+      - "/planning.*25|25.*planning/i"
+      - "/sheriff.*18|18.*sheriff/i"
+      - "/28.*percent.*inflation|inflation.*17/i"
+      - "/police.*38|38.*overtime/i"
+      - "/fire.*24|24.*fire/i"
+
+  # LLM-as-judge quality check with high threshold for document usage
+  - type: quality_check
+    criteria:
+      uses_article_facts: 0.85  # Higher threshold - MUST use PDF details
+      attribution_accuracy: 0.8
+      voice_fidelity: 0.7
+      valid_structure: 0.9

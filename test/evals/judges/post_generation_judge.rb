@@ -87,7 +87,7 @@ class PostGenerationJudge
 
   private
 
-  def determine_applicable_criteria(source_context)
+  def determine_applicable_criteria(source_context, post = nil)
     applicable = CRITERIA.keys.dup
 
     # Skip uses_article_facts and attribution_accuracy if no linked article content is present
@@ -98,6 +98,13 @@ class PostGenerationJudge
     if article_section.strip == "No linked articles found." || article_section.strip.length < 100
       applicable.delete(:uses_article_facts)
       applicable.delete(:attribution_accuracy)
+    end
+
+    # Skip caption_quality if no image content is available
+    # Check for "## Available Images" section in source context
+    images_section = source_context[/## Available Images\s+(.*?)(?=##|\z)/m, 1] || ""
+    if images_section.strip == "No images available." || images_section.strip.length < 50
+      applicable.delete(:caption_quality)
     end
 
     applicable

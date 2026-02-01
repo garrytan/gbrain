@@ -339,6 +339,7 @@ namespace :x do
   #   skip_transcribe=true  - Skip stage 3.5 (video transcription)
   #   inline_generate=true  - Generate posts inline after each bundle (skips Stage 4)
   #   sequential=true       - Run Stage 3 sequentially with full logging (default is concurrent)
+  #   regen_drafts=true     - After pipeline, reingest+regenerate ALL existing draft posts
   #
   # Examples:
   #   bin/rails "x:debug[2026-01-01]"                           # Full pipeline Jan 1 to today
@@ -348,6 +349,7 @@ namespace :x do
   #   skip_transcribe=true bin/rails "x:debug[2026-01-01]"     # Skip video transcription
   #   inline_generate=true bin/rails "x:debug[2026-01-01]"     # Generate posts immediately
   #   sequential=true bin/rails "x:debug[2026-01-01]"          # Sequential ingestion with full logging
+  #   regen_drafts=true bin/rails "x:debug[2026-01-01]"        # Reingest+regenerate all drafts after pipeline
   # ============================================================
 
   desc "DEBUG: Full pipeline with verbose logging"
@@ -359,6 +361,7 @@ namespace :x do
     skip_transcribe = ENV["skip_transcribe"] == "true" || ENV["SKIP_TRANSCRIBE"] == "true"
     inline_generate = ENV["inline_generate"] == "true" || ENV["INLINE_GENERATE"] == "true"
     sequential = ENV["sequential"] == "true" || ENV["SEQUENTIAL"] == "true"
+    regen_drafts = ENV["regen_drafts"] == "true" || ENV["REGEN_DRAFTS"] == "true"
     concurrent = !sequential
     account = XAccount.find_by!(username: "garrytan")
 
@@ -444,6 +447,7 @@ namespace :x do
     log.call "Full reingest: #{full_reingest}"
     log.call "Skip transcribe: #{skip_transcribe}"
     log.call "Inline generate: #{inline_generate}"
+    log.call "Regen drafts: #{regen_drafts}"
     log.call "Mode: #{concurrent ? 'concurrent (default)' : 'sequential'}"
     log.call "Processing: NEWEST FIRST"
     log.call ""
@@ -694,6 +698,87 @@ namespace :x do
       log.call "-" * 50
 
       run_generate(since_date: since_date, until_date: until_date, log: log)
+    end
+
+    # ============================================================
+    # STAGE 5: Reingest + Regenerate ALL draft posts (optional)
+    # ============================================================
+    if regen_drafts
+      log.call ""
+      log.call "STAGE 5: REINGEST + REGENERATE ALL DRAFTS"
+      log.call "-" * 50
+
+      drafts = Post.drafts.where.not(content_bundle_id: nil).order(created_at: :desc)
+      draft_count = drafts.count
+
+      if draft_count == 0
+        log.call "No draft posts to regenerate"
+      elsif concurrent
+        # Concurrent mode: fan out to PostReingestJob
+        log.call "CONCURRENT MODE: Queueing #{draft_count} PostReingestJob(s)"
+        log.call ""
+
+        drafts.find_each do |post|
+          PostReingestJob.perform_later(post.id)
+          log.call "  Queued [Post:#{post.id}] #{post.title&.truncate(50) || 'Untitled'}"
+        end
+
+        log.call ""
+        log.call "Stage 5 complete: #{draft_count} jobs queued"
+        log.call "Monitor with: bin/rails runner 'puts SolidQueue::Job.where(class_name: \"PostReingestJob\").count'"
+      else
+        # Sequential mode: run inline
+        log.call "Reingesting #{draft_count} draft posts (re-fetches URLs, regenerates content)..."
+        log.call ""
+
+        regen_stats = { success: 0, errors: 0 }
+        start_time = Time.current
+        times = []
+
+        drafts.find_each.with_index do |post, i|
+          # Check for graceful shutdown
+          break if check_stop!(log: log, processed: i, remaining: draft_count - i)
+
+          post_start = Time.current
+          preview = post.title&.truncate(50) || "Untitled"
+
+          # Calculate ETA
+          pct = ((i + 1).to_f / draft_count * 100).round(1)
+          if times.any?
+            avg_time = times.sum / times.size
+            remaining = (draft_count - i - 1) * avg_time
+            eta = "ETA: #{(remaining / 60).floor}m #{(remaining % 60).round}s"
+          else
+            eta = "ETA: calculating..."
+          end
+
+          log.call "[#{i + 1}/#{draft_count}] (#{pct}%) #{eta} [Post:#{post.id}]"
+          log.call "  #{preview}"
+
+          begin
+            result = post.reingest!(verbose: true)
+            elapsed = Time.current - post_start
+            times << elapsed
+            times.shift if times.size > 10
+
+            if result[:success]
+              regen_stats[:success] += 1
+              new_title = result[:post].title&.truncate(40) || "Untitled"
+              log.call "  ✓ Regenerated: #{new_title} (#{elapsed.round(1)}s)"
+            else
+              regen_stats[:errors] += 1
+              log.call "  ⚠ Failed: #{result[:error]} (#{elapsed.round(1)}s)"
+            end
+          rescue => e
+            regen_stats[:errors] += 1
+            log.call "  ⚠ ERROR: #{e.class}: #{e.message}"
+            e.backtrace.first(3).each { |line| log.call "    #{line}" }
+          end
+        end
+
+        log.call ""
+        log.call "Stage 5 complete: #{regen_stats[:success]} regenerated, #{regen_stats[:errors]} errors"
+      end
     end
 
     # ============================================================

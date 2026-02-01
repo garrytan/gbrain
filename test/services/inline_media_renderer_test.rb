@@ -206,6 +206,7 @@ class InlineMediaRendererTest < ActiveSupport::TestCase
   test "render dispatches to render_image for photos" do
     source = stub(source_url: "https://example.com/article")
     media = stub(
+      youtube?: false,
       video?: false,
       public_url: "https://example.com/image.jpg",
       extracted_text: nil,
@@ -222,6 +223,7 @@ class InlineMediaRendererTest < ActiveSupport::TestCase
   test "render dispatches to render_video for videos" do
     source = stub(source_url: "https://example.com/article")
     media = stub(
+      youtube?: false,
       video?: true,
       public_url: "https://example.com/video.mp4",
       thumbnail: nil,
@@ -237,6 +239,7 @@ class InlineMediaRendererTest < ActiveSupport::TestCase
   test "render passes caption to renderer" do
     source = stub(source_url: "https://example.com/article")
     media = stub(
+      youtube?: false,
       video?: false,
       public_url: "https://example.com/image.jpg",
       extracted_text: nil,
@@ -248,5 +251,121 @@ class InlineMediaRendererTest < ActiveSupport::TestCase
     result = InlineMediaRenderer.render(media, caption: "Custom caption")
 
     assert_includes result, "Custom caption"
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # YouTube rendering
+  # ─────────────────────────────────────────────────────────
+
+  test "render dispatches to render_youtube for youtube media" do
+    source = stub(source_url: "https://x.com/user/status/123")
+    media = stub(
+      youtube?: true,
+      video?: true,
+      source_id: "dQw4w9WgXcQ",
+      original_url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+      content_source: source,
+      metadata: { "title" => "Never Gonna Give You Up" }
+    )
+
+    result = InlineMediaRenderer.render(media)
+
+    assert_includes result, "<iframe"
+    assert_includes result, "youtube.com/embed/dQw4w9WgXcQ"
+    assert_includes result, "Never Gonna Give You Up"
+  end
+
+  test "render_youtube returns empty for nil video_id" do
+    media = stub(source_id: nil, metadata: {}, original_url: nil)
+
+    result = InlineMediaRenderer.render_youtube(media, "")
+
+    assert_equal "", result
+  end
+
+  test "render_youtube includes responsive container" do
+    media = stub(
+      source_id: "abc123",
+      original_url: "https://www.youtube.com/watch?v=abc123",
+      metadata: { "title" => "Test Video" }
+    )
+
+    result = InlineMediaRenderer.render_youtube(media, "")
+
+    assert_includes result, "<figure"
+    assert_includes result, "padding-bottom: 56.25%"  # 16:9 aspect ratio
+    assert_includes result, "<iframe"
+    assert_includes result, "youtube.com/embed/abc123"
+    assert_includes result, "allowfullscreen"
+  end
+
+  test "render_youtube uses title from metadata" do
+    media = stub(
+      source_id: "vid123",
+      original_url: "https://www.youtube.com/watch?v=vid123",
+      metadata: { "title" => "My Video Title" }
+    )
+
+    result = InlineMediaRenderer.render_youtube(media, "")
+
+    assert_includes result, 'title="My Video Title"'
+    assert_includes result, "My Video Title"  # Also in caption
+  end
+
+  test "render_youtube generates caption when none provided" do
+    media = stub(
+      source_id: "vid456",
+      original_url: "https://www.youtube.com/watch?v=vid456",
+      metadata: { "title" => "Auto Caption Video" }
+    )
+
+    result = InlineMediaRenderer.render_youtube(media, "")
+
+    assert_includes result, "<figcaption"
+    assert_includes result, "Auto Caption Video"
+    assert_includes result, "Source:"
+    assert_includes result, "youtube.com"
+  end
+
+  test "render_youtube uses provided caption over auto-generated" do
+    media = stub(
+      source_id: "vid789",
+      original_url: "https://www.youtube.com/watch?v=vid789",
+      metadata: { "title" => "Original Title" }
+    )
+    caption_html = "<figcaption>Custom caption from user</figcaption>"
+
+    result = InlineMediaRenderer.render_youtube(media, caption_html)
+
+    assert_includes result, "Custom caption from user"
+    # Should not duplicate the auto-generated caption
+    assert_equal 1, result.scan("<figcaption").count
+  end
+
+  test "render_youtube escapes video_id" do
+    media = stub(
+      source_id: "vid<>\"&123",
+      original_url: nil,
+      metadata: {}
+    )
+
+    result = InlineMediaRenderer.render_youtube(media, "")
+
+    refute_includes result, "vid<>"
+    assert_includes result, "vid&lt;&gt;"
+  end
+
+  test "render_youtube handles missing metadata gracefully" do
+    media = stub(
+      source_id: "xyz789",
+      original_url: nil,
+      metadata: nil
+    )
+
+    result = InlineMediaRenderer.render_youtube(media, "")
+
+    assert_includes result, "<iframe"
+    assert_includes result, "youtube.com/embed/xyz789"
+    assert_includes result, 'title="YouTube Video"'  # Default title
   end
 end

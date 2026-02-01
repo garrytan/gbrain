@@ -230,4 +230,105 @@ class ContentMediaProcessorTest < ActiveSupport::TestCase
     assert_not processor.send(:skip_image_url?, "http://example.com/photo.jpg")
     assert_not processor.send(:skip_image_url?, "/images/photo.jpg")
   end
+
+  # ─────────────────────────────────────────────────────────
+  # YouTube Thumbnail Processing
+  # ─────────────────────────────────────────────────────────
+
+  test "processes youtube video thumbnail from metadata" do
+    video_id = "dQw4w9WgXcQ"
+    youtube_source = ContentSource.create!(
+      source_url: "https://www.youtube.com/watch?v=#{video_id}",
+      source_type: :youtube_video,
+      title: "Test YouTube Video",
+      raw_content: "Test transcript content",
+      crawl_status: :crawl_complete,
+      metadata: {
+        "video_id" => video_id,
+        "thumbnail_url" => "https://img.youtube.com/vi/#{video_id}/maxresdefault.jpg"
+      }
+    )
+
+    # Stub the download to avoid actual HTTP call
+    processor = ContentMediaProcessor.new(youtube_source, verbose: false)
+    processor.stubs(:download_and_attach_media).returns(
+      ContentMedia.create!(
+        content_source: youtube_source,
+        media_type: :photo,
+        position: 0,
+        original_url: "https://img.youtube.com/vi/#{video_id}/maxresdefault.jpg",
+        metadata: { "youtube_thumbnail" => true, "video_id" => video_id }
+      )
+    )
+
+    processor.send(:process_youtube_thumbnail)
+
+    # Verify ContentMedia was created
+    thumbnail = youtube_source.content_media.find_by("metadata @> ?", { "youtube_thumbnail" => true }.to_json)
+    assert_not_nil thumbnail, "Should create thumbnail ContentMedia"
+    assert_equal "photo", thumbnail.media_type
+    assert thumbnail.metadata["youtube_thumbnail"]
+  end
+
+  test "skips youtube thumbnail if already exists" do
+    video_id = "dQw4w9WgXcQ"
+    youtube_source = ContentSource.create!(
+      source_url: "https://www.youtube.com/watch?v=#{video_id}",
+      source_type: :youtube_video,
+      title: "Test YouTube Video",
+      raw_content: "Test transcript content",
+      crawl_status: :crawl_complete,
+      metadata: {
+        "video_id" => video_id,
+        "thumbnail_url" => "https://img.youtube.com/vi/#{video_id}/maxresdefault.jpg"
+      }
+    )
+
+    # Create existing thumbnail
+    ContentMedia.create!(
+      content_source: youtube_source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://img.youtube.com/vi/#{video_id}/maxresdefault.jpg",
+      metadata: { "youtube_thumbnail" => true, "video_id" => video_id }
+    )
+
+    processor = ContentMediaProcessor.new(youtube_source, verbose: false)
+    processor.expects(:download_and_attach_media).never
+
+    processor.send(:process_youtube_thumbnail)
+
+    # Should still have exactly one thumbnail
+    assert_equal 1, youtube_source.content_media.count
+  end
+
+  test "generates thumbnail url from video_id when thumbnail_url not in metadata" do
+    video_id = "test12345ab"
+    youtube_source = ContentSource.create!(
+      source_url: "https://www.youtube.com/watch?v=#{video_id}",
+      source_type: :youtube_video,
+      title: "Test YouTube Video",
+      raw_content: "Test transcript content",
+      crawl_status: :crawl_complete,
+      metadata: {
+        "video_id" => video_id
+        # No thumbnail_url - should be generated
+      }
+    )
+
+    processor = ContentMediaProcessor.new(youtube_source, verbose: false)
+
+    # Capture the URL passed to download_and_attach_media
+    captured_url = nil
+    processor.stubs(:download_and_attach_media).with { |**kwargs|
+      captured_url = kwargs[:url]
+      true
+    }.returns(nil)
+
+    processor.send(:process_youtube_thumbnail)
+
+    # Verify the generated URL matches expected pattern
+    expected_url = YoutubeUrlDetector.thumbnail_url(video_id, quality: :maxresdefault)
+    assert_equal expected_url, captured_url
+  end
 end

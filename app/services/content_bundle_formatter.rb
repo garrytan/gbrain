@@ -45,7 +45,7 @@ class ContentBundleFormatter
   end
 
   # Get all images across all sources in bundle (for image selection)
-  # Includes images from tweets, video thumbnails, AND linked articles
+  # Includes images from tweets, video thumbnails, linked articles, AND PDF charts
   def all_bundle_images
     images = []
 
@@ -62,7 +62,12 @@ class ContentBundleFormatter
         images << video.thumbnail if video.thumbnail.present?
       end
 
-      # Images from linked articles (og:images)
+      # PDF charts/graphs
+      source.content_media.pdf_charts.each do |chart|
+        images << chart
+      end
+
+      # Images from linked articles (og:images) and PDFs
       source.linked_articles.each do |article|
         # Use COALESCE to handle NULL metadata properly
         article.content_media.photos.where("COALESCE(metadata->>'source', '') != ?", "video_thumbnail").each do |img|
@@ -73,11 +78,16 @@ class ContentBundleFormatter
         article.content_media.videos.each do |video|
           images << video.thumbnail if video.thumbnail.present?
         end
+
+        # PDF charts from linked PDFs
+        article.content_media.pdf_charts.each do |chart|
+          images << chart
+        end
       end
     end
 
-    # Deduplicate by URL (same image can appear in multiple sources)
-    images.uniq(&:original_url)
+    # Deduplicate by URL or ID (pdf_charts don't have original_url)
+    images.uniq { |img| img.original_url || img.id }
   end
 
   private

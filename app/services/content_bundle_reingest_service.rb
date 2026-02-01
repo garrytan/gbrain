@@ -172,16 +172,52 @@ class ContentBundleReingestService
     url = source.source_url
     log ""
     log "=" * 60
-    log "REFRESHING ARTICLE: #{url}"
+    log "REFRESHING ARTICLE/DOCUMENT: #{url}"
     log "=" * 60
     log "  Source ID: #{source.id}"
+    log "  Source type: #{source.source_type}"
     log "  Current media count: #{source.content_media.count}"
 
-    # Re-crawl via Firecrawl
+    # Check for PDF - use specialized extraction
+    if source.pdf? || PdfUrlDetector.pdf_url?(url)
+      log "  Detected PDF - using PdfExtractionService..."
+      begin
+        source.update!(source_type: :pdf_document) unless source.pdf?
+        PdfExtractionService.new(source, verbose: @verbose).extract!
+        PdfHostingService.new(source, verbose: @verbose).host!
+        stats[:articles] += 1
+        log "  PDF extracted: #{source.raw_content&.length || 0} chars, #{source.pdf_page_count || 0} pages"
+        return
+      rescue => e
+        log "  PDF extraction ERROR: #{e.message}"
+        stats[:errors] << "Failed to extract PDF #{url}: #{e.message}"
+        return
+      end
+    end
+
+    # Re-crawl via Firecrawl for regular articles
     log "  Calling Firecrawl..."
     begin
       result = FirecrawlService.scrape(url)
       log "  Firecrawl returned #{result[:content]&.length || 0} chars"
+
+      # Check if redirect went to YouTube or PDF
+      final_url = result[:source_url] || url
+      if final_url != url
+        log "  Redirect detected: #{final_url.truncate(60)}"
+
+        if YoutubeUrlDetector.youtube_url?(final_url)
+          log "  Redirected to YouTube - skipping (videos attached as media)"
+          return
+        elsif PdfUrlDetector.pdf_url?(final_url)
+          log "  Redirected to PDF - switching to PDF extraction"
+          source.update!(source_url: final_url, source_type: :pdf_document)
+          PdfExtractionService.new(source, verbose: @verbose).extract!
+          PdfHostingService.new(source, verbose: @verbose).host!
+          stats[:articles] += 1
+          return
+        end
+      end
     rescue FirecrawlService::Error => e
       log "  Firecrawl ERROR: #{e.message}"
       stats[:errors] << "Failed to crawl #{url}: #{e.message}"

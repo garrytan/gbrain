@@ -103,4 +103,67 @@ class PostWorthinessEvaluatorTest < ActiveSupport::TestCase
     # Original tweets should NOT be auto-rejected - they go to LLM evaluation
     assert_not evaluator.send(:reply_tweet?), "Original tweet should not be flagged as reply"
   end
+
+  test "evaluate! sends viral reply to LLM evaluation" do
+    bundle = create_tweet_with_xpost(in_reply_to: "999888777", likes: 2000, retweets: 50, quotes: 10)
+
+    # Mock LLM - should be called for viral reply
+    LlmClient.any_instance.expects(:chat).returns({
+      tool_use: [{ input: { worthy: true, reasoning: "Viral reply with important content" } }]
+    })
+
+    evaluator = PostWorthinessEvaluator.new(bundle)
+    result = evaluator.evaluate!
+
+    assert_equal true, result
+    assert_equal true, bundle.reload.post_worthy
+  end
+
+  test "evaluate! calls LLM and marks bundle as worthy" do
+    bundle = create_tweet_with_xpost(in_reply_to: nil, likes: 100, retweets: 10, quotes: 2)
+
+    # Mock LLM to return worthy
+    LlmClient.any_instance.stubs(:chat).returns({
+      tool_use: [{ input: { worthy: true, reasoning: "Relevant political content" } }]
+    })
+
+    evaluator = PostWorthinessEvaluator.new(bundle)
+    result = evaluator.evaluate!
+
+    assert_equal true, result
+    assert_equal true, bundle.reload.post_worthy
+    assert_equal "Relevant political content", bundle.post_worthy_reasoning
+    assert_not_nil bundle.worthiness_evaluated_at
+  end
+
+  test "evaluate! calls LLM and marks bundle as not worthy" do
+    bundle = create_tweet_with_xpost(in_reply_to: nil, likes: 100, retweets: 10, quotes: 2)
+
+    # Mock LLM to return not worthy
+    LlmClient.any_instance.stubs(:chat).returns({
+      tool_use: [{ input: { worthy: false, reasoning: "Personal content, not political" } }]
+    })
+
+    evaluator = PostWorthinessEvaluator.new(bundle)
+    result = evaluator.evaluate!
+
+    assert_equal false, result
+    assert_equal false, bundle.reload.post_worthy
+    assert_equal "Personal content, not political", bundle.post_worthy_reasoning
+    assert_not_nil bundle.worthiness_evaluated_at
+  end
+
+  test "evaluate! handles missing tool response" do
+    bundle = create_tweet_with_xpost(in_reply_to: nil, likes: 100, retweets: 10, quotes: 2)
+
+    # Mock LLM to return no tool use
+    LlmClient.any_instance.stubs(:chat).returns({ tool_use: nil })
+
+    evaluator = PostWorthinessEvaluator.new(bundle)
+    result = evaluator.evaluate!
+
+    assert_equal false, result
+    assert_equal false, bundle.reload.post_worthy
+    assert_equal "No tool response", bundle.post_worthy_reasoning
+  end
 end

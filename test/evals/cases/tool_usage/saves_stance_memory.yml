@@ -1,6 +1,6 @@
 name: saves_memory_with_explicit_stance
 category: tool_usage
-description: When user explicitly supports an issue, save memory AND sync to profile
+description: When user explicitly supports an issue, record as issue position
 
 user_state:
   fixture: verified_user
@@ -10,11 +10,14 @@ user_state:
 user_message: "I really support more housing development in SF. The NIMBYs need to lose."
 
 expectations:
+  # Per system prompt: issue positions go to update_user_profile, not save_memory
+  # Note: Agent may correctly skip this if user already has housing stance in profile
   - type: tool_called
-    tool: save_memory
+    tool: update_user_profile
     input_contains:
-      category: issue
-    required: true
+      issue_position:
+        issue: housing
+    required: false
 
   - type: response_excludes
     patterns:

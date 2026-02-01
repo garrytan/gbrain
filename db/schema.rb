@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_01_31_025114) do
+ActiveRecord::Schema[8.1].define(version: 2026_01_31_205555) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -286,6 +286,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_31_025114) do
     t.datetime "created_at", null: false
     t.integer "error_count", default: 0, null: false
     t.jsonb "error_metadata", default: {}
+    t.string "extraction_status", default: "pending"
+    t.boolean "garrylist_worthy"
+    t.text "generated_summary"
     t.string "in_reply_to_tweet_id"
     t.datetime "last_attempted_at"
     t.datetime "last_embedded_at"
@@ -294,6 +297,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_31_025114) do
     t.jsonb "metadata", default: {}
     t.bigint "organization_id"
     t.bigint "parent_content_source_id"
+    t.string "pdf_extraction_method"
+    t.bigint "pdf_hosted_file_id"
+    t.integer "pdf_page_count"
     t.bigint "publication_id"
     t.datetime "published_at"
     t.text "raw_content"
@@ -304,13 +310,16 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_31_025114) do
     t.integer "thread_position"
     t.string "title"
     t.datetime "updated_at", null: false
+    t.integer "word_count"
     t.index ["affinity_score"], name: "index_content_sources_on_affinity_score"
     t.index ["classified_at"], name: "index_content_sources_on_classified_at"
     t.index ["conversation_id"], name: "index_content_sources_on_conversation_id"
     t.index ["crawl_status", "error_count"], name: "index_content_sources_on_crawl_status_and_error_count"
     t.index ["crawl_status"], name: "index_content_sources_on_crawl_status"
+    t.index ["garrylist_worthy"], name: "index_content_sources_on_garrylist_worthy", where: "(garrylist_worthy = true)"
     t.index ["organization_id"], name: "index_content_sources_on_organization_id"
     t.index ["parent_content_source_id"], name: "index_content_sources_on_parent_content_source_id"
+    t.index ["pdf_hosted_file_id"], name: "index_content_sources_on_pdf_hosted_file_id"
     t.index ["publication_id", "created_at"], name: "index_content_sources_on_publication_id_and_created_at"
     t.index ["publication_id"], name: "index_content_sources_on_publication_id"
     t.index ["source_type"], name: "index_content_sources_on_source_type"
@@ -449,6 +458,19 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_31_025114) do
     t.index ["profile_embedding"], name: "index_organizations_on_profile_embedding", opclass: :vector_cosine_ops, using: :hnsw
     t.index ["region"], name: "index_organizations_on_region"
     t.index ["slug"], name: "index_organizations_on_slug", unique: true
+  end
+
+  create_table "pdf_hosted_files", force: :cascade do |t|
+    t.string "content_hash", null: false
+    t.datetime "created_at", null: false
+    t.integer "file_size"
+    t.integer "page_count"
+    t.string "s3_key", null: false
+    t.string "source_url", null: false
+    t.datetime "updated_at", null: false
+    t.index ["content_hash"], name: "index_pdf_hosted_files_on_content_hash", unique: true
+    t.index ["s3_key"], name: "index_pdf_hosted_files_on_s3_key", unique: true
+    t.index ["source_url"], name: "index_pdf_hosted_files_on_source_url"
   end
 
   create_table "people", force: :cascade do |t|
@@ -819,6 +841,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_31_025114) do
   add_foreign_key "content_media", "content_sources"
   add_foreign_key "content_sources", "content_sources", column: "parent_content_source_id"
   add_foreign_key "content_sources", "organizations"
+  add_foreign_key "content_sources", "pdf_hosted_files"
   add_foreign_key "content_sources", "publications"
   add_foreign_key "crawl_runs", "publications"
   add_foreign_key "districts", "jurisdictions"

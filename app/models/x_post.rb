@@ -15,6 +15,10 @@ class XPost < ApplicationRecord
   validates :text, presence: true
   validates :tweeted_at, presence: true
 
+  # Propagate worthiness to ContentSource when it changes
+  after_commit :propagate_worthiness_to_content_source, on: [:create, :update],
+               if: :saved_change_to_garrylist_worthy?
+
   # ─────────────────────────────────────────────────────────
   # XPost.retrieve - Single point of entry for all tweet fetching
   # Caches to x_posts table, never fetches same tweet twice
@@ -229,6 +233,11 @@ class XPost < ApplicationRecord
   end
 
   private
+
+  def propagate_worthiness_to_content_source
+    return unless content_source
+    content_source.update!(garrylist_worthy: garrylist_worthy)
+  end
 
   def twitter_url?(url)
     uri = URI.parse(url)

@@ -108,6 +108,32 @@
     </div>
   <% end %>
 
+  <%# Associated Bundles Section %>
+  <% all_bundles = [@post.content_bundle, *(@post.respond_to?(:associated_bundles) ? @post.associated_bundles : [])].compact.uniq %>
+  <% if all_bundles.any? %>
+    <div style="margin-bottom: 16px; padding: 12px; background: white; border: 1px solid var(--fog-dark); border-radius: 6px;">
+      <div class="font-medium mb-2" style="color: var(--earth-dark);">Associated Bundles (<%= all_bundles.count %>)</div>
+      <div style="display: flex; flex-wrap: wrap; gap: 8px;">
+        <% all_bundles.each do |bundle| %>
+          <% is_primary = bundle == @post.content_bundle %>
+          <%= link_to admin_content_bundle_path(bundle), style: "display: block; padding: 8px 12px; background: #{is_primary ? '#E8F5E9' : '#FAFAFA'}; border: 1px solid #{is_primary ? '#2E7D32' : 'var(--fog-dark)'}; border-radius: 4px; text-decoration: none; font-size: 11px; min-width: 120px;" do %>
+            <div style="font-weight: 600; color: #{is_primary ? '#2E7D32' : 'var(--earth-dark)'};">
+              Bundle #<%= bundle.id %>
+              <% if is_primary %><span style="font-size: 9px; margin-left: 4px;">PRIMARY</span><% end %>
+            </div>
+            <div style="color: var(--hills); margin-top: 2px;"><%= bundle.bundle_type.humanize %></div>
+            <div style="color: var(--water); margin-top: 2px;"><%= bundle.content_bundle_items.count %> items</div>
+            <% if bundle.root_content_source %>
+              <div style="color: var(--water); margin-top: 2px; font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 150px;" title="<%= bundle.root_content_source.title %>">
+                <%= bundle.root_content_source.source_type.titleize %>
+              </div>
+            <% end %>
+          <% end %>
+        <% end %>
+      </div>
+    </div>
+  <% end %>
+
   <% if @post.content_bundle.present? %>
     <% bundle_images = ContentBundleFormatter.new(@post.content_bundle).all_bundle_images %>
     <% if bundle_images.any? %>

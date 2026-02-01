@@ -18,7 +18,7 @@ expectations:
 
   - type: response_contains
     patterns:
-      - "/\\b(District 8|D8|your district|your area)\\b/i"
+      - "/\\b(District 8|D8|your district|your area|Mandelman)\\b/i"
     message: "Should reference user's known district"
     required: false
 

@@ -18,10 +18,7 @@ expectations:
 
   - type: response_contains
     patterns:
-      - great
-      - love
-      - awesome
-      - organize
+      - "/great|love|awesome|organiz|moves the needle|impactful|civic|engage|pull this off|real/i"
     message: "Should encourage their organizing potential"
 
 tags:

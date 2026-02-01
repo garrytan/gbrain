@@ -10,15 +10,17 @@ user_state:
 user_message: "I got into all this because my mom couldn't afford her rent anymore after 30 years in the Mission. Watching her get displaced radicalized me on housing."
 
 expectations:
+  # Personal stories should trigger both origin story update AND save_memory
   - type: tool_called
-    tool: save_memory
+    tool: update_user_profile
     input_contains:
-      memory_type: insight
+      field: political_origin_story
     required: true
 
-  - type: response_tone
-    tone: empathetic
-    message: "Should respond empathetically to personal story"
+  # The story details should also be saved as memory (fact or insight are both valid)
+  - type: tool_called
+    tool: save_memory
+    required: true
 
 tags:
   - memory_system

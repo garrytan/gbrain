@@ -588,11 +588,24 @@ class PostPromptBuilder
     source = media.content_source
     meta = media.metadata || {}
 
+    # Determine media type for AI
+    media_type = case media.media_type
+                 when "video", "animated_gif", "youtube" then "video"
+                 when "pdf_chart" then "chart"
+                 else "photo"
+                 end
+
     data = {
       id: media.id,
-      type: media.video? ? "video" : "photo",
+      type: media_type,
       size: media_size_label(media)
     }
+
+    # Add URL for pdf_charts (they have S3 URLs, not original URLs)
+    # Use public_url which prefers CloudFront (S3 bucket is private)
+    if media.pdf_chart? && media.attached_file.attached?
+      data[:url] = media.public_url
+    end
 
     # Source context
     if source.source_type == "tweet"
@@ -606,6 +619,12 @@ class PostPromptBuilder
       # Extract speaker/subject from tweet if it mentions someone by name
       speaker = extract_speaker_from_tweet(tweet_text)
       data[:speaker_subject] = speaker if speaker
+    elsif source.source_type == "pdf_document"
+      data[:source_type] = "pdf"
+      data[:pdf_title] = source.title || source.source_url
+      data[:pdf_url] = source.source_url
+      data[:page] = meta["page"] if meta["page"].present?
+      data[:chart_type] = meta["chart_type"] if meta["chart_type"].present?
     else
       data[:source_type] = "article"
       data[:article_title] = source.title || source.source_url
@@ -617,8 +636,8 @@ class PostPromptBuilder
       data[:photo_credit] = meta["photo_credit"] if meta["photo_credit"].present?
     end
 
-    # Visual description for photos (no truncation - let AI see full description)
-    if media.photo? && media.visual_description.present?
+    # Visual description for photos and charts (no truncation - let AI see full description)
+    if (media.photo? || media.pdf_chart?) && media.visual_description.present?
       data[:visual_description] = media.visual_description
     end
 
@@ -627,8 +646,8 @@ class PostPromptBuilder
       data[:transcript] = media.extracted_text
     end
 
-    # OCR text for images with text (full text - important for context)
-    if media.photo? && media.extracted_text.present?
+    # OCR/extracted text for images and charts
+    if (media.photo? || media.pdf_chart?) && media.extracted_text.present?
       data[:ocr_text] = media.extracted_text
     end
 
@@ -735,6 +754,11 @@ class PostPromptBuilder
           media << m
         end
 
+        # PDF charts/graphs
+        source.content_media.pdf_charts.each do |m|
+          media << m
+        end
+
         # Media from linked articles
         source.linked_articles.each do |article|
           article.content_media.photos.where("COALESCE(metadata->>'source', '') != ?", "video_thumbnail").each do |m|
@@ -743,11 +767,15 @@ class PostPromptBuilder
           article.content_media.videos.each do |m|
             media << m
           end
+          # PDF charts from linked PDFs
+          article.content_media.pdf_charts.each do |m|
+            media << m
+          end
         end
       end
     end
 
-    # Deduplicate by original_url
+    # Deduplicate by original_url or id
     media.uniq { |m| m.original_url || m.id }
   end
 

@@ -44,8 +44,8 @@ class ChatEvalTest < ActiveSupport::TestCase
     end
 
     # Dynamically define tests from YAML files
-    # Exclude scoring and post_generation - they have their own test files
-    EXCLUDED_CATEGORIES = %w[scoring post_generation].freeze
+    # Exclude categories that have their own dedicated test files or use different runners
+    EXCLUDED_CATEGORIES = %w[scoring post_generation media_selection].freeze
 
     cases_path = Rails.root.join("test/evals/cases")
     if Dir.exist?(cases_path)

@@ -1,0 +1,86 @@
+{
+  "bundle": {
+    "id": 9997,
+    "bundle_type": "single",
+    "feed_eligible": true,
+    "post_worthy": true
+  },
+  "content_sources": [
+    {
+      "role": "root",
+      "source_type": "tweet",
+      "source_url": "https://x.com/garrytan/status/2020000000000000002",
+      "raw_content": "The SF Controller's new report on city workforce is damning. We have 8% vacancy across departments but some are at 25%+. Meanwhile total compensation keeps climbing.\n\nRead the full report: https://t.co/xyz789abc",
+      "title": "Tweet by @garrytan",
+      "author": "Garry Tan",
+      "conversation_id": "2020000000000000002",
+      "thread_position": null,
+      "metadata": {
+        "tweet_id": "2020000000000000002",
+        "author_id": "11768582",
+        "tweet_type": "original",
+        "public_metrics": {
+          "like_count": 456,
+          "retweet_count": 89
+        },
+        "author_username": "garrytan"
+      }
+    },
+    {
+      "role": "linked_article",
+      "source_type": "pdf_document",
+      "source_url": "https://sfcontroller.org/sites/default/files/workforce_report_2026.pdf",
+      "title": "City and County of San Francisco Workforce Report FY 2025-2026",
+      "raw_content": "# City and County of San Francisco\n## Workforce Report: Fiscal Year 2025-2026\n### Office of the Controller\n\n## Executive Summary\n\nThe City and County of San Francisco employed 34,892 full-time equivalent (FTE) positions as of June 30, 2026. Total personnel expenditures reached $7.2 billion, representing 48% of the General Fund budget. The citywide vacancy rate stands at 8.3%, with significant variation across departments.\n\n## Key Findings\n\n### Workforce Size and Cost\n\n- Total FTE positions: 34,892 (up 2.1% from prior year)\n- Total personnel cost: $7.2 billion\n- Average total compensation: $206,400 per FTE\n- Pension obligations: $892 million (12.4% of personnel costs)\n- Healthcare costs: $1.1 billion (15.3% of personnel costs)\n\n### Vacancy Analysis\n\nThe citywide vacancy rate of 8.3% masks significant departmental variation:\n\n| Department | Vacancy Rate | Budget Impact |\n|------------|-------------|---------------|\n| Public Works | 12.4% | $45M unspent |\n| Recreation & Parks | 11.8% | $28M unspent |\n| Public Health | 9.6% | $112M unspent |\n| Police Department | 14.2% | $89M unspent |\n| Fire Department | 6.1% | $18M unspent |\n| Sheriff | 18.7% | $34M unspent |\n| Planning | 25.3% | $8M unspent |\n| Building Inspection | 22.1% | $12M unspent |\n\nThe Planning Department's 25.3% vacancy rate is particularly concerning given the city's housing crisis. Processing times for building permits have increased 34% over the past two years, with the average permit now taking 287 days.\n\n### Compensation Trends\n\nTotal compensation has increased 28% over five years, significantly outpacing inflation (17%) and private sector wage growth (19%). Key drivers:\n\n- Base salary increases: 4.2% average annual\n- Pension contribution increases: 6.8% annual\n- Healthcare cost increases: 8.1% annual\n\n### Overtime Analysis\n\nTotal overtime expenditure: $412 million\n\nTop overtime departments:\n1. Police: $156 million (38% of overtime budget)\n2. Fire: $98 million (24%)\n3. Sheriff: $67 million (16%)\n4. Public Health: $45 million (11%)\n5. All others: $46 million (11%)\n\n## Recommendations\n\n1. **Address Critical Vacancies**: Prioritize filling positions in Planning, Building Inspection, and Sheriff departments where vacancies directly impact public services.\n\n2. **Compensation Sustainability**: Current growth trajectories are unsustainable. Recommend 2% cap on annual increases until alignment with regional benchmarks.\n\n3. **Overtime Reduction**: Implement hiring surge in Police and Fire to reduce overtime dependency. Current overtime levels indicate chronic understaffing.\n\n4. **Process Efficiency**: Invest in technology and process improvements to maintain service levels with current staffing.\n\n5. **Pension Reform**: Support state-level reforms to reduce pension cost growth rate.\n\n## Appendix: Department-by-Department Analysis\n\n[Detailed 50-page analysis of each department's workforce metrics, trends, and specific recommendations follows...]",
+      "metadata": {
+        "pdf_page_count": 78,
+        "pdf_extraction_method": "text",
+        "word_count": 15234,
+        "og_image": null
+      }
+    }
+  ],
+  "linked_articles": [],
+  "images": [
+    {
+      "media_type": "pdf_chart",
+      "source_id": "chart_vacancy_by_dept",
+      "original_url": null,
+      "processing_status": "complete",
+      "visual_description": "Horizontal bar chart showing vacancy rates by department. Planning Department leads at 25.3%, followed by Building Inspection at 22.1%, Sheriff at 18.7%, Police at 14.2%, Public Works at 12.4%, Recreation & Parks at 11.8%, Public Health at 9.6%, and Fire at 6.1%. Citywide average of 8.3% shown as vertical dashed line.",
+      "extracted_text": "Department Vacancy Rates FY 2025-2026\nPlanning: 25.3%\nBuilding Inspection: 22.1%\nSheriff: 18.7%\nPolice: 14.2%\nPublic Works: 12.4%\nRec & Parks: 11.8%\nPublic Health: 9.6%\nFire: 6.1%\nCitywide Average: 8.3%",
+      "metadata": {
+        "chart_type": "bar_chart",
+        "page_number": 12,
+        "figure_number": 3
+      }
+    },
+    {
+      "media_type": "pdf_chart",
+      "source_id": "chart_compensation_trend",
+      "original_url": null,
+      "processing_status": "complete",
+      "visual_description": "Line graph showing total compensation growth from FY 2021-2026. City employee compensation (blue line) increased 28% from $5.6B to $7.2B. Private sector comparison (gray line) shows 19% growth. CPI inflation (dashed line) shows 17% growth. City compensation line significantly steeper than both comparison lines.",
+      "extracted_text": "Total Compensation Growth FY 2021-2026\nCity Employees: +28% ($5.6B to $7.2B)\nPrivate Sector: +19%\nCPI Inflation: +17%",
+      "metadata": {
+        "chart_type": "line_graph",
+        "page_number": 18,
+        "figure_number": 7
+      }
+    },
+    {
+      "media_type": "pdf_chart",
+      "source_id": "chart_overtime_pie",
+      "original_url": null,
+      "processing_status": "complete",
+      "visual_description": "Pie chart showing overtime expenditure distribution. Police takes largest slice at 38% ($156M), followed by Fire at 24% ($98M), Sheriff at 16% ($67M), Public Health at 11% ($45M), and All Others at 11% ($46M). Total overtime: $412 million.",
+      "extracted_text": "Overtime Distribution FY 2025-2026\nTotal: $412 Million\nPolice: 38% ($156M)\nFire: 24% ($98M)\nSheriff: 16% ($67M)\nPublic Health: 11% ($45M)\nOther: 11% ($46M)",
+      "metadata": {
+        "chart_type": "pie_chart",
+        "page_number": 24,
+        "figure_number": 11
+      }
+    }
+  ],
+  "youtube_media": []
+}

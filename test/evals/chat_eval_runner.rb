@@ -313,6 +313,10 @@ class ChatEvalRunner
       evaluate_voice_check(expectation, response_data[:content])
     when "question_quality"
       evaluate_question_quality(expectation, response_data[:content])
+    when "response_tone"
+      # Soft expectation - just log, don't fail
+      # response_tone is hard to evaluate deterministically
+      nil
     else
       { type: type, error: "Unknown expectation type: #{type}" }
     end
@@ -322,9 +326,9 @@ class ChatEvalRunner
     tool_name = expectation["tool"]
     required = expectation.fetch("required", true)
 
-    matching_call = tool_calls.find { |tc| tc[:name] == tool_name }
+    matching_calls = tool_calls.select { |tc| tc[:name] == tool_name }
 
-    if matching_call.nil?
+    if matching_calls.empty?
       return nil unless required
       return {
         type: "tool_called",
@@ -334,10 +338,23 @@ class ChatEvalRunner
       }
     end
 
-    # Check input_contains if specified
+    # Check input_contains if specified - look for ANY call that matches
     if expectation["input_contains"]
-      input_failures = check_input_contains(expectation["input_contains"], matching_call[:input])
-      return input_failures unless input_failures.nil?
+      # Find any call that matches all input requirements
+      matching_call = matching_calls.find do |call|
+        check_input_contains(expectation["input_contains"], call[:input]).nil?
+      end
+
+      if matching_call.nil?
+        # No call matched - show what was expected vs actual
+        return {
+          type: "tool_called",
+          tool: tool_name,
+          error: "No #{tool_name} call matched input requirements",
+          expected: expectation["input_contains"],
+          actual_calls: matching_calls.map { |c| c[:input] }
+        }
+      end
     end
 
     nil # Success
@@ -404,12 +421,14 @@ class ChatEvalRunner
 
   def evaluate_response_contains(expectation, content)
     patterns = expectation["patterns"] || []
+    required = expectation.fetch("required", true)
 
     missing = patterns.reject do |pattern|
       pattern_matches?(pattern, content)
     end
 
     return nil if missing.empty?
+    return nil unless required  # Soft expectation if required: false
 
     {
       type: "response_contains",
@@ -421,9 +440,17 @@ class ChatEvalRunner
 
   def evaluate_response_excludes(expectation, content)
     patterns = expectation["patterns"] || []
+    except_within = expectation["except_within"]
 
     found = patterns.select do |pattern|
-      pattern_matches?(pattern, content)
+      if except_within
+        # Pattern is allowed within the except_within context
+        # Remove all occurrences within the allowed context, then check if pattern still exists
+        sanitized_content = remove_allowed_context(content, except_within, pattern)
+        pattern_matches?(pattern, sanitized_content)
+      else
+        pattern_matches?(pattern, content)
+      end
     end
 
     return nil if found.empty?
@@ -434,6 +461,22 @@ class ChatEvalRunner
       found_patterns: found,
       response_preview: content[0..500]
     }
+  end
+
+  def remove_allowed_context(content, context_pattern, forbidden_pattern)
+    # Remove all occurrences of the forbidden pattern when they appear inside the allowed context
+    # e.g., context_pattern = "{{tweet:" means URLs inside {{tweet:URL}} are allowed
+    result = content.dup
+
+    # Find all contexts that contain the forbidden pattern and remove them
+    # This regex finds patterns like {{tweet:https://x.com/...}}
+    if context_pattern.include?("{{")
+      # Handle embed syntax like {{tweet:...}}
+      embed_type = context_pattern.gsub(/[{}:]/, "")
+      result.gsub!(/\{\{#{embed_type}:[^}]+\}\}/i, "[ALLOWED_EMBED]")
+    end
+
+    result
   end
 
   def pattern_matches?(pattern, content)

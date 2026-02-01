@@ -174,3 +174,67 @@ article_minimal:
   raw_content: "This is a minimal test article with only a URL."
   published_at: <%= 1.week.ago %>
   metadata: <%= {}.to_json %>
+
+# ─────────────────────────────────────────────────────────
+# All ContentSource Types - for integration testing
+# ─────────────────────────────────────────────────────────
+
+# PDF Document type
+housing_policy_pdf:
+  source_url: "https://sfplanning.org/reports/housing-element-2024.pdf"
+  source_type: pdf_document
+  title: "San Francisco Housing Element 2024"
+  author: "SF Planning Department"
+  raw_content: "The San Francisco Housing Element outlines the city's plan to add 82,000 new housing units by 2031. Key strategies include streamlining approvals, increasing density near transit, and reforming zoning laws. This document represents the most aggressive housing production plan in the city's history."
+  published_at: <%= 1.week.ago %>
+  crawl_status: complete
+  garrylist_worthy: true
+  metadata: <%= { page_count: 150, file_size: "5.2MB" }.to_json %>
+
+# YouTube Video type
+housing_debate_video:
+  source_url: "https://www.youtube.com/watch?v=sf_housing_123"
+  source_type: youtube_video
+  title: "SF Board of Supervisors Housing Debate"
+  author: "SFGovTV"
+  raw_content: "Transcript: The Board of Supervisors debated the housing bond measure today. Supervisor Preston argued against market-rate development while Supervisor Dorsey pushed for more streamlined approvals. The debate highlights the ongoing tension between progressive and moderate factions on housing policy."
+  published_at: <%= 2.weeks.ago %>
+  crawl_status: complete
+  garrylist_worthy: true
+  metadata: <%= { video_id: "sf_housing_123", duration: "45:32", channel: "SFGovTV" }.to_json %>
+
+# Blog Post type (our own posts)
+garryslist_housing_post:
+  source_url: "https://garryslist.org/posts/why-housing-matters"
+  source_type: blog_post
+  title: "Why Housing Matters for San Francisco's Future"
+  author: "Garry's List"
+  raw_content: "Housing affordability is the defining issue of San Francisco politics. The median home price exceeds $1.5 million, making homeownership impossible for most residents. We endorse candidates who support building more housing at all income levels."
+  published_at: <%= 3.days.ago %>
+  crawl_status: complete
+  garrylist_worthy: true
+  metadata: <%= { post_id: 999, slug: "why-housing-matters" }.to_json %>
+
+# Tweet type (for completeness in type testing)
+worthy_tweet_for_chunking:
+  source_url: "https://x.com/testuser/status/chunking_test_001"
+  source_type: tweet
+  title: "Tweet by @testuser"
+  author: "Test User"
+  raw_content: "San Francisco approved 2,000 new housing units this month, the highest monthly total in 5 years. This is what happens when you streamline the approval process and actually let builders build."
+  published_at: <%= 1.day.ago %>
+  crawl_status: complete
+  garrylist_worthy: true
+  metadata: <%= { tweet_id: "chunking_test_001", author_username: "testuser" }.to_json %>
+
+# Article type (for completeness in type testing)
+worthy_article_for_chunking:
+  source_url: "https://sfchronicle.com/politics/housing-victory"
+  source_type: article
+  title: "SF Passes Landmark Housing Legislation"
+  author: "SF Chronicle"
+  raw_content: "San Francisco supervisors voted 8-3 to approve sweeping housing reforms. The legislation eliminates parking minimums citywide, allows fourplexes in all residential zones, and cuts approval times by 60%. Housing advocates hailed the vote as a turning point in the city's affordability crisis."
+  published_at: <%= 2.days.ago %>
+  crawl_status: complete
+  garrylist_worthy: true
+  metadata: <%= {}.to_json %>

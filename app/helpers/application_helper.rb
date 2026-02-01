@@ -62,6 +62,8 @@ module ApplicationHelper
   # Converts {{tweet:URL}} or {{tweet:URL|compact}} to Twitter/X embed blockquotes
   # Converts {{media:ID}} to inline images or videos
   # Converts {{excerpt:ID|text}} to styled cutout blocks
+  # Converts {{youtube:URL}} or {{youtube:VIDEO_ID}} to YouTube embeds
+  # Converts {{pdf:URL}} to PDF cards
   def markdown_with_embeds(text, post: nil, bundle: nil)
     return "" if text.blank?
 
@@ -84,6 +86,20 @@ module ApplicationHelper
     protected = protected.gsub(/\{\{excerpt:(\d+)\|([^}]+)\}\}/) do |_match|
       excerpt_entries << { article_id: $1.to_i, text: $2 }
       "EXCERPT_EMBED_PLACEHOLDER_#{excerpt_entries.length - 1}"
+    end
+
+    # Extract YouTube placeholders - supports URL or video ID
+    youtube_entries = []
+    protected = protected.gsub(/\{\{youtube:([^}|]+)(?:\|([^}]+))?\}\}/) do |_match|
+      youtube_entries << { url_or_id: $1.strip, caption: $2 }
+      "YOUTUBE_EMBED_PLACEHOLDER_#{youtube_entries.length - 1}"
+    end
+
+    # Extract PDF placeholders
+    pdf_entries = []
+    protected = protected.gsub(/\{\{pdf:(https?:\/\/[^}|]+)(?:\|([^}]+))?\}\}/) do |_match|
+      pdf_entries << { url: $1.strip, caption: $2 }
+      "PDF_EMBED_PLACEHOLDER_#{pdf_entries.length - 1}"
     end
 
     html = markdown(protected)
@@ -116,8 +132,174 @@ module ApplicationHelper
       html = html.gsub(placeholder, embed_html)
     end
 
+    # Replace YouTube placeholders
+    youtube_entries.each_with_index do |entry, idx|
+      video_id = extract_youtube_video_id(entry[:url_or_id])
+      if video_id
+        youtube_content = find_youtube_content(video_id, bundle: bundle)
+        embed_html = if youtube_content
+          if youtube_content[:type] == :content_source
+            render_youtube_from_source(youtube_content[:record], caption: entry[:caption])
+          else
+            InlineMediaRenderer.render(youtube_content[:record], caption: entry[:caption])
+          end
+        else
+          # Fallback: render YouTube embed directly without stored metadata
+          render_youtube_fallback(video_id, caption: entry[:caption])
+        end
+        placeholder = "YOUTUBE_EMBED_PLACEHOLDER_#{idx}"
+        html = html.gsub(/<p>\s*#{placeholder}\s*<\/p>/, embed_html)
+        html = html.gsub(placeholder, embed_html)
+      end
+    end
+
+    # Replace PDF placeholders
+    pdf_entries.each_with_index do |entry, idx|
+      embed_html = render_pdf_card(entry[:url], caption: entry[:caption])
+      placeholder = "PDF_EMBED_PLACEHOLDER_#{idx}"
+      html = html.gsub(/<p>\s*#{placeholder}\s*<\/p>/, embed_html)
+      html = html.gsub(placeholder, embed_html)
+    end
+
     @needs_twitter_widgets = tweet_entries.any?
     html.html_safe
+  end
+
+  # Extract video ID from URL or return as-is if already an ID
+  def extract_youtube_video_id(url_or_id)
+    return nil if url_or_id.blank?
+
+    # If it looks like a URL, extract the ID
+    if url_or_id.include?("youtube") || url_or_id.include?("youtu.be")
+      YoutubeUrlDetector.extract_video_id(url_or_id)
+    elsif url_or_id.match?(/\A[a-zA-Z0-9_-]{11}\z/)
+      # It's already a video ID
+      url_or_id
+    else
+      nil
+    end
+  end
+
+  # Find YouTube content by video ID - returns ContentSource (new) or ContentMedia (old)
+  # Returns a hash with :type and :record for unified handling
+  def find_youtube_content(video_id, bundle: nil)
+    return nil if video_id.blank?
+
+    # Try ContentSource.youtube_video first (new data model)
+    if bundle
+      youtube_source = bundle.content_bundle_items
+        .joins(:content_source)
+        .where("content_sources.source_type = ? AND content_sources.metadata->>'video_id' = ?", "youtube_video", video_id)
+        .first&.content_source
+
+      return { type: :content_source, record: youtube_source } if youtube_source
+    end
+
+    youtube_source = ContentSource.youtube_videos.find_by("metadata->>'video_id' = ?", video_id)
+    return { type: :content_source, record: youtube_source } if youtube_source
+
+    # Fall back to ContentMedia.youtube (old data model)
+    if bundle
+      media = bundle.content_bundle_items
+        .joins(:content_source)
+        .joins("JOIN content_media ON content_media.content_source_id = content_sources.id")
+        .where("content_media.media_type = ? AND content_media.source_id = ?", "youtube", video_id)
+        .select("content_media.*")
+        .first
+
+      return { type: :content_media, record: ContentMedia.find(media.id) } if media
+    end
+
+    media = ContentMedia.youtube.find_by(source_id: video_id)
+    return { type: :content_media, record: media } if media
+
+    nil
+  end
+
+  # Legacy method for backwards compatibility
+  def find_youtube_media(video_id, bundle: nil)
+    result = find_youtube_content(video_id, bundle: bundle)
+    return nil unless result
+
+    # Return ContentMedia for InlineMediaRenderer compatibility
+    result[:type] == :content_media ? result[:record] : nil
+  end
+
+  # Render YouTube embed from ContentSource (new data model)
+  def render_youtube_from_source(source, caption: nil)
+    return "" unless source&.youtube?
+
+    video_id = source.youtube_video_id
+    return "" unless video_id.present?
+
+    title = source.title || "YouTube Video"
+    youtube_url = source.source_url || "https://www.youtube.com/watch?v=#{video_id}"
+
+    # Build caption HTML
+    caption_html = if caption.present?
+      escaped_caption = ERB::Util.html_escape(caption)
+      %(<figcaption class="text-sm mt-2"><span class="italic text-gray-600">#{escaped_caption}</span> <span class="text-gray-300 mx-2">·</span> <span class="text-gray-400">Source: <a href="#{ERB::Util.html_escape(youtube_url)}" target="_blank" rel="noopener" class="hover:underline">youtube.com</a></span></figcaption>)
+    else
+      escaped_title = ERB::Util.html_escape(title)
+      %(<figcaption class="text-sm mt-2"><span class="text-gray-600">#{escaped_title}</span> <span class="text-gray-300 mx-2">·</span> <span class="text-gray-400">Source: <a href="#{ERB::Util.html_escape(youtube_url)}" target="_blank" rel="noopener" class="hover:underline">youtube.com</a></span></figcaption>)
+    end
+
+    <<~HTML
+      <figure class="my-6">
+        <div class="relative w-full" style="padding-bottom: 56.25%;">
+          <iframe
+            class="absolute top-0 left-0 w-full h-full rounded-lg"
+            src="https://www.youtube.com/embed/#{ERB::Util.html_escape(video_id)}"
+            title="#{ERB::Util.html_escape(title)}"
+            frameborder="0"
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+            allowfullscreen
+          ></iframe>
+        </div>
+        #{caption_html}
+      </figure>
+    HTML
+  end
+
+  # Fallback YouTube render when no ContentMedia exists
+  def render_youtube_fallback(video_id, caption: nil)
+    return "" if video_id.blank?
+
+    url = "https://www.youtube.com/watch?v=#{video_id}"
+    caption_html = ""
+    if caption.present?
+      escaped_caption = ERB::Util.html_escape(caption)
+      caption_html = %(<figcaption class="text-sm mt-2"><span class="italic text-gray-600">#{escaped_caption}</span></figcaption>)
+    end
+
+    <<~HTML
+      <figure class="my-6">
+        <div class="relative w-full" style="padding-bottom: 56.25%;">
+          <iframe
+            class="absolute top-0 left-0 w-full h-full rounded-lg"
+            src="https://www.youtube.com/embed/#{ERB::Util.html_escape(video_id)}"
+            title="YouTube Video"
+            frameborder="0"
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+            allowfullscreen
+          ></iframe>
+        </div>
+        #{caption_html}
+      </figure>
+    HTML
+  end
+
+  # Render a PDF card from URL
+  def render_pdf_card(url, caption: nil)
+    return "" if url.blank?
+
+    # Try to find ContentSource for this PDF
+    source = ContentSource.find_by(source_url: url)
+    if source
+      PdfCardRenderer.render(source)
+    else
+      PdfCardRenderer.render_from_url(url)
+    end
   end
 
   # Delegations to extracted services
@@ -202,6 +384,20 @@ module ApplicationHelper
       "CARD_EMBED_PLACEHOLDER_#{card_urls.length - 1}"
     end
 
+    # Extract YouTube placeholders
+    youtube_entries = []
+    protected = protected.gsub(/\{\{youtube:([^}|]+)(?:\|([^}]+))?\}\}/) do |_match|
+      youtube_entries << { url_or_id: $1.strip, caption: $2 }
+      "YOUTUBE_CHAT_PLACEHOLDER_#{youtube_entries.length - 1}"
+    end
+
+    # Extract PDF placeholders
+    pdf_entries = []
+    protected = protected.gsub(/\{\{pdf:(https?:\/\/[^}|]+)(?:\|([^}]+))?\}\}/) do |_match|
+      pdf_entries << { url: $1.strip, caption: $2 }
+      "PDF_CHAT_PLACEHOLDER_#{pdf_entries.length - 1}"
+    end
+
     # Process citations
     @citation_formatter = CitationFormatter.new
     html = @citation_formatter.format(protected, sources)
@@ -222,6 +418,30 @@ module ApplicationHelper
       placeholder = "CARD_EMBED_PLACEHOLDER_#{idx}"
       html = html.gsub(/<p>\s*#{placeholder}\s*<\/p>/, card_html)
       html = html.gsub(placeholder, card_html)
+    end
+
+    # Replace YouTube placeholders
+    youtube_entries.each_with_index do |entry, idx|
+      video_id = extract_youtube_video_id(entry[:url_or_id])
+      if video_id
+        youtube_content = find_youtube_content(video_id)
+        embed_html = if youtube_content&.dig(:type) == :content_source
+          render_youtube_from_source(youtube_content[:record], caption: entry[:caption])
+        else
+          render_youtube_fallback(video_id, caption: entry[:caption])
+        end
+        placeholder = "YOUTUBE_CHAT_PLACEHOLDER_#{idx}"
+        html = html.gsub(/<p>\s*#{placeholder}\s*<\/p>/, embed_html)
+        html = html.gsub(placeholder, embed_html)
+      end
+    end
+
+    # Replace PDF placeholders
+    pdf_entries.each_with_index do |entry, idx|
+      embed_html = render_pdf_card(entry[:url], caption: entry[:caption])
+      placeholder = "PDF_CHAT_PLACEHOLDER_#{idx}"
+      html = html.gsub(/<p>\s*#{placeholder}\s*<\/p>/, embed_html)
+      html = html.gsub(placeholder, embed_html)
     end
 
     @needs_twitter_widgets = tweet_urls.any?
@@ -265,5 +485,27 @@ module ApplicationHelper
 
   def used_citations(sources)
     @citation_formatter&.used_citations(sources) || []
+  end
+
+  # Delegations to PdfCardRenderer
+  def render_pdf_document_card(source)
+    PdfCardRenderer.render(source)
+  end
+
+  def render_pdf_fallback_card(url)
+    PdfCardRenderer.render_from_url(url)
+  end
+
+  # Delegations to YouTubeUrlDetector
+  def youtube_video_id(url)
+    YoutubeUrlDetector.extract_video_id(url)
+  end
+
+  def youtube_embed_url(video_id)
+    YoutubeUrlDetector.embed_url(video_id)
+  end
+
+  def youtube_thumbnail_url(video_id, quality: :hqdefault)
+    YoutubeUrlDetector.thumbnail_url(video_id, quality: quality)
   end
 end

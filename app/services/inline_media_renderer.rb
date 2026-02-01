@@ -2,7 +2,7 @@
 # Used by ApplicationHelper#render_inline_media_embed
 class InlineMediaRenderer
   class << self
-    # Render an inline media embed (image or video)
+    # Render an inline media embed (image, video, or YouTube)
     def render(media, caption: nil)
       source_url = media.content_source&.source_url
       source_domain = begin
@@ -21,7 +21,9 @@ class InlineMediaRenderer
         source_domain: source_domain
       )
 
-      if media.video?
+      if media.youtube?
+        render_youtube(media, caption_html)
+      elsif media.video?
         render_video(media, caption_html)
       else
         render_image(media, caption_html)
@@ -55,6 +57,39 @@ class InlineMediaRenderer
       # Join with separator
       content = parts.join(%(<span class="text-gray-300 mx-2">·</span>))
       %(<figcaption class="text-sm mt-2">#{content}</figcaption>)
+    end
+
+    # Render a YouTube embed with iframe
+    def render_youtube(media, caption_html)
+      video_id = media.source_id
+      return "" unless video_id.present?
+
+      # Get video metadata
+      meta = media.metadata || {}
+      title = meta["title"] || "YouTube Video"
+
+      # Build a custom caption with video info if no caption provided
+      if caption_html.blank? && (title.present? || media.original_url.present?)
+        escaped_title = ERB::Util.html_escape(title)
+        youtube_url = media.original_url || "https://www.youtube.com/watch?v=#{video_id}"
+        caption_html = %(<figcaption class="text-sm mt-2"><span class="text-gray-600">#{escaped_title}</span> <span class="text-gray-300 mx-2">·</span> <span class="text-gray-400">Source: <a href="#{ERB::Util.html_escape(youtube_url)}" target="_blank" rel="noopener" class="hover:underline">youtube.com</a></span></figcaption>)
+      end
+
+      <<~HTML
+        <figure class="my-6">
+          <div class="relative w-full" style="padding-bottom: 56.25%;">
+            <iframe
+              class="absolute top-0 left-0 w-full h-full rounded-lg"
+              src="https://www.youtube.com/embed/#{ERB::Util.html_escape(video_id)}"
+              title="#{ERB::Util.html_escape(title)}"
+              frameborder="0"
+              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+              allowfullscreen
+            ></iframe>
+          </div>
+          #{caption_html}
+        </figure>
+      HTML
     end
 
     # Render an inline video embed with HTML5 video tag

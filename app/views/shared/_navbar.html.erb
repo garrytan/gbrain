@@ -24,13 +24,13 @@
           <% end %>
           <% if show_flash_bubble && !content_for?(:suppress_flash) %>
             <% if flash[:alert] || flash[:notice] %>
-              <%# Speech bubble coming from the logo %>
-              <div class="absolute left-4 top-full mt-2 z-50 animate-bounce-in max-w-[calc(100vw-2rem)]" data-controller="dismissable">
+              <%# Speech bubble - full width on mobile, speech bubble on desktop %>
+              <div class="fixed sm:absolute left-0 sm:left-4 right-0 sm:right-auto top-[60px] sm:top-full sm:mt-2 z-50 animate-bounce-in px-4 sm:px-0" data-controller="dismissable">
                 <div class="relative bg-bridge text-white rounded-xl px-5 py-3 shadow-lg sm:whitespace-nowrap flex items-center gap-3">
-                  <%# Triangle pointer pointing up toward logo %>
-                  <div class="absolute -top-[10px] left-8 w-0 h-0 border-l-[10px] border-r-[10px] border-b-[10px] border-transparent border-b-bridge"></div>
-                  <p class="text-base font-semibold"><%= flash[:alert] || flash[:notice] %></p>
-                  <button type="button" data-action="click->dismissable#dismiss" class="ml-2 hover:bg-white/20 rounded-full p-1 transition-colors">
+                  <%# Triangle pointer pointing up toward logo (hidden on mobile) %>
+                  <div class="hidden sm:block absolute -top-[10px] left-8 w-0 h-0 border-l-[10px] border-r-[10px] border-b-[10px] border-transparent border-b-bridge"></div>
+                  <p class="text-base font-semibold flex-1"><%= flash[:alert] || flash[:notice] %></p>
+                  <button type="button" data-action="click->dismissable#dismiss" class="ml-2 hover:bg-white/20 rounded-full p-1 transition-colors flex-shrink-0">
                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
                     </svg>
