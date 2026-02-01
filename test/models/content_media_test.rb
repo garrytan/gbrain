@@ -481,6 +481,45 @@ class ContentMediaTest < ActiveSupport::TestCase
     assert_not media.needs_resize_for_ocr?, "Should not resize normal-sized images"
   end
 
+  # ─────────────────────────────────────────────────────────
+  # Image Format Detection
+  # ─────────────────────────────────────────────────────────
+
+  test "detect_image_format identifies JPEG from magic bytes" do
+    media = ContentMedia.new(media_type: :photo)
+    jpeg_data = "\xFF\xD8\xFF\xE0test data".b
+    assert_equal "image/jpeg", media.detect_image_format(jpeg_data)
+  end
+
+  test "detect_image_format identifies PNG from magic bytes" do
+    media = ContentMedia.new(media_type: :photo)
+    png_data = "\x89PNG\r\n\x1A\ntest data".b
+    assert_equal "image/png", media.detect_image_format(png_data)
+  end
+
+  test "detect_image_format identifies GIF from magic bytes" do
+    media = ContentMedia.new(media_type: :photo)
+    gif_data = "GIF89atest data".b
+    assert_equal "image/gif", media.detect_image_format(gif_data)
+  end
+
+  test "detect_image_format identifies WebP from magic bytes" do
+    media = ContentMedia.new(media_type: :photo)
+    webp_data = "RIFF\x00\x00\x00\x00WEBPtest".b
+    assert_equal "image/webp", media.detect_image_format(webp_data)
+  end
+
+  test "detect_image_format returns nil for unknown format" do
+    media = ContentMedia.new(media_type: :photo)
+    assert_nil media.detect_image_format("random data")
+  end
+
+  test "detect_image_format returns nil for nil or short data" do
+    media = ContentMedia.new(media_type: :photo)
+    assert_nil media.detect_image_format(nil)
+    assert_nil media.detect_image_format("short")
+  end
+
   test "variant_url returns nil for non-photos" do
     media = ContentMedia.new(media_type: :video)
     assert_nil media.variant_url(:large)

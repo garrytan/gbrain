@@ -292,12 +292,43 @@ class ContentMedia < ApplicationRecord
     return nil unless (photo? || pdf_chart?) && attached_file.attached?
 
     if needs_resize_for_ocr?
-      # Use the :ocr variant (2000px max)
+      # Use the :ocr variant (1500px max)
       variant = attached_file.variant(:ocr).processed
-      [variant.download, "image/jpeg"]
+      data = variant.download
+      [data, detect_image_format(data)]
     else
-      [attached_file.download, attached_file.content_type || "image/jpeg"]
+      data = attached_file.download
+      [data, detect_image_format(data) || attached_file.content_type || "image/jpeg"]
     end
+  end
+
+  # Detect image format from magic bytes
+  def detect_image_format(data)
+    return nil if data.nil? || data.length < 8
+
+    bytes = data[0, 8].bytes
+
+    # JPEG: FF D8 FF
+    if bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF
+      return "image/jpeg"
+    end
+
+    # PNG: 89 50 4E 47 0D 0A 1A 0A
+    if bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47
+      return "image/png"
+    end
+
+    # GIF: GIF87a or GIF89a
+    if data[0, 3] == "GIF"
+      return "image/gif"
+    end
+
+    # WebP: RIFF....WEBP
+    if data[0, 4] == "RIFF" && data[8, 4] == "WEBP"
+      return "image/webp"
+    end
+
+    nil
   end
 
   # ─────────────────────────────────────────────────────────
