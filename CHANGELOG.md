@@ -4,6 +4,13 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.13.4.13] - 2026-01-31
+
+### Fixed
+- **OG image type mismatch**: Removed hardcoded `og:image:type=image/png` from post show page since uploaded featured images are JPEG. The type hint was causing potential issues with social media crawlers.
+
+---
+
 ## [0.13.4.12] - 2026-01-31
 
 ### Fixed
