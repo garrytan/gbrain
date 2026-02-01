@@ -482,42 +482,29 @@ class ContentMediaTest < ActiveSupport::TestCase
   end
 
   # ─────────────────────────────────────────────────────────
-  # Image Format Detection
+  # Image Format Detection (via ImageFormatDetector)
   # ─────────────────────────────────────────────────────────
+  # Note: The actual magic bytes detection is tested in ImageFormatDetectorTest.
+  # These tests verify ContentMedia integrates correctly with ImageFormatDetector.
 
-  test "detect_image_format identifies JPEG from magic bytes" do
-    media = ContentMedia.new(media_type: :photo)
-    jpeg_data = "\xFF\xD8\xFF\xE0test data".b
-    assert_equal "image/jpeg", media.detect_image_format(jpeg_data)
-  end
+  test "image_data_for_ocr uses ImageFormatDetector to identify format" do
+    # Create media with attached file
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/test.jpg"
+    )
 
-  test "detect_image_format identifies PNG from magic bytes" do
-    media = ContentMedia.new(media_type: :photo)
-    png_data = "\x89PNG\r\n\x1A\ntest data".b
-    assert_equal "image/png", media.detect_image_format(png_data)
-  end
+    # Attach a test JPEG file
+    jpeg_path = Rails.root.join("test/fixtures/files/test_image.jpg")
+    if File.exist?(jpeg_path)
+      media.file.attach(io: File.open(jpeg_path), filename: "test.jpg", content_type: "image/jpeg")
 
-  test "detect_image_format identifies GIF from magic bytes" do
-    media = ContentMedia.new(media_type: :photo)
-    gif_data = "GIF89atest data".b
-    assert_equal "image/gif", media.detect_image_format(gif_data)
-  end
-
-  test "detect_image_format identifies WebP from magic bytes" do
-    media = ContentMedia.new(media_type: :photo)
-    webp_data = "RIFF\x00\x00\x00\x00WEBPtest".b
-    assert_equal "image/webp", media.detect_image_format(webp_data)
-  end
-
-  test "detect_image_format returns nil for unknown format" do
-    media = ContentMedia.new(media_type: :photo)
-    assert_nil media.detect_image_format("random data")
-  end
-
-  test "detect_image_format returns nil for nil or short data" do
-    media = ContentMedia.new(media_type: :photo)
-    assert_nil media.detect_image_format(nil)
-    assert_nil media.detect_image_format("short")
+      data, content_type = media.image_data_for_ocr
+      assert data.present?
+      assert_equal "image/jpeg", content_type
+    end
   end
 
   test "variant_url returns nil for non-photos" do

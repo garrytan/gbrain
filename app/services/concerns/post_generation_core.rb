@@ -317,20 +317,23 @@ module PostGenerationCore
 
     # Try to get image data - prefer S3 (reliable), fall back to original URL
     if source_image.file&.attached?
+      image_data = source_image.file.download
+      content_type = ImageFormatDetector.detect(image_data) || source_image.file.content_type
       post.featured_image.attach(
-        io: StringIO.new(source_image.file.download),
+        io: StringIO.new(image_data),
         filename: source_image.file.filename.to_s,
-        content_type: source_image.file.content_type
+        content_type: content_type
       )
       log_info "Attached featured image from S3: #{source_image.file.filename} (media ID #{media_id})"
     elsif source_image.original_url.present?
       require "open-uri"
       image_data = URI.open(source_image.original_url).read
       filename = File.basename(URI.parse(source_image.original_url).path)
+      content_type = ImageFormatDetector.detect(image_data) || "image/jpeg"
       post.featured_image.attach(
         io: StringIO.new(image_data),
         filename: filename,
-        content_type: "image/jpeg"
+        content_type: content_type
       )
       log_info "Attached featured image from URL: #{filename} (media ID #{media_id})"
     else

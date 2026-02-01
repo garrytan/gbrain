@@ -225,19 +225,7 @@ class PdfExtractionService
   end
 
   def detect_image_type(data)
-    # Check magic bytes for common image formats
-    case data[0, 8].bytes
-    when ->(b) { b[0..2] == [0xFF, 0xD8, 0xFF] }
-      "image/jpeg"
-    when ->(b) { b[0..7] == [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] }
-      "image/png"
-    when ->(b) { b[0..5] == [0x47, 0x49, 0x46, 0x38, 0x39, 0x61] || b[0..5] == [0x47, 0x49, 0x46, 0x38, 0x37, 0x61] }
-      "image/gif"
-    when ->(b) { b[0..3] == [0x52, 0x49, 0x46, 0x46] && data[8..11] == "WEBP" }
-      "image/webp"
-    else
-      "image/png"  # Default to PNG
-    end
+    ImageFormatDetector.detect(data) || "image/png"  # Default to PNG for PDFs
   end
 
   def build_visual_description(img)

@@ -131,8 +131,8 @@ class PdfExtractionServiceTest < ActiveSupport::TestCase
   end
 
   test "detect_image_type identifies JPEG" do
-    # JPEG magic bytes (FFD8FF)
-    jpeg_data = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46].pack("C*")
+    # JPEG magic bytes (FFD8FF) - needs at least 12 bytes for ImageFormatDetector
+    jpeg_data = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01].pack("C*")
 
     service = PdfExtractionService.new(@content_source, verbose: false)
     assert_equal "image/jpeg", service.send(:detect_image_type, jpeg_data)

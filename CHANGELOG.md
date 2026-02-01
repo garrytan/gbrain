@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.13.4.16] - 2026-02-01
+
+### Fixed
+- **Featured image content type detection**: Featured images now detect actual format from magic bytes instead of trusting stored content-type, fixing "invalid content type" validation errors during post reingest.
+
+### Refactored
+- **Consolidated ImageFormatDetector**: Created shared `ImageFormatDetector` module for magic bytes detection, replacing duplicate implementations in `ContentMedia`, `PostGenerationCore`, and `PdfExtractionService`. Includes comprehensive test suite.
+
+---
+
 ## [0.13.4.15] - 2026-02-01
 
 ### Fixed
