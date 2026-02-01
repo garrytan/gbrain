@@ -4,6 +4,13 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.13.4.10] - 2026-01-31
+
+### Changed
+- **EmbeddingService backup key fallback**: Now tries primary key with 3 retries (exponential backoff), then automatically switches to backup key (`openai.api_key_backup` or `OPENAI_API_KEY_BACKUP` env var) with another 3 retries. Provides 6 total attempts across two API keys for better resilience against rate limits.
+
+---
+
 ## [0.13.4.9] - 2026-01-31
 
 ### Fixed
