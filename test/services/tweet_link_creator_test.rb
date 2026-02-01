@@ -69,4 +69,27 @@ class TweetLinkCreatorTest < ActiveSupport::TestCase
 
   # Note: create() tests that require AffinityScoreAgent are integration tests
   # and should run with PROMPT_EVAL=1 or similar flag to make real API calls
+
+  test "create handles race condition when link already exists" do
+    linked_article = content_sources(:news_article)
+
+    # Stub sentiment analysis
+    AffinityScoreAgent.stubs(:analyze_tweet_sentiment).returns({
+      sentiment: :positive,
+      commentary: "Test",
+      confidence: 0.9
+    })
+
+    # Pre-create the link to simulate race condition
+    existing = TweetLink.create!(
+      tweet: @tweet,
+      linked_content: linked_article,
+      x_account: @x_account,
+      sentiment: :neutral
+    )
+
+    # Should return existing link instead of raising
+    result = @creator.create(@tweet, linked_article)
+    assert_equal existing.id, result.id
+  end
 end

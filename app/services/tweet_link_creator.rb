@@ -32,7 +32,7 @@ class TweetLinkCreator
       username: x_account.username
     )
 
-    TweetLink.create!(
+    link = TweetLink.create!(
       tweet: tweet_source,
       linked_content: linked_source,
       x_account: x_account,
@@ -45,5 +45,10 @@ class TweetLinkCreator
     if linked_source.affinity_score.present?
       AffinityScoreAgent.new(linked_source).score!
     end
+
+    link
+  rescue ActiveRecord::RecordNotUnique, ActiveRecord::RecordInvalid => e
+    # Race condition - another process created the link, return existing
+    TweetLink.find_by!(linked_content: linked_source, x_account: x_account)
   end
 end
