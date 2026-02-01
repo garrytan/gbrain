@@ -414,10 +414,71 @@ class ContentMediaTest < ActiveSupport::TestCase
     assert_not_nil attachment_reflection, "ContentMedia should have file attachment"
   end
 
-  test "needs_resize_for_ocr? returns false for photos under 5MB" do
+  test "needs_resize_for_ocr? returns false for photos under 5MB with small dimensions" do
     media = ContentMedia.new(media_type: :photo)
     # Without an attachment, should return false
     assert_not media.needs_resize_for_ocr?
+  end
+
+  test "needs_resize_for_ocr? returns true for images exceeding 8000px width" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/large.jpg"
+    )
+
+    # Attach a small file but mock large dimensions
+    media.file.attach(
+      io: StringIO.new("test"),
+      filename: "test.jpg",
+      content_type: "image/jpeg"
+    )
+
+    # Mock blob metadata with oversized width
+    media.file.blob.update!(metadata: { "width" => 9000, "height" => 1000, "analyzed" => true })
+
+    assert media.needs_resize_for_ocr?, "Should resize when width > 8000px"
+  end
+
+  test "needs_resize_for_ocr? returns true for images exceeding 8000px height" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/tall.jpg"
+    )
+
+    media.file.attach(
+      io: StringIO.new("test"),
+      filename: "test.jpg",
+      content_type: "image/jpeg"
+    )
+
+    # Mock blob metadata with oversized height
+    media.file.blob.update!(metadata: { "width" => 1000, "height" => 10000, "analyzed" => true })
+
+    assert media.needs_resize_for_ocr?, "Should resize when height > 8000px"
+  end
+
+  test "needs_resize_for_ocr? returns false for images under dimension and size limits" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/normal.jpg"
+    )
+
+    media.file.attach(
+      io: StringIO.new("test"),
+      filename: "test.jpg",
+      content_type: "image/jpeg"
+    )
+
+    # Mock reasonable dimensions
+    media.file.blob.update!(metadata: { "width" => 1920, "height" => 1080, "analyzed" => true })
+
+    assert_not media.needs_resize_for_ocr?, "Should not resize normal-sized images"
   end
 
   test "variant_url returns nil for non-photos" do

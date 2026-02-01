@@ -32,6 +32,7 @@ class ContentMedia < ApplicationRecord
 
   # Size threshold for resizing before OCR (Claude API limit)
   MAX_OCR_FILE_SIZE = 5.megabytes
+  MAX_OCR_DIMENSION = 8000  # Claude Vision max dimension in pixels
 
   before_validation :ensure_source_id
 
@@ -268,10 +269,20 @@ class ContentMedia < ApplicationRecord
     attached_file.variant(size).processed
   end
 
-  # Check if file needs resizing for OCR (>5MB)
+  # Check if file needs resizing for OCR (>5MB or >8000px dimension)
   def needs_resize_for_ocr?
     return false unless (photo? || pdf_chart?) && attached_file.attached?
-    attached_file.blob.byte_size > MAX_OCR_FILE_SIZE
+
+    # Check file size
+    return true if attached_file.blob.byte_size > MAX_OCR_FILE_SIZE
+
+    # Check dimensions (Claude Vision limit)
+    metadata = attached_file.blob.metadata
+    width = metadata["width"].to_i
+    height = metadata["height"].to_i
+    return true if width > MAX_OCR_DIMENSION || height > MAX_OCR_DIMENSION
+
+    false
   end
 
   # Get image data for OCR (resized if necessary)
