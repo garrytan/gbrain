@@ -82,14 +82,18 @@ class XPostClassifierService
 
       BE PERMISSIVE. When in doubt, assign a channel rather than "ignored".
 
-      For each tweet, classify it into ONE of these channels, or "ignored" if clearly non-political:
+      For each tweet, classify it into ONE of these channels, or "ignored" if clearly non-political.
 
-      CHANNELS:
+      IMPORTANT: You MUST use the EXACT channel names from this list. Do not invent or modify names.
+
+      CHANNELS (use these exact names):
       #{channel_list_for_prompt}
 
       SPECIAL VALUES:
       - "ignored": Tweet is clearly not political/civic (pure tech, personal life, jokes, food, etc.)
       - null: Tweet is borderline/unclear - might be political but you're not sure
+
+      NOTE: For California state politicians, use "state_politicians" (not "ca_politicians").
 
       For each tweet, return:
       1. channel: channel name from the list above, "ignored", or null
@@ -162,16 +166,45 @@ class XPostClassifierService
     Array.new(expected_count) { nil }
   end
 
+  # Common LLM mistakes → correct channel name
+  CHANNEL_ALIASES = {
+    "ca_politicians" => "state_politicians",
+    "california_politicians" => "state_politicians",
+    "local_politicians" => "sf_politicians",
+    "national_politicians" => "federal_politicians",
+    "us_politicians" => "federal_politicians",
+    "politics" => "ideas",
+    "policy" => "ideas",
+    "taxes" => "fiscal",
+    "tax_policy" => "fiscal",
+    "crime" => "public_safety",
+    "safety" => "public_safety",
+    "homeless" => "homelessness",
+    "real_estate" => "housing",
+    "zoning" => "housing",
+    "tech" => "tech_regulation",
+    "antitrust" => "tech_antitrust"
+  }.freeze
+
   def resolve_channel(channel_name)
     return nil if channel_name.nil?                     # unclear
     return @ignored_channel if channel_name == "ignored" # not political
 
+    # Normalize the channel name
+    normalized = channel_name.to_s.downcase.strip
+
+    # Check aliases first
+    if CHANNEL_ALIASES[normalized]
+      normalized = CHANNEL_ALIASES[normalized]
+      Rails.logger.info "[XPostClassifier] Alias match: '#{channel_name}' → '#{normalized}'"
+    end
+
     # Find the real channel by name (exact match)
-    ch = @channels.find { |c| c[:name] == channel_name }
+    ch = @channels.find { |c| c[:name] == normalized }
     return Channel.find(ch[:id]) if ch
 
     # Fuzzy fallback: try partial match
-    ch = @channels.find { |c| c[:name].include?(channel_name) || channel_name.include?(c[:name]) }
+    ch = @channels.find { |c| c[:name].include?(normalized) || normalized.include?(c[:name]) }
     if ch
       Rails.logger.warn "[XPostClassifier] Fuzzy channel match: '#{channel_name}' → '#{ch[:name]}'"
       return Channel.find(ch[:id])
