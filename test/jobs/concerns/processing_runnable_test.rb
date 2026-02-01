@@ -71,12 +71,12 @@ class ProcessingRunnableTest < ActiveSupport::TestCase
     assert_not_nil job.processing_run.completed_at
   end
 
-  test "fail_processing_run! marks run as failed with error" do
+  test "fail_processing_run! marks run as failed with error and backtrace" do
     job = TestJob.new
     job.start_processing_run!
 
     error = StandardError.new("Test error")
-    error.set_backtrace(["line 1", "line 2"])
+    error.set_backtrace(["line 1", "line 2", "line 3"])
     job.fail_processing_run!(error: error, final_step: "step_1")
 
     job.processing_run.reload
@@ -84,6 +84,8 @@ class ProcessingRunnableTest < ActiveSupport::TestCase
     assert_equal "step_1", job.processing_run.final_step
     assert_equal "StandardError", job.processing_run.error_class
     assert_equal "Test error", job.processing_run.error_message
+    assert_includes job.processing_run.error_backtrace, "line 1"
+    assert_includes job.processing_run.error_backtrace, "line 2"
   end
 
   test "timeout_processing_run! marks run as timeout" do

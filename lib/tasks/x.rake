@@ -144,6 +144,21 @@ namespace :x do
       log.call "  Mode: #{sequential ? 'sequential (verbose)' : 'concurrent (queued)'}"
       log.call "  Safe: No data will be deleted"
 
+      # Self-healing: clean up failed/orphaned PostReingestJob jobs
+      orphaned_jobs = SolidQueue::Job
+        .left_joins(:ready_execution, :claimed_execution, :scheduled_execution)
+        .where(class_name: "PostReingestJob")
+        .where(solid_queue_ready_executions: { id: nil })
+        .where(solid_queue_claimed_executions: { id: nil })
+        .where(solid_queue_scheduled_executions: { id: nil })
+      if orphaned_jobs.exists?
+        count = orphaned_jobs.count
+        # Delete failed executions first (foreign key), then jobs
+        SolidQueue::FailedExecution.where(job_id: orphaned_jobs.pluck(:id)).delete_all
+        orphaned_jobs.delete_all
+        log.call "  Cleaned up #{count} failed/orphaned jobs"
+      end
+
       posts = Post.drafts
         .where.not(content_bundle_id: nil)
         .where(created_at: since_date.beginning_of_day..until_date.end_of_day)
@@ -185,25 +200,25 @@ namespace :x do
         stuck_threshold = 16.minutes.ago  # OVERALL_TIMEOUT (15m) + 1m buffer
 
         posts.find_each do |post|
-          # Check if already queued (prevents duplicate jobs)
-          already_queued = SolidQueue::Job.where(class_name: "PostReingestJob")
-                             .where("arguments LIKE ?", "%#{post.id}%").exists?
+          # Check if already queued AND runnable (has ready or claimed execution)
+          # This ignores failed/orphaned jobs that are stuck in the jobs table
+          already_queued = SolidQueue::Job
+            .left_joins(:ready_execution, :claimed_execution)
+            .where(class_name: "PostReingestJob")
+            .where("arguments LIKE ?", "%#{post.id}%")
+            .where("solid_queue_ready_executions.id IS NOT NULL OR solid_queue_claimed_executions.id IS NOT NULL")
+            .exists?
 
           # Check if actively reingesting (not stuck)
-          actively_running = post.generation_status == "reingesting" &&
-                            post.updated_at >= stuck_threshold
+          actively_running = post.generation_status&.start_with?("step_") ||
+                            (post.generation_status == "reingesting" && post.updated_at >= stuck_threshold)
 
           if already_queued
             log.call "  Skipped [Post:#{post.id}] - already queued"
             skipped += 1
           elsif actively_running
-            log.call "  Skipped [Post:#{post.id}] - actively reingesting"
+            log.call "  Skipped [Post:#{post.id}] - actively reingesting (#{post.generation_status})"
             skipped += 1
-          elsif post.generation_status == "reingesting"
-            # Stuck job - allow re-queue
-            log.call "  Recovered [Post:#{post.id}] - was stuck reingesting since #{post.updated_at}"
-            PostReingestJob.perform_later(post.id)
-            recovered += 1
           else
             PostReingestJob.perform_later(post.id)
             log.call "  Queued [Post:#{post.id}] #{post.title&.truncate(50) || 'Untitled'}"

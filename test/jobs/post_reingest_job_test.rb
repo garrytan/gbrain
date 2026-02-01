@@ -248,7 +248,7 @@ class PostReingestJobTest < ActiveJob::TestCase
     assert_equal "failed", @post.generation_status
   end
 
-  test "ProcessingRun marked as failed on hard error" do
+  test "ProcessingRun marked as failed on hard error with backtrace" do
     PostReingestJob.any_instance.stubs(:step_1_process_pending).raises(StandardError, "Unexpected error")
 
     assert_raises StandardError do
@@ -257,7 +257,10 @@ class PostReingestJobTest < ActiveJob::TestCase
 
     run = ProcessingRun.where(post: @post).last
     assert_equal "failed", run.status
+    assert_equal "StandardError", run.error_class
     assert_includes run.error_message, "Unexpected error"
+    assert_not_nil run.error_backtrace, "Should save backtrace to database"
+    assert run.error_backtrace.length > 0, "Backtrace should not be empty"
   end
 
   # ═══════════════════════════════════════════════════════════════════════════
