@@ -148,9 +148,15 @@ class PdfExtractionService
           }
         )
 
+        # Attach the image if base64 data is available
+        if img["base64"].present?
+          attach_base64_image(media, img["base64"], img["page"], idx)
+        end
+
         indent do
           indent do
-            log "[ContentMedia:#{media.id}].create! - pdf_chart, page #{img['page']}, type=#{img['type']}"
+            attached_status = media.attached_file.attached? ? "attached" : "no file"
+            log "[ContentMedia:#{media.id}].create! - pdf_chart, page #{img['page']}, type=#{img['type']}, #{attached_status}"
           end
         end
       rescue => e
@@ -169,6 +175,44 @@ class PdfExtractionService
       log "[PdfExtractionService:ContentSource:#{source.id}].extract_images! - ERROR: #{e.class}: #{e.message}"
     end
     false
+  end
+
+  def attach_base64_image(media, base64_data, page_num, idx)
+    # Decode base64 and attach as image
+    image_data = Base64.decode64(base64_data)
+
+    # Detect image type from magic bytes
+    content_type = detect_image_type(image_data)
+    extension = content_type.split("/").last
+    filename = "pdf_chart_page#{page_num}_#{idx + 1}.#{extension}"
+
+    media.attached_file.attach(
+      io: StringIO.new(image_data),
+      filename: filename,
+      content_type: content_type
+    )
+  rescue => e
+    indent do
+      indent do
+        log "[PdfExtractionService:ContentSource:#{source.id}].attach_base64_image - ERROR: #{e.message}"
+      end
+    end
+  end
+
+  def detect_image_type(data)
+    # Check magic bytes for common image formats
+    case data[0, 8].bytes
+    when ->(b) { b[0..2] == [0xFF, 0xD8, 0xFF] }
+      "image/jpeg"
+    when ->(b) { b[0..7] == [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] }
+      "image/png"
+    when ->(b) { b[0..5] == [0x47, 0x49, 0x46, 0x38, 0x39, 0x61] || b[0..5] == [0x47, 0x49, 0x46, 0x38, 0x37, 0x61] }
+      "image/gif"
+    when ->(b) { b[0..3] == [0x52, 0x49, 0x46, 0x46] && data[8..11] == "WEBP" }
+      "image/webp"
+    else
+      "image/png"  # Default to PNG
+    end
   end
 
   def build_visual_description(img)

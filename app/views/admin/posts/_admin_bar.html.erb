@@ -21,7 +21,8 @@
     revision_instructions: post.revision_instructions,
     content_bundle: post.content_bundle ? {
       id: post.content_bundle.id,
-      item_count: post.content_bundle.content_bundle_items.count
+      item_count: post.content_bundle.content_bundle_items.count,
+      url: admin_content_bundle_path(post.content_bundle)
     } : nil,
     generation_meta: meta ? {
       confidence: meta["confidence"],

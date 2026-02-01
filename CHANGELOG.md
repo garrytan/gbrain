@@ -4,6 +4,14 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.13.4.4] - 2026-01-31
+
+### Fixed
+- **PDF chart/graph images now saved**: `PdfExtractionService` now attaches base64 images from Mistral OCR as ActiveStorage files on ContentMedia records (previously only stored descriptions).
+- **Admin bar bundle link**: "Bundle #123" in admin bar now links to `/admin/content_bundles/123` for easy debugging.
+
+---
+
 ## [0.13.4.3] - 2026-01-31
 
 ### Fixed

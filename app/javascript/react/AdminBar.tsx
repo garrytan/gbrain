@@ -32,6 +32,7 @@ interface Post {
   content_bundle?: {
     id: number;
     item_count: number;
+    url: string;
   };
   generation_meta?: GenerationMeta;
   linked_bundles?: LinkedBundle[];
@@ -409,7 +410,10 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
       {/* Bundle info */}
       {post.content_bundle && (
         <div className="mt-3 pt-3 border-t border-white/20 text-sm opacity-80">
-          Bundle #{post.content_bundle.id} &middot; {post.content_bundle.item_count} items
+          <a href={post.content_bundle.url} className="text-blue-300 hover:text-blue-200 hover:underline">
+            Bundle #{post.content_bundle.id}
+          </a>
+          {' '}&middot; {post.content_bundle.item_count} items
           {post.generation_meta?.confidence && (
             <>
               {' '}&middot;{' '}
