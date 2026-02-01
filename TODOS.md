@@ -12,6 +12,7 @@ Tracked tasks and future work for Garry's List.
 - [ ] **Post preview** - See how the post will look on the public site before publishing
 - [ ] **Diff view for regenerate** - Show what changed between old/new content after regeneration
 - [ ] **Drag-and-drop photo upload** - Add ability to drag-and-drop new photos into the photos area on admin edit post page, and easily set new featured image
+- [ ] **Browse unknown failures** - Add a stack/list in admin processing runs view to browse all ProcessingOutcomes with outcome="unknown_failure". These indicate timeout/DB issues mid-write that need investigation.
 
 ### Eval Tests
 - [ ] **Featured image selection eval test** - Create fixture from bundle 27 (UC Regents SAT post) and test that LLM picks appropriate featured images (editorial photos, not screenshots). See plan file: `~/.claude/plans/tidy-riding-wolf.md`
@@ -34,6 +35,7 @@ Tracked tasks and future work for Garry's List.
 - [ ] **Video max-height constraint** - Add 70vh max-height to inline videos (like we did for images at 80vh) to prevent tall videos from taking over the viewport. Test case: http://localhost:3000/posts/california-s-juvenile-justice-reforms-created-this-chaos
 
 ### Technical Debt
+- [ ] **Cleanup TweetIngestionJob dead code** - ProcessJob is now the unified pipeline. TweetIngestionJob is deprecated but still has tests and documentation references. Tasks: delete TweetIngestionJob + tests, update CLAUDE.md pipeline docs, archive SPEEDING_UP_CONCURRENCY.md, update CLAUDE-EVOLUTION.md. Check all `grep TweetIngestionJob` results.
 - [ ] **API resilience & automatic recovery** - Multiple external APIs (X, Firecrawl, OpenAI Whisper, Anthropic Claude, S3) can fail at any point in the pipeline. Current state: adapter-level retry with exponential backoff, job-level retry (3 attempts), manual resync via BundleResyncJob. Consider: circuit breakers, automatic retry queue for failed items, better status tracking (which step failed), alerting on repeated failures.
 - [ ] **Concurrency v3: Bundle completeness tracking** - Need a system to track when "all tasks are done or errored" for a bundle/XPost. This unlocks **parallel content scraping**: instead of synchronous Firecrawl → download → OCR → transcribe, spawn all jobs in parallel and only proceed to generation when complete. Massive speedup for user-facing generation/regeneration/reingest. Options: (1) Reference counting with DB (pending_task_count column, decrement on complete), (2) Redis-based tracking, (3) Job dependency graph (SolidQueue's `concurrency_controls`?). Also fixes the incomplete bundle linking issue in PostContentAdderService.
 - [ ] **Investigate Elmendorf thread expansion** - Research why the full thread by @Elmendorf wasn't properly pulled down for http://localhost:3000/posts/sf-s-permitting-miracle-has-a-name-lurie - thread context may be incomplete

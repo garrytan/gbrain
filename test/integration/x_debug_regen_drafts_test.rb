@@ -32,18 +32,18 @@ class XDebugRegenDraftsTest < ActiveSupport::TestCase
   end
 
   test "Post#reingest! re-fetches content and regenerates" do
-    # Stub the reingest service to simulate successful regeneration
-    ContentBundleReingestService.any_instance.stubs(:reingest!).returns({
-      success: true,
-      post: @draft_post,
-      bundle: @bundle,
-      error: nil
-    })
+    # Post#reingest! now calls PostReingestJob.perform_now directly
+    # Stub the job's perform method to simulate successful regeneration
+    PostReingestJob.any_instance.stubs(:perform).with do |post_id|
+      Post.find(post_id).update!(generation_status: "generated")
+      true
+    end
 
-    result = @draft_post.reingest!(verbose: false)
+    @draft_post.reingest!(verbose: false)
 
-    assert result[:success], "Reingest should succeed"
-    assert_equal @draft_post, result[:post]
+    # Verify the post was reloaded and has updated status
+    @draft_post.reload
+    assert_equal "generated", @draft_post.generation_status
   end
 
   test "drafts scope returns only draft posts" do

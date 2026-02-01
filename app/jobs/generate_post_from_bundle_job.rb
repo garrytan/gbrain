@@ -1,4 +1,6 @@
 class GeneratePostFromBundleJob < ApplicationJob
+  include ProcessingRunnable
+
   queue_as :high
 
   # Only one post generation per bundle at a time
@@ -25,9 +27,23 @@ class GeneratePostFromBundleJob < ApplicationJob
       return
     end
 
-    PostGenerationService.new(bundle).generate!
+    # Start tracking
+    start_processing_run!(target: bundle)
+
+    post = with_outcome(:llm_call, service_name: "anthropic") do
+      PostGenerationService.new(bundle).generate!
+    end
+
+    final_step = post ? "generated" : "generation_returned_nil"
+    complete_processing_run!(final_step: final_step)
+
   rescue ActiveRecord::RecordNotUnique
     # Race condition: another job already created a post for this bundle.
     Rails.logger.info "[GeneratePostFromBundleJob] Post already exists for bundle #{content_bundle_id} (race)"
+    complete_processing_run!(final_step: "already_exists")
+
+  rescue => e
+    fail_processing_run!(error: e, final_step: "failed")
+    raise
   end
 end

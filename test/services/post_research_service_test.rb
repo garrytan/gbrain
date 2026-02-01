@@ -78,7 +78,7 @@ class PostResearchServiceTest < ActiveSupport::TestCase
 
   test "includes revision instructions in prompt when present" do
     post = posts(:multi_bundle_post)
-    post.update!(revision_instructions: "Focus on housing policy")
+    post.update!(user_prompt: "Focus on housing policy")
 
     service = PostResearchService.new(@bundle, post: post)
     prompt = service.send(:build_research_prompt)
@@ -89,7 +89,7 @@ class PostResearchServiceTest < ActiveSupport::TestCase
 
   test "excludes revision instructions section when not present" do
     post = posts(:multi_bundle_post)
-    post.update!(revision_instructions: nil)
+    post.update!(user_prompt: nil)
 
     service = PostResearchService.new(@bundle, post: post)
     prompt = service.send(:build_research_prompt)

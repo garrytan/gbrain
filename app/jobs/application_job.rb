@@ -2,6 +2,16 @@ class ApplicationJob < ActiveJob::Base
   # Automatically retry jobs that encounter a deadlock (concurrent writes)
   retry_on ActiveRecord::Deadlocked, wait: :polynomially_longer, attempts: 3
 
+  # Show current job in process title (visible in `ps aux | grep ruby`)
+  around_perform do |job, block|
+    original_title = $PROGRAM_NAME
+    args_preview = job.arguments.first(2).map { |a| a.is_a?(Integer) ? "##{a}" : a.to_s.truncate(20) }.join(", ")
+    Process.setproctitle("worker: #{job.class.name}(#{args_preview})")
+    block.call
+  ensure
+    Process.setproctitle(original_title)
+  end
+
   # Set Sentry context before each job so errors include useful metadata
   before_perform do |job|
     Sentry.set_tags(

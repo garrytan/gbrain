@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_02_01_162521) do
+ActiveRecord::Schema[8.1].define(version: 2026_02_01_180002) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -563,12 +563,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_01_162521) do
     t.jsonb "pending_content_urls", default: []
     t.datetime "published_at"
     t.jsonb "research_context"
-    t.text "revision_instructions"
     t.string "status", default: "draft", null: false
     t.jsonb "structured_content", default: {}, null: false
     t.text "subtitle"
     t.string "title", null: false
     t.datetime "updated_at", null: false
+    t.text "user_prompt"
     t.string "visibility", default: "public", null: false
     t.index ["approved_by_id"], name: "index_posts_on_approved_by_id"
     t.index ["author_id"], name: "index_posts_on_author_id"
@@ -600,6 +600,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_01_162521) do
     t.bigint "processing_run_id", null: false
     t.string "service_name"
     t.datetime "started_at"
+    t.string "status", default: "running"
+    t.string "target_url"
     t.string "thread_id"
     t.datetime "updated_at", null: false
     t.boolean "will_retry", default: false
@@ -609,6 +611,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_01_162521) do
     t.index ["operation_type"], name: "index_processing_outcomes_on_operation_type"
     t.index ["outcome"], name: "index_processing_outcomes_on_outcome"
     t.index ["processing_run_id", "started_at"], name: "index_processing_outcomes_on_processing_run_id_and_started_at"
+    t.index ["processing_run_id", "status"], name: "index_processing_outcomes_on_processing_run_id_and_status"
     t.index ["processing_run_id"], name: "index_processing_outcomes_on_processing_run_id"
   end
 
@@ -626,6 +629,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_01_162521) do
     t.string "final_step"
     t.string "job_id", null: false
     t.string "job_type", default: "ProcessJob"
+    t.bigint "post_id"
     t.datetime "started_at"
     t.string "status", default: "running"
     t.datetime "updated_at", null: false
@@ -635,6 +639,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_01_162521) do
     t.bigint "x_post_id"
     t.index ["content_bundle_id"], name: "index_processing_runs_on_content_bundle_id"
     t.index ["job_id"], name: "index_processing_runs_on_job_id", unique: true
+    t.index ["post_id"], name: "index_processing_runs_on_post_id"
     t.index ["started_at"], name: "index_processing_runs_on_started_at"
     t.index ["status", "started_at"], name: "index_processing_runs_on_status_and_started_at"
     t.index ["status"], name: "index_processing_runs_on_status"
@@ -954,6 +959,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_01_162521) do
   add_foreign_key "posts", "content_bundles"
   add_foreign_key "posts", "content_media", column: "featured_content_media_id"
   add_foreign_key "posts", "users", column: "author_id"
+  add_foreign_key "processing_runs", "posts"
   add_foreign_key "publications", "organizations"
   add_foreign_key "races", "candidates", column: "gl_endorsed_candidate_id"
   add_foreign_key "races", "districts"

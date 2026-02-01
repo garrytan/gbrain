@@ -20,7 +20,17 @@ default: &default
       polling_interval: 0.5
 
 development:
-  <<: *default
+  dispatchers:
+    - polling_interval: 1
+      batch_size: 500
+  workers:
+    - queues:
+        - high
+        - default
+        - low
+      threads: 2
+      processes: 2
+      polling_interval: 0.2
 
 test:
   <<: *default

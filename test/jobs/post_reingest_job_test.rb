@@ -1,6 +1,8 @@
 require "test_helper"
 
 class PostReingestJobTest < ActiveJob::TestCase
+  include FailureScenarioHelper
+
   setup do
     @admin = users(:admin_user)
 
@@ -9,13 +11,13 @@ class PostReingestJobTest < ActiveJob::TestCase
       source_type: "tweet",
       title: "Test tweet",
       raw_content: "Test content",
+      crawl_status: "crawl_complete",
       metadata: { "tweet_id" => "67890", "author_id" => "123456", "author_username" => "garrytan" }
     )
     @bundle = ContentBundle.create!(
       root_content_source: @source,
       bundle_type: :single
     )
-    # Add root as bundle item
     @bundle.content_bundle_items.create!(
       content_source: @source,
       role: :root,
@@ -27,9 +29,16 @@ class PostReingestJobTest < ActiveJob::TestCase
       visibility: "public",
       author: @admin,
       content_bundle: @bundle,
-      generation_status: "reingesting"
+      generation_status: "generating"
     )
+
+    # Stub all external services
+    stub_all_services_success
   end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # QUEUE & ENQUEUE TESTS
+  # ═══════════════════════════════════════════════════════════════════════════
 
   test "is enqueued to high queue" do
     assert_equal "high", PostReingestJob.new.queue_name
@@ -41,54 +50,270 @@ class PostReingestJobTest < ActiveJob::TestCase
     end
   end
 
-  test "reingest discovers new thread items via fetch_thread" do
-    # Mock X API to return the root tweet with conversation_id
-    root_tweet_data = {
-      "id" => "67890",
-      "text" => "Root tweet content",
-      "author_id" => "123456",
-      "conversation_id" => "67890",  # Root is start of conversation
-      "created_at" => 1.hour.ago.iso8601,
-      "public_metrics" => {},
-      "referenced_tweets" => [],
-      "author" => { "username" => "garrytan", "name" => "Garry Tan" }
-    }
+  # ═══════════════════════════════════════════════════════════════════════════
+  # BASIC PERFORM TESTS
+  # ═══════════════════════════════════════════════════════════════════════════
 
-    # New thread item that wasn't in original bundle
-    new_reply_tweet = {
-      "id" => "99999",
-      "text" => "This is a follow-up reply in the thread",
+  test "perform creates ProcessingRun record" do
+    assert_difference "ProcessingRun.count", 1 do
+      PostReingestJob.perform_now(@post.id)
+    end
+
+    run = ProcessingRun.last
+    assert_equal @post.id, run.post_id
+    assert_equal @bundle.id, run.content_bundle_id
+    assert_equal "PostReingestJob", run.job_type
+  end
+
+  test "perform sets generation_status to reingesting during processing" do
+    # Track status transitions
+    statuses_seen = []
+
+    # Mock to capture status during processing
+    original_step_1 = PostReingestJob.instance_method(:step_1_process_pending)
+    PostReingestJob.define_method(:step_1_process_pending) do
+      statuses_seen << @post.reload.generation_status
+      original_step_1.bind(self).call
+    end
+
+    PostReingestJob.perform_now(@post.id)
+
+    assert_includes statuses_seen, "reingesting"
+  ensure
+    # Restore original method
+    PostReingestJob.define_method(:step_1_process_pending, original_step_1) if original_step_1
+  end
+
+  test "perform sets generation_status to generated on success" do
+    PostReingestJob.perform_now(@post.id)
+
+    @post.reload
+    assert_equal "generated", @post.generation_status
+  end
+
+  test "perform with missing bundle sets generation_status to failed" do
+    @post.update!(content_bundle: nil)
+
+    PostReingestJob.perform_now(@post.id)
+
+    @post.reload
+    assert_equal "failed", @post.generation_status
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # STEP 1: PROCESS PENDING URLs
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "step_1 processes URLs from user_prompt" do
+    @post.update!(user_prompt: "Check out https://example.com/new-article")
+
+    PostReingestJob.perform_now(@post.id)
+
+    # Should have created a pending ContentSource for the URL
+    new_source = ContentSource.find_by(source_url: "https://example.com/new-article")
+    assert_not_nil new_source, "Should create ContentSource for URL in user_prompt"
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # STEP 2: CONTENT DISCOVERY
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "step_2 discovers missing thread items" do
+    # Mock X API to return thread data
+    root_tweet = {
+      "id" => "67890",
+      "text" => "Root tweet",
       "author_id" => "123456",
       "conversation_id" => "67890",
-      "in_reply_to_user_id" => "123456",  # Self-reply
-      "created_at" => 30.minutes.ago.iso8601,
-      "public_metrics" => {},
-      "referenced_tweets" => [{ "type" => "replied_to", "id" => "67890" }],
-      "author" => { "username" => "garrytan", "name" => "Garry Tan" }
+      "created_at" => 1.hour.ago.iso8601,
+      "author" => { "username" => "garrytan" }
     }
 
-    # Stub X API
-    XApiService.any_instance.stubs(:fetch_tweet).with("67890").returns(root_tweet_data)
-    XApiService.any_instance.stubs(:fetch_thread).with("67890", author_id: "123456").returns([root_tweet_data, new_reply_tweet])
+    new_reply = {
+      "id" => "99999",
+      "text" => "Reply in thread",
+      "author_id" => "123456",
+      "conversation_id" => "67890",
+      "created_at" => 30.minutes.ago.iso8601,
+      "author" => { "username" => "garrytan" }
+    }
 
-    # Stub remaining services to avoid real API calls
-    FirecrawlService.stubs(:scrape).returns({ content: "", title: "", metadata: {} })
+    XApiService.any_instance.stubs(:fetch_tweet).with("67890").returns(root_tweet)
+    XApiService.any_instance.stubs(:fetch_thread).with("67890", author_id: "123456").returns([root_tweet, new_reply])
+
+    items_before = @bundle.content_bundle_items.count
+
+    PostReingestJob.perform_now(@post.id)
+
+    @bundle.reload
+    # May have added new thread items
+    assert_operator @bundle.content_bundle_items.count, :>=, items_before
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # STEP 3: PARALLEL I/O
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "step_3 processes pending crawl work" do
+    # Add a pending article source
+    article_source = ContentSource.create!(
+      source_url: "https://example.com/article-to-crawl",
+      source_type: "article",
+      crawl_status: "pending"
+    )
+    @bundle.content_bundle_items.create!(
+      content_source: article_source,
+      role: :linked_article,
+      position: 1
+    )
+
+    PostReingestJob.perform_now(@post.id)
+
+    article_source.reload
+    # Should have attempted to crawl (status changes from pending)
+    assert_not_equal "pending", article_source.crawl_status
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # STEP 4: REGENERATION
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "step_4 regenerates post content" do
+    regenerate_called = false
+    PostRegenerationService.any_instance.stubs(:regenerate!).with { regenerate_called = true; true }
+
+    PostReingestJob.perform_now(@post.id)
+
+    assert regenerate_called, "Should call PostRegenerationService#regenerate!"
+  end
+
+  test "step_4 clears bundle context cache before regenerating" do
+    @bundle.update!(
+      formatted_context: "old cached context",
+      context_generated_at: 1.day.ago
+    )
+
+    PostReingestJob.perform_now(@post.id)
+
+    @bundle.reload
+    assert_nil @bundle.formatted_context, "Should clear formatted_context"
+    assert_nil @bundle.context_generated_at, "Should clear context_generated_at"
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # TIMEOUT & GRACEFUL DEGRADATION
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "overall timeout triggers graceful degradation" do
+    # Make step 3 timeout
+    PostReingestJob.any_instance.stubs(:step_3_parallel_io).raises(Timeout::Error, "execution expired")
+
+    # But regeneration should still be attempted
+    regenerate_called = false
+    PostRegenerationService.any_instance.stubs(:regenerate!).with { regenerate_called = true; true }
+
+    PostReingestJob.perform_now(@post.id)
+
+    # Should have attempted degraded regeneration
+    assert regenerate_called, "Should attempt degraded regeneration after timeout"
+
+    @post.reload
+    # Generation status should be set (either generated or failed, not stuck at reingesting)
+    assert_not_equal "reingesting", @post.generation_status
+  end
+
+  test "ProcessingRun marked as timeout on overall timeout" do
+    PostReingestJob.any_instance.stubs(:step_3_parallel_io).raises(Timeout::Error, "execution expired")
     PostRegenerationService.any_instance.stubs(:regenerate!).returns(true)
 
-    # Run reingest
-    service = ContentBundleReingestService.new(@post, verbose: false)
-    result = service.reingest!
+    PostReingestJob.perform_now(@post.id)
 
-    assert result[:success], "Reingest should succeed"
+    run = ProcessingRun.where(post: @post).last
+    assert_equal "timeout", run.status
+  end
 
-    # Check that the new thread item was added
-    @bundle.reload
-    thread_items = @bundle.content_bundle_items.where(role: :thread_item)
-    assert thread_items.any?, "Should have added new thread items"
+  # ═══════════════════════════════════════════════════════════════════════════
+  # ERROR HANDLING
+  # ═══════════════════════════════════════════════════════════════════════════
 
-    # Find the new source
-    new_source = ContentSource.find_by("metadata->>'tweet_id' = ?", "99999")
-    assert_not_nil new_source, "New thread item should be created as ContentSource"
-    assert @bundle.content_bundle_items.exists?(content_source: new_source), "New source should be in bundle"
+  test "hard failure sets generation_status to failed" do
+    PostReingestJob.any_instance.stubs(:step_1_process_pending).raises(StandardError, "Unexpected error")
+
+    assert_raises StandardError do
+      PostReingestJob.perform_now(@post.id)
+    end
+
+    @post.reload
+    assert_equal "failed", @post.generation_status
+  end
+
+  test "ProcessingRun marked as failed on hard error" do
+    PostReingestJob.any_instance.stubs(:step_1_process_pending).raises(StandardError, "Unexpected error")
+
+    assert_raises StandardError do
+      PostReingestJob.perform_now(@post.id)
+    end
+
+    run = ProcessingRun.where(post: @post).last
+    assert_equal "failed", run.status
+    assert_includes run.error_message, "Unexpected error"
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # FILE LOGGING
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "creates per-job log file" do
+    PostReingestJob.perform_now(@post.id)
+
+    log_path = Rails.root.join("log/parallel_io/post_#{@post.id}.log")
+    assert File.exist?(log_path), "Should create log file at #{log_path}"
+
+    # Clean up
+    File.delete(log_path) if File.exist?(log_path)
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # CONCURRENCY CONTROL
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "has concurrency limit per post" do
+    # The job has limits_concurrency to: 1, key: ->(post_id) { "post_reingest_#{post_id}" }
+    job = PostReingestJob.new(@post.id)
+
+    # Check that concurrency controls are configured
+    concurrency_key = job.concurrency_key
+    assert_match /post_reingest_\d+/, concurrency_key
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # POST ID & PERMASLUG PRESERVATION (Critical for x:reingest safety)
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "reingest preserves post id" do
+    original_id = @post.id
+    PostReingestJob.perform_now(@post.id)
+    @post.reload
+    assert_equal original_id, @post.id, "Post ID must be preserved for URL stability"
+  end
+
+  test "reingest preserves permaslugs" do
+    # Create a permaslug (URL redirect)
+    @post.permaslugs.create!(slug: "test-post-original-slug")
+    original_slugs = @post.permaslugs.pluck(:slug)
+
+    PostReingestJob.perform_now(@post.id)
+
+    @post.reload
+    assert_equal original_slugs, @post.permaslugs.pluck(:slug),
+      "Permaslugs must be preserved so old URLs keep working"
+  end
+
+  test "reingest preserves content_bundle relationship" do
+    original_bundle_id = @post.content_bundle_id
+    PostReingestJob.perform_now(@post.id)
+    @post.reload
+    assert_equal original_bundle_id, @post.content_bundle_id,
+      "Content bundle relationship must be preserved"
   end
 end

@@ -4,6 +4,57 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.14.1.0] - 2026-02-01
+
+### Changed
+- **Simplified x.rake to two tasks**: `x:ingest` and `x:reingest` replace all the old debug/cron/evaluate tasks
+  - `x:ingest` - Fetch and process tweets (cron behavior or date-range backfill)
+  - `x:reingest` - Re-process existing posts in place (safe, preserves Post IDs and permaslugs)
+  - `x:stats` and `x:test` utility tasks kept
+- **XIngestionJob extended**: Now accepts `since_date`, `until_date`, `skip_fetch` parameters (backwards compatible)
+- **Updated documentation**: CLAUDE.md and MAINTENANCE.md with new pipeline diagrams
+
+### Removed
+- **Deleted reingest.rake**: Dangerous task that destroyed posts (replaced by safe `x:reingest`)
+- **Old x.rake tasks**: `x:debug`, `x:cron`, `x:fetch`, `x:classify`, `x:reclassify`, `x:evaluate_*`, `x:reeval_*`, `x:list`
+- **Backup at lib/tasks/x_old.rake.bak** for reference
+
+---
+
+## [0.14.0.0] - 2026-02-01
+
+### Added
+- **ParallelContentProcessor module**: Shared concern for parallel I/O processing, extracted from ProcessJob:
+  - `run_parallel_io(bundle:, overall_timeout:)` - orchestrates parallel batched processing
+  - `Concurrent::Promises` for parallel execution with DB connection pooling
+  - Per-item 5-minute timeout with real-time ProcessingOutcome tracking
+  - `SYNCHRONOUS_MODE=true` ENV var for debugging (processes items one at a time)
+  - Priority ordering (root content first)
+  - Smart error handling with FirecrawlService error classes (RateLimitError, ClientError, ServerError)
+- **PostReingestJob rewrite**: Full parallel I/O architecture for post reingestion:
+  - Step 1: Process pending URLs from user_prompt
+  - Step 2: Discover missing content (thread items, quotes) via X API
+  - Step 3: Parallel I/O (crawl, OCR, transcribe) using ParallelContentProcessor
+  - Step 4: Regenerate post content
+  - 15-minute overall timeout with graceful degradation
+  - Per-job file logging to `log/parallel_io/post_{id}.log`
+  - ProcessingRun tracking for observability
+- **ContentDiscoveryService**: New service for discovering missing content in bundles (extracted from ContentBundleReingestService)
+- **VerboseLogging file output**: Added `setup_file_logging(path)` and `teardown_file_logging` for per-job log files
+- **FirecrawlService error classes**: `RateLimitError` (with retry_after), `ClientError` (4xx), `ServerError` (5xx) for smart retry logic
+- **ProcessingOutcome status tracking**: New `status` column (running/success/failed) for real-time monitoring
+- **ProcessingRun post association**: Now tracks both XPosts and Posts
+
+### Changed
+- **Renamed revision_instructions to user_prompt**: Database column, model methods, views, and React components updated
+- **Post#reingest! now uses PostReingestJob**: Parallel I/O instead of sequential processing
+- **queue:doing rake task**: Enhanced with comprehensive parallel I/O status display showing work items, timing, and progress
+
+### Removed
+- **ContentBundleReingestService**: Replaced by PostReingestJob + ContentDiscoveryService + ParallelContentProcessor (to be deleted after verification)
+
+---
+
 ## [0.13.6.0] - 2026-02-01
 
 ### Added

@@ -657,39 +657,39 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
 
   test "save_revision stores revision instructions as plain text" do
     patch save_revision_admin_post_path(@new_post), params: {
-      revision_instructions: "Fix the author name\nhttps://x.com/garrytan/status/123\nMake tone measured"
+      user_prompt: "Fix the author name\nhttps://x.com/garrytan/status/123\nMake tone measured"
     }
 
     assert_response :redirect
     @new_post.reload
 
-    assert_equal "Fix the author name\nhttps://x.com/garrytan/status/123\nMake tone measured", @new_post.revision_instructions
+    assert_equal "Fix the author name\nhttps://x.com/garrytan/status/123\nMake tone measured", @new_post.user_prompt
   end
 
   test "save_revision can clear instructions" do
-    @new_post.update!(revision_instructions: "Some old instructions")
+    @new_post.update!(user_prompt: "Some old instructions")
 
     patch save_revision_admin_post_path(@new_post), params: {
-      revision_instructions: ""
+      user_prompt: ""
     }
 
     @new_post.reload
-    assert_equal "", @new_post.revision_instructions
+    assert_equal "", @new_post.user_prompt
   end
 
   test "save_revision preserves existing instructions when updated" do
-    @new_post.update!(revision_instructions: "Original instruction")
+    @new_post.update!(user_prompt: "Original instruction")
 
     patch save_revision_admin_post_path(@new_post), params: {
-      revision_instructions: "Original instruction\nNew instruction added"
+      user_prompt: "Original instruction\nNew instruction added"
     }
 
     @new_post.reload
-    assert_equal "Original instruction\nNew instruction added", @new_post.revision_instructions
+    assert_equal "Original instruction\nNew instruction added", @new_post.user_prompt
   end
 
   test "extract_urls_from_instructions extracts URLs from text" do
-    @new_post.update!(revision_instructions: "Fix this https://x.com/garrytan/status/123 and check https://example.com/article")
+    @new_post.update!(user_prompt: "Fix this https://x.com/garrytan/status/123 and check https://example.com/article")
 
     urls = @new_post.extract_urls_from_instructions
 
@@ -703,12 +703,12 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
 
     assert_enqueued_with(job: PostRegenerationJob) do
       post regenerate_admin_post_path(post_with_bundle), params: {
-        revision_instructions: "New instructions for regen"
+        user_prompt: "New instructions for regen"
       }
     end
 
     post_with_bundle.reload
-    assert_equal "New instructions for regen", post_with_bundle.revision_instructions
+    assert_equal "New instructions for regen", post_with_bundle.user_prompt
   end
 
   test "reingest saves revision instructions before enqueueing job" do
@@ -716,12 +716,12 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
 
     assert_enqueued_with(job: PostReingestJob) do
       post reingest_admin_post_path(post_with_bundle), params: {
-        revision_instructions: "New instructions for reingest"
+        user_prompt: "New instructions for reingest"
       }
     end
 
     post_with_bundle.reload
-    assert_equal "New instructions for reingest", post_with_bundle.revision_instructions
+    assert_equal "New instructions for reingest", post_with_bundle.user_prompt
   end
 
   # ─────────────────────────────────────────────────────────

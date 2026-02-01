@@ -1,21 +1,31 @@
-# Tracks individual work items within a ProcessJob run
+# Tracks individual work items within a ProcessJob/PostReingestJob run
 # Used for debugging specific failures and gathering timing statistics
 class ProcessingOutcome < ApplicationRecord
   belongs_to :processing_run
   belongs_to :content_source, optional: true
   belongs_to :content_media, optional: true
 
-  OUTCOMES = %w[success api_error timeout code_error rate_limited].freeze
-  OPERATION_TYPES = %w[crawl youtube_transcript video_transcribe image_ocr].freeze
+  OUTCOMES = %w[success api_error timeout code_error rate_limited unknown_failure].freeze
+  OPERATION_TYPES = %w[crawl youtube_transcript video_transcribe image_ocr llm_call x_api classify].freeze
+  STATUSES = %w[running success failed].freeze
 
   validates :outcome, inclusion: { in: OUTCOMES }
   validates :operation_type, presence: true
+  validates :status, inclusion: { in: STATUSES }, allow_nil: true
 
+  # Legacy scopes (by outcome field)
   scope :successes, -> { where(outcome: "success") }
   scope :failures, -> { where.not(outcome: "success") }
   scope :code_errors, -> { where(outcome: "code_error") }
   scope :recent, ->(since = 7.days.ago) { where("started_at > ?", since) }
   scope :for_run, ->(run) { where(processing_run: run).order(:started_at) }
+
+  # New real-time status scopes
+  scope :status_running, -> { where(status: "running") }
+  scope :status_success, -> { where(status: "success") }
+  scope :status_failed, -> { where(status: "failed") }
+  scope :in_progress, -> { status_running }
+  scope :done, -> { status_success }
 
   def self.record_success(processing_run:, operation_type:, duration_ms:, service_name: nil, **opts)
     processing_run.outcomes.create!(

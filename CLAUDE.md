@@ -113,29 +113,81 @@ Avoid unnecessary boxes - use spacing and contrast first.
 
 ## Architecture Decisions
 
-### X Sync Pipeline
+### X Sync Pipeline (v0.14)
+
+Two tasks: `x:ingest` (fetch + process) and `x:reingest` (re-process existing posts).
+
+**x:ingest Flow:**
 ```
-Stage 1: FETCH → cache in x_posts
-Stage 2: CLASSIFY → 3-state (worthy/not_worthy/unclear), 15 tweets/LLM call
-Stage 3: INGEST → ContentSource + thread + quotes + URLs + bundle
-Stage 3.5: TRANSCRIBE (optional) → Whisper API
-Stage 4: GENERATE → PostWorthinessEvaluator → PostGenerationService
+x:ingest[since_date, until_date]
+         │
+         ▼
+   XIngestionJob.perform_now()
+         │
+    ┌────┴────┐
+    │ Determine date range:
+    │ • No args → last_synced_at to now (cron)
+    │ • With args → use provided dates
+    └────┬────┘
+         │
+    ┌────┴────┐ NO   ┌──────────────────┐
+    │skip_fetch?├────►│ FETCH from X API │
+    └────┬────┘      │ CLASSIFY (15/LLM)│
+         │ YES       └────────┬─────────┘
+         │                    │
+         └────────────────────┘
+                   │
+    For each worthy/unclear XPost:
+                   │
+         ┌────────┴────────┐
+         │    ProcessJob    │
+         │ • Ingest tweet   │
+         │ • Parallel I/O   │
+         │ • Evaluate       │
+         │ • Generate Post  │
+         └─────────────────┘
 ```
 
-**Two Modes:** `x:debug[date]` (backfill, verbose) vs hourly cron `XIngestionJob` (incremental)
+**x:reingest Flow (Safe - No Deletion):**
+```
+x:reingest[since_date, until_date]
+         │
+    For each draft Post with bundle:
+         │
+    ┌────┴────────────────────┐
+    │    PostReingestJob      │
+    │ 1. Process user_prompt  │
+    │ 2. Discover missing     │
+    │ 3. Parallel I/O (crawl) │
+    │ 4. Regenerate content   │
+    │                         │
+    │ PRESERVES: Post ID,     │
+    │ permaslugs, bundle      │
+    └─────────────────────────┘
+```
 
 **Rake Tasks:**
 ```bash
-x:debug[2026-01-01]              # Full pipeline
-x:debug[2026-01-01,2026-01-15]   # Date range
-skip_fetch=true x:debug[...]     # Use cached XPosts
-full_reingest=true x:debug[...]  # Delete+recreate (preserves XPosts, S3)
-x:cron / x:stats / x:classify / x:reclassify
+# New tweets (cron behavior - last sync to now)
+bin/rails x:ingest
 
-# Evaluate unevaluated bundles (reposts, quotes from other accounts)
-x:evaluate_stats[2026-01-30]     # Preview what will be evaluated
-x:evaluate_all[2026-01-30]       # Evaluate + generate posts
-VERBOSE=true x:evaluate_all[...] # Show LLM call timings
+# Backfill from date
+bin/rails "x:ingest[2026-01-01]"
+bin/rails "x:ingest[2026-01-01,2026-01-15]"
+
+# Use cached XPosts (requires date range)
+skip_fetch=true bin/rails "x:ingest[2026-01-01]"
+
+# Sequential mode (verbose logging)
+sequential=true bin/rails "x:ingest[2026-01-01]"
+
+# Re-process existing posts (safe, preserves IDs)
+bin/rails "x:reingest[2026-01-01]"
+sequential=true bin/rails "x:reingest[2026-01-01]"
+
+# Utility
+bin/rails x:stats   # XPost statistics
+bin/rails x:test    # Test X API connection
 ```
 
 ### Recursive Ingestion (v0.11)
@@ -175,7 +227,7 @@ Replaces binary worthiness with channel assignment:
 ### Concurrent Processing (v0.10)
 **Queues:** `high` (user-facing, 3 threads), `low` (background, `LOW_CONCURRENCY` env)
 
-**Fan-out:** XIngestionJob groups by conversation_id → TweetIngestionJob per conversation
+**Fan-out:** XIngestionJob fans out to ProcessJob per XPost (uses conversation_id as concurrency key)
 
 **Race safety:** DB unique indexes + `rescue ActiveRecord::RecordNotUnique`
 
@@ -452,13 +504,57 @@ API_SMOKE=1 bin/rails test test/smoke/external_apis_test.rb -n /youtube/  # Just
 ## Queue Monitoring
 
 ```bash
-rake queue:status / queue:watch / queue:failures / queue:retry_failed
-rake sentry:issues / sentry:issue[ID] / sentry:resolve[ID]
+rake queue:doing     # BEST: Shows ps + claimed jobs + recent ProcessingRuns
+rake queue:status    # Queue depths and job types
+rake queue:workers   # Check if workers are alive (11-min threshold)
+rake queue:watch     # Live dashboard (refreshes every 3s)
+rake queue:failures  # Show recent failures with backtraces
+rake queue:retry_failed  # Retry all failed jobs
 ```
 
-**Stuck jobs:** `SolidQueue::ClaimedExecution.where('created_at < ?', 1.hour.ago).destroy_all`
+**See what workers are doing (process title shows current job):**
+```bash
+ps aux | grep "worker:"
+# Output: worker: ProcessJob(#1234, conv_abc)
+# Output: worker: PostReingestJob(#237)
+```
+
+**Timeouts & thresholds:**
+- **ProcessJob OVERALL_TIMEOUT**: 10 minutes (actual job limit)
+- **System monitoring threshold**: 11 minutes (10 min job + 1 min buffer)
+- Jobs taking <10 min are normal; only flag as "stuck" after 11+ min
+- Solid Queue default `process_alive_threshold` is 5 minutes but we use 11
+
+**Stuck/dead workers:**
+```bash
+# Check claimed jobs (being processed)
+bin/rails runner "SolidQueue::ClaimedExecution.includes(:job).each { |c| puts c.job.class_name }"
+
+# Release stuck claimed jobs (only if >11 min old)
+bin/rails runner "SolidQueue::ClaimedExecution.where('created_at < ?', 11.minutes.ago).find_each { |c| c.job.prepare_for_execution; c.destroy }"
+
+# Clear dead worker registrations (11+ min stale heartbeat)
+bin/rails runner "SolidQueue::Process.where('last_heartbeat_at < ?', 11.minutes.ago).destroy_all"
+```
 
 **Web dashboard:** `/jobs` (admin only)
+
+**Processing logs in DB (for ProcessJob):**
+```bash
+# Find what an XPost is doing
+bin/rails runner "xp = XPost.find(ID); puts xp.processing_step; puts ProcessingRun.where(x_post: xp).last&.status"
+
+# See outcomes for a specific run
+bin/rails runner "ProcessingRun.find(ID).outcomes.each { |o| puts \"#{o.operation_type}: #{o.outcome} (#{o.duration_ms}ms)\" }"
+
+# Recent errors across all runs
+bin/rails runner "ProcessingOutcome.where(outcome: 'api_error').order(created_at: :desc).limit(10).each { |o| puts o.error_message }"
+
+# IngestLog timeline for an XPost
+bin/rails runner "IngestLog.where(x_post_id: ID).order(:created_at).each { |l| puts \"[#{l.level}] #{l.step}: #{l.message}\" }"
+```
+
+**Admin UI:** `/admin/processing_runs` - visual dashboard for job runs and outcomes
 
 **Sentry Daily Loop:**
 1. `rake sentry:issues` - check for unresolved errors

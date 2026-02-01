@@ -2,6 +2,7 @@
 # Used for observability, debugging, and estimating job completion times
 class ProcessingRun < ApplicationRecord
   belongs_to :x_post, optional: true
+  belongs_to :post, optional: true
   belongs_to :content_bundle, optional: true
   has_many :outcomes, class_name: "ProcessingOutcome", dependent: :delete_all
 
@@ -17,11 +18,12 @@ class ProcessingRun < ApplicationRecord
   scope :successful, -> { where(status: "complete") }
 
   # Create a new run tracking record
-  def self.start!(job_id:, x_post: nil, content_bundle: nil, estimated_duration_ms: nil, job_type: "ProcessJob")
+  def self.start!(job_id:, x_post: nil, post: nil, content_bundle: nil, estimated_duration_ms: nil, job_type: "ProcessJob")
     create!(
       job_id: job_id,
       job_type: job_type,
       x_post: x_post,
+      post: post,
       content_bundle: content_bundle,
       status: "running",
       started_at: Time.current,
@@ -91,6 +93,11 @@ class ProcessingRun < ApplicationRecord
   def duration_seconds
     return nil unless duration_ms
     (duration_ms / 1000.0).round(1)
+  end
+
+  # Get the primary target (XPost or Post) for this run
+  def target
+    x_post || post
   end
 
   private

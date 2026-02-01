@@ -262,10 +262,11 @@ class Post < ApplicationRecord
 
   # Full reingest: re-fetch source content + regenerate
   # Preserves Post ID and permaslugs
-  # Returns hash with :success, :post, :bundle, :error
+  # Uses PostReingestJob for parallel I/O processing
   def reingest!(verbose: false)
     raise "Cannot reingest posts without content bundle" unless content_bundle.present?
-    ContentBundleReingestService.new(self, verbose: verbose).reingest!
+    PostReingestJob.perform_now(id)
+    reload
   end
 
   # Can this post be regenerated/reingested?
@@ -294,22 +295,22 @@ class Post < ApplicationRecord
   end
 
   # ─────────────────────────────────────────────────────────
-  # Revision Instructions & Content Additions
+  # User Prompt & Content Additions
   # ─────────────────────────────────────────────────────────
 
-  # revision_instructions is stored as plain text (single string)
-  def has_revision_instructions?
-    revision_instructions.present?
+  # user_prompt is stored as plain text (single string)
+  def has_user_prompt?
+    user_prompt.present?
   end
 
-  def formatted_revision_instructions
-    revision_instructions
+  def formatted_user_prompt
+    user_prompt
   end
 
   # Extract URLs from revision instructions text
   def extract_urls_from_instructions
-    return [] unless revision_instructions.present?
-    revision_instructions.scan(/https?:\/\/\S+/)
+    return [] unless user_prompt.present?
+    user_prompt.scan(/https?:\/\/\S+/)
   end
 
   def all_bundles

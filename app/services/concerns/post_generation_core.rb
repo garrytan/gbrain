@@ -12,11 +12,11 @@ module PostGenerationCore
     post_id = @post&.id
 
     # Get revision instructions and associated bundles from post (for regeneration)
-    revision_instructions = @post&.revision_instructions.presence
+    user_prompt = @post&.user_prompt.presence
     associated_bundles = @post&.associated_bundles.to_a || []
 
-    if revision_instructions.present?
-      log_info "Found revision instructions (#{revision_instructions.length} chars)"
+    if user_prompt.present?
+      log_info "Found revision instructions (#{user_prompt.length} chars)"
     end
     if associated_bundles.any?
       log_info "Found #{associated_bundles.length} associated bundles"
@@ -57,7 +57,7 @@ module PostGenerationCore
       @bundle,
       research: research,
       outline: outline,
-      revision_instructions: revision_instructions,
+      user_prompt: user_prompt,
       associated_bundles: associated_bundles
     ).build
     log_info "Prompt built (#{generation_prompt.length} chars)"

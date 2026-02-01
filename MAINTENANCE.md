@@ -97,10 +97,26 @@ Recurring tasks are defined in `config/recurring.yml` and managed by Solid Queue
 ```bash
 bin/rails queue:status         # One-time status check
 bin/rails queue:watch          # Live dashboard (refreshes every 3s)
+bin/rails queue:workers        # Check if workers are alive
+bin/rails queue:doing          # What workers are doing (ps + DB queries)
 bin/rails queue:failures       # Detailed failure info
 bin/rails queue:retry_failed   # Retry all failed jobs
 bin/rails queue:clear_failed   # Clear failed jobs without retrying
 ```
+
+### Timeouts & Thresholds
+
+| Timeout | Value | Purpose |
+|---------|-------|---------|
+| ProcessJob OVERALL_TIMEOUT | 10 minutes | Max time for a single ProcessJob |
+| PostReingestJob TIMEOUT | 10 minutes | Max time for reingest |
+| System monitoring threshold | 11 minutes | When to consider workers dead |
+
+**Key insight:** Jobs can legitimately run for 10 minutes. System monitoring uses 11 minutes (10 min + 1 min buffer) as the "something is wrong" threshold.
+
+- `queue:workers` uses 11-minute threshold to detect dead workers
+- Workers with no heartbeat in 11+ minutes are flagged as dead
+- Claimed jobs running less than 10 minutes are normal
 
 ### X Sync Pipeline
 
@@ -165,48 +181,54 @@ bin/rails runner "puts SolidQueue::Job.where(finished_at: nil).count"
 ## Rake Tasks
 
 ### X (Twitter) Sync
+
+**Two main tasks:**
 ```bash
-bin/rails x:list                        # List accounts with status
-bin/rails x:test                        # Test X API connection
-bin/rails x:stats                       # Show XPost cache statistics
-bin/rails x:cron                        # Trigger incremental sync (what hourly job runs)
-bin/rails 'x:debug[2026-01-01]'         # Full pipeline from date to present
-bin/rails 'x:debug[2026-01-01,2026-01-15]'  # Date range (start,end)
-bin/rails 'x:fetch[2026-01-01]'         # Fetch tweets only (no classify/ingest)
-bin/rails x:classify                    # Classify pending tweets only
-bin/rails x:reclassify                  # Re-classify ALL tweets (clears previous results)
+# INGEST - Fetch and process new tweets
+bin/rails x:ingest                              # Since last sync (cron behavior)
+bin/rails "x:ingest[2026-01-01]"               # Backfill from date
+bin/rails "x:ingest[2026-01-01,2026-01-15]"    # Date range
+
+# REINGEST - Re-process existing posts (SAFE - no deletion!)
+bin/rails "x:reingest[2026-01-01]"             # Re-process draft posts
+bin/rails "x:reingest[2026-01-01,2026-01-15]"  # Date range
 ```
 
-**Debug pipeline flags** (`x:debug`):
+**Environment flags:**
 ```bash
-# Skip X API fetch, use cached XPosts
-skip_fetch=true bin/rails 'x:debug[2026-01-01]'
+# Use cached XPosts (skip X API fetch) - REQUIRES date range
+skip_fetch=true bin/rails "x:ingest[2026-01-01]"
 
-# Skip video transcription (Stage 3.5) - do it later
-skip_transcribe=true bin/rails 'x:debug[2026-01-01]'
-
-# Full reingest - delete processed data and re-create from scratch
-# Only affects tweets >= since_date (preserves archive)
-full_reingest=true bin/rails 'x:debug[2026-01-01]'
-
-# Combine flags
-skip_fetch=true skip_transcribe=true bin/rails 'x:debug[2026-01-01]'
+# Sequential mode (verbose logging, runs inline)
+sequential=true bin/rails "x:ingest[2026-01-01]"
+sequential=true bin/rails "x:reingest[2026-01-01]"
 ```
 
-**Pipeline stages**:
-1. **Fetch** - Get tweets from X API
-2. **Classify** - 3-state classification (worthy/not_worthy/unclear)
-3. **Ingest** - Download media, crawl URLs, create bundles
-4. **Transcribe** - Video transcription via Whisper API (Stage 3.5)
-5. **Generate** - Evaluate worthiness, create draft posts
+**Utility tasks:**
+```bash
+bin/rails x:stats    # Show XPost statistics
+bin/rails x:test     # Test X API connection
+```
 
-**Pipeline features**:
-- XPost cache layer (never fetch same tweet twice)
-- Batch classification (15 tweets per LLM call)
-- 3-state filter: worthy, not_worthy, unclear (ingests worthy + unclear)
-- Media download + OCR
-- Video transcription (Whisper API)
-- Rate limit handling (1 req/sec, auto-retry on 429)
+**x:ingest pipeline:**
+1. **Fetch** - Get tweets from X API (or use cached XPosts with skip_fetch)
+2. **Classify** - Batch classification into channels (15 tweets/LLM call)
+3. **Process** - For each worthy/unclear tweet, ProcessJob runs:
+   - Ingest (ContentSource + bundle creation)
+   - Parallel I/O (crawl URLs, OCR images, transcribe videos)
+   - Evaluate worthiness
+   - Generate draft post
+
+**x:reingest pipeline (same as Admin UI "Reingest" button):**
+1. **Process pending** - Create ContentSources from URLs in user_prompt
+2. **Discover** - Find missing thread items, quotes from X API
+3. **Parallel I/O** - Re-crawl URLs, re-OCR images, re-transcribe videos
+4. **Regenerate** - Fresh post content (PRESERVES Post ID and permaslugs!)
+
+**Safety guarantees:**
+- x:ingest is idempotent (safe to run multiple times)
+- x:reingest NEVER deletes posts - preserves Post IDs for URL stability
+- Old x.rake backup at `lib/tasks/x_old.rake`
 
 ### Publications Sync
 ```bash

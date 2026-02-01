@@ -1,4 +1,4 @@
-# Processes URLs found in revision_instructions for a post
+# Processes URLs found in user_prompt for a post
 #
 # Called at the start of regeneration to add external content:
 # - Tweet URLs → full recursive ingestion (thread, quotes, media) into primary bundle
@@ -6,7 +6,7 @@
 # - Direct media URLs → download + OCR/transcribe into primary bundle
 # - Garry's List post URLs → link as associated bundle (if bundle is complete)
 #
-# URLs are extracted from revision_instructions text, processed, and remain in the text.
+# URLs are extracted from user_prompt text, processed, and remain in the text.
 # Handles race conditions with RecordNotUnique rescue.
 #
 class PostContentAdderService
@@ -16,7 +16,7 @@ class PostContentAdderService
     @verbose = verbose
   end
 
-  # Extract URLs from revision_instructions and process them
+  # Extract URLs from user_prompt and process them
   # Called at start of regeneration
   def process_pending!
     urls = @post.extract_urls_from_instructions

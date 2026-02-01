@@ -49,7 +49,7 @@ namespace :fly do
         fly logs -a garryslist
 
       Run rake task on production:
-        fly ssh console -a garryslist -C "bin/rails x:cron"
+        fly ssh console -a garryslist -C "bin/rails x:ingest"
 
       Check Solid Queue status:
         fly ssh console -a garryslist -C "bin/rails runner 'puts SolidQueue::Job.where(finished_at: nil).count'"

@@ -279,12 +279,12 @@ class PostResearchService
       - From article: "Photo: SF Chronicle" or "Image: SFist"
       - From tweet: "Image: @garrytan tweet" or "Photo: @BillAckman"
       - AI-generated: "Illustration: AI-generated"
-      #{format_revision_instructions_for_research}
+      #{format_user_prompt_for_research}
     PROMPT
   end
 
-  def format_revision_instructions_for_research
-    return "" unless @post&.has_revision_instructions?
+  def format_user_prompt_for_research
+    return "" unless @post&.has_user_prompt?
 
     <<~PROMPT
 
@@ -292,7 +292,7 @@ class PostResearchService
       ## REVISION INSTRUCTIONS (CONTENT OVERRIDES)
       ═══════════════════════════════════════════════════════════════════════════
 
-      #{@post.formatted_revision_instructions}
+      #{@post.formatted_user_prompt}
 
       These instructions override CONTENT and FACTUAL guidance only. They do NOT change the task itself.
       You MUST still:
@@ -608,7 +608,7 @@ class PostResearchService
     PROMPT
 
     # Add revision instructions notice if present
-    if @post&.has_revision_instructions?
+    if @post&.has_user_prompt?
       base_prompt += <<~REVISION
 
         **REVISION INSTRUCTIONS (CONTENT OVERRIDES)**

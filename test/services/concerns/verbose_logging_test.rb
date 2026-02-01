@@ -91,4 +91,68 @@ class VerboseLoggingTest < ActiveSupport::TestCase
     assert_equal 3, inside_levels.count
     assert_equal 3, outside_levels.count
   end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # FILE LOGGING TESTS
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "setup_file_logging creates file and writes header" do
+    service = TestService.new(verbose: true)
+    temp_path = Rails.root.join("tmp/test_verbose_#{SecureRandom.hex(4)}.log")
+
+    begin
+      service.setup_file_logging(temp_path)
+
+      assert File.exist?(temp_path), "Should create log file"
+
+      service.teardown_file_logging
+
+      content = File.read(temp_path)
+      assert_includes content, "Log started"
+      assert_includes content, "Log ended"
+    ensure
+      File.delete(temp_path) if File.exist?(temp_path)
+    end
+  end
+
+  test "log writes to file when file logging is active" do
+    service = TestService.new(verbose: true)
+    temp_path = Rails.root.join("tmp/test_verbose_#{SecureRandom.hex(4)}.log")
+
+    begin
+      service.setup_file_logging(temp_path)
+      service.log("Test file message")
+      service.teardown_file_logging
+
+      content = File.read(temp_path)
+      assert_includes content, "Test file message"
+    ensure
+      File.delete(temp_path) if File.exist?(temp_path)
+    end
+  end
+
+  test "log_file_path returns current log path" do
+    service = TestService.new(verbose: true)
+    temp_path = Rails.root.join("tmp/test_verbose_#{SecureRandom.hex(4)}.log")
+
+    begin
+      service.setup_file_logging(temp_path)
+      assert_equal temp_path.to_s, service.log_file_path
+      service.teardown_file_logging
+    ensure
+      File.delete(temp_path) if File.exist?(temp_path)
+    end
+  end
+
+  test "enable_verbose_logging! and disable_verbose_logging!" do
+    service = TestService.new(verbose: false)
+
+    assert_not service.verbose_logging
+
+    service.enable_verbose_logging!
+    assert service.verbose_logging
+
+    service.disable_verbose_logging!
+    assert_not service.verbose_logging
+  end
 end

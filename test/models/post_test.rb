@@ -698,40 +698,40 @@ class PostTest < ActiveSupport::TestCase
   # Revision Instructions
   # ─────────────────────────────────────────────────────────
 
-  test "has_revision_instructions? returns false for blank text" do
+  test "has_user_prompt? returns false for blank text" do
     post = Post.create!(
       title: "Test Post",
       author: @author,
       status: "draft",
       visibility: "public",
-      revision_instructions: ""
+      user_prompt: ""
     )
 
-    assert_not post.has_revision_instructions?
+    assert_not post.has_user_prompt?
   end
 
-  test "has_revision_instructions? returns true when text present" do
+  test "has_user_prompt? returns true when text present" do
     post = Post.create!(
       title: "Test Post",
       author: @author,
       status: "draft",
       visibility: "public",
-      revision_instructions: "Fix the title\nAdd more detail"
+      user_prompt: "Fix the title\nAdd more detail"
     )
 
-    assert post.has_revision_instructions?
+    assert post.has_user_prompt?
   end
 
-  test "formatted_revision_instructions returns text as-is" do
+  test "formatted_user_prompt returns text as-is" do
     post = Post.create!(
       title: "Test Post",
       author: @author,
       status: "draft",
       visibility: "public",
-      revision_instructions: "Fix the title\nAdd more detail"
+      user_prompt: "Fix the title\nAdd more detail"
     )
 
-    assert_equal "Fix the title\nAdd more detail", post.formatted_revision_instructions
+    assert_equal "Fix the title\nAdd more detail", post.formatted_user_prompt
   end
 
   test "extract_urls_from_instructions returns empty array for blank text" do
@@ -740,7 +740,7 @@ class PostTest < ActiveSupport::TestCase
       author: @author,
       status: "draft",
       visibility: "public",
-      revision_instructions: ""
+      user_prompt: ""
     )
 
     assert_equal [], post.extract_urls_from_instructions
@@ -752,7 +752,7 @@ class PostTest < ActiveSupport::TestCase
       author: @author,
       status: "draft",
       visibility: "public",
-      revision_instructions: "Fix this https://x.com/garrytan/status/123 and check https://example.com/article"
+      user_prompt: "Fix this https://x.com/garrytan/status/123 and check https://example.com/article"
     )
 
     urls = post.extract_urls_from_instructions

@@ -28,7 +28,7 @@ interface Post {
   status: PostStatus;
   generation_status: GenerationStatus;
   can_regenerate: boolean;
-  revision_instructions?: string;
+  user_prompt?: string;
   content_bundle?: {
     id: number;
     item_count: number;
@@ -123,7 +123,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
   const [post, setPost] = useState(initialPost);
   const [loading, setLoading] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [revisionInstructions, setRevisionInstructions] = useState(initialPost.revision_instructions || '');
+  const [revisionInstructions, setRevisionInstructions] = useState(initialPost.user_prompt || '');
   const [reviseOpen, setReviseOpen] = useState(false);
   const [elapsedTime, setElapsedTime] = useState(0);
   const pollingRef = useRef<number | null>(null);
@@ -230,7 +230,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
           'X-CSRF-Token': csrfToken,
           'Accept': 'application/json',
         },
-        body: JSON.stringify({ revision_instructions: revisionInstructions }),
+        body: JSON.stringify({ user_prompt: revisionInstructions }),
       });
 
       if (!response.ok) throw new Error('Regenerate failed');
@@ -261,7 +261,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
           'X-CSRF-Token': csrfToken,
           'Accept': 'application/json',
         },
-        body: JSON.stringify({ revision_instructions: revisionInstructions }),
+        body: JSON.stringify({ user_prompt: revisionInstructions }),
       });
 
       if (!response.ok) throw new Error('Reingest failed');
@@ -440,10 +440,10 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
               ▶
             </span>
             Revise Post
-            {(post.revision_instructions || (post.linked_bundles && post.linked_bundles.length > 0)) && (
+            {(post.user_prompt || (post.linked_bundles && post.linked_bundles.length > 0)) && (
               <span className="ml-2 text-xs opacity-70">
-                ({post.revision_instructions ? 'has instructions' : ''}
-                {post.revision_instructions && post.linked_bundles && post.linked_bundles.length > 0 ? ', ' : ''}
+                ({post.user_prompt ? 'has instructions' : ''}
+                {post.user_prompt && post.linked_bundles && post.linked_bundles.length > 0 ? ', ' : ''}
                 {post.linked_bundles && post.linked_bundles.length > 0 ? `${post.linked_bundles.length} linked` : ''})
               </span>
             )}
