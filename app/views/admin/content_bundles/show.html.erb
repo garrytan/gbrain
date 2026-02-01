@@ -126,12 +126,16 @@
         <% end %>
       </div>
     </div>
-    <div class="flex gap-2">
+    <div class="flex gap-2" data-controller="bundle-resync" data-bundle-resync-url-value="<%= resync_admin_content_bundle_path(@bundle) %>">
+      <button data-bundle-resync-target="button" data-action="click->bundle-resync#resync" class="btn btn-secondary">
+        Resync Bundle
+      </button>
       <% if @bundle.post %>
         <%= link_to "View Post", post_path(@bundle.post), class: "btn btn-secondary", target: "_blank" %>
         <%= link_to "Edit Post", edit_admin_post_path(@bundle.post), class: "btn btn-primary" %>
       <% end %>
     </div>
+    <div data-bundle-resync-target="status" class="hidden mt-2 text-sm text-green-600"></div>
   </div>
 
   <%# Bundle Info Card %>
@@ -263,9 +267,14 @@
                       <div class="w-24 h-16 bg-red-100 rounded flex items-center justify-center">
                         <span class="text-xs text-red-600">YouTube</span>
                       </div>
+                    <% elsif media.pdf_chart? && media.attached_file.attached? %>
+                      <% chart_url = media.public_url || url_for(media.attached_file) %>
+                      <a href="<%= chart_url %>" target="_blank">
+                        <%= image_tag chart_url, class: "h-24 w-auto rounded border border-fog-dark object-cover" %>
+                      </a>
                     <% elsif media.pdf_chart? %>
                       <div class="w-24 h-16 bg-orange-100 rounded flex items-center justify-center">
-                        <span class="text-xs text-orange-600">Chart</span>
+                        <span class="text-xs text-orange-600">Chart (no file)</span>
                       </div>
                     <% elsif media.file.attached? %>
                       <%= image_tag media.file, class: "h-16 w-auto rounded border border-fog-dark object-cover" %>
@@ -282,9 +291,12 @@
                   <div class="flex-1 min-w-0">
                     <div class="flex items-center gap-2 mb-1">
                       <span class="badge badge-<%= media.youtube? ? 'youtube' : (media.pdf_chart? ? 'pdf' : 'neutral') %>"><%= media.media_type %></span>
+                      <% if media.pdf_chart? && media.metadata&.dig("page").present? %>
+                        <span class="text-xs text-muted">Page <%= media.metadata["page"] %></span>
+                      <% end %>
                       <span class="text-xs text-muted">CM#<%= media.id %></span>
-                      <% if media.source_id.present? %>
-                        <span class="text-xs text-light">src: <%= media.source_id.truncate(20) %></span>
+                      <% if media.attached_file.attached? %>
+                        <a href="<%= media.public_url || url_for(media.attached_file) %>" target="_blank" class="text-xs link">View</a>
                       <% end %>
                     </div>
 

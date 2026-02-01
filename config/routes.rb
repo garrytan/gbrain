@@ -144,7 +144,11 @@ Rails.application.routes.draw do
         post :regenerate_summary
       end
     end
-    resources :content_bundles, only: [:index, :show]
+    resources :content_bundles, only: [:index, :show] do
+      member do
+        post :resync
+      end
+    end
     resources :waitlist_entries, only: [:index, :destroy] do
       collection do
         get :export

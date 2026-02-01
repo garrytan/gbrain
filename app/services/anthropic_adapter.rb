@@ -3,6 +3,8 @@ class AnthropicAdapter
   MODEL_OPUS = "claude-opus-4-5-20251101"
   MODEL_HAIKU = "claude-haiku-4-5-20251001"
   MAX_TOKENS = 4096
+  MAX_RETRIES = 3
+  BASE_RETRY_DELAY = 5  # seconds
 
   def initialize(model: nil)
     @model = model || MODEL_SONNET
@@ -71,23 +73,32 @@ class AnthropicAdapter
 
   def single_response(params)
     start_time = Time.current
+    retries = 0
 
     Rails.logger.debug("AnthropicAdapter request - model: #{params[:model]}, messages: #{params[:messages].length}, has_tools: #{params[:tools].present?}")
-    Rails.logger.debug("AnthropicAdapter full params: #{params.inspect}")
 
     begin
       response = @client.messages.create(**params)
-    rescue => e
-      Rails.logger.error("AnthropicAdapter error: #{e.class} - #{e.message}")
-      Rails.logger.error(e.backtrace.join("\n"))
+    rescue Anthropic::Errors::RateLimitError, Anthropic::Errors::InternalServerError, Anthropic::Errors::APIConnectionError => e
+      retries += 1
+      if retries <= MAX_RETRIES
+        delay = BASE_RETRY_DELAY * (2 ** (retries - 1))
+        delay = [delay, 60].min
+        Rails.logger.warn("AnthropicAdapter #{e.class.name.demodulize} - retry #{retries}/#{MAX_RETRIES} in #{delay}s")
+        sleep(delay)
+        retry
+      else
+        Rails.logger.error("AnthropicAdapter #{e.class.name.demodulize} after #{MAX_RETRIES} retries: #{e.message}")
+        Sentry.capture_exception(e)
+        raise
+      end
+    rescue Anthropic::Errors::APIError => e
+      Rails.logger.error("AnthropicAdapter API error: #{e.class} - #{e.message}")
       Sentry.capture_exception(e)
-      return { content: "Sorry, I encountered an error connecting to the AI service.", tool_use: nil, metadata: { error: e.message } }
+      raise
     end
 
     latency_ms = ((Time.current - start_time) * 1000).round
-
-    Rails.logger.debug("AnthropicAdapter raw response content: #{response.content.inspect}")
-
     content = extract_content(response)
     tool_use = extract_tool_use(response)
 

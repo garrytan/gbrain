@@ -10,8 +10,8 @@ default: &default
     - queues:
         - high
         - default
-      threads: 3
-      processes: 1
+      threads: 2
+      processes: 8
       polling_interval: 0.1
     - queues:
         - low
