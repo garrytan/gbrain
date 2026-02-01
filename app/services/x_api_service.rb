@@ -389,7 +389,12 @@ class XApiService
   def twitter_url?(url)
     uri = URI.parse(url)
     host = uri.host.to_s.downcase
-    host.include?("twitter.com") || host.include?("x.com") || host.include?("t.co")
+
+    # Match twitter.com, x.com and their subdomains (e.g., mobile.twitter.com)
+    # Match t.co exactly (no subdomains, and avoid matching "nypost.com" which contains "t.co")
+    host == "t.co" ||
+      host == "twitter.com" || host.end_with?(".twitter.com") ||
+      host == "x.com" || host.end_with?(".x.com")
   rescue URI::InvalidURIError
     false
   end

@@ -16,6 +16,8 @@ class VideoTranscriber
   WHISPER_MODEL = "whisper-1"
   MAX_FILE_SIZE = 25.megabytes  # Whisper API limit
   SUPPORTED_AUDIO_FORMATS = %w[mp3 mp4 mpeg mpga m4a wav webm].freeze
+  MAX_RETRIES = 3
+  BASE_RETRY_DELAY = 5  # seconds
 
   def kill_file_name = "transcribe"
 
@@ -183,15 +185,9 @@ class VideoTranscriber
       log "  Extracting audio (#{(video_size / 1.megabyte.to_f).round(1)}MB video)..." if @verbose
       file_path = extract_audio(tempfile.path)
 
-      # Call Whisper API
+      # Call Whisper API with retry for rate limits
       log "  Calling Whisper API..." if @verbose
-      response = openai_client.audio.transcribe(
-        parameters: {
-          model: WHISPER_MODEL,
-          file: File.open(file_path, "rb"),
-          response_format: "text"
-        }
-      )
+      response = call_whisper_with_retry(file_path)
 
       # Clean up extracted audio
       File.delete(file_path) if file_path != tempfile.path && File.exist?(file_path)
@@ -211,6 +207,34 @@ class VideoTranscriber
       log "  Response: #{error_body}" if error_body
       log "  File size: #{(File.size(file_path) / 1.kilobyte.to_f).round(1)}KB" if file_path && File.exist?(file_path)
       raise
+    end
+  end
+
+  def call_whisper_with_retry(file_path)
+    retries = 0
+    begin
+      openai_client.audio.transcribe(
+        parameters: {
+          model: WHISPER_MODEL,
+          file: File.open(file_path, "rb"),
+          response_format: "text"
+        }
+      )
+    rescue Faraday::TooManyRequestsError => e
+      retries += 1
+      if retries <= MAX_RETRIES
+        # Parse Retry-After header if available, otherwise use exponential backoff
+        retry_after = e.response&.dig(:headers, "retry-after")&.to_i
+        delay = retry_after.present? && retry_after > 0 ? retry_after : BASE_RETRY_DELAY * (2 ** (retries - 1))
+        delay = [delay, 60].min  # Cap at 60 seconds
+
+        log "  Rate limited (429). Waiting #{delay}s before retry #{retries}/#{MAX_RETRIES}..."
+        sleep(delay)
+        retry
+      else
+        log_error "Rate limit exceeded after #{MAX_RETRIES} retries"
+        raise
+      end
     end
   end
 

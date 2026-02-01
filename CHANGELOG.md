@@ -4,6 +4,25 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.13.4.3] - 2026-01-31
+
+### Fixed
+- **VideoTranscriber rate limit handling**: Added exponential backoff retry logic for OpenAI Whisper API 429 errors. Retries up to 3 times with configurable delays, respects `Retry-After` header when provided.
+- **Stage 5 (regen_drafts) now concurrent**: Fans out to `PostReingestJob` instead of running inline, consistent with other stages.
+
+---
+
+## [0.13.4.2] - 2026-01-31
+
+### Fixed
+- **Critical: URLs from nypost.com and washingtonpost.com were being filtered out**: The `twitter_url?` check used `host.include?("t.co")` which matched any domain containing "t.co" as a substring (e.g., "nypos**t.co**m"). Now uses exact host matching for t.co.
+- **Removed engagement threshold for worthiness evaluation**: All content now goes to LLM for evaluation instead of fast-rejecting replies with low engagement. Reset 192 previously-rejected bundles.
+
+### Added
+- **`regen_drafts=true` flag for x:debug**: New Stage 5 that reingests and regenerates all existing draft posts after the normal pipeline.
+
+---
+
 ## [0.13.4.1] - 2026-01-31
 
 ### Changed

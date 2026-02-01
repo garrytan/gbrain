@@ -49,6 +49,37 @@ class XApiServiceTest < ActiveSupport::TestCase
     assert_equal "https://example.com/real-article", urls.first
   end
 
+  test "extract_urls does not filter domains containing t.co substring" do
+    # Bug fix: nypost.com was being filtered because it contains "t.co" substring
+    tweet = {
+      "entities" => {
+        "urls" => [
+          { "expanded_url" => "https://nypost.com/2026/01/30/article?utm_source=twitter" },
+          { "expanded_url" => "https://t.co/abc123" },  # This should be filtered (actual t.co)
+          { "expanded_url" => "https://x.com/user/photo/1" }  # This should be filtered
+        ]
+      }
+    }
+
+    urls = @service.extract_urls(tweet)
+    assert_equal 1, urls.count
+    assert_equal "https://nypost.com/2026/01/30/article?utm_source=twitter", urls.first
+  end
+
+  test "twitter_url? correctly identifies twitter URLs" do
+    # Should match
+    assert @service.send(:twitter_url?, "https://t.co/abc123")
+    assert @service.send(:twitter_url?, "https://twitter.com/user/status/123")
+    assert @service.send(:twitter_url?, "https://mobile.twitter.com/user")
+    assert @service.send(:twitter_url?, "https://x.com/user/status/456")
+    assert @service.send(:twitter_url?, "https://mobile.x.com/user")
+
+    # Should NOT match (regression test for nypost.com bug)
+    assert_not @service.send(:twitter_url?, "https://nypost.com/article")
+    assert_not @service.send(:twitter_url?, "https://example.com/page")
+    assert_not @service.send(:twitter_url?, "https://substack.com/post")
+  end
+
   test "extract_urls handles missing expanded_url by using url" do
     tweet = {
       "entities" => {

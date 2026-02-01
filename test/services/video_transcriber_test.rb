@@ -178,4 +178,79 @@ class VideoTranscriberTest < ActiveSupport::TestCase
 
     assert_includes instructions, "tmp/.kill.transcribe"
   end
+
+  # ─────────────────────────────────────────────────────────
+  # Rate Limit Retry
+  # ─────────────────────────────────────────────────────────
+
+  test "call_whisper_with_retry retries on 429 error" do
+    transcriber = VideoTranscriber.new(verbose: true)
+    call_count = 0
+
+    # Create a mock OpenAI client
+    mock_client = Object.new
+    mock_audio = Object.new
+
+    # First call raises 429, second succeeds
+    mock_audio.define_singleton_method(:transcribe) do |_args|
+      call_count += 1
+      if call_count == 1
+        error_response = { status: 429, headers: { "retry-after" => "1" }, body: "" }
+        raise Faraday::TooManyRequestsError.new(nil, error_response)
+      end
+      "transcribed text"
+    end
+
+    mock_client.define_singleton_method(:audio) { mock_audio }
+    transcriber.instance_variable_set(:@openai_client, mock_client)
+
+    # Use a temp file for the test
+    Tempfile.create(["test_audio", ".mp3"]) do |file|
+      file.write("dummy audio content")
+      file.rewind
+
+      result = transcriber.send(:call_whisper_with_retry, file.path)
+
+      assert_equal "transcribed text", result
+      assert_equal 2, call_count, "Should have retried once after 429"
+    end
+  end
+
+  test "call_whisper_with_retry gives up after MAX_RETRIES" do
+    transcriber = VideoTranscriber.new(verbose: true)
+    call_count = 0
+
+    # Stub BASE_RETRY_DELAY to speed up test
+    original_delay = VideoTranscriber::BASE_RETRY_DELAY
+    VideoTranscriber.send(:remove_const, :BASE_RETRY_DELAY)
+    VideoTranscriber.const_set(:BASE_RETRY_DELAY, 0.1)
+
+    mock_client = Object.new
+    mock_audio = Object.new
+
+    # Always raise 429
+    mock_audio.define_singleton_method(:transcribe) do |_args|
+      call_count += 1
+      error_response = { status: 429, headers: {}, body: "" }
+      raise Faraday::TooManyRequestsError.new(nil, error_response)
+    end
+
+    mock_client.define_singleton_method(:audio) { mock_audio }
+    transcriber.instance_variable_set(:@openai_client, mock_client)
+
+    Tempfile.create(["test_audio", ".mp3"]) do |file|
+      file.write("dummy audio content")
+      file.rewind
+
+      assert_raises(Faraday::TooManyRequestsError) do
+        transcriber.send(:call_whisper_with_retry, file.path)
+      end
+
+      assert_equal VideoTranscriber::MAX_RETRIES + 1, call_count, "Should try MAX_RETRIES + 1 times"
+    end
+  ensure
+    # Restore original constant
+    VideoTranscriber.send(:remove_const, :BASE_RETRY_DELAY)
+    VideoTranscriber.const_set(:BASE_RETRY_DELAY, original_delay) if original_delay
+  end
 end
