@@ -92,6 +92,35 @@ class PostReingestJobTest < ActiveJob::TestCase
     assert_equal "generated", @post.generation_status
   end
 
+  test "perform preserves published status after reingest" do
+    @post.update!(status: "published")
+
+    PostReingestJob.perform_now(@post.id)
+
+    @post.reload
+    assert_equal "published", @post.status, "Published posts should stay published after reingest"
+    assert_equal "generated", @post.generation_status
+  end
+
+  test "perform preserves hidden status after reingest" do
+    @post.update!(status: "hidden")
+
+    PostReingestJob.perform_now(@post.id)
+
+    @post.reload
+    assert_equal "hidden", @post.status, "Hidden posts should stay hidden after reingest"
+    assert_equal "generated", @post.generation_status
+  end
+
+  test "perform keeps draft status for draft posts" do
+    @post.update!(status: "draft")
+
+    PostReingestJob.perform_now(@post.id)
+
+    @post.reload
+    assert_equal "draft", @post.status, "Draft posts should stay draft after reingest"
+  end
+
   test "perform with missing bundle sets generation_status to failed" do
     @post.update!(content_bundle: nil)
 

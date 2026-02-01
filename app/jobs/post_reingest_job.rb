@@ -33,6 +33,7 @@ class PostReingestJob < ApplicationJob
   def perform(post_id)
     @post = Post.find(post_id)
     @bundle = @post.content_bundle
+    @original_status = @post.status  # Preserve original status to restore after reingest
     @verbose = true
     @degraded_items = { urls: [], media: [], services: [] }
     @job_start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
@@ -55,9 +56,10 @@ class PostReingestJob < ApplicationJob
 
     log "Starting PostReingestJob for Post##{@post.id}: #{@post.title.truncate(50)}"
     log "  Bundle: ##{@bundle.id} (#{@bundle.content_sources.count} sources)"
+    log "  Original status: #{@original_status} (will be restored)"
     log "  Log file: #{log_file_path}"
 
-    @post.update!(generation_status: "reingesting", status: "draft")
+    @post.update!(generation_status: "reingesting")
 
     Timeout.timeout(OVERALL_TIMEOUT) do
       @current_step = :process_pending
@@ -78,7 +80,8 @@ class PostReingestJob < ApplicationJob
     end
 
     log "PostReingestJob complete for Post##{@post.id}"
-    @post.update!(generation_status: "generated")
+    log "  Restoring status: #{@original_status}"
+    @post.update!(generation_status: "generated", status: @original_status)
 
     # Mark run as complete
     complete_processing_run!(final_step: "complete")

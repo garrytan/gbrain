@@ -184,8 +184,7 @@ class PostRegenerationServiceTest < ActiveSupport::TestCase
     assert_equal "Updated body content.", @post.structured_content["body"]
   end
 
-  test "regenerate! sets status to draft and generation_status to generated" do
-    # Start with a published post
+  test "regenerate! preserves published status" do
     @post.update!(status: :published, generation_status: :edited)
 
     mock_llm = create_two_phase_mock_llm(write_response: {
@@ -201,7 +200,47 @@ class PostRegenerationServiceTest < ActiveSupport::TestCase
 
     @post.reload
 
-    assert_equal "draft", @post.status
+    assert_equal "published", @post.status, "Published posts should stay published after regenerate"
+    assert_equal "generated", @post.generation_status
+  end
+
+  test "regenerate! preserves hidden status" do
+    @post.update!(status: :hidden, generation_status: :edited)
+
+    mock_llm = create_two_phase_mock_llm(write_response: {
+      title: "Regenerated",
+      subtitle: "Sub",
+      tldr: "TL;DR",
+      body: "Body",
+      channels: []
+    })
+
+    service = PostRegenerationService.new(@post, llm: mock_llm)
+    service.regenerate!
+
+    @post.reload
+
+    assert_equal "hidden", @post.status, "Hidden posts should stay hidden after regenerate"
+    assert_equal "generated", @post.generation_status
+  end
+
+  test "regenerate! keeps draft status for draft posts" do
+    @post.update!(status: :draft, generation_status: :edited)
+
+    mock_llm = create_two_phase_mock_llm(write_response: {
+      title: "Regenerated",
+      subtitle: "Sub",
+      tldr: "TL;DR",
+      body: "Body",
+      channels: []
+    })
+
+    service = PostRegenerationService.new(@post, llm: mock_llm)
+    service.regenerate!
+
+    @post.reload
+
+    assert_equal "draft", @post.status, "Draft posts should stay draft after regenerate"
     assert_equal "generated", @post.generation_status
   end
 
