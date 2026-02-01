@@ -4,6 +4,53 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.13.4.9] - 2026-01-31
+
+### Fixed
+- **PDF chart CloudFront URLs**: `PostPromptBuilder.build_media_json` now uses `public_url` (CloudFront-first) for PDF chart URLs instead of `s3_url` (which is private). Charts now display correctly in post generation prompts.
+- **ContentMedia URL methods**: `s3_url` and `cdn_url` now use ActiveStorage blob key instead of custom `s3_key` field for correct URL generation.
+- **Reply filtering restored**: Re-added auto-rejection of low-engagement replies in `PostWorthinessEvaluator`. Replies with <1000 likes, <500 RTs, or <100 quotes are auto-rejected without LLM call. This was accidentally removed in v0.13.4.3.
+- **Eval fixture source_types**: Fixed invalid `source_type` values in eval fixtures (`news` and `growsf` are not valid enum values - changed to `article`). Fixed 6 scoring YAMLs and 1 JSON fixture.
+- **Eval fixture references**: Fixed post generation eval cases to reference existing `bundle_1069` fixture instead of missing `bundle_whentoletgo`.
+
+### Added
+- **EmbeddingService retry logic**: Added exponential backoff retry for OpenAI rate limits and server errors. Retries up to 5 times with delays of 2, 4, 8, 16, 32 seconds (capped at 60s). Prevents search failures during high API usage.
+
+### Changed
+- **ContentMedia tests updated**: Tests now reflect that `s3_url` requires an attached file and uses ActiveStorage blob keys.
+
+---
+
+## [0.13.4.8] - 2026-01-31
+
+### Fixed
+- **PDF chart extraction now works end-to-end**: Fixed symbol vs string key mismatch between MistralOcrService (returns symbol keys) and PdfExtractionService (expected string keys). Charts are now properly attached to S3 and OCR'd.
+- **Data URL prefix handling**: Mistral returns base64 with `data:image/jpeg;base64,...` prefix. Now strips prefix and extracts content type from it.
+- **Idempotent PDF chart extraction**: `extract_images!` now deletes existing pdf_chart records before creating new ones to prevent duplicates on resync.
+
+---
+
+## [0.13.4.7] - 2026-01-31
+
+### Fixed
+- **AnthropicAdapter retry logic**: Added exponential backoff retry (3 attempts, 5s base delay) for `RateLimitError`, `InternalServerError`, and `APIConnectionError`. Previously errors were swallowed and returned as fake "success" content.
+- **AnthropicAdapter error propagation**: Errors now raise properly instead of being caught and returned as content (which caused garbage like "Sorry, I encountered an error..." to be saved as extracted text).
+- **VideoTranscriber retry tuning**: Increased MAX_RETRIES from 3→5, BASE_RETRY_DELAY from 5s→10s for OpenAI Whisper rate limits.
+
+---
+
+## [0.13.4.6] - 2026-01-31
+
+### Added
+- **Bundle resync feature**: Admin content bundle page now has "Resync Bundle" button that queues a `BundleResyncJob` to reprocess all content sources in the bundle:
+  - PDFs: Re-extract text and images via MistralOcrService
+  - Articles: Recrawl via FirecrawlService
+  - OCR any media that needs vision analysis
+  - Rebuild bundle metadata and regenerate formatted context
+- **`regenerate_formatted_context!` method**: ContentBundle now has a method to force regeneration of formatted context (ignores cache).
+
+---
+
 ## [0.13.4.5] - 2026-01-31
 
 ### Fixed

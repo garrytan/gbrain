@@ -13,8 +13,8 @@ description: |
   This tests the "double media" bug where the same image appeared twice:
   once in the tweet embed, once as a separate {{media:ID}}.
 
-bundle_id: 1
-fixture_name: bundle_whentoletgo
+bundle_id: 1069
+fixture_name: bundle_1069
 
 cleanup_post: true
 

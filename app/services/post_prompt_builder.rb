@@ -602,8 +602,9 @@ class PostPromptBuilder
     }
 
     # Add URL for pdf_charts (they have S3 URLs, not original URLs)
+    # Use public_url which prefers CloudFront (S3 bucket is private)
     if media.pdf_chart? && media.attached_file.attached?
-      data[:url] = media.s3_url || media.cdn_url
+      data[:url] = media.public_url
     end
 
     # Source context

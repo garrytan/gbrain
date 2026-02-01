@@ -207,15 +207,17 @@ class ContentMedia < ApplicationRecord
   end
 
   # Get the public S3 URL (if using public bucket)
+  # Uses ActiveStorage blob key for actual file location
   def s3_url
-    return nil unless original.s3_key.present?
-    "https://#{Rails.application.credentials.dig(:aws, :bucket)}.s3.amazonaws.com/#{original.s3_key}"
+    return nil unless attached_file.attached?
+    bucket = Rails.application.credentials.dig(:aws, :bucket)
+    "https://#{bucket}.s3.amazonaws.com/#{attached_file.blob.key}"
   end
 
   # Get CloudFront CDN URL (preferred for public content)
   def cdn_url
-    return nil unless original.s3_key.present?
-    Post.cloudfront_url(original.s3_key)
+    return nil unless attached_file.attached?
+    Post.cloudfront_url(attached_file.blob.key)
   end
 
   # Best available URL: CDN if configured, otherwise S3

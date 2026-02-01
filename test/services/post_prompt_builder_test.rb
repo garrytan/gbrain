@@ -155,4 +155,115 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
   test "defines truncation threshold" do
     assert_equal 280, PostPromptBuilder::TWEET_TRUNCATION_THRESHOLD
   end
+
+  # PDF chart tests
+  test "format_available_media_table includes pdf_charts" do
+    # Create a PDF source with a chart
+    pdf_source = ContentSource.create!(
+      source_url: "https://example.com/test.pdf",
+      source_type: :pdf_document,
+      title: "Test PDF",
+      raw_content: "PDF content here"
+    )
+    @bundle.content_bundle_items.create!(
+      content_source: pdf_source,
+      role: :linked_article,
+      position: 1
+    )
+
+    # Create a PDF chart with attached file
+    chart = ContentMedia.create!(
+      content_source: pdf_source,
+      media_type: :pdf_chart,
+      position: 1,
+      visual_description: "Bar chart showing housing costs",
+      extracted_text: "2020: $500k, 2025: $1.2M",
+      metadata: { page: 3, chart_type: "bar_chart" }
+    )
+
+    # Attach a test image
+    chart.file.attach(
+      io: StringIO.new("fake image data"),
+      filename: "chart.png",
+      content_type: "image/png"
+    )
+
+    result = @builder.format_available_media_table
+    parsed = JSON.parse(result)
+
+    # Find the chart in the result
+    chart_entry = parsed.find { |m| m["id"] == chart.id }
+    assert_not_nil chart_entry, "PDF chart should be in available media"
+    assert_equal "chart", chart_entry["type"]
+    assert_equal "pdf", chart_entry["source_type"]
+    assert_equal 3, chart_entry["page"]
+    assert_equal "bar_chart", chart_entry["chart_type"]
+    assert_includes chart_entry["visual_description"], "housing costs"
+    assert_includes chart_entry["ocr_text"], "$500k"
+  end
+
+  test "build_media_json uses public_url for pdf_charts (CloudFront over S3)" do
+    # Create a PDF source with a chart
+    pdf_source = ContentSource.create!(
+      source_url: "https://example.com/cdn-test.pdf",
+      source_type: :pdf_document,
+      title: "CDN Test PDF",
+      raw_content: "PDF content"
+    )
+    @bundle.content_bundle_items.create!(
+      content_source: pdf_source,
+      role: :linked_article,
+      position: 1
+    )
+
+    chart = ContentMedia.create!(
+      content_source: pdf_source,
+      media_type: :pdf_chart,
+      position: 1,
+      visual_description: "Test chart"
+    )
+
+    # Attach file to get a blob key
+    chart.file.attach(
+      io: StringIO.new("fake image data for cdn test"),
+      filename: "chart.png",
+      content_type: "image/png"
+    )
+
+    # Use send to call the private method
+    result = @builder.send(:build_media_json, chart)
+
+    # The URL should use public_url (CDN preferred over S3)
+    assert result[:url].present?, "PDF chart should have a URL"
+    # public_url returns cdn_url (CloudFront) if available, otherwise s3_url
+    expected_url = chart.public_url
+    assert_equal expected_url, result[:url]
+  end
+
+  test "pdf_charts without attached files have no url in media json" do
+    pdf_source = ContentSource.create!(
+      source_url: "https://example.com/no-file.pdf",
+      source_type: :pdf_document,
+      title: "No File PDF",
+      raw_content: "PDF content"
+    )
+    @bundle.content_bundle_items.create!(
+      content_source: pdf_source,
+      role: :linked_article,
+      position: 1
+    )
+
+    # Chart without attached file
+    chart = ContentMedia.create!(
+      content_source: pdf_source,
+      media_type: :pdf_chart,
+      position: 1,
+      visual_description: "Chart with no file"
+    )
+
+    result = @builder.send(:build_media_json, chart)
+
+    # No URL since no file attached
+    assert_nil result[:url]
+  end
 end
