@@ -4,6 +4,13 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.13.4.15] - 2026-02-01
+
+### Fixed
+- **XPost race condition on uniqueness validation**: Added rescue for `ActiveRecord::RecordInvalid` when tweet uniqueness validation fails due to race condition. Returns existing record instead of raising error.
+
+---
+
 ## [0.13.4.14] - 2026-02-01
 
 ### Added

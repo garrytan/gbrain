@@ -64,6 +64,13 @@ class XPost < ApplicationRecord
   rescue ActiveRecord::RecordNotUnique
     # Rare race condition edge case - just return existing
     find_by(tweet_id: tweet_id.to_s)
+  rescue ActiveRecord::RecordInvalid => e
+    # Race condition on uniqueness validation - return existing if that's the error
+    if e.message.include?("Tweet has already been taken")
+      find_by(tweet_id: tweet_id.to_s)
+    else
+      raise
+    end
   end
 
   # Check if tweet_data has media attachments but no _media_includes

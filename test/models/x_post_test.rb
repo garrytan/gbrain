@@ -108,6 +108,35 @@ class XPostTest < ActiveSupport::TestCase
     assert_equal "race123", result.tweet_id
   end
 
+  test "retrieve handles RecordInvalid uniqueness error from validation" do
+    tweet_data = {
+      "id" => "validation_race",
+      "text" => "Validation race test",
+      "author" => { "username" => "validator" },
+      "author_id" => "555",
+      "created_at" => Time.current.iso8601
+    }
+
+    # Pre-create the record
+    existing = XPost.create!(
+      tweet_id: "validation_race",
+      author_username: "validator",
+      author_id: "555",
+      text: "Validation race test",
+      tweeted_at: Time.current,
+      raw_api_response: tweet_data
+    )
+
+    # Make find_by return nil first time (simulating race), then return existing
+    call_count = 0
+    XPost.stubs(:find_by).with { |args| args[:tweet_id] == "validation_race" }.returns(nil).then.returns(existing)
+
+    # This would normally raise RecordInvalid due to uniqueness validation
+    # but our rescue should catch it and return the existing record
+    result = XPost.retrieve("validation_race", tweet_data: tweet_data)
+    assert_equal existing.id, result.id
+  end
+
   # ─────────────────────────────────────────────────────────
   # Scopes
   # ─────────────────────────────────────────────────────────
