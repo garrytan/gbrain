@@ -4,10 +4,34 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.13.6.0] - 2026-02-01
+
+### Added
+- **ProcessingRun + ProcessingOutcome tracking tables**: Full observability for ProcessJob executions:
+  - `ProcessingRun`: Tracks each job run with status, duration, work item counts, error details
+  - `ProcessingOutcome`: Tracks individual work items (crawl, youtube_transcript, video_transcribe, image_ocr) with timing, errors, retry info
+  - Error classification: `success`, `api_error`, `timeout`, `code_error`, `rate_limited`
+  - Statistics methods: `all_stats`, `stats_for(operation_type)` with p50/p95 percentiles
+- **Admin UI for processing runs** at `/admin/processing_runs`:
+  - Index page with status filters, 24h stats grid, success rate display
+  - Show page with outcome timeline grouped by operation type
+  - Stats page with per-operation timing and error rate metrics
+- **ProcessJob stress test suite** (`test/jobs/process_job_stress_test.rb`):
+  - 20 concurrent jobs with random delays (50-200ms) and 20% failure rate
+  - Error isolation test: one failure doesn't crash batch
+  - Outcome tracking validation
+
+### Changed
+- **Renamed ProcessTweetJob to ProcessJob**: Class and file renamed for consistency with tracking tables
+- **ProcessJob now records outcomes**: Each work item success/failure recorded to ProcessingOutcome
+- **Kill file renamed**: `.kill.process_tweet` → `.kill.process_job`
+
+---
+
 ## [0.13.5.1] - 2026-02-01
 
 ### Added
-- **Graceful degradation for ProcessTweetJob**: Jobs that take longer than 10 minutes now degrade gracefully instead of failing completely:
+- **Graceful degradation for ProcessJob**: Jobs that take longer than 10 minutes now degrade gracefully instead of failing completely:
   - `OVERALL_TIMEOUT = 10.minutes` wraps entire job execution
   - On timeout, collects what failed/pending (URLs, media) into `degraded_details`
   - Sets `degraded_reason: "timeout"` and `can_retry: true` for admin visibility
@@ -15,7 +39,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - New XPost columns: `degraded_reason`, `degraded_details` (jsonb), `can_retry` (boolean)
 
 ### Fixed
-- **ProcessTweetJob tests**: Fixed timeout test to stub UrlContentFetcher instead of globally stubbing Timeout
+- **ProcessJob tests**: Fixed timeout test to stub UrlContentFetcher instead of globally stubbing Timeout
 - **Test fixture setup**: Added missing ContentBundleItem linking mock_source to mock_bundle
 - **ImageFormatDetector test**: Updated VALID_TYPES count to include AVIF (5 formats)
 

@@ -1,0 +1,144 @@
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Fraunces:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600&display=swap');
+
+  .admin-panel {
+    --bridge: #B04A32;
+    --fog: #E2DFDA;
+    --fog-dark: #C9C5C0;
+    --earth-dark: #2F2C27;
+    --earth-mid: #4A4840;
+    --hills: #7A7570;
+    background: var(--fog);
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+    font-size: 13px;
+    color: var(--earth-mid);
+  }
+  .admin-panel h1, .admin-panel h2 {
+    font-family: 'Fraunces', Georgia, serif;
+    color: var(--earth-dark);
+  }
+  .admin-panel .card {
+    background: white;
+    border: 1px solid var(--fog-dark);
+    border-radius: 6px;
+    overflow: hidden;
+    margin-bottom: 16px;
+  }
+  .admin-panel .card-header {
+    padding: 12px 16px;
+    background: var(--fog);
+    border-bottom: 1px solid var(--fog-dark);
+    font-weight: 500;
+  }
+  .admin-panel .text-muted { color: var(--hills); }
+  .admin-panel .btn {
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 500;
+    border-radius: 4px;
+    border: 1px solid var(--fog-dark);
+    background: var(--fog);
+    color: var(--earth-mid);
+  }
+  .admin-panel a.link { color: var(--bridge); }
+  .admin-panel table { width: 100%; border-collapse: collapse; }
+  .admin-panel th {
+    padding: 8px 12px;
+    text-align: left;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--hills);
+    text-transform: uppercase;
+    background: var(--fog);
+    border-bottom: 1px solid var(--fog-dark);
+  }
+  .admin-panel td {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--fog);
+  }
+  .admin-panel tr:last-child td { border-bottom: none; }
+  .admin-panel .stats-summary {
+    display: flex;
+    gap: 24px;
+    margin-bottom: 20px;
+  }
+  .admin-panel .stat-item {
+    text-align: center;
+  }
+  .admin-panel .stat-value {
+    font-size: 28px;
+    font-weight: 600;
+    color: var(--earth-dark);
+  }
+  .admin-panel .stat-label {
+    font-size: 11px;
+    color: var(--hills);
+    text-transform: uppercase;
+  }
+</style>
+
+<div class="admin-panel min-h-screen p-6">
+  <div class="flex justify-between items-center mb-4">
+    <div>
+      <h1 class="text-xl font-semibold">API Timing Statistics</h1>
+      <p class="text-muted text-sm">Performance metrics for the last 7 days</p>
+    </div>
+    <%= link_to "Back to Runs", admin_processing_runs_path, class: "btn" %>
+  </div>
+
+  <%# Summary %>
+  <div class="stats-summary">
+    <div class="stat-item">
+      <div class="stat-value"><%= @total_runs_7d %></div>
+      <div class="stat-label">Total Runs (7d)</div>
+    </div>
+    <div class="stat-item">
+      <div class="stat-value"><%= @avg_duration_7d ? "#{(@avg_duration_7d / 1000.0).round(1)}s" : "-" %></div>
+      <div class="stat-label">Avg Duration</div>
+    </div>
+  </div>
+
+  <%# Per-operation stats %>
+  <div class="card">
+    <div class="card-header">Operation Statistics</div>
+    <table>
+      <thead>
+        <tr>
+          <th>Operation</th>
+          <th>Total Calls</th>
+          <th>Successes</th>
+          <th>Error Rate</th>
+          <th>Avg Duration</th>
+          <th>P50 Duration</th>
+          <th>P95 Duration</th>
+        </tr>
+      </thead>
+      <tbody>
+        <% @stats.each do |stat| %>
+          <tr>
+            <td class="font-medium"><%= stat[:operation_type].titleize %></td>
+            <td><%= stat[:total_calls] %></td>
+            <td><%= stat[:success_count] %></td>
+            <td>
+              <span class="<%= stat[:error_rate] > 10 ? 'text-red-600' : stat[:error_rate] > 5 ? 'text-yellow-600' : 'text-green-600' %>">
+                <%= stat[:error_rate] %>%
+              </span>
+            </td>
+            <td><%= stat[:avg_duration_ms] ? "#{stat[:avg_duration_ms].round(0)}ms" : "-" %></td>
+            <td><%= stat[:p50_duration_ms] ? "#{stat[:p50_duration_ms].round(0)}ms" : "-" %></td>
+            <td><%= stat[:p95_duration_ms] ? "#{stat[:p95_duration_ms].round(0)}ms" : "-" %></td>
+          </tr>
+        <% end %>
+      </tbody>
+    </table>
+  </div>
+
+  <% if @stats.all? { |s| s[:total_calls] == 0 } %>
+    <div class="card">
+      <div class="text-center py-12 text-muted">
+        <p class="text-lg mb-2">No API calls recorded yet</p>
+        <p class="text-sm">Run some ProcessJobs to collect timing data.</p>
+      </div>
+    </div>
+  <% end %>
+</div>

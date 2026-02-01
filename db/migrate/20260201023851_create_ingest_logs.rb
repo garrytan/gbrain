@@ -8,7 +8,7 @@ class CreateIngestLogs < ActiveRecord::Migration[8.0]
       t.references :content_media, null: true, index: true
 
       # Correlation for parallel threads
-      t.string :job_id, index: true           # ProcessTweetJob ID
+      t.string :job_id, index: true           # ProcessJob ID
       t.string :thread_id                      # Concurrent thread identifier
 
       # Log data

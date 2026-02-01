@@ -159,6 +159,11 @@ Rails.application.routes.draw do
         post :reprocess
       end
     end
+    resources :processing_runs, only: [:index, :show] do
+      collection do
+        get :stats
+      end
+    end
     resources :waitlist_entries, only: [:index, :destroy] do
       collection do
         get :export

@@ -1,6 +1,6 @@
 require "test_helper"
 
-class ProcessTweetJobTest < ActiveSupport::TestCase
+class ProcessJobTest < ActiveSupport::TestCase
   include ActiveJob::TestHelper
 
   setup do
@@ -45,16 +45,16 @@ class ProcessTweetJobTest < ActiveSupport::TestCase
   end
 
   test "job class loads without error" do
-    assert_kind_of Class, ProcessTweetJob
-    assert ProcessTweetJob < ApplicationJob
+    assert_kind_of Class, ProcessJob
+    assert ProcessJob < ApplicationJob
   end
 
   test "job includes GracefulShutdown" do
-    assert ProcessTweetJob.ancestors.include?(GracefulShutdown)
+    assert ProcessJob.ancestors.include?(GracefulShutdown)
   end
 
   test "job includes IngestLoggable" do
-    assert ProcessTweetJob.ancestors.include?(IngestLoggable)
+    assert ProcessJob.ancestors.include?(IngestLoggable)
   end
 
   test "processes 2026 tweet through pipeline" do
@@ -70,7 +70,7 @@ class ProcessTweetJobTest < ActiveSupport::TestCase
       x_account: @garry
     )
 
-    ProcessTweetJob.perform_now(xpost.id, xpost.conversation_id)
+    ProcessJob.perform_now(xpost.id, xpost.conversation_id)
 
     xpost.reload
     assert_equal "complete", xpost.processing_step
@@ -94,7 +94,7 @@ class ProcessTweetJobTest < ActiveSupport::TestCase
     PostWorthinessEvaluator.any_instance.expects(:evaluate!).never
     PostGenerationService.any_instance.expects(:generate!).never
 
-    ProcessTweetJob.perform_now(xpost.id, xpost.conversation_id)
+    ProcessJob.perform_now(xpost.id, xpost.conversation_id)
 
     xpost.reload
     assert_equal "corpus_only", xpost.processing_step
@@ -116,7 +116,7 @@ class ProcessTweetJobTest < ActiveSupport::TestCase
     PostWorthinessEvaluator.any_instance.expects(:evaluate!).never
     PostGenerationService.any_instance.expects(:generate!).never
 
-    ProcessTweetJob.perform_now(xpost.id, xpost.conversation_id)
+    ProcessJob.perform_now(xpost.id, xpost.conversation_id)
 
     xpost.reload
     assert_equal "skipped", xpost.processing_step
@@ -140,7 +140,7 @@ class ProcessTweetJobTest < ActiveSupport::TestCase
     # Should not call ingestion again (content_source already exists)
     ThreadIngestionService.any_instance.expects(:ingest_tweet_with_context).never
 
-    ProcessTweetJob.perform_now(xpost.id, xpost.conversation_id)
+    ProcessJob.perform_now(xpost.id, xpost.conversation_id)
 
     # Should complete without re-ingesting
     xpost.reload
@@ -165,7 +165,7 @@ class ProcessTweetJobTest < ActiveSupport::TestCase
       position: 1
     )
 
-    job = ProcessTweetJob.new
+    job = ProcessJob.new
     job.instance_variable_set(:@xpost, XPost.new(content_bundle: @mock_bundle))
 
     work = job.send(:collect_all_pending_work, @mock_bundle)
@@ -188,7 +188,7 @@ class ProcessTweetJobTest < ActiveSupport::TestCase
       position: 1
     )
 
-    job = ProcessTweetJob.new
+    job = ProcessJob.new
     job.instance_variable_set(:@xpost, XPost.new(content_bundle: @mock_bundle))
 
     work = job.send(:collect_all_pending_work, @mock_bundle)
@@ -207,7 +207,7 @@ class ProcessTweetJobTest < ActiveSupport::TestCase
       ocr_completed_at: nil
     )
 
-    job = ProcessTweetJob.new
+    job = ProcessJob.new
     job.instance_variable_set(:@xpost, XPost.new(content_bundle: @mock_bundle))
 
     work = job.send(:collect_all_pending_work, @mock_bundle)
@@ -226,7 +226,7 @@ class ProcessTweetJobTest < ActiveSupport::TestCase
       ocr_completed_at: nil
     )
 
-    job = ProcessTweetJob.new
+    job = ProcessJob.new
     job.instance_variable_set(:@xpost, XPost.new(content_bundle: @mock_bundle))
 
     work = job.send(:collect_all_pending_work, @mock_bundle)
@@ -251,7 +251,7 @@ class ProcessTweetJobTest < ActiveSupport::TestCase
       position: 1
     )
 
-    job = ProcessTweetJob.new
+    job = ProcessJob.new
     job.instance_variable_set(:@xpost, XPost.new(content_bundle: @mock_bundle))
 
     work = job.send(:collect_all_pending_work, @mock_bundle)
@@ -304,7 +304,7 @@ class ProcessTweetJobTest < ActiveSupport::TestCase
       content_bundle: @mock_bundle
     )
 
-    ProcessTweetJob.perform_now(xpost.id, xpost.conversation_id)
+    ProcessJob.perform_now(xpost.id, xpost.conversation_id)
 
     # All 3 articles should have been crawled
     articles.each do |article|
@@ -358,7 +358,7 @@ class ProcessTweetJobTest < ActiveSupport::TestCase
 
     # Job should complete (not crash) even with one failure
     assert_nothing_raised do
-      ProcessTweetJob.perform_now(xpost.id, xpost.conversation_id)
+      ProcessJob.perform_now(xpost.id, xpost.conversation_id)
     end
 
     # Success article should be complete
@@ -426,7 +426,7 @@ class ProcessTweetJobTest < ActiveSupport::TestCase
       content_bundle: @mock_bundle
     )
 
-    ProcessTweetJob.perform_now(xpost.id, xpost.conversation_id)
+    ProcessJob.perform_now(xpost.id, xpost.conversation_id)
 
     # Should have made 2 passes: one for article, one for discovered PDF
     assert_equal 2, pass_count, "Should have processed both article and discovered PDF"
@@ -474,7 +474,7 @@ class ProcessTweetJobTest < ActiveSupport::TestCase
       content_bundle: @mock_bundle
     )
 
-    ProcessTweetJob.perform_now(xpost.id, xpost.conversation_id)
+    ProcessJob.perform_now(xpost.id, xpost.conversation_id)
 
     # All 20 should be processed
     assert_equal 20, batch_timestamps.size
@@ -525,10 +525,10 @@ class ProcessTweetJobTest < ActiveSupport::TestCase
     )
 
     # Job should complete (not hang forever)
-    ProcessTweetJob.perform_now(xpost.id, xpost.conversation_id)
+    ProcessJob.perform_now(xpost.id, xpost.conversation_id)
 
     # Should have stopped at MAX_PARALLEL_PASSES (5)
-    assert_equal ProcessTweetJob::MAX_PARALLEL_PASSES, pass_count,
+    assert_equal ProcessJob::MAX_PARALLEL_PASSES, pass_count,
       "Should stop at MAX_PARALLEL_PASSES even with pending work"
   end
 
@@ -571,7 +571,7 @@ class ProcessTweetJobTest < ActiveSupport::TestCase
     Timeout.define_singleton_method(:timeout) do |seconds, *args, &block|
       call_count += 1
       # Only raise on the OVERALL timeout (10 minutes = 600 seconds), not work item timeouts
-      if seconds == ProcessTweetJob::OVERALL_TIMEOUT
+      if seconds == ProcessJob::OVERALL_TIMEOUT
         raise Timeout::Error, "overall timeout"
       else
         original_timeout.call(seconds, *args, &block)
@@ -585,7 +585,7 @@ class ProcessTweetJobTest < ActiveSupport::TestCase
     # Stub UrlContentFetcher to do nothing (simulates slow crawl)
     UrlContentFetcher.stubs(:fetch).returns(nil)
 
-    ProcessTweetJob.perform_now(xpost.id, xpost.conversation_id)
+    ProcessJob.perform_now(xpost.id, xpost.conversation_id)
 
     # Restore Timeout
     Timeout.define_singleton_method(:timeout, original_timeout)
@@ -635,7 +635,7 @@ class ProcessTweetJobTest < ActiveSupport::TestCase
     Sentry.stubs(:capture_exception)
 
     # Access the job's internal @degraded_items by checking the article's error state
-    ProcessTweetJob.perform_now(xpost.id, xpost.conversation_id)
+    ProcessJob.perform_now(xpost.id, xpost.conversation_id)
 
     fail_article.reload
     assert fail_article.crawl_crawl_error?, "Article should be in error state"
@@ -673,7 +673,7 @@ class ProcessTweetJobTest < ActiveSupport::TestCase
       content_bundle: @mock_bundle
     )
 
-    ProcessTweetJob.perform_now(xpost.id, xpost.conversation_id)
+    ProcessJob.perform_now(xpost.id, xpost.conversation_id)
 
     slow_article.reload
     # Timeout::Error is caught by crawl_safely which calls mark_crawl_error!

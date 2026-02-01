@@ -15,9 +15,9 @@
 #   - Set can_retry=true so user can manually trigger a full re-run later
 #
 # Usage:
-#   ProcessTweetJob.perform_later(xpost.id, xpost.conversation_id || xpost.tweet_id)
+#   ProcessJob.perform_later(xpost.id, xpost.conversation_id || xpost.tweet_id)
 #
-class ProcessTweetJob < ApplicationJob
+class ProcessJob < ApplicationJob
   include GracefulShutdown
   include IngestLoggable
 
@@ -41,7 +41,7 @@ class ProcessTweetJob < ApplicationJob
   POST_GENERATION_CUTOFF = Date.new(2026, 1, 1)
 
   def kill_file_name
-    "process_tweet"
+    "process_job"
   end
 
   def perform(xpost_id, concurrency_key = nil, options = {})
@@ -51,8 +51,17 @@ class ProcessTweetJob < ApplicationJob
     @options = options
     @degraded_items = { urls: [], media: [], services: [] }
     @job_start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    @current_pass = 0
+    @current_batch = 0
 
-    ilog "Starting ProcessTweetJob for XPost##{@xpost.id} (#{@xpost.tweet_id})"
+    # Start tracking this job run
+    @processing_run = ProcessingRun.start!(
+      job_id: @job_id,
+      x_post: @xpost,
+      content_bundle: @xpost.content_bundle
+    )
+
+    ilog "Starting ProcessJob for XPost##{@xpost.id} (#{@xpost.tweet_id})"
 
     Timeout.timeout(OVERALL_TIMEOUT) do
       @current_step = :ingest
@@ -71,7 +80,10 @@ class ProcessTweetJob < ApplicationJob
       with_timing("Step 5: Generate post") { step_5_generate }
     end
 
-    ilog "ProcessTweetJob complete", metadata: { final_step: @xpost.processing_step }
+    ilog "ProcessJob complete", metadata: { final_step: @xpost.processing_step }
+
+    # Mark run as complete
+    @processing_run&.complete!(final_step: @xpost.processing_step)
 
   rescue Timeout::Error => e
     # Overall timeout - graceful degradation
@@ -89,7 +101,7 @@ class ProcessTweetJob < ApplicationJob
     })
 
     # Log to IngestLog for admin UI visibility
-    ilog "ProcessTweetJob failed: #{e.class}: #{e.message}",
+    ilog "ProcessJob failed: #{e.class}: #{e.message}",
          level: :error,
          metadata: { backtrace: e.backtrace.first(10) }
 
@@ -98,6 +110,10 @@ class ProcessTweetJob < ApplicationJob
       processing_error: "#{e.class}: #{e.message}",
       processing_attempted_at: Time.current
     )
+
+    # Mark run as failed
+    @processing_run&.fail!(error: e, final_step: @current_step.to_s)
+
     raise  # Re-raise for Solid Queue retry
   end
 
@@ -145,7 +161,7 @@ class ProcessTweetJob < ApplicationJob
       if pass > MAX_PARALLEL_PASSES
         ilog "Hit max passes (#{MAX_PARALLEL_PASSES}), stopping", level: :warn
         Sentry.capture_message(
-          "ProcessTweetJob hit MAX_PARALLEL_PASSES limit",
+          "ProcessJob hit MAX_PARALLEL_PASSES limit",
           level: :warning,
           extra: {
             xpost_id: @xpost.id,
@@ -161,10 +177,14 @@ class ProcessTweetJob < ApplicationJob
       pending_work = collect_all_pending_work(bundle)
       break if pending_work.empty?
 
+      @current_pass = pass
       ilog "Pass #{pass}: #{pending_work.size} items"
 
       # Process in batches to prevent OOM and API rate limits
+      batch_num = 0
       pending_work.each_slice(BATCH_SIZE) do |batch|
+        batch_num += 1
+        @current_batch = batch_num
         futures = batch.map do |work|
           Concurrent::Promises.future do
             # CRITICAL: Check out DB connection for this thread
@@ -256,20 +276,25 @@ class ProcessTweetJob < ApplicationJob
   end
 
   # Wrapper with timeout + Sentry reporting
+  # Note: Outcome recording happens inside the safe methods (success or failure)
   def process_with_timeout(work)
     start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    @work_start_time = start_time  # Make available to safe methods
 
     Timeout.timeout(WORK_ITEM_TIMEOUT) do
       process_work_item(work)
     end
 
     duration_ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time) * 1000).round(1)
+
     ilog "Completed #{work[:type]} for #{work[:record].class.name}##{work[:record].id}",
          duration_ms: duration_ms,
          content_source: work[:record].is_a?(ContentSource) ? work[:record] : nil,
          content_media: work[:record].is_a?(ContentMedia) ? work[:record] : nil
 
   rescue Timeout::Error => e
+    duration_ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time) * 1000).round(1)
+
     Sentry.capture_exception(e, level: :warning, extra: {
       work_type: work[:type],
       record_id: work[:record].id,
@@ -277,6 +302,10 @@ class ProcessTweetJob < ApplicationJob
       xpost_id: @xpost&.id
     })
     work[:record].mark_error!("Timeout after #{WORK_ITEM_TIMEOUT}s")
+
+    # Record timeout outcome
+    record_outcome(work, :timeout, duration_ms: duration_ms, error: e)
+
     # Track for degradation reporting
     if work[:record].is_a?(ContentSource)
       track_degraded_url(work[:record], "Timeout after #{WORK_ITEM_TIMEOUT}s")
@@ -286,14 +315,64 @@ class ProcessTweetJob < ApplicationJob
     ilog "Timeout on #{work[:type]} for #{work[:record].class.name}##{work[:record].id}", level: :warn
   end
 
+  # Record a work item outcome (success or failure)
+  # outcome_type can be :success, :api_error, :timeout, :code_error, :rate_limited
+  def record_outcome(work, outcome_type, duration_ms: nil, error: nil)
+    return unless @processing_run
+
+    opts = {
+      processing_run: @processing_run,
+      operation_type: work[:type].to_s,
+      service_name: service_for_type(work[:type]),
+      duration_ms: duration_ms,
+      pass_number: @current_pass,
+      batch_number: @current_batch,
+      content_source: work[:record].is_a?(ContentSource) ? work[:record] : nil,
+      content_media: work[:record].is_a?(ContentMedia) ? work[:record] : nil
+    }
+
+    if outcome_type == :success
+      ProcessingOutcome.record_success(**opts)
+    else
+      # For failures, create a dummy error if none provided
+      err = error || StandardError.new("Unknown error")
+      ProcessingOutcome.record_failure(**opts, error: err)
+    end
+  rescue => e
+    # Don't let outcome recording crash the job
+    Rails.logger.error "[ProcessJob] Failed to record outcome: #{e.message}"
+  end
+
+  # Map work type to service name for tracking
+  def service_for_type(type)
+    case type
+    when :crawl then "firecrawl"
+    when :youtube_transcript then "supadata"
+    when :video_transcribe then "whisper"
+    when :image_ocr then "claude_vision"
+    else type.to_s
+    end
+  end
+
+  # Calculate elapsed time since work item started
+  def work_elapsed_ms
+    return nil unless @work_start_time
+    ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - @work_start_time) * 1000).round(1)
+  end
+
   # Article/PDF crawling via Firecrawl + MistralOCR
   def crawl_safely(source)
     source.reset_crawl_for_retry! if source.crawl_crawl_error?
     UrlContentFetcher.fetch(source.source_url, source: source, verbose: @verbose)
+    # Record success outcome
+    record_outcome({ type: :crawl, record: source }, :success, duration_ms: work_elapsed_ms)
   rescue => e
     source.mark_crawl_error!(e.message)
     track_degraded_url(source, e.message)
+    # Record failure outcome
+    record_outcome({ type: :crawl, record: source }, :api_error, duration_ms: work_elapsed_ms, error: e)
     ilog "Crawl error for ContentSource##{source.id}: #{e.message}", level: :warn
+    # Note: We don't re-raise so job continues with other work items
   end
 
   # YouTube transcript via Supadata API
@@ -318,31 +397,43 @@ class ProcessTweetJob < ApplicationJob
           "transcript_source" => result[:source]
         )
       )
+      # Record success outcome
+      record_outcome({ type: :youtube_transcript, record: source }, :success, duration_ms: work_elapsed_ms)
     else
       source.mark_crawl_error!(result[:error])
       track_degraded_url(source, result[:error])
+      # Record failure outcome for API error
+      record_outcome({ type: :youtube_transcript, record: source }, :api_error,
+                     duration_ms: work_elapsed_ms, error: StandardError.new(result[:error]))
     end
   rescue => e
     source.mark_crawl_error!(e.message)
     track_degraded_url(source, e.message)
+    record_outcome({ type: :youtube_transcript, record: source }, :api_error, duration_ms: work_elapsed_ms, error: e)
     ilog "YouTube transcript error for ContentSource##{source.id}: #{e.message}", level: :warn
   end
 
   # Tweet video transcription via Whisper API
   def video_transcribe_safely(media)
     VideoTranscriber.new(verbose: @verbose).transcribe_single(media)
+    # Record success outcome
+    record_outcome({ type: :video_transcribe, record: media }, :success, duration_ms: work_elapsed_ms)
   rescue => e
     media.mark_error!(e.message)
     track_degraded_media(media, e.message)
+    record_outcome({ type: :video_transcribe, record: media }, :api_error, duration_ms: work_elapsed_ms, error: e)
     ilog "Video transcribe error for ContentMedia##{media.id}: #{e.message}", level: :warn
   end
 
   # Image OCR + visual description via Claude Vision
   def image_ocr_safely(media)
     MediaTextExtractor.new(verbose: @verbose).extract_text(media)
+    # Record success outcome
+    record_outcome({ type: :image_ocr, record: media }, :success, duration_ms: work_elapsed_ms)
   rescue => e
     media.mark_error!(e.message)
     track_degraded_media(media, e.message)
+    record_outcome({ type: :image_ocr, record: media }, :api_error, duration_ms: work_elapsed_ms, error: e)
     ilog "Image OCR error for ContentMedia##{media.id}: #{e.message}", level: :warn
   end
 
@@ -475,7 +566,7 @@ class ProcessTweetJob < ApplicationJob
          metadata: { step: @current_step, elapsed_seconds: elapsed_seconds }
 
     Sentry.capture_message(
-      "ProcessTweetJob hit OVERALL_TIMEOUT (graceful degradation)",
+      "ProcessJob hit OVERALL_TIMEOUT (graceful degradation)",
       level: :warning,
       extra: {
         xpost_id: @xpost&.id,
@@ -496,6 +587,9 @@ class ProcessTweetJob < ApplicationJob
       can_retry: true,
       processing_attempted_at: Time.current
     )
+
+    # Mark run as timed out (degraded)
+    @processing_run&.timeout!(final_step: @current_step.to_s)
 
     # If we have a bundle, try to generate anyway with whatever content we have
     if @xpost.content_bundle.present?

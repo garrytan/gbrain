@@ -1,4 +1,4 @@
-# Include in ProcessTweetJob and any service that needs structured logging
+# Include in ProcessJob and any service that needs structured logging
 module IngestLoggable
   extend ActiveSupport::Concern
 

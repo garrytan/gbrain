@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_02_01_155630) do
+ActiveRecord::Schema[8.1].define(version: 2026_02_01_162521) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -580,6 +580,65 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_01_155630) do
     t.index ["status", "published_at"], name: "index_posts_on_status_and_published_at"
     t.index ["status"], name: "index_posts_on_status"
     t.index ["visibility"], name: "index_posts_on_visibility"
+  end
+
+  create_table "processing_outcomes", force: :cascade do |t|
+    t.integer "attempt_number", default: 1
+    t.integer "batch_number"
+    t.datetime "completed_at"
+    t.bigint "content_media_id"
+    t.bigint "content_source_id"
+    t.datetime "created_at", null: false
+    t.float "duration_ms"
+    t.text "error_backtrace"
+    t.string "error_class"
+    t.jsonb "error_context", default: {}
+    t.text "error_message"
+    t.string "operation_type", null: false
+    t.string "outcome", null: false
+    t.integer "pass_number"
+    t.bigint "processing_run_id", null: false
+    t.string "service_name"
+    t.datetime "started_at"
+    t.string "thread_id"
+    t.datetime "updated_at", null: false
+    t.boolean "will_retry", default: false
+    t.index ["content_media_id"], name: "index_processing_outcomes_on_content_media_id"
+    t.index ["content_source_id"], name: "index_processing_outcomes_on_content_source_id"
+    t.index ["operation_type", "outcome"], name: "index_processing_outcomes_on_operation_type_and_outcome"
+    t.index ["operation_type"], name: "index_processing_outcomes_on_operation_type"
+    t.index ["outcome"], name: "index_processing_outcomes_on_outcome"
+    t.index ["processing_run_id", "started_at"], name: "index_processing_outcomes_on_processing_run_id_and_started_at"
+    t.index ["processing_run_id"], name: "index_processing_outcomes_on_processing_run_id"
+  end
+
+  create_table "processing_runs", force: :cascade do |t|
+    t.datetime "completed_at"
+    t.bigint "content_bundle_id"
+    t.datetime "created_at", null: false
+    t.jsonb "degraded_details", default: {}
+    t.string "degraded_reason"
+    t.float "duration_ms"
+    t.text "error_backtrace"
+    t.string "error_class"
+    t.text "error_message"
+    t.float "estimated_duration_ms"
+    t.string "final_step"
+    t.string "job_id", null: false
+    t.string "job_type", default: "ProcessJob"
+    t.datetime "started_at"
+    t.string "status", default: "running"
+    t.datetime "updated_at", null: false
+    t.integer "work_items_failed", default: 0
+    t.integer "work_items_success", default: 0
+    t.integer "work_items_total", default: 0
+    t.bigint "x_post_id"
+    t.index ["content_bundle_id"], name: "index_processing_runs_on_content_bundle_id"
+    t.index ["job_id"], name: "index_processing_runs_on_job_id", unique: true
+    t.index ["started_at"], name: "index_processing_runs_on_started_at"
+    t.index ["status", "started_at"], name: "index_processing_runs_on_status_and_started_at"
+    t.index ["status"], name: "index_processing_runs_on_status"
+    t.index ["x_post_id"], name: "index_processing_runs_on_x_post_id"
   end
 
   create_table "publications", force: :cascade do |t|

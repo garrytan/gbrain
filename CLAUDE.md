@@ -406,6 +406,7 @@ end
 
 | Job | Kill File |
 |-----|-----------|
+| ProcessJob | `.kill.process_job` |
 | OCR | `.kill.ocr` |
 | Transcriber | `.kill.transcribe` |
 | Thread Enricher | `.kill.enricher` |

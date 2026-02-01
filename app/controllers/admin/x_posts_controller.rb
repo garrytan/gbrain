@@ -44,7 +44,7 @@ class Admin::XPostsController < Admin::BaseController
   def reprocess
     @x_post = XPost.find(params[:id])
     @x_post.update!(processing_step: :pending, processing_error: nil, processing_attempted_at: nil)
-    ProcessTweetJob.perform_later(@x_post.id, @x_post.conversation_id || @x_post.tweet_id)
+    ProcessJob.perform_later(@x_post.id, @x_post.conversation_id || @x_post.tweet_id)
     redirect_to admin_x_post_path(@x_post), notice: "Reprocessing queued"
   end
 end

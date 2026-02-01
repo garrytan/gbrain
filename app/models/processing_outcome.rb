@@ -1,0 +1,111 @@
+# Tracks individual work items within a ProcessJob run
+# Used for debugging specific failures and gathering timing statistics
+class ProcessingOutcome < ApplicationRecord
+  belongs_to :processing_run
+  belongs_to :content_source, optional: true
+  belongs_to :content_media, optional: true
+
+  OUTCOMES = %w[success api_error timeout code_error rate_limited].freeze
+  OPERATION_TYPES = %w[crawl youtube_transcript video_transcribe image_ocr].freeze
+
+  validates :outcome, inclusion: { in: OUTCOMES }
+  validates :operation_type, presence: true
+
+  scope :successes, -> { where(outcome: "success") }
+  scope :failures, -> { where.not(outcome: "success") }
+  scope :code_errors, -> { where(outcome: "code_error") }
+  scope :recent, ->(since = 7.days.ago) { where("started_at > ?", since) }
+  scope :for_run, ->(run) { where(processing_run: run).order(:started_at) }
+
+  def self.record_success(processing_run:, operation_type:, duration_ms:, service_name: nil, **opts)
+    processing_run.outcomes.create!(
+      operation_type: operation_type.to_s,
+      service_name: service_name,
+      outcome: "success",
+      duration_ms: duration_ms,
+      started_at: Time.current - (duration_ms / 1000.0).seconds,
+      completed_at: Time.current,
+      thread_id: Thread.current.object_id.to_s,
+      **opts.slice(:content_source, :content_media, :batch_number, :pass_number, :attempt_number)
+    )
+  end
+
+  def self.record_failure(processing_run:, operation_type:, error:, duration_ms: nil, service_name: nil, **opts)
+    outcome = classify_error(error)
+    record = opts[:content_source] || opts[:content_media]
+
+    processing_run.outcomes.create!(
+      operation_type: operation_type.to_s,
+      service_name: service_name,
+      outcome: outcome,
+      duration_ms: duration_ms,
+      error_class: error.class.name,
+      error_message: error.message.truncate(1000),
+      error_backtrace: error.backtrace&.first(20)&.join("\n"),
+      error_context: opts[:error_context] || {},
+      will_retry: should_retry?(outcome, record),
+      started_at: Time.current - ((duration_ms || 0) / 1000.0).seconds,
+      completed_at: Time.current,
+      thread_id: Thread.current.object_id.to_s,
+      **opts.slice(:content_source, :content_media, :batch_number, :pass_number, :attempt_number)
+    )
+  end
+
+  def self.classify_error(error)
+    case error
+    when Timeout::Error then "timeout"
+    when NoMethodError, NameError, TypeError, ArgumentError then "code_error"
+    else
+      error.message =~ /429|rate.?limit|too.?many/i ? "rate_limited" : "api_error"
+    end
+  end
+
+  def self.should_retry?(outcome, record)
+    return false if outcome == "code_error"
+    return false unless record
+    (record.error_count || 0) < AppConstants.max_retry_count
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # STATISTICS (for time estimation)
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  def self.stats_for(operation_type, since: 7.days.ago)
+    outcomes = where(operation_type: operation_type.to_s)
+                 .where("started_at > ?", since)
+
+    successes = outcomes.successes
+    durations = successes.pluck(:duration_ms).compact.sort
+
+    {
+      operation_type: operation_type,
+      total_calls: outcomes.count,
+      success_count: successes.count,
+      error_rate: outcomes.count.positive? ? (outcomes.failures.count.to_f / outcomes.count * 100).round(1) : 0,
+      avg_duration_ms: durations.any? ? (durations.sum / durations.count).round(1) : nil,
+      p50_duration_ms: percentile(durations, 50),
+      p95_duration_ms: percentile(durations, 95)
+    }
+  end
+
+  def self.all_stats(since: 7.days.ago)
+    OPERATION_TYPES.map { |op| stats_for(op, since: since) }
+  end
+
+  private_class_method def self.percentile(arr, p)
+    return nil if arr.empty?
+    arr[(p / 100.0 * (arr.length - 1)).floor]
+  end
+
+  # Human-readable status for admin UI
+  def status_badge_class
+    case outcome
+    when "success" then "bg-green-100 text-green-800"
+    when "api_error" then "bg-yellow-100 text-yellow-800"
+    when "timeout" then "bg-orange-100 text-orange-800"
+    when "code_error" then "bg-red-100 text-red-800"
+    when "rate_limited" then "bg-purple-100 text-purple-800"
+    else "bg-gray-100 text-gray-800"
+    end
+  end
+end

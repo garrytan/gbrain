@@ -116,7 +116,7 @@ class XIngestionJob < ApplicationJob
   private
 
   # ═══════════════════════════════════════════════════════════════════════════
-  # Sequential mode - runs ProcessTweetJob inline with verbose logging
+  # Sequential mode - runs ProcessJob inline with verbose logging
   # ═══════════════════════════════════════════════════════════════════════════
 
   def process_sequential(_x_account, ingestion_tweets, all_tweets)
@@ -143,9 +143,9 @@ class XIngestionJob < ApplicationJob
       log "  [#{tweet_date}] #{tweet_preview}"
       log "============================================================"
 
-      # Run ProcessTweetJob inline with verbose logging
+      # Run ProcessJob inline with verbose logging
       concurrency_key = xpost.conversation_id || xpost.tweet_id
-      ProcessTweetJob.perform_now(xpost.id, concurrency_key, { verbose: @verbose })
+      ProcessJob.perform_now(xpost.id, concurrency_key, { verbose: @verbose })
 
       xpost.reload
       log "  → #{xpost.processing_step}"
@@ -154,7 +154,7 @@ class XIngestionJob < ApplicationJob
   end
 
   # ═══════════════════════════════════════════════════════════════════════════
-  # Concurrent mode - fan out to ProcessTweetJob per XPost
+  # Concurrent mode - fan out to ProcessJob per XPost
   # Uses conversation_id as concurrency key to prevent duplicate work
   # ═══════════════════════════════════════════════════════════════════════════
 
@@ -162,13 +162,13 @@ class XIngestionJob < ApplicationJob
     job_count = 0
 
     ingestion_tweets.find_each do |xpost|
-      # Use conversation_id as concurrency key (ProcessTweetJob limits to 1 per key)
+      # Use conversation_id as concurrency key (ProcessJob limits to 1 per key)
       concurrency_key = xpost.conversation_id || xpost.tweet_id
-      ProcessTweetJob.perform_later(xpost.id, concurrency_key)
+      ProcessJob.perform_later(xpost.id, concurrency_key)
       job_count += 1
     end
 
-    log "  Fan-out: #{job_count} ProcessTweetJob(s) queued"
+    log "  Fan-out: #{job_count} ProcessJob(s) queued"
   end
 
   # ═══════════════════════════════════════════════════════════════════════════

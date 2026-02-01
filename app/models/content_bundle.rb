@@ -23,7 +23,7 @@ class ContentBundle < ApplicationRecord
 
   validates :bundle_type, presence: true
 
-  # Worthiness evaluation now happens in ProcessTweetJob (v0.13)
+  # Worthiness evaluation now happens in ProcessJob (v0.13)
   # Removed: after_create_commit :queue_worthiness_evaluation
   # Propagate worthiness to all items when bundle is created/updated with worthy root
   after_commit :propagate_worthiness_to_items, on: [:create, :update]

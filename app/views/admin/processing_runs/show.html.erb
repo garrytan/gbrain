@@ -1,0 +1,298 @@
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Fraunces:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600&display=swap');
+
+  .admin-panel {
+    --bridge: #B04A32;
+    --bridge-dark: #8A3A28;
+    --fog: #E2DFDA;
+    --fog-dark: #C9C5C0;
+    --water: #9E9A94;
+    --earth-dark: #2F2C27;
+    --earth-mid: #4A4840;
+    --hills: #7A7570;
+    background: var(--fog);
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--earth-mid);
+  }
+  .admin-panel h1, .admin-panel h2, .admin-panel h3 {
+    font-family: 'Fraunces', Georgia, serif;
+    color: var(--earth-dark);
+  }
+  .admin-panel .card {
+    background: white;
+    border: 1px solid var(--fog-dark);
+    border-radius: 6px;
+    overflow: hidden;
+    margin-bottom: 16px;
+  }
+  .admin-panel .card-header {
+    padding: 12px 16px;
+    background: var(--fog);
+    border-bottom: 1px solid var(--fog-dark);
+    font-weight: 500;
+  }
+  .admin-panel .card-body { padding: 16px; }
+  .admin-panel .text-muted { color: var(--hills); }
+  .admin-panel .text-light { color: var(--water); }
+  .admin-panel .btn {
+    display: inline-flex;
+    align-items: center;
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 500;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    cursor: pointer;
+  }
+  .admin-panel .btn-secondary { background: var(--fog); color: var(--earth-mid); border-color: var(--fog-dark); }
+  .admin-panel .badge {
+    display: inline-block;
+    padding: 3px 8px;
+    font-size: 11px;
+    font-weight: 500;
+    border-radius: 3px;
+  }
+  .admin-panel .badge-success { background: #E8F5E9; color: #2E7D32; }
+  .admin-panel .badge-warning { background: #FFF3E0; color: #E65100; }
+  .admin-panel .badge-danger { background: #FFEBEE; color: #C62828; }
+  .admin-panel .badge-info { background: #E3F2FD; color: #1565C0; }
+  .admin-panel .badge-purple { background: #F3E5F5; color: #7B1FA2; }
+  .admin-panel a.link { color: var(--bridge); }
+  .admin-panel a.link:hover { color: var(--bridge-dark); }
+  .admin-panel table { width: 100%; border-collapse: collapse; }
+  .admin-panel th {
+    padding: 8px 12px;
+    text-align: left;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--hills);
+    text-transform: uppercase;
+    background: var(--fog);
+    border-bottom: 1px solid var(--fog-dark);
+  }
+  .admin-panel td {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--fog);
+  }
+  .admin-panel tr:last-child td { border-bottom: none; }
+  .admin-panel .detail-grid {
+    display: grid;
+    grid-template-columns: 120px 1fr;
+    gap: 8px 16px;
+  }
+  .admin-panel .detail-label {
+    font-size: 11px;
+    color: var(--hills);
+    text-transform: uppercase;
+  }
+  .admin-panel .error-box {
+    background: #FFEBEE;
+    border: 1px solid #FFCDD2;
+    border-radius: 4px;
+    padding: 12px;
+    font-family: monospace;
+    font-size: 12px;
+    white-space: pre-wrap;
+    overflow-x: auto;
+  }
+</style>
+
+<div class="admin-panel min-h-screen p-6">
+  <%# Header %>
+  <div class="flex justify-between items-center mb-4">
+    <div>
+      <h1 class="text-xl font-semibold">Processing Run #<%= @processing_run.id %></h1>
+      <p class="text-muted text-sm">Job ID: <%= @processing_run.job_id %></p>
+    </div>
+    <%= link_to "Back to Runs", admin_processing_runs_path, class: "btn btn-secondary" %>
+  </div>
+
+  <%# Summary Card %>
+  <div class="card">
+    <div class="card-header">Summary</div>
+    <div class="card-body">
+      <div class="detail-grid">
+        <div class="detail-label">Status</div>
+        <div>
+          <% status_badge = case @processing_run.status
+             when "complete" then "badge-success"
+             when "failed" then "badge-danger"
+             when "timeout" then "badge-warning"
+             when "degraded" then "badge-purple"
+             else "badge-info"
+             end %>
+          <span class="badge <%= status_badge %>"><%= @processing_run.status.titleize %></span>
+        </div>
+
+        <div class="detail-label">XPost</div>
+        <div>
+          <% if @processing_run.x_post %>
+            <%= link_to "##{@processing_run.x_post_id}", admin_x_post_path(@processing_run.x_post), class: "link" %>
+            <span class="text-light ml-2"><%= truncate(@processing_run.x_post.text, length: 50) %></span>
+          <% else %>
+            <span class="text-light">-</span>
+          <% end %>
+        </div>
+
+        <div class="detail-label">Bundle</div>
+        <div>
+          <% if @processing_run.content_bundle %>
+            <%= link_to "##{@processing_run.content_bundle_id}", admin_content_bundle_path(@processing_run.content_bundle), class: "link" %>
+          <% else %>
+            <span class="text-light">-</span>
+          <% end %>
+        </div>
+
+        <div class="detail-label">Final Step</div>
+        <div><%= @processing_run.final_step&.titleize || "-" %></div>
+
+        <div class="detail-label">Duration</div>
+        <div>
+          <% if @processing_run.duration_ms %>
+            <%= (@processing_run.duration_ms / 1000.0).round(2) %>s
+            <% if @processing_run.estimated_duration_ms %>
+              <span class="text-light">(estimated: <%= (@processing_run.estimated_duration_ms / 1000.0).round(2) %>s)</span>
+            <% end %>
+          <% else %>
+            <span class="text-light">In progress...</span>
+          <% end %>
+        </div>
+
+        <div class="detail-label">Started</div>
+        <div><%= @processing_run.started_at&.strftime("%b %d, %Y %H:%M:%S") %></div>
+
+        <div class="detail-label">Completed</div>
+        <div><%= @processing_run.completed_at&.strftime("%b %d, %Y %H:%M:%S") || "-" %></div>
+
+        <div class="detail-label">Work Items</div>
+        <div>
+          <%= @processing_run.work_items_success %> success /
+          <%= @processing_run.work_items_failed %> failed /
+          <%= @processing_run.work_items_total %> total
+          <% if @processing_run.work_items_total > 0 %>
+            (<%= @processing_run.success_rate %>% success rate)
+          <% end %>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <%# Error Details (if failed) %>
+  <% if @processing_run.error_message.present? %>
+    <div class="card">
+      <div class="card-header">Error Details</div>
+      <div class="card-body">
+        <div class="mb-2">
+          <strong><%= @processing_run.error_class %></strong>: <%= @processing_run.error_message %>
+        </div>
+        <% if @processing_run.error_backtrace.present? %>
+          <div class="error-box"><%= @processing_run.error_backtrace %></div>
+        <% end %>
+      </div>
+    </div>
+  <% end %>
+
+  <%# Degradation Details (if degraded) %>
+  <% if @processing_run.degraded_details.present? && @processing_run.degraded_details.values.any?(&:present?) %>
+    <div class="card">
+      <div class="card-header">Degradation Details (<%= @processing_run.degraded_reason %>)</div>
+      <div class="card-body">
+        <% if @processing_run.degraded_details["urls"]&.any? %>
+          <h3 class="text-sm font-semibold mb-2">Failed URLs (<%= @processing_run.degraded_details["urls"].count %>)</h3>
+          <ul class="mb-4 text-sm">
+            <% @processing_run.degraded_details["urls"].each do |url_info| %>
+              <li class="mb-1">
+                <span class="text-muted"><%= url_info["type"] %>:</span>
+                <span class="truncate max-w-md inline-block align-bottom"><%= url_info["url"] %></span>
+                <span class="text-danger text-xs">(<%= url_info["error"] || url_info["status"] %>)</span>
+              </li>
+            <% end %>
+          </ul>
+        <% end %>
+        <% if @processing_run.degraded_details["media"]&.any? %>
+          <h3 class="text-sm font-semibold mb-2">Failed Media (<%= @processing_run.degraded_details["media"].count %>)</h3>
+          <ul class="text-sm">
+            <% @processing_run.degraded_details["media"].each do |media_info| %>
+              <li class="mb-1">
+                ContentMedia#<%= media_info["id"] %> (<%= media_info["type"] %>)
+                <span class="text-danger text-xs">(<%= media_info["error"] || media_info["status"] %>)</span>
+              </li>
+            <% end %>
+          </ul>
+        <% end %>
+      </div>
+    </div>
+  <% end %>
+
+  <%# Outcomes by Type %>
+  <% @outcomes_by_type.each do |type, outcomes| %>
+    <div class="card">
+      <div class="card-header">
+        <%= type.titleize %> (<%= outcomes.count %>)
+        <% successes = outcomes.count { |o| o.outcome == "success" } %>
+        <span class="text-light ml-2">
+          <%= successes %> success / <%= outcomes.count - successes %> failed
+        </span>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>Record</th>
+            <th>Outcome</th>
+            <th>Duration</th>
+            <th>Pass/Batch</th>
+            <th>Error</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% outcomes.each do |outcome| %>
+            <tr>
+              <td>
+                <% if outcome.content_source %>
+                  <%= link_to "ContentSource##{outcome.content_source_id}", admin_content_source_path(outcome.content_source), class: "link" %>
+                  <div class="text-xs text-light truncate max-w-xs"><%= outcome.content_source.source_url %></div>
+                <% elsif outcome.content_media %>
+                  ContentMedia#<%= outcome.content_media_id %>
+                  <div class="text-xs text-light"><%= outcome.content_media.media_type %></div>
+                <% else %>
+                  -
+                <% end %>
+              </td>
+              <td>
+                <span class="<%= outcome.status_badge_class %> badge"><%= outcome.outcome.titleize %></span>
+                <% if outcome.will_retry %>
+                  <span class="badge badge-info ml-1">Will Retry</span>
+                <% end %>
+              </td>
+              <td class="text-sm">
+                <%= outcome.duration_ms ? "#{outcome.duration_ms.round(1)}ms" : "-" %>
+              </td>
+              <td class="text-xs text-muted">
+                <%= outcome.pass_number || "-" %> / <%= outcome.batch_number || "-" %>
+              </td>
+              <td class="text-sm max-w-xs">
+                <% if outcome.error_message.present? %>
+                  <span class="text-danger text-xs" title="<%= outcome.error_message %>">
+                    <%= truncate(outcome.error_message, length: 50) %>
+                  </span>
+                <% else %>
+                  -
+                <% end %>
+              </td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+  <% end %>
+
+  <% if @outcomes.empty? %>
+    <div class="card">
+      <div class="card-body text-center text-muted py-8">
+        No work items were processed in this run.
+      </div>
+    </div>
+  <% end %>
+</div>
