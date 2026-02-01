@@ -101,12 +101,14 @@ namespace :x do
   # Uses the SAME code path as Admin UI reingest button.
   #
   # ENV options:
-  #   sequential=true   - Run jobs synchronously (verbose logging)
+  #   sequential=true      - Run jobs synchronously (verbose logging)
+  #   REINGEST_PUBLISHED=1 - Include published/hidden posts (default: drafts only)
   #
   # Examples:
-  #   bin/rails "x:reingest[2026-01-01]"              # Re-process posts
+  #   bin/rails "x:reingest[2026-01-01]"              # Re-process draft posts
   #   bin/rails "x:reingest[2026-01-01,2026-01-15]"   # Date range
   #   sequential=true bin/rails "x:reingest[2026-01-01]"
+  #   REINGEST_PUBLISHED=1 bin/rails "x:reingest[2026-01-01]"  # Include published
   # ============================================================
   desc "Re-process existing posts in place (safe, no deletion)"
   task :reingest, [:since_date, :until_date] => :environment do |_task, args|
@@ -139,9 +141,11 @@ namespace :x do
       end
 
       sequential = ENV["sequential"] == "true"
+      include_published = ENV["REINGEST_PUBLISHED"] == "1"
 
       log.call "REINGEST: Re-processing posts #{since_date} -> #{until_date}"
       log.call "  Mode: #{sequential ? 'sequential (verbose)' : 'concurrent (queued)'}"
+      log.call "  Include published: #{include_published ? 'yes' : 'no (use REINGEST_PUBLISHED=1 to include)'}"
       log.call "  Safe: No data will be deleted"
 
       # Self-healing: clean up failed/orphaned PostReingestJob jobs
@@ -159,19 +163,25 @@ namespace :x do
         log.call "  Cleaned up #{count} failed/orphaned jobs"
       end
 
-      posts = Post.drafts
-        .where.not(content_bundle_id: nil)
+      # By default: only drafts and rejected (skip published, hidden, archived)
+      # With REINGEST_PUBLISHED=1: all posts
+      posts = Post.where.not(content_bundle_id: nil)
         .where(created_at: since_date.beginning_of_day..until_date.end_of_day)
         .order(created_at: :desc)
 
+      unless include_published
+        posts = posts.where(status: %w[draft rejected])
+      end
+
       post_count = posts.count
+      status_label = include_published ? "all" : "draft/rejected"
 
       if post_count == 0
-        log.call "No draft posts to reingest in date range"
+        log.call "No #{status_label} posts to reingest in date range"
         next
       end
 
-      log.call "Found #{post_count} draft posts to reingest"
+      log.call "Found #{post_count} #{status_label} posts to reingest"
 
       start_time = Time.current
 
