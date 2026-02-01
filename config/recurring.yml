@@ -30,3 +30,9 @@ production:
   channel_summaries_daily:
     command: "Channel.real.active.find_each { |c| ChannelSummaryJob.perform_later(c.id) if c.posts.published.exists? }"
     schedule: at 6am every day
+
+  # Database backup - daily at 3am with rotation (7 daily, 3 weekly, 12 monthly)
+  db_backup_daily:
+    class: DbBackupJob
+    queue: low
+    schedule: at 3am every day

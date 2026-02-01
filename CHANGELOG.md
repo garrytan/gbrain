@@ -4,6 +4,21 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.13.4.14] - 2026-02-01
+
+### Added
+- **Database backup to S3**: New rake tasks and scheduled job for database backups:
+  - `rake db:backup:create` - Create backup and upload to S3
+  - `rake db:backup:list` - List available backups with retention status
+  - `rake db:backup:restore[filename]` - Download and restore from S3
+  - `rake db:backup:rotate` - Apply retention policy manually
+  - `DbBackupJob` - Scheduled daily at 3am via Solid Queue
+  - Retention policy: 7 daily, 3 weekly, 12 monthly backups
+  - Environment separation: `db_backups/dev/` and `db_backups/prod/`
+  - Filename format: `YYYY-MM-DD-xxxxx.sql` (5-char random suffix)
+
+---
+
 ## [0.13.4.13] - 2026-01-31
 
 ### Fixed

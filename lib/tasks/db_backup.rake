@@ -1,0 +1,335 @@
+namespace :db do
+  namespace :backup do
+    # S3 prefix for backups (env-specific subdirectory)
+    def self.backup_prefix
+      env_dir = Rails.env.production? ? "prod" : "dev"
+      "db_backups/#{env_dir}"
+    end
+
+    # Retention policy
+    DAILY_RETENTION = 7      # Keep last 7 daily backups
+    WEEKLY_RETENTION = 3     # Keep 3 weekly backups (Sundays)
+    MONTHLY_RETENTION = 12   # Keep 12 monthly backups (1st of month)
+
+    desc "Create database backup and upload to S3"
+    task create: :environment do
+      require "aws-sdk-s3"
+
+      date_str = Time.current.strftime("%Y-%m-%d")
+      random_suffix = SecureRandom.alphanumeric(5).downcase
+      filename = "#{date_str}-#{random_suffix}.sql"
+      local_path = Rails.root.join("tmp", filename)
+
+      puts "[#{Time.current.strftime('%H:%M:%S')}] Starting database backup..."
+
+      # Get database config
+      db_config = ActiveRecord::Base.connection_db_config.configuration_hash
+      database = db_config[:database]
+      host = db_config[:host]
+      port = db_config[:port]
+      username = db_config[:username]
+
+      # Build pg_dump command
+      env = db_config[:password] ? { "PGPASSWORD" => db_config[:password] } : {}
+      cmd = ["pg_dump", "-Fc"]  # Custom format (compressed)
+      cmd += ["-h", host] if host
+      cmd += ["-p", port.to_s] if port
+      cmd += ["-U", username] if username
+      cmd << database
+
+      puts "[#{Time.current.strftime('%H:%M:%S')}] Dumping #{database}..."
+
+      # Run pg_dump
+      success = system(env, *cmd, out: local_path.to_s, err: $stderr)
+
+      unless success
+        puts "ERROR: pg_dump failed"
+        exit 1
+      end
+
+      file_size = File.size(local_path)
+      puts "[#{Time.current.strftime('%H:%M:%S')}] Dump complete: #{(file_size / 1024.0 / 1024.0).round(2)} MB"
+
+      # Upload to S3
+      puts "[#{Time.current.strftime('%H:%M:%S')}] Uploading to S3..."
+
+      s3 = Aws::S3::Client.new(
+        region: Rails.application.credentials.dig(:aws, :region) || "us-east-1",
+        access_key_id: Rails.application.credentials.dig(:aws, :access_key_id),
+        secret_access_key: Rails.application.credentials.dig(:aws, :secret_access_key)
+      )
+
+      bucket = Rails.application.credentials.dig(:aws, :bucket)
+      s3_key = "#{backup_prefix}/#{filename}"
+
+      File.open(local_path, "rb") do |file|
+        s3.put_object(
+          bucket: bucket,
+          key: s3_key,
+          body: file,
+          content_type: "application/octet-stream",
+          metadata: {
+            "database" => database,
+            "environment" => Rails.env,
+            "created_at" => Time.current.iso8601
+          }
+        )
+      end
+
+      puts "[#{Time.current.strftime('%H:%M:%S')}] Uploaded to s3://#{bucket}/#{s3_key}"
+
+      # Cleanup local file
+      File.delete(local_path)
+
+      puts "[#{Time.current.strftime('%H:%M:%S')}] Backup complete!"
+    end
+
+    desc "Run daily backup with rotation (for cron)"
+    task cron: :environment do
+      Rake::Task["db:backup:create"].invoke
+      Rake::Task["db:backup:rotate"].invoke
+    end
+
+    desc "List available backups in S3"
+    task list: :environment do
+      require "aws-sdk-s3"
+
+      s3 = Aws::S3::Client.new(
+        region: Rails.application.credentials.dig(:aws, :region) || "us-east-1",
+        access_key_id: Rails.application.credentials.dig(:aws, :access_key_id),
+        secret_access_key: Rails.application.credentials.dig(:aws, :secret_access_key)
+      )
+
+      bucket = Rails.application.credentials.dig(:aws, :bucket)
+
+      puts "Backups in s3://#{bucket}/#{backup_prefix}/"
+      puts "Retention: #{DAILY_RETENTION} daily, #{WEEKLY_RETENTION} weekly, #{MONTHLY_RETENTION} monthly"
+      puts ""
+
+      response = s3.list_objects_v2(bucket: bucket, prefix: "#{backup_prefix}/")
+
+      if response.contents.empty?
+        puts "  (no backups found)"
+        next
+      end
+
+      backups = response.contents.sort_by(&:last_modified).reverse
+      retention_status = analyze_retention(backups)
+
+      backups.each do |object|
+        filename = object.key.sub("#{backup_prefix}/", "")
+        size_mb = (object.size / 1024.0 / 1024.0).round(2)
+        age = time_ago_in_words(object.last_modified)
+        status = retention_status[object.key] || "delete"
+        marker = status == "delete" ? "  " : "* "
+        puts "#{marker}#{filename}  (#{size_mb} MB, #{age} ago) [#{status}]"
+      end
+
+      puts ""
+      puts "* = kept by retention policy"
+    end
+
+    desc "Apply retention policy (keep 7 daily, 3 weekly, 12 monthly)"
+    task rotate: :environment do
+      require "aws-sdk-s3"
+
+      puts "[#{Time.current.strftime('%H:%M:%S')}] Applying retention policy..."
+      puts "  Keep: #{DAILY_RETENTION} daily, #{WEEKLY_RETENTION} weekly, #{MONTHLY_RETENTION} monthly"
+
+      s3 = Aws::S3::Client.new(
+        region: Rails.application.credentials.dig(:aws, :region) || "us-east-1",
+        access_key_id: Rails.application.credentials.dig(:aws, :access_key_id),
+        secret_access_key: Rails.application.credentials.dig(:aws, :secret_access_key)
+      )
+
+      bucket = Rails.application.credentials.dig(:aws, :bucket)
+
+      response = s3.list_objects_v2(bucket: bucket, prefix: "#{backup_prefix}/")
+
+      if response.contents.empty?
+        puts "  No backups found."
+        next
+      end
+
+      backups = response.contents.sort_by(&:last_modified).reverse
+      retention_status = analyze_retention(backups)
+
+      to_delete = backups.select { |b| retention_status[b.key] == "delete" }
+
+      if to_delete.empty?
+        puts "  No backups to delete."
+        next
+      end
+
+      to_delete.each do |object|
+        filename = object.key.sub("#{backup_prefix}/", "")
+        puts "  Deleting #{filename}..."
+        s3.delete_object(bucket: bucket, key: object.key)
+      end
+
+      kept = backups.size - to_delete.size
+      puts "[#{Time.current.strftime('%H:%M:%S')}] Deleted #{to_delete.size}, kept #{kept}"
+    end
+
+    desc "Download and restore a backup from S3"
+    task :restore, [:filename] => :environment do |_t, args|
+      require "aws-sdk-s3"
+
+      filename = args[:filename]
+      unless filename
+        puts "Usage: rake db:backup:restore[filename]"
+        puts "Run 'rake db:backup:list' to see available backups"
+        exit 1
+      end
+
+      local_path = Rails.root.join("tmp", filename)
+
+      puts "[#{Time.current.strftime('%H:%M:%S')}] Downloading #{filename}..."
+
+      s3 = Aws::S3::Client.new(
+        region: Rails.application.credentials.dig(:aws, :region) || "us-east-1",
+        access_key_id: Rails.application.credentials.dig(:aws, :access_key_id),
+        secret_access_key: Rails.application.credentials.dig(:aws, :secret_access_key)
+      )
+
+      bucket = Rails.application.credentials.dig(:aws, :bucket)
+      s3_key = "#{backup_prefix}/#{filename}"
+
+      begin
+        File.open(local_path, "wb") do |file|
+          s3.get_object(bucket: bucket, key: s3_key) do |chunk|
+            file.write(chunk)
+          end
+        end
+      rescue Aws::S3::Errors::NoSuchKey
+        puts "ERROR: Backup not found: #{s3_key}"
+        exit 1
+      end
+
+      file_size = File.size(local_path)
+      puts "[#{Time.current.strftime('%H:%M:%S')}] Downloaded: #{(file_size / 1024.0 / 1024.0).round(2)} MB"
+
+      # Get database config
+      db_config = ActiveRecord::Base.connection_db_config.configuration_hash
+      database = db_config[:database]
+      host = db_config[:host]
+      port = db_config[:port]
+      username = db_config[:username]
+
+      puts ""
+      puts "WARNING: This will DROP and recreate the database '#{database}'"
+      puts "Environment: #{Rails.env}"
+      puts ""
+      print "Type 'yes' to continue: "
+      confirmation = $stdin.gets&.strip
+
+      unless confirmation == "yes"
+        puts "Aborted."
+        File.delete(local_path) if File.exist?(local_path)
+        exit 1
+      end
+
+      # Drop connections and recreate database
+      puts "[#{Time.current.strftime('%H:%M:%S')}] Dropping existing database..."
+      ActiveRecord::Base.connection.disconnect!
+
+      env = db_config[:password] ? { "PGPASSWORD" => db_config[:password] } : {}
+
+      # Terminate existing connections
+      system(env,
+        "psql", "-h", host, "-p", port.to_s, "-U", username, "-d", "postgres",
+        "-c", "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '#{database}' AND pid <> pg_backend_pid();",
+        out: File::NULL, err: File::NULL
+      )
+
+      # Drop and recreate
+      system(env, "dropdb", "-h", host, "-p", port.to_s, "-U", username, "--if-exists", database)
+      system(env, "createdb", "-h", host, "-p", port.to_s, "-U", username, database)
+
+      # Restore
+      puts "[#{Time.current.strftime('%H:%M:%S')}] Restoring database..."
+      success = system(env,
+        "pg_restore",
+        "-h", host,
+        "-p", port.to_s,
+        "-U", username,
+        "-d", database,
+        "--no-owner",
+        "--no-privileges",
+        local_path.to_s
+      )
+
+      # Cleanup
+      File.delete(local_path)
+
+      if success
+        puts "[#{Time.current.strftime('%H:%M:%S')}] Restore complete!"
+      else
+        puts "WARNING: pg_restore reported errors (this is often normal for ownership/privilege warnings)"
+      end
+    end
+
+    private
+
+    # Analyze which backups to keep based on retention policy
+    # Returns hash of { s3_key => "daily"|"weekly"|"monthly"|"delete" }
+    def analyze_retention(backups)
+      result = {}
+      daily_count = 0
+      weekly_count = 0
+      monthly_count = 0
+      seen_weeks = Set.new
+      seen_months = Set.new
+
+      # Process newest first
+      backups.sort_by(&:last_modified).reverse.each do |backup|
+        date = backup.last_modified.to_date
+        week_key = date.strftime("%Y-W%W")
+        month_key = date.strftime("%Y-%m")
+
+        # Check if this is the first backup of a new month (monthly retention)
+        if !seen_months.include?(month_key) && monthly_count < MONTHLY_RETENTION
+          result[backup.key] = "monthly"
+          monthly_count += 1
+          seen_months.add(month_key)
+          seen_weeks.add(week_key)  # Also counts as weekly
+          daily_count += 1 if daily_count < DAILY_RETENTION  # Also counts as daily
+          next
+        end
+
+        # Check if this is the first backup of a new week (weekly retention)
+        if !seen_weeks.include?(week_key) && weekly_count < WEEKLY_RETENTION
+          result[backup.key] = "weekly"
+          weekly_count += 1
+          seen_weeks.add(week_key)
+          daily_count += 1 if daily_count < DAILY_RETENTION  # Also counts as daily
+          next
+        end
+
+        # Daily retention (most recent N)
+        if daily_count < DAILY_RETENTION
+          result[backup.key] = "daily"
+          daily_count += 1
+          seen_weeks.add(week_key)
+          seen_months.add(month_key)
+          next
+        end
+
+        # Mark for deletion
+        result[backup.key] = "delete"
+      end
+
+      result
+    end
+
+    def time_ago_in_words(time)
+      seconds = Time.current - time
+      case seconds
+      when 0..59 then "#{seconds.to_i}s"
+      when 60..3599 then "#{(seconds / 60).to_i}m"
+      when 3600..86399 then "#{(seconds / 3600).to_i}h"
+      else "#{(seconds / 86400).to_i}d"
+      end
+    end
+  end
+end
