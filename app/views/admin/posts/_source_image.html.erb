@@ -1,0 +1,27 @@
+<div style="text-align: center;">
+  <%= button_to set_featured_image_admin_post_path(post, media_id: img.id), method: :post, style: "background: none; border: none; padding: 0; cursor: pointer;" do %>
+    <% img_url = img.file.attached? ? url_for(img.file) : img.original_url %>
+    <% if img_url.present? %>
+      <%= image_tag img_url, style: "max-width: 200px; max-height: 150px; border-radius: 4px; border: #{is_featured ? '3px solid #2E7D32' : '1px solid var(--fog-dark)'};" %>
+    <% else %>
+      <div style="width: 100px; height: 75px; background: var(--fog); border-radius: 4px; display: flex; align-items: center; justify-content: center; color: var(--hills); font-size: 10px;">No image</div>
+    <% end %>
+  <% end %>
+  <div style="font-size: 11px; color: var(--hills); margin-top: 4px;">
+    <% if is_featured %><span style="color: #2E7D32; font-weight: 600;">FEATURED</span> &middot; <% end %>
+    ID:<%= img.id %>
+    <% if img.metadata&.dig("width") && img.metadata&.dig("height") %>
+      &middot; <%= img.metadata["width"] %>x<%= img.metadata["height"] %>
+    <% elsif img.file.attached? && img.file.analyzed? %>
+      &middot; <%= img.file.metadata[:width] %>x<%= img.file.metadata[:height] %>
+    <% end %>
+    <% if img.metadata&.dig("source") == "manual_upload" %>
+      <span style="color: var(--bridge);">Uploaded</span>
+    <% end %>
+  </div>
+  <% if img.extracted_text.present? %>
+    <div style="font-size: 10px; color: var(--water); max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="<%= img.extracted_text %>">
+      OCR: <%= img.extracted_text.truncate(40) %>
+    </div>
+  <% end %>
+</div>

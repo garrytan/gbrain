@@ -162,6 +162,7 @@ VERBOSE=true x:evaluate_all[...] # Show LLM call timings
 | article | Web articles via Firecrawl |
 | blog_post | Our own published posts |
 | pdf_document | PDF documents via Mistral OCR |
+| uploaded_image | Manually uploaded images for posts |
 
 ### Channel Classification (v0.10)
 Replaces binary worthiness with channel assignment:

@@ -1,6 +1,17 @@
 class ContentMedia < ApplicationRecord
   self.table_name = "content_media"
 
+  # ═══════════════════════════════════════════════════════════════════════════
+  # WARNING: NEVER call file.purge or file.purge_later on ContentMedia!
+  #
+  # ContentMedia blobs are the source of truth for all media in the system.
+  # Other models (like Post.featured_image) should create COPIES of the data,
+  # not share the blob. If you need to remove a featured_image, purge that
+  # attachment (it has its own blob copy), never purge ContentMedia.file.
+  #
+  # Use soft_delete! instead of destroy to preserve the blob.
+  # ═══════════════════════════════════════════════════════════════════════════
+
   belongs_to :content_source
 
   # Deduplication: duplicates point to the original (which has the S3 file)
@@ -11,6 +22,7 @@ class ContentMedia < ApplicationRecord
   belongs_to :thumbnail, class_name: "ContentMedia", optional: true
   has_one :thumbnail_for, class_name: "ContentMedia", foreign_key: :thumbnail_id
 
+  # IMPORTANT: Never call file.purge! See warning at top of class.
   has_one_attached :file, service: :amazon do |attachable|
     attachable.variant :large, resize_to_limit: [1200, 1200]
     attachable.variant :medium, resize_to_limit: [800, 800]
@@ -300,6 +312,17 @@ class ContentMedia < ApplicationRecord
 
   def destroy!
     soft_delete!
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Purge Protection
+  # ─────────────────────────────────────────────────────────
+
+  # NEVER purge ContentMedia files - they are source of truth.
+  # This method exists to catch accidental purge attempts.
+  def purge_file!
+    raise "DANGER: Never purge ContentMedia files! Use soft_delete! instead. " \
+          "If you need to remove a Post.featured_image, purge that (it has its own blob copy)."
   end
 
   private

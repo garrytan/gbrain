@@ -762,6 +762,251 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_response :redirect
   end
 
+  # ─────────────────────────────────────────────────────────
+  # Image Upload tests
+  # ─────────────────────────────────────────────────────────
+
+  test "upload_image requires authentication" do
+    delete session_path  # Sign out
+
+    post upload_image_admin_post_path(@new_post),
+      params: { image: fixture_file_upload("test_image.jpg", "image/jpeg") },
+      headers: { "Accept" => "application/json" }
+
+    assert_response :redirect
+  end
+
+  test "upload_image creates content_source and content_media" do
+    # Note: don't use as: :json with file uploads - multipart form data is needed
+    post upload_image_admin_post_path(@new_post),
+      params: { image: fixture_file_upload("test_image.jpg", "image/jpeg") },
+      headers: { "Accept" => "application/json" }
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert json["id"].present?
+    assert json["url"].present? || json["processing_status"].present?
+
+    # Check the ContentSource was created correctly
+    media = ContentMedia.find(json["id"])
+    assert_equal "uploaded_image", media.content_source.source_type
+  end
+
+  test "upload_image creates bundle for manual post without bundle" do
+    assert_nil @new_post.content_bundle
+
+    assert_difference "ContentBundle.count", 1 do
+      post upload_image_admin_post_path(@new_post),
+        params: { image: fixture_file_upload("test_image.jpg", "image/jpeg") },
+        headers: { "Accept" => "application/json" }
+    end
+
+    assert_response :success
+    @new_post.reload
+    assert_not_nil @new_post.content_bundle
+  end
+
+  test "upload_image adds to existing bundle" do
+    post_with_bundle = create_post_with_bundle("Upload Test Post")
+    bundle = post_with_bundle.content_bundle
+    original_item_count = bundle.content_bundle_items.count
+
+    assert_difference "bundle.content_bundle_items.count", 1 do
+      post upload_image_admin_post_path(post_with_bundle),
+        params: { image: fixture_file_upload("test_image.jpg", "image/jpeg") },
+        headers: { "Accept" => "application/json" }
+    end
+
+    assert_response :success
+    item = bundle.content_bundle_items.last
+    assert_equal "uploaded_image", item.role
+    assert_equal "uploaded_image", item.content_source.source_type
+  end
+
+  test "upload_image rejects missing file" do
+    post upload_image_admin_post_path(@new_post), headers: { "Accept" => "application/json" }
+
+    assert_response :unprocessable_entity
+    assert_includes JSON.parse(response.body)["error"], "No image provided"
+  end
+
+  test "upload_image enqueues ProcessUploadedMediaJob" do
+    assert_enqueued_with(job: ProcessUploadedMediaJob) do
+      post upload_image_admin_post_path(@new_post),
+        params: { image: fixture_file_upload("test_image.jpg", "image/jpeg") },
+        headers: { "Accept" => "application/json" }
+    end
+
+    assert_response :success
+  end
+
+  test "media_status returns processing status" do
+    # Create a content source and media
+    source = ContentSource.create!(
+      source_type: :uploaded_image,
+      source_url: "upload://#{SecureRandom.uuid}",
+      crawl_status: :crawl_complete
+    )
+    media = source.content_media.create!(
+      media_type: :photo,
+      processing_status: :processing_ocr,
+      metadata: { "width" => 100, "height" => 100 }
+    )
+    media.file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.jpg")),
+      filename: "test.jpg",
+      content_type: "image/jpeg"
+    )
+
+    get media_status_admin_post_path(@new_post, media_id: media.id), as: :json
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert_equal media.id, json["id"]
+    assert_equal "processing_ocr", json["processing_status"]
+    assert_equal 100, json["width"]
+    assert_equal 100, json["height"]
+  end
+
+  test "media_status returns complete status with extracted_text" do
+    source = ContentSource.create!(
+      source_type: :uploaded_image,
+      source_url: "upload://#{SecureRandom.uuid}",
+      crawl_status: :crawl_complete
+    )
+    media = source.content_media.create!(
+      media_type: :photo,
+      processing_status: :complete,
+      extracted_text: "Sample OCR text from the image",
+      metadata: { "width" => 200, "height" => 150 }
+    )
+    media.file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.jpg")),
+      filename: "test.jpg",
+      content_type: "image/jpeg"
+    )
+
+    get media_status_admin_post_path(@new_post, media_id: media.id), as: :json
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert_equal "complete", json["processing_status"]
+    assert_includes json["extracted_text"], "Sample OCR text"
+  end
+
+  test "non-admin cannot upload_image" do
+    sign_out_and_sign_in_as(users(:verified_user))
+
+    assert_no_difference ["ContentSource.count", "ContentMedia.count"] do
+      post upload_image_admin_post_path(@new_post),
+        params: { image: fixture_file_upload("test_image.jpg", "image/jpeg") },
+        headers: { "Accept" => "application/json" }
+    end
+
+    assert_response :redirect
+  end
+
+  test "set_featured_image does NOT purge the original ContentMedia blob" do
+    # Create a content source and media with attached file
+    source = ContentSource.create!(
+      source_type: :uploaded_image,
+      source_url: "upload://#{SecureRandom.uuid}",
+      crawl_status: :crawl_complete
+    )
+    media = source.content_media.create!(
+      media_type: :photo,
+      processing_status: :complete
+    )
+    media.file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.jpg")),
+      filename: "test.jpg",
+      content_type: "image/jpeg"
+    )
+
+    original_blob_id = media.file.blob.id
+
+    # Set as featured image
+    post set_featured_image_admin_post_path(@new_post, media_id: media.id)
+    assert_redirected_to edit_admin_post_path(@new_post)
+
+    # Verify the original ContentMedia still has its blob attached
+    media.reload
+    assert media.file.attached?, "ContentMedia should still have file attached"
+    assert_equal original_blob_id, media.file.blob.id, "ContentMedia blob should be unchanged"
+
+    # Verify the blob still exists in storage
+    assert ActiveStorage::Blob.exists?(original_blob_id), "Original blob should NOT be purged"
+  end
+
+  test "set_featured_image allows changing to different image without purging either" do
+    # Create two media items
+    source = ContentSource.create!(
+      source_type: :uploaded_image,
+      source_url: "upload://#{SecureRandom.uuid}",
+      crawl_status: :crawl_complete
+    )
+
+    media1 = source.content_media.create!(media_type: :photo, processing_status: :complete)
+    media1.file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.jpg")),
+      filename: "test1.jpg",
+      content_type: "image/jpeg"
+    )
+    blob1_id = media1.file.blob.id
+
+    media2 = source.content_media.create!(media_type: :photo, processing_status: :complete)
+    media2.file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.jpg")),
+      filename: "test2.jpg",
+      content_type: "image/jpeg"
+    )
+    blob2_id = media2.file.blob.id
+
+    # Set first image as featured
+    post set_featured_image_admin_post_path(@new_post, media_id: media1.id)
+    assert_redirected_to edit_admin_post_path(@new_post)
+
+    # Change to second image
+    post set_featured_image_admin_post_path(@new_post, media_id: media2.id)
+    assert_redirected_to edit_admin_post_path(@new_post)
+
+    # Both original blobs should still exist
+    assert ActiveStorage::Blob.exists?(blob1_id), "First blob should NOT be purged"
+    assert ActiveStorage::Blob.exists?(blob2_id), "Second blob should NOT be purged"
+
+    # Both ContentMedia should still have their files
+    media1.reload
+    media2.reload
+    assert media1.file.attached?, "Media1 should still have file"
+    assert media2.file.attached?, "Media2 should still have file"
+  end
+
+  test "set_featured_image handles clicking same image twice" do
+    source = ContentSource.create!(
+      source_type: :uploaded_image,
+      source_url: "upload://#{SecureRandom.uuid}",
+      crawl_status: :crawl_complete
+    )
+    media = source.content_media.create!(media_type: :photo, processing_status: :complete)
+    media.file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.jpg")),
+      filename: "test.jpg",
+      content_type: "image/jpeg"
+    )
+
+    # Set as featured twice - should not error
+    post set_featured_image_admin_post_path(@new_post, media_id: media.id)
+    assert_redirected_to edit_admin_post_path(@new_post)
+
+    post set_featured_image_admin_post_path(@new_post, media_id: media.id)
+    assert_redirected_to edit_admin_post_path(@new_post)
+
+    # Media should still be fine
+    media.reload
+    assert media.file.attached?
+    assert ActiveStorage::Blob.exists?(media.file.blob.id)
+  end
+
   private
 
   def sign_in_as(user)

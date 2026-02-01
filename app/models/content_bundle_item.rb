@@ -8,7 +8,8 @@ class ContentBundleItem < ApplicationRecord
     reposted: "reposted",
     thread_item: "thread_item",
     thread_context: "thread_context",  # Thread items added for context (when reposted tweet is mid-thread)
-    linked_article: "linked_article"
+    linked_article: "linked_article",
+    uploaded_image: "uploaded_image"   # Manually uploaded images
   }
 
   validates :position, presence: true

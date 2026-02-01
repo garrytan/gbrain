@@ -50,7 +50,8 @@ class ContentSource < ApplicationRecord
     article: "article",         # All external crawled content (news, substack, etc.)
     blog_post: "blog_post",     # Our own published posts synced to RAG
     pdf_document: "pdf_document", # PDF documents extracted via Mistral OCR
-    youtube_video: "youtube_video" # YouTube videos with transcripts
+    youtube_video: "youtube_video", # YouTube videos with transcripts
+    uploaded_image: "uploaded_image" # Manually uploaded images for posts
   }
 
   enum :crawl_status, {
@@ -119,6 +120,11 @@ class ContentSource < ApplicationRecord
   # Check if this is a media type (YouTube, etc.)
   def media_source?
     source_type.in?(MEDIA_TYPES)
+  end
+
+  # Check if this is a manually uploaded image
+  def uploaded_image?
+    source_type == "uploaded_image"
   end
 
   # Get video ID for YouTube sources

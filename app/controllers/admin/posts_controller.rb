@@ -1,5 +1,5 @@
 class Admin::PostsController < Admin::BaseController
-  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :hide, :unhide, :regenerate, :reingest, :generation_status, :set_featured_image, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision]
+  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :hide, :unhide, :regenerate, :reingest, :generation_status, :set_featured_image, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision, :upload_image, :media_status]
 
   def index
     posts = Post.newest_first.includes(:author)
@@ -224,12 +224,21 @@ class Admin::PostsController < Admin::BaseController
 
     # Attach the media file to the post's featured_image
     if media.file.attached?
-      @post.featured_image.attach(media.file.blob)
+      # Purge existing featured_image (safe because we create copies, not share blobs)
+      @post.featured_image.purge if @post.featured_image.attached?
+
+      # Create a COPY of the image data as a new blob (don't share ContentMedia's blob)
+      # This way purging the Post's featured_image never affects ContentMedia
+      @post.featured_image.attach(
+        io: StringIO.new(media.file.download),
+        filename: media.file.filename.to_s,
+        content_type: media.file.content_type
+      )
+
       # Update structured_content to track which media was selected
-      if @post.structured_content.present?
-        @post.structured_content["featured_media_id"] = media.id
-        @post.save!
-      end
+      @post.structured_content ||= {}
+      @post.structured_content["featured_media_id"] = media.id
+      @post.save!
       redirect_to edit_admin_post_path(@post), notice: "Featured image updated"
     else
       redirect_to edit_admin_post_path(@post), alert: "Media file not available"
@@ -336,7 +345,126 @@ class Admin::PostsController < Admin::BaseController
     redirect_back fallback_location: edit_admin_post_path(@post, revise_open: 1), notice: "Saved."
   end
 
+  # ─────────────────────────────────────────────────────────
+  # Image Upload
+  # ─────────────────────────────────────────────────────────
+
+  def upload_image
+    unless params[:image].present?
+      return render json: { error: "No image provided" }, status: :unprocessable_entity
+    end
+
+    file = params[:image]
+    allowed = %w[image/jpeg image/png image/gif image/webp]
+    unless allowed.include?(file.content_type)
+      return render json: { error: "Invalid file type" }, status: :unprocessable_entity
+    end
+
+    # Ensure post has a bundle (create if manual post)
+    bundle = @post.content_bundle || create_bundle_for_post(@post)
+
+    # Create ContentSource for the uploaded image
+    source = ContentSource.create!(
+      source_type: :uploaded_image,
+      source_url: "upload://#{SecureRandom.uuid}",  # Unique identifier
+      title: file.original_filename,
+      crawl_status: :crawl_complete,
+      metadata: { "uploaded_by" => current_user.id, "original_filename" => file.original_filename }
+    )
+
+    # Link to bundle
+    bundle.content_bundle_items.create!(
+      content_source: source,
+      role: :uploaded_image,
+      position: bundle.content_bundle_items.maximum(:position).to_i + 1
+    )
+
+    # Create ContentMedia
+    media = source.content_media.create!(
+      media_type: :photo,
+      processing_status: :downloading,
+      metadata: { "source" => "manual_upload" }
+    )
+
+    # Compute hash and check for duplicate
+    content_hash = Digest::SHA256.hexdigest(file.read)
+    file.rewind
+
+    existing = ContentMedia.where.not(id: media.id).find_by(content_hash: content_hash)
+    if existing&.extracted_text.present?
+      # Duplicate with OCR already done - copy results
+      media.update!(
+        content_hash: content_hash,
+        duplicate_of_id: existing.id,
+        extracted_text: existing.extracted_text,
+        visual_description: existing.visual_description,
+        processing_status: :complete
+      )
+      media.file.attach(existing.file.blob)
+      source.update!(raw_content: existing.visual_description || existing.extracted_text || "Uploaded image")
+    else
+      # New image - attach and queue processing
+      media.file.attach(
+        io: file,
+        filename: file.original_filename,
+        content_type: file.content_type
+      )
+      media.update!(content_hash: content_hash, processing_status: :downloaded)
+      ProcessUploadedMediaJob.perform_later(media.id)
+    end
+
+    render json: {
+      id: media.id,
+      url: media.file.attached? ? url_for(media.file) : nil,
+      processing_status: media.processing_status
+    }
+  rescue => e
+    Rails.logger.error "[upload_image] #{e.class}: #{e.message}"
+    Rails.logger.error e.backtrace.first(3).join("\n")
+    render json: { error: e.message }, status: :unprocessable_entity
+  end
+
+  def media_status
+    media = ContentMedia.find(params[:media_id])
+    render json: {
+      id: media.id,
+      url: media.file.attached? ? url_for(media.file) : nil,
+      processing_status: media.processing_status,
+      extracted_text: media.extracted_text&.truncate(100),
+      width: media.metadata&.dig("width"),
+      height: media.metadata&.dig("height"),
+      last_error: media.last_error
+    }
+  end
+
   private
+
+  def create_bundle_for_post(post)
+    # Create a placeholder ContentSource for the bundle root
+    placeholder_source = ContentSource.create!(
+      source_type: :uploaded_image,
+      source_url: "upload://post-#{post.id}-#{SecureRandom.uuid}",
+      title: post.title.presence || "Manual upload bundle",
+      crawl_status: :crawl_complete
+    )
+
+    bundle = ContentBundle.create!(
+      root_content_source: placeholder_source,
+      bundle_type: :single,
+      completeness_status: :bundle_complete,
+      metadata: { "created_for" => "manual_upload", "post_id" => post.id }
+    )
+
+    # Add the placeholder as root item
+    bundle.content_bundle_items.create!(
+      content_source: placeholder_source,
+      role: :root,
+      position: 0
+    )
+
+    post.update!(content_bundle: bundle)
+    bundle
+  end
 
   def set_post
     @post = Post.find_by(id: params[:id]) || Post.find_by_slug_or_permaslug(params[:id])

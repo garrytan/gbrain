@@ -45,7 +45,7 @@ class ContentBundleFormatter
   end
 
   # Get all images across all sources in bundle (for image selection)
-  # Includes images from tweets, video thumbnails, linked articles, AND PDF charts
+  # Includes images from tweets, video thumbnails, linked articles, PDF charts, AND uploaded images
   def all_bundle_images
     images = []
 
@@ -83,6 +83,13 @@ class ContentBundleFormatter
         article.content_media.pdf_charts.each do |chart|
           images << chart
         end
+      end
+    end
+
+    # Add uploaded images (from uploaded_image role bundle items)
+    bundle.content_bundle_items.where(role: :uploaded_image).each do |item|
+      item.content_source.content_media.photos.each do |media|
+        images << media unless images.any? { |i| i.id == media.id }
       end
     end
 

@@ -4,6 +4,40 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.13.4.12] - 2026-01-31
+
+### Fixed
+- **Featured image copies blobs instead of sharing**: `set_featured_image` now creates a copy of the image data as a new blob instead of sharing the ContentMedia blob. This ensures purging `Post.featured_image` is safe and doesn't affect the source ContentMedia.
+
+### Added
+- **ContentMedia purge protection tests**: Added 4 tests to verify that ContentMedia blobs are never accidentally purged:
+  - `purge_file!` raises error to prevent accidental purging
+  - `destroy` soft deletes but preserves the blob in S3
+  - `soft_delete!` preserves the attached file blob
+  - `destroy!` also soft deletes and preserves blob
+- **ContentMedia `purge_file!` trap method**: Raises error with helpful message if anyone tries to purge ContentMedia files. ContentMedia blobs are source of truth - use `soft_delete!` instead.
+
+---
+
+## [0.13.4.11] - 2026-01-31
+
+### Added
+- **Image upload for Post Edit page**: Drag-and-drop image upload to Source Images section with:
+  - Upload progress bar with real-time feedback
+  - Processing status polling (OCR, visual description via Claude Vision)
+  - Automatic bundle creation for manual posts
+  - Full ContentMediaProcessor pipeline (deduplication, dimension extraction)
+  - Images added to bundle as `uploaded_image` role for regeneration support
+  - Click to set uploaded image as featured
+- **ContentSource `uploaded_image` source type**: New enum value for manually uploaded images
+- **ContentBundleItem `uploaded_image` role**: New enum value for bundle items that are manually uploaded
+- **ProcessUploadedMediaJob**: Background job for OCR processing of uploaded images
+
+### Fixed
+- **Reingest now discovers new thread replies**: `ContentBundleReingestService` now calls `XApiService.fetch_thread` to find new tweets in the conversation since original ingest. Previously, reingest only refreshed existing tweets but didn't discover new replies the author added to the thread.
+
+---
+
 ## [0.13.4.10] - 2026-01-31
 
 ### Changed

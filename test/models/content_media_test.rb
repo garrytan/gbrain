@@ -197,6 +197,112 @@ class ContentMediaTest < ActiveSupport::TestCase
   end
 
   # ─────────────────────────────────────────────────────────
+  # Purge Protection (CRITICAL - ContentMedia blobs are source of truth)
+  # ─────────────────────────────────────────────────────────
+
+  test "purge_file! raises error to prevent accidental purging" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/image.jpg",
+      content_hash: "purge1"
+    )
+
+    media.file.attach(
+      io: StringIO.new("test image data"),
+      filename: "test.jpg",
+      content_type: "image/jpeg"
+    )
+
+    error = assert_raises(RuntimeError) { media.purge_file! }
+    assert_includes error.message, "Never purge ContentMedia files"
+    assert_includes error.message, "soft_delete!"
+
+    # Blob should still exist
+    assert media.file.attached?
+  end
+
+  test "destroy soft deletes but preserves the blob in S3" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/image.jpg",
+      content_hash: "purge2"
+    )
+
+    media.file.attach(
+      io: StringIO.new("test image data"),
+      filename: "test.jpg",
+      content_type: "image/jpeg"
+    )
+    blob_id = media.file.blob.id
+
+    # destroy should soft delete, NOT purge
+    media.destroy
+
+    # Record is soft deleted
+    assert media.deleted?
+
+    # Blob still exists in database
+    assert ActiveStorage::Blob.exists?(blob_id), "Blob should NOT be purged on destroy"
+
+    # File is still attached
+    media_reloaded = ContentMedia.unscoped.find(media.id)
+    assert media_reloaded.file.attached?, "File should still be attached after soft delete"
+  end
+
+  test "soft_delete! preserves the attached file blob" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/image.jpg",
+      content_hash: "purge3"
+    )
+
+    media.file.attach(
+      io: StringIO.new("test image data"),
+      filename: "test.jpg",
+      content_type: "image/jpeg"
+    )
+    blob_id = media.file.blob.id
+
+    media.soft_delete!
+
+    # Blob must still exist
+    assert ActiveStorage::Blob.exists?(blob_id), "Blob should be preserved after soft_delete!"
+
+    # Can still access the file
+    media_reloaded = ContentMedia.unscoped.find(media.id)
+    assert media_reloaded.file.attached?
+    assert_equal "test image data", media_reloaded.file.download
+  end
+
+  test "destroy! also soft deletes and preserves blob" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/image.jpg",
+      content_hash: "purge4"
+    )
+
+    media.file.attach(
+      io: StringIO.new("test image data"),
+      filename: "test.jpg",
+      content_type: "image/jpeg"
+    )
+    blob_id = media.file.blob.id
+
+    media.destroy!
+
+    assert media.deleted?
+    assert ActiveStorage::Blob.exists?(blob_id), "Blob should NOT be purged on destroy!"
+  end
+
+  # ─────────────────────────────────────────────────────────
   # Scopes
   # ─────────────────────────────────────────────────────────
 

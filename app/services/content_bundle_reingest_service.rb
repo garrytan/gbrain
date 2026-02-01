@@ -85,8 +85,8 @@ class ContentBundleReingestService
     end
 
     log "Refresh complete: #{refresh_stats[:tweets]} tweets, #{refresh_stats[:articles]} articles, #{refresh_stats[:media]} media"
-    if discovery_stats[:added_tweets] > 0 || discovery_stats[:added_articles] > 0
-      log "Discovery: added #{discovery_stats[:added_tweets]} tweets, #{discovery_stats[:added_articles]} articles"
+    if discovery_stats[:added_tweets] > 0 || discovery_stats[:added_articles] > 0 || discovery_stats[:added_thread_items].to_i > 0
+      log "Discovery: added #{discovery_stats[:added_tweets]} tweets, #{discovery_stats[:added_thread_items].to_i} thread items, #{discovery_stats[:added_articles]} articles"
     end
     all_errors = refresh_stats[:errors] + discovery_stats[:errors]
     if all_errors.any?
@@ -277,13 +277,14 @@ class ContentBundleReingestService
   # Discover and attach missing content from tweets in the bundle
   #
   # Delegates to ThreadIngestionService for consistent, idempotent processing of:
+  # - NEW thread items (replies by the same author in the conversation)
   # - Retweets/quotes (referenced tweets)
   # - Linked articles (URLs in tweet)
   # - Media (images, videos)
   #
   # Returns hash with :added_tweets, :added_articles, :errors
   def discover_missing_content!
-    stats = { added_tweets: 0, added_articles: 0, errors: [] }
+    stats = { added_tweets: 0, added_articles: 0, added_thread_items: 0, errors: [] }
     x_api = XApiService.new
 
     # Get the root tweet source
@@ -307,6 +308,49 @@ class ContentBundleReingestService
     return stats unless x_account
 
     ingestion_service = ThreadIngestionService.new(x_account, verbose: @verbose)
+
+    # IMPORTANT: Re-fetch the full thread to discover new replies
+    conversation_id = tweet_data["conversation_id"]
+    author_id = tweet_data["author_id"]
+
+    if conversation_id && author_id
+      log "  Fetching full thread (conversation_id: #{conversation_id})..."
+      thread_tweets = x_api.fetch_thread(conversation_id, author_id: author_id)
+      log "    Found #{thread_tweets.length} tweets in thread"
+
+      # Sort by created_at to maintain thread order
+      thread_tweets.sort_by! { |t| Time.parse(t["created_at"]) }
+
+      thread_tweets.each_with_index do |thread_tweet, position|
+        thread_tweet_id = thread_tweet["id"]
+
+        # Skip if this tweet is already in the bundle
+        next if bundle_has_tweet?(thread_tweet_id)
+        # Skip the root tweet itself (already in bundle)
+        next if thread_tweet_id == tweet_id
+
+        log "  Discovering new thread item #{thread_tweet_id} (position #{position})..."
+
+        # Create ContentSource for the new thread tweet
+        thread_source = ingestion_service.send(:create_content_source, thread_tweet, role: :thread_item, parent: root_source)
+
+        if thread_source
+          # Add to bundle as thread_item
+          max_position = @bundle.content_bundle_items.maximum(:position).to_i
+          ContentBundleItem.create!(
+            content_bundle: @bundle,
+            content_source: thread_source,
+            role: :thread_item,
+            position: max_position + 1
+          )
+          stats[:added_thread_items] += 1
+          log "    Added new thread item to bundle"
+
+          # Process URLs and media for this tweet
+          ingestion_service.send(:ingest_tasks, thread_tweet, thread_source, @bundle, 1)
+        end
+      end
+    end
 
     # Process referenced tweets (retweets, quotes)
     referenced = tweet_data["referenced_tweets"] || []
@@ -344,6 +388,7 @@ class ContentBundleReingestService
             position: position
           )
           log "    Added #{ref_type} tweet to bundle"
+          stats[:added_tweets] += 1
 
           # Process URLs and media for this tweet
           ingestion_service.send(:ingest_tasks, ref_tweet_data, ref_source, @bundle, 1)
@@ -359,15 +404,13 @@ class ContentBundleReingestService
     new_items = items_after - items_before
 
     if new_items > 0
-      # Estimate what was added (rough heuristic)
-      stats[:added_tweets] = @bundle.content_bundle_items.where(role: :quoted).count -
-                             @bundle.content_bundle_items.where(role: :quoted, created_at: ..1.minute.ago).count
-      stats[:added_articles] = new_items - stats[:added_tweets]
+      stats[:added_articles] = new_items - stats[:added_tweets] - stats[:added_thread_items]
     end
 
     stats
   rescue => e
     log "Error discovering missing content: #{e.message}"
+    log e.backtrace.first(5).join("\n")
     stats[:errors] << e.message
     stats
   end

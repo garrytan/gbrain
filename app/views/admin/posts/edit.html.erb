@@ -134,43 +134,46 @@
     </div>
   <% end %>
 
-  <% if @post.content_bundle.present? %>
-    <% bundle_images = ContentBundleFormatter.new(@post.content_bundle).all_bundle_images %>
-    <% if bundle_images.any? %>
-      <% current_featured_id = @post.structured_content&.dig("featured_media_id") %>
-      <div style="margin-bottom: 16px; padding: 12px; background: #FAFAFA; border: 1px solid var(--fog-dark); border-radius: 6px;">
-        <div class="font-medium mb-2" style="color: var(--earth-dark);">Source Images (<%= bundle_images.count %>) <span style="font-weight: normal; font-size: 11px; color: var(--hills);">— click to set as featured</span></div>
-        <div style="display: flex; flex-wrap: wrap; gap: 12px;">
-          <% bundle_images.each_with_index do |img, idx| %>
-            <% is_featured = current_featured_id == img.id %>
-            <div style="text-align: center;">
-              <%= button_to set_featured_image_admin_post_path(@post, media_id: img.id), method: :post, style: "background: none; border: none; padding: 0; cursor: pointer;" do %>
-                <% if img.file.attached? %>
-                  <%= image_tag img.file, style: "max-width: 200px; max-height: 150px; border-radius: 4px; border: #{is_featured ? '3px solid #2E7D32' : '1px solid var(--fog-dark)'}; transition: all 0.15s;" %>
-                <% elsif img.original_url.present? && img.original_url.start_with?('http') %>
-                  <%= image_tag img.original_url, style: "max-width: 200px; max-height: 150px; border-radius: 4px; border: #{is_featured ? '3px solid #2E7D32' : '1px solid var(--fog-dark)'}; transition: all 0.15s;" %>
-                <% else %>
-                  <div style="width: 100px; height: 75px; background: var(--fog); border-radius: 4px; display: flex; align-items: center; justify-content: center; color: var(--hills); font-size: 10px;">No image</div>
-                <% end %>
-              <% end %>
-              <div style="font-size: 11px; color: var(--hills); margin-top: 4px;">
-                <% if is_featured %><span style="color: #2E7D32; font-weight: 600;">FEATURED</span> · <% end %>
-                ID:<%= img.id %>
-                <% if img.file.attached? && img.file.analyzed? %>
-                  · <%= img.file.metadata[:width] %>x<%= img.file.metadata[:height] %>
-                <% end %>
-              </div>
-              <% if img.extracted_text.present? %>
-                <div style="font-size: 10px; color: var(--water); max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="<%= img.extracted_text %>">
-                  OCR: <%= img.extracted_text.truncate(40) %>
-                </div>
-              <% end %>
-            </div>
-          <% end %>
-        </div>
-      </div>
-    <% end %>
+  <% all_images = @post.content_bundle.present? ? ContentBundleFormatter.new(@post.content_bundle).all_bundle_images : [] %>
 
+  <div style="margin-bottom: 16px; padding: 12px; background: #FAFAFA; border: 1px solid var(--fog-dark); border-radius: 6px;"
+       data-controller="image-upload"
+       data-image-upload-url-value="<%= upload_image_admin_post_path(@post) %>"
+       data-image-upload-status-url-value="<%= media_status_admin_post_path(@post, media_id: "MEDIA_ID") %>"
+       data-image-upload-post-id-value="<%= @post.id %>">
+
+    <div class="font-medium mb-2" style="color: var(--earth-dark); display: flex; justify-content: space-between; align-items: center;">
+      <span>Source Images (<%= all_images.count %>) <span style="font-weight: normal; font-size: 11px; color: var(--hills);">— click to set as featured</span></span>
+      <label style="display: inline-flex; align-items: center; gap: 4px; padding: 6px 10px; font-size: 11px; background: var(--fog); border: 1px solid var(--fog-dark); border-radius: 4px; cursor: pointer; transition: background 0.15s;" onmouseover="this.style.background='var(--fog-dark)'" onmouseout="this.style.background='var(--fog)'">
+        <svg style="width: 12px; height: 12px;" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+        Upload
+        <input type="file" accept="image/jpeg,image/png,image/gif,image/webp" multiple style="display: none;" data-image-upload-target="input" data-action="change->image-upload#selectFiles">
+      </label>
+    </div>
+
+    <div data-image-upload-target="dropzone"
+         style="border: 2px dashed var(--fog-dark); border-radius: 4px; padding: 12px; margin-bottom: 12px; text-align: center; transition: all 0.2s; cursor: pointer;"
+         data-action="click->image-upload#clickDropzone">
+      <div style="font-size: 11px; color: var(--hills);">Drop images here or click Upload</div>
+    </div>
+
+    <style>
+      [data-image-upload-target="dropzone"].drag-over {
+        border-color: var(--bridge) !important;
+        background: rgba(176, 74, 50, 0.05);
+      }
+    </style>
+
+    <div data-image-upload-target="grid" style="display: flex; flex-wrap: wrap; gap: 12px;">
+      <% current_featured_id = @post.structured_content&.dig("featured_media_id") %>
+      <% all_images.each do |img| %>
+        <% is_featured = current_featured_id == img.id %>
+        <%= render "admin/posts/source_image", img: img, post: @post, is_featured: is_featured %>
+      <% end %>
+    </div>
+  </div>
+
+  <% if @post.content_bundle.present? %>
     <%= render "admin/posts/generation_phases", post: @post %>
   <% end %>
 

@@ -98,6 +98,9 @@ Rails.application.routes.draw do
         delete "permaslugs/:permaslug_id", action: :destroy_permaslug, as: :destroy_permaslug
         # Revision instructions
         patch :save_revision
+        # Image upload
+        post :upload_image
+        get "media_status/:media_id", action: :media_status, as: :media_status
       end
       collection do
         get :pending
