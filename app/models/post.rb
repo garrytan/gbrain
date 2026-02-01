@@ -5,6 +5,7 @@ class Post < ApplicationRecord
   belongs_to :author, class_name: "User"
   belongs_to :content_bundle, optional: true
   belongs_to :approved_by, class_name: "User", optional: true
+  belongs_to :featured_content_media, class_name: "ContentMedia", optional: true
   has_many :comments, dependent: :destroy
   has_many :post_classifications, dependent: :destroy
   has_many :channels, through: :post_classifications
@@ -116,6 +117,45 @@ class Post < ApplicationRecord
 
   def members_only?
     visibility == "members_only"
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Featured Media (Hero) Helpers
+  # ─────────────────────────────────────────────────────────
+
+  # Returns the ContentMedia to display as hero (or nil)
+  def hero_media
+    featured_content_media
+  end
+
+  # Is this a video hero? (YouTube or native video)
+  def hero_video?
+    featured_content_media&.video?
+  end
+
+  # Is this a YouTube hero?
+  def hero_youtube?
+    return false unless featured_content_media
+    featured_content_media.youtube? ||
+      featured_content_media.content_source&.source_type == "youtube_video"
+  end
+
+  # Get YouTube video ID for iframe embed
+  def hero_youtube_video_id
+    return nil unless hero_youtube?
+    featured_content_media.metadata&.dig("video_id") ||
+      featured_content_media.content_source&.metadata&.dig("video_id") ||
+      YoutubeUrlDetector.extract_video_id(featured_content_media.content_source&.source_url)
+  end
+
+  # URL for OG image (thumbnail for videos, direct URL for photos)
+  def og_image_url
+    if featured_content_media.present?
+      featured_content_media.display_image_url
+    elsif featured_image.attached?
+      # Fallback for legacy posts
+      featured_image_url(:og)
+    end
   end
 
   # Generation status helpers

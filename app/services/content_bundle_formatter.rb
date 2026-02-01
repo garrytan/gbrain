@@ -44,6 +44,72 @@ class ContentBundleFormatter
     JSON.pretty_generate(result)
   end
 
+  # Get ALL media (photos + videos + youtube) for admin selection
+  # This is the unified method for the new featured_content_media system
+  def all_bundle_media
+    media = []
+    youtube_sources = []  # Track YouTube sources to create virtual media entries
+
+    bundle.content_sources.each do |source|
+      # Track YouTube sources specially (they don't have youtube-type ContentMedia)
+      if source.source_type == "youtube_video"
+        youtube_sources << source
+        next  # Don't add the thumbnail photo separately
+      end
+
+      # All photos (excluding video thumbnails)
+      source.content_media.photos.where("COALESCE(metadata->>'source', '') != ?", "video_thumbnail").each do |m|
+        media << m
+      end
+
+      # All videos (native, not YouTube - YouTube handled via source_type)
+      source.content_media.where(media_type: [:video, :animated_gif]).each do |m|
+        media << m
+      end
+
+      # PDF charts
+      source.content_media.pdf_charts.each do |m|
+        media << m
+      end
+
+      # Media from linked articles
+      source.linked_articles.each do |article|
+        # Track YouTube linked articles
+        if article.source_type == "youtube_video"
+          youtube_sources << article unless youtube_sources.include?(article)
+          next
+        end
+
+        article.content_media.photos.where("COALESCE(metadata->>'source', '') != ?", "video_thumbnail").each do |m|
+          media << m
+        end
+        article.content_media.where(media_type: [:video, :animated_gif]).each { |m| media << m }
+        article.content_media.pdf_charts.each { |m| media << m }
+      end
+    end
+
+    # Add YouTube sources - use their thumbnail photo but mark as youtube
+    # Create a youtube-type ContentMedia if one doesn't exist, or find existing
+    youtube_sources.uniq(&:id).each do |yt_source|
+      # Look for existing youtube-type media
+      yt_media = yt_source.content_media.find_by(media_type: :youtube)
+      if yt_media
+        media << yt_media
+      else
+        # Use the photo thumbnail but we'll detect youtube via content_source.source_type
+        thumb = yt_source.content_media.photos.first
+        media << thumb if thumb
+      end
+    end
+
+    # Uploaded images
+    bundle.content_bundle_items.where(role: :uploaded_image).each do |item|
+      item.content_source.content_media.each { |m| media << m unless media.include?(m) }
+    end
+
+    media.compact.uniq(&:id)
+  end
+
   # Get all images across all sources in bundle (for image selection)
   # Includes images from tweets, video thumbnails, linked articles, PDF charts, AND uploaded images
   def all_bundle_images

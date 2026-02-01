@@ -166,6 +166,19 @@ class PostPromptBuilder
       - `{{media:14|A standardized test answer sheet—the kind UC banned in 2020.}}`
       - `{{media:8|"We knew it would hurt students," admits Regent Smith in this leaked recording.}}`
 
+      **YOUTUBE EMBEDS (When YouTube is a linked source):**
+      When the Linked Article Content includes a YouTube video (marked with `is_youtube: true`):
+      - Use `{{youtube:URL}}` or `{{youtube:VIDEO_ID}}` to embed the video player in body
+      - For supporting videos: place in relevant section with context
+      - Caption format: `{{youtube:URL|Caption describing what the video covers}}`
+      - If `is_primary_source: true`, set `featured_media_id` to the YouTube video's ContentMedia ID
+
+      **When YouTube is the PRIMARY source:**
+      If a YouTube video is marked as primary source (>40% of total word count from its transcript):
+      - Set `featured_media_id` to the YouTube video's ContentMedia ID for hero position
+      - Do NOT also embed it in the body - the hero position is sufficient
+      - Use "watch" CTA type pointing to the YouTube URL
+
       **INLINE CITATIONS (MANDATORY):**
       When you use facts from the linked articles, you MUST cite with inline links:
       - Format: `[Source Name](url)` or `According to [the Chronicle](url), ...`

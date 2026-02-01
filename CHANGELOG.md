@@ -4,6 +4,25 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.13.5.0] - 2026-02-01
+
+### Added
+- **Featured Content Media refactor**: Posts now use `featured_content_media_id` FK to ContentMedia as single source of truth for hero images/videos, replacing the fragmented `featured_image` attachment approach.
+  - Unified admin "Source Media" grid shows photos, videos, and YouTube with type indicators and play button overlays
+  - YouTube videos detected via `content_source.source_type` since they store thumbnails as photos
+  - View renders YouTube iframe, native video, or photo based on media type
+  - OG tags use `featured_content_media.display_image_url` (thumbnails for videos)
+  - `posts:migrate_featured_media` rake task for existing posts
+  - Legacy `featured_image` attachment kept as fallback for existing posts
+
+### Fixed
+- **ContentMedia display URLs**: `display_image_url` now uses CloudFront CDN (`public_url`) instead of direct S3 URLs which don't work with private buckets
+
+### Changed
+- **CLAUDE.md**: Added S3 & CloudFront section documenting that all media URLs must go through CloudFront
+
+---
+
 ## [0.13.4.16] - 2026-02-01
 
 ### Fixed

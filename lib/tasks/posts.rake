@@ -297,6 +297,49 @@ namespace :posts do
     end
   end
 
+  desc "Migrate featured_image to featured_content_media_id"
+  task migrate_featured_media: :environment do
+    log = ->(msg) { puts "[#{Time.current.strftime('%Y-%m-%d %H:%M:%S')}] [FeaturedMediaMigrate] #{msg}"; $stdout.flush }
+
+    migrated = 0
+    skipped = 0
+    not_found = 0
+
+    # Find posts with featured_image but no featured_content_media_id
+    posts = Post.where(featured_content_media_id: nil)
+                .joins(:featured_image_attachment)
+                .where.not(active_storage_attachments: { id: nil })
+
+    total = posts.count
+    log.call "Found #{total} posts with featured_image but no featured_content_media_id"
+
+    posts.find_each.with_index do |post, idx|
+      # Try to find matching ContentMedia from the bundle
+      if post.content_bundle.present?
+        bundle_media = ContentBundleFormatter.new(post.content_bundle).all_bundle_media
+
+        # Match by stored featured_media_id in structured_content
+        media_id = post.structured_content&.dig("featured_media_id")
+        if media_id
+          media = bundle_media.find { |m| m.id == media_id }
+          if media
+            post.update!(featured_content_media: media)
+            log.call "[#{idx + 1}/#{total}] Post #{post.id}: migrated to ContentMedia #{media.id}"
+            migrated += 1
+            next
+          end
+        end
+      end
+
+      # No match found - leave as-is with featured_image fallback
+      log.call "[#{idx + 1}/#{total}] Post #{post.id}: no ContentMedia match, keeping featured_image"
+      not_found += 1
+    end
+
+    log.call ""
+    log.call "Migration complete: #{migrated} migrated, #{not_found} using fallback, #{skipped} skipped"
+  end
+
   desc "Show worthiness stats for content bundles"
   task stats: :environment do
     total = ContentBundle.count

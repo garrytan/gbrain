@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_01_31_205555) do
+ActiveRecord::Schema[8.1].define(version: 2026_02_01_084652) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -529,6 +529,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_31_205555) do
     t.bigint "content_bundle_id"
     t.datetime "created_at", null: false
     t.datetime "display_date"
+    t.bigint "featured_content_media_id"
     t.datetime "generated_at"
     t.text "generation_prompt"
     t.text "generation_response"
@@ -549,6 +550,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_31_205555) do
     t.index ["author_id"], name: "index_posts_on_author_id"
     t.index ["content_bundle_id"], name: "idx_posts_unique_bundle", unique: true, where: "(content_bundle_id IS NOT NULL)"
     t.index ["content_bundle_id"], name: "index_posts_on_content_bundle_id"
+    t.index ["featured_content_media_id"], name: "index_posts_on_featured_content_media_id"
     t.index ["generation_status"], name: "index_posts_on_generation_status"
     t.index ["status", "display_date"], name: "index_posts_on_status_and_display_date"
     t.index ["status", "published_at"], name: "index_posts_on_status_and_published_at"
@@ -858,6 +860,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_01_31_205555) do
   add_foreign_key "post_classifications", "channels"
   add_foreign_key "post_classifications", "posts"
   add_foreign_key "posts", "content_bundles"
+  add_foreign_key "posts", "content_media", column: "featured_content_media_id"
   add_foreign_key "posts", "users", column: "author_id"
   add_foreign_key "publications", "organizations"
   add_foreign_key "races", "candidates", column: "gl_endorsed_candidate_id"

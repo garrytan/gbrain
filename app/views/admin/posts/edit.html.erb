@@ -134,7 +134,7 @@
     </div>
   <% end %>
 
-  <% all_images = @post.content_bundle.present? ? ContentBundleFormatter.new(@post.content_bundle).all_bundle_images : [] %>
+  <% all_media = @post.content_bundle.present? ? ContentBundleFormatter.new(@post.content_bundle).all_bundle_media : [] %>
 
   <div style="margin-bottom: 16px; padding: 12px; background: #FAFAFA; border: 1px solid var(--fog-dark); border-radius: 6px;"
        data-controller="image-upload"
@@ -143,7 +143,7 @@
        data-image-upload-post-id-value="<%= @post.id %>">
 
     <div class="font-medium mb-2" style="color: var(--earth-dark); display: flex; justify-content: space-between; align-items: center;">
-      <span>Source Images (<%= all_images.count %>) <span style="font-weight: normal; font-size: 11px; color: var(--hills);">— click to set as featured</span></span>
+      <span>Source Media (<%= all_media.count %>) <span style="font-weight: normal; font-size: 11px; color: var(--hills);">— click to set as featured</span></span>
       <label style="display: inline-flex; align-items: center; gap: 4px; padding: 6px 10px; font-size: 11px; background: var(--fog); border: 1px solid var(--fog-dark); border-radius: 4px; cursor: pointer; transition: background 0.15s;" onmouseover="this.style.background='var(--fog-dark)'" onmouseout="this.style.background='var(--fog)'">
         <svg style="width: 12px; height: 12px;" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
         Upload
@@ -165,10 +165,10 @@
     </style>
 
     <div data-image-upload-target="grid" style="display: flex; flex-wrap: wrap; gap: 12px;">
-      <% current_featured_id = @post.structured_content&.dig("featured_media_id") %>
-      <% all_images.each do |img| %>
-        <% is_featured = current_featured_id == img.id %>
-        <%= render "admin/posts/source_image", img: img, post: @post, is_featured: is_featured %>
+      <% current_featured_id = @post.featured_content_media_id || @post.structured_content&.dig("featured_media_id") %>
+      <% all_media.each do |media| %>
+        <% is_featured = current_featured_id == media.id %>
+        <%= render "admin/posts/source_media", media: media, post: @post, is_featured: is_featured %>
       <% end %>
     </div>
   </div>

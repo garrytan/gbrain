@@ -208,13 +208,21 @@ Social sharing meta tags for all pages.
 - **Constants:** `Post::OG_IMAGE_WIDTH` (1200), `Post::OG_IMAGE_HEIGHT` (630)
 
 ### Fly.io Deployment
-**Stack:** Fly.io (web+worker), Managed Postgres (external), AWS S3, CloudFront (optional)
+**Stack:** Fly.io (web+worker), Managed Postgres (external), AWS S3 + CloudFront
 
 ```bash
 fly scale vm performance-2x --process-group web
 fly scale count web=2
 fly deploy / fly ssh console / fly logs
 ```
+
+### S3 & CloudFront (IMPORTANT)
+**All media URLs MUST go through CloudFront** - the S3 bucket is private. This applies to both development and production.
+
+- **NEVER use `s3_url` directly** - always use `public_url` or `cdn_url`
+- `ContentMedia#public_url` - returns CDN URL (preferred for all media display)
+- `ContentMedia#display_image_url` - returns appropriate URL for display (handles videos/thumbnails)
+- Direct S3 URLs like `https://bucket.s3.amazonaws.com/...` will NOT work
 
 ### Idempotent Re-ingest Principle
 **Goal:** Get MORE content, never LOSE, no duplicates.

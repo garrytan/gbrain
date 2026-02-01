@@ -301,7 +301,11 @@ module PostGenerationCore
       return
     end
 
-    # For videos, use thumbnail if available
+    # Set the FK directly (new system)
+    post.featured_content_media_id = source_media.id
+    log_info "Set featured_content_media_id to #{media_id}"
+
+    # For videos, use thumbnail if available for the featured_image attachment
     source_image = source_media.video? ? source_media.thumbnail : source_media
 
     unless source_image

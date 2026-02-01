@@ -11,9 +11,10 @@
   <% elsif @post.tldr.present? %>
     <meta property="og:description" content="<%= @post.tldr.truncate(200) %>">
   <% end %>
-  <% if @post.featured_image.attached? %>
-    <% og_image_url = @post.featured_image_url(:og) || url_for(@post.featured_image.variant(:og)) %>
-    <meta property="og:image" content="<%= og_image_url %>">
+  <% if @post.og_image_url.present? %>
+    <meta property="og:image" content="<%= @post.og_image_url %>">
+  <% elsif @post.featured_image.attached? %>
+    <meta property="og:image" content="<%= @post.featured_image_url(:og) || url_for(@post.featured_image.variant(:og)) %>">
   <% else %>
     <meta property="og:image" content="<%= image_url('og-default.png') %>">
   <% end %>
@@ -29,7 +30,9 @@
   <% elsif @post.tldr.present? %>
     <meta name="twitter:description" content="<%= @post.tldr.truncate(200) %>">
   <% end %>
-  <% if @post.featured_image.attached? %>
+  <% if @post.og_image_url.present? %>
+    <meta name="twitter:image" content="<%= @post.og_image_url %>">
+  <% elsif @post.featured_image.attached? %>
     <meta name="twitter:image" content="<%= @post.featured_image_url(:og) || url_for(@post.featured_image.variant(:og)) %>">
   <% else %>
     <meta name="twitter:image" content="<%= image_url('og-default.png') %>">
@@ -103,9 +106,65 @@
     </div>
   </header>
 
-  <% if @post.featured_image.attached? %>
+  <% if @post.hero_media.present? %>
     <%
-      # Get source URL from featured media if available
+      # Get source URL from featured content media
+      featured_source_url = @post.featured_content_media.content_source&.source_url
+      featured_source_domain = begin
+        URI.parse(featured_source_url).host&.sub(/^www\./, "") if featured_source_url
+      rescue
+        nil
+      end
+    %>
+    <figure class="flex items-end gap-6 mb-8">
+      <div class="flex-1 max-w-3xl">
+        <% if @post.hero_youtube? %>
+          <%# YouTube iframe embed %>
+          <div class="relative w-full" style="padding-bottom: 56.25%;">
+            <iframe
+              class="absolute top-0 left-0 w-full h-full rounded-lg"
+              src="https://www.youtube.com/embed/<%= @post.hero_youtube_video_id %>"
+              title="Featured Video"
+              frameborder="0"
+              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+              allowfullscreen
+            ></iframe>
+          </div>
+        <% elsif @post.hero_video? %>
+          <%# Native video embed %>
+          <video controls class="max-w-full h-auto rounded-lg" style="max-height: 80vh;">
+            <source src="<%= @post.hero_media.public_url %>" type="video/mp4">
+          </video>
+        <% else %>
+          <%# Photo %>
+          <%= image_tag @post.hero_media.public_url, class: "max-w-full h-auto", style: "max-height: 80vh;" %>
+        <% end %>
+      </div>
+      <% if @post.image_caption.present? || featured_source_domain.present? %>
+        <figcaption class="hidden lg:block w-48 pb-5 text-sm">
+          <% if @post.image_caption.present? %>
+            <p class="italic text-gray-600 leading-relaxed"><%= @post.image_caption %></p>
+          <% end %>
+          <% if featured_source_domain.present? %>
+            <p class="text-gray-400 mt-1">Source: <%= link_to featured_source_domain, featured_source_url, target: "_blank", rel: "noopener", class: "hover:underline" %></p>
+          <% end %>
+        </figcaption>
+      <% end %>
+    </figure>
+    <% if @post.image_caption.present? || featured_source_domain.present? %>
+      <div class="lg:hidden text-sm mb-8">
+        <% if @post.image_caption.present? %>
+          <p class="italic text-gray-600 leading-relaxed"><%= @post.image_caption %></p>
+        <% end %>
+        <% if featured_source_domain.present? %>
+          <p class="text-gray-400 mt-1">Source: <%= link_to featured_source_domain, featured_source_url, target: "_blank", rel: "noopener", class: "hover:underline" %></p>
+        <% end %>
+      </div>
+    <% end %>
+  <% elsif @post.featured_image.attached? %>
+    <%# Fallback for legacy posts without featured_content_media %>
+    <%
+      # Get source URL from outline for legacy posts
       featured_media_id = @post.outline&.dig("featured_media_id")
       featured_media = ContentMedia.find_by(id: featured_media_id) if featured_media_id
       featured_source_url = featured_media&.content_source&.source_url

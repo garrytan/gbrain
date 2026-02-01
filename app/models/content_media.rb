@@ -150,14 +150,15 @@ class ContentMedia < ApplicationRecord
   end
 
   # Returns URL suitable for display (thumbnail for videos, original for photos)
+  # Uses CDN (CloudFront) when available, falls back to original_url
   def display_image_url
     if video? && thumbnail.present?
       thumbnail.display_image_url
     elsif video? && metadata&.dig("preview_image_url")
       # Fallback to metadata URL if thumbnail not yet downloaded
       metadata["preview_image_url"]
-    elsif file&.attached?
-      s3_url
+    elsif attached_file&.attached?
+      public_url  # CDN URL (CloudFront) or S3 fallback
     else
       original_url
     end

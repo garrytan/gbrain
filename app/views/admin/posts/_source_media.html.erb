@@ -1,0 +1,51 @@
+<%
+  # Check if this is a YouTube video (either youtube media_type OR photo from youtube_video source)
+  is_youtube = media.youtube? || media.content_source&.source_type == "youtube_video"
+  is_video = media.video? || is_youtube
+%>
+<div style="text-align: center;">
+  <%= button_to set_featured_media_admin_post_path(post, media_id: media.id), method: :post, style: "background: none; border: none; padding: 0; cursor: pointer;" do %>
+    <div style="position: relative; width: 200px;">
+      <% display_url = media.display_image_url %>
+      <% if display_url.present? %>
+        <%= image_tag display_url, style: "width: 200px; height: 150px; object-fit: cover; border-radius: 4px; border: #{is_featured ? '3px solid #2E7D32' : '1px solid var(--fog-dark)'};" %>
+      <% else %>
+        <div style="width: 200px; height: 150px; background: var(--fog); border-radius: 4px; display: flex; align-items: center; justify-content: center;">
+          <span style="color: var(--hills); font-size: 10px;">No preview</span>
+        </div>
+      <% end %>
+      <% if is_video %>
+        <%# Play button overlay for videos/YouTube %>
+        <div style="position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 48px; height: 48px; background: rgba(0,0,0,0.7); border-radius: 50%; display: flex; align-items: center; justify-content: center;">
+          <svg style="width: 24px; height: 24px; fill: white; margin-left: 3px;" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+        </div>
+      <% end %>
+    </div>
+  <% end %>
+  <div style="font-size: 11px; color: var(--hills); margin-top: 4px;">
+    <% if is_featured %><span style="color: #2E7D32; font-weight: 600;">FEATURED</span> &middot; <% end %>
+    <% if is_youtube %>
+      <span style="color: #FF0000;">YouTube</span>
+    <% elsif media.video? %>
+      <span style="color: #1DA1F2;">Video</span>
+    <% else %>
+      <span>Photo</span>
+    <% end %>
+    &middot; ID:<%= media.id %>
+    <% if media.photo? || media.pdf_chart? %>
+      <% if media.metadata&.dig("width") && media.metadata&.dig("height") %>
+        &middot; <%= media.metadata["width"] %>x<%= media.metadata["height"] %>
+      <% elsif media.file.attached? && media.file.analyzed? %>
+        &middot; <%= media.file.metadata[:width] %>x<%= media.file.metadata[:height] %>
+      <% end %>
+    <% end %>
+    <% if media.metadata&.dig("source") == "manual_upload" %>
+      <span style="color: var(--bridge);">Uploaded</span>
+    <% end %>
+  </div>
+  <% if media.extracted_text.present? %>
+    <div style="font-size: 10px; color: var(--water); max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="<%= media.extracted_text %>">
+      <% if is_video %>Transcript<% else %>OCR<% end %>: <%= media.extracted_text.truncate(40) %>
+    </div>
+  <% end %>
+</div>
