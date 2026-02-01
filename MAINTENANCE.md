@@ -190,7 +190,7 @@ bin/rails "x:ingest[2026-01-01]"               # Backfill from date
 bin/rails "x:ingest[2026-01-01,2026-01-15]"    # Date range
 
 # REINGEST - Re-process existing posts (SAFE - no deletion!)
-bin/rails "x:reingest[2026-01-01]"             # Re-process draft posts
+bin/rails "x:reingest[2026-01-01]"             # Re-process draft/rejected posts only
 bin/rails "x:reingest[2026-01-01,2026-01-15]"  # Date range
 ```
 
@@ -202,6 +202,9 @@ skip_fetch=true bin/rails "x:ingest[2026-01-01]"
 # Sequential mode (verbose logging, runs inline)
 sequential=true bin/rails "x:ingest[2026-01-01]"
 sequential=true bin/rails "x:reingest[2026-01-01]"
+
+# Include published/hidden/archived posts (default: drafts only)
+REINGEST_PUBLISHED=1 bin/rails "x:reingest[2026-01-01]"
 ```
 
 **Utility tasks:**

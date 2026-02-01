@@ -182,8 +182,9 @@ skip_fetch=true bin/rails "x:ingest[2026-01-01]"
 sequential=true bin/rails "x:ingest[2026-01-01]"
 
 # Re-process existing posts (safe, preserves IDs)
-bin/rails "x:reingest[2026-01-01]"
-sequential=true bin/rails "x:reingest[2026-01-01]"
+bin/rails "x:reingest[2026-01-01]"                      # Drafts only (default)
+REINGEST_PUBLISHED=1 bin/rails "x:reingest[2026-01-01]" # Include published
+sequential=true bin/rails "x:reingest[2026-01-01]"      # Verbose, one at a time
 
 # Utility
 bin/rails x:stats   # XPost statistics
