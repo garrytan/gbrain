@@ -171,4 +171,164 @@ class AnthropicAdapterTest < ActiveSupport::TestCase
   test "MAX_TOKENS constant is set" do
     assert_equal 4096, AnthropicAdapter::MAX_TOKENS
   end
+
+  test "retry constants are set" do
+    assert_equal 3, AnthropicAdapter::MAX_RETRIES
+    assert_equal 5, AnthropicAdapter::BASE_RETRY_DELAY
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Retry Logic
+  # ─────────────────────────────────────────────────────────
+
+  test "single_response retries on RateLimitError" do
+    adapter = AnthropicAdapter.new
+    adapter.stubs(:sleep)  # Skip sleep in tests
+
+    mock_response = stub(
+      content: [stub(type: "text", text: "Success after retry")],
+      stop_reason: "end_turn",
+      model: "claude-sonnet-4-20250514",
+      usage: stub(input_tokens: 10, output_tokens: 20)
+    )
+
+    rate_limit_error = Anthropic::Errors::RateLimitError.for(
+      url: nil, status: 429, headers: {}, body: nil, request: nil, response: nil
+    )
+
+    # First call raises, second succeeds
+    mock_client = stub
+    mock_messages = stub
+    mock_client.stubs(:messages).returns(mock_messages)
+    mock_messages.stubs(:create)
+      .raises(rate_limit_error)
+      .then.returns(mock_response)
+
+    adapter.instance_variable_set(:@client, mock_client)
+
+    result = adapter.send(:single_response, {
+      model: "claude-sonnet-4-20250514",
+      max_tokens: 100,
+      messages: [{ role: "user", content: "Hello" }]
+    })
+
+    assert_equal "Success after retry", result[:content]
+  end
+
+  test "single_response retries on InternalServerError" do
+    adapter = AnthropicAdapter.new
+    adapter.stubs(:sleep)
+
+    mock_response = stub(
+      content: [stub(type: "text", text: "Success")],
+      stop_reason: "end_turn",
+      model: "claude-sonnet-4-20250514",
+      usage: stub(input_tokens: 10, output_tokens: 20)
+    )
+
+    server_error = Anthropic::Errors::InternalServerError.for(
+      url: nil, status: 500, headers: {}, body: nil, request: nil, response: nil
+    )
+
+    # First two calls raise, third succeeds
+    mock_client = stub
+    mock_messages = stub
+    mock_client.stubs(:messages).returns(mock_messages)
+    mock_messages.stubs(:create)
+      .raises(server_error)
+      .then.raises(server_error)
+      .then.returns(mock_response)
+
+    adapter.instance_variable_set(:@client, mock_client)
+
+    result = adapter.send(:single_response, {
+      model: "claude-sonnet-4-20250514",
+      max_tokens: 100,
+      messages: [{ role: "user", content: "Hello" }]
+    })
+
+    assert_equal "Success", result[:content]
+  end
+
+  test "single_response gives up after MAX_RETRIES" do
+    adapter = AnthropicAdapter.new
+    call_count = 0
+
+    mock_messages = Object.new
+    mock_messages.define_singleton_method(:create) do |**_params|
+      call_count += 1
+      raise Anthropic::Errors::RateLimitError.for(url: nil, status: 429, headers: {}, body: nil, request: nil, response: nil)
+    end
+
+    mock_client = Object.new
+    mock_client.define_singleton_method(:messages) { mock_messages }
+    adapter.instance_variable_set(:@client, mock_client)
+    adapter.define_singleton_method(:sleep) { |_| nil }
+
+    assert_raises(Anthropic::Errors::RateLimitError) do
+      adapter.send(:single_response, {
+        model: "claude-sonnet-4-20250514",
+        max_tokens: 100,
+        messages: [{ role: "user", content: "Hello" }]
+      })
+    end
+
+    assert_equal AnthropicAdapter::MAX_RETRIES + 1, call_count, "Should try MAX_RETRIES + 1 times"
+  end
+
+  test "single_response does not retry on BadRequestError" do
+    adapter = AnthropicAdapter.new
+    call_count = 0
+
+    mock_messages = Object.new
+    mock_messages.define_singleton_method(:create) do |**_params|
+      call_count += 1
+      raise Anthropic::Errors::BadRequestError.for(url: nil, status: 400, headers: {}, body: nil, request: nil, response: nil)
+    end
+
+    mock_client = Object.new
+    mock_client.define_singleton_method(:messages) { mock_messages }
+    adapter.instance_variable_set(:@client, mock_client)
+
+    assert_raises(Anthropic::Errors::BadRequestError) do
+      adapter.send(:single_response, {
+        model: "claude-sonnet-4-20250514",
+        max_tokens: 100,
+        messages: [{ role: "user", content: "Hello" }]
+      })
+    end
+
+    assert_equal 1, call_count, "Should not retry on BadRequestError"
+  end
+
+  test "single_response uses exponential backoff" do
+    adapter = AnthropicAdapter.new
+    delays = []
+
+    mock_messages = Object.new
+    mock_messages.define_singleton_method(:create) do |**_params|
+      raise Anthropic::Errors::RateLimitError.for(url: nil, status: 429, headers: {}, body: nil, request: nil, response: nil)
+    end
+
+    mock_client = Object.new
+    mock_client.define_singleton_method(:messages) { mock_messages }
+    adapter.instance_variable_set(:@client, mock_client)
+
+    # Capture sleep delays
+    adapter.define_singleton_method(:sleep) { |delay| delays << delay }
+
+    assert_raises(Anthropic::Errors::RateLimitError) do
+      adapter.send(:single_response, {
+        model: "claude-sonnet-4-20250514",
+        max_tokens: 100,
+        messages: [{ role: "user", content: "Hello" }]
+      })
+    end
+
+    # Verify exponential backoff: 5, 10, 20 (capped at 60)
+    assert_equal 3, delays.length
+    assert_equal 5, delays[0]   # BASE_RETRY_DELAY * 2^0
+    assert_equal 10, delays[1]  # BASE_RETRY_DELAY * 2^1
+    assert_equal 20, delays[2]  # BASE_RETRY_DELAY * 2^2
+  end
 end

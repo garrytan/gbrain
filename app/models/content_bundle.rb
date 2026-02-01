@@ -81,6 +81,16 @@ class ContentBundle < ApplicationRecord
     new_context
   end
 
+  # Force regeneration of formatted context (ignores cache)
+  def regenerate_formatted_context!
+    new_context = ContentBundleFormatter.new(self).format
+    update!(
+      formatted_context: new_context,
+      context_generated_at: Time.current
+    )
+    new_context
+  end
+
   # Check if bundle has meaningful context beyond a single tweet
   def has_context?
     thread? || quote_thread? || repost? || repost_thread? || content_bundle_items.count > 1

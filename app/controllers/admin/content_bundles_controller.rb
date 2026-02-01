@@ -33,4 +33,15 @@ class Admin::ContentBundlesController < Admin::BaseController
       content_bundle_items: { content_source: :content_media }
     ).find(params[:id])
   end
+
+  # POST /admin/content_bundles/:id/resync
+  def resync
+    @bundle = ContentBundle.find(params[:id])
+    BundleResyncJob.perform_later(@bundle.id, verbose: true)
+
+    respond_to do |format|
+      format.html { redirect_to admin_content_bundle_path(@bundle), notice: "Resync job queued" }
+      format.json { render json: { status: "queued", bundle_id: @bundle.id } }
+    end
+  end
 end

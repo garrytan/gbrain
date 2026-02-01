@@ -16,8 +16,8 @@ class VideoTranscriber
   WHISPER_MODEL = "whisper-1"
   MAX_FILE_SIZE = 25.megabytes  # Whisper API limit
   SUPPORTED_AUDIO_FORMATS = %w[mp3 mp4 mpeg mpga m4a wav webm].freeze
-  MAX_RETRIES = 3
-  BASE_RETRY_DELAY = 5  # seconds
+  MAX_RETRIES = 5
+  BASE_RETRY_DELAY = 10  # seconds
 
   def kill_file_name = "transcribe"
 
@@ -226,7 +226,7 @@ class VideoTranscriber
         # Parse Retry-After header if available, otherwise use exponential backoff
         retry_after = e.response&.dig(:headers, "retry-after")&.to_i
         delay = retry_after.present? && retry_after > 0 ? retry_after : BASE_RETRY_DELAY * (2 ** (retries - 1))
-        delay = [delay, 60].min  # Cap at 60 seconds
+        delay = [delay, 120].min  # Cap at 2 minutes
 
         log "  Rate limited (429). Waiting #{delay}s before retry #{retries}/#{MAX_RETRIES}..."
         sleep(delay)

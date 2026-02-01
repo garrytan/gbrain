@@ -100,11 +100,13 @@ class PdfExtractionService
     )
 
     # Store image descriptions in metadata for later use
+    # Convert symbol keys to strings for JSON storage
     if result[:images]&.any?
       @extracted_images = result[:images]
+      string_keyed_images = result[:images].map { |img| img.transform_keys(&:to_s) }
       source.update!(
         metadata: (source.metadata || {}).merge(
-          "pdf_images" => result[:images]
+          "pdf_images" => string_keyed_images
         )
       )
     end
@@ -125,12 +127,24 @@ class PdfExtractionService
     images = @extracted_images || source.metadata&.dig("pdf_images") || []
     return true if images.empty?
 
+    # Delete existing pdf_chart media for idempotent re-extraction
+    existing_count = source.content_media.pdf_charts.count
+    if existing_count > 0
+      indent do
+        log "[PdfExtractionService:ContentSource:#{source.id}].extract_images! - removing #{existing_count} existing charts"
+      end
+      source.content_media.pdf_charts.destroy_all
+    end
+
     indent do
       log "[PdfExtractionService:ContentSource:#{source.id}].extract_images! - creating #{images.count} ContentMedia for charts"
     end
 
     success = true
     images.each_with_index do |img, idx|
+      # Support both symbol keys (from MistralOcrService) and string keys (from metadata)
+      img = img.with_indifferent_access if img.respond_to?(:with_indifferent_access)
+
       begin
         media = ContentMedia.create!(
           content_source: source,
@@ -139,24 +153,24 @@ class PdfExtractionService
           position: idx + 1,
           processing_status: :complete,
           visual_description: build_visual_description(img),
-          extracted_text: img["extracted_data"],
+          extracted_text: img[:extracted_data],
           metadata: {
-            page: img["page"],
-            chart_type: img["type"],
-            short_description: img["short_description"],
-            detailed_description: img["detailed_description"]
+            page: img[:page],
+            chart_type: img[:type],
+            short_description: img[:short_description],
+            detailed_description: img[:detailed_description]
           }
         )
 
         # Attach the image if base64 data is available
-        if img["base64"].present?
-          attach_base64_image(media, img["base64"], img["page"], idx)
+        if img[:base64].present?
+          attach_base64_image(media, img[:base64], img[:page], idx)
         end
 
         indent do
           indent do
             attached_status = media.attached_file.attached? ? "attached" : "no file"
-            log "[ContentMedia:#{media.id}].create! - pdf_chart, page #{img['page']}, type=#{img['type']}, #{attached_status}"
+            log "[ContentMedia:#{media.id}].create! - pdf_chart, page #{img[:page]}, type=#{img[:type]}, #{attached_status}"
           end
         end
       rescue => e
@@ -178,11 +192,17 @@ class PdfExtractionService
   end
 
   def attach_base64_image(media, base64_data, page_num, idx)
-    # Decode base64 and attach as image
-    image_data = Base64.decode64(base64_data)
+    # Extract content type from data URL if present (e.g., "data:image/jpeg;base64,...")
+    content_type_from_url = base64_data.match(/\Adata:([^;]+);base64,/)&.[](1)
 
-    # Detect image type from magic bytes
-    content_type = detect_image_type(image_data)
+    # Strip data URL prefix
+    raw_base64 = base64_data.sub(/\Adata:[^;]+;base64,/, "")
+
+    # Decode base64 and attach as image
+    image_data = Base64.decode64(raw_base64)
+
+    # Use content type from URL or detect from magic bytes
+    content_type = content_type_from_url || detect_image_type(image_data)
     extension = content_type.split("/").last
     filename = "pdf_chart_page#{page_num}_#{idx + 1}.#{extension}"
 
@@ -198,7 +218,8 @@ class PdfExtractionService
   rescue => e
     indent do
       indent do
-        log "[PdfExtractionService:ContentSource:#{source.id}].attach_base64_image - ERROR: #{e.message}"
+        log "[PdfExtractionService:ContentSource:#{source.id}].attach_base64_image - ERROR: #{e.class}: #{e.message}"
+        log "[PdfExtractionService:ContentSource:#{source.id}].attach_base64_image - #{e.backtrace.first(3).join(' | ')}"
       end
     end
   end
@@ -220,10 +241,11 @@ class PdfExtractionService
   end
 
   def build_visual_description(img)
+    img = img.with_indifferent_access if img.respond_to?(:with_indifferent_access)
     parts = []
-    parts << "#{img['type']&.titleize || 'Figure'}" if img["type"]
-    parts << ": #{img['short_description']}" if img["short_description"].present?
-    parts << "\n\n#{img['detailed_description']}" if img["detailed_description"].present?
+    parts << "#{img[:type]&.titleize || 'Figure'}" if img[:type]
+    parts << ": #{img[:short_description]}" if img[:short_description].present?
+    parts << "\n\n#{img[:detailed_description]}" if img[:detailed_description].present?
     parts.join
   end
 end
