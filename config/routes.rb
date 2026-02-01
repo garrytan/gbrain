@@ -157,9 +157,14 @@ Rails.application.routes.draw do
     resources :x_posts, only: [:index, :show] do
       member do
         post :reprocess
+        post :resync
+        post :reingest
       end
     end
     resources :processing_runs, only: [:index, :show] do
+      member do
+        post :retry
+      end
       collection do
         get :stats
       end

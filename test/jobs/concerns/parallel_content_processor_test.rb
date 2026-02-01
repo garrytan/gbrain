@@ -21,6 +21,13 @@ class ParallelContentProcessorTest < ActiveSupport::TestCase
   # ═══════════════════════════════════════════════════════════════════════════
 
   test "collect_all_pending_work finds all pending items" do
+    # Attach a file to image_media so it gets picked up for OCR
+    @image_media.file.attach(
+      io: StringIO.new("fake image data"),
+      filename: "test.jpg",
+      content_type: "image/jpeg"
+    )
+
     work = @processor.collect_all_pending_work(@bundle)
 
     # Should find: article (crawl), youtube (transcript), video (transcribe), image (ocr)
@@ -49,6 +56,26 @@ class ParallelContentProcessorTest < ActiveSupport::TestCase
 
     crawl_items = work.select { |w| w[:type] == :crawl }
     assert_empty crawl_items, "Should not find article at max error count"
+  end
+
+  test "collect_all_pending_work excludes images without file attached" do
+    # Create an orphaned image - no file attached
+    orphaned_image = @root_source.content_media.create!(
+      media_type: :photo,
+      processing_status: :pending,
+      original_url: "https://example.com/missing.jpg"
+      # Note: no file.attach() call, so file.attached? is false
+    )
+
+    work = @processor.collect_all_pending_work(@bundle)
+
+    # Should NOT include the orphaned image (no file)
+    ocr_records = work.select { |w| w[:type] == :image_ocr }.map { |w| w[:record].id }
+    refute_includes ocr_records, orphaned_image.id, "Should not find image without file attached"
+
+    # The @image_media from setup doesn't have a file attached either,
+    # so we verify both are excluded
+    refute_includes ocr_records, @image_media.id, "Should not find image without file attached"
   end
 
   test "work_priority sorts root content first" do

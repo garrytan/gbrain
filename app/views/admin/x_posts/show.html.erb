@@ -73,15 +73,35 @@
     color: var(--earth-dark);
   }
   .admin-panel .log-entry {
-    padding: 8px 12px;
-    border-bottom: 1px solid var(--fog);
-    font-size: 12px;
+    padding: 2px 0;
+    font-size: 11px;
     font-family: 'SF Mono', 'Monaco', monospace;
+    line-height: 1.4;
+    display: flex;
+    gap: 8px;
+    align-items: baseline;
   }
-  .admin-panel .log-entry:last-child { border-bottom: none; }
-  .admin-panel .log-info { background: white; }
-  .admin-panel .log-warn { background: #FFF3E0; }
-  .admin-panel .log-error { background: #FFEBEE; }
+  .admin-panel .log-entry.log-warn { color: #E65100; }
+  .admin-panel .log-entry.log-error { color: #C62828; }
+  .admin-panel .log-time { color: var(--hills); min-width: 55px; }
+  .admin-panel .log-step {
+    display: inline-block;
+    padding: 1px 5px;
+    font-size: 9px;
+    font-weight: 500;
+    border-radius: 2px;
+    background: #E3F2FD;
+    color: #1565C0;
+    min-width: 60px;
+    text-align: center;
+  }
+  .admin-panel .log-step.step-ingest { background: #E8F5E9; color: #2E7D32; }
+  .admin-panel .log-step.step-parallel_io { background: #F3E5F5; color: #7B1FA2; }
+  .admin-panel .log-step.step-evaluate { background: #FFF3E0; color: #E65100; }
+  .admin-panel .log-step.step-generate { background: #E3F2FD; color: #1565C0; }
+  .admin-panel .log-step.step-error { background: #FFEBEE; color: #C62828; }
+  .admin-panel .log-msg { flex: 1; word-break: break-word; }
+  .admin-panel .log-duration { color: var(--hills); min-width: 60px; text-align: right; }
   .admin-panel .media-grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
@@ -119,9 +139,9 @@
     </div>
   </div>
 
-  <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
-    <%# Main content %>
-    <div class="lg:col-span-2">
+  <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+    <%# Left column %>
+    <div>
       <%# Tweet content %>
       <div class="card">
         <h2 class="text-lg font-semibold mb-3">Tweet Content</h2>
@@ -226,6 +246,28 @@
         </div>
       </div>
 
+      <%# Processing Log - dense single-line format %>
+      <div class="card">
+        <h2 class="text-lg font-semibold mb-2">Processing Log (<%= @logs.size %>)</h2>
+        <% if @logs.any? %>
+          <% @logs.each do |log| %>
+            <div class="log-entry log-<%= log.level %>">
+              <span class="log-time"><%= log.created_at.strftime("%H:%M:%S") %></span>
+              <span class="log-step step-<%= log.step || 'general' %>"><%= log.step || 'general' %></span>
+              <span class="log-msg"><%= log.message %></span>
+              <% if log.duration_ms %>
+                <span class="log-duration"><%= number_with_delimiter(log.duration_ms.round(0)) %>ms</span>
+              <% end %>
+            </div>
+          <% end %>
+        <% else %>
+          <p class="text-muted text-sm">No processing logs yet.</p>
+        <% end %>
+      </div>
+    </div>
+
+    <%# Right column %>
+    <div>
       <%# Media %>
       <% if @media.any? %>
         <div class="card">
@@ -252,61 +294,7 @@
           </div>
         </div>
       <% end %>
-    </div>
 
-    <%# Sidebar %>
-    <div>
-      <%# IngestLogs %>
-      <div class="card">
-        <h2 class="text-lg font-semibold mb-3">Processing Log (<%= @logs.size %>)</h2>
-        <% if @logs.any? %>
-          <div class="max-h-96 overflow-y-auto">
-            <% @logs.each do |log| %>
-              <div class="log-entry log-<%= log.level %>">
-                <div class="flex justify-between items-start mb-1">
-                  <span class="badge badge-<%= log.level == 'error' ? 'danger' : log.level == 'warn' ? 'warning' : 'info' %>">
-                    <%= log.step || 'general' %>
-                  </span>
-                  <span class="text-muted text-xs"><%= log.created_at.strftime("%H:%M:%S") %></span>
-                </div>
-                <div class="text-xs"><%= log.message.truncate(200) %></div>
-                <% if log.duration_ms %>
-                  <div class="text-xs text-muted"><%= log.duration_ms.round(1) %>ms</div>
-                <% end %>
-              </div>
-            <% end %>
-          </div>
-        <% else %>
-          <p class="text-muted text-sm">No processing logs yet.</p>
-        <% end %>
-      </div>
-
-      <%# Quick stats %>
-      <div class="card">
-        <h2 class="text-lg font-semibold mb-3">Pipeline Overview</h2>
-        <div class="space-y-2 text-sm">
-          <div class="flex justify-between">
-            <span class="text-muted">Pending</span>
-            <span><%= XPost.where(processing_step: :pending).count %></span>
-          </div>
-          <div class="flex justify-between">
-            <span class="text-muted">In Progress</span>
-            <span><%= XPost.where(processing_step: %w[ingesting parallel_io checking_completeness evaluating generating]).count %></span>
-          </div>
-          <div class="flex justify-between">
-            <span class="text-muted">Complete</span>
-            <span><%= XPost.where(processing_step: :complete).count %></span>
-          </div>
-          <div class="flex justify-between">
-            <span class="text-muted">Corpus Only</span>
-            <span><%= XPost.where(processing_step: :corpus_only).count %></span>
-          </div>
-          <div class="flex justify-between">
-            <span class="text-muted">Failed</span>
-            <span class="text-red-600"><%= XPost.where(processing_step: :failed).count %></span>
-          </div>
-        </div>
-      </div>
     </div>
   </div>
 </div>

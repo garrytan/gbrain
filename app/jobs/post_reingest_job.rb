@@ -61,15 +61,19 @@ class PostReingestJob < ApplicationJob
 
     Timeout.timeout(OVERALL_TIMEOUT) do
       @current_step = :process_pending
+      @post.update!(generation_status: "step_1_urls")
       with_timing("Step 1: Process pending URLs") { step_1_process_pending }
 
       @current_step = :discover
+      @post.update!(generation_status: "step_2_discovery")
       with_timing("Step 2: Discover missing content") { step_2_discover }
 
       @current_step = :parallel_io
+      @post.update!(generation_status: "step_3_parallel_io")
       step_3_parallel_io  # Uses ParallelContentProcessor
 
       @current_step = :regenerate
+      @post.update!(generation_status: "step_4_generation")
       with_timing("Step 4: Regenerate post") { step_4_regenerate }
     end
 

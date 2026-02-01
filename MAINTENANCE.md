@@ -108,11 +108,11 @@ bin/rails queue:clear_failed   # Clear failed jobs without retrying
 
 | Timeout | Value | Purpose |
 |---------|-------|---------|
-| ProcessJob OVERALL_TIMEOUT | 10 minutes | Max time for a single ProcessJob |
-| PostReingestJob TIMEOUT | 10 minutes | Max time for reingest |
-| System monitoring threshold | 11 minutes | When to consider workers dead |
+| ProcessJob OVERALL_TIMEOUT | 15 minutes | Max time for a single ProcessJob |
+| PostReingestJob TIMEOUT | 15 minutes | Max time for reingest |
+| System monitoring threshold | 16 minutes | When to consider workers dead |
 
-**Key insight:** Jobs can legitimately run for 10 minutes. System monitoring uses 11 minutes (10 min + 1 min buffer) as the "something is wrong" threshold.
+**Key insight:** Jobs can legitimately run for 15 minutes. System monitoring uses 16 minutes (15 min + 1 min buffer) as the "something is wrong" threshold.
 
 - `queue:workers` uses 11-minute threshold to detect dead workers
 - Workers with no heartbeat in 11+ minutes are flagged as dead

@@ -109,6 +109,7 @@ module ParallelContentProcessor
 
     # 4. Images needing OCR + description (Claude Vision)
     ContentMedia.joins(:content_source)
+      .joins("INNER JOIN active_storage_attachments ON active_storage_attachments.record_id = content_media.id AND active_storage_attachments.record_type = 'ContentMedia' AND active_storage_attachments.name = 'file'")
       .where(content_sources: { id: source_ids })
       .where(media_type: %i[photo pdf_chart])
       .where(ocr_completed_at: nil)

@@ -168,6 +168,7 @@
             <th>Duration</th>
             <th>Success Rate</th>
             <th>Started</th>
+            <th></th>
           </tr>
         </thead>
         <tbody>
@@ -218,6 +219,11 @@
               </td>
               <td class="text-muted text-xs">
                 <%= run.started_at&.strftime("%b %d %H:%M:%S") %>
+              </td>
+              <td>
+                <% if %w[failed timeout].include?(run.status) %>
+                  <%= button_to "Retry", retry_admin_processing_run_path(run), method: :post, class: "btn btn-secondary text-xs", data: { turbo_confirm: "Re-queue this job?" } %>
+                <% end %>
               </td>
             </tr>
           <% end %>

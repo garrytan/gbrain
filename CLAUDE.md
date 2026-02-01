@@ -520,21 +520,21 @@ ps aux | grep "worker:"
 ```
 
 **Timeouts & thresholds:**
-- **ProcessJob OVERALL_TIMEOUT**: 10 minutes (actual job limit)
-- **System monitoring threshold**: 11 minutes (10 min job + 1 min buffer)
-- Jobs taking <10 min are normal; only flag as "stuck" after 11+ min
-- Solid Queue default `process_alive_threshold` is 5 minutes but we use 11
+- **OVERALL_TIMEOUT**: 15 minutes (ProcessJob & PostReingestJob)
+- **System monitoring threshold**: 16 minutes (15 min job + 1 min buffer)
+- Jobs taking <15 min are normal; only flag as "stuck" after 16+ min
+- Solid Queue `process_alive_threshold`: 16 minutes (configured in `config/initializers/solid_queue.rb`)
 
 **Stuck/dead workers:**
 ```bash
 # Check claimed jobs (being processed)
 bin/rails runner "SolidQueue::ClaimedExecution.includes(:job).each { |c| puts c.job.class_name }"
 
-# Release stuck claimed jobs (only if >11 min old)
-bin/rails runner "SolidQueue::ClaimedExecution.where('created_at < ?', 11.minutes.ago).find_each { |c| c.job.prepare_for_execution; c.destroy }"
+# Release stuck claimed jobs (only if >16 min old)
+bin/rails runner "SolidQueue::ClaimedExecution.where('created_at < ?', 16.minutes.ago).find_each { |c| c.job.prepare_for_execution; c.destroy }"
 
-# Clear dead worker registrations (11+ min stale heartbeat)
-bin/rails runner "SolidQueue::Process.where('last_heartbeat_at < ?', 11.minutes.ago).destroy_all"
+# Clear dead worker registrations (16+ min stale heartbeat)
+bin/rails runner "SolidQueue::Process.where('last_heartbeat_at < ?', 16.minutes.ago).destroy_all"
 ```
 
 **Web dashboard:** `/jobs` (admin only)

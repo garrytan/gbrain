@@ -1,7 +1,7 @@
 namespace :queue do
-  # Jobs can take up to 10 minutes (ProcessJob OVERALL_TIMEOUT).
-  # System monitoring uses 11 minutes as the "something is wrong" threshold.
-  JOB_TIMEOUT_THRESHOLD = 11.minutes
+  # Jobs can take up to 15 minutes (OVERALL_TIMEOUT for ProcessJob & PostReingestJob).
+  # System monitoring uses 16 minutes as the "something is wrong" threshold.
+  JOB_TIMEOUT_THRESHOLD = 16.minutes
 
   # All job types that have ProcessingRun tracking
   TRACKED_JOB_TYPES = %w[
@@ -17,7 +17,7 @@ namespace :queue do
 
   desc "Check if workers are alive"
   task workers: :environment do
-    # Use 11-minute threshold: jobs can legitimately run for 10 minutes
+    # Use 16-minute threshold: jobs can legitimately run for 15 minutes
     threshold = JOB_TIMEOUT_THRESHOLD.ago
     workers = SolidQueue::Process.where(kind: 'Worker')
 
@@ -57,27 +57,41 @@ namespace :queue do
     loop do
       system("clear") if ENV["WATCH"]
       puts "=== #{Time.current.strftime('%H:%M:%S')} ===" if ENV["WATCH"]
-    puts "=== WORKER PROCESSES ==="
-    # Get worker processes from ps
+    puts "=== WORKER PROCESSES (ps) ==="
+    # Get worker processes from ps - now shows all threads in one line
+    # Format: "worker: ProcessJob(#14007) GENERATE | ProcessJob(#14016) INGEST"
+    # Or: "worker: idle" when no jobs running
     ps_output = `ps aux | grep "worker:" | grep -v grep`.strip
     if ps_output.empty?
-      puts "  No workers showing job activity in ps"
-      puts "  (Workers may be idle or process title not updated yet)"
+      puts "  No workers running"
+      puts "  (Start with: bin/dev or bin/rails solid_queue:start)"
     else
+      process_count = 0
       ps_output.each_line do |line|
-        # Extract the "worker: JobName(args)" part
-        if line =~ /worker:\s+(\S+)\(([^)]*)\)/
-          job_class = $1
-          args = $2
-          puts "  #{job_class}(#{args})"
-
-          # Try to get more details from DB
-          if args =~ /#?(\d+)/
-            id = $1.to_i
-            show_job_context(job_class, id)
+        process_count += 1
+        # Extract everything after "worker: "
+        if line =~ /worker:\s+(.+)$/
+          jobs_str = $1.strip
+          if jobs_str == "idle"
+            puts "  Process #{process_count}: idle"
+          else
+            # Split by " | " for multi-threaded output
+            jobs = jobs_str.split(" | ")
+            puts "  Process #{process_count}: #{jobs.count} job(s) active"
+            jobs.each_with_index do |job_info, i|
+              # Parse new format: "ProcessJob(#14007) GENERATE"
+            # Or old format: "ProcessJob(#14016, 2018060685482287257)"
+              if job_info =~ /(\w+)\(#?(\d+)(?:,\s*[^)]+)?\)\s*(\w*)/
+                job_class = $1
+                id = $2.to_i
+                step = $3.presence || "working"
+                puts "    [#{i+1}] #{job_class}(##{id}) - #{step}"
+                show_job_context(job_class, id)
+              else
+                puts "    [#{i+1}] #{job_info}"
+              end
+            end
           end
-        else
-          puts "  #{line.split.last(3).join(' ')}"
         end
       end
     end
@@ -362,7 +376,22 @@ namespace :queue do
       post = Post.find_by(id: args[0])
       if post
         puts "    Post: #{post.title.to_s.truncate(60)}"
-        puts "    Status: #{post.generation_status}"
+
+        # Map generation_status to human-readable step description
+        step_label = case post.generation_status
+          when "reingesting"         then "🔄 Starting reingest..."
+          when "step_1_urls"         then "🔄 Step 1/4: PROCESS URLs (extracting from user_prompt)"
+          when "step_2_discovery"    then "🔄 Step 2/4: DISCOVER (finding threads, quotes)"
+          when "step_3_parallel_io"  then "🔄 Step 3/4: PARALLEL I/O (crawl URLs, OCR images)"
+          when "step_4_generation"   then "🔄 Step 4/4: GENERATE (starting LLM pipeline)"
+          when "phase_1_research"    then "🔄 Step 4/4: GENERATE → Phase 1 RESEARCH (agentic planning)"
+          when "phase_2_write"       then "🔄 Step 4/4: GENERATE → Phase 2 WRITE (final content)"
+          when "generating"          then "🔄 Step 4/4: GENERATE (LLM in progress)"
+          when "generated"           then "✅ COMPLETE"
+          when "failed"              then "❌ FAILED"
+          else post.generation_status
+        end
+        puts "    Step: #{step_label}"
 
         # Show ProcessingRun status
         run = ProcessingRun.where(post: post).order(:created_at).last

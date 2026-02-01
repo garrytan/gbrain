@@ -75,6 +75,26 @@
   .admin-panel tr:last-child td { border-bottom: none; }
   .admin-panel a.link { color: var(--bridge); }
   .admin-panel a.link:hover { color: var(--bridge-dark); }
+  .admin-panel .action-btn {
+    display: inline-block;
+    padding: 3px 8px;
+    font-size: 10px;
+    font-weight: 500;
+    border-radius: 3px;
+    background: var(--fog);
+    color: var(--earth-mid);
+    border: 1px solid var(--fog-dark);
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .admin-panel .action-btn:hover {
+    background: var(--fog-dark);
+  }
+  .admin-panel .actions-cell {
+    display: flex;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
   .admin-panel select {
     padding: 6px 10px;
     font-size: 12px;
@@ -165,6 +185,7 @@
             <th>Bundle</th>
             <th>Post</th>
             <th>Tweeted</th>
+            <th>Actions</th>
           </tr>
         </thead>
         <tbody>
@@ -219,6 +240,16 @@
               </td>
               <td class="text-muted text-xs">
                 <%= xpost.tweeted_at&.strftime("%b %d, %Y %H:%M") %>
+              </td>
+              <td>
+                <div class="actions-cell">
+                  <% if xpost.content_bundle %>
+                    <%= button_to "Resync", resync_admin_x_post_path(xpost), method: :post, class: "action-btn", title: "Re-crawl URLs in bundle", data: { turbo_confirm: "Resync bundle for XPost ##{xpost.id}?" } %>
+                  <% end %>
+                  <% if xpost.post %>
+                    <%= button_to "Reingest", reingest_admin_x_post_path(xpost), method: :post, class: "action-btn", title: "Full reingest of post", data: { turbo_confirm: "Reingest post for XPost ##{xpost.id}?" } %>
+                  <% end %>
+                </div>
               </td>
             </tr>
           <% end %>

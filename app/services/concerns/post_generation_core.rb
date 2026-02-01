@@ -26,6 +26,7 @@ module PostGenerationCore
     # PHASE 1: RESEARCH + PLANNING (Agentic, includes optional outline)
     # ─────────────────────────────────────────────────────────────
     log_info "Phase 1: Research + Planning for bundle #{bundle_id}" + (post_id ? " (post #{post_id})" : "")
+    @post&.update_column(:generation_status, "phase_1_research") # Don't trigger callbacks
     research_service = PostResearchService.new(@bundle, llm: @llm, post: @post, associated_bundles: associated_bundles)
     research = research_service.research!
 
@@ -53,6 +54,7 @@ module PostGenerationCore
     # PHASE 2: WRITE (Single call with structured tool)
     # ─────────────────────────────────────────────────────────────
     log_info "Phase 2: Write for bundle #{bundle_id}"
+    @post&.update_column(:generation_status, "phase_2_write") # Don't trigger callbacks
     generation_prompt = PostPromptBuilder.new(
       @bundle,
       research: research,

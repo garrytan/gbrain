@@ -54,4 +54,60 @@ class Admin::ProcessingRunsController < Admin::BaseController
                                     .where.not(duration_ms: nil)
                                     .average(:duration_ms)&.round(1)
   end
+
+  def retry
+    run = ProcessingRun.find(params[:id])
+
+    unless %w[failed timeout].include?(run.status)
+      redirect_to admin_processing_runs_path, alert: "Can only retry failed or timed out runs"
+      return
+    end
+
+    case run.job_type
+    when "ProcessJob"
+      if run.x_post
+        xpost = run.x_post
+
+        # Reset XPost state so ProcessJob actually re-processes
+        # For timeout/failed runs, we want to retry the parallel I/O and generation
+        if xpost.processing_step.in?(%w[complete generating])
+          # Check if post has empty content (degraded generation)
+          post = xpost.post
+          if post && post.content.blank?
+            # Delete the empty post so it can be regenerated
+            post.destroy!
+            xpost.update!(
+              processing_step: :bundle_ready,
+              post_id: nil,
+              post_generated_at: nil,
+              degraded_reason: nil,
+              degraded_details: nil
+            )
+          else
+            # Post has content - reset to re-run parallel I/O for pending items
+            xpost.update!(
+              processing_step: :parallel_io,
+              degraded_reason: nil,
+              degraded_details: nil
+            )
+          end
+        end
+
+        concurrency_key = xpost.conversation_id || xpost.tweet_id
+        ProcessJob.perform_later(xpost.id, concurrency_key, { verbose: true })
+        redirect_to admin_processing_runs_path, notice: "Re-queued ProcessJob for XPost ##{run.x_post_id} (reset to #{xpost.reload.processing_step})"
+      else
+        redirect_to admin_processing_runs_path, alert: "No XPost associated with this run"
+      end
+    when "PostReingestJob"
+      if run.post
+        PostReingestJob.perform_later(run.post.id)
+        redirect_to admin_processing_runs_path, notice: "Re-queued PostReingestJob for Post ##{run.post_id}"
+      else
+        redirect_to admin_processing_runs_path, alert: "No Post associated with this run"
+      end
+    else
+      redirect_to admin_processing_runs_path, alert: "Unknown job type: #{run.job_type}"
+    end
+  end
 end

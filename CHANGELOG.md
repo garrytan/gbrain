@@ -4,6 +4,23 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.14.1.1] - 2026-02-01
+
+### Fixed
+- **Infinite OCR loop bug**: ContentMedia without attached files was repeatedly picked up for OCR
+  - Added JOIN on `active_storage_attachments` in `collect_all_pending_work` to only find images with files
+  - `skip()` in MediaTextExtractor now marks items as processed to prevent re-pickup
+
+### Added
+- **Admin XPosts page** (`/admin/x_posts`): New admin page to browse and debug XPost processing
+  - Added to admin nav bar
+  - Resync/Reingest action buttons on index page
+  - Dense processing log display on show page
+- **XPost link on ContentBundle page**: Link to source XPost for debugging
+- **Outcome tracking in ThreadIngestionService**: `with_outcome` wrappers for granular timing of X API, URL fetch, PDF extraction, and media processing
+
+---
+
 ## [0.14.1.0] - 2026-02-01
 
 ### Changed

@@ -8,7 +8,7 @@
 #   5. GENERATE - LLM post generation (skipped for pre-2026 corpus mode)
 #
 # Graceful Degradation:
-#   If the job runs longer than OVERALL_TIMEOUT (10 minutes), it will:
+#   If the job runs longer than OVERALL_TIMEOUT (15 minutes), it will:
 #   - Stop processing new work items
 #   - Mark the XPost as degraded with reason "timeout"
 #   - Still attempt to generate a post with the content gathered so far
@@ -37,7 +37,7 @@ class ProcessJob < ApplicationJob
   MAX_PARALLEL_PASSES = 5      # Prevent infinite loops
   BATCH_SIZE = 15              # Items per parallel batch (prevents OOM/rate limits)
   WORK_ITEM_TIMEOUT = 300      # 5 min timeout per item
-  OVERALL_TIMEOUT = 10.minutes # Max time for entire job before graceful degradation
+  OVERALL_TIMEOUT = 15.minutes # Max time for entire job before graceful degradation
 
   # Only generate posts for content from 2026 onwards
   POST_GENERATION_CUTOFF = Date.new(2026, 1, 1)
@@ -66,7 +66,7 @@ class ProcessJob < ApplicationJob
       with_timing("Step 1: Ingest tweet") { step_1_ingest }
 
       @current_step = :parallel_io
-      step_2_parallel_io  # Has its own detailed logging
+      with_timing("Step 2: Parallel I/O") { step_2_parallel_io }
 
       @current_step = :check_complete
       with_timing("Step 3: Check completeness") { step_3_check_complete }
@@ -127,7 +127,7 @@ class ProcessJob < ApplicationJob
     @xpost.update!(processing_step: :ingesting, processing_attempted_at: Time.current)
 
     x_account = @xpost.x_account || XAccount.find_by(username: "garrytan")
-    service = ThreadIngestionService.new(x_account, verbose: @verbose)
+    service = ThreadIngestionService.new(x_account, verbose: @verbose, processing_run: @processing_run)
     service.ingest_tweet_with_context(@xpost.raw_api_response)
 
     # Link XPost to created records

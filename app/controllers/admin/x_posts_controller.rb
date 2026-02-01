@@ -45,6 +45,32 @@ class Admin::XPostsController < Admin::BaseController
     @x_post = XPost.find(params[:id])
     @x_post.update!(processing_step: :pending, processing_error: nil, processing_attempted_at: nil)
     ProcessJob.perform_later(@x_post.id, @x_post.conversation_id || @x_post.tweet_id)
-    redirect_to admin_x_post_path(@x_post), notice: "Reprocessing queued"
+    redirect_back fallback_location: admin_x_post_path(@x_post), notice: "Reprocessing queued"
+  end
+
+  def resync
+    @x_post = XPost.find(params[:id])
+    bundle = @x_post.content_bundle
+
+    unless bundle
+      redirect_back fallback_location: admin_x_posts_path, alert: "XPost has no bundle to resync"
+      return
+    end
+
+    BundleResyncJob.perform_later(bundle.id)
+    redirect_back fallback_location: admin_x_posts_path, notice: "Bundle resync queued for XPost ##{@x_post.id}"
+  end
+
+  def reingest
+    @x_post = XPost.find(params[:id])
+    post = @x_post.post
+
+    unless post
+      redirect_back fallback_location: admin_x_posts_path, alert: "XPost has no post to reingest"
+      return
+    end
+
+    PostReingestJob.perform_later(post.id)
+    redirect_back fallback_location: admin_x_posts_path, notice: "Post reingest queued for XPost ##{@x_post.id}"
   end
 end
