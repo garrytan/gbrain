@@ -58,10 +58,17 @@ namespace :queue do
     clear_screen = ENV["WATCH"] && !ENV["TAIL"]
 
     loop do
-      system("clear") if clear_screen
+      # Capture output for WATCH mode height limiting
+      if clear_screen
+        require 'io/console'
+        term_height = IO.console&.winsize&.first || 40
+        output = StringIO.new
+        $stdout = output
+      end
+
       puts ""
       puts "=== #{Time.current.strftime('%H:%M:%S')} #{'=' * 50}"
-    puts "=== WORKER PROCESSES (ps) ==="
+      puts "=== WORKER PROCESSES (ps) ==="
     # Get worker processes from ps - now shows all threads in one line
     # Format: "worker: ProcessJob(#14007) GENERATE | ProcessJob(#14016) INGEST"
     # Or: "worker: idle" when no jobs running
@@ -159,6 +166,20 @@ namespace :queue do
         puts "    Work: #{summary}"
       end
     end
+
+      # For WATCH mode: restore stdout and print truncated output
+      if clear_screen
+        $stdout = STDOUT
+        system("clear")
+        lines = output.string.lines
+        max_lines = term_height - 1
+        if lines.length > max_lines
+          puts lines.first(max_lines - 1).join
+          puts "... (#{lines.length - max_lines + 1} more lines, use TAIL=1 to see all)"
+        else
+          puts output.string
+        end
+      end
 
       break unless continuous
       sleep 3
