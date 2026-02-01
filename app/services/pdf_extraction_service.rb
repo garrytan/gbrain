@@ -191,6 +191,10 @@ class PdfExtractionService
       filename: filename,
       content_type: content_type
     )
+
+    # Generate and set S3 key for URL generation
+    s3_key = "content_media/#{media.source_id}.#{extension}"
+    media.update!(s3_key: s3_key)
   rescue => e
     indent do
       indent do

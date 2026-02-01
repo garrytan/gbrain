@@ -182,4 +182,138 @@ class PdfExtractionServiceTest < ActiveSupport::TestCase
     assert media.attached_file.attached?
     assert_equal "image/png", media.attached_file.content_type
   end
+
+  # ─────────────────────────────────────────────────────────
+  # Multiple image types (charts, diagrams, photos)
+  # ─────────────────────────────────────────────────────────
+
+  test "extract! handles all image types from PDF (charts, diagrams, photos)" do
+    png_base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+
+    # Mistral returns all visual content as "images" - charts, diagrams, photos, etc.
+    MistralOcrService.any_instance.stubs(:extract_from_url).returns({
+      success: true,
+      text: "Academic paper with figures.",
+      pages: 15,
+      method: "ocr",
+      images: [
+        {
+          "page" => 2,
+          "type" => "image",
+          "id" => "fig_photo",
+          "base64" => png_base64,
+          "short_description" => "Photo of building",
+          "detailed_description" => "Photograph showing city skyline"
+        },
+        {
+          "page" => 5,
+          "type" => "chart",
+          "id" => "fig_chart",
+          "base64" => png_base64,
+          "short_description" => "Bar chart",
+          "detailed_description" => "Chart showing GDP growth by year"
+        },
+        {
+          "page" => 8,
+          "type" => "diagram",
+          "id" => "fig_diagram",
+          "base64" => png_base64,
+          "short_description" => "Flow diagram",
+          "detailed_description" => "Diagram of the policy process"
+        },
+        {
+          "page" => 12,
+          "type" => "graph",
+          "id" => "fig_graph",
+          "base64" => png_base64,
+          "short_description" => "Line graph",
+          "detailed_description" => "Graph of population trends"
+        }
+      ]
+    })
+
+    service = PdfExtractionService.new(@content_source, verbose: false)
+    result = service.extract!
+
+    # All 4 images should be extracted and attached
+    media_records = result.content_media.where(media_type: :pdf_chart)
+    assert_equal 4, media_records.count, "Should extract all 4 image types"
+
+    # Each should have an attached file
+    media_records.each do |media|
+      assert media.attached_file.attached?, "Media #{media.id} should have attached file"
+    end
+
+    # Verify page numbers are stored in metadata
+    pages = media_records.pluck(:metadata).map { |m| m["page"] }
+    assert_includes pages, 2
+    assert_includes pages, 5
+    assert_includes pages, 8
+    assert_includes pages, 12
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # S3 URL generation for PDF charts
+  # ─────────────────────────────────────────────────────────
+
+  test "pdf_chart generates valid S3 URL when attached" do
+    png_base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+
+    @content_source.update!(
+      metadata: {
+        "pdf_images" => [{
+          "page" => 1,
+          "type" => "chart",
+          "id" => "chart_s3_test",
+          "base64" => png_base64,
+          "short_description" => "Test chart"
+        }]
+      }
+    )
+
+    service = PdfExtractionService.new(@content_source, verbose: false)
+    service.send(:extract_images!)
+
+    media = @content_source.content_media.first
+
+    # Verify S3 key is generated
+    assert media.s3_key.present?, "Should have S3 key"
+    assert media.s3_key.start_with?("content_media/"), "S3 key should start with content_media/"
+    assert media.s3_key.end_with?(".png"), "S3 key should end with .png"
+
+    # Verify S3 URL is valid
+    assert media.s3_url.present?, "Should have S3 URL"
+    assert media.s3_url.include?("s3.amazonaws.com"), "S3 URL should be AWS"
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # PDF charts included in needs_ocr scope
+  # ─────────────────────────────────────────────────────────
+
+  test "pdf_chart is included in needs_ocr scope for vision analysis" do
+    png_base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+
+    @content_source.update!(
+      metadata: {
+        "pdf_images" => [{
+          "page" => 1,
+          "type" => "chart",
+          "base64" => png_base64
+        }]
+      }
+    )
+
+    service = PdfExtractionService.new(@content_source, verbose: false)
+    service.send(:extract_images!)
+
+    media = @content_source.content_media.first
+
+    # Should be included in needs_ocr (no ocr_completed_at)
+    assert_nil media.ocr_completed_at
+    assert ContentMedia.needs_ocr.include?(media), "PDF chart should be in needs_ocr scope"
+
+    # After marking as OCR'd, should be excluded
+    media.update!(ocr_completed_at: Time.current)
+    assert_not ContentMedia.needs_ocr.include?(media), "Should be excluded after OCR"
+  end
 end

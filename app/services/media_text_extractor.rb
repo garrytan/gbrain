@@ -62,7 +62,7 @@ class MediaTextExtractor
   end
 
   def extract_text(media)
-    return skip(media, "not a photo") unless media.photo?
+    return skip(media, "not a photo or pdf_chart") unless media.photo? || media.pdf_chart?
     return skip(media, "no file attached") unless media.file.attached?
 
     # Download the image (resized if >5MB)

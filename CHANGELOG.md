@@ -4,6 +4,20 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.13.4.5] - 2026-01-31
+
+### Fixed
+- **PDF charts now included in post generation**: PDF charts are now passed to `PostPromptBuilder` with S3 URLs, page numbers, and chart type metadata.
+- **PDF charts get vision analysis**: Added pdf_chart to `needs_ocr` scope so `MediaTextExtractor` runs Claude Vision on charts for descriptions and data extraction.
+- **ContentMedia file_extension supports pdf_chart**: Properly extracts extension from attached file content type.
+
+### Changed
+- **`all_bundle_images` includes PDF charts**: `ContentBundleFormatter` now collects pdf_chart media for featured image selection.
+- **`collect_all_bundle_media` includes PDF charts**: `PostPromptBuilder` passes charts to AI with full metadata.
+- **`build_media_json` handles PDF sources**: Adds pdf-specific fields (page, chart_type, pdf_title, pdf_url).
+
+---
+
 ## [0.13.4.4] - 2026-01-31
 
 ### Fixed

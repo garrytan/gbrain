@@ -53,7 +53,7 @@ class ContentMedia < ApplicationRecord
   scope :youtube, -> { where(media_type: :youtube) }
   scope :pdf_media, -> { where(media_type: [:pdf_page, :pdf_chart]) }
   scope :pdf_charts, -> { where(media_type: :pdf_chart) }
-  scope :needs_ocr, -> { photos.where(ocr_completed_at: nil) }
+  scope :needs_ocr, -> { where(media_type: [:photo, :pdf_chart]).where(ocr_completed_at: nil) }
   scope :needs_transcript, -> { videos.where(ocr_completed_at: nil) }
 
   # Photos + videos with thumbnails (for featured image selection)
@@ -177,6 +177,7 @@ class ContentMedia < ApplicationRecord
     when "photo" then original_url&.match(/\.(jpg|jpeg|png|gif|webp)/i)&.[](1) || "jpg"
     when "video", "animated_gif" then "mp4"
     when "youtube" then nil  # No file stored for YouTube
+    when "pdf_chart", "pdf_page" then file&.attached? ? file.content_type&.split("/")&.last || "png" : "png"
     end
   end
 
@@ -255,14 +256,15 @@ class ContentMedia < ApplicationRecord
 
   # Check if file needs resizing for OCR (>5MB)
   def needs_resize_for_ocr?
-    return false unless photo? && attached_file.attached?
+    return false unless (photo? || pdf_chart?) && attached_file.attached?
     attached_file.blob.byte_size > MAX_OCR_FILE_SIZE
   end
 
   # Get image data for OCR (resized if necessary)
   # Returns [image_bytes, content_type]
+  # Works for photos AND pdf_chart images
   def image_data_for_ocr
-    return nil unless photo? && attached_file.attached?
+    return nil unless (photo? || pdf_chart?) && attached_file.attached?
 
     if needs_resize_for_ocr?
       # Use the :ocr variant (2000px max)
