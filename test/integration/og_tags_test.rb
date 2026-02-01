@@ -41,13 +41,7 @@ class OgTagsTest < ActionDispatch::IntegrationTest
     end
   end
 
-  test "post show page has OG image type" do
-    post = posts(:published_post)
-    get post_path(post)
-
-    assert_response :success
-    assert_select 'meta[property="og:image:type"][content="image/png"]'
-  end
+  # Note: og:image:type is intentionally omitted since actual images are JPEG, not PNG
 
   test "post show page has Twitter card tags" do
     post = posts(:published_post)

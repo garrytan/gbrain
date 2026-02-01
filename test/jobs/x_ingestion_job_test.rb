@@ -480,12 +480,13 @@ class ThreadIngestionServiceMethodsTest < ActiveSupport::TestCase
     assert_equal :article, @service.send(:determine_source_type, "https://missionlocal.org/2024/01/article")
   end
 
-  test "determine_source_type returns blog_post for unknown URLs" do
-    assert_equal :blog_post, @service.send(:determine_source_type, "https://example.com/article")
-    assert_equal :blog_post, @service.send(:determine_source_type, "https://random-blog.com/post")
+  test "determine_source_type returns article for unknown URLs" do
+    # External URLs default to :article (not :blog_post, which is for our own posts)
+    assert_equal :article, @service.send(:determine_source_type, "https://example.com/article")
+    assert_equal :article, @service.send(:determine_source_type, "https://random-blog.com/post")
   end
 
   test "determine_source_type handles invalid URLs" do
-    assert_equal :blog_post, @service.send(:determine_source_type, "not a url")
+    assert_equal :article, @service.send(:determine_source_type, "not a url")
   end
 end
