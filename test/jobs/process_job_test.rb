@@ -225,6 +225,12 @@ class ProcessJobTest < ActiveSupport::TestCase
       processing_status: :pending,
       ocr_completed_at: nil
     )
+    # Must attach a file for OCR to pick it up
+    photo.file.attach(
+      io: StringIO.new("fake image data"),
+      filename: "test.jpg",
+      content_type: "image/jpeg"
+    )
 
     job = ProcessJob.new
     job.instance_variable_set(:@xpost, XPost.new(content_bundle: @mock_bundle))

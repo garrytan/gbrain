@@ -65,7 +65,7 @@ class PostReingestJobTest < ActiveJob::TestCase
     assert_equal "PostReingestJob", run.job_type
   end
 
-  test "perform sets generation_status to reingesting during processing" do
+  test "perform sets generation_status to step statuses during processing" do
     # Track status transitions
     statuses_seen = []
 
@@ -78,7 +78,8 @@ class PostReingestJobTest < ActiveJob::TestCase
 
     PostReingestJob.perform_now(@post.id)
 
-    assert_includes statuses_seen, "reingesting"
+    # Should see step_1_urls (set before step_1_process_pending is called)
+    assert_includes statuses_seen, "step_1_urls"
   ensure
     # Restore original method
     PostReingestJob.define_method(:step_1_process_pending, original_step_1) if original_step_1

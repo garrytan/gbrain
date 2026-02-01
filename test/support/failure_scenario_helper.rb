@@ -103,12 +103,17 @@ module FailureScenarioHelper
       processing_status: :pending
     )
 
-    # Create image media needing OCR
+    # Create image media needing OCR (with file attached so it gets picked up)
     @image_media = ContentMedia.create!(
       content_source: @root_source,
       media_type: :photo,
       original_url: "https://pbs.twimg.com/media/test.jpg",
       processing_status: :pending
+    )
+    @image_media.file.attach(
+      io: StringIO.new("fake image data"),
+      filename: "test.jpg",
+      content_type: "image/jpeg"
     )
 
     # Create post

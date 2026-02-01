@@ -73,9 +73,8 @@ class ParallelContentProcessorTest < ActiveSupport::TestCase
     ocr_records = work.select { |w| w[:type] == :image_ocr }.map { |w| w[:record].id }
     refute_includes ocr_records, orphaned_image.id, "Should not find image without file attached"
 
-    # The @image_media from setup doesn't have a file attached either,
-    # so we verify both are excluded
-    refute_includes ocr_records, @image_media.id, "Should not find image without file attached"
+    # The @image_media from setup HAS a file attached, so it SHOULD be found
+    assert_includes ocr_records, @image_media.id, "Should find image with file attached"
   end
 
   test "work_priority sorts root content first" do

@@ -58,7 +58,7 @@ class Post < ApplicationRecord
 
   VISIBILITIES = %w[public members_only].freeze
   STATUSES = %w[draft published archived rejected hidden].freeze
-  GENERATION_STATUSES = %w[manual generating reingesting generated edited failed].freeze
+  GENERATION_STATUSES = %w[manual generating reingesting step_1_urls step_2_discovery step_3_parallel_io step_4_generation generated edited failed].freeze
 
   validates :title, presence: true
   validates :visibility, inclusion: { in: VISIBILITIES }
