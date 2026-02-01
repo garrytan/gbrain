@@ -52,11 +52,15 @@ namespace :queue do
     end
   end
 
-  desc "Show what workers are doing (combines ps + DB queries). Use WATCH=1 for continuous refresh."
+  desc "Show what workers are doing (combines ps + DB queries). Use WATCH=1 for refresh, TAIL=1 for continuous."
   task doing: :environment do
+    continuous = ENV["WATCH"] || ENV["TAIL"]
+    clear_screen = ENV["WATCH"] && !ENV["TAIL"]
+
     loop do
-      system("clear") if ENV["WATCH"]
-      puts "=== #{Time.current.strftime('%H:%M:%S')} ===" if ENV["WATCH"]
+      system("clear") if clear_screen
+      puts ""
+      puts "=== #{Time.current.strftime('%H:%M:%S')} #{'=' * 50}"
     puts "=== WORKER PROCESSES (ps) ==="
     # Get worker processes from ps - now shows all threads in one line
     # Format: "worker: ProcessJob(#14007) GENERATE | ProcessJob(#14016) INGEST"
@@ -156,7 +160,7 @@ namespace :queue do
       end
     end
 
-      break unless ENV["WATCH"]
+      break unless continuous
       sleep 3
     end
   end
