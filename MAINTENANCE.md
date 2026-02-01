@@ -275,6 +275,30 @@ bin/rails db:seed                    # Load all seeds
 bin/rails db:reset                   # Drop, create, migrate, seed
 ```
 
+### Database Backups
+
+Automated daily backups to S3 with smart retention (7 daily, 3 weekly, 12 monthly).
+
+```bash
+bin/rails db:backup:create           # Create backup and upload to S3
+bin/rails db:backup:list             # List backups with retention status
+bin/rails db:backup:restore[file]    # Download and restore (prompts for confirmation)
+bin/rails db:backup:rotate           # Apply retention policy manually
+bin/rails db:backup:cron             # Create + rotate (what the scheduled job runs)
+```
+
+**Storage:** `s3://garryslist-prod/db_backups/dev/` or `db_backups/prod/`
+
+**Filename format:** `YYYY-MM-DD-xxxxx.sql` (5-char random suffix)
+
+**Scheduled:** Daily at 3am via `DbBackupJob` (see `config/recurring.yml`)
+
+**Restore example:**
+```bash
+bin/rails db:backup:list                           # Find the backup
+bin/rails db:backup:restore[2026-01-31-a3f2x.sql]  # Restore it
+```
+
 ### Gold Standard Seeds (Export/Import)
 
 Export and import all content for reproducible deployments. Includes all objects needed for PostGeneration.
