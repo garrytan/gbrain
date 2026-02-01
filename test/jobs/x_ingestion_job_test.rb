@@ -43,8 +43,8 @@ class XIngestionJobTest < ActiveSupport::TestCase
 
     ingestion_tweets = XPost.where(tweet_id: %w[fanout_001 fanout_002 fanout_003]).should_ingest
 
-    # Should enqueue TweetIngestionJob: 2 jobs (conv_A with 2 tweets, conv_B with 1)
-    assert_enqueued_jobs 2, only: TweetIngestionJob do
+    # Should enqueue ProcessTweetJob: 1 job per XPost = 3 jobs
+    assert_enqueued_jobs 3, only: ProcessTweetJob do
       job.send(:fan_out_concurrent, @garry, ingestion_tweets)
     end
   end
@@ -58,7 +58,7 @@ class XIngestionJobTest < ActiveSupport::TestCase
 
     ingestion_tweets = XPost.where(tweet_id: "orphan_001").should_ingest
 
-    assert_enqueued_jobs 1, only: TweetIngestionJob do
+    assert_enqueued_jobs 1, only: ProcessTweetJob do
       job.send(:fan_out_concurrent, @garry, ingestion_tweets)
     end
   end
@@ -310,13 +310,13 @@ class XIngestionJobSearchFallbackTest < ActiveSupport::TestCase
     XPostClassifierService.define_singleton_method(:new, @original_classifier_new)
   end
 
-  test "default mode is concurrent — enqueues TweetIngestionJob" do
+  test "default mode is concurrent — enqueues ProcessTweetJob" do
     tweet = { "id" => "20000", "text" => "Concurrent default", "created_at" => 30.minutes.ago.iso8601,
               "author_id" => "11768582", "conversation_id" => "conv_conc" }
     api = FakeApiService.new(timeline_tweets: [tweet])
 
     # run_job uses default args (sequential: false = concurrent)
-    assert_enqueued_with(job: TweetIngestionJob) do
+    assert_enqueued_with(job: ProcessTweetJob) do
       run_job(api)
     end
   end
@@ -330,12 +330,12 @@ class XIngestionJobSearchFallbackTest < ActiveSupport::TestCase
     assert_match /mode: concurrent/, output, "Should log concurrent mode"
   end
 
-  test "sequential: true uses sequential mode — does NOT enqueue TweetIngestionJob" do
+  test "sequential: true uses sequential mode — does NOT enqueue ProcessTweetJob" do
     tweet = { "id" => "21000", "text" => "Sequential mode", "created_at" => 30.minutes.ago.iso8601,
               "author_id" => "11768582", "conversation_id" => "conv_seq" }
     api = FakeApiService.new(timeline_tweets: [tweet])
 
-    assert_no_enqueued_jobs(only: TweetIngestionJob) do
+    assert_no_enqueued_jobs(only: ProcessTweetJob) do
       run_job_sequential(api)
     end
   end

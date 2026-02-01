@@ -116,11 +116,10 @@ class XIngestionJob < ApplicationJob
   private
 
   # ═══════════════════════════════════════════════════════════════════════════
-  # Sequential mode (default) - full logging, inline post generation
+  # Sequential mode - runs ProcessTweetJob inline with verbose logging
   # ═══════════════════════════════════════════════════════════════════════════
 
-  def process_sequential(x_account, ingestion_tweets, all_tweets)
-    thread_service = ThreadIngestionService.new(x_account, verbose: @verbose)
+  def process_sequential(_x_account, ingestion_tweets, all_tweets)
     tweet_data_map = all_tweets.index_by { |t| t["id"] }
 
     start_time = Time.current
@@ -144,51 +143,32 @@ class XIngestionJob < ApplicationJob
       log "  [#{tweet_date}] #{tweet_preview}"
       log "============================================================"
 
-      thread_service.ingest_tweet_with_context(tweet_data)
-      bundle = thread_service.created_bundle
+      # Run ProcessTweetJob inline with verbose logging
+      concurrency_key = xpost.conversation_id || xpost.tweet_id
+      ProcessTweetJob.perform_now(xpost.id, concurrency_key, { verbose: @verbose })
 
-      # Generate post inline for Garry's tweets
-      if !bundle
-        log "  [SKIP] No bundle created"
-      elsif !x_account.is_garry?
-        log "  [SKIP] Not Garry's account"
-      elsif bundle.worthiness_evaluated_at.present?
-        log "  [SKIP] Bundle #{bundle.id} already evaluated"
-      else
-        log "  [GENERATING] Bundle #{bundle.id} - evaluating and generating post..."
-        generate_post_for_bundle(bundle)
-      end
-
+      xpost.reload
+      log "  → #{xpost.processing_step}"
+      log "  → Post: #{xpost.post&.title&.truncate(40) || 'none'}" if xpost.post_id
     end
   end
 
   # ═══════════════════════════════════════════════════════════════════════════
-  # Concurrent mode - fan out by conversation_id to TweetIngestionJob
+  # Concurrent mode - fan out to ProcessTweetJob per XPost
+  # Uses conversation_id as concurrency key to prevent duplicate work
   # ═══════════════════════════════════════════════════════════════════════════
 
-  def fan_out_concurrent(x_account, ingestion_tweets)
-    # Group tweets by conversation_id
-    conversations = ingestion_tweets.group_by(&:conversation_id)
-
-    # Tweets without conversation_id get their own group
-    no_conv = conversations.delete(nil) || []
-
+  def fan_out_concurrent(_x_account, ingestion_tweets)
     job_count = 0
 
-    conversations.each do |conv_id, xposts|
-      tweet_ids = xposts.map(&:tweet_id)
-      TweetIngestionJob.perform_later(x_account.id, conv_id, tweet_ids)
-      job_count += 1
-      log "  Queued conversation #{conv_id}: #{tweet_ids.count} tweets"
-    end
-
-    # Each orphan tweet gets its own job
-    no_conv.each do |xpost|
-      TweetIngestionJob.perform_later(x_account.id, "single_#{xpost.tweet_id}", [xpost.tweet_id])
+    ingestion_tweets.find_each do |xpost|
+      # Use conversation_id as concurrency key (ProcessTweetJob limits to 1 per key)
+      concurrency_key = xpost.conversation_id || xpost.tweet_id
+      ProcessTweetJob.perform_later(xpost.id, concurrency_key)
       job_count += 1
     end
 
-    log "  Fan-out: #{job_count} jobs queued for #{ingestion_tweets.count} tweets"
+    log "  Fan-out: #{job_count} ProcessTweetJob(s) queued"
   end
 
   # ═══════════════════════════════════════════════════════════════════════════
@@ -204,23 +184,6 @@ class XIngestionJob < ApplicationJob
     # Run channel-based classification
     classifier = XPostClassifierService.new(verbose: @verbose)
     classifier.classify_pending
-  end
-
-  # ═══════════════════════════════════════════════════════════════════════════
-  # Post generation
-  # ═══════════════════════════════════════════════════════════════════════════
-
-  def generate_post_for_bundle(bundle)
-    is_worthy = PostWorthinessEvaluator.new(bundle).evaluate!
-    if is_worthy
-      post = PostGenerationService.new(bundle).generate!
-      log "    → Draft post: #{post.title.truncate(50)}"
-    else
-      log "    → Not post-worthy, skipped"
-    end
-  rescue => e
-    Sentry.capture_exception(e, level: :warning, extra: { bundle_id: bundle.id })
-    log "    → Post generation error: #{e.message}"
   end
 
   # ═══════════════════════════════════════════════════════════════════════════

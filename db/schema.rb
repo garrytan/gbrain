@@ -405,6 +405,30 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_01_084652) do
     t.index ["person_id"], name: "index_incumbents_on_person_id"
   end
 
+  create_table "ingest_logs", force: :cascade do |t|
+    t.bigint "content_bundle_id"
+    t.bigint "content_media_id"
+    t.bigint "content_source_id"
+    t.datetime "created_at", null: false
+    t.float "duration_ms"
+    t.string "job_id"
+    t.string "level", default: "info"
+    t.text "message"
+    t.jsonb "metadata", default: {}
+    t.string "step"
+    t.string "thread_id"
+    t.bigint "x_post_id"
+    t.index ["content_bundle_id"], name: "index_ingest_logs_on_content_bundle_id"
+    t.index ["content_media_id"], name: "index_ingest_logs_on_content_media_id"
+    t.index ["content_source_id"], name: "index_ingest_logs_on_content_source_id"
+    t.index ["job_id", "created_at"], name: "index_ingest_logs_on_job_id_and_created_at"
+    t.index ["job_id"], name: "index_ingest_logs_on_job_id"
+    t.index ["level"], name: "index_ingest_logs_on_level"
+    t.index ["step"], name: "index_ingest_logs_on_step"
+    t.index ["x_post_id", "created_at"], name: "index_ingest_logs_on_x_post_id_and_created_at"
+    t.index ["x_post_id"], name: "index_ingest_logs_on_x_post_id"
+  end
+
   create_table "jurisdictions", force: :cascade do |t|
     t.string "code", null: false
     t.datetime "created_at", null: false
@@ -796,6 +820,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_01_084652) do
     t.bigint "in_reply_to_id"
     t.datetime "post_generated_at"
     t.bigint "post_id"
+    t.datetime "processing_attempted_at"
+    t.text "processing_error"
+    t.string "processing_step", default: "pending"
     t.bigint "quoted_id"
     t.jsonb "raw_api_response", default: {}, null: false
     t.bigint "reposted_id"
@@ -812,6 +839,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_01_084652) do
     t.index ["garrylist_worthy", "content_bundle_id"], name: "idx_worthy_needs_bundle", where: "((garrylist_worthy = true) AND (content_bundle_id IS NULL))"
     t.index ["in_reply_to_id"], name: "index_x_posts_on_in_reply_to_id"
     t.index ["post_id"], name: "index_x_posts_on_post_id"
+    t.index ["processing_attempted_at"], name: "index_x_posts_on_processing_attempted_at"
+    t.index ["processing_step"], name: "index_x_posts_on_processing_step"
     t.index ["quoted_id"], name: "index_x_posts_on_quoted_id"
     t.index ["reposted_id"], name: "index_x_posts_on_reposted_id"
     t.index ["tweet_id"], name: "index_x_posts_on_tweet_id", unique: true

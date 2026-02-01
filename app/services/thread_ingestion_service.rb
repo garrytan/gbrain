@@ -33,7 +33,7 @@ class ThreadIngestionService
     AppConstants.thread_ingestion[:api_delay]
   end
 
-  attr_reader :x_api_service, :verbose, :created_bundle
+  attr_reader :x_api_service, :verbose, :created_bundle, :processed_tweets
 
   # Use ID to avoid class reloading issues in long-running processes
   def x_account

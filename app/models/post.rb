@@ -64,7 +64,7 @@ class Post < ApplicationRecord
   validates :visibility, inclusion: { in: VISIBILITIES }
   validates :status, inclusion: { in: STATUSES }
   validates :generation_status, inclusion: { in: GENERATION_STATUSES }
-  validates :featured_image, content_type: %w[image/png image/jpeg image/gif image/webp]
+  validates :featured_image, content_type: %w[image/png image/jpeg image/gif image/webp image/avif]
 
   scope :published, -> { where(status: "published") }
   scope :drafts, -> { where(status: "draft") }

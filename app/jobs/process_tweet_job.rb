@@ -1,0 +1,420 @@
+# Unified tweet processing pipeline - single idempotent job from XPost to Post
+#
+# Steps:
+#   1. INGEST - Recursive ingestion via ThreadIngestionService (threads, quotes, reposts)
+#   2. PARALLEL I/O - URLs + videos + images in parallel batches
+#   3. CHECK COMPLETENESS - Verify all work succeeded
+#   4. EVALUATE - LLM worthiness check (skipped for pre-2026 corpus mode)
+#   5. GENERATE - LLM post generation (skipped for pre-2026 corpus mode)
+#
+# Usage:
+#   ProcessTweetJob.perform_later(xpost.id, xpost.conversation_id || xpost.tweet_id)
+#
+class ProcessTweetJob < ApplicationJob
+  include GracefulShutdown
+  include IngestLoggable
+
+  queue_as :low
+
+  # limits_concurrency ensures only one job runs per conversation
+  # Pass conversation_id as argument to avoid DB query in lambda
+  limits_concurrency to: 1, key: ->(xpost_id, concurrency_key, _opts = {}) {
+    "process_tweet_#{concurrency_key}"
+  }
+
+  retry_on StandardError, wait: :polynomially_longer, attempts: 5
+
+  # Safety limits for parallel I/O
+  MAX_PARALLEL_PASSES = 5      # Prevent infinite loops
+  BATCH_SIZE = 15              # Items per parallel batch (prevents OOM/rate limits)
+  WORK_ITEM_TIMEOUT = 300      # 5 min timeout per item
+
+  # Only generate posts for content from 2026 onwards
+  POST_GENERATION_CUTOFF = Date.new(2026, 1, 1)
+
+  def kill_file_name
+    "process_tweet"
+  end
+
+  def perform(xpost_id, concurrency_key = nil, options = {})
+    @xpost = XPost.find(xpost_id)
+    @job_id = job_id  # Solid Queue provides this
+    @verbose = options[:verbose] || false
+    @options = options
+
+    ilog "Starting ProcessTweetJob for XPost##{@xpost.id} (#{@xpost.tweet_id})"
+
+    @current_step = :ingest
+    with_timing("Step 1: Ingest tweet") { step_1_ingest }
+
+    @current_step = :parallel_io
+    step_2_parallel_io  # Has its own detailed logging
+
+    @current_step = :check_complete
+    with_timing("Step 3: Check completeness") { step_3_check_complete }
+
+    @current_step = :evaluate
+    with_timing("Step 4: Evaluate worthiness") { step_4_evaluate }
+
+    @current_step = :generate
+    with_timing("Step 5: Generate post") { step_5_generate }
+
+    ilog "ProcessTweetJob complete", metadata: { final_step: @xpost.processing_step }
+
+  rescue => e
+    # Report to Sentry with full context
+    Sentry.capture_exception(e, extra: {
+      xpost_id: @xpost&.id,
+      tweet_id: @xpost&.tweet_id,
+      processing_step: @xpost&.processing_step,
+      bundle_id: @xpost&.content_bundle_id,
+      job_id: job_id,
+      attempt: executions
+    })
+
+    # Log to IngestLog for admin UI visibility
+    ilog "ProcessTweetJob failed: #{e.class}: #{e.message}",
+         level: :error,
+         metadata: { backtrace: e.backtrace.first(10) }
+
+    @xpost&.update!(
+      processing_step: :failed,
+      processing_error: "#{e.class}: #{e.message}",
+      processing_attempted_at: Time.current
+    )
+    raise  # Re-raise for Solid Queue retry
+  end
+
+  private
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # STEP 1: INGEST (recursive via ThreadIngestionService)
+  # ═══════════════════════════════════════════════════════════════════════════
+  def step_1_ingest
+    return if @xpost.content_source_id.present?  # Already ingested
+    return if should_stop?  # GracefulShutdown
+
+    @xpost.update!(processing_step: :ingesting, processing_attempted_at: Time.current)
+
+    x_account = @xpost.x_account || XAccount.find_by(username: "garrytan")
+    service = ThreadIngestionService.new(x_account, verbose: @verbose)
+    service.ingest_tweet_with_context(@xpost.raw_api_response)
+
+    # Link XPost to created records
+    source = service.processed_tweets[@xpost.tweet_id]
+    @xpost.update!(
+      content_source: source,
+      content_bundle: service.created_bundle,
+      processing_step: :ingested
+    )
+
+    ilog "Ingested: ContentSource##{source&.id}, ContentBundle##{service.created_bundle&.id}"
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # STEP 2: PARALLEL I/O (loop until no new work, with safety limits)
+  # Crawling URLs can discover more videos/PDFs → loop until stable
+  # ═══════════════════════════════════════════════════════════════════════════
+  def step_2_parallel_io
+    bundle = @xpost.content_bundle
+    return unless bundle
+
+    @xpost.update!(processing_step: :parallel_io)
+
+    pass = 0
+    loop do
+      pass += 1
+
+      # Safety: prevent infinite loops if errors don't increment error_count
+      if pass > MAX_PARALLEL_PASSES
+        ilog "Hit max passes (#{MAX_PARALLEL_PASSES}), stopping", level: :warn
+        Sentry.capture_message(
+          "ProcessTweetJob hit MAX_PARALLEL_PASSES limit",
+          level: :warning,
+          extra: {
+            xpost_id: @xpost.id,
+            tweet_id: @xpost.tweet_id,
+            passes: pass
+          }
+        )
+        break
+      end
+
+      return if should_stop?  # GracefulShutdown check
+
+      pending_work = collect_all_pending_work(bundle)
+      break if pending_work.empty?
+
+      ilog "Pass #{pass}: #{pending_work.size} items"
+
+      # Process in batches to prevent OOM and API rate limits
+      pending_work.each_slice(BATCH_SIZE) do |batch|
+        futures = batch.map do |work|
+          Concurrent::Promises.future do
+            # CRITICAL: Check out DB connection for this thread
+            ActiveRecord::Base.connection_pool.with_connection do
+              process_with_timeout(work)
+            end
+          rescue => e
+            # Catch errors that escape process_with_timeout
+            Sentry.capture_exception(e, level: :warning, extra: {
+              work_type: work[:type],
+              record_id: work[:record]&.id,
+              xpost_id: @xpost&.id,
+              thread_id: Thread.current.object_id
+            })
+          end
+        end
+
+        # Wait for batch to complete
+        Concurrent::Promises.zip(*futures).wait!
+      end
+
+      # Reload bundle to pick up newly created records
+      bundle.reload
+    end
+
+    ilog "Parallel I/O complete after #{pass} passes"
+  end
+
+  def collect_all_pending_work(bundle)
+    work = []
+    max_retries = AppConstants.max_retry_count
+    source_ids = bundle.content_sources.pluck(:id)
+
+    # ─────────────────────────────────────────────────────────
+    # 1. URLs needing crawl (articles, PDFs)
+    # ─────────────────────────────────────────────────────────
+    bundle.content_sources
+      .where(source_type: %w[article pdf_document])
+      .where(crawl_status: %w[pending crawl_pending crawl_error])
+      .where("error_count < ?", max_retries)
+      .find_each { |s| work << { type: :crawl, record: s } }
+
+    # ─────────────────────────────────────────────────────────
+    # 2. YouTube videos needing transcript (Supadata API)
+    # ─────────────────────────────────────────────────────────
+    bundle.content_sources
+      .where(source_type: "youtube_video")
+      .where(crawl_status: %w[pending crawl_pending crawl_error])
+      .where("error_count < ?", max_retries)
+      .find_each { |s| work << { type: :youtube_transcript, record: s } }
+
+    # ─────────────────────────────────────────────────────────
+    # 3. Tweet videos needing transcription (Whisper API)
+    # ─────────────────────────────────────────────────────────
+    ContentMedia.joins(:content_source)
+      .where(content_sources: { id: source_ids })
+      .where(media_type: :video)
+      .where(ocr_completed_at: nil)  # Uses ocr_completed_at for video transcript too
+      .where("content_media.error_count < ?", max_retries)
+      .find_each { |m| work << { type: :video_transcribe, record: m } }
+
+    # ─────────────────────────────────────────────────────────
+    # 4. Images needing OCR + description (Claude Vision)
+    #    - Photos from tweets/articles
+    #    - PDF charts (extracted by MistralOcrService)
+    # ─────────────────────────────────────────────────────────
+    ContentMedia.joins(:content_source)
+      .where(content_sources: { id: source_ids })
+      .where(media_type: %i[photo pdf_chart])
+      .where(ocr_completed_at: nil)
+      .where.not(processing_status: :error)
+      .where("content_media.error_count < ?", max_retries)
+      .find_each { |m| work << { type: :image_ocr, record: m } }
+
+    work
+  end
+
+  def process_work_item(work)
+    case work[:type]
+    when :crawl
+      crawl_safely(work[:record])
+    when :youtube_transcript
+      youtube_transcript_safely(work[:record])
+    when :video_transcribe
+      video_transcribe_safely(work[:record])
+    when :image_ocr
+      image_ocr_safely(work[:record])
+    end
+  end
+
+  # Wrapper with timeout + Sentry reporting
+  def process_with_timeout(work)
+    start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+    Timeout.timeout(WORK_ITEM_TIMEOUT) do
+      process_work_item(work)
+    end
+
+    duration_ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time) * 1000).round(1)
+    ilog "Completed #{work[:type]} for #{work[:record].class.name}##{work[:record].id}",
+         duration_ms: duration_ms,
+         content_source: work[:record].is_a?(ContentSource) ? work[:record] : nil,
+         content_media: work[:record].is_a?(ContentMedia) ? work[:record] : nil
+
+  rescue Timeout::Error => e
+    Sentry.capture_exception(e, level: :warning, extra: {
+      work_type: work[:type],
+      record_id: work[:record].id,
+      timeout_seconds: WORK_ITEM_TIMEOUT,
+      xpost_id: @xpost&.id
+    })
+    work[:record].mark_error!("Timeout after #{WORK_ITEM_TIMEOUT}s")
+    ilog "Timeout on #{work[:type]} for #{work[:record].class.name}##{work[:record].id}", level: :warn
+  end
+
+  # Article/PDF crawling via Firecrawl + MistralOCR
+  def crawl_safely(source)
+    source.reset_crawl_for_retry! if source.crawl_crawl_error?
+    UrlContentFetcher.fetch(source.source_url, source: source, verbose: @verbose)
+  rescue => e
+    source.mark_crawl_error!(e.message)
+    ilog "Crawl error for ContentSource##{source.id}: #{e.message}", level: :warn
+  end
+
+  # YouTube transcript via Supadata API
+  def youtube_transcript_safely(source)
+    source.reset_crawl_for_retry! if source.crawl_crawl_error?
+
+    video_id = source.metadata&.dig("video_id") || YoutubeUrlDetector.extract_video_id(source.source_url)
+    return unless video_id
+
+    result = YoutubeTranscriptService.new(verbose: @verbose).fetch_transcript(video_id)
+
+    if result[:success]
+      source.update!(
+        title: result[:title] || source.title || "YouTube Video",
+        raw_content: result[:transcript],
+        word_count: result[:transcript]&.split(/\s+/)&.count,
+        crawl_status: :crawl_complete,
+        last_fetched_at: Time.current,
+        metadata: (source.metadata || {}).merge(
+          "channel" => result[:channel],
+          "duration_seconds" => result[:duration],
+          "transcript_source" => result[:source]
+        )
+      )
+    else
+      source.mark_crawl_error!(result[:error])
+    end
+  rescue => e
+    source.mark_crawl_error!(e.message)
+    ilog "YouTube transcript error for ContentSource##{source.id}: #{e.message}", level: :warn
+  end
+
+  # Tweet video transcription via Whisper API
+  def video_transcribe_safely(media)
+    VideoTranscriber.new(verbose: @verbose).transcribe_single(media)
+  rescue => e
+    media.mark_error!(e.message)
+    ilog "Video transcribe error for ContentMedia##{media.id}: #{e.message}", level: :warn
+  end
+
+  # Image OCR + visual description via Claude Vision
+  def image_ocr_safely(media)
+    MediaTextExtractor.new(verbose: @verbose).extract_text(media)
+  rescue => e
+    media.mark_error!(e.message)
+    ilog "Image OCR error for ContentMedia##{media.id}: #{e.message}", level: :warn
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # STEP 3: CHECK COMPLETENESS
+  # ═══════════════════════════════════════════════════════════════════════════
+  def step_3_check_complete
+    bundle = @xpost.content_bundle
+    return unless bundle
+    return if should_stop?  # GracefulShutdown
+
+    @xpost.update!(processing_step: :checking_completeness)
+
+    result = bundle.check_completeness!
+
+    if result[:complete]
+      @xpost.update!(processing_step: :bundle_ready)
+      ilog "Bundle complete"
+    else
+      has_retriable = result[:issues].any? { |i| !i.include?("permanently") }
+      if has_retriable
+        raise "Bundle incomplete: #{result[:issues].first(2).join('; ')}"
+      else
+        # All failures permanent - proceed anyway (best effort)
+        @xpost.update!(processing_step: :bundle_ready)
+        ilog "Bundle has permanent failures, proceeding anyway", level: :warn,
+             metadata: { issues: result[:issues] }
+      end
+    end
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # STEP 4: EVALUATE WORTHINESS (skipped for corpus mode)
+  # ═══════════════════════════════════════════════════════════════════════════
+  def step_4_evaluate
+    bundle = @xpost.content_bundle
+    return unless bundle
+    return if should_stop?  # GracefulShutdown
+
+    # CORPUS MODE: Skip evaluation for pre-2026 tweets
+    if @xpost.tweeted_at.to_date < POST_GENERATION_CUTOFF
+      @xpost.update!(processing_step: :corpus_only)
+      ilog "Pre-#{POST_GENERATION_CUTOFF.year} tweet - corpus mode (skipping post generation)"
+      return
+    end
+
+    # Skip if not from Garry (only Garry's tweets become posts)
+    unless @xpost.author_username == "garrytan"
+      @xpost.update!(processing_step: :skipped)
+      ilog "Non-Garry tweet - skipping"
+      return
+    end
+
+    # Skip if already evaluated
+    return if bundle.worthiness_evaluated_at.present?
+
+    @xpost.update!(processing_step: :evaluating)
+    is_worthy = PostWorthinessEvaluator.new(bundle).evaluate!
+    @xpost.update!(processing_step: is_worthy ? :worthy : :not_worthy)
+    ilog "Worthiness: #{is_worthy ? 'worthy' : 'not worthy'}"
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # STEP 5: GENERATE POST (skipped for corpus mode and non-worthy)
+  # IMPORTANT: Must always update processing_step to avoid limbo state
+  # ═══════════════════════════════════════════════════════════════════════════
+  def step_5_generate
+    bundle = @xpost.content_bundle
+    return unless bundle
+    return if @xpost.step_corpus_only?  # Skip for corpus mode
+    return if @xpost.step_skipped?      # Skip for non-Garry
+    return if should_stop?              # GracefulShutdown
+
+    # Handle not-worthy bundles - don't leave in limbo
+    unless bundle.post_worthy?
+      @xpost.update!(processing_step: :not_worthy) unless @xpost.step_not_worthy?
+      return
+    end
+
+    # Handle already-generated posts (idempotent)
+    if bundle.post.present?
+      @xpost.update!(processing_step: :complete, post_id: bundle.post.id, post_generated_at: Time.current)
+      ilog "Post already exists: Post##{bundle.post.id}"
+      return
+    end
+
+    @xpost.update!(processing_step: :generating)
+    post = PostGenerationService.new(bundle).generate!
+
+    if post
+      @xpost.update!(
+        processing_step: :complete,
+        post_id: post.id,
+        post_generated_at: Time.current
+      )
+      ilog "Generated Post##{post.id}: #{post.title.truncate(50)}"
+    else
+      @xpost.update!(processing_step: :not_worthy)
+      ilog "Post generation returned nil (likely pre-cutoff date)"
+    end
+  end
+end

@@ -154,6 +154,11 @@ Rails.application.routes.draw do
         post :resync
       end
     end
+    resources :x_posts, only: [:index, :show] do
+      member do
+        post :reprocess
+      end
+    end
     resources :waitlist_entries, only: [:index, :destroy] do
       collection do
         get :export

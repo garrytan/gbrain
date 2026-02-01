@@ -23,8 +23,8 @@ class ContentBundle < ApplicationRecord
 
   validates :bundle_type, presence: true
 
-  # Channel classification now happens during post generation (v0.12)
-  after_create_commit :queue_worthiness_evaluation, if: :should_queue_evaluation?
+  # Worthiness evaluation now happens in ProcessTweetJob (v0.13)
+  # Removed: after_create_commit :queue_worthiness_evaluation
   # Propagate worthiness to all items when bundle is created/updated with worthy root
   after_commit :propagate_worthiness_to_items, on: [:create, :update]
 

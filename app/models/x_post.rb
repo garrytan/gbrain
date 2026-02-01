@@ -10,10 +10,32 @@ class XPost < ApplicationRecord
   belongs_to :quoted, class_name: "XPost", optional: true
   belongs_to :in_reply_to, class_name: "XPost", optional: true
 
+  has_many :ingest_logs, dependent: :destroy
+
   validates :tweet_id, presence: true, uniqueness: true
   validates :author_username, presence: true
   validates :text, presence: true
   validates :tweeted_at, presence: true
+
+  # Processing pipeline states (v0.13)
+  # Use prefix: :step so methods are step_pending?, step_complete?, etc.
+  # to avoid conflict with existing worthy scope (based on garrylist_worthy column)
+  enum :processing_step, {
+    pending: "pending",
+    ingesting: "ingesting",
+    ingested: "ingested",
+    parallel_io: "parallel_io",
+    checking_completeness: "checking_completeness",
+    bundle_ready: "bundle_ready",
+    evaluating: "evaluating",
+    worthy: "worthy",
+    not_worthy: "not_worthy",
+    generating: "generating",
+    complete: "complete",
+    corpus_only: "corpus_only",  # Pre-2026: ingested for RAG, no post
+    skipped: "skipped",          # Replies, non-Garry, etc.
+    failed: "failed"
+  }, prefix: :step
 
   # Propagate worthiness to ContentSource when it changes
   after_commit :propagate_worthiness_to_content_source, on: [:create, :update],
