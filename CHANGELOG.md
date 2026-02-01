@@ -4,6 +4,23 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.13.5.1] - 2026-02-01
+
+### Added
+- **Graceful degradation for ProcessTweetJob**: Jobs that take longer than 10 minutes now degrade gracefully instead of failing completely:
+  - `OVERALL_TIMEOUT = 10.minutes` wraps entire job execution
+  - On timeout, collects what failed/pending (URLs, media) into `degraded_details`
+  - Sets `degraded_reason: "timeout"` and `can_retry: true` for admin visibility
+  - Still attempts post generation with whatever content was gathered
+  - New XPost columns: `degraded_reason`, `degraded_details` (jsonb), `can_retry` (boolean)
+
+### Fixed
+- **ProcessTweetJob tests**: Fixed timeout test to stub UrlContentFetcher instead of globally stubbing Timeout
+- **Test fixture setup**: Added missing ContentBundleItem linking mock_source to mock_bundle
+- **ImageFormatDetector test**: Updated VALID_TYPES count to include AVIF (5 formats)
+
+---
+
 ## [0.13.5.0] - 2026-02-01
 
 ### Added

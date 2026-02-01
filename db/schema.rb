@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_02_01_084652) do
+ActiveRecord::Schema[8.1].define(version: 2026_02_01_155630) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -807,6 +807,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_01_084652) do
     t.string "author_id"
     t.string "author_username", null: false
     t.datetime "bundle_created_at"
+    t.boolean "can_retry", default: false
     t.bigint "channel_id"
     t.string "classification_category"
     t.string "classification_confidence"
@@ -816,6 +817,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_01_084652) do
     t.bigint "content_source_id"
     t.string "conversation_id"
     t.datetime "created_at", null: false
+    t.jsonb "degraded_details", default: {}
+    t.string "degraded_reason"
     t.boolean "garrylist_worthy"
     t.bigint "in_reply_to_id"
     t.datetime "post_generated_at"
@@ -836,6 +839,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_01_084652) do
     t.index ["content_bundle_id"], name: "index_x_posts_on_content_bundle_id"
     t.index ["content_source_id"], name: "index_x_posts_on_content_source_id"
     t.index ["conversation_id"], name: "index_x_posts_on_conversation_id"
+    t.index ["degraded_reason"], name: "index_x_posts_on_degraded_reason"
     t.index ["garrylist_worthy", "content_bundle_id"], name: "idx_worthy_needs_bundle", where: "((garrylist_worthy = true) AND (content_bundle_id IS NULL))"
     t.index ["in_reply_to_id"], name: "index_x_posts_on_in_reply_to_id"
     t.index ["post_id"], name: "index_x_posts_on_post_id"

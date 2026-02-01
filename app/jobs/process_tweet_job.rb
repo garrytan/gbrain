@@ -7,6 +7,13 @@
 #   4. EVALUATE - LLM worthiness check (skipped for pre-2026 corpus mode)
 #   5. GENERATE - LLM post generation (skipped for pre-2026 corpus mode)
 #
+# Graceful Degradation:
+#   If the job runs longer than OVERALL_TIMEOUT (10 minutes), it will:
+#   - Stop processing new work items
+#   - Mark the XPost as degraded with reason "timeout"
+#   - Still attempt to generate a post with the content gathered so far
+#   - Set can_retry=true so user can manually trigger a full re-run later
+#
 # Usage:
 #   ProcessTweetJob.perform_later(xpost.id, xpost.conversation_id || xpost.tweet_id)
 #
@@ -28,6 +35,7 @@ class ProcessTweetJob < ApplicationJob
   MAX_PARALLEL_PASSES = 5      # Prevent infinite loops
   BATCH_SIZE = 15              # Items per parallel batch (prevents OOM/rate limits)
   WORK_ITEM_TIMEOUT = 300      # 5 min timeout per item
+  OVERALL_TIMEOUT = 10.minutes # Max time for entire job before graceful degradation
 
   # Only generate posts for content from 2026 onwards
   POST_GENERATION_CUTOFF = Date.new(2026, 1, 1)
@@ -41,25 +49,33 @@ class ProcessTweetJob < ApplicationJob
     @job_id = job_id  # Solid Queue provides this
     @verbose = options[:verbose] || false
     @options = options
+    @degraded_items = { urls: [], media: [], services: [] }
+    @job_start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
     ilog "Starting ProcessTweetJob for XPost##{@xpost.id} (#{@xpost.tweet_id})"
 
-    @current_step = :ingest
-    with_timing("Step 1: Ingest tweet") { step_1_ingest }
+    Timeout.timeout(OVERALL_TIMEOUT) do
+      @current_step = :ingest
+      with_timing("Step 1: Ingest tweet") { step_1_ingest }
 
-    @current_step = :parallel_io
-    step_2_parallel_io  # Has its own detailed logging
+      @current_step = :parallel_io
+      step_2_parallel_io  # Has its own detailed logging
 
-    @current_step = :check_complete
-    with_timing("Step 3: Check completeness") { step_3_check_complete }
+      @current_step = :check_complete
+      with_timing("Step 3: Check completeness") { step_3_check_complete }
 
-    @current_step = :evaluate
-    with_timing("Step 4: Evaluate worthiness") { step_4_evaluate }
+      @current_step = :evaluate
+      with_timing("Step 4: Evaluate worthiness") { step_4_evaluate }
 
-    @current_step = :generate
-    with_timing("Step 5: Generate post") { step_5_generate }
+      @current_step = :generate
+      with_timing("Step 5: Generate post") { step_5_generate }
+    end
 
     ilog "ProcessTweetJob complete", metadata: { final_step: @xpost.processing_step }
+
+  rescue Timeout::Error => e
+    # Overall timeout - graceful degradation
+    handle_overall_timeout(e)
 
   rescue => e
     # Report to Sentry with full context
@@ -261,6 +277,12 @@ class ProcessTweetJob < ApplicationJob
       xpost_id: @xpost&.id
     })
     work[:record].mark_error!("Timeout after #{WORK_ITEM_TIMEOUT}s")
+    # Track for degradation reporting
+    if work[:record].is_a?(ContentSource)
+      track_degraded_url(work[:record], "Timeout after #{WORK_ITEM_TIMEOUT}s")
+    elsif work[:record].is_a?(ContentMedia)
+      track_degraded_media(work[:record], "Timeout after #{WORK_ITEM_TIMEOUT}s")
+    end
     ilog "Timeout on #{work[:type]} for #{work[:record].class.name}##{work[:record].id}", level: :warn
   end
 
@@ -270,6 +292,7 @@ class ProcessTweetJob < ApplicationJob
     UrlContentFetcher.fetch(source.source_url, source: source, verbose: @verbose)
   rescue => e
     source.mark_crawl_error!(e.message)
+    track_degraded_url(source, e.message)
     ilog "Crawl error for ContentSource##{source.id}: #{e.message}", level: :warn
   end
 
@@ -297,9 +320,11 @@ class ProcessTweetJob < ApplicationJob
       )
     else
       source.mark_crawl_error!(result[:error])
+      track_degraded_url(source, result[:error])
     end
   rescue => e
     source.mark_crawl_error!(e.message)
+    track_degraded_url(source, e.message)
     ilog "YouTube transcript error for ContentSource##{source.id}: #{e.message}", level: :warn
   end
 
@@ -308,6 +333,7 @@ class ProcessTweetJob < ApplicationJob
     VideoTranscriber.new(verbose: @verbose).transcribe_single(media)
   rescue => e
     media.mark_error!(e.message)
+    track_degraded_media(media, e.message)
     ilog "Video transcribe error for ContentMedia##{media.id}: #{e.message}", level: :warn
   end
 
@@ -316,7 +342,26 @@ class ProcessTweetJob < ApplicationJob
     MediaTextExtractor.new(verbose: @verbose).extract_text(media)
   rescue => e
     media.mark_error!(e.message)
+    track_degraded_media(media, e.message)
     ilog "Image OCR error for ContentMedia##{media.id}: #{e.message}", level: :warn
+  end
+
+  # Track failed URL for degradation reporting
+  def track_degraded_url(source, error)
+    @degraded_items[:urls] << {
+      url: source.source_url,
+      type: source.source_type,
+      error: error.to_s.truncate(200)
+    }
+  end
+
+  # Track failed media for degradation reporting
+  def track_degraded_media(media, error)
+    @degraded_items[:media] << {
+      id: media.id,
+      type: media.media_type,
+      error: error.to_s.truncate(200)
+    }
   end
 
   # ═══════════════════════════════════════════════════════════════════════════
@@ -415,6 +460,147 @@ class ProcessTweetJob < ApplicationJob
     else
       @xpost.update!(processing_step: :not_worthy)
       ilog "Post generation returned nil (likely pre-cutoff date)"
+    end
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # GRACEFUL DEGRADATION: Handle overall job timeout
+  # Instead of failing completely, try to generate a post with partial content
+  # ═══════════════════════════════════════════════════════════════════════════
+  def handle_overall_timeout(error)
+    elapsed_seconds = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - @job_start_time).round(1)
+
+    ilog "Overall timeout after #{elapsed_seconds}s - attempting graceful degradation",
+         level: :warn,
+         metadata: { step: @current_step, elapsed_seconds: elapsed_seconds }
+
+    Sentry.capture_message(
+      "ProcessTweetJob hit OVERALL_TIMEOUT (graceful degradation)",
+      level: :warning,
+      extra: {
+        xpost_id: @xpost&.id,
+        tweet_id: @xpost&.tweet_id,
+        processing_step: @current_step,
+        elapsed_seconds: elapsed_seconds,
+        degraded_items: @degraded_items
+      }
+    )
+
+    # Collect info about what didn't complete
+    collect_degradation_details
+
+    # Mark XPost as degraded but not failed
+    @xpost.update!(
+      degraded_reason: "timeout",
+      degraded_details: @degraded_items,
+      can_retry: true,
+      processing_attempted_at: Time.current
+    )
+
+    # If we have a bundle, try to generate anyway with whatever content we have
+    if @xpost.content_bundle.present?
+      ilog "Attempting post generation with partial content"
+      begin
+        attempt_degraded_generation
+      rescue => gen_error
+        ilog "Degraded generation failed: #{gen_error.message}", level: :warn
+        @xpost.update!(
+          processing_step: :failed,
+          processing_error: "Timeout + generation failed: #{gen_error.message}"
+        )
+      end
+    else
+      # No bundle at all - timeout happened during ingestion
+      @xpost.update!(
+        processing_step: :failed,
+        processing_error: "Timeout during ingestion - no content available"
+      )
+    end
+  end
+
+  def collect_degradation_details
+    return unless @xpost.content_bundle.present?
+
+    bundle = @xpost.content_bundle
+    source_ids = bundle.content_sources.pluck(:id)
+
+    # Collect failed/pending URLs
+    bundle.content_sources
+      .where(source_type: %w[article pdf_document youtube_video])
+      .where.not(crawl_status: "complete")
+      .find_each do |source|
+        @degraded_items[:urls] << {
+          url: source.source_url,
+          type: source.source_type,
+          status: source.crawl_status,
+          error: source.last_error
+        }
+      end
+
+    # Collect failed/pending media
+    ContentMedia.joins(:content_source)
+      .where(content_sources: { id: source_ids })
+      .where(ocr_completed_at: nil)
+      .find_each do |media|
+        @degraded_items[:media] << {
+          id: media.id,
+          type: media.media_type,
+          status: media.processing_status,
+          error: media.last_error
+        }
+      end
+  end
+
+  def attempt_degraded_generation
+    bundle = @xpost.content_bundle
+
+    # Skip corpus mode
+    if @xpost.tweeted_at.to_date < POST_GENERATION_CUTOFF
+      @xpost.update!(processing_step: :corpus_only)
+      ilog "Pre-#{POST_GENERATION_CUTOFF.year} tweet - corpus mode (degraded)"
+      return
+    end
+
+    # Skip non-Garry
+    unless @xpost.author_username == "garrytan"
+      @xpost.update!(processing_step: :skipped)
+      ilog "Non-Garry tweet - skipping (degraded)"
+      return
+    end
+
+    # Evaluate if not done
+    unless bundle.worthiness_evaluated_at.present?
+      is_worthy = PostWorthinessEvaluator.new(bundle).evaluate!
+      unless is_worthy
+        @xpost.update!(processing_step: :not_worthy)
+        ilog "Not worthy (degraded evaluation)"
+        return
+      end
+    end
+
+    return unless bundle.post_worthy?
+
+    # Already has a post?
+    if bundle.post.present?
+      @xpost.update!(processing_step: :complete, post_id: bundle.post.id, post_generated_at: Time.current)
+      ilog "Post already exists (degraded): Post##{bundle.post.id}"
+      return
+    end
+
+    # Generate with partial content
+    @xpost.update!(processing_step: :generating)
+    post = PostGenerationService.new(bundle).generate!
+
+    if post
+      @xpost.update!(
+        processing_step: :complete,
+        post_id: post.id,
+        post_generated_at: Time.current
+      )
+      ilog "Generated degraded Post##{post.id}: #{post.title.truncate(50)}"
+    else
+      @xpost.update!(processing_step: :not_worthy)
+      ilog "Degraded generation returned nil"
     end
   end
 end

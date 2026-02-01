@@ -107,7 +107,8 @@ class ImageFormatDetectorTest < ActiveSupport::TestCase
     assert_includes ImageFormatDetector::VALID_TYPES, "image/png"
     assert_includes ImageFormatDetector::VALID_TYPES, "image/gif"
     assert_includes ImageFormatDetector::VALID_TYPES, "image/webp"
-    assert_equal 4, ImageFormatDetector::VALID_TYPES.length
+    assert_includes ImageFormatDetector::VALID_TYPES, "image/avif"
+    assert_equal 5, ImageFormatDetector::VALID_TYPES.length
   end
 
   # ─────────────────────────────────────────────────────────
