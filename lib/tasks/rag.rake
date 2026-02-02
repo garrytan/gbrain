@@ -125,6 +125,19 @@ namespace :rag do
         puts "    #{type}: #{count}"
       end
     puts ""
+    puts "  ContentMedia chunks (from extracted_text):"
+    media_chunks = ContentChunk.where.not(content_media_id: nil)
+                    .joins("JOIN content_media ON content_chunks.content_media_id = content_media.id")
+                    .group("content_media.media_type")
+                    .count
+    if media_chunks.any?
+      media_chunks.each do |type, count|
+        puts "    #{type}: #{count}"
+      end
+    else
+      puts "    (none)"
+    end
+    puts ""
 
     # Use direct queries for stats
     needs_chunks = ContentSource
@@ -241,6 +254,20 @@ namespace :rag do
     puts "=== Backfill garrylist_worthy ==="
     puts ""
 
+    # Step 0: Classify unclassified XPosts first
+    unclassified_count = XPost.unclassified.count
+    if unclassified_count > 0
+      puts "Step 0: Classifying #{unclassified_count} unclassified XPosts..."
+      puts "  (This uses LLM and may take a while)"
+      classifier = XPostClassifierService.new(verbose: true)
+      stats = classifier.classify_pending
+      puts "  Classified: #{stats[:worthy]} worthy, #{stats[:not_worthy]} not worthy, #{stats[:unclear]} unclear"
+      puts ""
+    else
+      puts "Step 0: No unclassified XPosts (skipped)"
+      puts ""
+    end
+
     # Step 1: From worthy XPosts
     puts "Step 1: Propagating from worthy XPosts..."
     count = ContentSource.joins(:x_post)
@@ -285,11 +312,11 @@ namespace :rag do
     puts "Press Ctrl+C within 5 seconds to abort..."
     sleep 5
 
-    # Step 1: Delete all chunks
+    # Step 1: Delete all chunks and reset tracking fields
     puts ""
     puts "Step 1: Deleting all chunks..."
     ContentChunk.delete_all
-    ContentSource.update_all(last_embedded_at: nil)
+    ContentSource.update_all(last_embedded_at: nil, content_hash: nil)
     puts "  Done. Chunks: #{ContentChunk.count}"
 
     # Step 2: Rebuild blog posts
@@ -327,6 +354,14 @@ namespace :rag do
       end
       sleep 0.05
     end
+
+    # Step 4: Index ContentMedia extracted_text
+    puts ""
+    puts "Step 4: Indexing ContentMedia text..."
+    indexer = ContentMediaIndexer.new(verbose: true)
+    media_results = indexer.index_all
+    puts "  Processed: #{media_results[:processed]}, Errors: #{media_results[:errors]}"
+    puts "  By type: #{media_results[:by_type]}"
 
     puts "\n"
     puts "=== Complete ==="

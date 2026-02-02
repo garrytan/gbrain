@@ -14,6 +14,9 @@ class ContentMedia < ApplicationRecord
 
   belongs_to :content_source
 
+  # RAG indexing: media with extracted_text can have content chunks
+  has_many :content_chunks, dependent: :destroy
+
   # Deduplication: duplicates point to the original (which has the S3 file)
   belongs_to :duplicate_of, class_name: "ContentMedia", optional: true
   has_many :duplicates, class_name: "ContentMedia", foreign_key: :duplicate_of_id

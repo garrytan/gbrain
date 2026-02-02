@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_02_02_031004) do
+ActiveRecord::Schema[8.1].define(version: 2026_02_02_051037) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -229,12 +229,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_02_031004) do
   create_table "content_chunks", force: :cascade do |t|
     t.integer "chunk_position"
     t.text "chunk_text", null: false
+    t.bigint "content_media_id"
     t.bigint "content_source_id", null: false
     t.datetime "created_at", null: false
     t.datetime "embedded_at"
     t.vector "embedding", limit: 1536
     t.integer "token_count"
     t.datetime "updated_at", null: false
+    t.index ["content_media_id"], name: "index_content_chunks_on_content_media_id"
     t.index ["content_source_id"], name: "index_content_chunks_on_content_source_id"
     t.index ["embedding"], name: "index_content_chunks_on_embedding", opclass: :vector_cosine_ops, using: :hnsw
   end
@@ -944,6 +946,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_02_031004) do
   add_foreign_key "content_bundle_items", "content_bundles"
   add_foreign_key "content_bundle_items", "content_sources"
   add_foreign_key "content_bundles", "content_sources", column: "root_content_source_id"
+  add_foreign_key "content_chunks", "content_media", column: "content_media_id"
   add_foreign_key "content_chunks", "content_sources"
   add_foreign_key "content_media", "content_media", column: "duplicate_of_id"
   add_foreign_key "content_media", "content_media", column: "thumbnail_id"

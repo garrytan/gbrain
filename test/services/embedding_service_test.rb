@@ -8,7 +8,7 @@ class EmbeddingServiceTest < ActiveSupport::TestCase
   end
 
   test "defines model constant" do
-    assert_equal "text-embedding-3-small", EmbeddingService::MODEL
+    assert_equal "text-embedding-3-large", EmbeddingService::MODEL
   end
 
   test "defines dimensions constant" do
