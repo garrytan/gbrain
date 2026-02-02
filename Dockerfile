@@ -14,9 +14,9 @@ FROM docker.io/library/ruby:$RUBY_VERSION-slim AS base
 # Rails app lives here
 WORKDIR /rails
 
-# Install base packages (including PostGIS client for spatial queries, ffmpeg for video transcription, imagemagick for Active Storage variants)
+# Install base packages (including PostGIS client for spatial queries, ffmpeg for video transcription, imagemagick for Active Storage variants, procps for ps command)
 RUN apt-get update -qq && \
-    apt-get install --no-install-recommends -y curl libjemalloc2 libvips postgresql-client libproj-dev proj-bin ffmpeg imagemagick && \
+    apt-get install --no-install-recommends -y curl libjemalloc2 libvips postgresql-client libproj-dev proj-bin ffmpeg imagemagick procps && \
     ln -s /usr/lib/$(uname -m)-linux-gnu/libjemalloc.so.2 /usr/local/lib/libjemalloc.so && \
     rm -rf /var/lib/apt/lists /var/cache/apt/archives
 
