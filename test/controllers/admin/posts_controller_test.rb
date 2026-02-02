@@ -231,6 +231,57 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
   end
 
   # ─────────────────────────────────────────────────────────
+  # generating_failed collection tests
+  # ─────────────────────────────────────────────────────────
+
+  test "generating_failed collection shows only generating and failed posts" do
+    failed_post = Post.create!(
+      title: "Failed Post",
+      status: "draft",
+      visibility: "public",
+      author: @admin,
+      generation_status: "failed"
+    )
+    generating_post = Post.create!(
+      title: "Generating Post",
+      status: "draft",
+      visibility: "public",
+      author: @admin,
+      generation_status: "generating"
+    )
+    step_2_post = Post.create!(
+      title: "Step 2 Post",
+      status: "draft",
+      visibility: "public",
+      author: @admin,
+      generation_status: "step_2_discovery"
+    )
+    generated_post = Post.create!(
+      title: "Generated Post",
+      status: "draft",
+      visibility: "public",
+      author: @admin,
+      generation_status: "generated"
+    )
+
+    get generating_failed_admin_posts_path
+
+    assert_response :success
+    assert_match failed_post.title, response.body
+    assert_match generating_post.title, response.body
+    assert_match step_2_post.title, response.body
+    assert_no_match generated_post.title, response.body
+  end
+
+  test "generating_failed requires admin" do
+    sign_out_and_sign_in_as(users(:verified_user))
+
+    get generating_failed_admin_posts_path
+
+    assert_response :redirect
+  end
+
+  # ─────────────────────────────────────────────────────────
   # Hide/Unhide tests
   # ─────────────────────────────────────────────────────────
 

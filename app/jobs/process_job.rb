@@ -232,21 +232,42 @@ class ProcessJob < ApplicationJob
 
     # Handle already-generated posts (idempotent)
     if bundle.post.present?
-      @xpost.update!(processing_step: :complete, post_id: bundle.post.id, post_generated_at: Time.current)
-      ilog "Post already exists: Post##{bundle.post.id}"
-      return
+      post = bundle.post
+      if post.generation_status_generated? || post.generation_status_edited?
+        # Success states - mark complete
+        @xpost.update!(processing_step: :complete, post_id: post.id, post_generated_at: Time.current)
+        ilog "Post already exists: Post##{post.id}"
+        return
+      elsif post.generation_status_failed?
+        # Failed state - mark XPost as failed too
+        @xpost.update!(processing_step: :failed, processing_error: "Post generation previously failed", post_id: post.id)
+        fail_processing_run!(error: StandardError.new("Post generation previously failed"), final_step: "generation_failed")
+        ilog "Post exists but generation failed: Post##{post.id}", level: :warn
+        return
+      elsif post.generation_status_manual?
+        # Manual posts have user_prompt - continue to generation (don't skip)
+        ilog "Manual post exists, continuing to generation: Post##{post.id}"
+      else
+        # Stale generating/reingesting state - reset status and regenerate into same post
+        ilog "Resetting stale post with generation_status=#{post.generation_status}: Post##{post.id}", level: :warn
+        post.update!(generation_status: :generating)
+      end
     end
 
     @xpost.update!(processing_step: :generating)
     post = PostGenerationService.new(bundle, processing_run: @processing_run).generate!
 
-    if post
+    if post&.generation_status_generated? || post&.generation_status_edited?
       @xpost.update!(
         processing_step: :complete,
         post_id: post.id,
         post_generated_at: Time.current
       )
       ilog "Generated Post##{post.id}: #{post.title.truncate(50)}"
+    elsif post&.generation_status_failed?
+      @xpost.update!(processing_step: :failed, processing_error: "Post generation failed", post_id: post.id)
+      fail_processing_run!(error: StandardError.new("Post generation failed"), final_step: "generation_failed")
+      ilog "Post generation failed: Post##{post.id}", level: :error
     else
       @xpost.update!(processing_step: :not_worthy)
       ilog "Post generation returned nil (likely pre-cutoff date)"
@@ -375,22 +396,33 @@ class ProcessJob < ApplicationJob
 
     # Already has a post?
     if bundle.post.present?
-      @xpost.update!(processing_step: :complete, post_id: bundle.post.id, post_generated_at: Time.current)
-      ilog "Post already exists (degraded): Post##{bundle.post.id}"
-      return
+      post = bundle.post
+      if post.generation_status_generated? || post.generation_status_edited?
+        @xpost.update!(processing_step: :complete, post_id: post.id, post_generated_at: Time.current)
+        ilog "Post already exists (degraded): Post##{post.id}"
+        return
+      elsif post.generation_status_failed?
+        @xpost.update!(processing_step: :failed, processing_error: "Post generation previously failed", post_id: post.id)
+        ilog "Post exists but generation failed (degraded): Post##{post.id}", level: :warn
+        return
+      end
+      # For other states (generating, reingesting, manual), continue to regeneration
     end
 
     # Generate with partial content
     @xpost.update!(processing_step: :generating)
     post = PostGenerationService.new(bundle, processing_run: @processing_run).generate!
 
-    if post
+    if post&.generation_status_generated? || post&.generation_status_edited?
       @xpost.update!(
         processing_step: :complete,
         post_id: post.id,
         post_generated_at: Time.current
       )
       ilog "Generated degraded Post##{post.id}: #{post.title.truncate(50)}"
+    elsif post&.generation_status_failed?
+      @xpost.update!(processing_step: :failed, processing_error: "Post generation failed", post_id: post.id)
+      ilog "Degraded generation failed: Post##{post.id}", level: :error
     else
       @xpost.update!(processing_step: :not_worthy)
       ilog "Degraded generation returned nil"

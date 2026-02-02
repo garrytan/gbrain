@@ -161,6 +161,12 @@
 }
 
 @layer utilities {
+  /* iOS touch fixes - removes 300ms tap delay */
+  button, a, [role="button"], .btn, .action-btn {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+
   .btn-primary {
     background-color: var(--color-bridge);
     color: white;

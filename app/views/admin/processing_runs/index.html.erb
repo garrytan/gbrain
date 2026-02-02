@@ -227,9 +227,12 @@
               <td class="text-muted text-xs">
                 <%= run.started_at&.strftime("%b %d %H:%M:%S") %>
               </td>
-              <td>
+              <td class="flex gap-1">
                 <% if %w[failed timeout].include?(run.status) %>
                   <%= button_to "Retry", retry_admin_processing_run_path(run), method: :post, class: "btn btn-secondary text-xs", data: { turbo_confirm: "Re-queue this job?" } %>
+                <% end %>
+                <% if run.post || run.x_post&.post %>
+                  <%= button_to "Reingest", reingest_admin_processing_run_path(run), method: :post, class: "btn btn-secondary text-xs", data: { turbo_confirm: "Reingest post?" } %>
                 <% end %>
               </td>
             </tr>

@@ -172,6 +172,47 @@ class PostTest < ActiveSupport::TestCase
     assert_not_includes feed_posts, hidden
   end
 
+  # ─────────────────────────────────────────────────────────
+  # Generating/Failed Scope
+  # ─────────────────────────────────────────────────────────
+
+  test "generating_or_failed scope returns posts with active or failed generation statuses" do
+    generating = Post.create!(title: "Generating", author: @author, status: "draft", visibility: "public", generation_status: "generating")
+    failed = Post.create!(title: "Failed", author: @author, status: "draft", visibility: "public", generation_status: "failed")
+    step_1 = Post.create!(title: "Step 1", author: @author, status: "draft", visibility: "public", generation_status: "step_1_urls")
+    step_2 = Post.create!(title: "Step 2", author: @author, status: "draft", visibility: "public", generation_status: "step_2_discovery")
+    step_3 = Post.create!(title: "Step 3", author: @author, status: "draft", visibility: "public", generation_status: "step_3_parallel_io")
+    step_4 = Post.create!(title: "Step 4", author: @author, status: "draft", visibility: "public", generation_status: "step_4_generation")
+    reingesting = Post.create!(title: "Reingesting", author: @author, status: "draft", visibility: "public", generation_status: "reingesting")
+    generated = Post.create!(title: "Generated", author: @author, status: "draft", visibility: "public", generation_status: "generated")
+    edited = Post.create!(title: "Edited", author: @author, status: "draft", visibility: "public", generation_status: "edited")
+    manual = Post.create!(title: "Manual", author: @author, status: "draft", visibility: "public", generation_status: "manual")
+
+    scope_results = Post.generating_or_failed
+
+    assert_includes scope_results, generating
+    assert_includes scope_results, failed
+    assert_includes scope_results, step_1
+    assert_includes scope_results, step_2
+    assert_includes scope_results, step_3
+    assert_includes scope_results, step_4
+    assert_includes scope_results, reingesting
+    refute_includes scope_results, generated
+    refute_includes scope_results, edited
+    refute_includes scope_results, manual
+  end
+
+  test "generating_or_failed scope includes phase_1_research and phase_2_write" do
+    # Test the new reingest step statuses
+    phase_1 = Post.create!(title: "Phase 1", author: @author, status: "draft", visibility: "public", generation_status: "phase_1_research")
+    phase_2 = Post.create!(title: "Phase 2", author: @author, status: "draft", visibility: "public", generation_status: "phase_2_write")
+
+    scope_results = Post.generating_or_failed
+
+    assert_includes scope_results, phase_1
+    assert_includes scope_results, phase_2
+  end
+
   test "removes from RAG when destroyed" do
     post = nil
     slug = nil

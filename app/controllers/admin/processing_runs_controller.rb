@@ -110,4 +110,17 @@ class Admin::ProcessingRunsController < Admin::BaseController
       redirect_to admin_processing_runs_path, alert: "Unknown job type: #{run.job_type}"
     end
   end
+
+  def reingest
+    run = ProcessingRun.find(params[:id])
+    post = run.post || run.x_post&.post
+
+    unless post
+      redirect_back fallback_location: admin_processing_runs_path, alert: "No post associated with this run"
+      return
+    end
+
+    PostReingestJob.perform_later(post.id)
+    redirect_back fallback_location: admin_processing_runs_path, notice: "Reingest queued for Post ##{post.id}"
+  end
 end

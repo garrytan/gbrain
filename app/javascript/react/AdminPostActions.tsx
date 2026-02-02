@@ -37,6 +37,7 @@ function ActionButton({ onClick, loading, loadingText, className, children, conf
       onClick={handleClick}
       disabled={loading}
       className={`${className} ${loading ? 'opacity-75 cursor-wait' : ''}`}
+      style={{ touchAction: 'manipulation', WebkitTapHighlightColor: 'transparent' }}
     >
       {loading ? (
         <span className="flex items-center gap-2">
@@ -101,6 +102,8 @@ function getSuccessMessage(action: string, title: string): string {
       return `"${truncatedTitle}" was hidden`;
     case 'unhide':
       return `"${truncatedTitle}" is now visible`;
+    case 'reingest':
+      return `"${truncatedTitle}" queued for reingest`;
     default:
       return `Action completed`;
   }
@@ -375,6 +378,19 @@ function AdminPostRow({ post, context, csrfToken, onRemove, onUpdate }: AdminPos
               confirm="Republish this post?"
             >
               Republish
+            </ActionButton>
+          )}
+
+          {/* Failed generation - show reingest button */}
+          {currentPost.generation_status === 'failed' && (
+            <ActionButton
+              onClick={() => performAction('reingest', 'POST')}
+              loading={loading === 'reingest'}
+              loadingText="Reingesting..."
+              className={btnWarning}
+              confirm="Reingest this post? This will re-fetch content and regenerate."
+            >
+              Reingest
             </ActionButton>
           )}
         </div>

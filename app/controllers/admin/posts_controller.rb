@@ -22,6 +22,10 @@ class Admin::PostsController < Admin::BaseController
     @posts = Post.rejected.newest_first.includes(:author, :content_bundle)
   end
 
+  def generating_failed
+    @posts = Post.generating_or_failed.newest_first.includes(:author, :content_bundle, :channels)
+  end
+
   def published
     posts = Post.publicly_accessible.newest_first.includes(:author, :channels)
     @page = (params[:page] || 1).to_i

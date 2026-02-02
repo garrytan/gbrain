@@ -183,10 +183,9 @@
             </svg>
             Posts
           <% end %>
-          <% pending_count = Post.pending_review.count %>
           <%= link_to pending_admin_posts_path, class: "nav-item #{action_name == 'pending' ? 'active' : ''}", style: "padding-left: 44px;" do %>
-            <% if pending_count > 0 %>
-              <span style="background: var(--bridge); color: white; padding: 2px 6px; border-radius: 10px; font-size: 11px; margin-right: 6px;"><%= pending_count %></span>
+            <% if @pending_count&.positive? %>
+              <span style="background: var(--bridge); color: white; padding: 2px 6px; border-radius: 10px; font-size: 11px; margin-right: 6px;"><%= @pending_count %></span>
             <% end %>
             Pending Review
           <% end %>
@@ -198,6 +197,12 @@
           <% end %>
           <%= link_to rejected_admin_posts_path, class: "nav-item #{action_name == 'rejected' ? 'active' : ''}", style: "padding-left: 44px;" do %>
             Rejected
+          <% end %>
+          <%= link_to generating_failed_admin_posts_path, class: "nav-item #{action_name == 'generating_failed' ? 'active' : ''}", style: "padding-left: 44px;" do %>
+            <% if @generating_failed_count&.positive? %>
+              <span style="background: var(--sunset, #E65100); color: white; padding: 2px 6px; border-radius: 10px; font-size: 11px; margin-right: 6px;"><%= @generating_failed_count %></span>
+            <% end %>
+            Generating & Failed
           <% end %>
           <%= link_to admin_donation_receipts_path, class: "nav-item #{controller_name == 'donation_receipts' ? 'active' : ''}" do %>
             <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">

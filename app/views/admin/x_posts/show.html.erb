@@ -136,6 +136,9 @@
     <div class="flex gap-2">
       <%= link_to "Back to List", admin_x_posts_path, class: "btn btn-secondary" %>
       <%= button_to "Reprocess", reprocess_admin_x_post_path(@x_post), method: :post, class: "btn btn-primary" %>
+      <% if @x_post.post %>
+        <%= button_to "Reingest", reingest_admin_x_post_path(@x_post), method: :post, class: "btn btn-primary", data: { turbo_confirm: "Reingest post for XPost ##{@x_post.id}?" } %>
+      <% end %>
     </div>
   </div>
 

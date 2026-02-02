@@ -109,6 +109,7 @@ Rails.application.routes.draw do
         get :published
         get :archived
         get :rejected
+        get :generating_failed
         post :sync_garry
       end
     end
@@ -164,6 +165,7 @@ Rails.application.routes.draw do
     resources :processing_runs, only: [:index, :show] do
       member do
         post :retry
+        post :reingest
       end
       collection do
         get :stats
