@@ -10,7 +10,7 @@ module ImageFormatDetector
   class UnknownFormatError < StandardError; end
 
   # MIME types for valid image formats
-  VALID_TYPES = %w[image/jpeg image/png image/gif image/webp].freeze
+  VALID_TYPES = %w[image/jpeg image/png image/gif image/webp image/avif].freeze
 
   # Detect image format from binary data
   # Returns MIME type string or nil if unknown
@@ -40,6 +40,15 @@ module ImageFormatDetector
     if bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46 &&
        bytes[8] == 0x57 && bytes[9] == 0x45 && bytes[10] == 0x42 && bytes[11] == 0x50
       return "image/webp"
+    end
+
+    # AVIF: ftyp box with avif/avis/mif1 brand
+    # Bytes 4-7 are "ftyp", bytes 8-11 are the brand
+    if bytes[4] == 0x66 && bytes[5] == 0x74 && bytes[6] == 0x79 && bytes[7] == 0x70
+      brand = data[8, 4]
+      if brand&.start_with?("avif", "avis", "mif1")
+        return "image/avif"
+      end
     end
 
     nil

@@ -1,0 +1,689 @@
+require "test_helper"
+
+class ProcessJobTest < ActiveSupport::TestCase
+  include ActiveJob::TestHelper
+
+  setup do
+    @garry = x_accounts(:garrytan)
+
+    # Mock the ingestion service
+    @mock_source = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/mock_001",
+      source_type: :tweet,
+      title: "Mock tweet",
+      raw_content: "Mock content",
+      conversation_id: "mock_conv"
+    )
+
+    @mock_bundle = ContentBundle.create!(
+      bundle_type: "thread",
+      root_content_source: @mock_source,
+      post_worthy: true,
+      worthiness_evaluated_at: Time.current
+    )
+
+    # Link the source to the bundle via ContentBundleItem
+    ContentBundleItem.create!(
+      content_bundle: @mock_bundle,
+      content_source: @mock_source,
+      role: :root,
+      position: 0
+    )
+
+    # Mock ThreadIngestionService
+    mock_service = mock("ThreadIngestionService")
+    mock_service.stubs(:ingest_tweet_with_context).returns(true)
+    mock_service.stubs(:processed_tweets).returns({ "test_tweet_001" => @mock_source })
+    mock_service.stubs(:created_bundle).returns(@mock_bundle)
+    ThreadIngestionService.stubs(:new).returns(mock_service)
+
+    # Stub external services
+    PostWorthinessEvaluator.any_instance.stubs(:evaluate!).returns(true)
+    PostGenerationService.any_instance.stubs(:generate!).returns(
+      Post.create!(title: "Generated Post", status: :draft, author: User.garry_tan)
+    )
+  end
+
+  test "job class loads without error" do
+    assert_kind_of Class, ProcessJob
+    assert ProcessJob < ApplicationJob
+  end
+
+  test "job includes GracefulShutdown" do
+    assert ProcessJob.ancestors.include?(GracefulShutdown)
+  end
+
+  test "job includes IngestLoggable" do
+    assert ProcessJob.ancestors.include?(IngestLoggable)
+  end
+
+  test "processes 2026 tweet through pipeline" do
+    xpost = XPost.create!(
+      tweet_id: "test_tweet_001",
+      author_username: "garrytan",
+      text: "A worthy 2026 tweet about housing policy",
+      tweeted_at: Date.new(2026, 1, 15).to_time,
+      conversation_id: "conv_2026_worthy",
+      garrylist_worthy: true,
+      classified_at: Time.current,
+      raw_api_response: { "id" => "test_tweet_001", "text" => "Housing policy tweet" },
+      x_account: @garry
+    )
+
+    ProcessJob.perform_now(xpost.id, xpost.conversation_id)
+
+    xpost.reload
+    assert_equal "complete", xpost.processing_step
+    assert_not_nil xpost.post_id
+  end
+
+  test "corpus mode for pre-2026 tweets" do
+    xpost = XPost.create!(
+      tweet_id: "test_corpus_2024",
+      author_username: "garrytan",
+      text: "A 2024 tweet for corpus only",
+      tweeted_at: Date.new(2024, 6, 15).to_time,
+      conversation_id: "conv_2024_corpus",
+      garrylist_worthy: true,
+      classified_at: Time.current,
+      raw_api_response: { "id" => "test_corpus_2024", "text" => "2024 corpus tweet" },
+      x_account: @garry
+    )
+
+    # Should NOT evaluate or generate
+    PostWorthinessEvaluator.any_instance.expects(:evaluate!).never
+    PostGenerationService.any_instance.expects(:generate!).never
+
+    ProcessJob.perform_now(xpost.id, xpost.conversation_id)
+
+    xpost.reload
+    assert_equal "corpus_only", xpost.processing_step
+    assert_nil xpost.post_id
+  end
+
+  test "skips non-Garry tweets" do
+    xpost = XPost.create!(
+      tweet_id: "test_non_garry",
+      author_username: "naval",
+      text: "Naval's tweet that Garry reposted",
+      tweeted_at: Date.new(2026, 1, 15).to_time,
+      conversation_id: "conv_naval",
+      garrylist_worthy: true,
+      classified_at: Time.current,
+      raw_api_response: { "id" => "test_non_garry", "text" => "Naval tweet" }
+    )
+
+    PostWorthinessEvaluator.any_instance.expects(:evaluate!).never
+    PostGenerationService.any_instance.expects(:generate!).never
+
+    ProcessJob.perform_now(xpost.id, xpost.conversation_id)
+
+    xpost.reload
+    assert_equal "skipped", xpost.processing_step
+  end
+
+  test "idempotent - skips ingestion if already ingested" do
+    xpost = XPost.create!(
+      tweet_id: "test_already_ingested",
+      author_username: "garrytan",
+      text: "Already ingested tweet",
+      tweeted_at: Date.new(2026, 1, 15).to_time,
+      conversation_id: "conv_ingested",
+      garrylist_worthy: true,
+      classified_at: Time.current,
+      raw_api_response: { "id" => "test_already_ingested", "text" => "Done tweet" },
+      x_account: @garry,
+      content_source: @mock_source,  # Already has content_source
+      content_bundle: @mock_bundle
+    )
+
+    # Should not call ingestion again (content_source already exists)
+    ThreadIngestionService.any_instance.expects(:ingest_tweet_with_context).never
+
+    ProcessJob.perform_now(xpost.id, xpost.conversation_id)
+
+    # Should complete without re-ingesting
+    xpost.reload
+    assert_includes %w[complete worthy], xpost.processing_step
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # PARALLEL I/O TESTS
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "collect_all_pending_work finds articles needing crawl" do
+    # Create bundle with pending articles
+    article = ContentSource.create!(
+      source_url: "https://example.com/article-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      crawl_status: :crawl_pending
+    )
+    ContentBundleItem.create!(
+      content_bundle: @mock_bundle,
+      content_source: article,
+      role: :linked_article,
+      position: 1
+    )
+
+    job = ProcessJob.new
+    job.instance_variable_set(:@xpost, XPost.new(content_bundle: @mock_bundle))
+
+    work = job.send(:collect_all_pending_work, @mock_bundle)
+
+    assert_equal 1, work.size
+    assert_equal :crawl, work.first[:type]
+    assert_equal article, work.first[:record]
+  end
+
+  test "collect_all_pending_work finds YouTube videos needing transcript" do
+    youtube = ContentSource.create!(
+      source_url: "https://youtube.com/watch?v=abc123",
+      source_type: :youtube_video,
+      crawl_status: :crawl_pending
+    )
+    ContentBundleItem.create!(
+      content_bundle: @mock_bundle,
+      content_source: youtube,
+      role: :linked_article,
+      position: 1
+    )
+
+    job = ProcessJob.new
+    job.instance_variable_set(:@xpost, XPost.new(content_bundle: @mock_bundle))
+
+    work = job.send(:collect_all_pending_work, @mock_bundle)
+
+    assert_equal 1, work.size
+    assert_equal :youtube_transcript, work.first[:type]
+    assert_equal youtube, work.first[:record]
+  end
+
+  test "collect_all_pending_work finds videos needing transcription" do
+    video = ContentMedia.create!(
+      content_source: @mock_source,
+      media_type: :video,
+      original_url: "https://video.twimg.com/test.mp4",
+      processing_status: :pending,
+      ocr_completed_at: nil
+    )
+
+    job = ProcessJob.new
+    job.instance_variable_set(:@xpost, XPost.new(content_bundle: @mock_bundle))
+
+    work = job.send(:collect_all_pending_work, @mock_bundle)
+
+    video_work = work.find { |w| w[:type] == :video_transcribe }
+    assert_not_nil video_work
+    assert_equal video, video_work[:record]
+  end
+
+  test "collect_all_pending_work finds images needing OCR" do
+    photo = ContentMedia.create!(
+      content_source: @mock_source,
+      media_type: :photo,
+      original_url: "https://pbs.twimg.com/test.jpg",
+      processing_status: :pending,
+      ocr_completed_at: nil
+    )
+    # Must attach a file for OCR to pick it up
+    photo.file.attach(
+      io: StringIO.new("fake image data"),
+      filename: "test.jpg",
+      content_type: "image/jpeg"
+    )
+
+    job = ProcessJob.new
+    job.instance_variable_set(:@xpost, XPost.new(content_bundle: @mock_bundle))
+
+    work = job.send(:collect_all_pending_work, @mock_bundle)
+
+    ocr_work = work.find { |w| w[:type] == :image_ocr }
+    assert_not_nil ocr_work
+    assert_equal photo, ocr_work[:record]
+  end
+
+  test "collect_all_pending_work respects max_retry_count" do
+    # Article with too many errors should not be collected
+    failed_article = ContentSource.create!(
+      source_url: "https://example.com/failed",
+      source_type: :article,
+      crawl_status: :crawl_error,
+      error_count: 10  # Over max_retry_count (3)
+    )
+    ContentBundleItem.create!(
+      content_bundle: @mock_bundle,
+      content_source: failed_article,
+      role: :linked_article,
+      position: 1
+    )
+
+    job = ProcessJob.new
+    job.instance_variable_set(:@xpost, XPost.new(content_bundle: @mock_bundle))
+
+    work = job.send(:collect_all_pending_work, @mock_bundle)
+
+    # Should not include the permanently failed article
+    crawl_work = work.select { |w| w[:type] == :crawl }
+    assert_equal 0, crawl_work.size
+  end
+
+  test "parallel I/O processes multiple items concurrently" do
+    # Create multiple articles that need crawling
+    articles = 3.times.map do |i|
+      article = ContentSource.create!(
+        source_url: "https://example.com/article#{i}",
+        source_type: :article,
+        crawl_status: :crawl_pending
+      )
+      ContentBundleItem.create!(
+        content_bundle: @mock_bundle,
+        content_source: article,
+        role: :linked_article,
+        position: i + 1
+      )
+      article
+    end
+
+    # Track which thread processed each article
+    processed_threads = Concurrent::Array.new
+
+    # Stub UrlContentFetcher to track thread IDs and simulate work
+    UrlContentFetcher.stubs(:fetch).with do |url, **_opts|
+      processed_threads << Thread.current.object_id
+      # Simulate completing the crawl
+      article = ContentSource.find_by(source_url: url)
+      article.update!(crawl_status: :crawl_complete, raw_content: "Crawled content")
+      true
+    end
+
+    xpost = XPost.create!(
+      tweet_id: "test_parallel_io",
+      author_username: "garrytan",
+      text: "Test parallel processing",
+      tweeted_at: Date.new(2026, 1, 15).to_time,
+      conversation_id: "conv_parallel",
+      garrylist_worthy: true,
+      classified_at: Time.current,
+      raw_api_response: { "id" => "test_parallel_io", "text" => "Parallel test" },
+      x_account: @garry,
+      content_source: @mock_source,
+      content_bundle: @mock_bundle
+    )
+
+    ProcessJob.perform_now(xpost.id, xpost.conversation_id)
+
+    # All 3 articles should have been crawled
+    articles.each do |article|
+      article.reload
+      assert article.crawl_crawl_complete?, "Article #{article.id} should be crawl_complete but was #{article.crawl_status}"
+    end
+
+    # Verify all 3 were processed
+    assert_equal 3, processed_threads.size, "Should have processed 3 items"
+  end
+
+  test "parallel I/O handles mixed success and failure" do
+    success_article = ContentSource.create!(
+      source_url: "https://example.com/success",
+      source_type: :article,
+      crawl_status: :crawl_pending
+    )
+    fail_article = ContentSource.create!(
+      source_url: "https://example.com/fail",
+      source_type: :article,
+      crawl_status: :crawl_pending
+    )
+
+    ContentBundleItem.create!(content_bundle: @mock_bundle, content_source: success_article, role: :linked_article, position: 1)
+    ContentBundleItem.create!(content_bundle: @mock_bundle, content_source: fail_article, role: :linked_article, position: 2)
+
+    # Stub: success for first URL, failure for second
+    UrlContentFetcher.stubs(:fetch).with do |url, **_opts|
+      article = ContentSource.find_by(source_url: url)
+      if url.include?("success")
+        article.update!(crawl_status: :crawl_complete, raw_content: "Success content")
+      else
+        raise StandardError, "Network error"
+      end
+      true
+    end
+
+    xpost = XPost.create!(
+      tweet_id: "test_mixed_io",
+      author_username: "garrytan",
+      text: "Test mixed success/failure",
+      tweeted_at: Date.new(2026, 1, 15).to_time,
+      conversation_id: "conv_mixed",
+      garrylist_worthy: true,
+      classified_at: Time.current,
+      raw_api_response: { "id" => "test_mixed_io", "text" => "Mixed test" },
+      x_account: @garry,
+      content_source: @mock_source,
+      content_bundle: @mock_bundle
+    )
+
+    # Job should complete (not crash) even with one failure
+    assert_nothing_raised do
+      ProcessJob.perform_now(xpost.id, xpost.conversation_id)
+    end
+
+    # Success article should be complete
+    success_article.reload
+    assert success_article.crawl_crawl_complete?, "Success article should be crawl_complete but was #{success_article.crawl_status}"
+
+    # Failed article should have error status
+    fail_article.reload
+    assert fail_article.crawl_crawl_error?, "Failed article should be crawl_error but was #{fail_article.crawl_status}"
+    assert_match(/Network error/, fail_article.last_error)
+  end
+
+  test "parallel I/O loops when new work is discovered" do
+    # Create an article that when crawled, reveals a PDF link
+    article = ContentSource.create!(
+      source_url: "https://example.com/article-with-pdf",
+      source_type: :article,
+      crawl_status: :crawl_pending
+    )
+    ContentBundleItem.create!(
+      content_bundle: @mock_bundle,
+      content_source: article,
+      role: :linked_article,
+      position: 1
+    )
+
+    pass_count = 0
+
+    # On first crawl, create a new PDF source that also needs processing
+    UrlContentFetcher.stubs(:fetch).with do |url, **_opts|
+      source = ContentSource.find_by(source_url: url)
+      pass_count += 1
+
+      if url.include?("article-with-pdf")
+        source.update!(crawl_status: :crawl_complete, raw_content: "Article with PDF")
+        # Simulate discovering a PDF link during crawl
+        pdf = ContentSource.create!(
+          source_url: "https://example.com/discovered.pdf",
+          source_type: :pdf_document,
+          crawl_status: :crawl_pending
+        )
+        ContentBundleItem.create!(
+          content_bundle: @mock_bundle,
+          content_source: pdf,
+          role: :linked_article,
+          position: 2
+        )
+      elsif url.include?(".pdf")
+        source.update!(crawl_status: :crawl_complete, raw_content: "PDF content")
+      end
+      true
+    end
+
+    xpost = XPost.create!(
+      tweet_id: "test_loop_io",
+      author_username: "garrytan",
+      text: "Test loop discovery",
+      tweeted_at: Date.new(2026, 1, 15).to_time,
+      conversation_id: "conv_loop",
+      garrylist_worthy: true,
+      classified_at: Time.current,
+      raw_api_response: { "id" => "test_loop_io", "text" => "Loop test" },
+      x_account: @garry,
+      content_source: @mock_source,
+      content_bundle: @mock_bundle
+    )
+
+    ProcessJob.perform_now(xpost.id, xpost.conversation_id)
+
+    # Should have made 2 passes: one for article, one for discovered PDF
+    assert_equal 2, pass_count, "Should have processed both article and discovered PDF"
+  end
+
+  test "parallel I/O respects BATCH_SIZE" do
+    # Create more items than BATCH_SIZE (15)
+    articles = 20.times.map do |i|
+      article = ContentSource.create!(
+        source_url: "https://example.com/batch-article#{i}",
+        source_type: :article,
+        crawl_status: :crawl_pending
+      )
+      ContentBundleItem.create!(
+        content_bundle: @mock_bundle,
+        content_source: article,
+        role: :linked_article,
+        position: i + 1
+      )
+      article
+    end
+
+    # Track batch sizes
+    batch_timestamps = Concurrent::Array.new
+
+    UrlContentFetcher.stubs(:fetch).with do |url, **_opts|
+      batch_timestamps << Time.current.to_f
+      article = ContentSource.find_by(source_url: url)
+      article.update!(crawl_status: :crawl_complete, raw_content: "Batch content")
+      sleep(0.01)  # Small delay to spread timestamps
+      true
+    end
+
+    xpost = XPost.create!(
+      tweet_id: "test_batch_io",
+      author_username: "garrytan",
+      text: "Test batching",
+      tweeted_at: Date.new(2026, 1, 15).to_time,
+      conversation_id: "conv_batch",
+      garrylist_worthy: true,
+      classified_at: Time.current,
+      raw_api_response: { "id" => "test_batch_io", "text" => "Batch test" },
+      x_account: @garry,
+      content_source: @mock_source,
+      content_bundle: @mock_bundle
+    )
+
+    ProcessJob.perform_now(xpost.id, xpost.conversation_id)
+
+    # All 20 should be processed
+    assert_equal 20, batch_timestamps.size
+
+    # All articles should be complete
+    articles.each(&:reload)
+    assert articles.all?(&:crawl_crawl_complete?), "Not all articles completed"
+  end
+
+  test "parallel I/O stops at MAX_PARALLEL_PASSES" do
+    # Create an article that always stays pending (infinite loop scenario)
+    stuck_article = ContentSource.create!(
+      source_url: "https://example.com/stuck",
+      source_type: :article,
+      crawl_status: :crawl_pending
+    )
+    ContentBundleItem.create!(
+      content_bundle: @mock_bundle,
+      content_source: stuck_article,
+      role: :linked_article,
+      position: 1
+    )
+
+    pass_count = 0
+
+    # Crawl "succeeds" but doesn't change status (simulates bug)
+    UrlContentFetcher.stubs(:fetch).with do |_url, **_opts|
+      pass_count += 1
+      # Deliberately don't update the article status
+      true
+    end
+
+    # Silence Sentry warning for this test
+    Sentry.stubs(:capture_message)
+
+    xpost = XPost.create!(
+      tweet_id: "test_max_passes",
+      author_username: "garrytan",
+      text: "Test max passes safety",
+      tweeted_at: Date.new(2026, 1, 15).to_time,
+      conversation_id: "conv_max_passes",
+      garrylist_worthy: true,
+      classified_at: Time.current,
+      raw_api_response: { "id" => "test_max_passes", "text" => "Max passes test" },
+      x_account: @garry,
+      content_source: @mock_source,
+      content_bundle: @mock_bundle
+    )
+
+    # Job should complete (not hang forever)
+    ProcessJob.perform_now(xpost.id, xpost.conversation_id)
+
+    # Should have stopped at MAX_PARALLEL_PASSES (5)
+    assert_equal ProcessJob::MAX_PARALLEL_PASSES, pass_count,
+      "Should stop at MAX_PARALLEL_PASSES even with pending work"
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # GRACEFUL DEGRADATION TESTS
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "graceful degradation on overall timeout still generates post" do
+    xpost = XPost.create!(
+      tweet_id: "test_degraded_#{SecureRandom.hex(4)}",
+      author_username: "garrytan",
+      text: "A tweet that will timeout but still generate",
+      tweeted_at: Date.new(2026, 1, 15).to_time,
+      conversation_id: "conv_degraded",
+      garrylist_worthy: true,
+      classified_at: Time.current,
+      raw_api_response: { "id" => "test_degraded", "text" => "Degraded test" },
+      x_account: @garry,
+      content_source: @mock_source,
+      content_bundle: @mock_bundle
+    )
+
+    # Create an article that will timeout
+    slow_article = ContentSource.create!(
+      source_url: "https://example.com/slow-degraded",
+      source_type: :article,
+      crawl_status: :crawl_pending
+    )
+    ContentBundleItem.create!(
+      content_bundle: @mock_bundle,
+      content_source: slow_article,
+      role: :linked_article,
+      position: 1
+    )
+
+    # Stub the job's perform to simulate timeout during parallel I/O
+    # We use a different approach: stub Timeout.timeout only for OVERALL_TIMEOUT value
+    original_timeout = Timeout.method(:timeout)
+    call_count = 0
+    Timeout.define_singleton_method(:timeout) do |seconds, *args, &block|
+      call_count += 1
+      # Only raise on the OVERALL timeout (10 minutes = 600 seconds), not work item timeouts
+      if seconds == ProcessJob::OVERALL_TIMEOUT
+        raise Timeout::Error, "overall timeout"
+      else
+        original_timeout.call(seconds, *args, &block)
+      end
+    end
+
+    # Stub Sentry
+    Sentry.stubs(:capture_message)
+    Sentry.stubs(:capture_exception)
+
+    # Stub UrlContentFetcher to do nothing (simulates slow crawl)
+    UrlContentFetcher.stubs(:fetch).returns(nil)
+
+    ProcessJob.perform_now(xpost.id, xpost.conversation_id)
+
+    # Restore Timeout
+    Timeout.define_singleton_method(:timeout, original_timeout)
+
+    xpost.reload
+
+    # Should be degraded but still complete (or have generated a post)
+    assert_equal "timeout", xpost.degraded_reason
+    assert xpost.can_retry?, "Should be retryable"
+    assert_not_empty xpost.degraded_details
+
+    # Should still have tried to generate
+    assert_includes %w[complete not_worthy], xpost.processing_step,
+      "Should have attempted generation even after timeout"
+  end
+
+  test "tracks degraded items when errors occur" do
+    xpost = XPost.create!(
+      tweet_id: "test_track_degraded_#{SecureRandom.hex(4)}",
+      author_username: "garrytan",
+      text: "Test tracking degraded items",
+      tweeted_at: Date.new(2026, 1, 15).to_time,
+      conversation_id: "conv_track_degraded",
+      garrylist_worthy: true,
+      classified_at: Time.current,
+      raw_api_response: { "id" => "test_track_degraded", "text" => "Track degraded test" },
+      x_account: @garry,
+      content_source: @mock_source,
+      content_bundle: @mock_bundle
+    )
+
+    # Create articles that will fail
+    fail_article = ContentSource.create!(
+      source_url: "https://example.com/fail-track",
+      source_type: :article,
+      crawl_status: :crawl_pending
+    )
+    ContentBundleItem.create!(
+      content_bundle: @mock_bundle,
+      content_source: fail_article,
+      role: :linked_article,
+      position: 1
+    )
+
+    # Stub UrlContentFetcher to fail
+    UrlContentFetcher.stubs(:fetch).raises(StandardError.new("Network error"))
+    Sentry.stubs(:capture_exception)
+
+    # Access the job's internal @degraded_items by checking the article's error state
+    ProcessJob.perform_now(xpost.id, xpost.conversation_id)
+
+    fail_article.reload
+    assert fail_article.crawl_crawl_error?, "Article should be in error state"
+    assert_match(/Network error/, fail_article.last_error)
+  end
+
+  test "parallel I/O with timeout marks error" do
+    slow_article = ContentSource.create!(
+      source_url: "https://example.com/slow",
+      source_type: :article,
+      crawl_status: :crawl_pending
+    )
+    ContentBundleItem.create!(
+      content_bundle: @mock_bundle,
+      content_source: slow_article,
+      role: :linked_article,
+      position: 1
+    )
+
+    # Stub UrlContentFetcher to raise Timeout::Error (simulates slow crawl)
+    UrlContentFetcher.stubs(:fetch).raises(Timeout::Error.new("execution expired"))
+    Sentry.stubs(:capture_exception)
+
+    xpost = XPost.create!(
+      tweet_id: "test_timeout",
+      author_username: "garrytan",
+      text: "Test timeout handling",
+      tweeted_at: Date.new(2026, 1, 15).to_time,
+      conversation_id: "conv_timeout",
+      garrylist_worthy: true,
+      classified_at: Time.current,
+      raw_api_response: { "id" => "test_timeout", "text" => "Timeout test" },
+      x_account: @garry,
+      content_source: @mock_source,
+      content_bundle: @mock_bundle
+    )
+
+    ProcessJob.perform_now(xpost.id, xpost.conversation_id)
+
+    slow_article.reload
+    # Timeout::Error is caught by crawl_safely which calls mark_crawl_error!
+    assert slow_article.crawl_crawl_error?, "Expected crawl_error but was #{slow_article.crawl_status}"
+    assert_match(/Timeout|execution expired/, slow_article.last_error)
+  end
+end

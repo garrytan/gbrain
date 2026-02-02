@@ -4,6 +4,182 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.14.2.2] - 2026-02-02
+
+### Fixed
+- **Chat prompt operator energy**: Added explicit guidance for action-oriented language
+  - Now reliably uses imperative verbs: "Vote", "Donate", "Join", "Volunteer", "Attend"
+  - Fixes flaky `response_has_operator_energy` eval test (now 3/3 consistent)
+
+---
+
+## [0.14.2.1] - 2026-02-02
+
+### Fixed
+- **EmbeddingService rate limiting**: Improved retry behavior for OpenAI rate limits
+  - Increased MAX_RETRIES_PER_KEY from 3 to 5 for more resilience
+  - Increased BASE_RETRY_DELAY from 2s to 4s for better backoff
+  - Added MAX_RETRY_DELAY cap at 120s (2 minutes)
+  - Parses `Retry-After` header when present to respect API guidance
+  - Louder logging when ALL KEYS EXHAUSTED (critical for debugging RAG failures)
+
+### Added
+- **ProcessingRun telemetry**: Real-time tool call tracking for Phase 1 research
+  - New columns: `current_step_detail` (JSONB), phase timing fields, prompt/response storage
+  - `record_tool_call()` - atomic increment with last tool tracking
+  - `record_tool_error()` - captures errors during agentic execution
+  - Phase timing: `phase_1_started_at/completed_at`, `phase_2_started_at/completed_at`
+  - Full prompt/response storage: `research_prompt`, `research_response`, `generation_prompt`, `generation_response`
+- **ProcessingRun threading**: ProcessingRun now passed through entire pipeline
+  - PostReingestJob → PostRegenerationService → PostGenerationCore → PostResearchService
+  - ProcessJob → PostGenerationService → PostGenerationCore → PostResearchService
+- **queue:doing Phase 1 display**: Shows tool call count and last tool during research
+- **Parallel tool execution**: PostResearchService executes multiple tool calls in parallel
+- **telemetry rake tasks**:
+  - `rake telemetry:backfill` - creates ProcessingRuns from existing Post data
+  - `rake telemetry:verify` - checks migration completeness
+  - `rake telemetry:stats` - shows telemetry statistics
+
+---
+
+## [0.14.2.0] - 2026-02-01
+
+### Changed
+- **Groq Whisper migration**: Switched video transcription from OpenAI to Groq
+  - Model: `whisper-large-v3-turbo` (228x real-time speed)
+  - Cost: $0.04/hour (9x cheaper than OpenAI's $0.36/hour)
+  - Enhanced error handling: 401 (auth), 429 (rate limit), 500+ (server errors)
+  - Explicit HTTP status code logging
+  - Successful API calls logged with timing: `Groq API: 200 OK (2.28s)`
+
+### Added
+- **Groq smoke test**: `API_SMOKE=1 bin/rails test test/smoke/external_apis_test.rb -n /groq/`
+
+---
+
+## [0.14.1.4] - 2026-02-01
+
+### Added
+- **Enhanced error classification**: ProcessingOutcome now distinguishes between:
+  - `client_error` (4xx - permanent failures like 404)
+  - `server_error` (5xx - transient failures like 502, 503)
+  - `auth_error` (401, 403 - credential issues)
+  - Better message-based fallback classification
+
+### Fixed
+- **Processing infrastructure improvements**: Better error handling in parallel I/O and outcome tracking
+
+---
+
+## [0.14.1.1] - 2026-02-01
+
+### Fixed
+- **Infinite OCR loop bug**: ContentMedia without attached files was repeatedly picked up for OCR
+  - Added JOIN on `active_storage_attachments` in `collect_all_pending_work` to only find images with files
+  - `skip()` in MediaTextExtractor now marks items as processed to prevent re-pickup
+
+### Added
+- **Admin XPosts page** (`/admin/x_posts`): New admin page to browse and debug XPost processing
+  - Added to admin nav bar
+  - Resync/Reingest action buttons on index page
+  - Dense processing log display on show page
+- **XPost link on ContentBundle page**: Link to source XPost for debugging
+- **Outcome tracking in ThreadIngestionService**: `with_outcome` wrappers for granular timing of X API, URL fetch, PDF extraction, and media processing
+
+---
+
+## [0.14.1.0] - 2026-02-01
+
+### Changed
+- **Simplified x.rake to two tasks**: `x:ingest` and `x:reingest` replace all the old debug/cron/evaluate tasks
+  - `x:ingest` - Fetch and process tweets (cron behavior or date-range backfill)
+  - `x:reingest` - Re-process existing posts in place (safe, preserves Post IDs and permaslugs)
+  - `x:stats` and `x:test` utility tasks kept
+- **XIngestionJob extended**: Now accepts `since_date`, `until_date`, `skip_fetch` parameters (backwards compatible)
+- **Updated documentation**: CLAUDE.md and MAINTENANCE.md with new pipeline diagrams
+
+### Removed
+- **Deleted reingest.rake**: Dangerous task that destroyed posts (replaced by safe `x:reingest`)
+- **Old x.rake tasks**: `x:debug`, `x:cron`, `x:fetch`, `x:classify`, `x:reclassify`, `x:evaluate_*`, `x:reeval_*`, `x:list`
+- **Backup at lib/tasks/x_old.rake.bak** for reference
+
+---
+
+## [0.14.0.0] - 2026-02-01
+
+### Added
+- **ParallelContentProcessor module**: Shared concern for parallel I/O processing, extracted from ProcessJob:
+  - `run_parallel_io(bundle:, overall_timeout:)` - orchestrates parallel batched processing
+  - `Concurrent::Promises` for parallel execution with DB connection pooling
+  - Per-item 5-minute timeout with real-time ProcessingOutcome tracking
+  - `SYNCHRONOUS_MODE=true` ENV var for debugging (processes items one at a time)
+  - Priority ordering (root content first)
+  - Smart error handling with FirecrawlService error classes (RateLimitError, ClientError, ServerError)
+- **PostReingestJob rewrite**: Full parallel I/O architecture for post reingestion:
+  - Step 1: Process pending URLs from user_prompt
+  - Step 2: Discover missing content (thread items, quotes) via X API
+  - Step 3: Parallel I/O (crawl, OCR, transcribe) using ParallelContentProcessor
+  - Step 4: Regenerate post content
+  - 15-minute overall timeout with graceful degradation
+  - Per-job file logging to `log/parallel_io/post_{id}.log`
+  - ProcessingRun tracking for observability
+- **ContentDiscoveryService**: New service for discovering missing content in bundles (extracted from ContentBundleReingestService)
+- **VerboseLogging file output**: Added `setup_file_logging(path)` and `teardown_file_logging` for per-job log files
+- **FirecrawlService error classes**: `RateLimitError` (with retry_after), `ClientError` (4xx), `ServerError` (5xx) for smart retry logic
+- **ProcessingOutcome status tracking**: New `status` column (running/success/failed) for real-time monitoring
+- **ProcessingRun post association**: Now tracks both XPosts and Posts
+
+### Changed
+- **Renamed revision_instructions to user_prompt**: Database column, model methods, views, and React components updated
+- **Post#reingest! now uses PostReingestJob**: Parallel I/O instead of sequential processing
+- **queue:doing rake task**: Enhanced with comprehensive parallel I/O status display showing work items, timing, and progress
+
+### Removed
+- **ContentBundleReingestService**: Replaced by PostReingestJob + ContentDiscoveryService + ParallelContentProcessor (to be deleted after verification)
+
+---
+
+## [0.13.6.0] - 2026-02-01
+
+### Added
+- **ProcessingRun + ProcessingOutcome tracking tables**: Full observability for ProcessJob executions:
+  - `ProcessingRun`: Tracks each job run with status, duration, work item counts, error details
+  - `ProcessingOutcome`: Tracks individual work items (crawl, youtube_transcript, video_transcribe, image_ocr) with timing, errors, retry info
+  - Error classification: `success`, `api_error`, `timeout`, `code_error`, `rate_limited`
+  - Statistics methods: `all_stats`, `stats_for(operation_type)` with p50/p95 percentiles
+- **Admin UI for processing runs** at `/admin/processing_runs`:
+  - Index page with status filters, 24h stats grid, success rate display
+  - Show page with outcome timeline grouped by operation type
+  - Stats page with per-operation timing and error rate metrics
+- **ProcessJob stress test suite** (`test/jobs/process_job_stress_test.rb`):
+  - 20 concurrent jobs with random delays (50-200ms) and 20% failure rate
+  - Error isolation test: one failure doesn't crash batch
+  - Outcome tracking validation
+
+### Changed
+- **Renamed ProcessTweetJob to ProcessJob**: Class and file renamed for consistency with tracking tables
+- **ProcessJob now records outcomes**: Each work item success/failure recorded to ProcessingOutcome
+- **Kill file renamed**: `.kill.process_tweet` → `.kill.process_job`
+
+---
+
+## [0.13.5.1] - 2026-02-01
+
+### Added
+- **Graceful degradation for ProcessJob**: Jobs that take longer than 10 minutes now degrade gracefully instead of failing completely:
+  - `OVERALL_TIMEOUT = 10.minutes` wraps entire job execution
+  - On timeout, collects what failed/pending (URLs, media) into `degraded_details`
+  - Sets `degraded_reason: "timeout"` and `can_retry: true` for admin visibility
+  - Still attempts post generation with whatever content was gathered
+  - New XPost columns: `degraded_reason`, `degraded_details` (jsonb), `can_retry` (boolean)
+
+### Fixed
+- **ProcessJob tests**: Fixed timeout test to stub UrlContentFetcher instead of globally stubbing Timeout
+- **Test fixture setup**: Added missing ContentBundleItem linking mock_source to mock_bundle
+- **ImageFormatDetector test**: Updated VALID_TYPES count to include AVIF (5 formats)
+
+---
+
 ## [0.13.5.0] - 2026-02-01
 
 ### Added

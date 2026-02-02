@@ -3,10 +3,13 @@ import { createRoot } from 'react-dom/client';
 
 type PostStatus = 'draft' | 'published' | 'archived' | 'rejected' | 'hidden';
 
+type GenerationStatus = 'pending' | 'generating' | 'generated' | 'failed' | 'reingesting' | 'step_1_urls' | 'step_2_discovery' | 'step_3_parallel_io' | 'step_4_generation' | 'phase_1_research' | 'phase_2_write' | null;
+
 interface Post {
   id: number;
   title: string;
   status: PostStatus;
+  generation_status?: GenerationStatus;
   tldr?: string;
   published_at?: string;
   channels: { id: number; name: string }[];
@@ -54,6 +57,32 @@ function Spinner() {
       <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
     </svg>
   );
+}
+
+// Get human-readable label for generation status
+function getGenerationLabel(status: GenerationStatus): string {
+  switch (status) {
+    case 'reingesting':
+      return '🔄 Reingesting...';
+    case 'step_1_urls':
+      return '🔄 Step 1/4: URLs';
+    case 'step_2_discovery':
+      return '🔄 Step 2/4: Discovery';
+    case 'step_3_parallel_io':
+      return '🔄 Step 3/4: I/O';
+    case 'step_4_generation':
+      return '🔄 Step 4/4: Generate';
+    case 'phase_1_research':
+      return '🔄 Research (LLM)';
+    case 'phase_2_write':
+      return '🔄 Writing (LLM)';
+    case 'generating':
+      return '🔄 Generating...';
+    case 'failed':
+      return '❌ Failed';
+    default:
+      return status || '';
+  }
 }
 
 // Get success message for an action
@@ -212,20 +241,35 @@ function AdminPostRow({ post, context, csrfToken, onRemove, onUpdate }: AdminPos
         {currentPost.published_at ? new Date(currentPost.published_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '-'}
       </td>
       <td className="px-3 py-2.5 border-b border-fog">
-        {currentPost.status === 'hidden' && (
-          <span className="inline-block px-2 py-0.5 text-xs font-medium bg-orange-100 text-orange-700 rounded">Hidden</span>
-        )}
-        {currentPost.status === 'published' && (
-          <span className="inline-block px-2 py-0.5 text-xs font-medium bg-emerald-100 text-emerald-700 rounded">Published</span>
-        )}
-        {currentPost.status === 'draft' && (
-          <span className="inline-block px-2 py-0.5 text-xs font-medium bg-amber-100 text-amber-700 rounded">Draft</span>
-        )}
-        {currentPost.status === 'rejected' && (
-          <span className="inline-block px-2 py-0.5 text-xs font-medium bg-red-100 text-red-700 rounded">Rejected</span>
-        )}
-        {currentPost.status === 'archived' && (
-          <span className="inline-block px-2 py-0.5 text-xs font-medium bg-gray-100 text-gray-700 rounded">Archived</span>
+        {/* Show generation status when actively processing */}
+        {currentPost.generation_status && !['generated', 'pending', null].includes(currentPost.generation_status) ? (
+          <div className="flex flex-col gap-1">
+            <span className="inline-block px-2 py-0.5 text-xs font-medium bg-blue-100 text-blue-700 rounded animate-pulse">
+              {getGenerationLabel(currentPost.generation_status)}
+            </span>
+            <span className="text-xs text-hills">{currentPost.status}</span>
+          </div>
+        ) : (
+          <>
+            {currentPost.status === 'hidden' && (
+              <span className="inline-block px-2 py-0.5 text-xs font-medium bg-orange-100 text-orange-700 rounded">Hidden</span>
+            )}
+            {currentPost.status === 'published' && (
+              <span className="inline-block px-2 py-0.5 text-xs font-medium bg-emerald-100 text-emerald-700 rounded">Published</span>
+            )}
+            {currentPost.status === 'draft' && (
+              <span className="inline-block px-2 py-0.5 text-xs font-medium bg-amber-100 text-amber-700 rounded">Draft</span>
+            )}
+            {currentPost.status === 'rejected' && (
+              <span className="inline-block px-2 py-0.5 text-xs font-medium bg-red-100 text-red-700 rounded">Rejected</span>
+            )}
+            {currentPost.status === 'archived' && (
+              <span className="inline-block px-2 py-0.5 text-xs font-medium bg-gray-100 text-gray-700 rounded">Archived</span>
+            )}
+            {currentPost.generation_status === 'failed' && (
+              <span className="inline-block px-2 py-0.5 text-xs font-medium bg-red-100 text-red-700 rounded ml-1">Gen Failed</span>
+            )}
+          </>
         )}
       </td>
       <td className="px-3 py-2.5 border-b border-fog text-right">

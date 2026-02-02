@@ -1,4 +1,4 @@
-name: revision_instructions_complete_research
+name: user_prompt_complete_research
 description: |
   Tests that revision instructions do NOT prevent the research phase from completing.
 
@@ -15,7 +15,7 @@ bundle_id: 1069
 fixture_name: bundle_1069
 
 # Simple revision instruction that shouldn't break research
-revision_instructions: |
+user_prompt: |
   Make the tone more measured and less emphatic.
   Avoid using exclamation points.
 

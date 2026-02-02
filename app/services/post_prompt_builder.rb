@@ -1,11 +1,11 @@
 class PostPromptBuilder
   TWEET_TRUNCATION_THRESHOLD = 280 # Twitter embeds truncate around this length
 
-  def initialize(bundle, research: nil, outline: nil, revision_instructions: nil, associated_bundles: [])
+  def initialize(bundle, research: nil, outline: nil, user_prompt: nil, associated_bundles: [])
     @bundle = bundle
     @research = research || {}
     @outline = outline
-    @revision_instructions = revision_instructions
+    @user_prompt = user_prompt
     @associated_bundles = associated_bundles || []
     @source_stats = nil
   end
@@ -351,7 +351,7 @@ class PostPromptBuilder
       - **confidence_reason**: Brief explanation of your confidence rating.
 
       Use the create_post tool to return your post.
-      #{format_revision_instructions}
+      #{format_user_prompt}
     PROMPT
   end
 
@@ -361,8 +361,8 @@ class PostPromptBuilder
     end.join("\n")
   end
 
-  def format_revision_instructions
-    return "" if @revision_instructions.blank?
+  def format_user_prompt
+    return "" if @user_prompt.blank?
 
     <<~PROMPT
 
@@ -370,7 +370,7 @@ class PostPromptBuilder
       ## REVISION INSTRUCTIONS (CONTENT OVERRIDES)
       ═══════════════════════════════════════════════════════════════════════════
 
-      #{@revision_instructions}
+      #{@user_prompt}
 
       These instructions override CONTENT and FACTUAL guidance only. They do NOT change the task itself.
       You MUST still call the create_post tool and return valid JSON with all required fields.

@@ -1790,3 +1790,227 @@ class ThreadIngestionServiceGarryslistUrlTest < ActiveSupport::TestCase
     assert_equal initial_bundle_count, ContentBundle.count, "Should NOT create bundle when garryslist.org link is present"
   end
 end
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# PROCESSING OUTCOME TRACKING TESTS
+# Tests for with_outcome tracking to ProcessingRun.outcomes
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class ThreadIngestionServiceOutcomeTrackingTest < ActiveSupport::TestCase
+  setup do
+    @x_account = x_accounts(:garrytan)
+
+    # Create an XPost for testing
+    @xpost = XPost.create!(
+      tweet_id: "test_outcome_#{SecureRandom.hex(4)}",
+      x_account: @x_account,
+      tweeted_at: 1.hour.ago,
+      author_username: "garrytan",
+      text: "Test tweet content",
+      classification_category: "worthy",
+      raw_api_response: { "id" => "12345", "text" => "Test tweet content" }
+    )
+
+    # Create a processing run to track outcomes
+    @processing_run = ProcessingRun.create!(
+      job_id: "test_job_#{SecureRandom.hex(8)}",
+      job_type: "ProcessJob",
+      status: "running",
+      started_at: Time.current,
+      x_post: @xpost
+    )
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # with_outcome wrapper tests
+  # ─────────────────────────────────────────────────────────────────────────────
+
+  test "with_outcome creates outcome on success" do
+    service = ThreadIngestionService.new(@x_account, processing_run: @processing_run)
+
+    # Call a method that uses with_outcome internally
+    result = service.send(:with_outcome, "test_operation", service_name: "test_service", target_url: "https://example.com") do
+      "success_result"
+    end
+
+    assert_equal "success_result", result
+
+    outcome = @processing_run.outcomes.find_by(operation_type: "test_operation")
+    assert_not_nil outcome
+    assert_equal "success", outcome.status
+    assert_equal "test_service", outcome.service_name
+    assert_equal "https://example.com", outcome.target_url
+    assert outcome.duration_ms >= 0  # May be 0 for instant operations
+  end
+
+  test "with_outcome creates outcome on failure and re-raises" do
+    service = ThreadIngestionService.new(@x_account, processing_run: @processing_run)
+
+    error = assert_raises(RuntimeError) do
+      service.send(:with_outcome, "failing_operation", service_name: "error_service") do
+        raise "Test error"
+      end
+    end
+
+    assert_equal "Test error", error.message
+
+    outcome = @processing_run.outcomes.find_by(operation_type: "failing_operation")
+    assert_not_nil outcome
+    assert_equal "failed", outcome.status
+    assert_equal "api_error", outcome.outcome
+    assert_equal "RuntimeError", outcome.error_class
+    assert_equal "Test error", outcome.error_message
+  end
+
+  test "with_outcome skips tracking when no processing_run" do
+    service = ThreadIngestionService.new(@x_account)  # No processing_run
+
+    # Should still work, just no tracking
+    result = service.send(:with_outcome, "untracked_op", service_name: "test") do
+      "result"
+    end
+
+    assert_equal "result", result
+    assert_equal 0, ProcessingOutcome.where(operation_type: "untracked_op").count
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # X API fetch_thread tracking
+  # ─────────────────────────────────────────────────────────────────────────────
+
+  test "fetch_thread creates x_api_fetch_thread outcome" do
+    service = ThreadIngestionService.new(@x_account, processing_run: @processing_run)
+
+    # Mock X API to return empty thread
+    service.x_api_service.stubs(:fetch_thread).returns([])
+
+    service.send(:fetch_thread, "conv123", "author456")
+
+    outcome = @processing_run.outcomes.find_by(operation_type: "x_api_fetch_thread")
+    assert_not_nil outcome, "Should create outcome for X API fetch_thread call"
+    assert_equal "x_api", outcome.service_name
+    assert_equal "conversation:conv123", outcome.target_url
+    assert_equal "success", outcome.status
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # URL crawling tracking
+  # NOTE: Full crawl_url integration tests are complex due to many internal calls.
+  # These tests verify the with_outcome wrapper works correctly.
+  # ─────────────────────────────────────────────────────────────────────────────
+
+  test "url_fetch outcome is tracked when crawl succeeds" do
+    # Test that with_outcome creates url_fetch outcomes when URL fetching works
+    service = ThreadIngestionService.new(@x_account, processing_run: @processing_run)
+
+    # Directly call with_outcome to verify it creates outcomes
+    result = service.send(:with_outcome, "url_fetch", service_name: "firecrawl", target_url: "https://example.com/test") do
+      "fetch_result"
+    end
+
+    assert_equal "fetch_result", result
+    outcome = @processing_run.outcomes.find_by(operation_type: "url_fetch")
+    assert_not_nil outcome, "Should create outcome for URL fetch"
+    assert_equal "firecrawl", outcome.service_name
+    assert_equal "https://example.com/test", outcome.target_url
+    assert_equal "success", outcome.status
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # PDF extraction tracking
+  # ─────────────────────────────────────────────────────────────────────────────
+
+  test "process_pdf_url creates pdf_extraction outcome" do
+    service = ThreadIngestionService.new(@x_account, processing_run: @processing_run)
+
+    unique_id = SecureRandom.hex(4)
+    pdf_url = "https://example.com/document-#{unique_id}.pdf"
+
+    tweet_source = ContentSource.create!(
+      source_url: "https://x.com/test/status/pdf_outcome_#{unique_id}",
+      source_type: :tweet,
+      raw_content: "Check this PDF"
+    )
+
+    # Stub PDF services
+    PdfExtractionService.any_instance.stubs(:extract!).returns(true)
+    PdfHostingService.any_instance.stubs(:host!).returns(true)
+
+    service.send(:process_pdf_url, pdf_url, tweet_source)
+
+    outcome = @processing_run.outcomes.find_by(operation_type: "pdf_extraction")
+    assert_not_nil outcome, "Should create outcome for PDF extraction"
+    assert_equal "mistral_ocr", outcome.service_name
+    assert_includes outcome.target_url, "document-#{unique_id}.pdf"
+    assert_equal "success", outcome.status
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # Media processing tracking
+  # ─────────────────────────────────────────────────────────────────────────────
+
+  test "process_media creates tweet_media_processing outcome" do
+    service = ThreadIngestionService.new(@x_account, processing_run: @processing_run)
+
+    unique_id = SecureRandom.hex(4)
+    tweet_source = ContentSource.create!(
+      source_url: "https://x.com/test/status/media_outcome_#{unique_id}",
+      source_type: :tweet,
+      raw_content: "Tweet with image"
+    )
+
+    tweet_data = {
+      "id" => "media_#{unique_id}",
+      "_media_includes" => [
+        { "media_key" => "photo_123", "type" => "photo", "url" => "https://pbs.twimg.com/media/test.jpg" }
+      ]
+    }
+
+    ContentMediaProcessor.stubs(:process).returns(true)
+
+    service.send(:process_media, tweet_data, tweet_source)
+
+    outcome = @processing_run.outcomes.find_by(operation_type: "tweet_media_processing")
+    assert_not_nil outcome, "Should create outcome for tweet media processing"
+    assert_equal "content_media_processor", outcome.service_name
+    assert_equal "success", outcome.status
+  end
+
+  test "process_media skips tracking when no media_includes" do
+    service = ThreadIngestionService.new(@x_account, processing_run: @processing_run)
+
+    tweet_source = ContentSource.create!(
+      source_url: "https://x.com/test/status/no_media_test",
+      source_type: :tweet,
+      raw_content: "Tweet without media"
+    )
+
+    tweet_data = { "id" => "no_media_123" }  # No _media_includes
+
+    service.send(:process_media, tweet_data, tweet_source)
+
+    # No outcome should be created for skipped processing
+    assert_equal 0, @processing_run.outcomes.where(operation_type: "tweet_media_processing").count
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # Crawl URL media processing tracking
+  # ─────────────────────────────────────────────────────────────────────────────
+
+  test "media_processing outcome is tracked when processing succeeds" do
+    # Test that with_outcome creates media_processing outcomes
+    service = ThreadIngestionService.new(@x_account, processing_run: @processing_run)
+
+    # Directly call with_outcome to verify it creates outcomes
+    result = service.send(:with_outcome, "media_processing", service_name: "content_media_processor", target_url: "https://example.com/article") do
+      "media_result"
+    end
+
+    assert_equal "media_result", result
+    outcome = @processing_run.outcomes.find_by(operation_type: "media_processing")
+    assert_not_nil outcome, "Should create outcome for media processing"
+    assert_equal "content_media_processor", outcome.service_name
+    assert_equal "https://example.com/article", outcome.target_url
+    assert_equal "success", outcome.status
+  end
+end

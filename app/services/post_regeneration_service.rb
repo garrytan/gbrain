@@ -1,17 +1,19 @@
 class PostRegenerationService
   include PostGenerationCore
 
-  def initialize(post, llm: nil)
+  def initialize(post, llm: nil, processing_run: nil)
     @post = post
     @bundle = post.content_bundle
+    @original_status = post.status  # Preserve to restore after regeneration
     @llm = llm || LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_OPUS))
+    @processing_run = processing_run
   end
 
   def regenerate!
     raise "Cannot regenerate posts without content bundle" unless @bundle.present?
 
-    # Mark as generating
-    @post.update!(generation_status: :generating, status: :draft)
+    # Mark as generating (preserve original status to restore later)
+    @post.update!(generation_status: :generating)
 
     begin
       # Process any URLs found in revision instructions
@@ -20,7 +22,7 @@ class PostRegenerationService
       # Run the 2-phase pipeline
       result = run_generation_pipeline
 
-      # Update post with regenerated content
+      # Update post with regenerated content (restore original status)
       @post.update!(
         title: result[:structured][:title],
         subtitle: result[:structured][:subtitle],
@@ -30,6 +32,7 @@ class PostRegenerationService
         generation_prompt: result[:generation_prompt],
         generation_response: result[:raw_response],
         generation_status: :generated,
+        status: @original_status,
         generated_at: Time.current,
         async_job_type: nil,
         async_job_started_at: nil

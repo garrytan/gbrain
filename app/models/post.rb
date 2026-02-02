@@ -12,6 +12,7 @@ class Post < ApplicationRecord
   has_many :permaslugs, dependent: :destroy
   has_many :post_bundle_associations, dependent: :destroy
   has_many :associated_bundles, through: :post_bundle_associations, source: :content_bundle
+  has_many :processing_runs, dependent: :nullify
   has_one :primary_permaslug, -> { where(primary: true) }, class_name: "Permaslug"
   has_rich_text :content
   has_one_attached :featured_image do |attachable|
@@ -58,13 +59,13 @@ class Post < ApplicationRecord
 
   VISIBILITIES = %w[public members_only].freeze
   STATUSES = %w[draft published archived rejected hidden].freeze
-  GENERATION_STATUSES = %w[manual generating reingesting generated edited failed].freeze
+  GENERATION_STATUSES = %w[manual generating reingesting step_1_urls step_2_discovery step_3_parallel_io step_4_generation generated edited failed].freeze
 
   validates :title, presence: true
   validates :visibility, inclusion: { in: VISIBILITIES }
   validates :status, inclusion: { in: STATUSES }
   validates :generation_status, inclusion: { in: GENERATION_STATUSES }
-  validates :featured_image, content_type: %w[image/png image/jpeg image/gif image/webp]
+  validates :featured_image, content_type: %w[image/png image/jpeg image/gif image/webp image/avif]
 
   scope :published, -> { where(status: "published") }
   scope :drafts, -> { where(status: "draft") }
@@ -262,10 +263,11 @@ class Post < ApplicationRecord
 
   # Full reingest: re-fetch source content + regenerate
   # Preserves Post ID and permaslugs
-  # Returns hash with :success, :post, :bundle, :error
+  # Uses PostReingestJob for parallel I/O processing
   def reingest!(verbose: false)
     raise "Cannot reingest posts without content bundle" unless content_bundle.present?
-    ContentBundleReingestService.new(self, verbose: verbose).reingest!
+    PostReingestJob.perform_now(id)
+    reload
   end
 
   # Can this post be regenerated/reingested?
@@ -294,22 +296,22 @@ class Post < ApplicationRecord
   end
 
   # ─────────────────────────────────────────────────────────
-  # Revision Instructions & Content Additions
+  # User Prompt & Content Additions
   # ─────────────────────────────────────────────────────────
 
-  # revision_instructions is stored as plain text (single string)
-  def has_revision_instructions?
-    revision_instructions.present?
+  # user_prompt is stored as plain text (single string)
+  def has_user_prompt?
+    user_prompt.present?
   end
 
-  def formatted_revision_instructions
-    revision_instructions
+  def formatted_user_prompt
+    user_prompt
   end
 
   # Extract URLs from revision instructions text
   def extract_urls_from_instructions
-    return [] unless revision_instructions.present?
-    revision_instructions.scan(/https?:\/\/\S+/)
+    return [] unless user_prompt.present?
+    user_prompt.scan(/https?:\/\/\S+/)
   end
 
   def all_bundles

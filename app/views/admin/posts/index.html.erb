@@ -107,7 +107,7 @@
       id="admin-posts-table"
       data-react-component="AdminPostTable"
       data-context="all"
-      data-posts="<%= @posts.map { |p| { id: p.id, title: p.title, status: p.status, tldr: p.tldr, published_at: (p.display_date || p.published_at)&.iso8601, channels: p.channels.map { |c| { id: c.id, name: c.name } }, edit_url: edit_admin_post_path(p), view_url: post_path(p) } }.to_json %>"
+      data-posts="<%= @posts.map { |p| { id: p.id, title: p.title, status: p.status, generation_status: p.generation_status, tldr: p.tldr, published_at: (p.display_date || p.published_at)&.iso8601, channels: p.channels.map { |c| { id: c.id, name: c.name } }, edit_url: edit_admin_post_path(p), view_url: post_path(p) } }.to_json %>"
     ></div>
   </div>
 

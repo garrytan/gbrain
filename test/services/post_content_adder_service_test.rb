@@ -11,8 +11,8 @@ class PostContentAdderServiceTest < ActiveSupport::TestCase
   # URL extraction
   # ─────────────────────────────────────────────────────────
 
-  test "processes URLs from revision_instructions" do
-    @post.update!(revision_instructions: "Check out https://x.com/garrytan/status/999999999")
+  test "processes URLs from user_prompt" do
+    @post.update!(user_prompt: "Check out https://x.com/garrytan/status/999999999")
 
     # Stub the API to avoid external calls
     XApiService.any_instance.stubs(:fetch_tweet).returns(nil)
@@ -21,15 +21,15 @@ class PostContentAdderServiceTest < ActiveSupport::TestCase
     assert_nothing_raised { @service.process_pending! }
   end
 
-  test "handles empty revision_instructions" do
-    @post.update!(revision_instructions: nil)
+  test "handles empty user_prompt" do
+    @post.update!(user_prompt: nil)
 
     # Should be no-op
     assert_nothing_raised { @service.process_pending! }
   end
 
-  test "handles revision_instructions with no URLs" do
-    @post.update!(revision_instructions: "Just some text with no URLs")
+  test "handles user_prompt with no URLs" do
+    @post.update!(user_prompt: "Just some text with no URLs")
 
     # Should be no-op
     assert_nothing_raised { @service.process_pending! }
@@ -56,7 +56,7 @@ class PostContentAdderServiceTest < ActiveSupport::TestCase
     post.update!(content_bundle: content_bundles(:thread_bundle))
     service = PostContentAdderService.new(post)
 
-    post.update!(revision_instructions: "Check https://x.com/garrytan/status/123456789")
+    post.update!(user_prompt: "Check https://x.com/garrytan/status/123456789")
 
     # Mock the API - shouldn't be called since source exists
     XApiService.any_instance.expects(:fetch_tweet).never
@@ -68,7 +68,7 @@ class PostContentAdderServiceTest < ActiveSupport::TestCase
   end
 
   test "ingests new tweet when source does not exist" do
-    @post.update!(revision_instructions: "Check https://x.com/newuser/status/999888777666")
+    @post.update!(user_prompt: "Check https://x.com/newuser/status/999888777666")
 
     # Stub to return nil (tweet not found) for simplicity
     XApiService.any_instance.stubs(:fetch_tweet).returns(nil)
@@ -78,7 +78,7 @@ class PostContentAdderServiceTest < ActiveSupport::TestCase
   end
 
   test "handles tweet fetch failure gracefully" do
-    @post.update!(revision_instructions: "Check https://x.com/user/status/555666777")
+    @post.update!(user_prompt: "Check https://x.com/user/status/555666777")
 
     XApiService.any_instance.stubs(:fetch_tweet).returns(nil)
 
@@ -91,7 +91,7 @@ class PostContentAdderServiceTest < ActiveSupport::TestCase
     XAccount.stubs(:find_by).returns(nil)
     XAccount.stubs(:first).returns(nil)
 
-    @post.update!(revision_instructions: "Check https://x.com/user/status/999111222")
+    @post.update!(user_prompt: "Check https://x.com/user/status/999111222")
 
     # Should not raise, should log warning
     assert_nothing_raised { @service.process_pending! }
@@ -104,7 +104,7 @@ class PostContentAdderServiceTest < ActiveSupport::TestCase
   test "adds existing article source to bundle" do
     existing_source = content_sources(:growsf_article)
 
-    @post.update!(revision_instructions: "See #{existing_source.source_url}")
+    @post.update!(user_prompt: "See #{existing_source.source_url}")
 
     # Shouldn't call Firecrawl since source exists
     FirecrawlService.expects(:scrape).never
@@ -119,7 +119,7 @@ class PostContentAdderServiceTest < ActiveSupport::TestCase
 
   test "crawls new article URL via Firecrawl" do
     new_url = "https://example.com/brand-new-article-#{SecureRandom.hex(8)}"
-    @post.update!(revision_instructions: "Read #{new_url}")
+    @post.update!(user_prompt: "Read #{new_url}")
 
     FirecrawlService.stubs(:scrape).returns({
       title: "Test Article",
@@ -140,7 +140,7 @@ class PostContentAdderServiceTest < ActiveSupport::TestCase
   end
 
   test "handles Firecrawl error gracefully" do
-    @post.update!(revision_instructions: "Read https://example.com/error-article")
+    @post.update!(user_prompt: "Read https://example.com/error-article")
 
     FirecrawlService.stubs(:scrape).raises(FirecrawlService::Error.new("API error"))
 
@@ -150,7 +150,7 @@ class PostContentAdderServiceTest < ActiveSupport::TestCase
 
   test "handles duplicate article via RecordNotUnique" do
     new_url = "https://example.com/race-condition-article-#{SecureRandom.hex(4)}"
-    @post.update!(revision_instructions: "Read #{new_url}")
+    @post.update!(user_prompt: "Read #{new_url}")
 
     # Create the source first to simulate race condition
     ContentSource.create!(
@@ -179,7 +179,7 @@ class PostContentAdderServiceTest < ActiveSupport::TestCase
     @post.stubs(:is_internal_url?).returns(true)
 
     url = "https://garryslist.org/posts/#{linked_post.slug}"
-    @post.update!(revision_instructions: "Related: #{url}")
+    @post.update!(user_prompt: "Related: #{url}")
 
     @service.process_pending!
 
@@ -189,7 +189,7 @@ class PostContentAdderServiceTest < ActiveSupport::TestCase
 
   test "skips self-linking" do
     url = "https://garryslist.org/posts/#{@post.slug}"
-    @post.update!(revision_instructions: "Self reference: #{url}")
+    @post.update!(user_prompt: "Self reference: #{url}")
 
     @post.stubs(:is_internal_url?).returns(true)
 
@@ -221,7 +221,7 @@ class PostContentAdderServiceTest < ActiveSupport::TestCase
   end
 
   test "downloads media URL" do
-    @post.update!(revision_instructions: "Image: https://example.com/photo.jpg")
+    @post.update!(user_prompt: "Image: https://example.com/photo.jpg")
 
     ContentMediaProcessor.expects(:download_and_attach).once
 
@@ -229,7 +229,7 @@ class PostContentAdderServiceTest < ActiveSupport::TestCase
   end
 
   test "handles media download error gracefully" do
-    @post.update!(revision_instructions: "Image: https://example.com/broken.jpg")
+    @post.update!(user_prompt: "Image: https://example.com/broken.jpg")
 
     ContentMediaProcessor.stubs(:download_and_attach).raises(StandardError.new("Download failed"))
 

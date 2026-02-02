@@ -1,0 +1,261 @@
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Fraunces:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600&display=swap');
+
+  .admin-panel {
+    --bridge: #B04A32;
+    --bridge-dark: #8A3A28;
+    --fog: #E2DFDA;
+    --fog-dark: #C9C5C0;
+    --water: #9E9A94;
+    --earth-dark: #2F2C27;
+    --earth-mid: #4A4840;
+    --hills: #7A7570;
+    background: var(--fog);
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--earth-mid);
+  }
+  .admin-panel h1, .admin-panel h2, .admin-panel h3 {
+    font-family: 'Fraunces', Georgia, serif;
+    color: var(--earth-dark);
+  }
+  .admin-panel .card {
+    background: white;
+    border: 1px solid var(--fog-dark);
+    border-radius: 6px;
+    overflow: hidden;
+  }
+  .admin-panel .text-primary { color: var(--earth-dark); }
+  .admin-panel .text-muted { color: var(--hills); }
+  .admin-panel .text-light { color: var(--water); }
+  .admin-panel .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 500;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .admin-panel .btn-secondary { background: var(--fog); color: var(--earth-mid); border-color: var(--fog-dark); }
+  .admin-panel .btn-secondary:hover { background: var(--fog-dark); }
+  .admin-panel .badge {
+    display: inline-block;
+    padding: 3px 8px;
+    font-size: 11px;
+    font-weight: 500;
+    border-radius: 3px;
+  }
+  .admin-panel .badge-success { background: #E8F5E9; color: #2E7D32; }
+  .admin-panel .badge-warning { background: #FFF3E0; color: #E65100; }
+  .admin-panel .badge-danger { background: #FFEBEE; color: #C62828; }
+  .admin-panel .badge-info { background: #E3F2FD; color: #1565C0; }
+  .admin-panel .badge-purple { background: #F3E5F5; color: #7B1FA2; }
+  .admin-panel .badge-neutral { background: var(--fog); color: var(--earth-mid); }
+  .admin-panel table { width: 100%; border-collapse: collapse; }
+  .admin-panel th {
+    padding: 8px 12px;
+    text-align: left;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--hills);
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    background: var(--fog);
+    border-bottom: 1px solid var(--fog-dark);
+  }
+  .admin-panel td {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--fog);
+  }
+  .admin-panel tr:last-child td { border-bottom: none; }
+  .admin-panel a.link { color: var(--bridge); }
+  .admin-panel a.link:hover { color: var(--bridge-dark); }
+  .admin-panel select {
+    padding: 6px 10px;
+    font-size: 12px;
+    border: 1px solid var(--fog-dark);
+    border-radius: 4px;
+    background: white;
+  }
+  .admin-panel .stats-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 16px;
+    margin-bottom: 20px;
+  }
+  .admin-panel .stat-card {
+    background: white;
+    border: 1px solid var(--fog-dark);
+    border-radius: 6px;
+    padding: 16px;
+    text-align: center;
+  }
+  .admin-panel .stat-value {
+    font-size: 24px;
+    font-weight: 600;
+    color: var(--earth-dark);
+  }
+  .admin-panel .stat-label {
+    font-size: 11px;
+    color: var(--hills);
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+  }
+</style>
+
+<div class="admin-panel min-h-screen p-6">
+  <%# Header %>
+  <div class="flex justify-between items-center mb-4">
+    <div>
+      <h1 class="text-xl font-semibold">Processing Runs</h1>
+      <p class="text-muted text-sm">Job execution history and outcomes</p>
+    </div>
+    <%= link_to "API Stats", stats_admin_processing_runs_path, class: "btn btn-secondary" %>
+  </div>
+
+  <%# Stats Grid %>
+  <div class="stats-grid">
+    <div class="stat-card">
+      <div class="stat-value"><%= @total_24h %></div>
+      <div class="stat-label">Runs (24h)</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-value"><%= @status_counts["complete"] || 0 %></div>
+      <div class="stat-label">Complete</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-value"><%= (@status_counts["failed"] || 0) + (@status_counts["timeout"] || 0) %></div>
+      <div class="stat-label">Failed/Timeout</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-value"><%= @success_rate %>%</div>
+      <div class="stat-label">Success Rate</div>
+    </div>
+  </div>
+
+  <%# Filters %>
+  <div class="flex flex-wrap gap-3 mb-4">
+    <%= form_with url: admin_processing_runs_path, method: :get, local: true, class: "flex flex-wrap gap-3" do %>
+      <select name="status" onchange="this.form.submit()">
+        <option value="">All Statuses</option>
+        <% ProcessingRun::STATUSES.each do |status| %>
+          <option value="<%= status %>" <%= params[:status] == status ? "selected" : "" %>><%= status.titleize %></option>
+        <% end %>
+      </select>
+
+      <select name="range" onchange="this.form.submit()">
+        <option value="24h" <%= params[:range] == "24h" || params[:range].blank? ? "selected" : "" %>>Last 24 hours</option>
+        <option value="1h" <%= params[:range] == "1h" ? "selected" : "" %>>Last hour</option>
+        <option value="7d" <%= params[:range] == "7d" ? "selected" : "" %>>Last 7 days</option>
+      </select>
+    <% end %>
+  </div>
+
+  <% if @processing_runs.any? %>
+    <div class="card">
+      <table>
+        <thead>
+          <tr>
+            <th>ID</th>
+            <th>Target</th>
+            <th>Status</th>
+            <th>Final Step</th>
+            <th>Duration</th>
+            <th>Success Rate</th>
+            <th>Started</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @processing_runs.each do |run| %>
+            <tr>
+              <td>
+                <%= link_to "##{run.id}", admin_processing_run_path(run), class: "link font-medium" %>
+              </td>
+              <td>
+                <% if run.x_post %>
+                  <span class="text-xs text-light">XPost</span>
+                  <%= link_to "##{run.x_post_id}", admin_x_post_path(run.x_post), class: "link" %>
+                  <div class="text-xs text-light truncate max-w-xs" title="<%= run.x_post.text %>">
+                    <%= truncate(run.x_post.text, length: 40) %>
+                  </div>
+                <% elsif run.post %>
+                  <span class="text-xs text-light">Post</span>
+                  <%= link_to "##{run.post_id}", admin_post_path(run.post), class: "link" %>
+                  <div class="text-xs text-light truncate max-w-xs" title="<%= run.post.title %>">
+                    <%= truncate(run.post.title, length: 40) %>
+                  </div>
+                <% else %>
+                  <span class="text-light">-</span>
+                <% end %>
+              </td>
+              <td>
+                <% status_badge = case run.status
+                   when "complete" then "badge-success"
+                   when "failed" then "badge-danger"
+                   when "timeout" then "badge-warning"
+                   when "degraded" then "badge-purple"
+                   else "badge-info"
+                   end %>
+                <span class="badge <%= status_badge %>"><%= run.status.titleize %></span>
+              </td>
+              <td class="text-sm">
+                <%= run.final_step&.titleize || "-" %>
+              </td>
+              <td class="text-sm">
+                <% if run.duration_ms %>
+                  <%= (run.duration_ms / 1000.0).round(1) %>s
+                <% else %>
+                  <span class="text-light">-</span>
+                <% end %>
+              </td>
+              <td>
+                <% if run.work_items_total > 0 %>
+                  <span class="<%= run.success_rate >= 80 ? 'text-green-600' : run.success_rate >= 50 ? 'text-yellow-600' : 'text-red-600' %>">
+                    <%= run.success_rate %>%
+                  </span>
+                  <span class="text-light text-xs">(<%= run.work_items_success %>/<%= run.work_items_total %>)</span>
+                <% else %>
+                  <span class="text-light">-</span>
+                <% end %>
+              </td>
+              <td class="text-muted text-xs">
+                <%= run.started_at&.strftime("%b %d %H:%M:%S") %>
+              </td>
+              <td>
+                <% if %w[failed timeout].include?(run.status) %>
+                  <%= button_to "Retry", retry_admin_processing_run_path(run), method: :post, class: "btn btn-secondary text-xs", data: { turbo_confirm: "Re-queue this job?" } %>
+                <% end %>
+              </td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+
+    <%# Pagination %>
+    <% if @total_pages > 1 %>
+      <div class="mt-4 flex items-center justify-center gap-2">
+        <% if @page > 1 %>
+          <%= link_to "Previous", admin_processing_runs_path(page: @page - 1, status: params[:status], range: params[:range]), class: "btn btn-secondary" %>
+        <% end %>
+        <span class="text-muted px-3">Page <%= @page %> of <%= @total_pages %></span>
+        <% if @page < @total_pages %>
+          <%= link_to "Next", admin_processing_runs_path(page: @page + 1, status: params[:status], range: params[:range]), class: "btn btn-secondary" %>
+        <% end %>
+      </div>
+    <% end %>
+  <% else %>
+    <div class="card">
+      <div class="text-center py-12 text-hills">
+        <p class="text-lg mb-2">No processing runs found</p>
+        <p class="text-sm">Runs are created when ProcessJob processes tweets.</p>
+      </div>
+    </div>
+  <% end %>
+</div>

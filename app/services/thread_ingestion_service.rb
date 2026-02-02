@@ -33,18 +33,19 @@ class ThreadIngestionService
     AppConstants.thread_ingestion[:api_delay]
   end
 
-  attr_reader :x_api_service, :verbose, :created_bundle
+  attr_reader :x_api_service, :verbose, :created_bundle, :processed_tweets, :processing_run
 
   # Use ID to avoid class reloading issues in long-running processes
   def x_account
     @x_account_id ? XAccount.find(@x_account_id) : nil
   end
 
-  def initialize(x_account, verbose: false, logger: nil)
+  def initialize(x_account, verbose: false, logger: nil, processing_run: nil)
     @x_account_id = x_account.is_a?(XAccount) ? x_account.id : x_account
     @logger = logger
     @x_api_service = XApiService.new(logger: logger)
     @verbose = verbose
+    @processing_run = processing_run
 
     # State tracking (reset per ingestion)
     reset_state!
@@ -649,7 +650,9 @@ class ThreadIngestionService
     end
 
     # Extract text + charts via Mistral OCR
-    PdfExtractionService.new(pdf_source, verbose: @verbose).extract!
+    with_outcome("pdf_extraction", service_name: "mistral_ocr", target_url: url, content_source: pdf_source) do
+      PdfExtractionService.new(pdf_source, verbose: @verbose).extract!
+    end
 
     # Host PDF in S3 for permanence
     PdfHostingService.new(pdf_source, verbose: @verbose).host!
@@ -735,8 +738,10 @@ class ThreadIngestionService
 
     begin
       # Delegate to UrlContentFetcher for actual fetching (handles redirects to YouTube/PDF)
-      fetcher = UrlContentFetcher.new(url, source: linked_source, verbose: @verbose)
-      fetched_source = fetcher.fetch
+      fetched_source = with_outcome("url_fetch", service_name: "firecrawl", target_url: url, content_source: linked_source) do
+        fetcher = UrlContentFetcher.new(url, source: linked_source, verbose: @verbose)
+        fetcher.fetch
+      end
 
       unless fetched_source&.raw_content.present?
         log "      [URL] NO CONTENT: #{url.truncate(60)}"
@@ -760,7 +765,9 @@ class ThreadIngestionService
         ContentIngestionService.new(linked_source).ingest
 
         # Download og:image and body images, run OCR
-        ContentMediaProcessor.process(linked_source, verbose: @verbose)
+        with_outcome("media_processing", service_name: "content_media_processor", target_url: url, content_source: linked_source) do
+          ContentMediaProcessor.process(linked_source, verbose: @verbose)
+        end
         linked_source.update!(body_images_processed_at: Time.current)
       end
 
@@ -817,10 +824,12 @@ class ThreadIngestionService
     # Skip if already processed
     return if source.content_media.any?
 
-    ContentMediaProcessor.process(source, context: {
-      x_api_media: tweet_data["_media_includes"],
-      tweet_data: tweet_data
-    }, verbose: @verbose)
+    with_outcome("tweet_media_processing", service_name: "content_media_processor", target_url: source.source_url, content_source: source) do
+      ContentMediaProcessor.process(source, context: {
+        x_api_media: tweet_data["_media_includes"],
+        tweet_data: tweet_data
+      }, verbose: @verbose)
+    end
   end
 
   # ═══════════════════════════════════════════════════════════════════════════
@@ -1105,11 +1114,13 @@ class ThreadIngestionService
   end
 
   def fetch_thread(conversation_id, author_id, retries: 0)
-    thread_tweets = x_api_service.fetch_thread(
-      conversation_id,
-      author_id: author_id,
-      max_results: self.class.max_thread_tweets
-    )
+    thread_tweets = with_outcome("x_api_fetch_thread", service_name: "x_api", target_url: "conversation:#{conversation_id}") do
+      x_api_service.fetch_thread(
+        conversation_id,
+        author_id: author_id,
+        max_results: self.class.max_thread_tweets
+      )
+    end
     sleep(self.class.api_delay)  # Rate limit: don't hammer the API
 
     # Cache all thread tweets to XPost
@@ -1161,5 +1172,47 @@ class ThreadIngestionService
       $stdout.flush
     end
     Rails.logger.info "[ThreadIngestion] #{message}"
+  end
+
+  # Record a timed operation to ProcessingOutcome (for admin visibility)
+  # Returns the result of the block
+  def with_outcome(operation_type, service_name:, target_url: nil, content_source: nil)
+    return yield unless @processing_run
+
+    start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    begin
+      result = yield
+      duration_ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time) * 1000).round(1)
+
+      @processing_run.outcomes.create!(
+        operation_type: operation_type,
+        service_name: service_name,
+        target_url: target_url&.truncate(200),
+        content_source: content_source,
+        status: "success",
+        outcome: "success",
+        duration_ms: duration_ms,
+        started_at: Time.current - (duration_ms / 1000.0).seconds,
+        completed_at: Time.current
+      )
+      result
+    rescue => e
+      duration_ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time) * 1000).round(1)
+
+      @processing_run.outcomes.create!(
+        operation_type: operation_type,
+        service_name: service_name,
+        target_url: target_url&.truncate(200),
+        content_source: content_source,
+        status: "failed",
+        outcome: "api_error",
+        duration_ms: duration_ms,
+        error_class: e.class.name,
+        error_message: e.message.truncate(500),
+        started_at: Time.current - (duration_ms / 1000.0).seconds,
+        completed_at: Time.current
+      )
+      raise
+    end
   end
 end

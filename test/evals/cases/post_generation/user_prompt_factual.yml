@@ -1,4 +1,4 @@
-name: revision_instructions_factual
+name: user_prompt_factual
 description: |
   Tests that:
   1. Revision instructions with factual corrections are followed and supersede source material
@@ -20,8 +20,8 @@ associated_fixtures:
   - bundle_california_forever
 
 # Test revision instructions override source material
-# revision_instructions is now a plain text string (one instruction per line)
-revision_instructions: |
+# user_prompt is now a plain text string (one instruction per line)
+user_prompt: |
   IMPORTANT FACTUAL CORRECTION: The incidents at Lowell occurred in early 2026, regardless of any other dates in source material
   Include the phrase 'student safety crisis' somewhere in the body
 

@@ -168,7 +168,7 @@ class Admin::PostsController < Admin::BaseController
       async_job_type: "regenerating",
       async_job_started_at: Time.current
     }
-    updates[:revision_instructions] = params[:revision_instructions] if params[:revision_instructions].present?
+    updates[:user_prompt] = params[:user_prompt] if params[:user_prompt].present?
     # Update display_date for draft posts so they appear fresh in the queue
     updates[:display_date] = Time.current if @post.draft?
 
@@ -199,7 +199,7 @@ class Admin::PostsController < Admin::BaseController
       async_job_started_at: Time.current,
       display_date: Time.current  # Fresh date for the queue
     }
-    updates[:revision_instructions] = params[:revision_instructions] if params[:revision_instructions].present?
+    updates[:user_prompt] = params[:user_prompt] if params[:user_prompt].present?
 
     @post.update!(updates)
     PostReingestJob.perform_later(@post.id)
@@ -378,8 +378,8 @@ class Admin::PostsController < Admin::BaseController
   # ─────────────────────────────────────────────────────────
 
   def save_revision
-    # Store revision_instructions as plain text
-    @post.update!(revision_instructions: params[:revision_instructions].to_s)
+    # Store user_prompt as plain text
+    @post.update!(user_prompt: params[:user_prompt].to_s)
     redirect_back fallback_location: edit_admin_post_path(@post, revise_open: 1), notice: "Saved."
   end
 
@@ -544,7 +544,7 @@ class Admin::PostsController < Admin::BaseController
       status: post.status,
       generation_status: post.generation_status,
       can_regenerate: post.can_regenerate?,
-      revision_instructions: post.revision_instructions,
+      user_prompt: post.user_prompt,
       content_bundle: post.content_bundle ? {
         id: post.content_bundle.id,
         item_count: post.content_bundle.content_bundle_items.count

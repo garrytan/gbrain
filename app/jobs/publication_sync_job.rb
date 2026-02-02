@@ -1,9 +1,14 @@
 class PublicationSyncJob < ApplicationJob
+  include ProcessingRunnable
+
   queue_as :low
 
   def perform(publication_id)
     publication = Publication.find(publication_id)
     return unless publication.ready_to_crawl?
+
+    # Start tracking (no single target - tracks multiple URLs)
+    start_processing_run!
 
     crawl_run = publication.crawl_runs.create!(
       status: :discovering,
@@ -14,11 +19,13 @@ class PublicationSyncJob < ApplicationJob
     begin
       # Step 1: Discover all URLs (1 credit)
       Rails.logger.info "[PublicationSyncJob] Discovering URLs for #{publication.name}..."
-      all_urls = FirecrawlService.discover_urls(
-        publication.root_url,
-        limit: 1000,
-        url_filter: publication.url_filter_pattern
-      )
+      all_urls = with_outcome(:crawl, service_name: "firecrawl_discover") do
+        FirecrawlService.discover_urls(
+          publication.root_url,
+          limit: 1000,
+          url_filter: publication.url_filter_pattern
+        )
+      end
 
       # Step 2: Filter to only NEW URLs (saves credits!)
       new_urls = FirecrawlService.filter_new_urls(all_urls)
@@ -55,11 +62,13 @@ class PublicationSyncJob < ApplicationJob
 
       crawl_run.mark_completed!
       Rails.logger.info "[PublicationSyncJob] Completed sync for #{publication.name}"
+      complete_processing_run!(final_step: "complete: #{all_urls.count} discovered, #{new_urls.count} new")
 
     rescue => e
       Sentry.capture_exception(e, extra: { publication_id: publication.id, publication_name: publication.name })
       Rails.logger.error "[PublicationSyncJob] Failed for #{publication.name}: #{e.message}"
       crawl_run.mark_failed!(e.message)
+      fail_processing_run!(error: e, final_step: "failed")
       raise
     end
   end
@@ -82,13 +91,18 @@ class PublicationSyncJob < ApplicationJob
       article_crawl&.update_status!(:fetching)
 
       begin
+        start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         article_data = FirecrawlService.scrape(url)
+        duration_ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time) * 1000).round(1)
+        record_success(operation_type: :crawl, duration_ms: duration_ms, service_name: "firecrawl")
         process_article(publication, crawl_run, article_data)
       rescue => e
+        duration_ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time) * 1000).round(1) rescue 0
         Sentry.capture_exception(e, level: :warning, extra: { url: url })
         Rails.logger.error "[PublicationSyncJob] Failed to scrape #{url}: #{e.message}"
         article_crawl&.update_status!(:failed, error: e.message)
         crawl_run.increment_processed!(:failed)
+        record_failure(operation_type: :crawl, error: e, duration_ms: duration_ms, service_name: "firecrawl")
       end
 
       # Small delay between individual scrapes (not needed for batch)

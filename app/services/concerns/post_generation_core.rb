@@ -12,11 +12,11 @@ module PostGenerationCore
     post_id = @post&.id
 
     # Get revision instructions and associated bundles from post (for regeneration)
-    revision_instructions = @post&.revision_instructions.presence
+    user_prompt = @post&.user_prompt.presence
     associated_bundles = @post&.associated_bundles.to_a || []
 
-    if revision_instructions.present?
-      log_info "Found revision instructions (#{revision_instructions.length} chars)"
+    if user_prompt.present?
+      log_info "Found revision instructions (#{user_prompt.length} chars)"
     end
     if associated_bundles.any?
       log_info "Found #{associated_bundles.length} associated bundles"
@@ -26,7 +26,16 @@ module PostGenerationCore
     # PHASE 1: RESEARCH + PLANNING (Agentic, includes optional outline)
     # ─────────────────────────────────────────────────────────────
     log_info "Phase 1: Research + Planning for bundle #{bundle_id}" + (post_id ? " (post #{post_id})" : "")
-    research_service = PostResearchService.new(@bundle, llm: @llm, post: @post, associated_bundles: associated_bundles)
+    @post&.update_column(:generation_status, "phase_1_research") # Don't trigger callbacks
+    @processing_run&.start_phase_1!
+
+    research_service = PostResearchService.new(
+      @bundle,
+      llm: @llm,
+      post: @post,
+      processing_run: @processing_run,
+      associated_bundles: associated_bundles
+    )
     research = research_service.research!
 
     # Log research results
@@ -35,6 +44,12 @@ module PostGenerationCore
     facts_count = research[:key_facts]&.length || 0
     tool_calls = research[:tool_log]&.length || 0
     log_info "Research complete: #{prior_takes_count} prior takes, #{context_count} context items, #{facts_count} key facts (#{tool_calls} tool calls)"
+
+    # Complete Phase 1 with telemetry
+    @processing_run&.complete_phase_1!(
+      research_prompt: research[:research_prompt],
+      research_response: research[:research_response]
+    )
 
     # Outline comes from research phase (REQUIRED - all posts need planning)
     outline = research[:outline]
@@ -53,16 +68,25 @@ module PostGenerationCore
     # PHASE 2: WRITE (Single call with structured tool)
     # ─────────────────────────────────────────────────────────────
     log_info "Phase 2: Write for bundle #{bundle_id}"
+    @post&.update_column(:generation_status, "phase_2_write") # Don't trigger callbacks
+    @processing_run&.start_phase_2!
+
     generation_prompt = PostPromptBuilder.new(
       @bundle,
       research: research,
       outline: outline,
-      revision_instructions: revision_instructions,
+      user_prompt: user_prompt,
       associated_bundles: associated_bundles
     ).build
     log_info "Prompt built (#{generation_prompt.length} chars)"
 
     structured, raw_response = generate_with_tool_use(generation_prompt)
+
+    # Complete Phase 2 with telemetry
+    @processing_run&.complete_phase_2!(
+      generation_prompt: generation_prompt,
+      generation_response: raw_response
+    )
 
     # Post-process: apply tweet embed modes from outline
     if outline&.dig(:tweet_embeds).present? && structured[:body].present?

@@ -3,6 +3,7 @@ require_relative "../config/environment"
 require "rails/test_help"
 require "mocha/minitest"
 require_relative "test_helpers/session_test_helper"
+require_relative "support/failure_scenario_helper"
 
 module ActiveSupport
   class TestCase

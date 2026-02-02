@@ -1,0 +1,280 @@
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Fraunces:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600&display=swap');
+
+  .admin-panel {
+    --bridge: #B04A32;
+    --bridge-dark: #8A3A28;
+    --fog: #E2DFDA;
+    --fog-dark: #C9C5C0;
+    --water: #9E9A94;
+    --earth-dark: #2F2C27;
+    --earth-mid: #4A4840;
+    --hills: #7A7570;
+    background: var(--fog);
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--earth-mid);
+  }
+  .admin-panel h1, .admin-panel h2, .admin-panel h3 {
+    font-family: 'Fraunces', Georgia, serif;
+    color: var(--earth-dark);
+  }
+  .admin-panel .card {
+    background: white;
+    border: 1px solid var(--fog-dark);
+    border-radius: 6px;
+    overflow: hidden;
+  }
+  .admin-panel .text-primary { color: var(--earth-dark); }
+  .admin-panel .text-muted { color: var(--hills); }
+  .admin-panel .text-light { color: var(--water); }
+  .admin-panel .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 500;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .admin-panel .btn-secondary { background: var(--fog); color: var(--earth-mid); border-color: var(--fog-dark); }
+  .admin-panel .btn-secondary:hover { background: var(--fog-dark); }
+  .admin-panel .badge {
+    display: inline-block;
+    padding: 3px 8px;
+    font-size: 11px;
+    font-weight: 500;
+    border-radius: 3px;
+  }
+  .admin-panel .badge-success { background: #E8F5E9; color: #2E7D32; }
+  .admin-panel .badge-warning { background: #FFF3E0; color: #E65100; }
+  .admin-panel .badge-danger { background: #FFEBEE; color: #C62828; }
+  .admin-panel .badge-info { background: #E3F2FD; color: #1565C0; }
+  .admin-panel .badge-purple { background: #F3E5F5; color: #7B1FA2; }
+  .admin-panel .badge-neutral { background: var(--fog); color: var(--earth-mid); }
+  .admin-panel table { width: 100%; border-collapse: collapse; }
+  .admin-panel th {
+    padding: 8px 12px;
+    text-align: left;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--hills);
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    background: var(--fog);
+    border-bottom: 1px solid var(--fog-dark);
+  }
+  .admin-panel td {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--fog);
+  }
+  .admin-panel tr:last-child td { border-bottom: none; }
+  .admin-panel a.link { color: var(--bridge); }
+  .admin-panel a.link:hover { color: var(--bridge-dark); }
+  .admin-panel .action-btn {
+    display: inline-block;
+    padding: 3px 8px;
+    font-size: 10px;
+    font-weight: 500;
+    border-radius: 3px;
+    background: var(--fog);
+    color: var(--earth-mid);
+    border: 1px solid var(--fog-dark);
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .admin-panel .action-btn:hover {
+    background: var(--fog-dark);
+  }
+  .admin-panel .actions-cell {
+    display: flex;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+  .admin-panel select {
+    padding: 6px 10px;
+    font-size: 12px;
+    border: 1px solid var(--fog-dark);
+    border-radius: 4px;
+    background: white;
+  }
+  .admin-panel .step-stats {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .admin-panel .step-stat {
+    padding: 4px 10px;
+    font-size: 11px;
+    border-radius: 4px;
+    background: white;
+    border: 1px solid var(--fog-dark);
+  }
+  .admin-panel .step-stat.active {
+    background: var(--bridge);
+    color: white;
+    border-color: var(--bridge);
+  }
+</style>
+
+<div class="admin-panel min-h-screen p-6">
+  <%# Header %>
+  <div class="flex justify-between items-center mb-4">
+    <div>
+      <h1 class="text-xl font-semibold">XPosts Pipeline</h1>
+      <p class="text-muted text-sm"><%= @total_count %> tweets total</p>
+    </div>
+  </div>
+
+  <%# Step counts %>
+  <div class="step-stats mb-4">
+    <% @step_counts.each do |step, count| %>
+      <% step_class = params[:step] == step ? "step-stat active" : "step-stat" %>
+      <%= link_to admin_x_posts_path(step: step), class: step_class do %>
+        <%= step.titleize %> (<%= count %>)
+      <% end %>
+    <% end %>
+    <% if params[:step].present? %>
+      <%= link_to "Show All", admin_x_posts_path, class: "step-stat" %>
+    <% end %>
+  </div>
+
+  <%# Filters %>
+  <div class="flex flex-wrap gap-3 mb-4">
+    <%= form_with url: admin_x_posts_path, method: :get, local: true, class: "flex flex-wrap gap-3" do %>
+      <select name="step" onchange="this.form.submit()">
+        <option value="">All Steps</option>
+        <% XPost.processing_steps.keys.each do |step| %>
+          <option value="<%= step %>" <%= params[:step] == step ? "selected" : "" %>><%= step.titleize %></option>
+        <% end %>
+      </select>
+
+      <select name="worthy" onchange="this.form.submit()">
+        <option value="">All Worthiness</option>
+        <option value="true" <%= params[:worthy] == "true" ? "selected" : "" %>>Worthy</option>
+        <option value="false" <%= params[:worthy] == "false" ? "selected" : "" %>>Not Worthy</option>
+        <option value="nil" <%= params[:worthy] == "nil" ? "selected" : "" %>>Unclear</option>
+      </select>
+
+      <select name="has_post" onchange="this.form.submit()">
+        <option value="">All</option>
+        <option value="true" <%= params[:has_post] == "true" ? "selected" : "" %>>Has Post</option>
+        <option value="false" <%= params[:has_post] == "false" ? "selected" : "" %>>No Post</option>
+      </select>
+
+      <% if params[:step].present? || params[:worthy].present? || params[:has_post].present? %>
+        <%= link_to "Clear Filters", admin_x_posts_path, class: "btn btn-secondary" %>
+      <% end %>
+    <% end %>
+  </div>
+
+  <% if @x_posts.any? %>
+    <div class="card">
+      <table>
+        <thead>
+          <tr>
+            <th>ID</th>
+            <th>Tweet</th>
+            <th>Author</th>
+            <th>Step</th>
+            <th>Worthy</th>
+            <th>Bundle</th>
+            <th>Post</th>
+            <th>Tweeted</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @x_posts.each do |xpost| %>
+            <tr>
+              <td>
+                <%= link_to "##{xpost.id}", admin_x_post_path(xpost), class: "link font-medium" %>
+              </td>
+              <td class="max-w-xs">
+                <div class="text-sm truncate" title="<%= xpost.text %>">
+                  <%= truncate(xpost.text, length: 60) %>
+                </div>
+                <div class="text-xs text-light">
+                  <%= link_to xpost.tweet_id.truncate(15), xpost.tweet_url, target: "_blank", class: "link" %>
+                </div>
+              </td>
+              <td>
+                <span class="text-sm">@<%= xpost.author_username %></span>
+              </td>
+              <td>
+                <% step_badge = case xpost.processing_step
+                   when "complete" then "badge-success"
+                   when "failed" then "badge-danger"
+                   when "pending" then "badge-neutral"
+                   when "corpus_only", "skipped", "not_worthy" then "badge-warning"
+                   else "badge-info"
+                   end %>
+                <span class="badge <%= step_badge %>"><%= xpost.processing_step.titleize %></span>
+              </td>
+              <td>
+                <% if xpost.garrylist_worthy == true %>
+                  <span class="badge badge-success">Yes</span>
+                <% elsif xpost.garrylist_worthy == false %>
+                  <span class="badge badge-danger">No</span>
+                <% else %>
+                  <span class="badge badge-neutral">-</span>
+                <% end %>
+              </td>
+              <td>
+                <% if xpost.content_bundle %>
+                  <%= link_to "##{xpost.content_bundle_id}", admin_content_bundle_path(xpost.content_bundle), class: "link" %>
+                <% else %>
+                  <span class="text-light">-</span>
+                <% end %>
+              </td>
+              <td>
+                <% if xpost.post %>
+                  <%= link_to xpost.post.title.truncate(20), edit_admin_post_path(xpost.post), class: "link text-sm" %>
+                <% else %>
+                  <span class="text-light">-</span>
+                <% end %>
+              </td>
+              <td class="text-muted text-xs">
+                <%= xpost.tweeted_at&.strftime("%b %d, %Y %H:%M") %>
+              </td>
+              <td>
+                <div class="actions-cell">
+                  <% if xpost.content_bundle %>
+                    <%= button_to "Resync", resync_admin_x_post_path(xpost), method: :post, class: "action-btn", title: "Re-crawl URLs in bundle", data: { turbo_confirm: "Resync bundle for XPost ##{xpost.id}?" } %>
+                  <% end %>
+                  <% if xpost.post %>
+                    <%= button_to "Reingest", reingest_admin_x_post_path(xpost), method: :post, class: "action-btn", title: "Full reingest of post", data: { turbo_confirm: "Reingest post for XPost ##{xpost.id}?" } %>
+                  <% end %>
+                </div>
+              </td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+
+    <%# Pagination %>
+    <% if @total_pages > 1 %>
+      <div class="mt-4 flex items-center justify-center gap-2">
+        <% if @page > 1 %>
+          <%= link_to "Previous", admin_x_posts_path(page: @page - 1, step: params[:step], worthy: params[:worthy], has_post: params[:has_post]), class: "btn btn-secondary" %>
+        <% end %>
+        <span class="text-muted px-3">Page <%= @page %> of <%= @total_pages %></span>
+        <% if @page < @total_pages %>
+          <%= link_to "Next", admin_x_posts_path(page: @page + 1, step: params[:step], worthy: params[:worthy], has_post: params[:has_post]), class: "btn btn-secondary" %>
+        <% end %>
+      </div>
+    <% end %>
+  <% else %>
+    <div class="card">
+      <div class="text-center py-12 text-hills">
+        <p class="text-lg mb-2">No XPosts found</p>
+        <p class="text-sm">XPosts are cached when tweets are fetched from the X API.</p>
+      </div>
+    </div>
+  <% end %>
+</div>

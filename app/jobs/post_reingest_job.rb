@@ -1,9 +1,220 @@
+# Re-ingests a Post's content bundle with parallel I/O processing
+#
+# Steps:
+#   1. PROCESS PENDING - Create ContentSources from URLs in user_prompt
+#   2. DISCOVER - Find new thread items, quotes from X API
+#   3. PARALLEL I/O - Crawl URLs, OCR images, transcribe videos in parallel
+#   4. REGENERATE - Regenerate post content
+#
+# Uses the same parallel I/O architecture as ProcessJob:
+#   - Concurrent::Promises for parallel execution
+#   - Per-item timeout (5 minutes)
+#   - ProcessingOutcome tracking for observability
+#   - SYNCHRONOUS_MODE=true for debugging
+#
+# Usage:
+#   PostReingestJob.perform_later(post.id)
+#
 class PostReingestJob < ApplicationJob
+  include GracefulShutdown
+  include ProcessingRunnable
+  include ParallelContentProcessor
+  include VerboseLogging
+
   queue_as :high
   limits_concurrency to: 1, key: ->(post_id) { "post_reingest_#{post_id}" }
 
+  OVERALL_TIMEOUT = 15.minutes
+
+  def kill_file_name
+    "post_reingest"
+  end
+
   def perform(post_id)
-    post = Post.find(post_id)
-    post.reingest!(verbose: true)
+    @post = Post.find(post_id)
+    @bundle = @post.content_bundle
+    @original_status = @post.status  # Preserve original status to restore after reingest
+    @verbose = true
+    @degraded_items = { urls: [], media: [], services: [] }
+    @job_start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    @current_pass = 0
+    @current_batch = 0
+
+    enable_verbose_logging!
+
+    # Set up per-job file logging
+    setup_file_logging(Rails.root.join("log/parallel_io/post_#{post_id}.log"))
+
+    unless @bundle
+      log "Post ##{post_id} has no content bundle - cannot reingest"
+      @post.update!(generation_status: "failed")
+      return
+    end
+
+    # Start tracking this job run
+    start_processing_run!(target: @post, content_bundle: @bundle)
+
+    log "Starting PostReingestJob for Post##{@post.id}: #{@post.title.truncate(50)}"
+    log "  Bundle: ##{@bundle.id} (#{@bundle.content_sources.count} sources)"
+    log "  Original status: #{@original_status} (will be restored)"
+    log "  Log file: #{log_file_path}"
+
+    @post.update!(generation_status: "reingesting")
+
+    Timeout.timeout(OVERALL_TIMEOUT) do
+      @current_step = :process_pending
+      @post.update!(generation_status: "step_1_urls")
+      with_timing("Step 1: Process pending URLs") { step_1_process_pending }
+
+      @current_step = :discover
+      @post.update!(generation_status: "step_2_discovery")
+      with_timing("Step 2: Discover missing content") { step_2_discover }
+
+      @current_step = :parallel_io
+      @post.update!(generation_status: "step_3_parallel_io")
+      step_3_parallel_io  # Uses ParallelContentProcessor
+
+      @current_step = :regenerate
+      @post.update!(generation_status: "step_4_generation")
+      with_timing("Step 4: Regenerate post") { step_4_regenerate }
+    end
+
+    log "PostReingestJob complete for Post##{@post.id}"
+    log "  Restoring status: #{@original_status}"
+    @post.update!(generation_status: "generated", status: @original_status)
+
+    # Mark run as complete
+    complete_processing_run!(final_step: "complete")
+
+  rescue Timeout::Error => e
+    handle_overall_timeout(e)
+
+  rescue => e
+    log "PostReingestJob failed: #{e.class}: #{e.message}"
+    log e.backtrace.first(10).join("\n")
+
+    Sentry.capture_exception(e, extra: {
+      post_id: @post&.id,
+      bundle_id: @bundle&.id,
+      job_id: job_id,
+      step: @current_step
+    })
+
+    @post&.update!(generation_status: "failed")
+    fail_processing_run!(error: e, final_step: @current_step.to_s)
+
+    raise  # Re-raise for Solid Queue retry
+
+  ensure
+    teardown_file_logging
+  end
+
+  private
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # STEP 1: PROCESS PENDING URLs from user_prompt
+  # Creates ContentSources with pending status - actual crawling happens in step 3
+  # ═══════════════════════════════════════════════════════════════════════════
+  def step_1_process_pending
+    return if should_stop?
+
+    log "Processing URLs from user_prompt..."
+    PostContentAdderService.new(@post, verbose: true).process_pending!
+    log "  Done"
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # STEP 2: DISCOVER missing content (thread items, quotes)
+  # Uses X API to find new replies, quoted tweets, etc.
+  # ═══════════════════════════════════════════════════════════════════════════
+  def step_2_discover
+    return if should_stop?
+
+    root_source = @bundle.root_content_source
+    unless root_source&.source_type == "tweet"
+      log "Root source is not a tweet - skipping discovery"
+      return
+    end
+
+    log "Discovering missing content..."
+    stats = ContentDiscoveryService.new(@bundle, verbose: true).discover!
+    log "  Found: #{stats[:added_tweets]} tweets, #{stats[:added_thread_items]} thread items, #{stats[:added_articles]} articles"
+
+    if stats[:errors].any?
+      log "  Errors: #{stats[:errors].join(', ')}"
+    end
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # STEP 3: PARALLEL I/O (uses shared ParallelContentProcessor module)
+  # Crawls URLs, OCRs images, transcribes videos in parallel
+  # ═══════════════════════════════════════════════════════════════════════════
+  def step_3_parallel_io
+    return if should_stop?
+
+    log "Starting parallel I/O..."
+    run_parallel_io(bundle: @bundle, overall_timeout: OVERALL_TIMEOUT)
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # STEP 4: REGENERATE post content
+  # ═══════════════════════════════════════════════════════════════════════════
+  def step_4_regenerate
+    return if should_stop?
+
+    log "Clearing bundle context cache..."
+    @bundle.update!(
+      formatted_context: nil,
+      context_generated_at: nil
+    )
+
+    log "Regenerating post content..."
+    PostRegenerationService.new(@post, processing_run: @processing_run).regenerate!
+    log "  Done"
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # GRACEFUL DEGRADATION
+  # ═══════════════════════════════════════════════════════════════════════════
+  def handle_overall_timeout(error)
+    elapsed_seconds = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - @job_start_time).round(1)
+
+    log "Overall timeout after #{elapsed_seconds}s - attempting graceful degradation"
+
+    Sentry.capture_message(
+      "PostReingestJob hit OVERALL_TIMEOUT",
+      level: :warning,
+      extra: {
+        post_id: @post&.id,
+        bundle_id: @bundle&.id,
+        step: @current_step,
+        elapsed_seconds: elapsed_seconds,
+        degraded_items: @degraded_items
+      }
+    )
+
+    # Mark run as timed out
+    timeout_processing_run!(final_step: @current_step.to_s)
+
+    # Try to regenerate with whatever content we have
+    begin
+      log "Attempting regeneration with partial content..."
+      @bundle.update!(formatted_context: nil, context_generated_at: nil)
+      PostRegenerationService.new(@post).regenerate!
+      @post.update!(generation_status: "generated")
+      log "  Degraded regeneration succeeded"
+    rescue => gen_error
+      log "  Degraded regeneration failed: #{gen_error.message}"
+      @post.update!(generation_status: "failed")
+    end
+  end
+
+  # Timing wrapper for logging
+  def with_timing(label)
+    start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    log "#{label}..."
+    yield
+    elapsed = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - start) * 1000).round(1)
+    log "  Completed in #{elapsed}ms"
   end
 end

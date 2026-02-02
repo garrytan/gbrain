@@ -1,0 +1,195 @@
+# Tracks overall ProcessJob executions - one row per job run
+# Used for observability, debugging, and estimating job completion times
+class ProcessingRun < ApplicationRecord
+  belongs_to :x_post, optional: true
+  belongs_to :post, optional: true
+  belongs_to :content_bundle, optional: true
+  has_many :outcomes, class_name: "ProcessingOutcome", dependent: :delete_all
+
+  STATUSES = %w[running complete failed degraded timeout].freeze
+
+  validates :job_id, presence: true, uniqueness: true
+  validates :status, inclusion: { in: STATUSES }
+
+  scope :recent, ->(since = 24.hours.ago) { where("started_at > ?", since).order(started_at: :desc) }
+  scope :running, -> { where(status: "running") }
+  scope :failed, -> { where(status: "failed") }
+  scope :degraded, -> { where(status: "degraded") }
+  scope :successful, -> { where(status: "complete") }
+
+  # Create a new run tracking record
+  def self.start!(job_id:, x_post: nil, post: nil, content_bundle: nil, estimated_duration_ms: nil, job_type: "ProcessJob")
+    create!(
+      job_id: job_id,
+      job_type: job_type,
+      x_post: x_post,
+      post: post,
+      content_bundle: content_bundle,
+      status: "running",
+      started_at: Time.current,
+      estimated_duration_ms: estimated_duration_ms
+    )
+  end
+
+  def complete!(final_step:)
+    update!(
+      status: "complete",
+      final_step: final_step,
+      completed_at: Time.current,
+      duration_ms: calculate_duration_ms
+    )
+    update_outcome_counts!
+  end
+
+  def fail!(error:, final_step: nil)
+    update!(
+      status: "failed",
+      final_step: final_step,
+      completed_at: Time.current,
+      duration_ms: calculate_duration_ms,
+      error_class: error.class.name,
+      error_message: error.message.truncate(1000),
+      error_backtrace: error.backtrace&.first(20)&.join("\n")
+    )
+    update_outcome_counts!
+  end
+
+  def degrade!(reason:, details: {}, final_step: nil)
+    update!(
+      status: "degraded",
+      final_step: final_step,
+      completed_at: Time.current,
+      duration_ms: calculate_duration_ms,
+      degraded_reason: reason,
+      degraded_details: details
+    )
+    update_outcome_counts!
+  end
+
+  def timeout!(final_step: nil)
+    update!(
+      status: "timeout",
+      final_step: final_step,
+      completed_at: Time.current,
+      duration_ms: calculate_duration_ms,
+      degraded_reason: "timeout"
+    )
+    update_outcome_counts!
+  end
+
+  def update_outcome_counts!
+    update!(
+      work_items_total: outcomes.count,
+      work_items_success: outcomes.successes.count,
+      work_items_failed: outcomes.failures.count
+    )
+  end
+
+  def success_rate
+    return 0 if work_items_total.zero?
+    (work_items_success.to_f / work_items_total * 100).round(1)
+  end
+
+  def duration_seconds
+    return nil unless duration_ms
+    (duration_ms / 1000.0).round(1)
+  end
+
+  # Get the primary target (XPost or Post) for this run
+  def target
+    x_post || post
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # REAL-TIME TELEMETRY (for agentic tool calls)
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  # Update step detail (reads fresh from DB, merges, writes back)
+  def update_step_detail(updates)
+    reload  # Get fresh state from DB
+    current = current_step_detail || {}
+    update_columns(current_step_detail: current.merge(updates.stringify_keys))
+  end
+
+  # Record a tool call (atomic increment to avoid race conditions)
+  def record_tool_call(tool_name)
+    # Do everything in a single atomic SQL update to avoid race conditions
+    timestamp = Time.current.iso8601
+    ProcessingRun.where(id: id).update_all(<<~SQL)
+      current_step_detail = jsonb_set(
+        jsonb_set(
+          jsonb_set(
+            COALESCE(current_step_detail, '{}'),
+            '{tool_call_count}',
+            (COALESCE(current_step_detail->>'tool_call_count', '0')::int + 1)::text::jsonb
+          ),
+          '{last_tool}',
+          #{ProcessingRun.connection.quote(tool_name.to_json)}::jsonb
+        ),
+        '{last_tool_at}',
+        #{ProcessingRun.connection.quote(timestamp.to_json)}::jsonb
+      )
+    SQL
+  end
+
+  # Record a tool error (for display in queue:doing)
+  def record_tool_error(error_message)
+    update_step_detail(last_error: error_message.to_s.truncate(255))
+  end
+
+  # Record failure with full error details
+  def record_failure(error)
+    update!(
+      status: "failed",
+      completed_at: Time.current,
+      duration_ms: calculate_duration_ms,
+      error_class: error.class.name,
+      error_message: error.message.truncate(1000),
+      error_backtrace: error.backtrace&.first(10)&.join("\n")
+    )
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # PHASE TIMING
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  def start_phase_1!
+    update_columns(phase_1_started_at: Time.current)
+  end
+
+  def complete_phase_1!(research_prompt: nil, research_response: nil)
+    attrs = { phase_1_completed_at: Time.current }
+    attrs[:research_prompt] = research_prompt if research_prompt.present?
+    attrs[:research_response] = research_response if research_response.present?
+    update_columns(attrs)
+  end
+
+  def start_phase_2!
+    update_columns(phase_2_started_at: Time.current)
+  end
+
+  def complete_phase_2!(generation_prompt: nil, generation_response: nil)
+    attrs = { phase_2_completed_at: Time.current }
+    attrs[:generation_prompt] = generation_prompt if generation_prompt.present?
+    attrs[:generation_response] = generation_response if generation_response.present?
+    update_columns(attrs)
+  end
+
+  # Phase durations in seconds
+  def phase_1_duration
+    return nil unless phase_1_started_at && phase_1_completed_at
+    (phase_1_completed_at - phase_1_started_at).round(1)
+  end
+
+  def phase_2_duration
+    return nil unless phase_2_started_at && phase_2_completed_at
+    (phase_2_completed_at - phase_2_started_at).round(1)
+  end
+
+  private
+
+  def calculate_duration_ms
+    return nil unless started_at
+    ((Time.current - started_at) * 1000).round(1)
+  end
+end

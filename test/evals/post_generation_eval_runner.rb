@@ -204,8 +204,8 @@ class PostGenerationEvalRunner
     ensure_garry_tan_exists
 
     # Check if this is a revision instructions test
-    if @test_case["revision_instructions"].present?
-      post = generate_with_revision_instructions(bundle)
+    if @test_case["user_prompt"].present?
+      post = generate_with_user_prompt(bundle)
     else
       puts "    [RUNNER] Calling PostGenerationService (Phase 1 + 2)..."
       $stdout.flush
@@ -223,9 +223,9 @@ class PostGenerationEvalRunner
   # Generate a post, add revision instructions and/or associated bundles, then regenerate
   # This tests that revision instructions supersede original content
   # and that associated bundle content is included in prompts
-  def generate_with_revision_instructions(bundle)
-    # revision_instructions can be string (new format) or array (legacy) - normalize to string
-    raw_instructions = @test_case["revision_instructions"]
+  def generate_with_user_prompt(bundle)
+    # user_prompt can be string (new format) or array (legacy) - normalize to string
+    raw_instructions = @test_case["user_prompt"]
     instructions = if raw_instructions.is_a?(Array)
       raw_instructions.join("\n")
     else
@@ -260,7 +260,7 @@ class PostGenerationEvalRunner
     if instructions.present?
       instruction_lines = instructions.strip.split("\n")
       puts "    [RUNNER] Step 2b: Adding revision instructions (#{instruction_lines.length} lines)..."
-      post.update!(revision_instructions: instructions)
+      post.update!(user_prompt: instructions)
       instruction_lines.each_with_index do |instr, i|
         puts "      #{i + 1}. #{instr.truncate(60)}"
       end
@@ -285,7 +285,7 @@ class PostGenerationEvalRunner
       name: @test_case["name"],
       bundle_id: @test_case["bundle_id"],
       content: @test_case["content"],
-      revision_instructions: @test_case["revision_instructions"],
+      user_prompt: @test_case["user_prompt"],
       prompt_sha: prompt_sha
     }
     Digest::SHA256.hexdigest(input.to_json)[0..15]

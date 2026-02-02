@@ -45,3 +45,4 @@
 /db/seeds/*/content_chunks.json
 /backups/
 /node_modules
+log/parallel_io/

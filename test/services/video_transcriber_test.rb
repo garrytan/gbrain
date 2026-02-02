@@ -91,7 +91,7 @@ class VideoTranscriberTest < ActiveSupport::TestCase
 
     assert_equal 2, estimate[:videos]
     assert_equal 3.0, estimate[:total_minutes]
-    assert_equal 0.02, estimate[:estimated_cost]  # 3 min * $0.006
+    assert_equal 0.002, estimate[:estimated_cost]  # 3 min * $0.000667 (Groq pricing)
   end
 
   test "estimate_cost handles videos without duration" do
@@ -202,7 +202,7 @@ class VideoTranscriberTest < ActiveSupport::TestCase
     end
 
     mock_client.define_singleton_method(:audio) { mock_audio }
-    transcriber.instance_variable_set(:@openai_client, mock_client)
+    transcriber.instance_variable_set(:@groq_client, mock_client)
 
     # Use a temp file for the test
     Tempfile.create(["test_audio", ".mp3"]) do |file|
@@ -236,7 +236,7 @@ class VideoTranscriberTest < ActiveSupport::TestCase
     end
 
     mock_client.define_singleton_method(:audio) { mock_audio }
-    transcriber.instance_variable_set(:@openai_client, mock_client)
+    transcriber.instance_variable_set(:@groq_client, mock_client)
 
     Tempfile.create(["test_audio", ".mp3"]) do |file|
       file.write("dummy audio content")
@@ -252,5 +252,138 @@ class VideoTranscriberTest < ActiveSupport::TestCase
     # Restore original constant
     VideoTranscriber.send(:remove_const, :BASE_RETRY_DELAY)
     VideoTranscriber.const_set(:BASE_RETRY_DELAY, original_delay) if original_delay
+  end
+
+  test "call_whisper_with_retry does not retry on 401 unauthorized" do
+    transcriber = VideoTranscriber.new(verbose: true)
+    call_count = 0
+
+    mock_client = Object.new
+    mock_audio = Object.new
+
+    # Always raise 401
+    mock_audio.define_singleton_method(:transcribe) do |_args|
+      call_count += 1
+      error_response = { status: 401, body: "Invalid API key" }
+      raise Faraday::UnauthorizedError.new(nil, error_response)
+    end
+
+    mock_client.define_singleton_method(:audio) { mock_audio }
+    transcriber.instance_variable_set(:@groq_client, mock_client)
+
+    Tempfile.create(["test_audio", ".mp3"]) do |file|
+      file.write("dummy audio content")
+      file.rewind
+
+      assert_raises(Faraday::UnauthorizedError) do
+        transcriber.send(:call_whisper_with_retry, file.path)
+      end
+
+      assert_equal 1, call_count, "Should not retry on 401"
+    end
+  end
+
+  test "call_whisper_with_retry retries on 500 server error" do
+    transcriber = VideoTranscriber.new(verbose: true)
+    call_count = 0
+
+    # Stub BASE_RETRY_DELAY to speed up test
+    original_delay = VideoTranscriber::BASE_RETRY_DELAY
+    VideoTranscriber.send(:remove_const, :BASE_RETRY_DELAY)
+    VideoTranscriber.const_set(:BASE_RETRY_DELAY, 0.1)
+
+    mock_client = Object.new
+    mock_audio = Object.new
+
+    # First call raises 500, second succeeds
+    mock_audio.define_singleton_method(:transcribe) do |_args|
+      call_count += 1
+      if call_count == 1
+        error_response = { status: 500, body: "Internal server error" }
+        raise Faraday::ServerError.new(nil, error_response)
+      end
+      "transcribed after server recovery"
+    end
+
+    mock_client.define_singleton_method(:audio) { mock_audio }
+    transcriber.instance_variable_set(:@groq_client, mock_client)
+
+    Tempfile.create(["test_audio", ".mp3"]) do |file|
+      file.write("dummy audio content")
+      file.rewind
+
+      result = transcriber.send(:call_whisper_with_retry, file.path)
+
+      assert_equal "transcribed after server recovery", result
+      assert_equal 2, call_count, "Should have retried once after 500"
+    end
+  ensure
+    VideoTranscriber.send(:remove_const, :BASE_RETRY_DELAY)
+    VideoTranscriber.const_set(:BASE_RETRY_DELAY, original_delay) if original_delay
+  end
+
+  test "call_whisper_with_retry gives up on persistent server errors" do
+    transcriber = VideoTranscriber.new(verbose: true)
+    call_count = 0
+
+    # Stub BASE_RETRY_DELAY to speed up test
+    original_delay = VideoTranscriber::BASE_RETRY_DELAY
+    VideoTranscriber.send(:remove_const, :BASE_RETRY_DELAY)
+    VideoTranscriber.const_set(:BASE_RETRY_DELAY, 0.1)
+
+    mock_client = Object.new
+    mock_audio = Object.new
+
+    # Always raise 503
+    mock_audio.define_singleton_method(:transcribe) do |_args|
+      call_count += 1
+      error_response = { status: 503, body: "Service unavailable" }
+      raise Faraday::ServerError.new(nil, error_response)
+    end
+
+    mock_client.define_singleton_method(:audio) { mock_audio }
+    transcriber.instance_variable_set(:@groq_client, mock_client)
+
+    Tempfile.create(["test_audio", ".mp3"]) do |file|
+      file.write("dummy audio content")
+      file.rewind
+
+      assert_raises(Faraday::ServerError) do
+        transcriber.send(:call_whisper_with_retry, file.path)
+      end
+
+      assert_equal VideoTranscriber::MAX_RETRIES + 1, call_count, "Should try MAX_RETRIES + 1 times"
+    end
+  ensure
+    VideoTranscriber.send(:remove_const, :BASE_RETRY_DELAY)
+    VideoTranscriber.const_set(:BASE_RETRY_DELAY, original_delay) if original_delay
+  end
+
+  test "call_whisper_with_retry logs success with timing" do
+    transcriber = VideoTranscriber.new(verbose: true)
+
+    mock_client = Object.new
+    mock_audio = Object.new
+
+    mock_audio.define_singleton_method(:transcribe) do |_args|
+      sleep(0.01)  # Small delay to test timing
+      "transcribed text"
+    end
+
+    mock_client.define_singleton_method(:audio) { mock_audio }
+    transcriber.instance_variable_set(:@groq_client, mock_client)
+
+    Tempfile.create(["test_audio", ".mp3"]) do |file|
+      file.write("dummy audio content")
+      file.rewind
+
+      # Capture stdout to verify logging
+      output = capture_io do
+        result = transcriber.send(:call_whisper_with_retry, file.path)
+        assert_equal "transcribed text", result
+      end
+
+      assert_match(/Groq API: 200 OK \(\d+\.\d+s\)/, output.first, "Should log success with timing")
+    end
   end
 end

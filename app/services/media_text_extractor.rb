@@ -147,6 +147,15 @@ class MediaTextExtractor
   def skip(media, reason)
     log "[OCR] Skipping media #{media.id}: #{reason}"
     @stats[:skipped] += 1
+
+    # Mark as "skipped" so it doesn't get picked up again in parallel processing
+    # This prevents infinite loops when files are missing or invalid
+    if media.persisted? && !media.ocr_completed_at.present?
+      media.update_columns(
+        ocr_completed_at: Time.current,
+        visual_description: media.visual_description || "[Skipped: #{reason}]"
+      )
+    end
   end
 
   def log(message)

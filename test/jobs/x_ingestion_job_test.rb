@@ -9,6 +9,110 @@ class XIngestionJobTest < ActiveSupport::TestCase
     @inactive = x_accounts(:inactive_account)
   end
 
+  # ═══════════════════════════════════════════════════════════════════════════
+  # New parameter tests (v0.14)
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "accepts since_date and until_date parameters" do
+    # Create a fake API service
+    api = XIngestionJobSearchFallbackTest::FakeApiService.new(
+      timeline_tweets: [],
+      search_tweets: []
+    )
+
+    # Should not raise when called with date parameters
+    assert_nothing_raised do
+      XIngestionJob.perform_now(@garry.id,
+        since_date: Date.new(2026, 1, 1),
+        until_date: Date.new(2026, 1, 15),
+        api_service: api
+      )
+    end
+  end
+
+  test "skip_fetch requires since_date" do
+    assert_raises ArgumentError, "skip_fetch: true requires since_date" do
+      XIngestionJob.perform_now(@garry.id, skip_fetch: true)
+    end
+  end
+
+  test "skip_fetch uses cached XPosts from date range" do
+    # Create some XPosts in the date range
+    xp = XPost.create!(
+      tweet_id: "skip_fetch_001",
+      author_username: "garrytan",
+      text: "Cached tweet",
+      tweeted_at: Date.new(2026, 1, 10).to_time,
+      conversation_id: "conv_skip",
+      garrylist_worthy: true,
+      classified_at: Time.current,
+      x_account: @garry,
+      raw_api_response: { "id" => "skip_fetch_001", "text" => "Cached tweet" }
+    )
+
+    # Should not call X API at all
+    XApiService.any_instance.expects(:fetch_user_tweets).never
+    XApiService.any_instance.expects(:search_user_tweets).never
+    XApiService.any_instance.expects(:lookup_user).never
+
+    assert_enqueued_with(job: ProcessJob) do
+      XIngestionJob.perform_now(@garry.id,
+        since_date: Date.new(2026, 1, 1),
+        until_date: Date.new(2026, 1, 31),
+        skip_fetch: true
+      )
+    end
+  end
+
+  test "backwards compatible with old signature" do
+    # Old callers that don't pass new params should still work
+    api = XIngestionJobSearchFallbackTest::FakeApiService.new(
+      timeline_tweets: [{ "id" => "compat_001", "text" => "Test", "created_at" => 1.hour.ago.iso8601,
+                          "author_id" => "11768582", "conversation_id" => "conv_compat" }],
+      search_tweets: []
+    )
+
+    assert_nothing_raised do
+      XIngestionJob.perform_now(@garry.id, verbose: false, sequential: false, api_service: api)
+    end
+  end
+
+  test "since_date uses archive search instead of timeline" do
+    api = XIngestionJobSearchFallbackTest::FakeApiService.new(
+      timeline_tweets: [],
+      search_tweets: [{ "id" => "archive_001", "text" => "Archive tweet", "created_at" => 1.hour.ago.iso8601,
+                        "author_id" => "11768582", "conversation_id" => "conv_archive" }]
+    )
+
+    XIngestionJob.perform_now(@garry.id,
+      since_date: Date.new(2026, 1, 1),
+      api_service: api
+    )
+
+    assert api.search_called, "Should use archive search when since_date provided"
+    assert_not api.timeline_called, "Should NOT use timeline when since_date provided"
+  end
+
+  test "since_date does not advance last_tweet_id" do
+    # Set a known last_tweet_id so we can verify it doesn't change
+    @garry.update!(last_tweet_id: "500", last_synced_at: 1.day.ago)
+    original_last_tweet_id = @garry.last_tweet_id
+
+    api = XIngestionJobSearchFallbackTest::FakeApiService.new(
+      timeline_tweets: [],
+      search_tweets: [{ "id" => "999999", "text" => "Backfill tweet", "created_at" => 1.hour.ago.iso8601,
+                        "author_id" => "11768582", "conversation_id" => "conv_backfill" }]
+    )
+
+    XIngestionJob.perform_now(@garry.id,
+      since_date: Date.new(2026, 1, 1),
+      api_service: api
+    )
+
+    @garry.reload
+    assert_equal original_last_tweet_id, @garry.last_tweet_id, "Should NOT advance last_tweet_id during backfill"
+  end
+
   # Job behavior
   test "perform skips inactive accounts" do
     initial_count = ContentSource.count
@@ -43,8 +147,8 @@ class XIngestionJobTest < ActiveSupport::TestCase
 
     ingestion_tweets = XPost.where(tweet_id: %w[fanout_001 fanout_002 fanout_003]).should_ingest
 
-    # Should enqueue TweetIngestionJob: 2 jobs (conv_A with 2 tweets, conv_B with 1)
-    assert_enqueued_jobs 2, only: TweetIngestionJob do
+    # Should enqueue ProcessJob: 1 job per XPost = 3 jobs
+    assert_enqueued_jobs 3, only: ProcessJob do
       job.send(:fan_out_concurrent, @garry, ingestion_tweets)
     end
   end
@@ -58,7 +162,7 @@ class XIngestionJobTest < ActiveSupport::TestCase
 
     ingestion_tweets = XPost.where(tweet_id: "orphan_001").should_ingest
 
-    assert_enqueued_jobs 1, only: TweetIngestionJob do
+    assert_enqueued_jobs 1, only: ProcessJob do
       job.send(:fan_out_concurrent, @garry, ingestion_tweets)
     end
   end
@@ -110,7 +214,7 @@ class XIngestionJobSearchFallbackTest < ActiveSupport::TestCase
       @timeline_tweets
     end
 
-    def search_user_tweets(username:, start_time: nil, include_retweets: false)
+    def search_user_tweets(username:, start_time: nil, end_time: nil, include_retweets: false)
       @search_called = true
       @search_tweets
     end
@@ -310,13 +414,13 @@ class XIngestionJobSearchFallbackTest < ActiveSupport::TestCase
     XPostClassifierService.define_singleton_method(:new, @original_classifier_new)
   end
 
-  test "default mode is concurrent — enqueues TweetIngestionJob" do
+  test "default mode is concurrent — enqueues ProcessJob" do
     tweet = { "id" => "20000", "text" => "Concurrent default", "created_at" => 30.minutes.ago.iso8601,
               "author_id" => "11768582", "conversation_id" => "conv_conc" }
     api = FakeApiService.new(timeline_tweets: [tweet])
 
     # run_job uses default args (sequential: false = concurrent)
-    assert_enqueued_with(job: TweetIngestionJob) do
+    assert_enqueued_with(job: ProcessJob) do
       run_job(api)
     end
   end
@@ -330,12 +434,12 @@ class XIngestionJobSearchFallbackTest < ActiveSupport::TestCase
     assert_match /mode: concurrent/, output, "Should log concurrent mode"
   end
 
-  test "sequential: true uses sequential mode — does NOT enqueue TweetIngestionJob" do
+  test "sequential: true uses sequential mode — does NOT enqueue ProcessJob" do
     tweet = { "id" => "21000", "text" => "Sequential mode", "created_at" => 30.minutes.ago.iso8601,
               "author_id" => "11768582", "conversation_id" => "conv_seq" }
     api = FakeApiService.new(timeline_tweets: [tweet])
 
-    assert_no_enqueued_jobs(only: TweetIngestionJob) do
+    assert_no_enqueued_jobs(only: ProcessJob) do
       run_job_sequential(api)
     end
   end

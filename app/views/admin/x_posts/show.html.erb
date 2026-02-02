@@ -1,0 +1,300 @@
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Fraunces:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600&display=swap');
+
+  .admin-panel {
+    --bridge: #B04A32;
+    --bridge-dark: #8A3A28;
+    --fog: #E2DFDA;
+    --fog-dark: #C9C5C0;
+    --water: #9E9A94;
+    --earth-dark: #2F2C27;
+    --earth-mid: #4A4840;
+    --hills: #7A7570;
+    background: var(--fog);
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--earth-mid);
+  }
+  .admin-panel h1, .admin-panel h2, .admin-panel h3 {
+    font-family: 'Fraunces', Georgia, serif;
+    color: var(--earth-dark);
+  }
+  .admin-panel .card {
+    background: white;
+    border: 1px solid var(--fog-dark);
+    border-radius: 6px;
+    padding: 16px;
+    margin-bottom: 16px;
+  }
+  .admin-panel .text-primary { color: var(--earth-dark); }
+  .admin-panel .text-muted { color: var(--hills); }
+  .admin-panel .text-light { color: var(--water); }
+  .admin-panel .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 500;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .admin-panel .btn-primary { background: var(--bridge); color: white; }
+  .admin-panel .btn-primary:hover { background: var(--bridge-dark); }
+  .admin-panel .btn-secondary { background: var(--fog); color: var(--earth-mid); border-color: var(--fog-dark); }
+  .admin-panel .btn-secondary:hover { background: var(--fog-dark); }
+  .admin-panel .badge {
+    display: inline-block;
+    padding: 3px 8px;
+    font-size: 11px;
+    font-weight: 500;
+    border-radius: 3px;
+  }
+  .admin-panel .badge-success { background: #E8F5E9; color: #2E7D32; }
+  .admin-panel .badge-warning { background: #FFF3E0; color: #E65100; }
+  .admin-panel .badge-danger { background: #FFEBEE; color: #C62828; }
+  .admin-panel .badge-info { background: #E3F2FD; color: #1565C0; }
+  .admin-panel .badge-neutral { background: var(--fog); color: var(--earth-mid); }
+  .admin-panel a.link { color: var(--bridge); }
+  .admin-panel a.link:hover { color: var(--bridge-dark); }
+  .admin-panel .field-label {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--hills);
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    margin-bottom: 4px;
+  }
+  .admin-panel .field-value {
+    font-size: 13px;
+    color: var(--earth-dark);
+  }
+  .admin-panel .log-entry {
+    padding: 2px 0;
+    font-size: 11px;
+    font-family: 'SF Mono', 'Monaco', monospace;
+    line-height: 1.4;
+    display: flex;
+    gap: 8px;
+    align-items: baseline;
+  }
+  .admin-panel .log-entry.log-warn { color: #E65100; }
+  .admin-panel .log-entry.log-error { color: #C62828; }
+  .admin-panel .log-time { color: var(--hills); min-width: 55px; }
+  .admin-panel .log-step {
+    display: inline-block;
+    padding: 1px 5px;
+    font-size: 9px;
+    font-weight: 500;
+    border-radius: 2px;
+    background: #E3F2FD;
+    color: #1565C0;
+    min-width: 60px;
+    text-align: center;
+  }
+  .admin-panel .log-step.step-ingest { background: #E8F5E9; color: #2E7D32; }
+  .admin-panel .log-step.step-parallel_io { background: #F3E5F5; color: #7B1FA2; }
+  .admin-panel .log-step.step-evaluate { background: #FFF3E0; color: #E65100; }
+  .admin-panel .log-step.step-generate { background: #E3F2FD; color: #1565C0; }
+  .admin-panel .log-step.step-error { background: #FFEBEE; color: #C62828; }
+  .admin-panel .log-msg { flex: 1; word-break: break-word; }
+  .admin-panel .log-duration { color: var(--hills); min-width: 60px; text-align: right; }
+  .admin-panel .media-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+    gap: 12px;
+  }
+  .admin-panel .media-item {
+    border: 1px solid var(--fog-dark);
+    border-radius: 4px;
+    overflow: hidden;
+    background: white;
+  }
+  .admin-panel .media-item img {
+    width: 100%;
+    height: 80px;
+    object-fit: cover;
+  }
+  .admin-panel .media-item .media-info {
+    padding: 6px;
+    font-size: 11px;
+  }
+</style>
+
+<div class="admin-panel min-h-screen p-6">
+  <%# Header %>
+  <div class="flex justify-between items-center mb-4">
+    <div>
+      <h1 class="text-xl font-semibold">XPost #<%= @x_post.id %></h1>
+      <p class="text-muted text-sm">
+        <%= link_to @x_post.tweet_url, @x_post.tweet_url, target: "_blank", class: "link" %>
+      </p>
+    </div>
+    <div class="flex gap-2">
+      <%= link_to "Back to List", admin_x_posts_path, class: "btn btn-secondary" %>
+      <%= button_to "Reprocess", reprocess_admin_x_post_path(@x_post), method: :post, class: "btn btn-primary" %>
+    </div>
+  </div>
+
+  <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+    <%# Left column %>
+    <div>
+      <%# Tweet content %>
+      <div class="card">
+        <h2 class="text-lg font-semibold mb-3">Tweet Content</h2>
+        <div class="mb-3">
+          <div class="field-label">Author</div>
+          <div class="field-value">@<%= @x_post.author_username %></div>
+        </div>
+        <div class="mb-3">
+          <div class="field-label">Text</div>
+          <div class="field-value whitespace-pre-wrap"><%= @x_post.text %></div>
+        </div>
+        <div class="grid grid-cols-2 gap-4">
+          <div>
+            <div class="field-label">Tweeted At</div>
+            <div class="field-value"><%= @x_post.tweeted_at&.strftime("%B %d, %Y %H:%M:%S") %></div>
+          </div>
+          <div>
+            <div class="field-label">Conversation ID</div>
+            <div class="field-value font-mono text-xs"><%= @x_post.conversation_id || '-' %></div>
+          </div>
+        </div>
+      </div>
+
+      <%# Processing status %>
+      <div class="card">
+        <h2 class="text-lg font-semibold mb-3">Processing Status</h2>
+        <div class="grid grid-cols-2 gap-4 mb-4">
+          <div>
+            <div class="field-label">Processing Step</div>
+            <% step_badge = case @x_post.processing_step
+               when "complete" then "badge-success"
+               when "failed" then "badge-danger"
+               when "pending" then "badge-neutral"
+               when "corpus_only", "skipped", "not_worthy" then "badge-warning"
+               else "badge-info"
+               end %>
+            <span class="badge <%= step_badge %>"><%= @x_post.processing_step.titleize %></span>
+          </div>
+          <div>
+            <div class="field-label">Garrylist Worthy</div>
+            <% if @x_post.garrylist_worthy == true %>
+              <span class="badge badge-success">Yes</span>
+            <% elsif @x_post.garrylist_worthy == false %>
+              <span class="badge badge-danger">No</span>
+            <% else %>
+              <span class="badge badge-neutral">Unclear</span>
+            <% end %>
+          </div>
+          <div>
+            <div class="field-label">Last Attempted</div>
+            <div class="field-value"><%= @x_post.processing_attempted_at&.strftime("%b %d %H:%M:%S") || '-' %></div>
+          </div>
+          <div>
+            <div class="field-label">Classified At</div>
+            <div class="field-value"><%= @x_post.classified_at&.strftime("%b %d %H:%M:%S") || '-' %></div>
+          </div>
+        </div>
+
+        <% if @x_post.processing_error.present? %>
+          <div class="mb-4">
+            <div class="field-label">Error</div>
+            <div class="field-value text-red-600 font-mono text-xs whitespace-pre-wrap"><%= @x_post.processing_error %></div>
+          </div>
+        <% end %>
+      </div>
+
+      <%# Related records %>
+      <div class="card">
+        <h2 class="text-lg font-semibold mb-3">Related Records</h2>
+        <div class="grid grid-cols-2 gap-4">
+          <div>
+            <div class="field-label">ContentSource</div>
+            <% if @source %>
+              <%= link_to "##{@source.id}", admin_content_source_path(@source), class: "link" %>
+              <span class="text-muted">(<%= @source.source_type %>)</span>
+            <% else %>
+              <span class="text-light">Not created yet</span>
+            <% end %>
+          </div>
+          <div>
+            <div class="field-label">ContentBundle</div>
+            <% if @bundle %>
+              <%= link_to "##{@bundle.id}", admin_content_bundle_path(@bundle), class: "link" %>
+              <span class="text-muted">(<%= @bundle.bundle_type %>)</span>
+            <% else %>
+              <span class="text-light">Not created yet</span>
+            <% end %>
+          </div>
+          <div>
+            <div class="field-label">Post</div>
+            <% if @post %>
+              <%= link_to @post.title.truncate(30), edit_admin_post_path(@post), class: "link" %>
+              <span class="badge badge-<%= @post.published? ? 'success' : 'neutral' %>"><%= @post.status %></span>
+            <% else %>
+              <span class="text-light">Not generated yet</span>
+            <% end %>
+          </div>
+          <div>
+            <div class="field-label">Post Generated At</div>
+            <div class="field-value"><%= @x_post.post_generated_at&.strftime("%b %d %H:%M:%S") || '-' %></div>
+          </div>
+        </div>
+      </div>
+
+      <%# Processing Log - dense single-line format %>
+      <div class="card">
+        <h2 class="text-lg font-semibold mb-2">Processing Log (<%= @logs.size %>)</h2>
+        <% if @logs.any? %>
+          <% @logs.each do |log| %>
+            <div class="log-entry log-<%= log.level %>">
+              <span class="log-time"><%= log.created_at.strftime("%H:%M:%S") %></span>
+              <span class="log-step step-<%= log.step || 'general' %>"><%= log.step || 'general' %></span>
+              <span class="log-msg"><%= log.message %></span>
+              <% if log.duration_ms %>
+                <span class="log-duration"><%= number_with_delimiter(log.duration_ms.round(0)) %>ms</span>
+              <% end %>
+            </div>
+          <% end %>
+        <% else %>
+          <p class="text-muted text-sm">No processing logs yet.</p>
+        <% end %>
+      </div>
+    </div>
+
+    <%# Right column %>
+    <div>
+      <%# Media %>
+      <% if @media.any? %>
+        <div class="card">
+          <h2 class="text-lg font-semibold mb-3">Media (<%= @media.size %>)</h2>
+          <div class="media-grid">
+            <% @media.each do |media| %>
+              <div class="media-item">
+                <% if media.file.attached? %>
+                  <%= image_tag(url_for(media.file.variant(:thumb)), alt: media.media_type) rescue nil %>
+                <% else %>
+                  <div class="h-20 bg-gray-100 flex items-center justify-center text-light">No file</div>
+                <% end %>
+                <div class="media-info">
+                  <div><%= media.media_type %></div>
+                  <% status_badge = case media.processing_status
+                     when "complete" then "badge-success"
+                     when "error" then "badge-danger"
+                     else "badge-neutral"
+                     end %>
+                  <span class="badge <%= status_badge %> mt-1"><%= media.processing_status %></span>
+                </div>
+              </div>
+            <% end %>
+          </div>
+        </div>
+      <% end %>
+
+    </div>
+  </div>
+</div>

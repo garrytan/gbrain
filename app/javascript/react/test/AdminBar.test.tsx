@@ -11,7 +11,7 @@ describe('AdminBar', () => {
     status: 'draft' as const,
     generation_status: 'generated' as const,
     can_regenerate: true,
-    revision_instructions: '',
+    user_prompt: '',
     content_bundle: {
       id: 130,
       item_count: 7,

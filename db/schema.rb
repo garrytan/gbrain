@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_02_01_084652) do
+ActiveRecord::Schema[8.1].define(version: 2026_02_02_031004) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -405,6 +405,30 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_01_084652) do
     t.index ["person_id"], name: "index_incumbents_on_person_id"
   end
 
+  create_table "ingest_logs", force: :cascade do |t|
+    t.bigint "content_bundle_id"
+    t.bigint "content_media_id"
+    t.bigint "content_source_id"
+    t.datetime "created_at", null: false
+    t.float "duration_ms"
+    t.string "job_id"
+    t.string "level", default: "info"
+    t.text "message"
+    t.jsonb "metadata", default: {}
+    t.string "step"
+    t.string "thread_id"
+    t.bigint "x_post_id"
+    t.index ["content_bundle_id"], name: "index_ingest_logs_on_content_bundle_id"
+    t.index ["content_media_id"], name: "index_ingest_logs_on_content_media_id"
+    t.index ["content_source_id"], name: "index_ingest_logs_on_content_source_id"
+    t.index ["job_id", "created_at"], name: "index_ingest_logs_on_job_id_and_created_at"
+    t.index ["job_id"], name: "index_ingest_logs_on_job_id"
+    t.index ["level"], name: "index_ingest_logs_on_level"
+    t.index ["step"], name: "index_ingest_logs_on_step"
+    t.index ["x_post_id", "created_at"], name: "index_ingest_logs_on_x_post_id_and_created_at"
+    t.index ["x_post_id"], name: "index_ingest_logs_on_x_post_id"
+  end
+
   create_table "jurisdictions", force: :cascade do |t|
     t.string "code", null: false
     t.datetime "created_at", null: false
@@ -539,12 +563,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_01_084652) do
     t.jsonb "pending_content_urls", default: []
     t.datetime "published_at"
     t.jsonb "research_context"
-    t.text "revision_instructions"
     t.string "status", default: "draft", null: false
     t.jsonb "structured_content", default: {}, null: false
     t.text "subtitle"
     t.string "title", null: false
     t.datetime "updated_at", null: false
+    t.text "user_prompt"
     t.string "visibility", default: "public", null: false
     t.index ["approved_by_id"], name: "index_posts_on_approved_by_id"
     t.index ["author_id"], name: "index_posts_on_author_id"
@@ -556,6 +580,80 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_01_084652) do
     t.index ["status", "published_at"], name: "index_posts_on_status_and_published_at"
     t.index ["status"], name: "index_posts_on_status"
     t.index ["visibility"], name: "index_posts_on_visibility"
+  end
+
+  create_table "processing_outcomes", force: :cascade do |t|
+    t.integer "attempt_number", default: 1
+    t.integer "batch_number"
+    t.datetime "completed_at"
+    t.bigint "content_media_id"
+    t.bigint "content_source_id"
+    t.datetime "created_at", null: false
+    t.float "duration_ms"
+    t.text "error_backtrace"
+    t.string "error_class"
+    t.jsonb "error_context", default: {}
+    t.text "error_message"
+    t.string "operation_type", null: false
+    t.string "outcome", null: false
+    t.integer "pass_number"
+    t.bigint "processing_run_id", null: false
+    t.string "service_name"
+    t.datetime "started_at"
+    t.string "status", default: "running"
+    t.string "target_url"
+    t.string "thread_id"
+    t.datetime "updated_at", null: false
+    t.boolean "will_retry", default: false
+    t.index ["content_media_id"], name: "index_processing_outcomes_on_content_media_id"
+    t.index ["content_source_id"], name: "index_processing_outcomes_on_content_source_id"
+    t.index ["operation_type", "outcome"], name: "index_processing_outcomes_on_operation_type_and_outcome"
+    t.index ["operation_type"], name: "index_processing_outcomes_on_operation_type"
+    t.index ["outcome"], name: "index_processing_outcomes_on_outcome"
+    t.index ["processing_run_id", "started_at"], name: "index_processing_outcomes_on_processing_run_id_and_started_at"
+    t.index ["processing_run_id", "status"], name: "index_processing_outcomes_on_processing_run_id_and_status"
+    t.index ["processing_run_id"], name: "index_processing_outcomes_on_processing_run_id"
+  end
+
+  create_table "processing_runs", force: :cascade do |t|
+    t.datetime "completed_at"
+    t.bigint "content_bundle_id"
+    t.datetime "created_at", null: false
+    t.jsonb "current_step_detail", default: {}
+    t.jsonb "degraded_details", default: {}
+    t.string "degraded_reason"
+    t.float "duration_ms"
+    t.text "error_backtrace"
+    t.string "error_class"
+    t.text "error_message"
+    t.float "estimated_duration_ms"
+    t.string "final_step"
+    t.text "generation_prompt"
+    t.text "generation_response"
+    t.string "job_id", null: false
+    t.string "job_type", default: "ProcessJob"
+    t.datetime "phase_1_completed_at"
+    t.datetime "phase_1_started_at"
+    t.datetime "phase_2_completed_at"
+    t.datetime "phase_2_started_at"
+    t.bigint "post_id"
+    t.text "research_prompt"
+    t.text "research_response"
+    t.datetime "started_at"
+    t.string "status", default: "running"
+    t.datetime "updated_at", null: false
+    t.integer "work_items_failed", default: 0
+    t.integer "work_items_success", default: 0
+    t.integer "work_items_total", default: 0
+    t.bigint "x_post_id"
+    t.index ["content_bundle_id"], name: "index_processing_runs_on_content_bundle_id"
+    t.index ["job_id"], name: "index_processing_runs_on_job_id", unique: true
+    t.index ["post_id", "created_at"], name: "index_processing_runs_on_post_id_created_at_desc", order: { created_at: :desc }
+    t.index ["post_id"], name: "index_processing_runs_on_post_id"
+    t.index ["started_at"], name: "index_processing_runs_on_started_at"
+    t.index ["status", "started_at"], name: "index_processing_runs_on_status_and_started_at"
+    t.index ["status"], name: "index_processing_runs_on_status"
+    t.index ["x_post_id"], name: "index_processing_runs_on_x_post_id"
   end
 
   create_table "publications", force: :cascade do |t|
@@ -783,6 +881,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_01_084652) do
     t.string "author_id"
     t.string "author_username", null: false
     t.datetime "bundle_created_at"
+    t.boolean "can_retry", default: false
     t.bigint "channel_id"
     t.string "classification_category"
     t.string "classification_confidence"
@@ -792,10 +891,15 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_01_084652) do
     t.bigint "content_source_id"
     t.string "conversation_id"
     t.datetime "created_at", null: false
+    t.jsonb "degraded_details", default: {}
+    t.string "degraded_reason"
     t.boolean "garrylist_worthy"
     t.bigint "in_reply_to_id"
     t.datetime "post_generated_at"
     t.bigint "post_id"
+    t.datetime "processing_attempted_at"
+    t.text "processing_error"
+    t.string "processing_step", default: "pending"
     t.bigint "quoted_id"
     t.jsonb "raw_api_response", default: {}, null: false
     t.bigint "reposted_id"
@@ -809,9 +913,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_01_084652) do
     t.index ["content_bundle_id"], name: "index_x_posts_on_content_bundle_id"
     t.index ["content_source_id"], name: "index_x_posts_on_content_source_id"
     t.index ["conversation_id"], name: "index_x_posts_on_conversation_id"
+    t.index ["degraded_reason"], name: "index_x_posts_on_degraded_reason"
     t.index ["garrylist_worthy", "content_bundle_id"], name: "idx_worthy_needs_bundle", where: "((garrylist_worthy = true) AND (content_bundle_id IS NULL))"
     t.index ["in_reply_to_id"], name: "index_x_posts_on_in_reply_to_id"
     t.index ["post_id"], name: "index_x_posts_on_post_id"
+    t.index ["processing_attempted_at"], name: "index_x_posts_on_processing_attempted_at"
+    t.index ["processing_step"], name: "index_x_posts_on_processing_step"
     t.index ["quoted_id"], name: "index_x_posts_on_quoted_id"
     t.index ["reposted_id"], name: "index_x_posts_on_reposted_id"
     t.index ["tweet_id"], name: "index_x_posts_on_tweet_id", unique: true
@@ -862,6 +969,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_01_084652) do
   add_foreign_key "posts", "content_bundles"
   add_foreign_key "posts", "content_media", column: "featured_content_media_id"
   add_foreign_key "posts", "users", column: "author_id"
+  add_foreign_key "processing_runs", "posts"
   add_foreign_key "publications", "organizations"
   add_foreign_key "races", "candidates", column: "gl_endorsed_candidate_id"
   add_foreign_key "races", "districts"

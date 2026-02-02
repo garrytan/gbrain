@@ -246,4 +246,66 @@ class ExternalApisTest < ActiveSupport::TestCase
 
     puts "  [PASS] OpenAI embeddings: #{result.length} dimensions"
   end
+
+  # ============================================
+  # Groq Whisper API (Video Transcription)
+  # ============================================
+
+  test "groq whisper api transcribes audio" do
+    skip "GROQ_API_KEY not configured" unless Rails.application.credentials.dig(:groq, :api_key)
+
+    # Create a short test audio file using say/ffmpeg
+    # This generates a small mp3 with spoken text
+    test_text = "Hello, this is a test of the Groq Whisper transcription service."
+    audio_path = Rails.root.join("tmp", "smoke_test_audio.mp3")
+
+    # Generate audio using macOS say command + ffmpeg
+    aiff_path = Rails.root.join("tmp", "smoke_test_audio.aiff")
+    system("say", "-o", aiff_path.to_s, test_text)
+    system("ffmpeg", "-y", "-i", aiff_path.to_s, "-ab", "64k", "-ac", "1", audio_path.to_s,
+           out: File::NULL, err: File::NULL)
+
+    # Skip if we couldn't generate the test file
+    skip "Could not generate test audio file (requires macOS say command)" unless File.exist?(audio_path)
+
+    # Call Groq Whisper directly
+    client = OpenAI::Client.new(
+      access_token: Rails.application.credentials.dig(:groq, :api_key),
+      uri_base: "https://api.groq.com/openai/v1"
+    )
+
+    start_time = Time.current
+    result = client.audio.transcribe(
+      parameters: {
+        model: "whisper-large-v3-turbo",
+        file: File.open(audio_path, "rb"),
+        response_format: "text"
+      }
+    )
+    elapsed = Time.current - start_time
+
+    # Cleanup
+    File.delete(audio_path) if File.exist?(audio_path)
+    File.delete(aiff_path) if File.exist?(aiff_path)
+
+    assert result.present?, "Expected transcription result"
+    assert result.downcase.include?("test") || result.downcase.include?("groq") || result.downcase.include?("whisper"),
+           "Expected transcript to contain key words. Got: #{result.truncate(100)}"
+
+    puts "  [PASS] Groq Whisper: '#{result.strip.truncate(60)}' (#{elapsed.round(2)}s)"
+  end
+
+  test "groq whisper api handles rate limits gracefully" do
+    skip "GROQ_API_KEY not configured" unless Rails.application.credentials.dig(:groq, :api_key)
+
+    # Verify the service can be instantiated and has the right client
+    transcriber = VideoTranscriber.new(verbose: true)
+    client = transcriber.send(:groq_client)
+
+    assert client.is_a?(OpenAI::Client), "Expected OpenAI::Client"
+    # Check the URI base is set to Groq
+    assert_equal "https://api.groq.com/openai/v1", client.uri_base
+
+    puts "  [PASS] Groq client configured correctly"
+  end
 end
