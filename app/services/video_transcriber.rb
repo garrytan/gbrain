@@ -1,10 +1,11 @@
-# Transcribes video and audio files using OpenAI Whisper API
+# Transcribes video and audio files using Groq's Whisper API
 #
 # Features:
 # - GracefulShutdown support (kill file: tmp/.kill.transcribe)
 # - Batch processing with progress logging
 # - Large file handling via ffmpeg audio extraction
-# - Cost: ~$0.006/minute of audio
+# - Cost: ~$0.00067/minute of audio ($0.04/hour)
+# - Speed: 228x real-time (5 min video = ~1.3 seconds)
 #
 # Usage:
 #   VideoTranscriber.new(verbose: true).transcribe_batch(ContentMedia.needs_transcript)
@@ -13,7 +14,7 @@
 class VideoTranscriber
   include GracefulShutdown
 
-  WHISPER_MODEL = "whisper-1"
+  WHISPER_MODEL = "whisper-large-v3-turbo"
   MAX_FILE_SIZE = 25.megabytes  # Whisper API limit
   SUPPORTED_AUDIO_FORMATS = %w[mp3 mp4 mpeg mpga m4a wav webm].freeze
   MAX_RETRIES = 5
@@ -60,7 +61,7 @@ class VideoTranscriber
 
       log "[#{index + 1}/#{total}] (#{pct}%) #{eta} - Media ##{media.id}"
 
-      result = transcribe_single(media)
+      result = transcribe_single_safe(media)
 
       elapsed = Time.current - item_start
       times << elapsed
@@ -82,7 +83,8 @@ class VideoTranscriber
   end
 
   # Transcribe a single ContentMedia record
-  # Returns :success, :skipped, or :error
+  # Returns :success, :skipped
+  # Raises on error (caller should catch and handle)
   def transcribe_single(media)
     # Skip conditions
     if media.youtube?
@@ -119,9 +121,7 @@ class VideoTranscriber
 
     # Check if file is attached
     unless media.attached_file.attached?
-      log "  ERROR: No file attached" if @verbose
-      @stats[:errors] += 1
-      return :error
+      raise "No file attached to ContentMedia ##{media.id}"
     end
 
     # Download and transcribe
@@ -139,6 +139,12 @@ class VideoTranscriber
       @stats[:skipped] += 1
       :skipped
     end
+  end
+
+  # Transcribe a single media, catching errors for batch processing
+  # Returns :success, :skipped, or :error
+  def transcribe_single_safe(media)
+    transcribe_single(media)
   rescue => e
     log_error "Media #{media.id}: #{e.class}: #{e.message}"
     log_error e.backtrace.first(3).join("\n") if e.backtrace
@@ -148,6 +154,7 @@ class VideoTranscriber
   end
 
   # Cost estimation for a batch
+  # Groq pricing: $0.04/hour = $0.000667/minute
   def self.estimate_cost(media_scope)
     total_duration_ms = 0
     count = 0
@@ -162,12 +169,12 @@ class VideoTranscriber
     end
 
     minutes = total_duration_ms / 60_000.0
-    cost = minutes * 0.006  # $0.006/minute
+    cost = minutes * 0.000667  # $0.04/hour = $0.000667/minute
 
     {
       videos: count,
       total_minutes: minutes.round(1),
-      estimated_cost: cost.round(2)
+      estimated_cost: cost.round(4)
     }
   end
 
@@ -202,8 +209,9 @@ class VideoTranscriber
       transcript
     rescue Faraday::BadRequestError => e
       # Log detailed error info for 400 errors
+      status = e.response&.dig(:status) || 400
       error_body = e.response&.dig(:body) rescue nil
-      log "  API Error: #{e.message}"
+      log "  HTTP #{status}: Bad request - #{e.message}"
       log "  Response: #{error_body}" if error_body
       log "  File size: #{(File.size(file_path) / 1.kilobyte.to_f).round(1)}KB" if file_path && File.exist?(file_path)
       raise
@@ -213,26 +221,78 @@ class VideoTranscriber
   def call_whisper_with_retry(file_path)
     retries = 0
     begin
-      openai_client.audio.transcribe(
+      start_time = Time.current
+      result = groq_client.audio.transcribe(
         parameters: {
           model: WHISPER_MODEL,
           file: File.open(file_path, "rb"),
           response_format: "text"
         }
       )
+      elapsed = Time.current - start_time
+      log "  Groq API: 200 OK (#{elapsed.round(2)}s)" if @verbose
+      result
+    rescue Faraday::UnauthorizedError => e
+      # 401 - API key issue, don't retry
+      status = e.response&.dig(:status) || 401
+      log_error "HTTP #{status}: Invalid or missing Groq API key"
+      raise
     rescue Faraday::TooManyRequestsError => e
       retries += 1
+      status = e.response&.dig(:status) || 429
+      # Extract response body for better error messages
+      error_body = begin
+        e.response&.dig(:body)
+      rescue
+        nil
+      end
+      headers = begin
+        e.response&.dig(:headers)
+      rescue
+        {}
+      end
+
       if retries <= MAX_RETRIES
         # Parse Retry-After header if available, otherwise use exponential backoff
-        retry_after = e.response&.dig(:headers, "retry-after")&.to_i
+        retry_after = headers&.dig("retry-after")&.to_i
         delay = retry_after.present? && retry_after > 0 ? retry_after : BASE_RETRY_DELAY * (2 ** (retries - 1))
         delay = [delay, 120].min  # Cap at 2 minutes
 
-        log "  Rate limited (429). Waiting #{delay}s before retry #{retries}/#{MAX_RETRIES}..."
+        log "  HTTP #{status}: Rate limited. Waiting #{delay}s before retry #{retries}/#{MAX_RETRIES}..."
+        log "  Response: #{error_body}" if error_body && @verbose
         sleep(delay)
         retry
       else
-        log_error "Rate limit exceeded after #{MAX_RETRIES} retries"
+        log_error "HTTP #{status}: Rate limit exceeded after #{MAX_RETRIES} retries"
+        log_error "Response body: #{error_body}" if error_body
+        log_error "Headers: #{headers}" if headers.present?
+        # Re-raise with detailed message including response body
+        raise Faraday::TooManyRequestsError.new(
+          "Rate limit exceeded after #{MAX_RETRIES} retries. Response: #{error_body || 'no body'}",
+          e.response
+        )
+      end
+    rescue Faraday::ServerError => e
+      # 500/502/503 - Server issues, retry with backoff
+      retries += 1
+      status = e.response&.dig(:status) || 500
+      error_body = begin
+        e.response&.dig(:body)
+      rescue
+        nil
+      end
+
+      if retries <= MAX_RETRIES
+        delay = BASE_RETRY_DELAY * (2 ** (retries - 1))
+        delay = [delay, 120].min  # Cap at 2 minutes
+
+        log "  HTTP #{status}: Server error. Waiting #{delay}s before retry #{retries}/#{MAX_RETRIES}..."
+        log "  Response: #{error_body}" if error_body && @verbose
+        sleep(delay)
+        retry
+      else
+        log_error "HTTP #{status}: Server error persisted after #{MAX_RETRIES} retries"
+        log_error "Response body: #{error_body}" if error_body
         raise
       end
     end
@@ -284,9 +344,10 @@ class VideoTranscriber
     stdout.strip == "audio"
   end
 
-  def openai_client
-    @openai_client ||= OpenAI::Client.new(
-      access_token: Rails.application.credentials.dig(:openai, :api_key) || ENV["OPENAI_API_KEY"]
+  def groq_client
+    @groq_client ||= OpenAI::Client.new(
+      access_token: Rails.application.credentials.dig(:groq, :api_key) || ENV["GROQ_API_KEY"],
+      uri_base: "https://api.groq.com/openai/v1"
     )
   end
 

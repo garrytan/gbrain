@@ -500,6 +500,7 @@ API_SMOKE=1 bin/rails test test/smoke/external_apis_test.rb -n /youtube/  # Just
 | Web scraping | Firecrawl | `firecrawl.api_key` |
 | Twitter | X API | `x.bearer_token` |
 | Embeddings | OpenAI | `openai.api_key` |
+| Video transcription | Groq Whisper | `groq.api_key` |
 | Districts | Cicero | `cicero.api_key` |
 
 ## Queue Monitoring

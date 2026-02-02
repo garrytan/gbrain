@@ -382,6 +382,8 @@ bin/rails seeds:full_load               # Does everything else
 
 ### Video Transcription
 
+Uses **Groq Whisper** (`whisper-large-v3-turbo`) - 228x real-time, $0.04/hour.
+
 ```bash
 bin/rails transcription:stats          # Estimate cost before running
 bin/rails transcription:list           # Show videos needing transcription
