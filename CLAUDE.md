@@ -673,15 +673,16 @@ workers:
 ### Test Commands
 | Command | What it runs |
 |---------|--------------|
-| `bin/rails test` | Normal tests (mocked external APIs) |
+| `bin/rails test` | Rails tests (mocked external APIs) |
+| `npm run test` | React/Vitest tests |
 | `API_SMOKE=1 bin/rails test test/smoke/` | Smoke tests (real external API calls) |
 | `PROMPT_EVAL=1 bin/rails test test/evals/` | LLM evals (real Anthropic API) |
 
 **Garry's shorthand:**
-- **"run regular"** = `bin/rails test`
+- **"run regular"** = `bin/rails test` + `npm run test`
 - **"run evals"** = `PROMPT_EVAL=1 bin/rails test test/evals/`
 - **"run smoke"** = `API_SMOKE=1 bin/rails test test/smoke/`
-- **"run all"** = all 3 above
+- **"run all"** = all 4 above (rails, react, evals, smoke)
 
 ### Test Output
 **Always save test output to a file** - don't rely on scrollback:
