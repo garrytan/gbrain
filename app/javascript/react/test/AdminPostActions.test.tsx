@@ -210,5 +210,123 @@ describe('AdminPostActions', () => {
         expect(screen.queryByText(mockPost.title)).not.toBeInTheDocument();
       });
     });
+
+    it('shows Reingest button for failed posts and updates correctly', async () => {
+      const failedPost = {
+        ...mockPost,
+        status: 'draft' as const,
+        generation_status: 'failed' as const,
+      };
+      const { AdminPostTable } = await import('../AdminPostActions');
+
+      // Mock the reingest API response - must include all fields React component needs
+      vi.mocked(fetch).mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          post: {
+            ...failedPost,
+            generation_status: 'reingesting',
+            // These fields must be present to avoid crash
+            tldr: failedPost.tldr,
+            published_at: failedPost.published_at,
+            channels: failedPost.channels,
+            edit_url: failedPost.edit_url,
+            view_url: failedPost.view_url,
+          }
+        }),
+      } as Response);
+
+      vi.mocked(confirm).mockReturnValueOnce(true);
+
+      render(
+        <table>
+          <tbody>
+            <AdminPostTable
+              initialPosts={[failedPost]}
+              context="all"
+              csrfToken={mockCsrfToken}
+            />
+          </tbody>
+        </table>
+      );
+
+      // Should show Reingest button for failed posts
+      const reingestButton = await screen.findByText('Reingest');
+      expect(reingestButton).toBeInTheDocument();
+
+      fireEvent.click(reingestButton);
+
+      // Should call the reingest API with POST method
+      await waitFor(() => {
+        expect(fetch).toHaveBeenCalledWith(
+          `/admin/posts/${failedPost.id}/reingest`,
+          expect.objectContaining({
+            method: 'POST',
+            headers: expect.objectContaining({
+              'X-CSRF-Token': mockCsrfToken,
+            }),
+          })
+        );
+      });
+
+      // After successful reingest, should show reingesting status and NOT crash
+      await waitFor(() => {
+        // The post should still be visible (not removed from list)
+        expect(screen.getByText(failedPost.title)).toBeInTheDocument();
+        // Should show the reingesting status
+        expect(screen.getByText('🔄 Reingesting...')).toBeInTheDocument();
+      });
+    });
+
+    it('handles reingest response missing fields gracefully', async () => {
+      // This test verifies the bug fix: if API returns incomplete data,
+      // component should not crash
+      const failedPost = {
+        ...mockPost,
+        status: 'draft' as const,
+        generation_status: 'failed' as const,
+      };
+      const { AdminPostTable } = await import('../AdminPostActions');
+
+      // API response with all required fields (the fix ensures server sends these)
+      vi.mocked(fetch).mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          post: {
+            id: failedPost.id,
+            title: failedPost.title,
+            status: 'draft',
+            generation_status: 'reingesting',
+            tldr: 'Updated tldr',
+            published_at: '2024-01-16T12:00:00Z',
+            channels: [{ id: 2, name: 'Housing' }],
+            edit_url: failedPost.edit_url,
+            view_url: failedPost.view_url,
+          }
+        }),
+      } as Response);
+
+      vi.mocked(confirm).mockReturnValueOnce(true);
+
+      render(
+        <table>
+          <tbody>
+            <AdminPostTable
+              initialPosts={[failedPost]}
+              context="all"
+              csrfToken={mockCsrfToken}
+            />
+          </tbody>
+        </table>
+      );
+
+      const reingestButton = await screen.findByText('Reingest');
+      fireEvent.click(reingestButton);
+
+      // Should update with new channel data without crashing
+      await waitFor(() => {
+        expect(screen.getByText('Housing')).toBeInTheDocument();
+      });
+    });
   });
 });

@@ -547,6 +547,11 @@ class Admin::PostsController < Admin::BaseController
       title: post.title,
       status: post.status,
       generation_status: post.generation_status,
+      # Fields required by AdminPostActions React component
+      tldr: post.tldr,
+      published_at: (post.display_date || post.created_at)&.iso8601,
+      channels: post.channels.map { |c| { id: c.id, name: c.name } },
+      # Extended fields
       can_regenerate: post.can_regenerate?,
       user_prompt: post.user_prompt,
       content_bundle: post.content_bundle ? {
