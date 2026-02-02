@@ -1,6 +1,6 @@
 class EmbeddingService
-  MODEL = "text-embedding-3-small"
-  DIMENSIONS = 1536
+  MODEL = "text-embedding-3-large"
+  DIMENSIONS = 1536  # Using reduced dims for compatibility (large model supports this)
 
   # Retry configuration for rate limits
   MAX_RETRIES_PER_KEY = 5    # Increased from 3 for more resilience
@@ -18,7 +18,8 @@ class EmbeddingService
         response = client.embeddings(
           parameters: {
             model: MODEL,
-            input: truncated
+            input: truncated,
+            dimensions: DIMENSIONS
           }
         )
         response.dig("data", 0, "embedding")
@@ -39,7 +40,8 @@ class EmbeddingService
         response = client.embeddings(
           parameters: {
             model: MODEL,
-            input: cleaned_texts
+            input: cleaned_texts,
+            dimensions: DIMENSIONS
           }
         )
         response["data"].sort_by { |d| d["index"] }.map { |d| d["embedding"] }

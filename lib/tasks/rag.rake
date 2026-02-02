@@ -275,6 +275,118 @@ namespace :rag do
     puts "Total worthy ContentSources: #{ContentSource.where(garrylist_worthy: true).count}"
   end
 
+  desc "NUCLEAR: Delete all chunks and rebuild from scratch"
+  task nuke: :environment do
+    include GracefulShutdown
+
+    puts "=== NUCLEAR RAG REBUILD ==="
+    puts ""
+    puts "This will DELETE all #{ContentChunk.count} chunks and rebuild from scratch."
+    puts "Press Ctrl+C within 5 seconds to abort..."
+    sleep 5
+
+    # Step 1: Delete all chunks
+    puts ""
+    puts "Step 1: Deleting all chunks..."
+    ContentChunk.delete_all
+    ContentSource.update_all(last_embedded_at: nil)
+    puts "  Done. Chunks: #{ContentChunk.count}"
+
+    # Step 2: Rebuild blog posts
+    puts ""
+    puts "Step 2: Rebuilding blog post chunks..."
+    Post.published.find_each do |post|
+      break if should_stop?
+      print "\r  Processing post #{post.id}..."
+      BlogPostRagService.sync_post(post)
+    end
+    puts "\n  Blog post chunks: #{ContentChunk.joins(:content_source).where(content_sources: { source_type: :blog_post }).count}"
+
+    # Step 3: Rebuild ALL content with raw_content (not just "worthy")
+    # This is the nuclear option - we chunk everything that has content
+    puts ""
+    puts "Step 3: Rebuilding ALL content chunks..."
+    sources = ContentSource
+      .where.not(source_type: :blog_post)  # Blog posts handled above
+      .where.not(raw_content: [nil, ""])   # Must have content
+
+    total = sources.count
+    processed = 0
+    errors = 0
+
+    sources.find_each do |source|
+      break if should_stop?
+      processed += 1
+      print "\r  [#{processed}/#{total}] #{source.title&.truncate(40) || source.source_type}...          "
+
+      begin
+        ContentIngestionService.new(source).ingest
+      rescue => e
+        errors += 1
+        puts "\n    ERROR: #{e.message}"
+      end
+      sleep 0.05
+    end
+
+    puts "\n"
+    puts "=== Complete ==="
+    puts "  Total chunks: #{ContentChunk.count}"
+    puts "  With embeddings: #{ContentChunk.where.not(embedding: nil).count}"
+    puts "  Missing embeddings: #{ContentChunk.where(embedding: nil).count}"
+
+    if ContentChunk.where(embedding: nil).count > 0
+      puts ""
+      puts "Run 'rake rag:embed_missing' to fix missing embeddings."
+    end
+  end
+
+  desc "Re-embed chunks with missing embeddings"
+  task embed_missing: :environment do
+    include GracefulShutdown
+
+    missing = ContentChunk.where(embedding: nil)
+    total = missing.count
+
+    if total == 0
+      puts "No chunks with missing embeddings."
+      exit 0
+    end
+
+    puts "=== Embedding #{total} chunks with missing embeddings ==="
+    puts ""
+
+    processed = 0
+    errors = 0
+
+    missing.find_each do |chunk|
+      break if should_stop?
+
+      processed += 1
+      print "\r  [#{processed}/#{total}] Embedding... "
+
+      begin
+        embedding = EmbeddingService.embed(chunk.chunk_text)
+        if embedding
+          chunk.update!(embedding: embedding)
+        else
+          errors += 1
+          puts "\n    ERROR: Embedding returned nil for chunk #{chunk.id}"
+        end
+      rescue => e
+        errors += 1
+        puts "\n    ERROR: #{e.message}"
+      end
+
+      sleep 0.05  # Rate limit protection
+    end
+
+    puts "\n"
+    puts "=== Complete ==="
+    puts "  Embedded: #{processed - errors}"
+    puts "  Errors: #{errors}"
+    puts "  Remaining: #{ContentChunk.where(embedding: nil).count}"
+  end
+
   desc "Search RAG content"
   task :search, [:query] => :environment do |t, args|
     unless args[:query].present?
