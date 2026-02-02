@@ -156,6 +156,90 @@ class ChatTools::SearchKnowledgeToolTest < ActiveSupport::TestCase
     assert_includes hint, "{{card:https://sfchronicle.com/article/test}}"
   end
 
+  test "build_embed_hint includes media embed when chunk has content_media_id" do
+    source = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/media_test_#{SecureRandom.hex(4)}",
+      source_type: :tweet,
+      title: "Tweet with OCR'd chart"
+    )
+
+    # Create a ContentMedia (photo with OCR text)
+    media = ContentMedia.create!(
+      content_source: source,
+      media_type: "photo",
+      source_id: "ocr_chart_#{SecureRandom.hex(4)}",
+      extracted_text: "Chart showing housing permits declined 40% from 2020-2024"
+    )
+
+    # Create a chunk that references this media (simulating OCR text being chunked)
+    chunk = ContentChunk.new(
+      content_source: source,
+      content_media_id: media.id,
+      chunk_text: "Chart showing housing permits declined 40% from 2020-2024",
+      chunk_position: 0
+    )
+
+    hint = @tool.send(:build_embed_hint, source, [chunk])
+
+    # Should include both media and source embeds
+    assert_includes hint, "{{media:#{media.id}}}"
+    assert_includes hint, "{{tweet:"
+  end
+
+  test "build_embed_hint returns only source embed when no chunks have content_media" do
+    source = ContentSource.new(
+      source_url: "https://x.com/garrytan/status/text_only_123",
+      source_type: :tweet
+    )
+
+    # Chunk without content_media_id (regular text chunk)
+    chunk = ContentChunk.new(
+      content_source: source,
+      content_media_id: nil,
+      chunk_text: "San Francisco housing policy...",
+      chunk_position: 0
+    )
+
+    hint = @tool.send(:build_embed_hint, source, [chunk])
+
+    # Should use backwards-compatible "Embed:" format
+    assert_equal "Embed: {{tweet:https://x.com/garrytan/status/text_only_123}}", hint
+    assert_not_includes hint, "{{media:"
+  end
+
+  test "build_embed_hint handles multiple chunks with different media" do
+    source = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/multi_media_#{SecureRandom.hex(4)}",
+      source_type: :tweet,
+      title: "Tweet with multiple images"
+    )
+
+    media1 = ContentMedia.create!(
+      content_source: source,
+      media_type: "photo",
+      source_id: "chart1_#{SecureRandom.hex(4)}",
+      extracted_text: "First chart"
+    )
+    media2 = ContentMedia.create!(
+      content_source: source,
+      media_type: "photo",
+      source_id: "chart2_#{SecureRandom.hex(4)}",
+      extracted_text: "Second chart"
+    )
+
+    chunks = [
+      ContentChunk.new(content_source: source, content_media_id: media1.id, chunk_text: "First chart", chunk_position: 0),
+      ContentChunk.new(content_source: source, content_media_id: media2.id, chunk_text: "Second chart", chunk_position: 1)
+    ]
+
+    hint = @tool.send(:build_embed_hint, source, chunks)
+
+    # Should include both media embeds
+    assert_includes hint, "{{media:#{media1.id}}}"
+    assert_includes hint, "{{media:#{media2.id}}}"
+    assert_includes hint, "{{tweet:"
+  end
+
   private
 
   def can_embed?

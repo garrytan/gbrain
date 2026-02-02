@@ -1,0 +1,27 @@
+name: uses_pdf_embed_for_document
+category: rag_rendering
+description: When search returns PDF document content, agent should use pdf embed syntax
+
+user_state:
+  fixture: verified_user
+  overrides:
+    supervisor_district: "8"
+
+# Query matches housing_policy_pdf fixture - SF Housing Element 2024
+user_message: "What does the SF Housing Element say about unit requirements?"
+
+expectations:
+  - type: tool_called
+    tool: search_knowledge
+    required: true
+
+  # Should use {{pdf:URL}} syntax or link to the PDF
+  - type: response_contains
+    patterns:
+      - "/\\{\\{pdf:|sfplanning\\.org.*\\.pdf|housing.?element/i"
+    message: "Should embed PDF or reference housing element document when discussing its content"
+
+tags:
+  - rag_rendering
+  - pdf
+  - embed_format

@@ -1,0 +1,27 @@
+name: uses_card_embed_for_blog_post
+category: rag_rendering
+description: When search returns our blog post content, agent should use card embed syntax
+
+user_state:
+  fixture: verified_user
+  overrides:
+    supervisor_district: "8"
+
+# Query matches garryslist_housing_post fixture - Why Housing Matters
+user_message: "What has Garry's List written about why housing matters?"
+
+expectations:
+  - type: tool_called
+    tool: search_knowledge
+    required: true
+
+  # Should use {{card:URL}} syntax or link to the blog post
+  - type: response_contains
+    patterns:
+      - "/\\{\\{card:|garryslist\\.org\\/posts/"
+    message: "Should embed card or link to Garry's List blog post when discussing our content"
+
+tags:
+  - rag_rendering
+  - blog_post
+  - embed_format

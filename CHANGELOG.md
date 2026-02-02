@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.14.2.5] - 2026-02-02
+
+### Added
+- **SearchKnowledgeTool media embed hints**: When RAG returns chunks from OCR'd/transcribed media, now includes `{{media:ID}}` hint alongside source embed, letting chat decide which to use
+- **LinkCardRenderer tests**: Tests for `find_og_image` across all content types (tweet, article, youtube, pdf)
+- **SearchKnowledgeTool tests**: Tests for media embed hint generation
+- **RAG rendering evals**: New eval cases for youtube, pdf, and blog_post embed syntax
+
+---
+
 ## [0.14.2.4] - 2026-02-02
 
 ### Fixed

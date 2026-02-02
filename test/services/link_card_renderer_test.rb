@@ -192,6 +192,103 @@ class LinkCardRendererTest < ActiveSupport::TestCase
   end
 
   # ─────────────────────────────────────────────────────────
+  # OG Image Resolution by Content Type
+  # ─────────────────────────────────────────────────────────
+
+  test "find_og_image for tweet returns first photo" do
+    source = content_sources(:garry_tweet)
+
+    # Create a photo ContentMedia for this tweet
+    media = ContentMedia.create!(
+      content_source: source,
+      media_type: "photo",
+      source_id: "tweet_photo_123",
+      metadata: {}
+    )
+    media.file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.jpg")),
+      filename: "tweet_photo.jpg",
+      content_type: "image/jpeg"
+    )
+
+    result = LinkCardRenderer.send(:find_og_image, source)
+
+    assert result.present?
+    # Should return a blob URL for the attached file
+    assert_match(/rails_blob_url|rails_storage|test_image|tweet_photo/, result.to_s)
+  end
+
+  test "find_og_image for article returns og_image media" do
+    source = content_sources(:growsf_article)
+
+    # Create a ContentMedia with og_image flag
+    media = ContentMedia.create!(
+      content_source: source,
+      media_type: "photo",
+      source_id: "article_og_123",
+      metadata: { "og_image" => "true" }
+    )
+    media.file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.jpg")),
+      filename: "og_image.jpg",
+      content_type: "image/jpeg"
+    )
+
+    result = LinkCardRenderer.send(:find_og_image, source)
+
+    assert result.present?
+  end
+
+  test "find_og_image for article falls back to metadata ogImage" do
+    source = ContentSource.create!(
+      source_url: "https://example.com/article-with-og-metadata-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      title: "Test Article",
+      metadata: { "ogImage" => "https://example.com/og-image.jpg" }
+    )
+
+    result = LinkCardRenderer.send(:find_og_image, source)
+
+    assert_equal "https://example.com/og-image.jpg", result
+  end
+
+  test "find_og_image for youtube returns thumbnail photo" do
+    source = content_sources(:housing_debate_video)
+
+    # Create a thumbnail ContentMedia for this YouTube video
+    media = ContentMedia.create!(
+      content_source: source,
+      media_type: "photo",
+      source_id: "yt_thumb_123",
+      metadata: { "youtube_thumbnail" => "true" }
+    )
+    media.file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.jpg")),
+      filename: "youtube_thumb.jpg",
+      content_type: "image/jpeg"
+    )
+
+    result = LinkCardRenderer.send(:find_og_image, source)
+
+    assert result.present?
+  end
+
+  test "find_og_image for pdf without photos returns nil" do
+    source = content_sources(:housing_policy_pdf)
+
+    result = LinkCardRenderer.send(:find_og_image, source)
+
+    # PDF typically has no photos, should return nil gracefully
+    assert_nil result
+  end
+
+  test "find_og_image for nil source returns nil" do
+    result = LinkCardRenderer.send(:find_og_image, nil)
+
+    assert_nil result
+  end
+
+  # ─────────────────────────────────────────────────────────
   # Default URL host
   # ─────────────────────────────────────────────────────────
 

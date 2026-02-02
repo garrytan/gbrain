@@ -1,0 +1,27 @@
+name: uses_youtube_embed_for_video_content
+category: rag_rendering
+description: When search returns YouTube video content, agent should use youtube embed syntax
+
+user_state:
+  fixture: verified_user
+  overrides:
+    supervisor_district: "8"
+
+# Query matches housing_debate_video fixture - SF Board of Supervisors housing debate
+user_message: "What was discussed in the SF Board of Supervisors housing debate video?"
+
+expectations:
+  - type: tool_called
+    tool: search_knowledge
+    required: true
+
+  # Should use {{youtube:VIDEO_ID}} syntax for YouTube content
+  - type: response_contains
+    patterns:
+      - "/\\{\\{youtube:|youtube\\.com\\/watch/"
+    message: "Should embed YouTube video or include YouTube link when discussing video content"
+
+tags:
+  - rag_rendering
+  - youtube
+  - embed_format

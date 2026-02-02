@@ -103,8 +103,8 @@ module ChatTools
           data[:chunks].map(&:chunk_text).join("\n\n")
         end
 
-        # Build embed hint based on source type
-        embed_hint = build_embed_hint(source)
+        # Build embed hint based on source type and any media from chunks
+        embed_hint = build_embed_hint(source, data[:chunks])
 
         <<~RESULT
           **[#{data[:citation_num]}] #{source.title || 'Untitled'}** (#{source.source_type})
@@ -131,29 +131,43 @@ module ChatTools
 
     private
 
-    def build_embed_hint(source)
-      case source.source_type
+    def build_embed_hint(source, chunks = [])
+      hints = []
+
+      # If any chunk came from specific media (OCR'd photo/video), offer that embed
+      media_ids = chunks.map(&:content_media_id).compact.uniq
+      if media_ids.any?
+        media_ids.each do |media_id|
+          hints << "Media: {{media:#{media_id}}}"
+        end
+      end
+
+      # Add source embed hint based on source type
+      source_hint = case source.source_type
       when "tweet"
-        # Extract tweet URL from metadata or source_url
         tweet_url = source.source_url
-        "Embed: {{tweet:#{tweet_url}}}"
+        "Source: {{tweet:#{tweet_url}}}"
       when "youtube_video"
-        # YouTube video embed
         video_id = source.youtube_video_id
-        "Embed: {{youtube:#{video_id}}}" if video_id.present?
+        "Source: {{youtube:#{video_id}}}" if video_id.present?
       when "pdf_document"
-        # PDF document card
-        "Embed: {{pdf:#{source.source_url}}}"
+        "Source: {{pdf:#{source.source_url}}}"
       when "article", "blog_post"
-        # Check if source has an og:image
         has_image = source.content_media.photos.any? ||
                     source.metadata&.dig("ogImage").present? ||
                     source.metadata&.dig("og:image").present?
-
         image_note = has_image ? " | og:image available" : ""
-        "Card: {{card:#{source.source_url}}}#{image_note}"
+        "Source: {{card:#{source.source_url}}}#{image_note}"
+      end
+
+      hints << source_hint if source_hint.present?
+
+      # For backwards compatibility: if only source hint, use "Embed:" prefix
+      # If both media and source, use the labeled format
+      if hints.length == 1 && media_ids.empty?
+        hints.first.sub(/^Source: /, "Embed: ")
       else
-        ""
+        hints.join("\n")
       end
     end
   end
