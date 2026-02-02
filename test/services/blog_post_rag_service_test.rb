@@ -171,4 +171,41 @@ class BlogPostRagServiceTest < ActiveSupport::TestCase
       assert chunk.embedding.present?, "Each chunk should have an embedding"
     end
   end
+
+  test "updates same ContentSource when title/slug changes" do
+    @post.update_columns(status: "published", published_at: Time.current)
+    BlogPostRagService.sync_post(@post)
+
+    original_source = ContentSource.find_by("metadata->>'post_id' = ?", @post.id.to_s)
+    original_id = original_source.id
+    original_url = original_source.source_url
+
+    # Change title (triggers new permaslug)
+    @post.update!(title: "Completely New Title #{SecureRandom.hex(4)}")
+    BlogPostRagService.sync_post(@post)
+
+    # Same ContentSource, updated URL
+    source = ContentSource.find_by("metadata->>'post_id' = ?", @post.id.to_s)
+    assert_equal original_id, source.id, "Should be same ContentSource record"
+    assert_not_equal original_url, source.source_url, "URL should be updated to new slug"
+
+    # No orphan
+    assert_nil ContentSource.find_by(source_url: original_url), "Old URL should not exist as orphan"
+  end
+
+  test "force_rebuild bypasses content_hash check" do
+    @post.update_columns(status: "published", published_at: Time.current)
+    BlogPostRagService.sync_post(@post)
+
+    source = ContentSource.find_by("metadata->>'post_id' = ?", @post.id.to_s)
+    source.content_chunks.destroy_all
+
+    # Normal sync skips (content unchanged)
+    assert_equal :skipped, BlogPostRagService.sync_post(@post)
+    assert_equal 0, source.reload.content_chunks.count, "Normal sync should skip"
+
+    # Force rebuild works
+    assert_equal :synced, BlogPostRagService.new(@post).sync(force_rebuild: true)
+    assert source.reload.content_chunks.any?, "Force rebuild should create chunks"
+  end
 end

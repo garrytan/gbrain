@@ -23,25 +23,25 @@ class BlogPostRagService
     @cached_slug = cached_slug
   end
 
-  def sync
+  def sync(force_rebuild: false)
     return :skipped unless @post.published?
 
-    # Find or create content source for this post (using real URL)
-    source = ContentSource.find_or_initialize_by(
-      source_url: post_url
-    )
+    # Find by post_id first (handles slug changes), then by URL
+    source = ContentSource.find_by("metadata->>'post_id' = ?", @post.id.to_s)
+    source ||= ContentSource.find_or_initialize_by(source_url: post_url)
 
     # Check if content has changed
     content_text = extract_content
     content_hash = Digest::SHA256.hexdigest(content_text)
 
-    if source.persisted? && source.content_hash == content_hash
+    if !force_rebuild && source.persisted? && source.content_hash == content_hash
       Rails.logger.info("BlogPostRagService: Skipping unchanged post #{@post.id}")
       return :skipped
     end
 
-    # Update source with metadata
+    # Update source with metadata (source_url updates handle slug changes)
     source.assign_attributes(
+      source_url: post_url,
       source_type: :blog_post,
       title: @post.title,
       author: @post.author&.name || @post.author&.email_address,

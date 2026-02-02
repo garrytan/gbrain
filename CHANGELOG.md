@@ -4,6 +4,24 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.14.2.3] - 2026-02-02
+
+### Fixed
+- **RAG blog posts not chunking**: Fixed `rag:nuke` to clear `content_hash` so blog posts re-sync
+- **BlogPostRagService permaslug handling**: Now finds by `post_id` metadata first, preventing orphan ContentSources when titles change
+- **EmbeddingService test**: Updated model expectation from `text-embedding-3-small` to `text-embedding-3-large`
+
+### Added
+- **ContentMedia RAG indexing**: New `ContentMediaIndexer` service indexes extracted_text (OCR, transcripts) from ContentMedia
+  - Migration adds `content_media_id` FK to `content_chunks`
+  - `rag:nuke` now includes Step 4 for ContentMedia indexing
+  - `rag:stats` shows ContentMedia chunk breakdown by type
+- **BlogPostRagService force_rebuild**: New `force_rebuild: true` option bypasses content_hash check
+- **rag:backfill_worthiness Step 0**: Now classifies unclassified XPosts via LLM before propagating worthiness
+- **RAG smoke tests**: New `test/smoke/rag_test.rb` for API_SMOKE=1 testing
+
+---
+
 ## [0.14.2.2] - 2026-02-02
 
 ### Fixed

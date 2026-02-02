@@ -1,5 +1,6 @@
 class ContentChunk < ApplicationRecord
   belongs_to :content_source
+  belongs_to :content_media, optional: true
   has_neighbors :embedding
 
   validates :chunk_text, presence: true
