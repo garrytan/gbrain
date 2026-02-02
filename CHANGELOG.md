@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.14.2.2] - 2026-02-02
+
+### Fixed
+- **Chat prompt operator energy**: Added explicit guidance for action-oriented language
+  - Now reliably uses imperative verbs: "Vote", "Donate", "Join", "Volunteer", "Attend"
+  - Fixes flaky `response_has_operator_energy` eval test (now 3/3 consistent)
+
+---
+
 ## [0.14.2.1] - 2026-02-02
 
 ### Fixed
