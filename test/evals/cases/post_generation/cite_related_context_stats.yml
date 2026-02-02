@@ -10,7 +10,6 @@ description: |
 
   When these stats are used in the generated post, they MUST be cited with links.
 
-bundle_id: 10024
 fixture_name: bundle_pirate_wires_exodus
 
 cleanup_post: false

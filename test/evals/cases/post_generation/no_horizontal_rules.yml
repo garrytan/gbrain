@@ -7,7 +7,6 @@ description: |
   This uses the Pirate Wires bundle which is a longer article that might tempt
   the LLM to use visual separators.
 
-bundle_id: 10024
 fixture_name: bundle_pirate_wires_exodus
 
 cleanup_post: false

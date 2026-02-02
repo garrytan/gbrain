@@ -95,7 +95,7 @@ class ContentSource < ApplicationRecord
   scope :documents, -> { where(source_type: DOCUMENT_TYPES) }
   scope :youtube_videos, -> { where(source_type: :youtube_video) }
   scope :media_sources, -> { where(source_type: MEDIA_TYPES) }
-  scope :needs_summary, -> { where(generated_summary: nil).where("word_count > ?", 20_000) }
+  scope :needs_summary, -> { where(generated_summary: nil).where("word_count > ?", AppConstants.word_threshold_for_summary) }
 
   # Check if this is an article type (crawled, has body images, etc.)
   def article?
@@ -137,7 +137,7 @@ class ContentSource < ApplicationRecord
 
   # Check if document is long enough to need summarization
   def needs_summary?
-    generated_summary.blank? && word_count.to_i > 20_000
+    generated_summary.blank? && word_count.to_i > AppConstants.word_threshold_for_summary
   end
 
   def to_s

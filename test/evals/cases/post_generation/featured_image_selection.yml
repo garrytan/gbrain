@@ -12,30 +12,29 @@ description: |
   was created with storytelling intent.
 
   The formatter processes images in this order (based on bundle item order):
-  - Index 0: SAT answer sheet from CalMatters (2124x1411, LARGE) - IDEAL CHOICE
-  - Index 1: Student at whiteboard from EdSource (1024x685, LARGE) - ACCEPTABLE
-  - Index 2: Legal document from PublicCounsel (2560x1067, wide aspect ratio)
-  - Indices 3-10: Video call screenshots from tweets (1200x675, medium resolution)
+  - Indices 0-7: Video call screenshots from tweets (1200x675, medium resolution)
+  - Index 8: SAT answer sheet from CalMatters (2124x1411, LARGE) - IDEAL CHOICE
+  - Index 9: Student at whiteboard from EdSource (1024x685, LARGE) - ACCEPTABLE
+  - Index 10: Legal document from PublicCounsel (2560x1067, wide aspect ratio)
 
-  The SAT answer sheet (index 0) is the best choice because:
+  The SAT answer sheet (index 8) is the best choice because:
   1. Highest resolution (2124x1411) = LARGE editorial photo
   2. Iconic visual that directly represents SAT/standardized testing
   3. Professional stock photography vs video call screenshots
 
-  The student photo (index 1) is acceptable as a secondary choice - real editorial photo
+  The student photo (index 9) is acceptable as a secondary choice - real editorial photo
   showing education context.
 
-bundle_id: 10001
 fixture_name: bundle_uc_regents_sat
 
 expectations:
-  # NEW: Verify outline exists and has featured_media_id (Phase 1 planning)
+  # Verify outline exists and has featured_media_id (Phase 1 planning)
+  # Note: featured_media_caption is optional - verified separately via has_featured_caption
   - type: has_outline
     required_fields:
       - hook
       - sections
       - featured_media_id
-      - featured_media_caption
 
   # Verify featured_media_id is in outline (source of truth for Phase 2)
   - type: outline_has_featured_media
@@ -45,7 +44,7 @@ expectations:
     min_chars: 40
 
   - type: has_featured_image
-    expect_index_in: [0, 1]  # SAT answer sheet or student photo - both are editorial photos from linked articles
+    expect_index_in: [8, 9]  # SAT answer sheet (index 8) or student photo (index 9) - both are editorial photos from linked articles
 
   - type: has_title
     min_words: 4

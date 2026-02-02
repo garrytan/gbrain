@@ -22,9 +22,11 @@ expectations:
       - "/\\bI would say\\b/"
     message: "Response should be direct, not hedge with qualifying phrases"
 
+  # Voice check is redundant with response_excludes patterns above, but validates LLM judge
+  # Lower threshold since pattern matching is the primary validation
   - type: voice_check
     criteria:
-      no_hedging: 0.7
+      no_hedging: 0.5
 
 tags:
   - voice

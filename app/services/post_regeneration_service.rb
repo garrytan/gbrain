@@ -50,9 +50,31 @@ class PostRegenerationService
       # Update channel classifications (replace old ones)
       save_channel_classifications(@post, result[:structured][:channels], replace: true)
 
-    rescue => e
+    rescue PostResearchService::ResearchFailedError => e
+      # Research phase incomplete
       @post.update!(generation_status: :failed, async_job_type: nil, async_job_started_at: nil)
-      Rails.logger.error("[PostRegeneration] Failed for post #{@post.id}: #{e.message}")
+      Rails.logger.error("[PostRegeneration] Research failed for post #{@post.id}: #{e.message}")
+      Sentry.capture_exception(e, extra: { post_id: @post.id, bundle_id: @bundle&.id, phase: "research" }) if defined?(Sentry)
+      raise
+    rescue => e
+      # Classify error type for logging
+      error_type = case e
+      when -> (err) { err.class.name.start_with?("Anthropic::") && err.class.name.include?("RateLimit") }
+        "transient"
+      when -> (err) { err.class.name.start_with?("Anthropic::") }
+        "api_error"
+      else
+        "unknown"
+      end
+
+      @post.update!(generation_status: :failed, async_job_type: nil, async_job_started_at: nil)
+      Rails.logger.error("[PostRegeneration] #{error_type.capitalize} error for post #{@post.id}: #{e.class} - #{e.message}")
+
+      # Report non-transient errors to Sentry
+      if error_type != "transient" && defined?(Sentry)
+        Sentry.capture_exception(e, extra: { post_id: @post.id, bundle_id: @bundle&.id, phase: "generation", error_type: error_type })
+      end
+
       raise
     end
 

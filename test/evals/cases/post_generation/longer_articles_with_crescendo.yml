@@ -9,7 +9,6 @@ description: |
   - Should have 400+ words in body (previously often 300)
   - Closing should be action-oriented
 
-bundle_id: 10024
 fixture_name: bundle_pirate_wires_exodus
 
 cleanup_post: false

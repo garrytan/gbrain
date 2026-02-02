@@ -5,17 +5,15 @@ description: |
   2. Content from BOTH primary and associated bundles appears in Phase 1 AND Phase 2 prompts
   3. All content types are included: articles, tweets, images, OCR, visual descriptions, video transcripts
 
-  PRIMARY bundle (84): SFUSD student safety - articles about Lowell High School, bomb threats
-  ASSOCIATED bundle (135): California Forever - Jan Sramek's Solano County project
+  PRIMARY bundle: SFUSD student safety - articles about Lowell High School, bomb threats
+  ASSOCIATED bundle: California Forever - Jan Sramek's Solano County project
 
   These bundles have completely distinct topics, making verification clear.
 
-bundle_id: 84
+# Use fixture names - these are loaded from test/fixtures/
 fixture_name: bundle_sfusd_student_safety
 
 # Link California Forever bundle as associated content
-associated_bundle_ids:
-  - 135
 associated_fixtures:
   - bundle_california_forever
 

@@ -18,11 +18,14 @@ class PostGenerationEvalTest < ActiveSupport::TestCase
   # LLM evals are I/O bound (waiting on API), so parallelize aggressively
   parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 8).to_i, threshold: 0)
 
-  # Map bundle IDs to fixture names
+  # Map bundle IDs to fixture names for legacy bundle_id references
+  # All tests should preferably use fixture_name directly
   BUNDLE_FIXTURES = {
     84 => "bundle_sfusd_student_safety",
     135 => "bundle_california_forever",
     1069 => "bundle_1069",
+    9997 => "bundle_pdf_document",
+    9998 => "bundle_youtube_embed",
     9999 => "bundle_jane_kim_insurance",
     10001 => "bundle_uc_regents_sat",
     10024 => "bundle_pirate_wires_exodus"
@@ -73,14 +76,17 @@ class PostGenerationEvalTest < ActiveSupport::TestCase
     def run_post_generation_eval(test_case)
       cache_enabled = ENV["EVAL_CACHE"] == "1"
 
-      puts "\n" + "=" * 60
-      puts "[EVAL] Starting: #{test_case['name']}"
-      puts "[EVAL] Bundle ID: #{test_case['bundle_id'] || 'ephemeral'}"
-      puts "[EVAL] Cache: #{cache_enabled ? 'enabled' : 'disabled'}"
+      # Visual separator for test start
+      puts "\n" + "=" * 70
+      puts "[POST GEN EVAL] #{test_case['name']}"
+      puts "=" * 70
+      puts "  Bundle ID: #{test_case['bundle_id'] || 'ephemeral'}"
+      puts "  Cache: #{cache_enabled ? 'enabled' : 'disabled'}"
+      puts "  LLM Calls: ~2-3 (Phase 1 + Phase 2 + optional judge)"
 
       # Load fixture if bundle doesn't exist
       if test_case["bundle_id"]
-        puts "[EVAL] Loading bundle fixture..."
+        puts "  Loading bundle fixture..."
         ensure_bundle_exists(test_case["bundle_id"], test_case["fixture_name"])
       end
 
@@ -89,31 +95,32 @@ class PostGenerationEvalTest < ActiveSupport::TestCase
         associated_fixtures = test_case["associated_fixtures"] || []
         test_case["associated_bundle_ids"].each_with_index do |bundle_id, i|
           fixture_name = associated_fixtures[i]
-          puts "[EVAL] Loading associated bundle #{bundle_id}..."
+          puts "  Loading associated bundle #{bundle_id}..."
           ensure_bundle_exists(bundle_id, fixture_name)
         end
       end
 
       runner = PostGenerationEvalRunner.new(test_case, cache_enabled: cache_enabled)
 
-      puts "[EVAL] Running Phase 1 (research/outline) + Phase 2 (generation)..."
-      puts "[EVAL] This may take 1-2 minutes..."
+      puts "  Running Phase 1 (research/outline) + Phase 2 (generation)..."
       start_time = Time.current
 
       begin
         result = runner.run
       rescue PostGenerationEvalRunner::BundleNotFound => e
+        puts "-" * 70
         skip "#{e.message} (run with RAILS_ENV=development or create test fixtures)"
       end
 
       elapsed = (Time.current - start_time).round(1)
-      puts "[EVAL] Completed in #{elapsed}s"
 
       @@results << result.to_h
 
       if result.passed
-        puts "\n    Title: #{result.post&.title&.truncate(60)}"
-        puts "    Judge scores: #{result.judge_scores}" if result.judge_scores
+        puts "  [PASS] Completed in #{elapsed}s"
+        puts "  Title: #{result.post&.title&.truncate(60)}"
+        puts "  Judge scores: #{format_judge_scores(result.judge_scores)}" if result.judge_scores
+        puts "-" * 70
         pass
       else
         failure_messages = result.failures.map do |f|
@@ -124,15 +131,23 @@ class PostGenerationEvalTest < ActiveSupport::TestCase
           end
         end.join("\n")
 
+        puts "  [FAIL] Completed in #{elapsed}s"
+        puts "-" * 70
+
         flunk <<~MSG
           Post generation eval '#{result.name}' failed:
           #{failure_messages}
 
           Title: #{result.post&.title}
           TLDR: #{result.post&.structured_content&.dig('tldr')&.truncate(200)}
-          Judge scores: #{result.judge_scores}
+          Judge scores: #{format_judge_scores(result.judge_scores)}
         MSG
       end
+    end
+
+    def format_judge_scores(scores)
+      return "none" if scores.nil? || scores.empty?
+      scores.map { |k, v| "#{k}=#{v.is_a?(Float) ? v.round(2) : v}" }.join(", ")
     end
 
     def ensure_bundle_exists(bundle_id, fixture_name = nil)
@@ -155,6 +170,13 @@ class PostGenerationEvalTest < ActiveSupport::TestCase
       prompt_source = File.read(Rails.root.join("app/services/post_generation_service.rb"))
       prompt_sha = Digest::SHA256.hexdigest(prompt_source)[0..7]
 
+      # Each post generation = ~2-3 LLM calls (Phase 1 + Phase 2 + optional judge)
+      # This is expensive! Consider consolidating tests that use the same bundle
+      estimated_llm_calls = @@results.count * 2  # Minimum: Phase 1 + Phase 2
+      # Add judge calls
+      judge_tests = @@results.count { |r| r[:judge_scores].present? }
+      estimated_llm_calls += judge_tests
+
       summary = {
         timestamp: Time.current.iso8601,
         type: "post_generation",
@@ -163,13 +185,23 @@ class PostGenerationEvalTest < ActiveSupport::TestCase
         total: @@results.count,
         passed: @@results.count { |r| r[:passed] },
         failed: @@results.count { |r| !r[:passed] },
+        estimated_llm_calls: estimated_llm_calls,
         failures: @@results.reject { |r| r[:passed] },
         all_results: @@results
       }
 
       File.write(results_file, JSON.pretty_generate(summary))
-      puts "\n\nPost generation eval results written to: #{results_file}"
-      puts "   Passed: #{summary[:passed]}/#{summary[:total]}"
+      puts "\n" + "=" * 70
+      puts "[POST GENERATION EVAL SUMMARY]"
+      puts "=" * 70
+      puts "  Passed: #{summary[:passed]}/#{summary[:total]}"
+      puts "  Estimated LLM API calls: ~#{estimated_llm_calls} (Phase 1 + Phase 2 per test)"
+      puts "  Duration: #{summary[:duration_seconds]}s"
+      puts "  Results: #{results_file}"
+      puts ""
+      puts "  NOTE: Post gen tests are expensive (~$0.20-0.50 each with Opus)."
+      puts "  Consider consolidating tests that can share the same bundle."
+      puts "=" * 70
     end
   end
 end

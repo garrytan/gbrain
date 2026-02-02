@@ -4,7 +4,7 @@ description: |
   (GrowSF + SF Treasurer) and an image with OCR text.
   Uses the "union-backstab" post's bundle as the primary fixture.
 
-bundle_id: 1069
+fixture_name: bundle_1069
 
 # Keep the generated post for inspection (don't auto-cleanup)
 cleanup_post: false

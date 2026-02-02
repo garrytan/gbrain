@@ -1,0 +1,50 @@
+name: stage1_expands_sections
+description: |
+  Tests that Phase 1 (PostResearchService) correctly expands the number of
+  sections for content-rich material.
+
+  When source content is substantial (long article, many facts, multiple themes),
+  the research phase should plan MORE sections to do justice to the material:
+  - 3000+ word article -> 3-5 sections
+  - Multiple distinct themes -> section per theme
+  - Rich quote material -> sections with embedded quotes
+
+  This prevents the common failure mode of summarizing a 5000-word article
+  into a 3-paragraph blog post that loses all the nuance.
+
+fixture_name: bundle_pirate_wires_exodus
+
+cleanup_post: false
+
+expectations:
+  # Outline should have multiple sections for rich content
+  - type: has_outline
+    required_fields:
+      - hook
+      - sections
+      - closing
+
+  # Generated post should have multiple headers (evidence of section expansion)
+  - type: body_has_headers
+    min_headers: 2
+
+  # Body should be substantial for a 3000+ word article
+  - type: body_min_length
+    min_words: 350
+
+  # Should cover multiple themes from the article
+  # (Pirate Wires article covers: exodus, wealth tax, political awakening, destinations)
+  - type: body_contains_any
+    patterns:
+      - "/exodus|leaving|depart/i"
+      - "/wealth tax|ACA 3|tax/i"
+
+  - type: body_contains_any
+    patterns:
+      - "/Florida|Austin|Texas|Wyoming/i"
+      - "/political|Democrat|Republican/i"
+
+  # Should have proper read CTA for article content
+  - type: call_to_action_type
+    expected: read
+    url_required: true

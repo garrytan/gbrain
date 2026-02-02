@@ -6,7 +6,6 @@ description: |
   Uses the Jane Kim bundle which is simple/short content that previously
   would have been skipped for outline generation.
 
-bundle_id: 9999
 fixture_name: bundle_jane_kim_insurance
 
 expectations:

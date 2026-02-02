@@ -13,7 +13,6 @@ description: |
   - $412 million overtime / Police 38%
   - 287 days average permit processing time
 
-bundle_id: 9997
 fixture_name: bundle_pdf_document
 
 cleanup_post: false

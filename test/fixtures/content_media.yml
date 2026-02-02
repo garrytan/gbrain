@@ -1,0 +1,60 @@
+# Content Media fixtures
+
+# ─────────────────────────────────────────────────────────
+# user_prompt_factual Eval Test Media
+# ─────────────────────────────────────────────────────────
+
+# California Forever - Newspaper ad with OCR text
+california_forever_newspaper_ad:
+  content_source_id: <%= ActiveRecord::FixtureSet.identify(:california_forever_article) %>
+  media_type: photo
+  original_url: "https://nytimes.com/images/california-forever-ad.jpg"
+  s3_key: "media/california_forever_ad.jpg"
+  content_hash: "cf_ad_hash_001"
+  extracted_text: |
+    California, let's build.
+
+    50,000 new homes for families
+    15,000 acres of open space
+    A vision for Solano County's future
+
+    Learn more at californiaforever.com
+  visual_description: "Full-page newspaper advertisement featuring bold text 'California, let's build' at the top. The ad shows an artist's rendering of a planned community with mixed-use buildings, parks, and walking paths. A family is pictured walking through a pedestrian plaza."
+  processing_status: complete
+  ocr_completed_at: <%= 1.day.ago %>
+  position: 0
+  metadata: <%= { width: 1200, height: 1600, text_in_image: true }.to_json %>
+  created_at: <%= 2.days.ago %>
+  updated_at: <%= 1.day.ago %>
+
+# California Forever - Aerial photo with visual description
+california_forever_aerial:
+  content_source_id: <%= ActiveRecord::FixtureSet.identify(:california_forever_root_tweet) %>
+  media_type: photo
+  original_url: "https://pbs.twimg.com/media/california_forever_aerial.jpg"
+  s3_key: "media/california_forever_aerial.jpg"
+  content_hash: "cf_aerial_hash_001"
+  extracted_text: null
+  visual_description: "Aerial photograph showing the proposed California Forever development site in Solano County. Golden rolling hills and farmland stretch to the horizon. Several existing farms and roads are visible. The site is located between Travis Air Force Base and the Sacramento River delta."
+  processing_status: complete
+  ocr_completed_at: <%= 1.day.ago %>
+  position: 1
+  metadata: <%= { width: 2400, height: 1600, text_in_image: false }.to_json %>
+  created_at: <%= 2.days.ago %>
+  updated_at: <%= 1.day.ago %>
+
+# SFUSD - School security photo
+sfusd_security_photo:
+  content_source_id: <%= ActiveRecord::FixtureSet.identify(:sfusd_bomb_threats_article) %>
+  media_type: photo
+  original_url: "https://sfchronicle.com/images/lowell-high-school.jpg"
+  s3_key: "media/lowell_high_school.jpg"
+  content_hash: "sfusd_photo_hash_001"
+  extracted_text: null
+  visual_description: "Lowell High School main entrance with students gathered outside. A school resource officer is visible near the front doors. Yellow caution tape partially blocks one entrance. The school's iconic brutalist architecture is prominent in the background."
+  processing_status: complete
+  ocr_completed_at: <%= 1.day.ago %>
+  position: 0
+  metadata: <%= { width: 1600, height: 1067, text_in_image: false }.to_json %>
+  created_at: <%= 2.days.ago %>
+  updated_at: <%= 1.day.ago %>

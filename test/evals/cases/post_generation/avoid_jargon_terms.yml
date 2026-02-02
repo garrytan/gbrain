@@ -14,7 +14,6 @@ description: |
     "bodies with vaginas", "menstruators", "individuals with a cervix", "uterus havers",
     "vulva owners", "human milk", "womxn", "womyn"
 
-bundle_id: 10001
 fixture_name: bundle_uc_regents_sat
 
 expectations:

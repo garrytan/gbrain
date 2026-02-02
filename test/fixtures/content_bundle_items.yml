@@ -31,3 +31,39 @@ assoc_bundle_article:
   content_source: article_without_title
   role: linked_article
   position: 1
+
+# ─────────────────────────────────────────────────────────
+# user_prompt_factual Eval Test Bundle Items
+# ─────────────────────────────────────────────────────────
+
+# SFUSD bundle items
+sfusd_bundle_root:
+  content_bundle: bundle_sfusd_student_safety
+  content_source: sfusd_root_tweet
+  role: root
+  position: 0
+
+sfusd_bundle_article:
+  content_bundle: bundle_sfusd_student_safety
+  content_source: sfusd_bomb_threats_article
+  role: linked_article
+  position: 1
+
+# California Forever bundle items
+california_forever_bundle_root:
+  content_bundle: bundle_california_forever
+  content_source: california_forever_root_tweet
+  role: root
+  position: 0
+
+california_forever_bundle_article:
+  content_bundle: bundle_california_forever
+  content_source: california_forever_article
+  role: linked_article
+  position: 1
+
+california_forever_bundle_video:
+  content_bundle: bundle_california_forever
+  content_source: california_forever_video
+  role: linked_article
+  position: 2

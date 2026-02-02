@@ -87,11 +87,11 @@ class PostGenerationServiceTest < ActiveSupport::TestCase
   end
 
   # Date restriction tests
-  test "MIN_PUBLISH_DATE is January 1, 2026" do
-    assert_equal Date.new(2026, 1, 1), PostGenerationService::MIN_PUBLISH_DATE
+  test "min_publish_date is January 1, 2026 via AppConstants" do
+    assert_equal Date.new(2026, 1, 1), AppConstants.min_publish_date
   end
 
-  test "generate! returns nil for bundles with content before MIN_PUBLISH_DATE" do
+  test "generate! returns nil for bundles with content before min_publish_date" do
     old_tweet = ContentSource.create!(
       source_url: "https://x.com/garrytan/status/old123",
       source_type: :tweet,

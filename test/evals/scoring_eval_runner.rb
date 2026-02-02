@@ -163,10 +163,35 @@ class ScoringEvalRunner
 
   def expected_score_range
     expectations = @test_case["expectations"] || []
-    score_exp = expectations.find { |e| e["type"] == "score_range" }
-    return nil unless score_exp
 
-    { min: score_exp["min"], max: score_exp["max"] }
+    # Check for explicit score_range
+    score_exp = expectations.find { |e| e["type"] == "score_range" }
+    if score_exp
+      return { min: score_exp["min"], max: score_exp["max"] }
+    end
+
+    # Check for score_positive (expected: >= threshold)
+    pos_exp = expectations.find { |e| e["type"] == "score_positive" }
+    if pos_exp
+      threshold = pos_exp["threshold"] || 25
+      return { min: threshold, max: 100, type: "positive" }
+    end
+
+    # Check for score_negative (expected: <= threshold)
+    neg_exp = expectations.find { |e| e["type"] == "score_negative" }
+    if neg_exp
+      threshold = neg_exp["threshold"] || -25
+      return { min: -100, max: threshold, type: "negative" }
+    end
+
+    # Check for score_neutral (expected: within +/- range)
+    neut_exp = expectations.find { |e| e["type"] == "score_neutral" }
+    if neut_exp
+      range = neut_exp["range"] || 25
+      return { min: -range, max: range, type: "neutral" }
+    end
+
+    nil
   end
 
   def evaluate_expectations(result)

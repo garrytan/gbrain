@@ -238,3 +238,432 @@ worthy_article_for_chunking:
   crawl_status: complete
   garrylist_worthy: true
   metadata: <%= {}.to_json %>
+
+# Long article for ContentSummarizer testing
+long_article:
+  source_url: "https://piratewires.com/wealth-tax-interview"
+  source_type: article
+  title: "The California Wealth Tax: A Founder's Perspective"
+  author: "Pirate Wires"
+  raw_content: "This is placeholder content that would be replaced with actual long content in tests."
+  published_at: <%= 1.day.ago %>
+  crawl_status: complete
+  garrylist_worthy: true
+  word_count: 15000
+  generated_summary: null
+  metadata: <%= {}.to_json %>
+
+# ─────────────────────────────────────────────────────────
+# user_prompt_factual Eval Test Fixtures
+# Bundle 84: SFUSD student safety (primary)
+# Bundle 135: California Forever (associated)
+# ─────────────────────────────────────────────────────────
+
+# PRIMARY BUNDLE (84): SFUSD student safety
+# Root tweet by @incitafusio about Lowell High School
+sfusd_root_tweet:
+  source_url: "https://x.com/incitafusio/status/sfusd_student_safety_001"
+  source_type: tweet
+  title: "Tweet by @incitafusio"
+  author: "incitafusio"
+  raw_content: |
+    BREAKING: Lowell High School evacuated again today after another bomb threat.
+    This is the 5th incident this semester at SFUSD schools.
+    When will the district take student safety seriously?
+    Parents are terrified. Teachers are exhausted. Students deserve better.
+  published_at: <%= 1.day.ago %>
+  crawl_status: complete
+  garrylist_worthy: true
+  metadata: <%= { tweet_id: "sfusd_student_safety_001", author_username: "incitafusio", tweet_type: "original" }.to_json %>
+
+# Linked article about bomb threats at SFUSD schools
+sfusd_bomb_threats_article:
+  source_url: "https://sfchronicle.com/education/sfusd-bomb-threats-lowell"
+  source_type: article
+  title: "SFUSD Schools Face Growing Wave of Bomb Threats and Intruders"
+  author: "SF Chronicle Education Desk"
+  raw_content: |
+    San Francisco Unified School District schools have faced an alarming increase in security incidents this year, with Lowell High School at the center of the crisis.
+
+    In the past three months alone, SFUSD has reported 12 bomb threats across district schools, with Lowell receiving 5 of those threats. Additionally, three unauthorized intruders were found on school grounds at various locations.
+
+    "We are taking every threat seriously," said SFUSD Superintendent Dr. Matt Wayne. "But our resources are stretched thin. We need more support from the city."
+
+    Parents have organized protest rallies demanding increased security measures. The student safety crisis has become a major issue in the upcoming school board elections.
+
+    School security experts say the district's response has been inadequate. "Other districts have implemented AI-powered threat detection and increased security personnel," said consultant Maria Rodriguez. "SFUSD is behind the curve on basic safety protocols."
+  published_at: <%= 2.days.ago %>
+  crawl_status: complete
+  garrylist_worthy: true
+  metadata: <%= { ogImage: "https://sfchronicle.com/images/sfusd-security.jpg" }.to_json %>
+
+# ASSOCIATED BUNDLE (135): California Forever
+# Root tweet by @jansramek about the project
+california_forever_root_tweet:
+  source_url: "https://x.com/jansramek/status/california_forever_001"
+  source_type: tweet
+  title: "Tweet by @jansramek"
+  author: "Jan Sramek"
+  raw_content: |
+    Excited to share our vision for Solano County and California Forever.
+    We're building a new kind of city - walkable, sustainable, affordable.
+    50,000 homes. 15,000 acres of open space. A great American city for the 21st century.
+    This is what California can be when we choose to build.
+  published_at: <%= 3.days.ago %>
+  crawl_status: complete
+  garrylist_worthy: true
+  metadata: <%= { tweet_id: "california_forever_001", author_username: "jansramek", tweet_type: "original" }.to_json %>
+
+# Linked article about California Forever
+california_forever_article:
+  source_url: "https://nytimes.com/california-forever-solano-county"
+  source_type: article
+  title: "Tech Billionaires' Plan for a New City in Solano County"
+  author: "New York Times"
+  raw_content: |
+    A group of Silicon Valley investors has unveiled plans for what they call "a great American city" on 60,000 acres of farmland in Solano County.
+
+    The project, called California Forever, aims to build 50,000 new homes, along with parks, schools, and commercial districts. Backers include some of tech's biggest names.
+
+    "This isn't just another development," said Jan Sramek, the project's CEO. "We're creating a template for how California can solve its housing crisis."
+
+    The proposal faces significant opposition from local farmers and environmental groups. A ballot measure will let Solano County residents decide the project's fate in November.
+
+    Supporters argue the project could generate $500 million in annual tax revenue and create 15,000 permanent jobs. Critics worry about water usage, traffic, and the loss of agricultural land.
+  published_at: <%= 4.days.ago %>
+  crawl_status: complete
+  garrylist_worthy: true
+  metadata: <%= { ogImage: "https://nytimes.com/images/california-forever-aerial.jpg" }.to_json %>
+
+# YouTube video with transcript about California Forever
+california_forever_video:
+  source_url: "https://youtube.com/watch?v=california_forever_vision"
+  source_type: youtube_video
+  title: "California Forever: Our Vision for Solano County"
+  author: "California Forever Official"
+  raw_content: |
+    [Transcript of promotional video]
+
+    Jan Sramek: Welcome to our vision for Solano County. For too long, California has been a place where only the wealthy can afford to live. We're changing that.
+
+    Our plan includes 50,000 homes at all income levels. Affordable housing for teachers, nurses, firefighters. Family homes with yards. Apartments near transit.
+
+    We're preserving 15,000 acres of open space - farms, parks, wildlife corridors. This isn't sprawl. It's smart, sustainable growth.
+
+    Resident testimonial: I've lived in Solano County my whole life. At first I was skeptical. But after seeing the plans, I'm excited. My kids might actually be able to afford to live here.
+
+    Jan Sramek: California Forever is about believing in California again. Believing we can build. Believing we can create something new. Join us.
+
+    [End transcript]
+  published_at: <%= 5.days.ago %>
+  crawl_status: complete
+  garrylist_worthy: true
+  metadata: <%= { video_id: "california_forever_vision", duration: "3:45", channel: "California Forever Official" }.to_json %>
+
+# ─────────────────────────────────────────────────────────
+# Summarization Eval Test Fixtures
+# Three sizes: SHORT (5k words), MEDIUM (15k words), LONG (80k words)
+# ─────────────────────────────────────────────────────────
+
+<%
+# Helper to generate realistic civic content paragraphs
+def generate_housing_policy_content(target_words)
+  # Core content blocks with statistics, quotes, and anecdotes
+  blocks = []
+
+  # Opening section with key statistics
+  blocks << <<~BLOCK
+    San Francisco's Housing Crisis: A Comprehensive Analysis
+
+    The housing affordability crisis in San Francisco has reached unprecedented levels. According to the latest data from the California Department of Housing, the median home price in San Francisco now exceeds $1.4 million, a 340% increase from the year 2000. Rental costs have followed a similar trajectory, with the average one-bedroom apartment commanding $3,200 per month.
+
+    "We are witnessing a generational catastrophe in housing affordability," said Dr. Sarah Chen, housing economist at UC Berkeley. "The data shows that 73% of millennials in the Bay Area cannot afford to purchase a home, compared to just 42% nationally. This is fundamentally reshaping our communities."
+
+    The crisis disproportionately affects essential workers. Teachers, nurses, firefighters, and police officers increasingly cannot afford to live in the communities they serve. A recent survey found that 68% of San Francisco Unified School District teachers commute more than 30 miles to work.
+  BLOCK
+
+  # Personal anecdotes
+  blocks << <<~BLOCK
+    Personal Stories from the Front Lines
+
+    Maria Gonzalez, a 34-year-old emergency room nurse at UCSF Medical Center, shared her experience: "I make $95,000 a year, which sounds like a lot. But after student loans and rent on my studio apartment in Daly City, I'm barely making ends meet. I've been on waiting lists for affordable housing for six years. Last month, I seriously considered leaving California entirely."
+
+    Her story echoes thousands of others. James Thompson, a 28-year-old software engineer at a mid-sized tech company, described his experience: "I moved here from Austin three years ago for a job that pays $180,000. Everyone back home thinks I'm rich. But I have four roommates in a three-bedroom apartment in the Sunset, and we each pay $1,800 a month. The math just doesn't work."
+
+    The human toll extends beyond individual struggles. Dr. Michael Patterson, a psychiatrist at SF General, noted a troubling trend: "We're seeing increased rates of anxiety and depression directly correlated with housing instability. Patients tell me they spend 60-70% of their income on housing. That level of financial stress has measurable health impacts."
+  BLOCK
+
+  # Policy analysis
+  blocks << <<~BLOCK
+    The Policy Landscape
+
+    San Francisco's zoning laws remain among the most restrictive in the nation. Approximately 38% of the city's residential land is zoned exclusively for single-family homes, effectively prohibiting the construction of apartments or multi-family housing in these areas. This represents 25,000 acres of land where building new housing is severely restricted.
+
+    The approval process for new housing developments averages 27 months in San Francisco, compared to 6 months in Houston and 9 months in Denver. Each month of delay adds an estimated $1,200 to $1,800 per unit in carrying costs, which ultimately gets passed on to renters and buyers.
+
+    "The fundamental problem is simple supply and demand," explained Mayor London Breed at a recent town hall. "We have added 150,000 new jobs in San Francisco over the past decade but only 25,000 new housing units. You don't need an economics degree to understand what happens when demand far outstrips supply."
+
+    The numbers are stark. The Regional Housing Needs Allocation (RHNA) requires San Francisco to plan for 82,069 new housing units between 2023 and 2031. To meet this goal, the city would need to permit approximately 10,250 units annually. In 2023, the city permitted just 3,847 units.
+  BLOCK
+
+  # Opposition perspectives
+  blocks << <<~BLOCK
+    Opposition and Controversy
+
+    Not everyone agrees with the pro-housing perspective. Coalition for San Francisco Neighborhoods president George Wooding argued: "The YIMBY movement ignores the legitimate concerns of existing residents. Increased density means more traffic, more strain on infrastructure, and fundamental changes to neighborhood character. These concerns deserve to be heard."
+
+    Dean Preston, Supervisor for District 5, has been a vocal critic of market-rate development: "We don't have a housing crisis because we don't build enough luxury condos. We have a housing crisis because working people can't afford to live here. We need 100% affordable housing, not more market-rate development that only serves the wealthy."
+
+    Tenant advocacy groups have raised concerns about displacement. "Every time a new development goes up, we see rents increase in the surrounding area," said Tommi Avicolli Mecca of the Housing Rights Committee. "The promise that more supply will lower prices hasn't materialized. If anything, new development signals to landlords that they can charge more."
+
+    Environmental groups have also weighed in. Sierra Club spokesperson Jennifer Martinez noted: "While we support transit-oriented development, we're concerned about the environmental impact of the scale of construction being proposed. The city needs to ensure that new developments meet the highest environmental standards."
+  BLOCK
+
+  # Research and data
+  blocks << <<~BLOCK
+    What the Research Shows
+
+    Academic research on the relationship between housing supply and affordability presents a complex picture. A 2023 study by researchers at MIT found that for every 10% increase in housing supply, rents decrease by approximately 1-2% in the short term and 3-5% in the long term.
+
+    However, the relationship is not uniform across all price points. Research by the Federal Reserve Bank of San Francisco found that new market-rate construction has the strongest downward effect on rents at the high end of the market, with more modest effects on middle-market rents and minimal direct effects on low-income housing.
+
+    "The mechanism is what economists call 'filtering,'" explained Dr. Edward Glaeser of Harvard University. "When you build new luxury housing, wealthy renters move into those units, freeing up their previous apartments for middle-income renters, who in turn free up units for lower-income renters. It's a chain reaction, but it takes time to work through the system."
+
+    A longitudinal study tracking housing markets in 50 major US cities from 1990 to 2020 found that cities with more permissive zoning laws experienced 15% slower rent growth than cities with restrictive zoning. The difference was most pronounced in high-demand metropolitan areas.
+  BLOCK
+
+  # Recent developments
+  blocks << <<~BLOCK
+    Recent Developments and Reforms
+
+    In 2023, the California Legislature passed AB 1033, allowing homeowners to sell accessory dwelling units (ADUs) as condominiums. This marked a significant shift in state housing policy, enabling homeowners to create and sell additional housing units on their property.
+
+    San Francisco has also undertaken several reform initiatives. The Planning Department's "Housing for All" program streamlined the approval process for 100% affordable housing projects, reducing average approval times from 24 months to 8 months.
+
+    "We're making progress, but it's not fast enough," acknowledged Planning Director Rich Hillis. "The housing deficit we've accumulated over decades cannot be solved in a year or two. We need sustained commitment to housing production over the next 20 years."
+
+    The city's ambitious Housing Element, adopted in 2023, calls for rezoning key commercial corridors to allow residential development. The plan would add capacity for 36,000 new units in neighborhoods like the Sunset, Richmond, and Parkside that have historically resisted new development.
+  BLOCK
+
+  # Community impacts
+  blocks << <<~BLOCK
+    Community Impacts
+
+    The housing crisis has reshaped San Francisco's demographic composition. Census data shows that the city's Black population has declined from 13.4% in 1970 to just 5.2% today. The Latino population has also decreased from 14.3% in 2000 to 15.2% in 2020, despite significant growth in neighboring cities.
+
+    "We are watching the destruction of diverse communities in real time," said Fred Sherburn-Zimmer of the Housing Rights Committee. "Families who have lived here for generations are being pushed out. The cultural fabric of neighborhoods like the Fillmore and Mission District is unraveling."
+
+    Schools are feeling the impact. San Francisco Unified School District has seen enrollment decline by 8,000 students over the past decade, forcing the closure of several schools. Superintendent Matt Wayne attributed much of the decline to housing costs: "Young families simply cannot afford to stay here. We're losing our future."
+
+    Local businesses also struggle with the workforce impacts. A survey by the San Francisco Chamber of Commerce found that 72% of small businesses reported difficulty hiring due to housing costs. "My employees can't afford to live within 30 miles of the store," said Rachel Kim, owner of a restaurant in the Castro. "I've had to raise wages 40% just to keep people, and that means raising prices. It's a vicious cycle."
+  BLOCK
+
+  # Solutions and proposals
+  blocks << <<~BLOCK
+    Proposed Solutions
+
+    Housing advocates have proposed a range of solutions. The YIMBY (Yes In My Backyard) movement has focused on zoning reform, pushing for increased density and streamlined approval processes. "The simplest solution is often the right one," said Laura Foote of YIMBY Action. "Let people build housing where people want to live."
+
+    The Abundant Housing Network has proposed a "Vienna Model" for San Francisco, modeled after the Austrian capital's highly successful social housing program. Under this approach, the city would develop and maintain a significant portfolio of publicly-owned housing available to residents at all income levels.
+
+    "Vienna has essentially solved housing affordability," explained architecture professor Karen Smith. "62% of the city's residents live in subsidized housing, including many middle-class families. Rents are capped at 25% of income. There's no reason San Francisco couldn't do something similar if we had the political will."
+
+    Other proposals include community land trusts, which permanently remove land from the speculative market, and a "right to purchase" law that would give tenants and nonprofits the first opportunity to buy apartment buildings when they come up for sale.
+
+    Assemblymember Phil Ting has introduced legislation to provide state funding for housing production. "We need $10 billion over the next decade to meaningfully address this crisis," he said. "The state has a responsibility to step in where local governments have failed."
+  BLOCK
+
+  # Future outlook
+  blocks << <<~BLOCK
+    Looking Forward
+
+    The path forward remains uncertain. While there is broad agreement that something must be done, the specific solutions remain hotly contested. Some see hope in recent legislative changes and shifting public attitudes.
+
+    "I'm cautiously optimistic," said housing researcher Dr. Carol Galante of UC Berkeley's Terner Center. "We're seeing a generational shift in attitudes toward housing. Young people who grew up unable to afford their own apartments are becoming voters and advocates. The politics of housing are changing."
+
+    Others are more pessimistic. "The fundamental incentive structure hasn't changed," argued urban planner Peter Calthorpe. "Existing homeowners still have every reason to oppose new development, and they still vote at higher rates than renters. Until that changes, progress will be slow."
+
+    What is clear is that the stakes are enormous. The future character of San Francisco, and indeed of California as a whole, will be shaped by how we address this crisis. Will the state remain a beacon of opportunity, or will it become an exclusive enclave accessible only to the wealthy?
+
+    "This is the defining issue of our generation," concluded Mayor Breed. "Every other challenge we face, from homelessness to climate change to economic inequality, is connected to housing. We either solve this, or we watch our city decline."
+  BLOCK
+
+  # Repeat and expand content to reach target word count
+  content = blocks.join("\n\n")
+  current_words = content.split(/\s+/).length
+
+  iterations = 0
+  while current_words < target_words && iterations < 100
+    iterations += 1
+
+    # Add additional analysis sections
+    additional_blocks = [
+      <<~BLOCK,
+        Infrastructure Considerations
+
+        Housing development requires significant infrastructure investment. The San Francisco Public Utilities Commission estimates that adding 82,000 new housing units would require $4.2 billion in water and sewer upgrades over the next 15 years. Transportation infrastructure needs are equally significant.
+
+        SFMTA Director Jeffrey Tumlin outlined the challenges: "Every new housing unit generates approximately 1.2 daily transit trips. If we add 10,000 units per year, that's 12,000 new transit trips daily. We need to expand capacity significantly to avoid gridlock."
+
+        The BART extension to downtown San Jose, expected to be completed in 2032, will add significant capacity. "The regional transportation network is the key to housing affordability," said BART General Manager Robert Powers. "People can live further from job centers if transit connections are fast and reliable."
+
+        Schools present another infrastructure challenge. The San Francisco Unified School District has estimated that 82,000 new housing units could generate demand for up to 15,000 new student seats. "We would need to build 20 new schools," said Facilities Director Dr. Patricia Murray. "That's a billion-dollar investment."
+      BLOCK
+
+      <<~BLOCK,
+        Regional Perspective
+
+        San Francisco's housing crisis exists within a broader regional context. The nine-county Bay Area faces a collective housing shortfall estimated at 441,000 units. Each city's decisions affect the entire region.
+
+        "When San Francisco doesn't build housing, the pressure doesn't disappear, it just shifts," explained regional planning expert Dr. Egon Terplan. "People who can't afford San Francisco move to Oakland. When Oakland becomes unaffordable, they move to Antioch or Stockton. The ripple effects extend hundreds of miles."
+
+        Some suburban communities have become unexpected housing leaders. Cupertino, historically resistant to development, approved 4,000 new units in 2023. "We realized that our opposition to housing was hurting our own community," said Cupertino Mayor Wei-Ling Huber. "Businesses couldn't recruit workers. Teachers couldn't afford to live here. Something had to change."
+
+        Regional coordination remains a challenge. The Bay Area has over 100 distinct jurisdictions, each with its own zoning laws and approval processes. The Metropolitan Transportation Commission has called for a regional housing authority with power to override local zoning decisions in some cases.
+
+        "We can't solve a regional problem with local solutions," argued MTC Commissioner Nick Josefowitz. "The current system creates a race to the bottom, where every city hopes its neighbor will build the housing. We need regional accountability."
+      BLOCK
+
+      <<~BLOCK,
+        Economic Impacts
+
+        The housing crisis has profound economic implications. A 2023 analysis by the Bay Area Council Economic Institute found that high housing costs cost the regional economy approximately $6.7 billion annually in reduced economic activity.
+
+        "Companies are leaving," warned Bay Area Council President Jim Wunderman. "We've lost 78 corporate headquarters to other states since 2018. Exit interviews consistently cite housing costs as a primary factor. When companies can't recruit talent because housing is unaffordable, they relocate to places where they can."
+
+        The impact extends to startups and innovation. "The next Google might not be founded here," said venture capitalist Miriam Rivera. "Young entrepreneurs can't afford to bootstrap a company when they're paying $3,500 a month in rent. They're going to Austin, to Miami, to Denver. The innovation economy is more geographically distributed than ever."
+
+        However, some economists argue that the relationship is more complex. "High housing costs are partly a symptom of economic success," noted Stanford economist Nicholas Bloom. "People want to live here because this is where the opportunities are. The question is whether we can accommodate that demand or whether we'll strangle growth through artificial scarcity."
+
+        Property tax revenue presents another consideration. San Francisco's property tax revenue has increased 8% annually over the past decade, funding essential services. Some analysts worry that increasing housing supply could slow property value appreciation.
+
+        "It's a false choice," responded fiscal policy expert Michael Coleman. "The math clearly shows that more housing generates more property tax revenue in absolute terms, even if individual property values don't appreciate as quickly. A larger pie benefits everyone."
+      BLOCK
+
+      <<~BLOCK,
+        Legal and Regulatory Framework
+
+        California's housing laws create a complex regulatory environment. The California Environmental Quality Act (CEQA), enacted in 1970 to protect the environment, has become a significant barrier to housing development.
+
+        "CEQA was never intended to block housing," said Attorney Jennifer Hernandez, a leading expert on California land use law. "But it has been weaponized by opponents of development. Anyone can file a CEQA lawsuit, and even frivolous lawsuits can delay projects for years."
+
+        Recent legislation has attempted to reform the CEQA process. SB 35, passed in 2017, created a streamlined approval process for housing projects that meet certain criteria. Projects approved under SB 35 are exempt from CEQA review and must be approved within 90 days.
+
+        "SB 35 has been a game-changer," said housing developer Ellen Dunham-Jones. "We've built 3,000 units under SB 35 that would have been tied up in litigation for years under the old process."
+
+        However, implementation has been uneven. Some cities have interpreted SB 35 narrowly, limiting its effectiveness. The Housing Accountability Act, strengthened in 2022, now allows the state Attorney General to sue cities that fail to approve compliant housing projects.
+
+        "We're essentially seeing a transfer of land use authority from local to state government," observed planning law professor Chris Elmendorf. "Cities that have consistently blocked housing are losing their autonomy. It's a dramatic shift in California's approach to housing."
+      BLOCK
+
+      <<~BLOCK,
+        Technology and Innovation in Housing
+
+        Technology companies are entering the housing sector with innovative approaches. Modular construction company Factory_OS produces apartment modules in a climate-controlled facility in Oakland, reducing construction costs by up to 40%.
+
+        "Traditional construction is incredibly inefficient," said Factory_OS CEO Rick Holliday. "Building in a factory environment eliminates weather delays, reduces waste, and improves quality control. We can produce a complete apartment unit in 15 days."
+
+        3D printing technology is also advancing. Austin-based company ICON has printed homes in under 48 hours. "The technology is still evolving," said ICON CEO Jason Ballard, "but within five years, we'll be printing multi-story apartment buildings. This could fundamentally change the economics of housing production."
+
+        Software platforms are streamlining the development process. Companies like Delve AI use machine learning to optimize building designs for cost, energy efficiency, and resident satisfaction. "Our algorithms can evaluate millions of design options in minutes," explained Delve founder Caitlin Smith. "We're taking guesswork out of development."
+
+        However, technology alone cannot solve the housing crisis. "Technology can reduce construction costs," cautioned affordable housing developer Don Falk, "but land costs and regulatory delays are the bigger barriers. A building that costs 40% less to construct but takes 36 months to approve isn't really more affordable."
+      BLOCK
+    ]
+
+    additional_blocks.each do |block|
+      if current_words < target_words
+        content += "\n\n" + block
+        current_words = content.split(/\s+/).length
+      end
+    end
+
+    # If we still need more content, add repetitive sections with variations
+    if current_words < target_words
+      neighborhood_sections = ["Sunset District", "Richmond District", "Mission District", "Tenderloin", "SoMa", "Potrero Hill", "Bayview", "Excelsior", "Noe Valley", "Castro"]
+
+      neighborhood_sections.each do |neighborhood|
+        break if current_words >= target_words
+
+        content += <<~BLOCK
+
+          #{neighborhood} Housing Dynamics
+
+          The #{neighborhood} presents unique housing challenges and opportunities. Over the past decade, the neighborhood has seen significant demographic shifts. According to Census data, the median household income in the #{neighborhood} has increased 45% since 2010, while the African American population has declined by 28%.
+
+          "We're witnessing rapid change in the #{neighborhood}," said community organizer Linda Washington. "Families who have lived here for generations can no longer afford to stay. The community fabric is unraveling."
+
+          New development in the #{neighborhood} has been contentious. A proposed 250-unit project on the main commercial corridor faced 18 months of opposition before receiving approval. "Every meeting was packed," recalled project developer Marcus Chen. "The concerns were legitimate, but the process was exhausting. By the time we got approval, our costs had increased by $12 million."
+
+          Housing advocates have proposed a #{neighborhood}-specific plan that would include 30% affordable units in all new developments, community benefit agreements, and local hiring requirements. "We can have growth without displacement," argued Supervisor representing the area. "But it requires intentional planning and community input."
+
+          The neighborhood's transit connections present opportunities. The planned bus rapid transit line along the main corridor could support significantly higher density. Planning Department analysis suggests capacity for 8,500 additional units within a quarter mile of transit stops.
+
+          Local businesses have mixed views on development. "More residents means more customers," said longtime hardware store owner Robert Yamamoto. "But if my employees can't afford to live nearby, I can't stay open. It's a Catch-22."
+
+          Environmental considerations also play a role. Parts of the #{neighborhood} face sea level rise risks, requiring special construction techniques. "Climate resilience adds 8-12% to construction costs," noted environmental engineer Dr. Patricia Gonzalez. "But it's essential for long-term sustainability."
+        BLOCK
+
+        current_words = content.split(/\s+/).length
+      end
+    end
+  end
+
+  content
+end
+
+# Generate content for SHORT fixture (~5,000 words)
+short_content = generate_housing_policy_content(5000)
+
+# Generate content for MEDIUM fixture (~15,000 words)
+medium_content = generate_housing_policy_content(15000)
+
+# Generate content for LONG fixture (~80,000 words)
+long_content = generate_housing_policy_content(80000)
+%>
+
+# SHORT: ~5,000 words - Below 10k threshold, should NOT trigger summarization
+summarization_short_article:
+  source_url: "https://sfchronicle.com/housing/comprehensive-analysis-short"
+  source_type: article
+  title: "San Francisco Housing Crisis: A Brief Overview"
+  author: "SF Chronicle"
+  raw_content: |
+    <%= short_content.gsub(/^/, '    ').lstrip %>
+  published_at: <%= 1.day.ago %>
+  crawl_status: complete
+  garrylist_worthy: true
+  word_count: <%= short_content.split(/\s+/).length %>
+  generated_summary: null
+  metadata: <%= {}.to_json %>
+
+# MEDIUM: ~15,000 words - Above 10k threshold, should trigger summarization
+# YouTube type (like an interview transcript)
+summarization_medium_article:
+  source_url: "https://youtube.com/watch?v=housing_policy_interview"
+  source_type: youtube_video
+  title: "The California Housing Crisis: An Expert Panel Discussion"
+  author: "KQED Forum"
+  raw_content: |
+    <%= medium_content.gsub(/^/, '    ').lstrip %>
+  published_at: <%= 2.days.ago %>
+  crawl_status: complete
+  garrylist_worthy: true
+  word_count: <%= medium_content.split(/\s+/).length %>
+  generated_summary: null
+  metadata: <%= { video_id: "housing_policy_interview", duration: "2:15:00", channel: "KQED Forum" }.to_json %>
+
+# LONG: ~80,000 words - Large document, should trigger multi-chunk summarization
+summarization_long_article:
+  source_url: "https://sfplanning.org/reports/housing-crisis-comprehensive-study.pdf"
+  source_type: pdf_document
+  title: "San Francisco Housing Crisis: Comprehensive Multi-Decade Analysis"
+  author: "SF Planning Department"
+  raw_content: |
+    <%= long_content.gsub(/^/, '    ').lstrip %>
+  published_at: <%= 3.days.ago %>
+  crawl_status: complete
+  garrylist_worthy: true
+  word_count: <%= long_content.split(/\s+/).length %>
+  generated_summary: null
+  metadata: <%= { page_count: 450, file_size: "28.5MB" }.to_json %>

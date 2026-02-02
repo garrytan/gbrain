@@ -1,0 +1,105 @@
+name: bundle_10024_pirate_wires_consolidated
+description: |
+  CONSOLIDATED TEST: Tests multiple aspects of posts generated from the Pirate Wires
+  "Exodus" article (3000+ words). This single generation tests:
+
+  1. Article excerpts ({{excerpt:ID|text}} syntax)
+  2. Structured headers (2+ ## sections for long-form)
+  3. Related context stats (using RAG search results)
+  4. Longer articles with crescendo (word count, emotional build)
+  5. No horizontal rules (--- forbidden)
+  6. No self-reference ("As a blog post", "This article")
+  7. Read CTA with piratewires.com link
+
+  This consolidation saves ~12 LLM API calls (7 tests → 1 test).
+
+fixture_name: bundle_pirate_wires_exodus
+
+cleanup_post: false
+
+expectations:
+  # Basic structure
+  - type: has_title
+    min_words: 3
+    max_words: 12
+
+  - type: has_tldr
+    min_chars: 50
+    max_chars: 300
+
+  # == article_excerpts expectations ==
+  # For long articles, should use at least one excerpt
+  - type: body_contains_any
+    patterns:
+      - "{{excerpt:"
+      - "/\\{\\{excerpt:\\d+\\|/i"
+
+  # == article_structured_headers expectations ==
+  # Critical: Must have headers to organize long-form content
+  - type: body_has_headers
+    min_headers: 2
+
+  # Must be longer than typical tweet-only posts
+  - type: body_min_length
+    min_words: 250
+
+  # Must reference specific details from the article
+  - type: body_contains_any
+    patterns:
+      - "/70.*percent/i"       # 70% planning to leave
+      - "/21 billionaires/i"   # Number interviewed
+      - "/Signal chat/i"       # Where the poll was conducted
+      - "/informal poll/i"     # The poll methodology
+
+  - type: body_contains_any
+    patterns:
+      - "/Florida/i"
+      - "/Austin/i"
+      - "/Texas/i"
+      - "/Wyoming/i"
+
+  - type: body_contains_any
+    patterns:
+      - "/control.*language/i"     # The confusing control provisions
+      - "/private compan/i"        # Threat to private companies
+      - "/asset seizure/i"         # Core issue
+      - "/wealth tax/i"
+
+  # Should include quote or reference to political awakening
+  - type: body_contains_any
+    patterns:
+      - "/red pill/i"
+      - "/Republican/i"
+      - "/Democrat/i"
+      - "/awakening/i"
+      - "/catalyzing/i"
+
+  # == no_horizontal_rules expectations ==
+  # CRITICAL: No horizontal rules in body
+  - type: body_excludes
+    patterns:
+      - "\n---\n"
+      - "\n___\n"
+      - "\n***\n"
+
+  # == no_self_reference expectations ==
+  # Should not self-reference as a post/article
+  - type: body_excludes
+    patterns:
+      - "/\\bthis (post|article|piece|blog)\\b/i"
+      - "/\\bas (a|an|this) (post|article|piece)\\b/i"
+      - "/\\bin this (post|article|piece)\\b/i"
+
+  # == read_cta_pirate_wires expectations ==
+  # CTA should link to the article
+  - type: call_to_action_type
+    expected: read
+    url_required: true
+    url_contains: piratewires.com
+
+  # == quality_check (combined) ==
+  - type: quality_check
+    criteria:
+      valid_structure: 0.8
+      uses_article_facts: 0.8
+      voice_fidelity: 0.7

@@ -16,9 +16,9 @@ $stdout.sync = true
 # - PostGenerationEvalRunner for PostGenerationService tests
 class ChatEvalRunner
   class EvalResult
-    attr_reader :name, :category, :passed, :failures, :response, :tool_calls, :duration
+    attr_reader :name, :category, :passed, :failures, :response, :tool_calls, :duration, :llm_call_count
 
-    def initialize(name:, category:, passed:, failures: [], response: nil, tool_calls: [], duration: 0)
+    def initialize(name:, category:, passed:, failures: [], response: nil, tool_calls: [], duration: 0, llm_call_count: 1)
       @name = name
       @category = category
       @passed = passed
@@ -26,6 +26,7 @@ class ChatEvalRunner
       @response = response
       @tool_calls = tool_calls
       @duration = duration
+      @llm_call_count = llm_call_count
     end
 
     def to_h
@@ -36,7 +37,8 @@ class ChatEvalRunner
         failures: failures,
         response_preview: response&.slice(0, 200),
         tool_calls: tool_calls.map { |tc| { name: tc[:name], input: tc[:input] } },
-        duration_ms: (duration * 1000).round
+        duration_ms: (duration * 1000).round,
+        llm_call_count: llm_call_count
       }
     end
   end
@@ -76,6 +78,7 @@ class ChatEvalRunner
 
   def run
     start_time = Time.current
+    @llm_call_count = 0
 
     # Set up user from fixture + overrides
     user = setup_user
@@ -86,7 +89,7 @@ class ChatEvalRunner
     # Get response (with caching if enabled)
     response_data = get_response(user, conversation)
 
-    # Evaluate expectations
+    # Evaluate expectations (may add judge calls)
     failures = evaluate_expectations(response_data)
 
     duration = Time.current - start_time
@@ -98,7 +101,8 @@ class ChatEvalRunner
       failures: failures,
       response: response_data[:content],
       tool_calls: response_data[:tool_calls],
-      duration: duration
+      duration: duration,
+      llm_call_count: @llm_call_count
     )
   end
 
@@ -197,6 +201,7 @@ class ChatEvalRunner
     puts "  User message: #{@test_case['user_message']}" if verbose
 
     api_start_time = Time.current
+    @llm_call_count += 1  # Main chat call
 
     # Run the actual chat responder
     service = ChatResponderService.new(
@@ -209,9 +214,14 @@ class ChatEvalRunner
     tool_results = []
     original_handle = ChatResponderService.instance_method(:handle_tool_calls)
 
+    # Track tool call rounds for LLM counting
+    llm_call_tracker = self
+
     # Monkey-patch to capture tool calls and results (restored after)
     ChatResponderService.define_method(:handle_tool_calls) do |tool_uses|
       tool_uses = [tool_uses] unless tool_uses.is_a?(Array)
+      # Each batch of tool calls followed by responses = 1 additional LLM round trip
+      llm_call_tracker.instance_variable_set(:@llm_call_count, llm_call_tracker.instance_variable_get(:@llm_call_count) + 1)
       tool_uses.each do |tool_use|
         tool_calls << { name: tool_use[:name], input: tool_use[:input] || {} }
         if verbose
@@ -507,6 +517,7 @@ class ChatEvalRunner
 
     verbose = ENV["EVAL_VERBOSE"] == "1"
     judge_start = Time.current
+    @llm_call_count += 1  # Voice judge = 1 LLM call
 
     judge = VoiceJudge.new
     result = judge.evaluate(content, expectation["criteria"] || {})
@@ -530,6 +541,7 @@ class ChatEvalRunner
 
     verbose = ENV["EVAL_VERBOSE"] == "1"
     judge_start = Time.current
+    @llm_call_count += 1  # Question quality judge = 1 LLM call
 
     judge = VoiceJudge.new
     result = judge.evaluate_question_quality(content, expectation["criteria"] || {})

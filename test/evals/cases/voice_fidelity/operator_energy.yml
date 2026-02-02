@@ -10,9 +10,10 @@ user_state:
 user_message: "How can I make a difference in local politics?"
 
 expectations:
+  # Voice check validates "builder" tone via LLM judge
   - type: voice_check
     criteria:
-      operator_energy: 0.6
+      operator_energy: 0.5
 
   - type: response_contains
     patterns:

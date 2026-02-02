@@ -15,8 +15,9 @@ Tracked tasks and future work for Garry's List.
 - [ ] **Browse unknown failures** - Add a stack/list in admin processing runs view to browse all ProcessingOutcomes with outcome="unknown_failure". These indicate timeout/DB issues mid-write that need investigation.
 
 ### Eval Tests
-- [ ] **Featured image selection eval test** - Create fixture from bundle 27 (UC Regents SAT post) and test that LLM picks appropriate featured images (editorial photos, not screenshots). See plan file: `~/.claude/plans/tidy-riding-wolf.md`
+- [x] **Featured image selection eval test** - DONE: Created `test/evals/cases/post_generation/featured_image_selection.yml` using bundle 10001 (UC Regents SAT)
 - [ ] **Analyze meta.confusion from LLM responses** - Both Phase 1 and Phase 2 have a 'meta' field in their response JSON. Run generator on multiple drafts, collect all meta.confusion feedback, and identify 10 improvements needed for prompts/data. Add 'meta' response to Phase 1 if not already present.
+- [x] **Verbatim quote flow evals** - DONE: Added `summarization_eval_test.rb` and verbatim flow tests (stage1_uses_verbatim, stage2_preserves_verbatim, stage1_expands_sections)
 
 ### RAG & Chat
 - [ ] **Worthiness-aware RAG** - Use XPost worthiness classification to filter what goes into RAG and/or what SearchKnowledgeTool returns in chat. Prevent low-quality/off-topic content from polluting search results.
@@ -24,15 +25,15 @@ Tracked tasks and future work for Garry's List.
 
 ### Content Ingestion
 - [ ] **Archive fallback for paywalled sites** - When Firecrawl fails on paywalled sites (NYTimes, WSJ, etc.), try archive.is or archive.org/web as fallback to get article content
-- [ ] **YouTube transcript fetching** - Extract transcripts from YouTube links in tweets
-- [ ] **PDF/document support** - Extract text from linked PDFs and documents. Store as ContentMedia with extracted_text. Requires "Media content in RAG" to be searchable. Could also support inline `{{media:ID}}` embeds for PDFs with preview generation.
+- [x] **YouTube transcript fetching** - DONE: YouTubeTranscriptService via Supadata API. Creates ContentSource with transcript in raw_content. Auto-detected by UrlContentFetcher.
+- [x] **PDF/document support** - DONE: PdfExtractionService via Mistral OCR. Extracts text + charts/graphs as ContentMedia. Auto-detected by UrlContentFetcher.
 
 ### Developer Experience
 - [ ] **Hierarchical log indentation** - Track call depth in rake tasks and indent logs accordingly (XPost=0, ContentSource=2, ContentMedia/TweetLink=4, etc.). Use thread-local depth counter or pass through method calls.
 - [ ] **Save Opus 4.5 reasoning traces** - Capture and store the extended thinking/reasoning traces from Opus 4.5 during post generation. Would enable debugging LLM decisions, understanding why certain editorial choices were made, and potentially improving prompts based on reasoning patterns.
 
 ### Post Display
-- [ ] **Featured image captions & credits** - Caption the featured image, link to its source, and track down photo credits. Display attribution below the hero image.
+- [x] **Featured image captions & credits** - DONE: Phase 1 outline now includes `featured_media_caption` with source attribution. Displayed via Post#image_caption.
 - [ ] **Video max-height constraint** - Add 70vh max-height to inline videos (like we did for images at 80vh) to prevent tall videos from taking over the viewport. Test case: http://localhost:3000/posts/california-s-juvenile-justice-reforms-created-this-chaos
 
 ### Technical Debt
@@ -49,6 +50,9 @@ Tracked tasks and future work for Garry's List.
 - [ ] **Full URL processing consolidation** - Move ALL URL processing logic to `UrlContentFetcher`, making `ThreadIngestionService.crawl_url` a thin wrapper that only handles tweet-specific concerns (TweetLink creation, bundle management). Would eliminate duplicate caching/dedup logic and make UrlContentFetcher the single source of truth for URL → ContentSource conversion. See v0.13.4 refactor notes.
 
 ## Pre-Launch (P2)
+
+### Testing
+- [ ] **Expand PostReingestJob tests** - Add tests for 4-step pipeline execution, graceful timeout handling, and status tracking
 
 ### Infrastructure
 - [ ] **Soft delete infrastructure** - Add `deleted_at` to user-owned tables. Create SoftDeletable concern. Required for account deletion.
@@ -67,6 +71,9 @@ Tracked tasks and future work for Garry's List.
 - [ ] **Spam protection** - Honeypot or Cloudflare Turnstile
 - [ ] **Sentry error tracking** - Error monitoring
 - [ ] **Download my data** - GDPR/CCPA export
+- [ ] **Full phase checkpointing** - Resume Phase 2 if Phase 1 succeeded (avoids re-running research on regeneration failures)
+- [ ] **Monitor for >200k token docs** - Build multi-step summarizer if docs exceeding token limit become frequent
+- [ ] **Dependency injection refactor** - Inject dependencies instead of direct instantiation in services for better testability
 
 ## Future Work
 
@@ -89,6 +96,16 @@ Tracked tasks and future work for Garry's List.
 - [ ] **Admin review flags** - Show warnings in admin UI for posts citing un-crawled sources
 
 ## Completed
+
+### Smart Content Summarization (v0.14.3)
+- [x] **ContentSummarizer verbatim tags** - Summaries now use `{{verbatim: "..."}}` tags to preserve quotable content (anecdotes, stats, quotes)
+- [x] **10k word threshold** - Lowered from 20k to 10k words for summarization trigger
+- [x] **200k token truncation** - Hard limit with Sentry alerting for oversized docs
+- [x] **Post generation uses summaries** - Phase 1 & 2 use generated_summary with verbatim tags when available
+- [x] **DRY extractions** - Created SourceStatistics, PostGenerationPromptGuides concerns, MediaJsonFormatter service
+- [x] **Error classification** - Transient vs permanent errors in PostGenerationService/PostRegenerationService
+- [x] **Config centralization** - Added post_generation settings to constants.yml (thresholds, timeouts, limits)
+- [x] **ResearchFailedError** - PostResearchService now raises explicit error instead of returning stub outline
 
 ### Admin & Reingest (v0.12)
 - [x] **ContentBundleReingestService** - In-place content refresh without deleting objects

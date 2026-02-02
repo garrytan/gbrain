@@ -106,6 +106,38 @@ default: &default
     sonnet: "claude-sonnet-4-20250514"
     haiku: "claude-haiku-4-5-20251001"
 
+  # ===========================================================================
+  # POST GENERATION - Blog post generation pipeline settings
+  # ===========================================================================
+  # Used by: ContentSummarizer, PostResearchService, PostGenerationService
+  #
+  # word_threshold_for_summary: Documents above this word count get summarized
+  #                             before being passed to the generation pipeline.
+  #                             Lower = more documents summarized = faster generation.
+  #
+  # max_research_iterations: Max agentic loop iterations in PostResearchService.
+  #                          Prevents runaway tool use. Usually finishes in 2-3.
+  #
+  # stability_delay_minutes: How long to wait after last activity before
+  #                          considering a bundle "stable" for generation.
+  #
+  # overall_timeout_minutes: Hard timeout for ProcessJob and PostReingestJob.
+  #                          Jobs taking longer are killed and marked failed.
+  #
+  # max_llm_tokens: Maximum tokens to send to LLM. Content exceeding this gets
+  #                 truncated with a warning in Sentry.
+  #
+  # min_publish_date: Only generate posts for content published after this date.
+  #                   Used to avoid generating stale content during backfills.
+  #
+  post_generation:
+    word_threshold_for_summary: 10000
+    max_research_iterations: 5
+    stability_delay_minutes: 2
+    overall_timeout_minutes: 15
+    max_llm_tokens: 200000
+    min_publish_date: "2026-01-01"
+
 development:
   <<: *default
 

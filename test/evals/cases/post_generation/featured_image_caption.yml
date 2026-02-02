@@ -17,7 +17,6 @@ description: |
   - "Board members vote 8-3 against housing. The same faces that claim to
     support affordable housing keep killing actual units. Photo: SF Chronicle"
 
-bundle_id: 10001
 fixture_name: bundle_uc_regents_sat
 
 expectations:

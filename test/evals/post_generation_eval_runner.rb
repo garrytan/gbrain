@@ -82,6 +82,19 @@ class PostGenerationEvalRunner
     # Load or create bundle
     bundle = load_or_create_bundle
 
+    # Handle skipped tests (bundle not found with skip_if_bundle_missing flag)
+    if bundle == :skipped
+      return EvalResult.new(
+        name: @test_case["name"],
+        category: "post_generation",
+        passed: true,  # Skipped tests count as passed
+        failures: [{ type: :skipped, error: "Bundle not found (skipped via skip_if_bundle_missing flag)" }],
+        post: nil,
+        judge_scores: nil,
+        duration: Time.current - start_time
+      )
+    end
+
     # Generate post (with caching if enabled) - this saves ephemeral bundles
     post, bundle = generate_post(bundle)
 
@@ -116,12 +129,35 @@ class PostGenerationEvalRunner
   private
 
   def load_or_create_bundle
-    if @test_case["bundle_id"]
-      bundle = ContentBundle.find_by(id: @test_case["bundle_id"])
-      raise BundleNotFound, "Bundle #{@test_case['bundle_id']} not found. Run against development database or create fixtures." unless bundle
+    if @test_case["fixture_name"]
+      # Preferred: Load from JSON fixture via BundleFixtureLoader
+      fixture_name = @test_case["fixture_name"]
+      puts "    [RUNNER] Loading fixture: #{fixture_name}"
+
+      # Load fixture (creates bundle in DB if not exists)
+      require_relative "fixtures/bundle_fixture_loader"
+      bundle = BundleFixtureLoader.load(fixture_name)
+
+      unless bundle
+        raise BundleNotFound, "Failed to load fixture '#{fixture_name}'"
+      end
       bundle
-    else
+    elsif @test_case["bundle_id"]
+      # Legacy: Load by explicit database ID
+      # The test file should also load fixtures via BUNDLE_FIXTURES mapping
+      bundle = ContentBundle.find_by(id: @test_case["bundle_id"])
+      unless bundle
+        if @test_case["skip_if_bundle_missing"]
+          puts "    [RUNNER] Skipping - bundle #{@test_case['bundle_id']} not found"
+          return :skipped
+        end
+        raise BundleNotFound, "Bundle #{@test_case['bundle_id']} not found. Either add to BUNDLE_FIXTURES mapping or use fixture_name instead."
+      end
+      bundle
+    elsif @test_case["content"]
       create_ephemeral_bundle
+    else
+      raise BundleNotFound, "Test case must specify fixture_name, bundle_id, or content"
     end
   end
 
@@ -170,7 +206,19 @@ class PostGenerationEvalRunner
     # Build the full context that PostGenerationService provides to the LLM
     # This includes tweets AND linked articles (for judge to verify article usage)
     builder = PostPromptBuilder.new(bundle)
-    builder.build
+    prompt = builder.build
+
+    # Get linked articles for skip_if_no_articles logic
+    linked_articles = bundle.content_bundle_items
+      .where(role: :linked_article)
+      .includes(:content_source)
+      .map(&:content_source)
+      .compact
+
+    {
+      prompt: prompt,
+      linked_articles: linked_articles
+    }
   end
 
   def ensure_garry_tan_exists
@@ -199,6 +247,13 @@ class PostGenerationEvalRunner
       bundle.content_bundle_items.each { |item| item.content_source.save! }
       bundle.root_content_source&.save! unless bundle.root_content_source&.persisted?
       bundle.save!
+    end
+
+    # Debug: Log media count
+    if ENV["EVAL_VERBOSE"]
+      media_count = bundle.content_bundle_items.includes(content_source: :content_media)
+                         .sum { |item| item.content_source.content_media.count }
+      puts "    [RUNNER DEBUG] Bundle #{bundle.id} has #{media_count} total media items"
     end
 
     ensure_garry_tan_exists
@@ -232,6 +287,7 @@ class PostGenerationEvalRunner
       raw_instructions.to_s
     end
     associated_bundle_ids = @test_case["associated_bundle_ids"] || []
+    associated_fixtures = @test_case["associated_fixtures"] || []
 
     # First, generate the post normally
     puts "    [RUNNER] Step 1: Initial generation..."
@@ -242,9 +298,9 @@ class PostGenerationEvalRunner
     # Store original content for comparison if needed
     @original_body = post.structured_content&.dig("body")
 
-    # Add associated bundles if specified
+    # Add associated bundles by ID if specified
     if associated_bundle_ids.any?
-      puts "    [RUNNER] Step 2a: Linking #{associated_bundle_ids.length} associated bundles..."
+      puts "    [RUNNER] Step 2a: Linking #{associated_bundle_ids.length} associated bundles by ID..."
       associated_bundle_ids.each do |bundle_id|
         assoc_bundle = ContentBundle.find_by(id: bundle_id)
         if assoc_bundle
@@ -252,6 +308,23 @@ class PostGenerationEvalRunner
           puts "      Linked bundle ##{bundle_id}"
         else
           puts "      WARNING: Bundle ##{bundle_id} not found"
+        end
+      end
+    end
+
+    # Add associated bundles by fixture name if specified
+    if associated_fixtures.any?
+      puts "    [RUNNER] Step 2a: Linking #{associated_fixtures.length} associated bundles by fixture..."
+      require_relative "fixtures/bundle_fixture_loader"
+      associated_fixtures.each do |fixture_name|
+        # Load the fixture (creates bundle if not exists)
+        assoc_bundle = BundleFixtureLoader.load(fixture_name)
+
+        if assoc_bundle
+          post.post_bundle_associations.find_or_create_by!(content_bundle: assoc_bundle)
+          puts "      Linked fixture '#{fixture_name}' (bundle ##{assoc_bundle.id})"
+        else
+          puts "      WARNING: Fixture bundle '#{fixture_name}' failed to load"
         end
       end
     end
@@ -404,6 +477,8 @@ class PostGenerationEvalRunner
       evaluate_research_completed(expectation, post)
     when "no_expanded_tweet_media_duplication"
       evaluate_no_expanded_tweet_media_duplication(expectation, post)
+    when "body_contains_count"
+      evaluate_body_contains_count(expectation, post)
     else
       { type: :unknown, error: "Unknown expectation type: #{expectation['type']}" }
     end
@@ -447,8 +522,40 @@ class PostGenerationEvalRunner
       return { type: :has_featured_image, error: "No featured image attached" }
     end
 
-    # Get the selected index from structured_content
-    selected_index = post.structured_content&.dig("featured_image_index")
+    # Get the selected media ID and compute its index in the available media list
+    # The media is formatted in PostPromptBuilder in a specific order by bundle_item.position
+    featured_media_id = post.structured_content&.dig("featured_media_id")
+
+    # Compute the index by finding where this media ID appears in the available media
+    selected_index = nil
+    if featured_media_id && post.content_bundle
+      # Get media in the same order as PostPromptBuilder formats them
+      all_media = post.content_bundle.content_bundle_items
+                     .includes(content_source: :content_media)
+                     .order(:position)
+                     .flat_map { |item| item.content_source.content_media.order(:position) }
+
+      selected_index = all_media.find_index { |m| m.id == featured_media_id }
+    end
+
+    # Debug logging
+    if ENV["EVAL_VERBOSE"]
+      puts "    [RUNNER DEBUG] Featured image attached?: true"
+      puts "    [RUNNER DEBUG] Featured media ID: #{featured_media_id}"
+      puts "    [RUNNER DEBUG] Computed index: #{selected_index}"
+      if post.content_bundle
+        all_media = post.content_bundle.content_bundle_items
+                       .includes(content_source: :content_media)
+                       .order(:position)
+                       .flat_map { |item| item.content_source.content_media.order(:position) }
+        puts "    [RUNNER DEBUG] Available media (#{all_media.count} total):"
+        all_media.each_with_index do |m, i|
+          dims = "#{m.metadata['width']}x#{m.metadata['height']}"
+          marker = m.id == featured_media_id ? " <-- SELECTED" : ""
+          puts "      [#{i}] ID=#{m.id} #{dims} #{m.visual_description&.truncate(50)}#{marker}"
+        end
+      end
+    end
 
     # If expect_index_in is specified, verify the right image was selected
     if expectation["expect_index_in"].present?
@@ -774,9 +881,28 @@ class PostGenerationEvalRunner
 
   def evaluate_quality_check(expectation, post, source_context)
     criteria = expectation["criteria"] || {}
+
+    # source_context is a hash with :prompt and :linked_articles
+    prompt = source_context[:prompt]
+    linked_articles = source_context[:linked_articles] || []
+
+    # Handle skip_if_no_articles - remove criteria that require articles when none present
+    skip_if_no_articles = expectation["skip_if_no_articles"] || []
+    if skip_if_no_articles.any?
+      has_articles = linked_articles.present? && linked_articles.any?
+      unless has_articles
+        skip_if_no_articles.each do |criterion_name|
+          criteria = criteria.reject { |k, _| k.to_s == criterion_name.to_s }
+        end
+      end
+    end
+
+    # If all criteria were skipped, return nil (pass)
+    return nil if criteria.empty?
+
     judge = PostGenerationJudge.new
 
-    result = judge.evaluate(post, source_context, criteria)
+    result = judge.evaluate(post, prompt, criteria)
     @judge_scores = result[:scores]
 
     return nil if result[:passed]
@@ -1075,6 +1201,39 @@ class PostGenerationEvalRunner
       error: "Found #{duplicates.length} duplicate(s): expanded tweet embeds that ALSO have their media shown separately. " \
              "When using expanded mode, the tweet's image is already visible - don't also use {{media:ID}}. " \
              "Duplicates: #{duplicates.map { |d| "tweet #{d[:tweet_url]} + media ##{d[:media_id]}" }.join('; ')}"
+    }
+  end
+
+  # Check that body contains at least min_matches of the given patterns
+  # Unlike body_contains (all must match), this requires only N patterns to match
+  def evaluate_body_contains_count(expectation, post)
+    body = post.structured_content&.dig("body") || ""
+    patterns = expectation["patterns"] || []
+    min_matches = expectation["min_matches"] || 1
+
+    matched_patterns = patterns.select do |pattern|
+      if pattern.start_with?("/") && pattern.end_with?("/i")
+        regex = Regexp.new(pattern[1..-3], Regexp::IGNORECASE)
+        body.match?(regex)
+      elsif pattern.start_with?("/") && pattern.end_with?("/")
+        regex = Regexp.new(pattern[1..-2])
+        body.match?(regex)
+      else
+        body.include?(pattern)
+      end
+    end
+
+    match_count = matched_patterns.length
+
+    return nil if match_count >= min_matches
+
+    {
+      type: :body_contains_count,
+      error: "Body matched only #{match_count} patterns (min: #{min_matches}). " \
+             "Matched: #{matched_patterns.join(', ')}",
+      matched_count: match_count,
+      min_matches: min_matches,
+      matched_patterns: matched_patterns
     }
   end
 end

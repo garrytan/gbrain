@@ -1,0 +1,33 @@
+name: stage1_uses_verbatim
+description: |
+  Tests that Phase 1 (PostResearchService) correctly incorporates verbatim tags
+  from generated_summary into the research outline.
+
+  When a ContentSource has a generated_summary with {{verbatim:}} tags,
+  the research phase should:
+  1. Recognize these as high-value quotes
+  2. Include them in the outline's key_facts or section notes
+  3. Preserve exact wording for Phase 2
+
+  This test uses bundle 10024 (Pirate Wires) which should have summaries
+  with verbatim tags after ContentSummarizer runs.
+
+fixture_name: bundle_pirate_wires_exodus
+
+cleanup_post: false
+
+expectations:
+  # Phase 1 should complete successfully
+  - type: research_completed
+
+  # Outline should exist with required structure
+  # Note: key_facts is extracted into sections, not a top-level field
+  - type: has_outline
+    required_fields:
+      - hook
+      - sections
+      - closing
+
+  # The research phase should process substantial content
+  - type: body_min_length
+    min_words: 250

@@ -1,0 +1,78 @@
+name: bundle_10001_uc_regents_consolidated
+description: |
+  CONSOLIDATED TEST: Tests multiple aspects of posts generated from the UC Regents
+  SAT decision bundle. This single generation tests:
+
+  1. Avoid jargon terms (no "delve", "landscape", etc.)
+  2. Featured image caption (meaningful attribution)
+  3. Featured image selection (correct index from catalog)
+  4. No duplicate featured image (not repeated in body)
+
+  This consolidation saves ~6 LLM API calls (4 tests → 1 test).
+
+fixture_name: bundle_uc_regents_sat
+
+cleanup_post: false
+
+expectations:
+  # Basic structure
+  - type: has_title
+    min_words: 3
+    max_words: 12
+
+  - type: has_tldr
+    min_chars: 50
+    max_chars: 300
+
+  # == avoid_jargon_terms expectations ==
+  # These AI-sounding words should be avoided
+  - type: title_excludes
+    patterns:
+      - "/\\bdelve\\b/i"
+      - "/\\blandscape\\b/i"
+      - "/\\bunpack\\b/i"
+      - "/\\bfostering\\b/i"
+      - "/\\brevolution\\b/i"
+      - "/\\bgame-?changer\\b/i"
+
+  - type: tldr_excludes
+    patterns:
+      - "/\\bdelve\\b/i"
+      - "/\\blandscape\\b/i"
+      - "/\\bunpack\\b/i"
+      - "/\\bfostering\\b/i"
+
+  # Body can use these in excerpts (direct quotes), but not in our writing
+  - type: body_excludes_outside_excerpts
+    patterns:
+      - "/\\bdelve\\b/i"
+      - "/\\blandscape\\b/i"
+      - "/\\bunpack\\b/i"
+      - "/\\bfostering\\b/i"
+      - "/\\bpivotal\\b/i"
+      - "/\\bparadigm\\b/i"
+      - "/\\bholistic\\b/i"
+
+  # == featured_image_selection expectations ==
+  # Should have a featured image selected
+  - type: has_featured_image
+
+  # == no_duplicate_featured_image expectations ==
+  # Featured image should NOT appear again in the body
+  - type: featured_image_not_in_body
+
+  # == featured_image_caption expectations ==
+  # Caption should be substantive and include source attribution
+  - type: has_featured_caption
+    min_chars: 30
+    require_source_attribution: true
+
+  # == outline expectations ==
+  - type: has_outline
+    required_fields:
+      - hook
+      - sections
+      - closing
+      - featured_media_id
+
+  - type: outline_has_featured_media

@@ -73,13 +73,19 @@ class ChatEvalTest < ActiveSupport::TestCase
     def run_eval_case(test_case)
       cache_enabled = ENV["EVAL_CACHE"] == "1"
 
+      # Visual separator for test start
+      puts "\n" + "=" * 70
+      puts "[CHAT EVAL] #{test_case['category']}/#{test_case['name']}"
+      puts "=" * 70
+
       runner = ChatEvalRunner.new(test_case, cache_enabled: cache_enabled)
       result = runner.run
 
       @@results << result.to_h
 
       if result.passed
-        puts "\n  PASSED: #{result.name} (#{format_duration(result.duration)})"
+        puts "  [PASS] #{result.name} (#{format_duration(result.duration)}, #{result.llm_call_count} LLM calls)"
+        puts "-" * 70
         pass
       else
         failure_messages = result.failures.map do |f|
@@ -91,6 +97,9 @@ class ChatEvalTest < ActiveSupport::TestCase
           input_preview = tc[:input].to_s.truncate(100)
           "    - #{tc[:name]}: #{input_preview}"
         end.join("\n")
+
+        puts "  [FAIL] #{result.name} (#{format_duration(result.duration)}, #{result.llm_call_count} LLM calls)"
+        puts "-" * 70
 
         flunk <<~MSG
           Eval '#{result.name}' failed (#{format_duration(result.duration)}):
@@ -120,6 +129,9 @@ class ChatEvalTest < ActiveSupport::TestCase
         }
       end
 
+      # Count total LLM calls
+      total_llm_calls = @@results.sum { |r| r[:llm_call_count] || 1 }
+
       summary = {
         timestamp: Time.current.iso8601,
         git_sha: git_sha,
@@ -128,14 +140,21 @@ class ChatEvalTest < ActiveSupport::TestCase
         total: @@results.count,
         passed: @@results.count { |r| r[:passed] },
         failed: @@results.count { |r| !r[:passed] },
+        total_llm_calls: total_llm_calls,
         by_category: by_category,
         failures: @@results.reject { |r| r[:passed] },
         all_results: @@results
       }
 
       File.write(results_file, JSON.pretty_generate(summary))
-      puts "\n📊 Eval results written to: #{results_file}"
-      puts "   Passed: #{summary[:passed]}/#{summary[:total]}"
+      puts "\n" + "=" * 70
+      puts "[CHAT EVAL SUMMARY]"
+      puts "=" * 70
+      puts "  Passed: #{summary[:passed]}/#{summary[:total]}"
+      puts "  Total LLM API calls: #{total_llm_calls}"
+      puts "  Duration: #{summary[:duration_seconds]}s"
+      puts "  Results: #{results_file}"
+      puts "=" * 70
     end
 
     def git_sha

@@ -35,9 +35,12 @@ expectations:
       - "/voting power|control|strip.*control|lose.*control/i"
 
   # Quality check - specifically test that long tweets are handled well
-  # Note: uses_article_facts is auto-skipped when no linked articles present
+  # Note: uses_article_facts and attribution_accuracy are NOT scored for tweet-only bundles
   - type: quality_check
     criteria:
       no_embed_repetition: 0.7
       voice_fidelity: 0.6
       valid_structure: 0.8
+    skip_if_no_articles:
+      - uses_article_facts
+      - attribution_accuracy

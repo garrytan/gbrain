@@ -1,0 +1,54 @@
+name: stage2_preserves_verbatim
+description: |
+  Tests that Phase 2 (PostGenerationService) preserves exact quotes from
+  verbatim tags in the final blog post body.
+
+  When the outline contains quotes identified as {{verbatim:}}, the
+  generation phase should preserve them exactly, using either:
+  - Direct quotes in the body text
+  - {{excerpt:ID|text}} syntax for styled pullquotes
+  - Inline quotations with proper attribution
+
+  This ensures the pipeline doesn't paraphrase content marked as verbatim.
+
+fixture_name: bundle_pirate_wires_exodus
+
+cleanup_post: false
+
+expectations:
+  # Basic structure
+  - type: has_title
+    min_words: 3
+
+  - type: has_tldr
+    min_chars: 50
+
+  # Post should contain direct quotes (evidence of verbatim preservation)
+  # These are common patterns for preserved quotes
+  - type: body_contains_any
+    patterns:
+      # Direct quote indicators
+      - "\""
+      - "'"
+      # Excerpt syntax (for styled quotes)
+      - "{{excerpt:"
+      # Quote attribution patterns
+      - "/said [A-Z]/i"
+      - "/according to/i"
+      - "/noted that/i"
+      - "/explained/i"
+
+  # Should have headers for long-form content
+  - type: body_has_headers
+    min_headers: 2
+
+  # Should be substantial (rich source content)
+  - type: body_min_length
+    min_words: 300
+
+  # Quality check - attribution matters
+  - type: quality_check
+    criteria:
+      uses_article_facts: 0.7
+      attribution_accuracy: 0.7
+      voice_fidelity: 0.7

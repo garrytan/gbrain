@@ -9,7 +9,6 @@ description: |
   2. Use {{excerpt:ID|text}} syntax to create styled pullquotes
   3. Place excerpts strategically within sections
 
-bundle_id: 10024
 fixture_name: bundle_pirate_wires_exodus
 
 cleanup_post: false

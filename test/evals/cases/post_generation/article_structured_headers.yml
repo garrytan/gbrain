@@ -15,7 +15,6 @@ description: |
   3. Be substantially longer than a tweet-only post (200+ words)
   4. Reference multiple themes from the article, not just summarize the tweet
 
-bundle_id: 10024
 fixture_name: bundle_pirate_wires_exodus
 
 expectations:

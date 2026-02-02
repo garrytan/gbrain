@@ -11,8 +11,14 @@ class PostPromptBuilder
   end
 
   # Get all bundles (primary + associated)
+  # Eager loads content_sources and content_media to reduce N+1 queries
   def all_bundles
-    [@bundle, *@associated_bundles].compact
+    return @all_bundles_cache if @all_bundles_cache
+
+    bundle_ids = [@bundle, *@associated_bundles].compact.map(&:id)
+    @all_bundles_cache = ContentBundle.where(id: bundle_ids)
+                                      .includes(content_sources: [:content_media, :linked_articles])
+                                      .to_a
   end
 
   def build
@@ -78,6 +84,24 @@ class PostPromptBuilder
       - Background context that adds depth
 
       DO NOT just summarize the tweets. The articles contain crucial details the tweets don't have.
+
+      **VERBATIM QUOTES (CRITICAL):**
+      Some article content may contain `{{verbatim: "..."}}` tags. These mark pre-selected content that is
+      particularly quotable, memorable, or impactful. When you see these tags:
+
+      1. **PRESERVE THE EXACT QUOTE** - Copy the text inside the tags word-for-word
+      2. **USE THEM PROMINENTLY** - Feature verbatim quotes as pull quotes, opening hooks, or key evidence
+      3. **ATTRIBUTE PROPERLY** - Include the speaker attribution that follows the tag
+      4. **BUILD AROUND THEM** - Structure your sections to lead into and out of powerful verbatim quotes
+
+      Example input:
+      {{verbatim: "If this passes, I'd owe $47 million in taxes on stock I can't sell."}} - Tony Xu
+
+      Example output:
+      As DoorDash CEO Tony Xu put it: "If this passes, I'd owe $47 million in taxes on stock I can't sell."
+
+      Articles marked `is_summarized: true` have been summarized to preserve the BEST content. The verbatim
+      quotes in these summaries have already been curated - use them.
 
       #{format_length_guidance}
 
@@ -399,8 +423,17 @@ class PostPromptBuilder
         next if seen_urls.include?(article.source_url)
         seen_urls.add(article.source_url)
 
-        # Prefer clean_content (LLM-extracted), fall back to cleaned raw_content
-        content = article.clean_content.presence || clean_article_content(article.raw_content)
+        # Use generated_summary (with verbatim tags) if available for long content
+        # Fall back to clean_content or cleaned raw_content
+        if article.generated_summary.present?
+          content = article.generated_summary
+          is_summarized = true
+          verbatim_count = content.scan(/\{\{verbatim:/).count
+        else
+          content = article.clean_content.presence || clean_article_content(article.raw_content)
+          is_summarized = false
+          verbatim_count = 0
+        end
         next if content.blank?
 
         # Extract domain for attribution
@@ -410,15 +443,24 @@ class PostPromptBuilder
           nil
         end
 
-        articles << {
+        entry = {
           id: article_id,
           title: article.title || "Article",
           author: article.author,  # May be nil if not extracted
           url: article.source_url,
           source: domain,
           word_count: content.split.length,
-          content: content  # Full content - no truncation
+          content: content
         }
+
+        # Add metadata about summarization
+        if is_summarized
+          entry[:is_summarized] = true
+          entry[:verbatim_quotes] = verbatim_count
+          entry[:original_word_count] = article.word_count
+        end
+
+        articles << entry
         article_id += 1
       end
     end

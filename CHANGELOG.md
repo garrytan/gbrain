@@ -4,6 +4,24 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.14.2.6] - 2026-02-02
+
+### Fixed
+- **ContentSummarizer Anthropic API**: Fixed API call from `messages(...)` to `messages.create(...)` for newer gem version
+- **Post generation eval runner**: Fixed `build_source_context` to return hash with `:prompt` and `:linked_articles` keys
+- **Featured image index computation**: `evaluate_has_featured_image` now correctly computes index from `featured_media_id`
+- **Featured image eval expected indices**: Fixed `featured_image_selection.yml` to expect indices 8-9 (editorial photos) not 0-1 (screenshots)
+- **Stress test outcome tracking**: `test "tracks outcomes correctly"` now properly tests that outcomes are tracked regardless of success/failure (accepts both "complete" and "failed" as valid terminal statuses)
+
+### Added
+- **ContentSummarizer verbatim tags**: Summarizer now produces `{{verbatim: "..."}}` tagged summaries for quotable content
+- **Config centralization**: Added `word_threshold_for_summary`, `max_llm_tokens` to `config/constants.yml`
+- **DRY extractions**: New `SourceStatistics`, `PostGenerationPromptGuides`, `MediaJsonFormatter` concerns
+- **ContentSummarizer tests**: New unit tests for verbatim tag generation, truncation, cost logging
+- **Content media fixtures**: Added `test/fixtures/content_media.yml` for eval tests
+
+---
+
 ## [0.14.2.5] - 2026-02-02
 
 ### Added

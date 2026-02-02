@@ -30,6 +30,11 @@ module AppConstants
     CONFIG[:thread_ingestion]
   end
 
+  # Post generation
+  def self.post_generation
+    CONFIG[:post_generation]
+  end
+
   # Convenience accessors
   def self.chunk_size
     chunking[:chunk_size]
@@ -53,5 +58,26 @@ module AppConstants
 
   def self.max_quote_depth
     thread_ingestion[:max_quote_depth]
+  end
+
+  # Post generation convenience accessors
+  def self.word_threshold_for_summary
+    post_generation[:word_threshold_for_summary]
+  end
+
+  def self.max_research_iterations
+    post_generation[:max_research_iterations]
+  end
+
+  def self.max_llm_tokens
+    post_generation[:max_llm_tokens]
+  end
+
+  def self.min_publish_date
+    Date.parse(post_generation[:min_publish_date])
+  end
+
+  def self.overall_timeout_minutes
+    post_generation[:overall_timeout_minutes]
   end
 end

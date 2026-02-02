@@ -4,7 +4,7 @@ description: |
   Meta is optional - LLM can skip if nothing to report.
   This test verifies the schema is correct when used.
 
-bundle_id: 1069
+fixture_name: bundle_1069
 
 # Keep the generated post for inspection
 cleanup_post: false

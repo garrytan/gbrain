@@ -5,7 +5,11 @@
 # Uses search_knowledge, search_garry_takes, and complete_research tools
 # in an agentic loop to gather relevant background material.
 class PostResearchService
-  MAX_ITERATIONS = 5
+  class ResearchFailedError < StandardError; end
+
+  def self.max_iterations
+    AppConstants.max_research_iterations || 5
+  end
 
   def initialize(bundle, llm: nil, post: nil, processing_run: nil, associated_bundles: [])
     @bundle = bundle
@@ -19,8 +23,14 @@ class PostResearchService
   end
 
   # Returns all bundles (primary + associated) for content gathering
+  # Eager loads content_sources and content_media to reduce N+1 queries
   def all_bundles
-    [@bundle, *@associated_bundles].compact
+    return @all_bundles_cache if @all_bundles_cache
+
+    bundle_ids = [@bundle, *@associated_bundles].compact.map(&:id)
+    @all_bundles_cache = ContentBundle.where(id: bundle_ids)
+                                      .includes(content_sources: [:content_media, :linked_articles])
+                                      .to_a
   end
 
   # Returns a hash with research results and optional outline
@@ -45,11 +55,13 @@ class PostResearchService
     raw_response_json = nil
     iterations = 0
 
+    max_iter = self.class.max_iterations
+
     loop do
       iterations += 1
-      break if iterations > MAX_ITERATIONS
+      break if iterations > max_iter
 
-      Rails.logger.info "[PostResearchService] Iteration #{iterations}/#{MAX_ITERATIONS}"
+      Rails.logger.info "[PostResearchService] Iteration #{iterations}/#{max_iter}"
 
       response = @llm.chat(
         messages: messages,
@@ -103,31 +115,28 @@ class PostResearchService
       break
     end
 
-    # If we didn't get a structured result, return empty research with minimal outline
+    # If we didn't get a structured result, raise an error - don't use stub outlines
     if research_result.nil?
-      Rails.logger.warn "[PostResearchService] No research summary generated after #{iterations} iterations"
+      max_iter = self.class.max_iterations
+      Rails.logger.error "[PostResearchService] Research failed: complete_research tool was never called after #{iterations} iterations"
 
       # Build debug info about what happened
-      tool_summary = @tool_log.group_by { |t| t["tool"] }.transform_values(&:count)
-      raw_response_json = {
-        error: "Research phase incomplete - complete_research tool was never called",
+      tool_summary = @tool_log.group_by { |t| t[:tool] || t["tool"] }.transform_values(&:count)
+      error_context = {
+        bundle_id: @bundle.id,
+        post_id: @post&.id,
         iterations: iterations,
-        max_iterations: MAX_ITERATIONS,
+        max_iterations: max_iter,
         tool_calls: @tool_log.length,
         tool_breakdown: tool_summary
-      }.to_json
-
-      research_result = {
-        prior_takes: [],
-        related_context: [],
-        key_facts: [],
-        outline: {
-          hook: "Research phase failed - Phase 2 should create appropriate hook",
-          sections: [{ header: "Main Content", theme: "Primary theme", key_points: ["Analyze main source content"] }],
-          closing: "Standard closing with CTA",
-          cta_recommendation: "read"
-        }
       }
+
+      # Alert via Sentry with full context
+      if defined?(Sentry)
+        Sentry.capture_message("PostResearchService: complete_research never called", extra: error_context)
+      end
+
+      raise ResearchFailedError, "Research phase incomplete after #{iterations}/#{max_iter} iterations. Tool calls: #{tool_summary.inspect}"
     end
 
     research_result[:tool_log] = @tool_log
@@ -173,6 +182,23 @@ class PostResearchService
       - Has linked article: #{stats[:has_article] ? 'Yes' : 'No'}
       - Article word count: #{stats[:article_words]}
       - Tweet thread length: #{stats[:thread_length]} tweets
+
+      ## Understanding Verbatim Tags
+
+      Some linked articles may contain `{{verbatim: "..."}}` tags. These mark content that MUST be preserved
+      word-for-word in the final post because it's particularly quotable, memorable, or impactful.
+
+      **Types of verbatim content:**
+      - Direct quotes from notable figures (founders, politicians, experts)
+      - Specific statistics that surprise or prove a point
+      - Vivid anecdotes and personal stories
+      - Key conclusions or thesis statements
+
+      **How to use verbatim content in your outline:**
+      - Plan MORE sections for articles with many verbatim quotes (rich material = deeper article)
+      - Include `verbatim_quotes` in section key_points referencing which quotes to use
+      - Feature notable figures prominently in `notable_figures` array
+      - Structure the article to build toward the most impactful verbatim content
 
       ## Available Media (JSON)
 
@@ -411,23 +437,7 @@ class PostResearchService
       next if all_articles.include?(source.source_url)
       all_articles.add(source.source_url)
 
-      content = source.clean_content.presence || source.raw_content.to_s
-      next if content.blank?
-
-      domain = begin
-        URI.parse(source.source_url).host&.sub(/^www\./, "")
-      rescue
-        nil
-      end
-
-      articles << {
-        id: article_id,
-        title: source.title,
-        url: source.source_url,
-        source: domain,
-        word_count: content.split.length,
-        content: content  # Full content - no truncation
-      }
+      articles << format_article_entry(source, article_id)
       article_id += 1
     end
 
@@ -438,29 +448,55 @@ class PostResearchService
           next if all_articles.include?(article.source_url)
           all_articles.add(article.source_url)
 
-          content = article.clean_content.presence || article.raw_content.to_s
-          next if content.blank?
-
-          domain = begin
-            URI.parse(article.source_url).host&.sub(/^www\./, "")
-          rescue
-            nil
-          end
-
-          articles << {
-            id: article_id,
-            title: article.title,
-            url: article.source_url,
-            source: domain,
-            word_count: content.split.length,
-            content: content  # Full content - no truncation
-          }
+          articles << format_article_entry(article, article_id)
           article_id += 1
         end
       end
     end
 
-    articles
+    articles.compact
+  end
+
+  # Format a single article/document for the prompt
+  # Uses generated_summary (with verbatim tags) when available for long content
+  def format_article_entry(source, article_id)
+    # Use generated_summary if available (contains {{verbatim:}} tags for important content)
+    # Fall back to clean_content or raw_content
+    if source.generated_summary.present?
+      content = source.generated_summary
+      is_summarized = true
+      verbatim_count = content.scan(/\{\{verbatim:/).count
+    else
+      content = source.clean_content.presence || source.raw_content.to_s
+      is_summarized = false
+      verbatim_count = 0
+    end
+
+    return nil if content.blank?
+
+    domain = begin
+      URI.parse(source.source_url).host&.sub(/^www\./, "")
+    rescue
+      nil
+    end
+
+    entry = {
+      id: article_id,
+      title: source.title,
+      url: source.source_url,
+      source: domain,
+      word_count: content.split.length,
+      content: content
+    }
+
+    # Add metadata about summarization
+    if is_summarized
+      entry[:is_summarized] = true
+      entry[:verbatim_quotes] = verbatim_count
+      entry[:original_word_count] = source.word_count
+    end
+
+    entry
   end
 
   def build_media_catalog

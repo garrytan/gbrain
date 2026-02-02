@@ -1,9 +1,6 @@
 class PostGenerationService
   include PostGenerationCore
 
-  # Only generate posts for content from 2026 onwards (fresh scrape cutoff)
-  MIN_PUBLISH_DATE = Date.new(2026, 1, 1).freeze
-
   def initialize(content_bundle, llm: nil, processing_run: nil)
     @bundle = content_bundle
     @llm = llm || LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_OPUS))
@@ -12,9 +9,10 @@ class PostGenerationService
 
   def generate!
     # Enforce minimum date - don't generate posts for old content
+    min_date = AppConstants.min_publish_date
     root_date = @bundle.root_content_source&.published_at&.to_date
-    if root_date && root_date < MIN_PUBLISH_DATE
-      Rails.logger.info "[PostGenerationService] Skipping bundle #{@bundle.id}: published #{root_date} is before #{MIN_PUBLISH_DATE}"
+    if root_date && root_date < min_date
+      Rails.logger.info "[PostGenerationService] Skipping bundle #{@bundle.id}: published #{root_date} is before #{min_date}"
       return nil
     end
 
@@ -64,9 +62,31 @@ class PostGenerationService
       # Save channel classifications
       save_channel_classifications(post, result[:structured][:channels])
 
-    rescue => e
+    rescue PostResearchService::ResearchFailedError => e
+      # Research phase incomplete
       post.update!(generation_status: :failed, async_job_type: nil, async_job_started_at: nil)
-      Rails.logger.error("[PostGeneration] Failed for bundle #{@bundle.id}: #{e.message}")
+      Rails.logger.error("[PostGeneration] Research failed for bundle #{@bundle.id}: #{e.message}")
+      Sentry.capture_exception(e, extra: { bundle_id: @bundle.id, post_id: post.id, phase: "research" }) if defined?(Sentry)
+      raise
+    rescue => e
+      # Classify error type for logging
+      error_type = case e
+      when -> (err) { err.class.name.start_with?("Anthropic::") && err.class.name.include?("RateLimit") }
+        "transient"
+      when -> (err) { err.class.name.start_with?("Anthropic::") }
+        "api_error"
+      else
+        "unknown"
+      end
+
+      post.update!(generation_status: :failed, async_job_type: nil, async_job_started_at: nil)
+      Rails.logger.error("[PostGeneration] #{error_type.capitalize} error for bundle #{@bundle.id}: #{e.class} - #{e.message}")
+
+      # Report non-transient errors to Sentry
+      if error_type != "transient" && defined?(Sentry)
+        Sentry.capture_exception(e, extra: { bundle_id: @bundle.id, post_id: post.id, phase: "generation", error_type: error_type })
+      end
+
       raise
     end
 

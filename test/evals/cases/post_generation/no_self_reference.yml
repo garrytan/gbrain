@@ -17,7 +17,6 @@ description: |
 
   The Pirate Wires bundle has Garry's tweet as the root, so it's a good test case.
 
-bundle_id: 10024
 fixture_name: bundle_pirate_wires_exodus
 
 cleanup_post: false

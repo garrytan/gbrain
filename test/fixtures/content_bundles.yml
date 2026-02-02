@@ -33,3 +33,25 @@ associated_test_bundle:
   post_worthy: true
   feed_eligible: true
   published_at: <%= 2.days.ago %>
+
+# ─────────────────────────────────────────────────────────
+# user_prompt_factual Eval Test Fixtures
+# ─────────────────────────────────────────────────────────
+
+# PRIMARY bundle: SFUSD student safety (tweets + articles about Lowell)
+bundle_sfusd_student_safety:
+  root_content_source: sfusd_root_tweet
+  bundle_type: single
+  completeness_status: complete
+  post_worthy: true
+  feed_eligible: true
+  published_at: <%= 1.day.ago %>
+
+# ASSOCIATED bundle: California Forever (tweets + articles + video about Solano County)
+bundle_california_forever:
+  root_content_source: california_forever_root_tweet
+  bundle_type: single
+  completeness_status: complete
+  post_worthy: true
+  feed_eligible: true
+  published_at: <%= 3.days.ago %>

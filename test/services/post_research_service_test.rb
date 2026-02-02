@@ -265,7 +265,7 @@ class PostResearchServiceTest < ActiveSupport::TestCase
     assert result.key?(:research_response)
   end
 
-  test "research! respects max iterations" do
+  test "research! raises error when max iterations exceeded without complete_research" do
     # Mock LLM to never call complete_research
     mock_response = {
       content: "Searching...",
@@ -279,14 +279,16 @@ class PostResearchServiceTest < ActiveSupport::TestCase
     ContentChunk.stubs(:search).returns([])
     @service.instance_variable_get(:@llm).stubs(:chat).returns(mock_response)
 
-    result = @service.research!
+    # Should raise error after max iterations without completing
+    error = assert_raises(PostResearchService::ResearchFailedError) do
+      @service.research!
+    end
 
-    # Should have fallback outline
-    assert result[:outline].present?
-    assert_includes result[:research_response], "Research phase incomplete"
+    assert_includes error.message, "Research phase incomplete"
+    assert_includes error.message, "iterations"
   end
 
-  test "research! handles no tool calls gracefully" do
+  test "research! raises error when no tool calls received" do
     mock_response = {
       content: "Just text, no tools",
       tool_use: nil
@@ -294,10 +296,12 @@ class PostResearchServiceTest < ActiveSupport::TestCase
 
     @service.instance_variable_get(:@llm).stubs(:chat).returns(mock_response)
 
-    result = @service.research!
+    # Should raise error when LLM doesn't use tools
+    error = assert_raises(PostResearchService::ResearchFailedError) do
+      @service.research!
+    end
 
-    # Should have fallback outline
-    assert result[:outline].present?
+    assert_includes error.message, "Research phase incomplete"
   end
 
   # ─────────────────────────────────────────────────────────

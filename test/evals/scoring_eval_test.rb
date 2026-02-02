@@ -61,28 +61,62 @@ class ScoringEvalTest < ActiveSupport::TestCase
     def run_scoring_eval(test_case)
       cache_enabled = ENV["EVAL_CACHE"] == "1"
 
+      # Visual separator for test start
+      puts "\n" + "=" * 70
+      puts "[SCORING EVAL] #{test_case['name']}"
+      puts "=" * 70
+
       runner = ScoringEvalRunner.new(test_case, cache_enabled: cache_enabled)
       result = runner.run
 
       @@results << result.to_h
 
+      # Format expected range for display
+      expected_display = format_expected_range(result.expected_range)
+
       if result.passed
-        puts "\n    Score: #{result.score} (expected: #{result.expected_range})"
-        puts "    Reasoning: #{result.reasoning&.truncate(100)}"
+        puts "  [PASS] Score: #{result.score} (expected: #{expected_display})"
+        puts "  [REASONING] #{result.reasoning&.truncate(100)}"
+        puts "-" * 70
         pass
       else
         failure_messages = result.failures.map do |f|
           "  - #{f[:type]}: #{f[:error]}"
         end.join("\n")
 
+        puts "  [FAIL] Score: #{result.score} (expected: #{expected_display})"
+        puts "-" * 70
+
         flunk <<~MSG
           Scoring eval '#{result.name}' failed:
           #{failure_messages}
 
           Score: #{result.score}
-          Expected range: #{result.expected_range}
+          Expected range: #{expected_display}
           Reasoning: #{result.reasoning&.truncate(200)}
         MSG
+      end
+    end
+
+    def format_expected_range(range)
+      return "any" if range.nil? || range.empty?
+      case range[:type]
+      when "positive"
+        ">= #{range[:min]} (positive)"
+      when "negative"
+        "<= #{range[:max]} (negative)"
+      when "neutral"
+        "+/- #{range[:max]} (neutral)"
+      else
+        if range[:min] && range[:max]
+          "[#{range[:min]}..#{range[:max]}]"
+        elsif range[:min]
+          ">= #{range[:min]}"
+        elsif range[:max]
+          "<= #{range[:max]}"
+        else
+          "any"
+        end
       end
     end
 
@@ -93,6 +127,9 @@ class ScoringEvalTest < ActiveSupport::TestCase
       timestamp = Time.current.strftime("%Y-%m-%d_%H%M%S")
       results_file = results_dir.join("scoring_#{timestamp}.json")
 
+      # Each scoring eval = 1 LLM call (cheap, uses Haiku)
+      total_llm_calls = @@results.count
+
       summary = {
         timestamp: Time.current.iso8601,
         type: "scoring",
@@ -101,13 +138,20 @@ class ScoringEvalTest < ActiveSupport::TestCase
         total: @@results.count,
         passed: @@results.count { |r| r[:passed] },
         failed: @@results.count { |r| !r[:passed] },
+        total_llm_calls: total_llm_calls,
         failures: @@results.reject { |r| r[:passed] },
         all_results: @@results
       }
 
       File.write(results_file, JSON.pretty_generate(summary))
-      puts "\n\nScoring eval results written to: #{results_file}"
-      puts "   Passed: #{summary[:passed]}/#{summary[:total]}"
+      puts "\n" + "=" * 70
+      puts "[SCORING EVAL SUMMARY]"
+      puts "=" * 70
+      puts "  Passed: #{summary[:passed]}/#{summary[:total]}"
+      puts "  Total LLM API calls: #{total_llm_calls} (uses Haiku, cheap)"
+      puts "  Duration: #{summary[:duration_seconds]}s"
+      puts "  Results: #{results_file}"
+      puts "=" * 70
     end
   end
 end

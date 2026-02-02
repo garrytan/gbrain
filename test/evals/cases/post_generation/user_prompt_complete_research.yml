@@ -11,7 +11,6 @@ description: |
   This tests the fix for the "pig latin" bug where confusing instructions caused
   the model to never call complete_research.
 
-bundle_id: 1069
 fixture_name: bundle_1069
 
 # Simple revision instruction that shouldn't break research

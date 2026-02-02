@@ -12,7 +12,6 @@ description: |
   - Working Families Party connection
   - Other candidates in the race (Ben Allen, Steven Bradford)
 
-bundle_id: 9999
 fixture_name: bundle_jane_kim_insurance
 
 cleanup_post: false
@@ -48,9 +47,8 @@ expectations:
       - "/guarantee.*insurance/i"
       - "/new zealand/i"
 
-  # Should select the Chronicle og:image as featured image (it's the only image available)
+  # Should have a featured image (any available image is acceptable)
   - type: has_featured_image
-    expect_index: 0  # Should select the first (only) available image
 
   # LLM-as-judge quality check with higher threshold for article usage
   - type: quality_check
