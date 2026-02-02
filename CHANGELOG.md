@@ -4,6 +4,35 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.14.2.1] - 2026-02-02
+
+### Fixed
+- **EmbeddingService rate limiting**: Improved retry behavior for OpenAI rate limits
+  - Increased MAX_RETRIES_PER_KEY from 3 to 5 for more resilience
+  - Increased BASE_RETRY_DELAY from 2s to 4s for better backoff
+  - Added MAX_RETRY_DELAY cap at 120s (2 minutes)
+  - Parses `Retry-After` header when present to respect API guidance
+  - Louder logging when ALL KEYS EXHAUSTED (critical for debugging RAG failures)
+
+### Added
+- **ProcessingRun telemetry**: Real-time tool call tracking for Phase 1 research
+  - New columns: `current_step_detail` (JSONB), phase timing fields, prompt/response storage
+  - `record_tool_call()` - atomic increment with last tool tracking
+  - `record_tool_error()` - captures errors during agentic execution
+  - Phase timing: `phase_1_started_at/completed_at`, `phase_2_started_at/completed_at`
+  - Full prompt/response storage: `research_prompt`, `research_response`, `generation_prompt`, `generation_response`
+- **ProcessingRun threading**: ProcessingRun now passed through entire pipeline
+  - PostReingestJob → PostRegenerationService → PostGenerationCore → PostResearchService
+  - ProcessJob → PostGenerationService → PostGenerationCore → PostResearchService
+- **queue:doing Phase 1 display**: Shows tool call count and last tool during research
+- **Parallel tool execution**: PostResearchService executes multiple tool calls in parallel
+- **telemetry rake tasks**:
+  - `rake telemetry:backfill` - creates ProcessingRuns from existing Post data
+  - `rake telemetry:verify` - checks migration completeness
+  - `rake telemetry:stats` - shows telemetry statistics
+
+---
+
 ## [0.14.2.0] - 2026-02-01
 
 ### Changed

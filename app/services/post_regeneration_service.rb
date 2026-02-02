@@ -1,11 +1,12 @@
 class PostRegenerationService
   include PostGenerationCore
 
-  def initialize(post, llm: nil)
+  def initialize(post, llm: nil, processing_run: nil)
     @post = post
     @bundle = post.content_bundle
     @original_status = post.status  # Preserve to restore after regeneration
     @llm = llm || LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_OPUS))
+    @processing_run = processing_run
   end
 
   def regenerate!

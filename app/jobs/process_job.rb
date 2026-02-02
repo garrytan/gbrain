@@ -238,7 +238,7 @@ class ProcessJob < ApplicationJob
     end
 
     @xpost.update!(processing_step: :generating)
-    post = PostGenerationService.new(bundle).generate!
+    post = PostGenerationService.new(bundle, processing_run: @processing_run).generate!
 
     if post
       @xpost.update!(
@@ -382,7 +382,7 @@ class ProcessJob < ApplicationJob
 
     # Generate with partial content
     @xpost.update!(processing_step: :generating)
-    post = PostGenerationService.new(bundle).generate!
+    post = PostGenerationService.new(bundle, processing_run: @processing_run).generate!
 
     if post
       @xpost.update!(

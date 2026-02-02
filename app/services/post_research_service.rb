@@ -7,12 +7,14 @@
 class PostResearchService
   MAX_ITERATIONS = 5
 
-  def initialize(bundle, llm: nil, post: nil, associated_bundles: [])
+  def initialize(bundle, llm: nil, post: nil, processing_run: nil, associated_bundles: [])
     @bundle = bundle
     @post = post
+    @processing_run = processing_run
     @associated_bundles = associated_bundles || []
     @llm = llm || LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_OPUS))
     @tool_log = []
+    @tool_log_mutex = Mutex.new  # Thread-safe access for parallel execution
     @source_stats = nil
   end
 
@@ -605,6 +607,11 @@ class PostResearchService
       in the source content and search for those.
 
       Always end by calling complete_research with your compiled findings AND your outline decision.
+
+      ## Efficiency
+      You can call multiple search tools in a single response. When exploring a topic,
+      issue 2-3 searches simultaneously. For example, call both search_garry_takes AND
+      search_knowledge in the same response to find prior takes and related articles together.
     PROMPT
 
     # Add revision instructions notice if present
@@ -823,14 +830,32 @@ class PostResearchService
 
   def handle_tool_calls(tool_uses)
     tool_uses = [tool_uses] unless tool_uses.is_a?(Array)
+    return [] if tool_uses.empty?
 
-    tool_uses.map do |tool_use|
-      name = tool_use[:name]
-      input = tool_use[:input] || {}
+    # Execute tools in parallel using threads
+    results = Array.new(tool_uses.length)
+    threads = tool_uses.map.with_index do |tool_use, idx|
+      Thread.new do
+        results[idx] = execute_single_tool(tool_use)
+      end
+    end
 
-      # Log for evals
-      @tool_log << { tool: name, input: input.deep_dup, timestamp: Time.current }
+    threads.each(&:join)
+    results
+  end
 
+  def execute_single_tool(tool_use)
+    name = tool_use[:name]
+    input = tool_use[:input] || {}
+    start_time = Time.current
+
+    # Real-time progress via ProcessingRun
+    @processing_run&.record_tool_call(name)
+
+    # Prepare log entry (use symbol keys for in-memory, stringified when persisted to JSON)
+    entry = { tool: name, input: input.deep_dup, timestamp: start_time }
+
+    begin
       result_text = case name
       when "search_knowledge"
         execute_search_knowledge(input)
@@ -842,15 +867,32 @@ class PostResearchService
         "Unknown tool: #{name}"
       end
 
-      # Update the log entry with the output
-      @tool_log.last[:output] = result_text.to_s.truncate(5000)
+      duration_ms = ((Time.current - start_time) * 1000).round
+      entry[:output] = result_text.to_s.truncate(5000)
+      entry[:duration_ms] = duration_ms
+      entry[:result_count] = count_results(result_text)
 
-      if name == "complete_research"
-        { id: tool_use[:id], name: name, result: result_text, parsed_input: input.deep_symbolize_keys, raw_json: JSON.pretty_generate(input) }
-      else
-        { id: tool_use[:id], name: name, result: result_text }
-      end
+    rescue => e
+      entry[:error] = "#{e.class}: #{e.message}"
+      @processing_run&.record_tool_error("#{e.class}: #{e.message}")
+      raise
+    ensure
+      # Thread-safe append to tool_log
+      @tool_log_mutex.synchronize { @tool_log << entry }
     end
+
+    # Return format for LLM conversation
+    if name == "complete_research"
+      { id: tool_use[:id], name: name, result: result_text, parsed_input: input.deep_symbolize_keys, raw_json: JSON.pretty_generate(input) }
+    else
+      { id: tool_use[:id], name: name, result: result_text }
+    end
+  end
+
+  def count_results(text)
+    return 0 if text.nil? || text.include?("No results") || text.include?("No prior")
+    # Count "Result N:" or similar patterns, or count result blocks
+    text.scan(/\*\*.*?\*\*/).count
   end
 
   def execute_search_knowledge(input)

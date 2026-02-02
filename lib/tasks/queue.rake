@@ -418,9 +418,28 @@ namespace :queue do
         end
         puts "    Step: #{step_label}"
 
-        # Show ProcessingRun status
+        # Show ProcessingRun status and Phase 1 tool call progress
         run = ProcessingRun.where(post: post).order(:created_at).last
         if run
+          # Show tool call progress for phase_1_research
+          if post.generation_status&.start_with?("phase_1")
+            detail = run.current_step_detail || {}
+            count = detail["tool_call_count"] || 0
+            last = detail["last_tool"]
+            last_at = detail["last_tool_at"]
+            error = detail["last_error"]
+
+            ago = last_at ? "#{(Time.current - Time.parse(last_at)).round}s ago" : ""
+
+            if error
+              puts "    Phase 1: #{count} tool calls, last: #{last} #{ago} ❌ #{error.truncate(40)}"
+            elsif count > 0
+              puts "    Phase 1: #{count} tool calls, last: #{last} #{ago}"
+            else
+              puts "    Phase 1: starting research..."
+            end
+          end
+
           show_parallel_io_status(run, duration, 15.minutes)
         end
 

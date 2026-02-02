@@ -27,7 +27,15 @@ module PostGenerationCore
     # ─────────────────────────────────────────────────────────────
     log_info "Phase 1: Research + Planning for bundle #{bundle_id}" + (post_id ? " (post #{post_id})" : "")
     @post&.update_column(:generation_status, "phase_1_research") # Don't trigger callbacks
-    research_service = PostResearchService.new(@bundle, llm: @llm, post: @post, associated_bundles: associated_bundles)
+    @processing_run&.start_phase_1!
+
+    research_service = PostResearchService.new(
+      @bundle,
+      llm: @llm,
+      post: @post,
+      processing_run: @processing_run,
+      associated_bundles: associated_bundles
+    )
     research = research_service.research!
 
     # Log research results
@@ -36,6 +44,12 @@ module PostGenerationCore
     facts_count = research[:key_facts]&.length || 0
     tool_calls = research[:tool_log]&.length || 0
     log_info "Research complete: #{prior_takes_count} prior takes, #{context_count} context items, #{facts_count} key facts (#{tool_calls} tool calls)"
+
+    # Complete Phase 1 with telemetry
+    @processing_run&.complete_phase_1!(
+      research_prompt: research[:research_prompt],
+      research_response: research[:research_response]
+    )
 
     # Outline comes from research phase (REQUIRED - all posts need planning)
     outline = research[:outline]
@@ -55,6 +69,8 @@ module PostGenerationCore
     # ─────────────────────────────────────────────────────────────
     log_info "Phase 2: Write for bundle #{bundle_id}"
     @post&.update_column(:generation_status, "phase_2_write") # Don't trigger callbacks
+    @processing_run&.start_phase_2!
+
     generation_prompt = PostPromptBuilder.new(
       @bundle,
       research: research,
@@ -65,6 +81,12 @@ module PostGenerationCore
     log_info "Prompt built (#{generation_prompt.length} chars)"
 
     structured, raw_response = generate_with_tool_use(generation_prompt)
+
+    # Complete Phase 2 with telemetry
+    @processing_run&.complete_phase_2!(
+      generation_prompt: generation_prompt,
+      generation_response: raw_response
+    )
 
     # Post-process: apply tweet embed modes from outline
     if outline&.dig(:tweet_embeds).present? && structured[:body].present?

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_02_01_180002) do
+ActiveRecord::Schema[8.1].define(version: 2026_02_02_031004) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -619,6 +619,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_01_180002) do
     t.datetime "completed_at"
     t.bigint "content_bundle_id"
     t.datetime "created_at", null: false
+    t.jsonb "current_step_detail", default: {}
     t.jsonb "degraded_details", default: {}
     t.string "degraded_reason"
     t.float "duration_ms"
@@ -627,9 +628,17 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_01_180002) do
     t.text "error_message"
     t.float "estimated_duration_ms"
     t.string "final_step"
+    t.text "generation_prompt"
+    t.text "generation_response"
     t.string "job_id", null: false
     t.string "job_type", default: "ProcessJob"
+    t.datetime "phase_1_completed_at"
+    t.datetime "phase_1_started_at"
+    t.datetime "phase_2_completed_at"
+    t.datetime "phase_2_started_at"
     t.bigint "post_id"
+    t.text "research_prompt"
+    t.text "research_response"
     t.datetime "started_at"
     t.string "status", default: "running"
     t.datetime "updated_at", null: false
@@ -639,6 +648,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_01_180002) do
     t.bigint "x_post_id"
     t.index ["content_bundle_id"], name: "index_processing_runs_on_content_bundle_id"
     t.index ["job_id"], name: "index_processing_runs_on_job_id", unique: true
+    t.index ["post_id", "created_at"], name: "index_processing_runs_on_post_id_created_at_desc", order: { created_at: :desc }
     t.index ["post_id"], name: "index_processing_runs_on_post_id"
     t.index ["started_at"], name: "index_processing_runs_on_started_at"
     t.index ["status", "started_at"], name: "index_processing_runs_on_status_and_started_at"

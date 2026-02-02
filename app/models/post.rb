@@ -12,6 +12,7 @@ class Post < ApplicationRecord
   has_many :permaslugs, dependent: :destroy
   has_many :post_bundle_associations, dependent: :destroy
   has_many :associated_bundles, through: :post_bundle_associations, source: :content_bundle
+  has_many :processing_runs, dependent: :nullify
   has_one :primary_permaslug, -> { where(primary: true) }, class_name: "Permaslug"
   has_rich_text :content
   has_one_attached :featured_image do |attachable|

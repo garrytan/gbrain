@@ -100,6 +100,92 @@ class ProcessingRun < ApplicationRecord
     x_post || post
   end
 
+  # ═══════════════════════════════════════════════════════════════════════════
+  # REAL-TIME TELEMETRY (for agentic tool calls)
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  # Update step detail (reads fresh from DB, merges, writes back)
+  def update_step_detail(updates)
+    reload  # Get fresh state from DB
+    current = current_step_detail || {}
+    update_columns(current_step_detail: current.merge(updates.stringify_keys))
+  end
+
+  # Record a tool call (atomic increment to avoid race conditions)
+  def record_tool_call(tool_name)
+    # Do everything in a single atomic SQL update to avoid race conditions
+    timestamp = Time.current.iso8601
+    ProcessingRun.where(id: id).update_all(<<~SQL)
+      current_step_detail = jsonb_set(
+        jsonb_set(
+          jsonb_set(
+            COALESCE(current_step_detail, '{}'),
+            '{tool_call_count}',
+            (COALESCE(current_step_detail->>'tool_call_count', '0')::int + 1)::text::jsonb
+          ),
+          '{last_tool}',
+          #{ProcessingRun.connection.quote(tool_name.to_json)}::jsonb
+        ),
+        '{last_tool_at}',
+        #{ProcessingRun.connection.quote(timestamp.to_json)}::jsonb
+      )
+    SQL
+  end
+
+  # Record a tool error (for display in queue:doing)
+  def record_tool_error(error_message)
+    update_step_detail(last_error: error_message.to_s.truncate(255))
+  end
+
+  # Record failure with full error details
+  def record_failure(error)
+    update!(
+      status: "failed",
+      completed_at: Time.current,
+      duration_ms: calculate_duration_ms,
+      error_class: error.class.name,
+      error_message: error.message.truncate(1000),
+      error_backtrace: error.backtrace&.first(10)&.join("\n")
+    )
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # PHASE TIMING
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  def start_phase_1!
+    update_columns(phase_1_started_at: Time.current)
+  end
+
+  def complete_phase_1!(research_prompt: nil, research_response: nil)
+    attrs = { phase_1_completed_at: Time.current }
+    attrs[:research_prompt] = research_prompt if research_prompt.present?
+    attrs[:research_response] = research_response if research_response.present?
+    update_columns(attrs)
+  end
+
+  def start_phase_2!
+    update_columns(phase_2_started_at: Time.current)
+  end
+
+  def complete_phase_2!(generation_prompt: nil, generation_response: nil)
+    attrs = { phase_2_completed_at: Time.current }
+    attrs[:generation_prompt] = generation_prompt if generation_prompt.present?
+    attrs[:generation_response] = generation_response if generation_response.present?
+    update_columns(attrs)
+  end
+
+  # Phase durations in seconds
+  def phase_1_duration
+    return nil unless phase_1_started_at && phase_1_completed_at
+    (phase_1_completed_at - phase_1_started_at).round(1)
+  end
+
+  def phase_2_duration
+    return nil unless phase_2_started_at && phase_2_completed_at
+    (phase_2_completed_at - phase_2_started_at).round(1)
+  end
+
   private
 
   def calculate_duration_ms

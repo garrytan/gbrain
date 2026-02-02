@@ -3,8 +3,9 @@ class EmbeddingService
   DIMENSIONS = 1536
 
   # Retry configuration for rate limits
-  MAX_RETRIES_PER_KEY = 3
-  BASE_RETRY_DELAY = 2  # seconds
+  MAX_RETRIES_PER_KEY = 5    # Increased from 3 for more resilience
+  BASE_RETRY_DELAY = 4       # Increased from 2 for better backoff
+  MAX_RETRY_DELAY = 120      # Cap at 2 minutes
 
   class << self
     def embed(text)
@@ -51,7 +52,10 @@ class EmbeddingService
 
     def with_retry_and_fallback(operation, &block)
       keys = available_keys
-      return nil if keys.empty?
+      if keys.empty?
+        Rails.logger.error("[EmbeddingService] No API keys configured!")
+        return nil
+      end
 
       keys.each_with_index do |key_config, key_index|
         key_name = key_config[:name]
@@ -60,30 +64,61 @@ class EmbeddingService
 
         begin
           return yield(client)
-        rescue Faraday::TooManyRequestsError, Faraday::ServerError => e
+        rescue Faraday::TooManyRequestsError => e
           retries += 1
+
+          # Parse Retry-After header if present
+          retry_after = parse_retry_after(e.response)
+          delay = if retry_after && retry_after > 0
+            [retry_after, MAX_RETRY_DELAY].min
+          else
+            exponential_delay(retries)
+          end
+
           if retries <= MAX_RETRIES_PER_KEY
-            delay = BASE_RETRY_DELAY * (2 ** (retries - 1))  # Exponential backoff: 2, 4, 8s
-            delay = [delay, 60].min
-            Rails.logger.warn("EmbeddingService #{operation} rate limited (#{key_name}). Waiting #{delay}s before retry #{retries}/#{MAX_RETRIES_PER_KEY}...")
+            Rails.logger.warn("[EmbeddingService] #{operation} rate limited (#{key_name}). " \
+              "Waiting #{delay}s (retry #{retries}/#{MAX_RETRIES_PER_KEY})...")
             sleep(delay)
             retry
           else
-            # Exhausted retries for this key
-            if key_index < keys.length - 1
-              Rails.logger.warn("EmbeddingService #{operation}: #{key_name} exhausted after #{MAX_RETRIES_PER_KEY} retries, switching to backup key...")
-            else
-              Rails.logger.error("EmbeddingService #{operation} error after exhausting all keys: #{e.message}")
-            end
+            Rails.logger.error("[EmbeddingService] #{operation}: #{key_name} exhausted after #{MAX_RETRIES_PER_KEY} retries")
+            # Continue to next key
+          end
+        rescue Faraday::ServerError => e
+          retries += 1
+          delay = exponential_delay(retries)
+
+          if retries <= MAX_RETRIES_PER_KEY
+            Rails.logger.warn("[EmbeddingService] #{operation} server error (#{key_name}). " \
+              "Waiting #{delay}s (retry #{retries}/#{MAX_RETRIES_PER_KEY})...")
+            sleep(delay)
+            retry
+          else
+            Rails.logger.error("[EmbeddingService] #{operation}: #{key_name} server errors exhausted")
             # Continue to next key
           end
         rescue => e
-          Rails.logger.error("EmbeddingService #{operation} error (#{key_name}): #{e.message}")
+          Rails.logger.error("[EmbeddingService] #{operation} error (#{key_name}): #{e.class}: #{e.message}")
           return nil
         end
       end
 
-      nil  # All keys exhausted
+      Rails.logger.error("[EmbeddingService] #{operation}: ALL KEYS EXHAUSTED - RAG search will fail!")
+      nil
+    end
+
+    def exponential_delay(retry_count)
+      # Exponential backoff: 4, 8, 16, 32, 64... capped at MAX_RETRY_DELAY
+      delay = BASE_RETRY_DELAY * (2 ** (retry_count - 1))
+      [delay, MAX_RETRY_DELAY].min
+    end
+
+    def parse_retry_after(response)
+      return nil unless response
+      header = response[:headers]&.dig("retry-after") || response[:headers]&.dig("Retry-After")
+      return nil unless header
+      value = header.to_i
+      value.positive? ? value : nil
     end
 
     def available_keys

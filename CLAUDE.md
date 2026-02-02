@@ -556,6 +556,26 @@ bin/rails runner "ProcessingOutcome.where(outcome: 'api_error').order(created_at
 bin/rails runner "IngestLog.where(x_post_id: ID).order(:created_at).each { |l| puts \"[#{l.level}] #{l.step}: #{l.message}\" }"
 ```
 
+**Research telemetry (for PostReingestJob):**
+```bash
+# See tool call progress during Phase 1 research
+bin/rails runner "run = ProcessingRun.last; puts run.current_step_detail"
+# Output: {"tool_call_count"=>5, "last_tool"=>"search_knowledge", "last_tool_at"=>"2026-02-02T10:30:00Z"}
+
+# Phase timing
+bin/rails runner "run = ProcessingRun.last; puts \"Phase 1: #{run.phase_1_duration}s, Phase 2: #{run.phase_2_duration}s\""
+
+# Full research prompt/response
+bin/rails runner "run = ProcessingRun.last; puts run.research_prompt.truncate(500)"
+```
+
+**Telemetry rake tasks:**
+```bash
+rake telemetry:verify   # Check if all posts have ProcessingRuns
+rake telemetry:backfill # Create ProcessingRuns from existing Post data
+rake telemetry:stats    # Show ProcessingRun statistics
+```
+
 **Admin UI:** `/admin/processing_runs` - visual dashboard for job runs and outcomes
 
 **Sentry Daily Loop:**

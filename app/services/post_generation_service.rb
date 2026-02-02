@@ -4,9 +4,10 @@ class PostGenerationService
   # Only generate posts for content from 2026 onwards (fresh scrape cutoff)
   MIN_PUBLISH_DATE = Date.new(2026, 1, 1).freeze
 
-  def initialize(content_bundle, llm: nil)
+  def initialize(content_bundle, llm: nil, processing_run: nil)
     @bundle = content_bundle
     @llm = llm || LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_OPUS))
+    @processing_run = processing_run
   end
 
   def generate!
@@ -28,6 +29,9 @@ class PostGenerationService
       visibility: :public,
       display_date: @bundle.root_content_source&.published_at
     )
+
+    # Store post reference for the pipeline
+    @post = post
 
     begin
       # Run the 2-phase pipeline
