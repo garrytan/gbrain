@@ -4,6 +4,18 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.14.2.4] - 2026-02-02
+
+### Fixed
+- **LinkCardRenderer blog post images**: Blog posts now get featured image from `Post.og_image_url` via `post_id` pointer instead of looking in ContentSource.content_media
+
+### Added
+- **RAG smoke tests rewrite**: Self-contained end-to-end tests for all 6 content types (tweet, article, pdf, youtube, blog_post, content_media) with real OpenAI embeddings
+- **RAG mock tests**: Added BlogPostRagService and ContentMedia indexing tests to `rag_content_types_test.rb`
+- **CLAUDE.md**: RAG architecture principle, rake task testing principle, test commands documentation
+
+---
+
 ## [0.14.2.3] - 2026-02-02
 
 ### Fixed

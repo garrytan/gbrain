@@ -71,7 +71,14 @@ class LinkCardRenderer
     def find_og_image(source)
       return nil unless source
 
-      # Check for ContentMedia with og_image or featured_image
+      # For blog posts, get featured image from the actual Post object
+      # RAG stores just a pointer (post_id), we render from the real object
+      if source.source_type == "blog_post" && source.metadata&.dig("post_id")
+        post = Post.find_by(id: source.metadata["post_id"])
+        return post.og_image_url if post
+      end
+
+      # For other content types (articles, tweets), use ContentSource.content_media
       media = source.content_media.find_by("metadata->>'og_image' = ?", "true") ||
               source.content_media.find_by("metadata->>'featured_image' = ?", "true") ||
               source.content_media.photos.first

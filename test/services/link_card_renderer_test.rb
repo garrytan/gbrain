@@ -141,6 +141,57 @@ class LinkCardRendererTest < ActiveSupport::TestCase
   end
 
   # ─────────────────────────────────────────────────────────
+  # Blog post OG images (RAG pointer pattern)
+  # ─────────────────────────────────────────────────────────
+
+  test "find_og_image for blog_post uses Post.og_image_url via post_id pointer" do
+    # Create a post with featured_content_media
+    post = posts(:published_post)
+    source = content_sources(:garryslist_housing_post)
+    source.update!(metadata: { "post_id" => post.id })
+
+    # Create a ContentMedia for the Post's featured image
+    media = ContentMedia.create!(
+      content_source: source,
+      media_type: "photo",
+      metadata: {}
+    )
+    media.file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.jpg")),
+      filename: "test.jpg",
+      content_type: "image/jpeg"
+    )
+    post.update!(featured_content_media: media)
+
+    # The renderer should get the image from Post, not from ContentSource.content_media
+    result = LinkCardRenderer.send(:find_og_image, source)
+
+    assert result.present?
+    # Should use Post's og_image_url which returns the CDN URL
+    assert_equal post.og_image_url, result
+  end
+
+  test "find_og_image for blog_post without post_id falls back to content_media" do
+    source = content_sources(:unscored_article)
+    # This source has source_type: blog_post but no post_id in metadata
+
+    result = LinkCardRenderer.send(:find_og_image, source)
+
+    # Should not crash, returns nil (no media on this source)
+    assert_nil result
+  end
+
+  test "find_og_image for blog_post with invalid post_id falls back to nil" do
+    source = content_sources(:garryslist_housing_post)
+    source.update!(metadata: { "post_id" => 999999 })  # Non-existent post
+
+    result = LinkCardRenderer.send(:find_og_image, source)
+
+    # Should not crash, returns nil
+    assert_nil result
+  end
+
+  # ─────────────────────────────────────────────────────────
   # Default URL host
   # ─────────────────────────────────────────────────────────
 

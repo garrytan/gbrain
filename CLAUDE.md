@@ -283,8 +283,28 @@ fly deploy / fly ssh console / fly logs
 - DB unique indexes as safety net
 - `rescue ActiveRecord::RecordNotUnique` to find existing
 
-### RAG Sync Warning
-Never follow links within content when syncing to RAG (prevents infinite loops). BlogPostRagService extracts plain text only.
+### RAG Architecture Principle
+**RAG is for FINDING objects, not storing them.**
+
+RAG is NOT the source of truth - it's just a pointer. Never duplicate mutable data (titles, images, metadata) into RAG just for convenience.
+
+**Correct pattern:**
+1. RAG stores: Text chunks + embeddings + minimal ID references
+2. RAG returns: Pointers to real objects (e.g., `post_id` in metadata)
+3. Rendering: Load the actual domain object and use its current data
+
+```ruby
+# BAD: Duplicating Post's featured_image into ContentSource
+attach_featured_image(source)  # Creates ContentMedia on ContentSource
+
+# GOOD: Store just the pointer, retrieve the real object at render time
+source.metadata["post_id"] = @post.id
+# Later: Post.find(post_id).featured_content_media
+```
+
+This keeps RAG simple and ensures we always render current data, not stale copies.
+
+**RAG Sync Warning:** Never follow links within content when syncing to RAG (prevents infinite loops). BlogPostRagService extracts plain text only.
 
 ## Prompt Evaluation System
 
@@ -474,6 +494,30 @@ end
 
 ## Testing
 
+### Rake Tasks: Extract Testable Logic
+**Rake tasks should be thin orchestration. Business logic goes in services.**
+
+Services are testable with mocks/stubs. Rake tasks are not.
+
+**Extract into services:** Complex logic, conditional flows, edge cases, anything needing unit tests
+**Keep in rake tasks:** Simple sequencing, user-facing output (puts), environment setup
+
+```ruby
+# Rake task: thin orchestration (hard to test)
+task nuke: :environment do
+  BlogPostRagService.sync_all      # ← testable service
+  ContentMediaIndexer.new.index_all # ← testable service
+end
+
+# Service: business logic (easy to test with mocks/stubs)
+class ContentMediaIndexer
+  def index_all
+    # Complex logic, conditionals, edge cases - all testable
+  end
+end
+```
+
+### Stubbing
 **Stubbing:** Uses Mocha (`require "mocha/minitest"`), NOT WebMock. Use `.stubs()` and `.expects()` on instances/classes.
 
 **No external API calls** - all stubbed in `test_helper.rb`:
@@ -602,6 +646,26 @@ workers:
       - high
       - default
 ```
+
+### Test Commands
+| Command | What it runs |
+|---------|--------------|
+| `bin/rails test` | Normal tests (mocked external APIs) |
+| `API_SMOKE=1 bin/rails test test/smoke/` | Smoke tests (real external API calls) |
+| `PROMPT_EVAL=1 bin/rails test test/evals/` | LLM evals (real Anthropic API) |
+
+**Garry's shorthand:**
+- **"run regular"** = `bin/rails test`
+- **"run evals"** = `PROMPT_EVAL=1 bin/rails test test/evals/`
+- **"run smoke"** = `API_SMOKE=1 bin/rails test test/smoke/`
+- **"run all"** = all 3 above
+
+### Test Output
+**Always save test output to a file** - don't rely on scrollback:
+```bash
+bin/rails test 2>&1 | tee /tmp/test_output.txt
+```
+Then read `/tmp/test_output.txt` to find failures instead of re-running.
 
 ### Bash Command Construction
 - Don't mix `&&` with `| head` or `| tail`

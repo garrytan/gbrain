@@ -215,6 +215,103 @@ class RagContentTypesTest < ActiveSupport::TestCase
     end
   end
 
+  # ─────────────────────────────────────────────────────────
+  # BlogPostRagService Tests - The correct path for blog posts
+  # ─────────────────────────────────────────────────────────
+
+  test "blog_post synced via BlogPostRagService creates chunks" do
+    author = User.create!(
+      email_address: "test-author-#{SecureRandom.hex(4)}@example.com",
+      password: "password123"
+    )
+    post = Post.create!(
+      title: "Test Post for RAG #{SecureRandom.hex(4)}",
+      author: author,
+      status: :published,
+      visibility: :public,
+      published_at: Time.current,
+      content: "San Francisco housing policy requires building more units " * 10
+    )
+
+    # Sync via the correct path
+    BlogPostRagService.sync_post(post)
+
+    source = ContentSource.find_by("metadata->>'post_id' = ?", post.id.to_s)
+    assert source.present?, "BlogPostRagService should create ContentSource"
+    assert_equal "blog_post", source.source_type
+    assert source.content_chunks.any?, "Blog post should have chunks after sync"
+    assert source.last_embedded_at.present?, "Blog post should have embedded timestamp"
+  end
+
+  test "blog_post ContentSource stores post_id pointer in metadata" do
+    author = User.create!(
+      email_address: "test-author-#{SecureRandom.hex(4)}@example.com",
+      password: "password123"
+    )
+    post = Post.create!(
+      title: "Metadata Test Post #{SecureRandom.hex(4)}",
+      author: author,
+      status: :published,
+      visibility: :public,
+      published_at: Time.current,
+      content: "Testing metadata storage for RAG pointer pattern"
+    )
+
+    BlogPostRagService.sync_post(post)
+
+    source = ContentSource.find_by("metadata->>'post_id' = ?", post.id.to_s)
+    assert_equal post.id, source.metadata["post_id"]
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # ContentMedia OCR/Transcript Text Tests
+  # ─────────────────────────────────────────────────────────
+
+  test "content_media with extracted_text can be indexed" do
+    source = ContentSource.create!(
+      source_url: "https://x.com/test/status/media_#{SecureRandom.hex(8)}",
+      source_type: :tweet,
+      title: "Tweet with Image",
+      raw_content: "Check out this chart",
+      crawl_status: :crawl_complete,
+      garrylist_worthy: true
+    )
+
+    media = source.content_media.create!(
+      media_type: :photo,
+      extracted_text: "OCR text from image showing housing data statistics " * 10,
+      processing_status: :complete
+    )
+
+    indexer = ContentMediaIndexer.new
+    indexer.index_one(media)
+
+    assert media.content_chunks.any?, "Media should have chunks after indexing"
+    assert media.content_chunks.first.content_media_id == media.id
+  end
+
+  test "content_media without extracted_text is not indexed" do
+    source = ContentSource.create!(
+      source_url: "https://x.com/test/status/nomedia_#{SecureRandom.hex(8)}",
+      source_type: :tweet,
+      title: "Tweet with Image No OCR",
+      raw_content: "Image without text",
+      crawl_status: :crawl_complete,
+      garrylist_worthy: true
+    )
+
+    media = source.content_media.create!(
+      media_type: :photo,
+      extracted_text: nil,
+      processing_status: :complete
+    )
+
+    indexer = ContentMediaIndexer.new
+    indexer.index_one(media)
+
+    assert media.content_chunks.empty?, "Media without text should not have chunks"
+  end
+
   private
 
   def embedding_available?
