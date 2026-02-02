@@ -181,4 +181,129 @@ class ProcessingRunnableTest < ActiveSupport::TestCase
 
     assert_equal "block_result", result
   end
+
+  # =========================================================================
+  # Retry behavior tests - job_id is preserved across retries
+  # =========================================================================
+
+  test "start_processing_run! resets existing run on retry (same job_id)" do
+    # Simulate first attempt
+    job = TestJob.new
+    fixed_job_id = SecureRandom.uuid
+    job.instance_variable_set(:@job_id, fixed_job_id)
+
+    job.start_processing_run!
+    original_run = job.processing_run
+    original_run_id = original_run.id
+
+    # Simulate job failure
+    error = StandardError.new("First attempt failed")
+    error.set_backtrace(["line 1"])
+    job.fail_processing_run!(error: error, final_step: "step_1")
+
+    original_run.reload
+    assert_equal "failed", original_run.status
+    assert_equal "First attempt failed", original_run.error_message
+
+    # Simulate retry with SAME job_id (this is how Active Job works)
+    job2 = TestJob.new
+    job2.instance_variable_set(:@job_id, fixed_job_id)  # Same job_id
+
+    # This should NOT raise uniqueness error
+    assert_nothing_raised do
+      job2.start_processing_run!
+    end
+
+    # Should reuse the same ProcessingRun record
+    assert_equal original_run_id, job2.processing_run.id
+    assert_equal "running", job2.processing_run.status
+
+    # Error state should be cleared
+    assert_nil job2.processing_run.error_class
+    assert_nil job2.processing_run.error_message
+    assert_nil job2.processing_run.error_backtrace
+  end
+
+  test "start_processing_run! clears outcomes from previous attempt on retry" do
+    job = TestJob.new
+    fixed_job_id = SecureRandom.uuid
+    job.instance_variable_set(:@job_id, fixed_job_id)
+
+    job.start_processing_run!
+    original_run = job.processing_run
+
+    # Record some outcomes in first attempt
+    job.record_success(operation_type: :crawl, duration_ms: 100)
+    job.record_success(operation_type: :crawl, duration_ms: 200)
+    assert_equal 2, original_run.outcomes.count
+
+    # Simulate failure and retry
+    job.fail_processing_run!(error: StandardError.new("oops"), final_step: "failed")
+
+    # Retry with same job_id
+    job2 = TestJob.new
+    job2.instance_variable_set(:@job_id, fixed_job_id)
+    job2.start_processing_run!
+
+    # Outcomes from previous attempt should be cleared
+    assert_equal 0, job2.processing_run.outcomes.count
+  end
+
+  test "start_processing_run! resets all fields on retry" do
+    job = TestJob.new
+    fixed_job_id = SecureRandom.uuid
+    job.instance_variable_set(:@job_id, fixed_job_id)
+
+    job.start_processing_run!
+    original_run = job.processing_run
+
+    # Simulate a full failed run with all fields populated
+    original_run.update!(
+      status: "failed",
+      completed_at: Time.current,
+      duration_ms: 5000,
+      final_step: "step_3",
+      error_class: "RuntimeError",
+      error_message: "Something broke",
+      error_backtrace: "line 1\nline 2",
+      degraded_reason: "timeout",
+      degraded_details: { "urls" => ["http://example.com"] },
+      work_items_total: 10,
+      work_items_success: 5,
+      work_items_failed: 5
+    )
+
+    # Retry with same job_id
+    job2 = TestJob.new
+    job2.instance_variable_set(:@job_id, fixed_job_id)
+    job2.start_processing_run!
+
+    run = job2.processing_run.reload
+    assert_equal "running", run.status
+    assert_nil run.completed_at
+    assert_nil run.duration_ms
+    assert_nil run.final_step
+    assert_nil run.error_class
+    assert_nil run.error_message
+    assert_nil run.error_backtrace
+    assert_nil run.degraded_reason
+    assert_nil run.degraded_details
+    assert_equal 0, run.work_items_total
+    assert_equal 0, run.work_items_success
+    assert_equal 0, run.work_items_failed
+  end
+
+  test "start_processing_run! creates new run for different job_id" do
+    job1 = TestJob.new
+    job1.start_processing_run!
+    run1 = job1.processing_run
+
+    job2 = TestJob.new
+    job2.start_processing_run!
+    run2 = job2.processing_run
+
+    # Different job_ids should create different runs
+    assert_not_equal run1.id, run2.id
+    assert_not_equal run1.job_id, run2.job_id
+  end
 end

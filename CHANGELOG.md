@@ -4,6 +4,35 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.14.2.0] - 2026-02-01
+
+### Changed
+- **Groq Whisper migration**: Switched video transcription from OpenAI to Groq
+  - Model: `whisper-large-v3-turbo` (228x real-time speed)
+  - Cost: $0.04/hour (9x cheaper than OpenAI's $0.36/hour)
+  - Enhanced error handling: 401 (auth), 429 (rate limit), 500+ (server errors)
+  - Explicit HTTP status code logging
+  - Successful API calls logged with timing: `Groq API: 200 OK (2.28s)`
+
+### Added
+- **Groq smoke test**: `API_SMOKE=1 bin/rails test test/smoke/external_apis_test.rb -n /groq/`
+
+---
+
+## [0.14.1.4] - 2026-02-01
+
+### Added
+- **Enhanced error classification**: ProcessingOutcome now distinguishes between:
+  - `client_error` (4xx - permanent failures like 404)
+  - `server_error` (5xx - transient failures like 502, 503)
+  - `auth_error` (401, 403 - credential issues)
+  - Better message-based fallback classification
+
+### Fixed
+- **Processing infrastructure improvements**: Better error handling in parallel I/O and outcome tracking
+
+---
+
 ## [0.14.1.1] - 2026-02-01
 
 ### Fixed

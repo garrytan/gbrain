@@ -233,13 +233,23 @@ module ParallelContentProcessor
   rescue => e
     # Catch any other exception (including errors during processing)
     duration_ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time) * 1000).round(1)
+    classified_outcome = ProcessingOutcome.classify_error(e)
 
-    outcome&.update!(status: "failed", outcome: "api_error", duration_ms: duration_ms,
+    # Extract Faraday response body for better error messages
+    error_msg = e.message
+    if e.respond_to?(:response) && e.response.is_a?(Hash)
+      response_body = e.response[:body] rescue nil
+      if response_body.present? && !error_msg.include?(response_body.to_s[0..100])
+        error_msg = "#{e.message} | Response: #{response_body}"
+      end
+    end
+
+    outcome&.update!(status: "failed", outcome: classified_outcome, duration_ms: duration_ms,
                      completed_at: Time.current, error_class: e.class.name,
-                     error_message: e.message.truncate(500))
+                     error_message: error_msg.truncate(2000))
 
-    track_degraded_item(work, e.message)
-    pio_log "    ✗ Error on #{work[:type]} for #{work[:record].class.name}##{work[:record].id}: #{e.message}", level: :warn
+    track_degraded_item(work, error_msg)
+    pio_log "    ✗ Error on #{work[:type]} for #{work[:record].class.name}##{work[:record].id}: #{error_msg}", level: :warn
     # Don't re-raise - we want to continue processing other items
 
   ensure
@@ -270,32 +280,36 @@ module ParallelContentProcessor
     source.reset_crawl_for_retry! if source.crawl_crawl_error?
     UrlContentFetcher.fetch(source.source_url, source: source, verbose: @verbose)
   rescue FirecrawlService::RateLimitError => e
-    # Rate limited - wait and retry (but mark for later retry by not raising)
+    # Rate limited - transient, mark for retry and record failure
     wait_time = e.retry_after || 60
     pio_log "    Rate limited, marking for retry (wait #{wait_time}s)", level: :warn
     source.update!(last_error: e.message, error_count: source.error_count + 1)
     track_degraded_item({ type: :crawl, record: source }, e.message)
+    raise  # Re-raise so outcome is marked failed
   rescue FirecrawlService::ClientError => e
     # 4xx - permanent failure, don't retry
     source.update!(crawl_status: "crawl_error", error_count: 99, last_error: e.message)
     track_degraded_item({ type: :crawl, record: source }, e.message)
     pio_log "    Client error (permanent): #{e.message}", level: :warn
+    raise  # Re-raise so outcome is marked failed
   rescue FirecrawlService::ServerError => e
     # 5xx - transient, increment error_count for retry
     source.mark_crawl_error!(e.message)
     track_degraded_item({ type: :crawl, record: source }, e.message)
     pio_log "    Server error (will retry): #{e.message}", level: :warn
+    raise  # Re-raise so outcome is marked failed
   rescue => e
     source.mark_crawl_error!(e.message)
     track_degraded_item({ type: :crawl, record: source }, e.message)
     pio_log "    Crawl error: #{e.message}", level: :warn
+    raise  # Re-raise so outcome is marked failed
   end
 
   def youtube_transcript_safely(source)
     source.reset_crawl_for_retry! if source.crawl_crawl_error?
 
     video_id = source.metadata&.dig("video_id") || YoutubeUrlDetector.extract_video_id(source.source_url)
-    return unless video_id
+    raise "Could not extract YouTube video ID from #{source.source_url}" unless video_id
 
     result = YoutubeTranscriptService.new(verbose: @verbose).fetch_transcript(video_id)
 
@@ -315,19 +329,37 @@ module ParallelContentProcessor
     else
       source.mark_crawl_error!(result[:error])
       track_degraded_item({ type: :youtube_transcript, record: source }, result[:error])
+      raise "YouTube transcript failed: #{result[:error]}"
     end
   rescue => e
-    source.mark_crawl_error!(e.message)
+    source.mark_crawl_error!(e.message) unless source.crawl_crawl_error?
     track_degraded_item({ type: :youtube_transcript, record: source }, e.message)
     pio_log "    YouTube transcript error: #{e.message}", level: :warn
+    raise  # Re-raise so outcome is marked failed
   end
 
   def video_transcribe_safely(media)
-    VideoTranscriber.new(verbose: @verbose).transcribe_single(media)
+    # Mark as processing before starting
+    media.mark_processing_transcription! unless media.status_processing_transcription?
+
+    result = VideoTranscriber.new(verbose: @verbose).transcribe_single(media)
+
+    # transcribe_single now raises on error, so we only handle success/skipped
+    case result
+    when :success
+      media.mark_complete! unless media.ocr_completed_at.present?
+      pio_log "    Video transcribed successfully"
+    when :skipped
+      # Silent video or already processed - mark complete
+      media.update!(ocr_completed_at: Time.current) unless media.ocr_completed_at.present?
+      pio_log "    Video transcription skipped (silent or already done)"
+    end
   rescue => e
+    # Error is logged here AND in ProcessingOutcome via re-raise
     media.mark_error!(e.message)
     track_degraded_item({ type: :video_transcribe, record: media }, e.message)
     pio_log "    Video transcribe error: #{e.message}", level: :warn
+    raise  # Re-raise so outcome is marked as failed in ProcessingOutcome
   end
 
   def image_ocr_safely(media)
@@ -336,6 +368,7 @@ module ParallelContentProcessor
     media.mark_error!(e.message)
     track_degraded_item({ type: :image_ocr, record: media }, e.message)
     pio_log "    Image OCR error: #{e.message}", level: :warn
+    raise  # Re-raise so outcome is marked failed
   end
 
   # ═══════════════════════════════════════════════════════════════════════════
@@ -368,7 +401,7 @@ module ParallelContentProcessor
       service_name: service_for_type(work[:type]),
       target_url: work_item_description(work),
       status: status,
-      outcome: "success", # Default, will be updated
+      outcome: "unknown_failure", # Default for running - will be updated to success/error on completion
       started_at: Time.current,
       pass_number: @current_pass,
       batch_number: @current_batch,

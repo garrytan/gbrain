@@ -34,18 +34,46 @@ module ProcessingRunnable
 
   # Start tracking this job run.
   #
+  # Handles retries gracefully: if a ProcessingRun already exists for this job_id
+  # (from a previous failed attempt), we reset it instead of creating a new one.
+  # This is necessary because Active Job preserves job_id across retries.
+  #
   # @param target [XPost, Post, ContentBundle, nil] The primary record being processed
   # @param job_type [String, nil] Override the job type (defaults to class name)
   # @param content_bundle [ContentBundle, nil] Explicit content_bundle (for jobs that process both Post and Bundle)
-  # @return [ProcessingRun] The created tracking record
+  # @return [ProcessingRun] The created or reset tracking record
   def start_processing_run!(target: nil, job_type: nil, content_bundle: nil)
-    @processing_run = ProcessingRun.start!(
-      job_id: job_id,
-      job_type: job_type || self.class.name,
-      x_post: target.is_a?(XPost) ? target : nil,
-      post: target.is_a?(Post) ? target : nil,
-      content_bundle: content_bundle || (target.is_a?(ContentBundle) ? target : nil)
-    )
+    # Check if we're retrying (ProcessingRun already exists for this job_id)
+    existing = ProcessingRun.find_by(job_id: job_id)
+    if existing
+      # Reset for retry - clear previous failure state
+      existing.update!(
+        status: "running",
+        started_at: Time.current,
+        completed_at: nil,
+        duration_ms: nil,
+        final_step: nil,
+        error_class: nil,
+        error_message: nil,
+        error_backtrace: nil,
+        degraded_reason: nil,
+        degraded_details: nil,
+        work_items_total: 0,
+        work_items_success: 0,
+        work_items_failed: 0
+      )
+      # Clear old outcomes from previous attempt
+      existing.outcomes.delete_all
+      @processing_run = existing
+    else
+      @processing_run = ProcessingRun.start!(
+        job_id: job_id,
+        job_type: job_type || self.class.name,
+        x_post: target.is_a?(XPost) ? target : nil,
+        post: target.is_a?(Post) ? target : nil,
+        content_bundle: content_bundle || (target.is_a?(ContentBundle) ? target : nil)
+      )
+    end
   end
 
   # Mark the run as successfully completed.

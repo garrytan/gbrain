@@ -162,7 +162,7 @@
         <thead>
           <tr>
             <th>ID</th>
-            <th>XPost</th>
+            <th>Target</th>
             <th>Status</th>
             <th>Final Step</th>
             <th>Duration</th>
@@ -179,9 +179,16 @@
               </td>
               <td>
                 <% if run.x_post %>
+                  <span class="text-xs text-light">XPost</span>
                   <%= link_to "##{run.x_post_id}", admin_x_post_path(run.x_post), class: "link" %>
                   <div class="text-xs text-light truncate max-w-xs" title="<%= run.x_post.text %>">
                     <%= truncate(run.x_post.text, length: 40) %>
+                  </div>
+                <% elsif run.post %>
+                  <span class="text-xs text-light">Post</span>
+                  <%= link_to "##{run.post_id}", admin_post_path(run.post), class: "link" %>
+                  <div class="text-xs text-light truncate max-w-xs" title="<%= run.post.title %>">
+                    <%= truncate(run.post.title, length: 40) %>
                   </div>
                 <% else %>
                   <span class="text-light">-</span>

@@ -5,7 +5,7 @@ class ProcessingOutcome < ApplicationRecord
   belongs_to :content_source, optional: true
   belongs_to :content_media, optional: true
 
-  OUTCOMES = %w[success api_error timeout code_error rate_limited unknown_failure].freeze
+  OUTCOMES = %w[success api_error timeout code_error rate_limited client_error server_error auth_error unknown_failure].freeze
   OPERATION_TYPES = %w[crawl youtube_transcript video_transcribe image_ocr llm_call x_api classify].freeze
   STATUSES = %w[running success failed].freeze
 
@@ -63,10 +63,48 @@ class ProcessingOutcome < ApplicationRecord
 
   def self.classify_error(error)
     case error
-    when Timeout::Error then "timeout"
-    when NoMethodError, NameError, TypeError, ArgumentError then "code_error"
+    # Timeouts
+    when Timeout::Error
+      "timeout"
+
+    # Code errors (bugs in our code)
+    when NoMethodError, NameError, TypeError, ArgumentError
+      "code_error"
+
+    # Firecrawl specific errors
+    when FirecrawlService::RateLimitError
+      "rate_limited"
+    when FirecrawlService::ClientError
+      "client_error"  # 4xx - permanent (404, 403, etc)
+    when FirecrawlService::ServerError
+      "server_error"  # 5xx - transient (502, 503, etc)
+
+    # OpenAI errors (via message patterns)
+    when Faraday::TooManyRequestsError
+      "rate_limited"
+    when Faraday::UnauthorizedError, Faraday::ForbiddenError
+      "auth_error"
+
+    # Generic HTTP errors
+    when Faraday::ClientError
+      "client_error"
+    when Faraday::ServerError
+      "server_error"
+
     else
-      error.message =~ /429|rate.?limit|too.?many/i ? "rate_limited" : "api_error"
+      # Fall back to message-based classification
+      msg = error.message.to_s.downcase
+      if msg =~ /429|rate.?limit|too.?many|quota/i
+        "rate_limited"
+      elsif msg =~ /401|403|unauthorized|forbidden|auth/i
+        "auth_error"
+      elsif msg =~ /404|not.?found/i
+        "client_error"
+      elsif msg =~ /500|502|503|504|server.?error|bad.?gateway|service.?unavailable/i
+        "server_error"
+      else
+        "api_error"
+      end
     end
   end
 
@@ -115,6 +153,9 @@ class ProcessingOutcome < ApplicationRecord
     when "timeout" then "bg-orange-100 text-orange-800"
     when "code_error" then "bg-red-100 text-red-800"
     when "rate_limited" then "bg-purple-100 text-purple-800"
+    when "client_error" then "bg-amber-100 text-amber-800"  # Permanent failures (4xx)
+    when "server_error" then "bg-orange-100 text-orange-800"  # Transient failures (5xx)
+    when "auth_error" then "bg-pink-100 text-pink-800"
     else "bg-gray-100 text-gray-800"
     end
   end

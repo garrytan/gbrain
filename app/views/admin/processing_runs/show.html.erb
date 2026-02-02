@@ -272,11 +272,11 @@
               <td class="text-xs text-muted">
                 <%= outcome.pass_number || "-" %> / <%= outcome.batch_number || "-" %>
               </td>
-              <td class="text-sm max-w-xs">
+              <td class="text-sm">
                 <% if outcome.error_message.present? %>
-                  <span class="text-danger text-xs" title="<%= outcome.error_message %>">
-                    <%= truncate(outcome.error_message, length: 50) %>
-                  </span>
+                  <div class="text-danger text-xs font-mono break-all">
+                    <strong><%= outcome.error_class %></strong>: <%= outcome.error_message %>
+                  </div>
                 <% else %>
                   -
                 <% end %>

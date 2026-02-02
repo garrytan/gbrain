@@ -1,6 +1,6 @@
 class Admin::ProcessingRunsController < Admin::BaseController
   def index
-    runs = ProcessingRun.includes(:x_post, :content_bundle)
+    runs = ProcessingRun.includes(:x_post, :post, :content_bundle)
                         .order(started_at: :desc)
 
     # Filter by status
@@ -30,7 +30,7 @@ class Admin::ProcessingRunsController < Admin::BaseController
   end
 
   def show
-    @processing_run = ProcessingRun.includes(:x_post, :content_bundle).find(params[:id])
+    @processing_run = ProcessingRun.includes(:x_post, :post, :content_bundle).find(params[:id])
     @outcomes = @processing_run.outcomes.order(:started_at)
     @outcomes_by_type = @outcomes.group_by(&:operation_type)
 

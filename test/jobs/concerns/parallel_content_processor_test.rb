@@ -302,38 +302,45 @@ class ParallelContentProcessorTest < ActiveSupport::TestCase
     assert_equal "api_error", outcome.outcome
   end
 
-  test "crawl_safely handles RateLimitError correctly" do
+  test "crawl_safely handles RateLimitError correctly and re-raises for ProcessingOutcome" do
     stub_crawl_failure(:rate_limit)
 
     # Record initial error count
     initial_error_count = @article_source.error_count
 
-    # Should not raise
-    assert_nothing_raised do
+    # Should raise so ProcessingOutcome can track it
+    error = assert_raises(FirecrawlService::RateLimitError) do
       @processor.crawl_safely(@article_source)
     end
+    assert_includes error.message, "Rate limited"
 
     @article_source.reload
     assert_operator @article_source.error_count, :>, initial_error_count, "Error count should be incremented"
     assert_includes @article_source.last_error.to_s, "Rate limited"
   end
 
-  test "crawl_safely handles ClientError as permanent failure" do
+  test "crawl_safely handles ClientError as permanent failure and re-raises" do
     stub_crawl_failure(:client_error_403)
 
-    @processor.crawl_safely(@article_source)
+    # Should raise so ProcessingOutcome can track it
+    assert_raises(FirecrawlService::ClientError) do
+      @processor.crawl_safely(@article_source)
+    end
 
     @article_source.reload
     assert_equal "crawl_error", @article_source.crawl_status
     assert_equal 99, @article_source.error_count, "Client errors should max out error count"
   end
 
-  test "crawl_safely handles ServerError as transient failure" do
+  test "crawl_safely handles ServerError as transient failure and re-raises" do
     stub_crawl_failure(:server_error_502)
 
     initial_error_count = @article_source.error_count
 
-    @processor.crawl_safely(@article_source)
+    # Should raise so ProcessingOutcome can track it
+    assert_raises(FirecrawlService::ServerError) do
+      @processor.crawl_safely(@article_source)
+    end
 
     @article_source.reload
     assert_equal "crawl_error", @article_source.crawl_status
@@ -387,9 +394,125 @@ class ParallelContentProcessorTest < ActiveSupport::TestCase
     assert_equal "crawl", outcome.operation_type
     assert_equal "firecrawl", outcome.service_name
     assert_equal "running", outcome.status
+    assert_equal "unknown_failure", outcome.outcome, "Running outcomes should default to unknown_failure"
     assert_equal 1, outcome.pass_number
     assert_equal 2, outcome.batch_number
     assert_equal @article_source.id, outcome.content_source_id
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # OUTCOME CLASSIFICATION TESTS
+  # Verify ProcessingOutcome.classify_error returns correct outcome types
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "classify_error returns timeout for Timeout::Error" do
+    error = Timeout::Error.new("execution expired")
+    assert_equal "timeout", ProcessingOutcome.classify_error(error)
+  end
+
+  test "classify_error returns code_error for Ruby errors" do
+    assert_equal "code_error", ProcessingOutcome.classify_error(NoMethodError.new("undefined method"))
+    assert_equal "code_error", ProcessingOutcome.classify_error(NameError.new("uninitialized constant"))
+    assert_equal "code_error", ProcessingOutcome.classify_error(TypeError.new("wrong argument type"))
+    assert_equal "code_error", ProcessingOutcome.classify_error(ArgumentError.new("wrong number of arguments"))
+  end
+
+  test "classify_error returns rate_limited for Firecrawl rate limit" do
+    error = FirecrawlService::RateLimitError.new("Rate limited")
+    assert_equal "rate_limited", ProcessingOutcome.classify_error(error)
+  end
+
+  test "classify_error returns client_error for Firecrawl 4xx errors" do
+    error = FirecrawlService::ClientError.new("404 Not Found")
+    assert_equal "client_error", ProcessingOutcome.classify_error(error)
+  end
+
+  test "classify_error returns server_error for Firecrawl 5xx errors" do
+    error = FirecrawlService::ServerError.new("502 Bad Gateway")
+    assert_equal "server_error", ProcessingOutcome.classify_error(error)
+  end
+
+  test "classify_error returns rate_limited for Faraday 429" do
+    error = Faraday::TooManyRequestsError.new("429 Too Many Requests")
+    assert_equal "rate_limited", ProcessingOutcome.classify_error(error)
+  end
+
+  test "classify_error returns auth_error for Faraday auth errors" do
+    assert_equal "auth_error", ProcessingOutcome.classify_error(Faraday::UnauthorizedError.new("401"))
+    assert_equal "auth_error", ProcessingOutcome.classify_error(Faraday::ForbiddenError.new("403"))
+  end
+
+  test "classify_error returns client_error for generic Faraday client errors" do
+    error = Faraday::ClientError.new("400 Bad Request")
+    assert_equal "client_error", ProcessingOutcome.classify_error(error)
+  end
+
+  test "classify_error returns server_error for Faraday server errors" do
+    error = Faraday::ServerError.new("503 Service Unavailable")
+    assert_equal "server_error", ProcessingOutcome.classify_error(error)
+  end
+
+  test "classify_error falls back to message-based classification" do
+    # Rate limit in message
+    assert_equal "rate_limited", ProcessingOutcome.classify_error(StandardError.new("429 rate limit exceeded"))
+    assert_equal "rate_limited", ProcessingOutcome.classify_error(StandardError.new("quota exceeded"))
+
+    # Auth in message
+    assert_equal "auth_error", ProcessingOutcome.classify_error(StandardError.new("401 unauthorized"))
+    assert_equal "auth_error", ProcessingOutcome.classify_error(StandardError.new("forbidden access"))
+
+    # Client error in message
+    assert_equal "client_error", ProcessingOutcome.classify_error(StandardError.new("404 not found"))
+
+    # Server error in message
+    assert_equal "server_error", ProcessingOutcome.classify_error(StandardError.new("502 bad gateway"))
+    assert_equal "server_error", ProcessingOutcome.classify_error(StandardError.new("service unavailable"))
+
+    # Generic falls to api_error
+    assert_equal "api_error", ProcessingOutcome.classify_error(StandardError.new("Something went wrong"))
+  end
+
+  test "process_with_timeout updates outcome to success on completion" do
+    work = { type: :crawl, record: @article_source }
+
+    processing_run = ProcessingRun.start!(
+      job_id: SecureRandom.uuid,
+      post: @post,
+      content_bundle: @bundle,
+      job_type: "TestProcessor"
+    )
+    @processor.processing_run = processing_run
+
+    # Stub successful processing
+    @processor.stubs(:process_work_item).returns(true)
+
+    @processor.process_with_timeout(work)
+
+    outcome = processing_run.outcomes.last
+    assert_equal "success", outcome.status
+    assert_equal "success", outcome.outcome
+  end
+
+  test "process_with_timeout updates outcome to failed with correct error type" do
+    work = { type: :crawl, record: @article_source }
+
+    processing_run = ProcessingRun.start!(
+      job_id: SecureRandom.uuid,
+      post: @post,
+      content_bundle: @bundle,
+      job_type: "TestProcessor"
+    )
+    @processor.processing_run = processing_run
+
+    # Stub to raise a rate limit error
+    @processor.stubs(:process_work_item).raises(FirecrawlService::RateLimitError, "Rate limited")
+
+    @processor.process_with_timeout(work)
+
+    outcome = processing_run.outcomes.last
+    assert_equal "failed", outcome.status
+    assert_equal "rate_limited", outcome.outcome
+    assert_equal "FirecrawlService::RateLimitError", outcome.error_class
   end
 
   # ═══════════════════════════════════════════════════════════════════════════
