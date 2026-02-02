@@ -1,0 +1,173 @@
+namespace :db do
+  namespace :prod do
+    PID_FILE = Rails.root.join("tmp/pids/prod_db_proxy.pid")
+    CREDS_FILE = Rails.root.join("tmp/.prod_db_url")
+    PROXY_PORT = 16380
+    CLUSTER_ID = "ey5qn0ydp7808zmw"
+
+    desc "Start the production database proxy"
+    task start: :environment do
+      if proxy_running?
+        puts "Proxy already running (PID: #{File.read(PID_FILE).strip})"
+        puts "Connect with: PROD_DB=1 bin/rails console"
+        next
+      end
+
+      # Ensure credentials are cached
+      unless File.exist?(CREDS_FILE)
+        puts "Fetching production database credentials..."
+        fetch_credentials!
+      end
+
+      puts "Starting fly mpg proxy on port #{PROXY_PORT}..."
+
+      # Ensure PID directory exists
+      FileUtils.mkdir_p(PID_FILE.dirname)
+
+      # Start proxy in background
+      pid = spawn(
+        "fly", "mpg", "proxy", CLUSTER_ID, "-p", PROXY_PORT.to_s,
+        out: "/dev/null",
+        err: "/dev/null"
+      )
+      Process.detach(pid)
+
+      File.write(PID_FILE, pid.to_s)
+
+      # Wait for proxy to be ready
+      print "Waiting for proxy"
+      proxy_ready = false
+      10.times do
+        sleep 0.5
+        print "."
+        if port_open?(PROXY_PORT)
+          proxy_ready = true
+          break
+        end
+      end
+
+      if proxy_ready
+        puts " ready!"
+        puts ""
+        puts "=" * 60
+        puts "Production DB proxy running on localhost:#{PROXY_PORT}"
+        puts "PID: #{pid}"
+        puts ""
+        puts "Usage:"
+        puts "  PROD_DB=1 bin/rails runner \"puts User.count\""
+        puts "  PROD_DB=1 bin/rails console"
+        puts ""
+        puts "Stop with: bin/rails db:prod:stop"
+        puts "=" * 60
+      end
+
+      unless proxy_ready
+        puts " failed!"
+        puts "ERROR: Proxy did not start. Check 'fly auth whoami' and try again."
+        File.delete(PID_FILE) if File.exist?(PID_FILE)
+        exit 1
+      end
+    end
+
+    desc "Stop the production database proxy"
+    task stop: :environment do
+      unless File.exist?(PID_FILE)
+        puts "No proxy running (PID file not found)"
+        next
+      end
+
+      pid = File.read(PID_FILE).strip.to_i
+      puts "Stopping proxy (PID: #{pid})..."
+
+      begin
+        Process.kill("TERM", pid)
+        sleep 0.5
+        # Force kill if still running
+        Process.kill("KILL", pid) if process_running?(pid)
+      rescue Errno::ESRCH
+        # Process already gone
+      end
+
+      File.delete(PID_FILE)
+      puts "Proxy stopped."
+    end
+
+    desc "Check production database proxy status"
+    task status: :environment do
+      if proxy_running?
+        pid = File.read(PID_FILE).strip
+        puts "Proxy RUNNING (PID: #{pid}, port: #{PROXY_PORT})"
+        puts ""
+        puts "Usage: PROD_DB=1 bin/rails runner \"...\""
+      else
+        puts "Proxy NOT RUNNING"
+        puts ""
+        puts "Start with: bin/rails db:prod:start"
+      end
+    end
+
+    desc "Fetch and cache production database credentials"
+    task credentials: :environment do
+      fetch_credentials!
+      puts "Credentials cached to #{CREDS_FILE}"
+    end
+
+    desc "Clear cached production database credentials"
+    task clear_credentials: :environment do
+      if File.exist?(CREDS_FILE)
+        File.delete(CREDS_FILE)
+        puts "Credentials cleared."
+      else
+        puts "No cached credentials."
+      end
+    end
+
+    private
+
+    def proxy_running?
+      return false unless File.exist?(PID_FILE)
+      pid = File.read(PID_FILE).strip.to_i
+      process_running?(pid) && port_open?(PROXY_PORT)
+    end
+
+    def process_running?(pid)
+      Process.kill(0, pid)
+      true
+    rescue Errno::ESRCH, Errno::EPERM
+      false
+    end
+
+    def port_open?(port)
+      require "socket"
+      socket = TCPSocket.new("127.0.0.1", port)
+      socket.close
+      true
+    rescue Errno::ECONNREFUSED, Errno::EHOSTUNREACH
+      false
+    end
+
+    def fetch_credentials!
+      puts "Running: fly ssh console -a garryslist -C 'printenv DATABASE_URL'"
+      output = `fly ssh console -a garryslist -C 'printenv DATABASE_URL' 2>&1`
+
+      # Find the database URL line (starts with postgres:// or postgis://)
+      url = output.lines.find { |line| line.strip =~ /^postg(res|is):\/\// }&.strip
+
+      if url.nil? || url.empty?
+        puts "ERROR: Could not fetch DATABASE_URL from production."
+        puts "Output was: #{output}"
+        puts "Make sure you're logged in: fly auth whoami"
+        exit 1
+      end
+
+      # Parse the URL and replace host with localhost proxy
+      # Also normalize postgis:// to postgres:// for the proxy connection
+      normalized_url = url.sub(/^postgis:/, "postgres:")
+      uri = URI.parse(normalized_url)
+      proxy_url = "postgres://#{uri.user}:#{uri.password}@127.0.0.1:#{PROXY_PORT}#{uri.path}"
+
+      File.write(CREDS_FILE, proxy_url)
+      puts "Credentials cached."
+    end
+  end
+end
