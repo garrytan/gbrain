@@ -367,6 +367,29 @@ PROMPT_EVAL=1 EVAL_CACHE=1 bin/rails test ...                      # Cached
 - Read-only queries OK (SELECT, .count), no UPDATE/DELETE
 - Tests over console experiments
 
+### Production Database Access
+
+**Proxy management:**
+```bash
+bin/rails db:prod:start    # Start proxy (runs in background)
+bin/rails db:prod:stop     # Stop proxy
+bin/rails db:prod:status   # Check if running
+```
+
+**Query production:**
+```bash
+PROD_DB=1 bin/rails runner "puts User.count"
+PROD_DB=1 bin/rails console   # Interactive (careful!)
+```
+
+**For Claude:**
+- **Track proxy state** - When Garry starts/stops the proxy, remember it for the session
+- Check state: `bin/rails db:prod:status` (or just check if `tmp/pids/prod_db_proxy.pid` exists)
+- If proxy not running and Garry wants prod queries, ask them to run `bin/rails db:prod:start`
+- Once confirmed running, use `PROD_DB=1 bin/rails runner "..."` freely without re-checking
+
+**Safety:** PROD_DB only allows read queries. Never modify production data.
+
 ### Planning
 - At END of plan, ask "Is this over-engineered?" - give chance to simplify
 

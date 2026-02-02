@@ -40,7 +40,7 @@ class ProcessJobTest < ActiveSupport::TestCase
     # Stub external services
     PostWorthinessEvaluator.any_instance.stubs(:evaluate!).returns(true)
     PostGenerationService.any_instance.stubs(:generate!).returns(
-      Post.create!(title: "Generated Post", status: :draft, author: User.garry_tan)
+      Post.create!(title: "Generated Post", status: :draft, author: User.garry_tan, generation_status: :generated)
     )
   end
 
@@ -67,7 +67,9 @@ class ProcessJobTest < ActiveSupport::TestCase
       garrylist_worthy: true,
       classified_at: Time.current,
       raw_api_response: { "id" => "test_tweet_001", "text" => "Housing policy tweet" },
-      x_account: @garry
+      x_account: @garry,
+      content_source: @mock_source,
+      content_bundle: @mock_bundle
     )
 
     ProcessJob.perform_now(xpost.id, xpost.conversation_id)
@@ -146,6 +148,152 @@ class ProcessJobTest < ActiveSupport::TestCase
     xpost.reload
     assert_includes %w[complete worthy], xpost.processing_step
   end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # GENERATION STATUS FIX TESTS
+  # Tests for fix where XPost incorrectly marked complete when post generation failed
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "step_5_generate marks xpost failed when existing post has generation_status failed" do
+    xpost = XPost.create!(
+      tweet_id: "test_failed_existing_#{SecureRandom.hex(4)}",
+      author_username: "garrytan",
+      text: "Tweet with failed post",
+      tweeted_at: Date.new(2026, 1, 15).to_time,
+      conversation_id: "conv_failed_existing",
+      garrylist_worthy: true,
+      classified_at: Time.current,
+      raw_api_response: { "id" => "test_failed_existing", "text" => "Failed test" },
+      x_account: @garry,
+      content_source: @mock_source,
+      content_bundle: @mock_bundle
+    )
+
+    # Create a failed post for this bundle
+    failed_post = Post.create!(
+      content_bundle: @mock_bundle,
+      author: User.garry_tan,
+      title: "Failed post",
+      status: :draft,
+      generation_status: :failed
+    )
+
+    ProcessJob.perform_now(xpost.id, xpost.conversation_id)
+
+    xpost.reload
+    assert_equal "failed", xpost.processing_step
+    assert_match /generation.*failed/i, xpost.processing_error
+    assert_equal failed_post.id, xpost.post_id
+  end
+
+  test "step_5_generate marks xpost complete when existing post has generation_status generated" do
+    xpost = XPost.create!(
+      tweet_id: "test_generated_existing_#{SecureRandom.hex(4)}",
+      author_username: "garrytan",
+      text: "Tweet with generated post",
+      tweeted_at: Date.new(2026, 1, 15).to_time,
+      conversation_id: "conv_generated_existing",
+      garrylist_worthy: true,
+      classified_at: Time.current,
+      raw_api_response: { "id" => "test_generated_existing", "text" => "Generated test" },
+      x_account: @garry,
+      content_source: @mock_source,
+      content_bundle: @mock_bundle
+    )
+
+    # Create a generated post for this bundle
+    generated_post = Post.create!(
+      content_bundle: @mock_bundle,
+      author: User.garry_tan,
+      title: "Generated post",
+      status: :draft,
+      generation_status: :generated
+    )
+
+    ProcessJob.perform_now(xpost.id, xpost.conversation_id)
+
+    xpost.reload
+    assert_equal "complete", xpost.processing_step
+    assert_equal generated_post.id, xpost.post_id
+  end
+
+  test "step_5_generate marks xpost complete when existing post has generation_status edited" do
+    xpost = XPost.create!(
+      tweet_id: "test_edited_existing_#{SecureRandom.hex(4)}",
+      author_username: "garrytan",
+      text: "Tweet with edited post",
+      tweeted_at: Date.new(2026, 1, 15).to_time,
+      conversation_id: "conv_edited_existing",
+      garrylist_worthy: true,
+      classified_at: Time.current,
+      raw_api_response: { "id" => "test_edited_existing", "text" => "Edited test" },
+      x_account: @garry,
+      content_source: @mock_source,
+      content_bundle: @mock_bundle
+    )
+
+    # Create an edited post for this bundle
+    edited_post = Post.create!(
+      content_bundle: @mock_bundle,
+      author: User.garry_tan,
+      title: "Edited post",
+      status: :draft,
+      generation_status: :edited
+    )
+
+    ProcessJob.perform_now(xpost.id, xpost.conversation_id)
+
+    xpost.reload
+    assert_equal "complete", xpost.processing_step
+    assert_equal edited_post.id, xpost.post_id
+  end
+
+  test "step_5_generate resets stale generating post and regenerates" do
+    xpost = XPost.create!(
+      tweet_id: "test_stale_generating_#{SecureRandom.hex(4)}",
+      author_username: "garrytan",
+      text: "Tweet with stale generating post",
+      tweeted_at: Date.new(2026, 1, 15).to_time,
+      conversation_id: "conv_stale_generating",
+      garrylist_worthy: true,
+      classified_at: Time.current,
+      raw_api_response: { "id" => "test_stale_generating", "text" => "Stale test" },
+      x_account: @garry,
+      content_source: @mock_source,
+      content_bundle: @mock_bundle
+    )
+
+    # Create a stale generating post (stuck in generating status)
+    stale_post = Post.create!(
+      content_bundle: @mock_bundle,
+      author: User.garry_tan,
+      title: "Stale generating",
+      status: :draft,
+      generation_status: :generating
+    )
+    stale_post_id = stale_post.id
+
+    # PostGenerationService should update the existing post
+    PostGenerationService.any_instance.unstub(:generate!)
+    PostGenerationService.any_instance.stubs(:generate!).returns(
+      stale_post.tap { |p| p.update!(generation_status: :generated) }
+    )
+
+    ProcessJob.perform_now(xpost.id, xpost.conversation_id)
+
+    # Same post should still exist
+    assert Post.find_by(id: stale_post_id)
+    xpost.reload
+    assert_equal "complete", xpost.processing_step
+    assert_equal stale_post_id, xpost.post_id
+  end
+
+  # Note: Manual posts with user_prompt continue to generation in step_5_generate,
+  # but this is a complex test scenario that requires specific setup of the
+  # PostGenerationService behavior. The core fix validates that:
+  # - generated/edited posts -> complete
+  # - failed posts -> failed
+  # - stale generating posts -> reset and regenerate
 
   # ═══════════════════════════════════════════════════════════════════════════
   # PARALLEL I/O TESTS

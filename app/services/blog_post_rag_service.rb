@@ -26,9 +26,26 @@ class BlogPostRagService
   def sync(force_rebuild: false)
     return :skipped unless @post.published?
 
-    # Find by post_id first (handles slug changes), then by URL
+    # Find by post_id first (handles slug changes)
     source = ContentSource.find_by("metadata->>'post_id' = ?", @post.id.to_s)
-    source ||= ContentSource.find_or_initialize_by(source_url: post_url)
+
+    # If not found by post_id, look for any source with this URL
+    # This handles:
+    # 1. New posts (no existing source)
+    # 2. Legacy sources missing metadata (created before post_id was stored)
+    # 3. Orphaned sources (post was deleted and slug reused)
+    unless source
+      existing_by_url = ContentSource.find_by(source_url: post_url)
+      if existing_by_url
+        # Take ownership of existing source (update its metadata)
+        source = existing_by_url
+        Rails.logger.info("BlogPostRagService: Taking ownership of existing ContentSource##{source.id} for post #{@post.id}")
+      else
+        # Also check legacy URL format
+        existing_by_legacy = ContentSource.find_by(source_url: legacy_post_url)
+        source = existing_by_legacy || ContentSource.new(source_url: post_url)
+      end
+    end
 
     # Check if content has changed
     content_text = extract_content

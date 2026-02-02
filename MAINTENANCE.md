@@ -324,6 +324,33 @@ bin/rails db:backup:list                           # Find the backup
 bin/rails db:backup:restore[2026-01-31-a3f2x.sql]  # Restore it
 ```
 
+### Production Database Proxy
+
+Access the production database from your local machine via Fly's managed Postgres proxy.
+
+```bash
+bin/rails db:prod:start            # Start proxy in background (port 16380)
+bin/rails db:prod:stop             # Stop proxy
+bin/rails db:prod:status           # Check if running
+bin/rails db:prod:credentials      # Re-fetch and cache credentials
+bin/rails db:prod:clear_credentials  # Clear cached credentials
+```
+
+**Query production:**
+```bash
+PROD_DB=1 bin/rails runner "puts User.count"
+PROD_DB=1 bin/rails console        # Interactive console (be careful!)
+```
+
+**How it works:**
+1. `db:prod:start` runs `fly mpg proxy` in the background
+2. Credentials are fetched from production and cached locally
+3. `PROD_DB=1` tells Rails to connect through the local proxy
+
+**Files:**
+- `tmp/pids/prod_db_proxy.pid` - Proxy PID file
+- `tmp/.prod_db_url` - Cached credentials (gitignored)
+
 ### Gold Standard Seeds (Export/Import)
 
 Export and import all content for reproducible deployments. Includes all objects needed for PostGeneration.

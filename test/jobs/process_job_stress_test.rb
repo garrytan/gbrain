@@ -143,7 +143,7 @@ class ProcessJobStressTest < ActiveSupport::TestCase
 
     PostWorthinessEvaluator.any_instance.stubs(:evaluate!).returns(true)
     PostGenerationService.any_instance.stubs(:generate!).returns(
-      Post.create!(title: "Stress Test Post", status: :draft, author: User.garry_tan)
+      Post.create!(title: "Stress Test Post", status: :draft, author: User.garry_tan, generation_status: :generated)
     )
 
     Sentry.stubs(:capture_exception)
