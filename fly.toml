@@ -5,7 +5,7 @@ app = 'garryslist'
 primary_region = 'sjc'
 
 [build]
-  builder = 'depot'
+  dockerfile = 'Dockerfile'
 
 [deploy]
   release_command = 'bin/rails db:prepare'
