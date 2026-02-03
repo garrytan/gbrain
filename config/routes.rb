@@ -20,7 +20,7 @@ Rails.application.routes.draw do
   get "team", to: "team#index"
   post "invite", to: "invite_codes#create", as: :invite
   delete "invite", to: "invite_codes#destroy", as: :forget_invite
-  post "waitlist", to: "waitlist_entries#create", as: :waitlist
+  post "subscribe", to: "email_subscribers#create", as: :subscribe
   get "terms", to: "pages#terms"
   get "privacy", to: "pages#privacy"
   get "manifesto", to: "pages#manifesto"
@@ -171,7 +171,7 @@ Rails.application.routes.draw do
         get :stats
       end
     end
-    resources :waitlist_entries, only: [:index, :destroy] do
+    resources :email_subscribers, only: [:index, :destroy] do
       collection do
         get :export
       end

@@ -1,0 +1,28 @@
+<turbo-stream action="replace" target="email-popup-content">
+  <template>
+    <div id="email-popup-content" class="text-center py-4" data-email-popup-target="successContent">
+      <svg class="w-12 h-12 mx-auto mb-3 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/>
+      </svg>
+      <p class="text-lg font-medium text-earth-dark mb-1">You're subscribed!</p>
+      <p class="text-sm text-hills">We'll keep you posted on what's happening.</p>
+    </div>
+  </template>
+</turbo-stream>
+
+<turbo-stream action="append" target="email-popup-container">
+  <template>
+    <script>
+      // Mark as subscribed in localStorage
+      localStorage.setItem('email_subscribed', 'true');
+      // Auto-close after 3 seconds
+      setTimeout(function() {
+        var popup = document.getElementById('email-popup');
+        if (popup) {
+          popup.classList.add('translate-y-full', 'opacity-0');
+          setTimeout(function() { popup.remove(); }, 300);
+        }
+      }, 3000);
+    </script>
+  </template>
+</turbo-stream>

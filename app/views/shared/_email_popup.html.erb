@@ -1,0 +1,50 @@
+<%# Only show to unauthenticated users %>
+<% unless authenticated? %>
+<div data-controller="email-popup" data-email-popup-authenticated-value="<%= authenticated? %>">
+  <div id="email-popup-container">
+    <div id="email-popup"
+         data-email-popup-target="popup"
+         class="fixed bottom-0 left-0 right-0 z-50 transform translate-y-full opacity-0 transition-all duration-300 ease-out">
+      <div class="max-w-xl mx-auto px-4 pb-4">
+        <div class="bg-white rounded-lg shadow-xl border border-fog-dark p-6 relative">
+          <%# Close button %>
+          <button type="button"
+                  data-action="email-popup#dismiss"
+                  class="absolute top-3 right-3 text-hills hover:text-earth-dark transition-colors"
+                  aria-label="Close">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+            </svg>
+          </button>
+
+          <div id="email-popup-content">
+            <p class="font-display text-xl text-earth-dark mb-1">Garry's List</p>
+            <p class="text-earth mb-4">You may not be interested in government,<br class="hidden sm:inline"> but government is interested in you.</p>
+
+            <%= form_with url: subscribe_path, method: :post, data: { turbo_stream: true } do |f| %>
+              <%= hidden_field_tag :source_url, request.original_url %>
+
+              <div class="flex flex-col sm:flex-row gap-2">
+                <input type="email"
+                       name="email"
+                       placeholder="Enter your email"
+                       required
+                       class="flex-1 px-4 py-2 border border-fog-dark rounded focus:outline-none focus:ring-2 focus:ring-bridge/30 focus:border-bridge">
+                <button id="email-popup-submit" type="submit" class="px-5 py-2 bg-bridge text-white font-medium rounded hover:bg-bridge-dark transition-colors whitespace-nowrap">
+                  Get Updates
+                </button>
+              </div>
+
+              <div id="email-popup-error" class="text-red-600 text-sm mt-2"></div>
+            <% end %>
+
+            <p class="text-xs text-hills mt-3">
+              Join <%= number_with_delimiter(EmailSubscriber.count) %> subscribers. Unsubscribe anytime.
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+<% end %>

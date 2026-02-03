@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_02_03_062155) do
+ActiveRecord::Schema[8.1].define(version: 2026_02_03_152439) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -391,6 +391,15 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_03_062155) do
     t.datetime "updated_at", null: false
     t.index ["jurisdiction_id", "date", "election_type"], name: "index_elections_on_jurisdiction_id_and_date_and_election_type", unique: true, where: "(jurisdiction_id IS NOT NULL)"
     t.index ["jurisdiction_id"], name: "index_elections_on_jurisdiction_id"
+  end
+
+  create_table "email_subscribers", force: :cascade do |t|
+    t.datetime "created_at", null: false
+    t.string "email"
+    t.string "source_url"
+    t.datetime "updated_at", null: false
+    t.jsonb "utm_params", default: {}
+    t.index ["email"], name: "index_email_subscribers_on_email", unique: true
   end
 
   create_table "incumbents", force: :cascade do |t|
@@ -856,13 +865,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_03_062155) do
     t.index ["email_address"], name: "index_users_on_email_address", unique: true
     t.index ["primary_district_type", "primary_district_code"], name: "index_users_on_primary_district_type_and_primary_district_code"
     t.index ["provider", "uid"], name: "index_users_on_provider_and_uid", unique: true, where: "((provider IS NOT NULL) AND (uid IS NOT NULL))"
-  end
-
-  create_table "waitlist_entries", force: :cascade do |t|
-    t.datetime "created_at", null: false
-    t.string "email"
-    t.datetime "updated_at", null: false
-    t.index ["email"], name: "index_waitlist_entries_on_email", unique: true
   end
 
   create_table "x_accounts", force: :cascade do |t|
