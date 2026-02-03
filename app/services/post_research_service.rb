@@ -5,6 +5,8 @@
 # Uses search_knowledge, search_garry_takes, and complete_research tools
 # in an agentic loop to gather relevant background material.
 class PostResearchService
+  include TokenBudgetEnforcement
+
   class ResearchFailedError < StandardError; end
 
   def self.max_iterations
@@ -20,6 +22,7 @@ class PostResearchService
     @tool_log = []
     @tool_log_mutex = Mutex.new  # Thread-safe access for parallel execution
     @source_stats = nil
+    @excluded_raw_content_ids = Set.new  # Sources whose raw_content was removed for budget
   end
 
   # Returns all bundles (primary + associated) for content gathering
@@ -162,6 +165,11 @@ class PostResearchService
   end
 
   def build_research_prompt
+    prompt = build_research_prompt_content
+    enforce_token_budget(prompt, rebuild_method: :build_research_prompt_content)
+  end
+
+  def build_research_prompt_content
     stats = source_stats
     media_catalog = build_media_catalog
 
@@ -185,20 +193,27 @@ class PostResearchService
 
       ## Understanding Verbatim Tags
 
-      Some linked articles may contain `{{verbatim: "..."}}` tags. These mark content that MUST be preserved
-      word-for-word in the final post because it's particularly quotable, memorable, or impactful.
+      Some linked articles contain `{{verbatim: "..."}}` tags, optionally with `source:` for people.
 
-      **Types of verbatim content:**
-      - Direct quotes from notable figures (founders, politicians, experts)
-      - Specific statistics that surprise or prove a point
-      - Vivid anecdotes and personal stories
-      - Key conclusions or thesis statements
+      **Verbatim tag format:**
+      - Person quotes: `{{verbatim: "quote", source: "Person Name, Title"}}`
+      - Statistics/findings: `{{verbatim: "73% of millennials..."}}` (no source: field)
+
+      **The `source:` field is for PEOPLE only.** Statistics and article quotes don't have it.
+
+      **When planning sections with verbatim content:**
+      - Quotes WITH source: → plan to attribute to the PERSON named
+      - Quotes WITHOUT source: → plan to attribute to the ContentSource (publication, author, organization)
+        - Use the article's author field if available (e.g., "Heather Knight reports...")
+        - Use the publication name (e.g., "According to the Chronicle...")
+        - Use the organization (e.g., "A UC Berkeley study found...")
 
       **How to use verbatim content in your outline:**
       - Plan MORE sections for articles with many verbatim quotes (rich material = deeper article)
       - Include `verbatim_quotes` in section key_points referencing which quotes to use
       - Feature notable figures prominently in `notable_figures` array
       - Structure the article to build toward the most impactful verbatim content
+      - Note which ContentSource each statistic comes from for attribution
 
       ## Available Media (JSON)
 
@@ -459,20 +474,24 @@ class PostResearchService
 
   # Format a single article/document for the prompt
   # Uses generated_summary (with verbatim tags) when available for long content
+  #
+  # Token budget strategy:
+  # - Include BOTH summary AND raw_content when available
+  # - If budget enforcement excludes a source's raw_content, only include summary
   def format_article_entry(source, article_id)
-    # Use generated_summary if available (contains {{verbatim:}} tags for important content)
-    # Fall back to clean_content or raw_content
-    if source.generated_summary.present?
-      content = source.generated_summary
-      is_summarized = true
-      verbatim_count = content.scan(/\{\{verbatim:/).count
-    else
-      content = source.clean_content.presence || source.raw_content.to_s
-      is_summarized = false
-      verbatim_count = 0
-    end
+    # Check if this source's raw_content was excluded for budget
+    raw_excluded = @excluded_raw_content_ids.include?(source.id)
 
-    return nil if content.blank?
+    # Get summary (with verbatim tags) if available
+    has_summary = source.generated_summary.present?
+    summary_content = source.generated_summary if has_summary
+    verbatim_count = has_summary ? summary_content.scan(/\{\{verbatim:/).count : 0
+
+    # Get raw content
+    raw_content = source.clean_content.presence || source.raw_content.to_s
+
+    # Skip if no content at all
+    return nil if summary_content.blank? && raw_content.blank?
 
     domain = begin
       URI.parse(source.source_url).host&.sub(/^www\./, "")
@@ -484,19 +503,60 @@ class PostResearchService
       id: article_id,
       title: source.title,
       url: source.source_url,
-      source: domain,
-      word_count: content.split.length,
-      content: content
+      source: domain
     }
 
-    # Add metadata about summarization
-    if is_summarized
+    # Build content based on what's available and budget constraints
+    if has_summary && !raw_excluded && raw_content.present?
+      # Best case: include both summary (for verbatim quotes) and full content
+      entry[:summary] = summary_content
+      entry[:content] = raw_content
+      entry[:word_count] = raw_content.split.length
       entry[:is_summarized] = true
       entry[:verbatim_quotes] = verbatim_count
       entry[:original_word_count] = source.word_count
+    elsif has_summary
+      # Budget excluded raw content OR no raw content - use summary only
+      entry[:content] = summary_content
+      entry[:word_count] = summary_content.split.length
+      entry[:is_summarized] = true
+      entry[:verbatim_quotes] = verbatim_count
+      entry[:original_word_count] = source.word_count
+      entry[:raw_content_trimmed] = true if raw_excluded && raw_content.present?
+    else
+      # No summary - use raw content (only excluded if no summary to fall back to)
+      entry[:content] = raw_content
+      entry[:word_count] = raw_content.split.length
     end
 
     entry
+  end
+
+  # Collect linked articles sorted by raw_content size (largest first)
+  # Required by TokenBudgetEnforcement concern
+  def collect_linked_articles_for_budget
+    articles = []
+
+    all_bundles.each do |bundle|
+      bundle.content_bundle_items.where(role: "linked_article").includes(:content_source).each do |item|
+        article = item.content_source
+        next unless article
+        next unless article.raw_content.present?
+
+        articles << article
+      end
+
+      # Also get articles from tweet_links
+      bundle.content_sources.each do |source|
+        source.linked_articles.each do |article|
+          next unless article.raw_content.present?
+          articles << article unless articles.any? { |a| a.id == article.id }
+        end
+      end
+    end
+
+    # Sort by raw_content token count, largest first (use cached count for efficiency)
+    articles.sort_by { |a| -TokenCounter.count_cached(a.raw_content.to_s) }
   end
 
   def build_media_catalog

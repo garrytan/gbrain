@@ -134,32 +134,46 @@ class ContentSummarizer
 
   def summarize_chunks(chunks)
     summaries = []
+    total_start = Time.current
 
     chunks.each_with_index do |chunk, idx|
+      chunk_start = Time.current
       indent do
-        log "[ContentSummarizer:ContentSource:#{source.id}].chunk - chunk #{idx + 1}/#{chunks.count}: #{chunk.split(/\s+/).count} words"
+        log "[ContentSummarizer:ContentSource:#{source.id}].chunk #{idx + 1}/#{chunks.count} - #{chunk.split(/\s+/).count} words, #{chunk.length} chars"
       end
 
       summary = summarize_chunk(chunk, idx + 1, chunks.count)
       summaries << summary
 
+      chunk_elapsed = (Time.current - chunk_start).round(1)
       indent do
         indent do
-          log "[ContentSummarizer:ContentSource:#{source.id}].summarize_chunk - response: #{summary.split(/\s+/).count} words"
+          log "[ContentSummarizer:ContentSource:#{source.id}].chunk #{idx + 1}/#{chunks.count} - done in #{chunk_elapsed}s, response: #{summary.split(/\s+/).count} words"
         end
       end
+    end
+
+    total_elapsed = (Time.current - total_start).round(1)
+    indent do
+      log "[ContentSummarizer:ContentSource:#{source.id}].summarize_chunks - all #{chunks.count} chunks done in #{total_elapsed}s"
     end
 
     summaries
   end
 
   def summarize_chunk(chunk, chunk_num, total_chunks)
-    indent do
-      log "[ContentSummarizer:ContentSource:#{source.id}].summarize_chunk - calling Sonnet API"
-    end
-
     prompt = build_chunk_prompt(chunk, chunk_num, total_chunks)
 
+    indent do
+      log "[ContentSummarizer:ContentSource:#{source.id}].summarize_chunk - calling Sonnet API (#{chunk.length} chars)"
+      if verbose
+        log "[ContentSummarizer:ContentSource:#{source.id}].summarize_chunk - PROMPT:"
+        log prompt
+        log "--- END PROMPT (#{prompt.length} chars) ---"
+      end
+    end
+
+    start_time = Time.current
     response = anthropic_client.messages.create(
       model: MODEL,
       max_tokens: 3000,
@@ -167,16 +181,25 @@ class ContentSummarizer
         { role: "user", content: prompt }
       ]
     )
+    elapsed = (Time.current - start_time).round(1)
 
-    # Track token usage for cost estimates
-    usage = response["usage"] || {}
-    @total_input_tokens += usage["input_tokens"].to_i
-    @total_output_tokens += usage["output_tokens"].to_i
+    track_usage(response)
+    text = extract_text(response)
 
-    response.dig("content", 0, "text") || ""
+    indent do
+      log "[ContentSummarizer:ContentSource:#{source.id}].summarize_chunk - API call took #{elapsed}s"
+      if verbose
+        log "[ContentSummarizer:ContentSource:#{source.id}].summarize_chunk - RESPONSE:"
+        log text
+        log "--- END RESPONSE (#{text.length} chars) ---"
+      end
+    end
+
+    text
   rescue => e
     indent do
-      log "[ContentSummarizer:ContentSource:#{source.id}].summarize_chunk - ERROR: #{e.message}"
+      log "[ContentSummarizer:ContentSource:#{source.id}].summarize_chunk - ERROR: #{e.class}: #{e.message}"
+      log e.backtrace.first(3).join("\n") if verbose
     end
     "[Error summarizing chunk #{chunk_num}: #{e.message}]"
   end
@@ -202,11 +225,18 @@ class ContentSummarizer
 
       ## Output Format
 
-      Use `{{verbatim: "exact quote here"}}` tags to mark content that MUST be preserved word-for-word.
-      Add speaker attribution after the tag when known: `{{verbatim: "quote"}} - Speaker Name`
+      Use `{{verbatim: "exact quote"}}` tags to mark content that MUST be preserved word-for-word.
+
+      **IMPORTANT: The `source:` field is for PEOPLE only (who said the quote):**
+      - For quotes by PEOPLE, add source field with name and title:
+        `{{verbatim: "quote", source: "Person Name, Title"}}`
+      - For STATISTICS or article findings, NO source field needed:
+        `{{verbatim: "73% of millennials cannot afford a home"}}`
+
+      Statistics and article quotes will be attributed to the publication/organization later.
 
       **What to mark as verbatim:**
-      - Memorable quotes that would work as pull quotes
+      - Memorable quotes from named speakers (founders, politicians, experts)
       - Statistics with specific numbers ("73% of founders", "$47 million in taxes")
       - Vivid anecdotes or stories
       - Controversial or provocative statements
@@ -222,7 +252,7 @@ class ContentSummarizer
 
       The interview covers Prop C's impact on tech founders...
 
-      {{verbatim: "If this passes, I'd owe $47 million in taxes on stock I can't sell."}} - Tony Xu
+      {{verbatim: "If this passes, I'd owe $47 million in taxes on stock I can't sell.", source: "Tony Xu, CEO of DoorDash"}}
 
       The proposal would affect a small percentage of Californians:
       - {{verbatim: "The tax would affect 0.1% of Californians but generate $22 billion annually"}}
@@ -249,6 +279,15 @@ class ContentSummarizer
 
     prompt = build_combine_prompt(combined_input)
 
+    indent do
+      if verbose
+        log "[ContentSummarizer:ContentSource:#{source.id}].combine_summaries - PROMPT:"
+        log prompt
+        log "--- END PROMPT (#{prompt.length} chars) ---"
+      end
+    end
+
+    start_time = Time.current
     response = anthropic_client.messages.create(
       model: MODEL,
       max_tokens: 6000,
@@ -256,25 +295,29 @@ class ContentSummarizer
         { role: "user", content: prompt }
       ]
     )
+    elapsed = (Time.current - start_time).round(1)
 
-    # Track token usage for cost estimates
-    usage = response["usage"] || {}
-    @total_input_tokens += usage["input_tokens"].to_i
-    @total_output_tokens += usage["output_tokens"].to_i
-
-    final = response.dig("content", 0, "text") || chunk_summaries.join("\n\n")
+    track_usage(response)
+    final = extract_text(response) || chunk_summaries.join("\n\n")
 
     # Count verbatim tags
     verbatim_count = final.scan(/\{\{verbatim:/).count
 
     indent do
+      log "[ContentSummarizer:ContentSource:#{source.id}].combine_summaries - API call took #{elapsed}s"
       log "[ContentSummarizer:ContentSource:#{source.id}].combine_summaries - final summary: #{final.split(/\s+/).count} words, #{verbatim_count} verbatim quotes"
+      if verbose
+        log "[ContentSummarizer:ContentSource:#{source.id}].combine_summaries - RESPONSE:"
+        log final
+        log "--- END RESPONSE (#{final.length} chars) ---"
+      end
     end
 
     final
   rescue => e
     indent do
-      log "[ContentSummarizer:ContentSource:#{source.id}].combine_summaries - ERROR: #{e.message}"
+      log "[ContentSummarizer:ContentSource:#{source.id}].combine_summaries - ERROR: #{e.class}: #{e.message}"
+      log e.backtrace.first(3).join("\n") if verbose
     end
     # Fallback to concatenated summaries
     chunk_summaries.join("\n\n")
@@ -301,6 +344,14 @@ class ContentSummarizer
          - Most vivid anecdotes and stories
          - Key conclusions and thesis statements
 
+      ## Verbatim Tag Format
+
+      **The `source:` field is for PEOPLE only:**
+      - Person quotes: `{{verbatim: "quote", source: "Person Name, Title"}}`
+      - Statistics/findings: `{{verbatim: "73% of residents oppose..."}}` (no source field)
+
+      Statistics and article findings will be attributed to the publication later - don't add source field.
+
       ## Output Structure
 
       Organize your output like this:
@@ -308,8 +359,8 @@ class ContentSummarizer
       ```
       ## Key Quotes & Statistics
 
-      {{verbatim: "..."}} - Speaker Name
-      {{verbatim: "..."}}
+      {{verbatim: "quote from a person", source: "Speaker Name, Title"}}
+      {{verbatim: "a statistic or finding"}}
 
       ## Main Narrative
 
@@ -324,8 +375,8 @@ class ContentSummarizer
 
       A good summary should have:
       - 5-15 verbatim tags (depending on document length)
-      - Mix of quotes, statistics, and anecdotes
-      - Clear attribution for quotes when speaker is known
+      - Mix of quotes (with source: for people) and statistics (without source:)
+      - Person quotes include name AND title/role in source field
       - No redundant content
 
       Section summaries:
@@ -335,6 +386,38 @@ class ContentSummarizer
 
       Combined summary with verbatim tags:
     PROMPT
+  end
+
+  # Extract text from Anthropic API response
+  # Handles both object responses (Anthropic::Models::Message) and hash mocks in tests
+  def extract_text(response)
+    if response.respond_to?(:content)
+      # Real API response - object with methods
+      text_blocks = response.content.select { |c| c.type.to_s == "text" }
+      text_blocks.map(&:text).join
+    elsif response.is_a?(Hash)
+      # Mock response in tests - hash with symbol or string keys
+      response.dig(:content, 0, :text) ||
+        response.dig("content", 0, "text") ||
+        ""
+    else
+      ""
+    end
+  end
+
+  # Track token usage from Anthropic API response
+  # Handles both object responses and hash mocks in tests
+  def track_usage(response)
+    if response.respond_to?(:usage) && response.usage
+      # Real API response
+      @total_input_tokens += response.usage.input_tokens.to_i
+      @total_output_tokens += response.usage.output_tokens.to_i
+    elsif response.is_a?(Hash)
+      # Mock response in tests
+      usage = response[:usage] || response["usage"] || {}
+      @total_input_tokens += (usage[:input_tokens] || usage["input_tokens"]).to_i
+      @total_output_tokens += (usage[:output_tokens] || usage["output_tokens"]).to_i
+    end
   end
 
   def anthropic_client

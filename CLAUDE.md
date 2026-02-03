@@ -308,11 +308,34 @@ This keeps RAG simple and ensures we always render current data, not stale copie
 
 ## Prompt Evaluation System
 
+**CRITICAL: All eval tests make real LLM API calls and cost money. They take a long time.**
+
+**Eval tests location:** `test/evals/` (NOT `test/services/`)
+- `test/evals/eval_test.rb` - Chat agent evals
+- `test/evals/summarization_eval_test.rb` - ContentSummarizer evals
+- `test/evals/post_generation_eval_test.rb` - Post generation evals (if exists)
+
+**Running Eval Tests (MANDATORY pattern for Claude):**
 ```bash
-PROMPT_EVAL=1 bin/rails test test/evals/eval_test.rb              # All evals
-PROMPT_EVAL=1 bin/rails test test/evals/eval_test.rb -n /category/ # Specific
-PROMPT_EVAL=1 EVAL_CACHE=1 bin/rails test ...                      # Cached
+# ALWAYS run evals with verbose logging AND save to file for later review
+PROMPT_EVAL=1 EVAL_VERBOSE=1 bin/rails test test/evals/eval_test.rb 2>&1 | tee /tmp/eval_output.txt &
+
+# Check progress
+tail -f /tmp/eval_output.txt
+
+# Specific eval
+PROMPT_EVAL=1 EVAL_VERBOSE=1 bin/rails test test/evals/eval_test.rb -n /tool_usage/ 2>&1 | tee /tmp/eval_output.txt &
+
+# Summarization evals
+PROMPT_EVAL=1 EVAL_VERBOSE=1 bin/rails test test/evals/summarization_eval_test.rb 2>&1 | tee /tmp/summarization_eval.txt &
 ```
+
+**KEY: Always `| tee /tmp/<name>.txt &` for eval tests so Garry can read output later.**
+
+**Eval environment variables:**
+- `PROMPT_EVAL=1` - Required to run evals (bypasses stubs, uses real API)
+- `EVAL_VERBOSE=1` - Show full prompts/responses in output
+- `EVAL_CACHE=1` - Cache API responses (for faster iteration)
 
 **Categories:** tool_usage, voice_fidelity, onboarding, disagreement, group_recommendations
 
@@ -324,7 +347,7 @@ PROMPT_EVAL=1 EVAL_CACHE=1 bin/rails test ...                      # Cached
 **Adding New Eval Cases:**
 1. Create YAML file in `test/evals/cases/<category>/`
 2. Define user state, message, and expectations
-3. Run: `PROMPT_EVAL=1 bin/rails test test/evals/eval_test.rb -n test_<category>_<name>`
+3. Run: `PROMPT_EVAL=1 EVAL_VERBOSE=1 bin/rails test test/evals/eval_test.rb -n test_<category>_<name> 2>&1 | tee /tmp/eval.txt &`
 
 **Fixtures:** Never use dev DB. Add to `test/fixtures/content_sources.yml`, run `bin/rails test:generate_chunk_fixtures`
 
@@ -335,8 +358,14 @@ PROMPT_EVAL=1 EVAL_CACHE=1 bin/rails test ...                      # Cached
 
 **Running Evals Properly** (non-deterministic LLM calls):
 1. Always use verbose logging: `EVAL_VERBOSE=1`
-2. Run in background: `PROMPT_EVAL=1 EVAL_VERBOSE=1 bin/rails test ... &`
-3. Monitor and report: which test, tool calls made, search results, pass/fail, failure analysis
+2. Always save output to `/tmp/` file: `| tee /tmp/eval_<name>.txt`
+3. Run in background: append `&` at end
+4. Check results: `cat /tmp/eval_<name>.txt` or `tail -f` while running
+5. Report: which test, tool calls made, search results, pass/fail, failure analysis
+
+**Unit tests vs Eval tests:**
+- `test/services/content_summarizer_test.rb` - Unit test with MOCKED API (fast, no cost)
+- `test/evals/summarization_eval_test.rb` - Eval with REAL API (slow, costs money)
 
 **Parallelization REQUIRED:** Add `parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 8).to_i, threshold: 0)`
 
@@ -352,6 +381,10 @@ PROMPT_EVAL=1 EVAL_CACHE=1 bin/rails test ...                      # Cached
 - **Just do it** - Don't explain, execute. Garry will interrupt if wrong.
 - **No over-confirmation** - Don't ask "should I proceed?"
 - **Be direct** - Skip preamble and caveats.
+
+### Logging Preferences
+- **No truncation** - Never truncate log output. Show full prompts, responses, and data.
+- **EVAL_VERBOSE=1** - When verbose is enabled, output complete inputs and outputs.
 
 ### Git Commits
 **Pre-commit checklist (MANDATORY):**

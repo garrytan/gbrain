@@ -86,20 +86,23 @@ module PostGenerationPromptGuides
   def verbatim_quote_guidance
     <<~GUIDANCE
       **VERBATIM QUOTES:**
-      Content marked with `{{verbatim: "..."}}` tags has been pre-selected as particularly
-      quotable, memorable, or impactful.
+      Content marked with `{{verbatim: "..."}}` tags MUST be used word-for-word.
 
-      When you see these tags:
-      1. **PRESERVE THE EXACT QUOTE** - Copy the text inside the tags word-for-word
-      2. **USE THEM PROMINENTLY** - Feature as pull quotes, opening hooks, or key evidence
-      3. **ATTRIBUTE PROPERLY** - Include the speaker attribution that follows the tag
-      4. **BUILD AROUND THEM** - Structure sections to lead into and out of powerful quotes
+      **ATTRIBUTION HIERARCHY:**
+      1. If `source:` field present → attribute to that PERSON
+         Example: `{{verbatim: "quote", source: "Jim Wunderman, Bay Area Council"}}`
+         Output: Bay Area Council's Jim Wunderman said: "quote"
 
-      **Example input:**
-      {{verbatim: "If this passes, I'd owe $47 million in taxes on stock I can't sell."}} - Tony Xu
+      2. If NO `source:` field → attribute to the ContentSource
+         - Use publication name: "According to SPUR..."
+         - Use byline if available: "The Chronicle's Heather Knight reports..."
+         - Use organization: "A UC Berkeley study found..."
 
-      **Example output:**
-      As DoorDash CEO Tony Xu put it: "If this passes, I'd owe $47 million in taxes on stock I can't sell."
+      **FORMAT:**
+      - Person quotes: `{{verbatim: "quote", source: "Person Name, Title"}}`
+      - Statistics/findings: `{{verbatim: "73% of millennials..."}}` (no source: field)
+
+      NEVER leave a verbatim quote unattributed.
     GUIDANCE
   end
 

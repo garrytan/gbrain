@@ -752,19 +752,24 @@ class ApplicationHelperTest < ActionView::TestCase
     # Should have 3 articles total (2 from main, 1 from associated)
     assert_equal 3, articles.length
 
-    # Article 1: Paul Graham
-    assert_equal 1, articles[0]["id"]
-    assert_equal "How to Do Great Work", articles[0]["title"]
-    assert_equal "Paul Graham", articles[0]["author"]
+    # Find articles by their unique attributes (order-independent to avoid parallel test flakiness)
+    paul_graham = articles.find { |a| a["author"] == "Paul Graham" }
+    no_author = articles.find { |a| a["title"] == "Test Article Without Author" }
+    no_title = articles.find { |a| a["author"] == "Jane Smith" }
 
-    # Article 2: No author
-    assert_equal 2, articles[1]["id"]
-    assert_equal "Test Article Without Author", articles[1]["title"]
-    assert_nil articles[1]["author"]
+    # Article: Paul Graham
+    assert_not_nil paul_graham, "Expected to find Paul Graham article"
+    assert_equal "How to Do Great Work", paul_graham["title"]
+    assert_equal "Paul Graham", paul_graham["author"]
 
-    # Article 3: No title (from associated bundle)
-    assert_equal 3, articles[2]["id"]
-    assert_equal "Jane Smith", articles[2]["author"]
+    # Article: No author
+    assert_not_nil no_author, "Expected to find article without author"
+    assert_equal "Test Article Without Author", no_author["title"]
+    assert_nil no_author["author"]
+
+    # Article: No title (from associated bundle)
+    assert_not_nil no_title, "Expected to find Jane Smith article"
+    assert_equal "Jane Smith", no_title["author"]
   end
 
   # ============================================

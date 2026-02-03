@@ -1,4 +1,6 @@
 class PostPromptBuilder
+  include TokenBudgetEnforcement
+
   TWEET_TRUNCATION_THRESHOLD = 280 # Twitter embeds truncate around this length
 
   def initialize(bundle, research: nil, outline: nil, user_prompt: nil, associated_bundles: [])
@@ -8,6 +10,7 @@ class PostPromptBuilder
     @user_prompt = user_prompt
     @associated_bundles = associated_bundles || []
     @source_stats = nil
+    @excluded_raw_content_ids = Set.new  # Sources whose raw_content was removed for budget
   end
 
   # Get all bundles (primary + associated)
@@ -22,6 +25,11 @@ class PostPromptBuilder
   end
 
   def build
+    prompt = build_full_prompt
+    enforce_token_budget(prompt, rebuild_method: :build_full_prompt)
+  end
+
+  def build_full_prompt
     <<~PROMPT
       Generate a blog post from this political content for Garry's List, a civic engagement platform for the Bay Area.
 
@@ -86,19 +94,35 @@ class PostPromptBuilder
       DO NOT just summarize the tweets. The articles contain crucial details the tweets don't have.
 
       **VERBATIM QUOTES (CRITICAL):**
-      Some article content may contain `{{verbatim: "..."}}` tags. These mark pre-selected content that is
-      particularly quotable, memorable, or impactful. When you see these tags:
+      Some article content contains `{{verbatim: "..."}}` tags, optionally with `source:` field for people.
 
-      1. **PRESERVE THE EXACT QUOTE** - Copy the text inside the tags word-for-word
-      2. **USE THEM PROMINENTLY** - Feature verbatim quotes as pull quotes, opening hooks, or key evidence
-      3. **ATTRIBUTE PROPERLY** - Include the speaker attribution that follows the tag
-      4. **BUILD AROUND THEM** - Structure your sections to lead into and out of powerful verbatim quotes
+      **ATTRIBUTION HIERARCHY:**
+      1. **Use the EXACT quote text word-for-word** - never paraphrase verbatim content
+      2. **If `source:` field present** → attribute to that PERSON
+      3. **If NO `source:` field** → attribute to the ContentSource (publication, byline, organization)
 
-      Example input:
-      {{verbatim: "If this passes, I'd owe $47 million in taxes on stock I can't sell."}} - Tony Xu
+      **EXAMPLES:**
 
-      Example output:
-      As DoorDash CEO Tony Xu put it: "If this passes, I'd owe $47 million in taxes on stock I can't sell."
+      Person quote (has source: field):
+        Input: `{{verbatim: "I'd owe $47 million in taxes", source: "Tony Xu, CEO of DoorDash"}}`
+        Output: DoorDash CEO Tony Xu warned: "I'd owe $47 million in taxes"
+
+      Statistic (no source: field) - attribute to ContentSource:
+        Input: `{{verbatim: "73% of millennials cannot afford a home"}}`
+        (from ContentSource: UC Berkeley Terner Center report)
+        Output: According to the Terner Center, "73% of millennials cannot afford a home"
+
+      Article finding (no source: field) - use author/publication:
+        Input: `{{verbatim: "The city permitted just 3,847 units"}}`
+        (from ContentSource with author: "Heather Knight", author_expertise: "Chronicle columnist")
+        Output: The Chronicle's Heather Knight reports: "The city permitted just 3,847 units"
+
+      **BAD - Unattributed quote:**
+        "I'd owe $47 million in taxes on stock I can't sell."
+
+      **USING AUTHOR/PUBLICATION INFO:**
+      The Linked Article Content JSON includes `author`, `author_expertise`, and `publication_type` fields.
+      Use these to craft appropriate attribution for statistics and article findings without source: fields.
 
       Articles marked `is_summarized: true` have been summarized to preserve the BEST content. The verbatim
       quotes in these summaries have already been curated - use them.
@@ -408,8 +432,32 @@ class PostPromptBuilder
     PROMPT
   end
 
+  # Collect linked articles sorted by raw_content size (largest first)
+  # Required by TokenBudgetEnforcement concern
+  def collect_linked_articles_for_budget
+    articles = []
+
+    all_bundles.each do |bundle|
+      bundle.content_bundle_items.where(role: "linked_article").includes(:content_source).each do |item|
+        article = item.content_source
+        next unless article
+        next unless article.raw_content.present?
+
+        articles << article
+      end
+    end
+
+    # Sort by raw_content token count, largest first (use cached count for efficiency)
+    articles.sort_by { |a| -TokenCounter.count_cached(a.raw_content.to_s) }
+  end
+
   # Get linked articles from all bundles - returns JSON format
   # Articles are stored as ContentBundleItems with role 'linked_article'
+  #
+  # Token budget strategy:
+  # - Include BOTH summary (with verbatim tags) AND raw_content when available
+  # - If budget enforcement excludes a source's raw_content, only include summary
+  # - This gives the LLM maximum context while staying under limits
   def format_linked_articles_json
     articles = []
     article_id = 1
@@ -423,18 +471,19 @@ class PostPromptBuilder
         next if seen_urls.include?(article.source_url)
         seen_urls.add(article.source_url)
 
-        # Use generated_summary (with verbatim tags) if available for long content
-        # Fall back to clean_content or cleaned raw_content
-        if article.generated_summary.present?
-          content = article.generated_summary
-          is_summarized = true
-          verbatim_count = content.scan(/\{\{verbatim:/).count
-        else
-          content = article.clean_content.presence || clean_article_content(article.raw_content)
-          is_summarized = false
-          verbatim_count = 0
-        end
-        next if content.blank?
+        # Check if this source's raw_content was excluded for budget
+        raw_excluded = @excluded_raw_content_ids.include?(article.id)
+
+        # Get summary (with verbatim tags) if available
+        has_summary = article.generated_summary.present?
+        summary_content = article.generated_summary if has_summary
+        verbatim_count = has_summary ? summary_content.scan(/\{\{verbatim:/).count : 0
+
+        # Get raw content (clean_content or cleaned raw_content)
+        raw_content = article.clean_content.presence || clean_article_content(article.raw_content)
+
+        # Skip if no content at all
+        next if summary_content.blank? && raw_content.blank?
 
         # Extract domain for attribution
         domain = begin
@@ -447,17 +496,33 @@ class PostPromptBuilder
           id: article_id,
           title: article.title || "Article",
           author: article.author,  # May be nil if not extracted
+          author_expertise: article.author_expertise,  # e.g., "Chronicle columnist", "economics professor"
+          publication_type: article.publication_type,  # e.g., "local_news", "think_tank", "academic"
           url: article.source_url,
-          source: domain,
-          word_count: content.split.length,
-          content: content
+          source: domain
         }
 
-        # Add metadata about summarization
-        if is_summarized
+        # Build content based on what's available and budget constraints
+        if has_summary && !raw_excluded && raw_content.present?
+          # Best case: include both summary (for verbatim quotes) and full content
+          entry[:summary] = summary_content
+          entry[:content] = raw_content
+          entry[:word_count] = raw_content.split.length
           entry[:is_summarized] = true
           entry[:verbatim_quotes] = verbatim_count
           entry[:original_word_count] = article.word_count
+        elsif has_summary
+          # Budget excluded raw content OR no raw content - use summary only
+          entry[:content] = summary_content
+          entry[:word_count] = summary_content.split.length
+          entry[:is_summarized] = true
+          entry[:verbatim_quotes] = verbatim_count
+          entry[:original_word_count] = article.word_count
+          entry[:raw_content_trimmed] = true if raw_excluded && raw_content.present?
+        else
+          # No summary - use raw content (only excluded if no summary to fall back to)
+          entry[:content] = raw_content
+          entry[:word_count] = raw_content.split.length
         end
 
         articles << entry

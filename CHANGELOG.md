@@ -4,6 +4,26 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.14.2.7] - 2026-02-02
+
+### Changed
+- **Verbatim tag format**: New format `{{verbatim: "quote", source: "Person Name, Title"}}` for person quotes; statistics/findings have no `source:` field
+- **Attribution hierarchy**: Person quotes attributed to speaker; statistics attributed to ContentSource (publication, byline)
+- **ContentSummarizer prompts**: Updated chunk/combine prompts for new verbatim format
+- **PostPromptBuilder**: Updated verbatim quotes section with full attribution hierarchy guidance
+- **PostResearchService**: Updated to explain source: field semantics for planning
+- **PostGenerationPromptGuides**: Updated shared verbatim_quote_guidance method
+
+### Added
+- **ContentSource fields**: `author_expertise` (e.g., "Chronicle columnist") and `publication_type` (e.g., "local_news", "think_tank")
+- **ContentMediaProcessor extraction**: LLM now extracts author_expertise and publication_type during article ingestion
+- **CLAUDE.md eval docs**: Comprehensive eval test running instructions (always verbose, save to /tmp/)
+
+### Fixed
+- **Flaky test**: Made `PostPromptBuilder formats linked articles` test order-independent
+
+---
+
 ## [0.14.2.6] - 2026-02-02
 
 ### Fixed

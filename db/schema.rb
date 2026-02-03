@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_02_02_051037) do
+ActiveRecord::Schema[8.1].define(version: 2026_02_03_005522) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -279,6 +279,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_02_051037) do
     t.text "affinity_reasoning"
     t.integer "affinity_score"
     t.string "author"
+    t.string "author_expertise"
     t.datetime "body_images_processed_at"
     t.datetime "classified_at"
     t.text "clean_content"
@@ -303,6 +304,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_02_051037) do
     t.bigint "pdf_hosted_file_id"
     t.integer "pdf_page_count"
     t.bigint "publication_id"
+    t.string "publication_type"
     t.datetime "published_at"
     t.text "raw_content"
     t.string "relationship_type"

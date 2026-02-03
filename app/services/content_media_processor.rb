@@ -259,9 +259,18 @@ class ContentMediaProcessor
             author_byline: {
               type: ["string", "null"],
               description: "The article author's name (e.g., 'Paul Graham'), or null if not found"
+            },
+            author_expertise: {
+              type: ["string", "null"],
+              description: "Author's role/expertise (e.g., 'investigative journalist', 'economics professor', 'policy researcher', 'Chronicle columnist'). Extract from byline, bio, or article context. Null if not determinable."
+            },
+            publication_type: {
+              type: "string",
+              enum: ["major_news", "local_news", "think_tank", "academic", "government", "trade_pub", "blog", "unknown"],
+              description: "Type of publication: major_news (NYT, WSJ, national papers), local_news (regional papers like SF Chronicle), think_tank (SPUR, Brookings), academic (university research), government (official docs), trade_pub (industry publications), blog (personal/company blogs), unknown"
             }
           },
-          required: ["clean_text"]
+          required: ["clean_text", "publication_type"]
         }
       }
     ]
@@ -317,6 +326,16 @@ class ContentMediaProcessor
     if input["author_byline"].present?
       source.update!(author: input["author_byline"])
       log "  Saved author: #{input['author_byline']}"
+    end
+
+    if input["author_expertise"].present?
+      source.update!(author_expertise: input["author_expertise"])
+      log "  Saved author_expertise: #{input['author_expertise']}"
+    end
+
+    if input["publication_type"].present?
+      source.update!(publication_type: input["publication_type"])
+      log "  Saved publication_type: #{input['publication_type']}"
     end
   rescue => e
     log "  Clean content extraction error: #{e.message}"
@@ -414,6 +433,15 @@ class ContentMediaProcessor
               type: ["string", "null"],
               description: "The article author's name (e.g., 'Paul Graham'), or null if not found"
             },
+            author_expertise: {
+              type: ["string", "null"],
+              description: "Author's role/expertise (e.g., 'investigative journalist', 'economics professor', 'policy researcher', 'Chronicle columnist'). Extract from byline, bio, or article context. Null if not determinable."
+            },
+            publication_type: {
+              type: "string",
+              enum: ["major_news", "local_news", "think_tank", "academic", "government", "trade_pub", "blog", "unknown"],
+              description: "Type of publication: major_news (NYT, WSJ, national papers), local_news (regional papers like SF Chronicle), think_tank (SPUR, Brookings), academic (university research), government (official docs), trade_pub (industry publications), blog (personal/company blogs), unknown"
+            },
             selected_images: {
               type: "array",
               items: {
@@ -429,7 +457,7 @@ class ContentMediaProcessor
               }
             }
           },
-          required: ["clean_text", "selected_images"]
+          required: ["clean_text", "selected_images", "publication_type"]
         }
       }
     ]
@@ -472,6 +500,17 @@ class ContentMediaProcessor
     if input["author_byline"].present?
       source.update!(author: input["author_byline"])
       log "  Saved author: #{input['author_byline']}"
+    end
+
+    # Save author expertise and publication type
+    if input["author_expertise"].present?
+      source.update!(author_expertise: input["author_expertise"])
+      log "  Saved author_expertise: #{input['author_expertise']}"
+    end
+
+    if input["publication_type"].present?
+      source.update!(publication_type: input["publication_type"])
+      log "  Saved publication_type: #{input['publication_type']}"
     end
 
     # Process selected images

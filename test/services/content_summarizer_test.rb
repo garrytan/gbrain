@@ -6,10 +6,10 @@ class ContentSummarizerTest < ActiveSupport::TestCase
   def setup
     @content_source = content_sources(:long_article)
 
-    # Stub Anthropic API
+    # Stub Anthropic API (uses symbol keys)
     @mock_response = {
-      "content" => [{ "text" => "Summary with {{verbatim: \"Test quote\"}} - Speaker" }],
-      "usage" => { "input_tokens" => 1000, "output_tokens" => 500 }
+      content: [{ text: "Summary with {{verbatim: \"Test quote\", source: \"Speaker Name, Title\"}}" }],
+      usage: { input_tokens: 1000, output_tokens: 500 }
     }
   end
 
@@ -49,15 +49,15 @@ class ContentSummarizerTest < ActiveSupport::TestCase
     @content_source.update!(generated_summary: nil, word_count: 15000)
     @content_source.update!(raw_content: "A" * 50000) # ~12k words
 
-    # Mock the API response with verbatim tags
+    # Mock the API response with verbatim tags (uses symbol keys)
     chunk_response = {
-      "content" => [{ "text" => "Chunk summary with {{verbatim: \"Important quote about taxes\"}} - CEO" }],
-      "usage" => { "input_tokens" => 500, "output_tokens" => 200 }
+      content: [{ text: "Chunk summary with {{verbatim: \"Important quote about taxes\", source: \"CEO Name, Company\"}}" }],
+      usage: { input_tokens: 500, output_tokens: 200 }
     }
 
     combine_response = {
-      "content" => [{ "text" => "## Key Quotes\n\n{{verbatim: \"Important quote about taxes\"}} - CEO\n\n## Main Narrative\n\nSummary text..." }],
-      "usage" => { "input_tokens" => 800, "output_tokens" => 400 }
+      content: [{ text: "## Key Quotes\n\n{{verbatim: \"Important quote about taxes\", source: \"CEO Name, Company\"}}\n\n## Main Narrative\n\nSummary text..." }],
+      usage: { input_tokens: 800, output_tokens: 400 }
     }
 
     mock_messages = mock("messages")
@@ -83,13 +83,13 @@ class ContentSummarizerTest < ActiveSupport::TestCase
     @content_source.update!(raw_content: huge_content)
 
     chunk_response = {
-      "content" => [{ "text" => "Truncated chunk summary" }],
-      "usage" => { "input_tokens" => 500, "output_tokens" => 200 }
+      content: [{ text: "Truncated chunk summary" }],
+      usage: { input_tokens: 500, output_tokens: 200 }
     }
 
     combine_response = {
-      "content" => [{ "text" => "Final summary" }],
-      "usage" => { "input_tokens" => 300, "output_tokens" => 100 }
+      content: [{ text: "Final summary" }],
+      usage: { input_tokens: 300, output_tokens: 100 }
     }
 
     mock_messages = mock("messages")
@@ -130,13 +130,13 @@ class ContentSummarizerTest < ActiveSupport::TestCase
     @content_source.update!(raw_content: "A" * 50000)
 
     chunk_response = {
-      "content" => [{ "text" => "Chunk summary" }],
-      "usage" => { "input_tokens" => 1000, "output_tokens" => 500 }
+      content: [{ text: "Chunk summary" }],
+      usage: { input_tokens: 1000, output_tokens: 500 }
     }
 
     combine_response = {
-      "content" => [{ "text" => "Final summary" }],
-      "usage" => { "input_tokens" => 800, "output_tokens" => 400 }
+      content: [{ text: "Final summary" }],
+      usage: { input_tokens: 800, output_tokens: 400 }
     }
 
     mock_messages = mock("messages")
@@ -186,5 +186,55 @@ class ContentSummarizerTest < ActiveSupport::TestCase
     prompt = service.send(:build_chunk_prompt, "Test content", 1, 2)
 
     assert_includes prompt, "Context: This content relates to SF housing policy"
+  end
+
+  test "extract_text handles symbol keys" do
+    service = ContentSummarizer.new(@content_source)
+    response = { content: [{ text: "Test response" }] }
+
+    result = service.send(:extract_text, response)
+    assert_equal "Test response", result
+  end
+
+  test "extract_text handles string keys for backwards compatibility" do
+    service = ContentSummarizer.new(@content_source)
+    response = { "content" => [{ "text" => "Test response" }] }
+
+    result = service.send(:extract_text, response)
+    assert_equal "Test response", result
+  end
+
+  test "extract_text returns empty string when no content" do
+    service = ContentSummarizer.new(@content_source)
+
+    assert_equal "", service.send(:extract_text, {})
+    assert_equal "", service.send(:extract_text, { content: [] })
+    assert_equal "", service.send(:extract_text, { content: [{}] })
+  end
+
+  test "track_usage handles symbol keys" do
+    service = ContentSummarizer.new(@content_source)
+    response = { usage: { input_tokens: 100, output_tokens: 50 } }
+
+    service.send(:track_usage, response)
+    assert_equal 100, service.instance_variable_get(:@total_input_tokens)
+    assert_equal 50, service.instance_variable_get(:@total_output_tokens)
+  end
+
+  test "track_usage handles string keys for backwards compatibility" do
+    service = ContentSummarizer.new(@content_source)
+    response = { "usage" => { "input_tokens" => 200, "output_tokens" => 75 } }
+
+    service.send(:track_usage, response)
+    assert_equal 200, service.instance_variable_get(:@total_input_tokens)
+    assert_equal 75, service.instance_variable_get(:@total_output_tokens)
+  end
+
+  test "track_usage handles missing usage gracefully" do
+    service = ContentSummarizer.new(@content_source)
+
+    # Should not raise
+    service.send(:track_usage, {})
+    assert_equal 0, service.instance_variable_get(:@total_input_tokens)
   end
 end

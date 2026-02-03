@@ -62,8 +62,8 @@ class SummarizationEvalTest < ActiveSupport::TestCase
         skip "Content source has fewer than #{ContentSummarizer.word_threshold} words - summarization not triggered"
       end
 
-      # Count verbatim tags
-      verbatim_tags = summary.scan(/\{\{verbatim:\s*"[^"]+"\}\}/)
+      # Count verbatim tags (with or without source: field)
+      verbatim_tags = summary.scan(/\{\{verbatim:\s*"[^"]+?"(?:,\s*source:\s*"[^"]*")?\}\}/)
       verbatim_count = verbatim_tags.count
 
       result = {
@@ -96,7 +96,7 @@ class SummarizationEvalTest < ActiveSupport::TestCase
       end
 
       # Expectation: verbatim tags should contain actual quotes, not metadata
-      empty_verbatim = verbatim_tags.select { |t| t.match(/\{\{verbatim:\s*""\}\}/) }
+      empty_verbatim = verbatim_tags.select { |t| t.match?(/verbatim:\s*""/) }
       if empty_verbatim.any?
         result[:failures] << {
           type: :empty_verbatim,
@@ -155,9 +155,10 @@ class SummarizationEvalTest < ActiveSupport::TestCase
         skip "Content source has fewer than #{ContentSummarizer.word_threshold} words - summarization not triggered"
       end
 
-      # Look for attribution patterns: {{verbatim: "..."}} - Speaker Name
-      attributed_tags = summary.scan(/\{\{verbatim:\s*"[^"]+"\}\}\s*-\s*[A-Z][a-z]+/)
-      verbatim_tags = summary.scan(/\{\{verbatim:\s*"[^"]+"\}\}/)
+      # Look for attribution patterns: source: "Person Name" inside the tag
+      verbatim_tags = summary.scan(/\{\{verbatim:\s*"[^"]+?"(?:,\s*source:\s*"[^"]*")?\}\}/)
+      # Attributed tags have source: field with content
+      attributed_tags = verbatim_tags.select { |t| t.match?(/source:\s*"[^"]+?"/) }
 
       result = {
         name: "verbatim_attribution",
@@ -220,7 +221,7 @@ class SummarizationEvalTest < ActiveSupport::TestCase
       end
 
       # Look for verbatim tags containing numbers
-      verbatim_tags = summary.scan(/\{\{verbatim:\s*"[^"]+"\}\}/)
+      verbatim_tags = summary.scan(/\{\{verbatim:\s*"[^"]+?"(?:,\s*source:\s*"[^"]*")?\}\}/)
       stats_tags = verbatim_tags.select { |t| t.match?(/\d+/) }
 
       result = {
