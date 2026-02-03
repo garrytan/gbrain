@@ -65,12 +65,20 @@ module AppConstants
     post_generation[:word_threshold_for_summary]
   end
 
+  def self.summarization_token_threshold
+    post_generation[:summarization_token_threshold]
+  end
+
   def self.max_research_iterations
     post_generation[:max_research_iterations]
   end
 
   def self.max_llm_tokens
     post_generation[:max_llm_tokens]
+  end
+
+  def self.max_prompt_tokens
+    post_generation[:max_prompt_tokens]
   end
 
   def self.min_publish_date

@@ -95,7 +95,13 @@ class ContentSource < ApplicationRecord
   scope :documents, -> { where(source_type: DOCUMENT_TYPES) }
   scope :youtube_videos, -> { where(source_type: :youtube_video) }
   scope :media_sources, -> { where(source_type: MEDIA_TYPES) }
-  scope :needs_summary, -> { where(generated_summary: nil).where("word_count > ?", AppConstants.word_threshold_for_summary) }
+  # Note: This scope uses word_count as a rough filter since we can't run TokenCounter
+  # in SQL. The actual needs_summary? check uses token counting for accuracy.
+  # Using word_count * 1.3 as rough estimate (tokens ≈ words * 1.3)
+  scope :needs_summary, -> {
+    # 2000 tokens ÷ 1.3 ≈ 1538 words, round down to 1500 for safety
+    where(generated_summary: nil).where("word_count > ?", 1500)
+  }
 
   # Check if this is an article type (crawled, has body images, etc.)
   def article?
@@ -135,9 +141,11 @@ class ContentSource < ApplicationRecord
     metadata&.dig("video_id") || YoutubeUrlDetector.extract_video_id(source_url)
   end
 
-  # Check if document is long enough to need summarization
+  # Check if document is long enough to need summarization.
+  # Uses token counting for accuracy (word count is unreliable for mixed content).
   def needs_summary?
-    generated_summary.blank? && word_count.to_i > AppConstants.word_threshold_for_summary
+    return false if generated_summary.present?
+    TokenCounter.needs_summary?(raw_content)
   end
 
   def to_s

@@ -4,6 +4,20 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.14.2.8] - 2026-02-02
+
+### Added
+- **TokenCounter service**: Token counting utility using tiktoken with 1.15x safety multiplier for Claude compatibility
+- **TokenBudgetEnforcement concern**: Shared logic for enforcing 160k token limit on prompts by iteratively removing raw_content from largest sources
+- **PostPromptBuilder integration**: Enforces token budget before sending to LLM
+- **PostResearchService integration**: Enforces token budget on research prompts
+- **Config**: Added `summarization_token_threshold` (2000) and `max_prompt_tokens` (160000) to constants.yml
+
+### Changed
+- **ContentSource.needs_summary?**: Now uses token counting instead of word counting for accuracy
+
+---
+
 ## [0.14.2.7] - 2026-02-02
 
 ### Changed

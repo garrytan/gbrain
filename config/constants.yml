@@ -127,15 +127,26 @@ default: &default
   # max_llm_tokens: Maximum tokens to send to LLM. Content exceeding this gets
   #                 truncated with a warning in Sentry.
   #
+  # summarization_token_threshold: Documents above this token count get summarized.
+  #                                2000 tokens ≈ 1500 words, ~10-12 min read aloud.
+  #                                Uses token counting instead of word counting for accuracy.
+  #
+  # max_prompt_tokens: Safe limit for post generation prompts. 160k leaves room
+  #                    for 16k response + system overhead within 200k context.
+  #                    Budget enforcement removes raw_content (keeps summaries)
+  #                    from largest sources until under this limit.
+  #
   # min_publish_date: Only generate posts for content published after this date.
   #                   Used to avoid generating stale content during backfills.
   #
   post_generation:
     word_threshold_for_summary: 10000
+    summarization_token_threshold: 2000
     max_research_iterations: 5
     stability_delay_minutes: 2
     overall_timeout_minutes: 15
     max_llm_tokens: 200000
+    max_prompt_tokens: 160000
     min_publish_date: "2026-01-01"
 
 development:

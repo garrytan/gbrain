@@ -32,6 +32,7 @@ gem "rack-attack"              # Rate limiting and throttling
 # AI Chat
 gem "anthropic"
 gem "ruby-openai"           # For embeddings (text-embedding-3-large)
+gem "tiktoken_ruby"         # Token counting for budget management
 
 # RAG and GIS
 gem "neighbor"              # pgvector Rails integration
