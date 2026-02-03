@@ -5,6 +5,7 @@ app = 'garryslist'
 primary_region = 'sjc'
 
 [build]
+  builder = 'depot'
 
 [deploy]
   release_command = 'bin/rails db:prepare'
