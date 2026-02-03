@@ -1,10 +1,9 @@
 namespace :db do
   namespace :backup do
     # S3 prefix for backups (env-specific subdirectory)
-    def self.backup_prefix
-      env_dir = Rails.env.production? ? "prod" : "dev"
-      "db_backups/#{env_dir}"
-    end
+    # NOTE: Must be a lambda/proc, not a method - Rake task blocks can't access
+    # singleton methods defined with `def self.` on the namespace module.
+    BACKUP_PREFIX = -> { "db_backups/#{Rails.env.production? ? 'prod' : 'dev'}" }
 
     # Retention policy
     DAILY_RETENTION = 7      # Keep last 7 daily backups
@@ -60,7 +59,7 @@ namespace :db do
       )
 
       bucket = Rails.application.credentials.dig(:aws, :bucket)
-      s3_key = "#{backup_prefix}/#{filename}"
+      s3_key = "#{BACKUP_PREFIX.call}/#{filename}"
 
       File.open(local_path, "rb") do |file|
         s3.put_object(
@@ -102,11 +101,11 @@ namespace :db do
 
       bucket = Rails.application.credentials.dig(:aws, :bucket)
 
-      puts "Backups in s3://#{bucket}/#{backup_prefix}/"
+      puts "Backups in s3://#{bucket}/#{BACKUP_PREFIX.call}/"
       puts "Retention: #{DAILY_RETENTION} daily, #{WEEKLY_RETENTION} weekly, #{MONTHLY_RETENTION} monthly"
       puts ""
 
-      response = s3.list_objects_v2(bucket: bucket, prefix: "#{backup_prefix}/")
+      response = s3.list_objects_v2(bucket: bucket, prefix: "#{BACKUP_PREFIX.call}/")
 
       if response.contents.empty?
         puts "  (no backups found)"
@@ -117,7 +116,7 @@ namespace :db do
       retention_status = analyze_retention(backups)
 
       backups.each do |object|
-        filename = object.key.sub("#{backup_prefix}/", "")
+        filename = object.key.sub("#{BACKUP_PREFIX.call}/", "")
         size_mb = (object.size / 1024.0 / 1024.0).round(2)
         age = time_ago_in_words(object.last_modified)
         status = retention_status[object.key] || "delete"
@@ -144,7 +143,7 @@ namespace :db do
 
       bucket = Rails.application.credentials.dig(:aws, :bucket)
 
-      response = s3.list_objects_v2(bucket: bucket, prefix: "#{backup_prefix}/")
+      response = s3.list_objects_v2(bucket: bucket, prefix: "#{BACKUP_PREFIX.call}/")
 
       if response.contents.empty?
         puts "  No backups found."
@@ -162,7 +161,7 @@ namespace :db do
       end
 
       to_delete.each do |object|
-        filename = object.key.sub("#{backup_prefix}/", "")
+        filename = object.key.sub("#{BACKUP_PREFIX.call}/", "")
         puts "  Deleting #{filename}..."
         s3.delete_object(bucket: bucket, key: object.key)
       end
@@ -193,7 +192,7 @@ namespace :db do
       )
 
       bucket = Rails.application.credentials.dig(:aws, :bucket)
-      s3_key = "#{backup_prefix}/#{filename}"
+      s3_key = "#{BACKUP_PREFIX.call}/#{filename}"
 
       begin
         File.open(local_path, "wb") do |file|
