@@ -381,6 +381,7 @@ PROMPT_EVAL=1 EVAL_VERBOSE=1 bin/rails test test/evals/summarization_eval_test.r
 - **Just do it** - Don't explain, execute. Garry will interrupt if wrong.
 - **No over-confirmation** - Don't ask "should I proceed?"
 - **Be direct** - Skip preamble and caveats.
+- **Explain during long waits** - When running long commands or doing multi-step debugging, output your reasoning: what theories you have, what you're checking, what you expect to find. Don't go silent for extended periods.
 
 ### Logging Preferences
 - **No truncation** - Never truncate log output. Show full prompts, responses, and data.
