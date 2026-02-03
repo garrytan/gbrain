@@ -3,8 +3,8 @@
 
 APP="garryslist"
 
-# Get the worker machine ID
-WORKER_ID=$(fly machines list -a $APP --json | jq -r '.[] | select(.config.metadata.fly_process_group == "worker") | .id' | head -1)
+# Get the worker machine ID (sorted alphabetically for consistency)
+WORKER_ID=$(fly machines list -a $APP --json | jq -r '.[] | select(.config.metadata.fly_process_group == "worker") | .id' | sort | head -1)
 
 if [ -z "$WORKER_ID" ]; then
   echo "No worker machine found. Available machines:"
