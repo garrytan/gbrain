@@ -322,6 +322,76 @@ namespace :rag do
     ContentSource.update_all(last_embedded_at: nil, content_hash: nil)
     puts "  Done. Chunks: #{ContentChunk.count}"
 
+    # Step 1.5: Clean up orphaned blog_post ContentSources
+    puts ""
+    puts "Step 1.5: Cleaning orphaned blog_post sources..."
+    orphans_removed = 0
+
+    # Build lookup of current post URLs
+    post_urls = Post.published.map { |p| [p.id, "https://garryslist.org/posts/#{p.slug}"] }.to_h
+
+    ContentSource.where(source_type: :blog_post).find_each do |cs|
+      post_id = cs.metadata["post_id"]&.to_i
+      next unless post_id
+
+      expected_url = post_urls[post_id]
+
+      # Orphan if: post deleted OR URL doesn't match current slug
+      if expected_url.nil? || cs.source_url != expected_url
+        puts "  Removing orphan ##{cs.id} (#{cs.source_url.to_s.split('/').last.to_s.truncate(40)})"
+
+        # Delete in dependency order to avoid FK violations
+        # (DB FKs don't cascade, so we must delete manually)
+        #
+        # FK constraints pointing to content_sources:
+        #   - content_chunks.content_source_id
+        #   - content_media.content_source_id
+        #   - content_bundle_items.content_source_id
+        #   - content_bundles.root_content_source_id
+        #   - tweet_links.linked_content_id
+        #   - tweet_links.tweet_id
+        #   - x_posts.content_source_id
+        #   - content_sources.parent_content_source_id
+        #   - article_crawls.content_source_id
+        #
+        ActiveRecord::Base.transaction do
+          # 1. Delete chunks (references content_source_id)
+          ContentChunk.where(content_source_id: cs.id).delete_all
+
+          # 2. Delete content_media (clear self-refs first)
+          media_ids = ContentMedia.where(content_source_id: cs.id).pluck(:id)
+          if media_ids.any?
+            ContentMedia.where(id: media_ids).update_all(duplicate_of_id: nil, thumbnail_id: nil)
+            ContentMedia.where(id: media_ids).delete_all
+          end
+
+          # 3. Delete content_bundle_items
+          ContentBundleItem.where(content_source_id: cs.id).delete_all
+
+          # 4. Delete tweet_links (both directions)
+          TweetLink.where(linked_content_id: cs.id).delete_all
+          TweetLink.where(tweet_id: cs.id).delete_all
+
+          # 5. Nullify content_bundles.root_content_source_id
+          ContentBundle.where(root_content_source_id: cs.id).update_all(root_content_source_id: nil)
+
+          # 6. Nullify child content_sources.parent_content_source_id
+          ContentSource.where(parent_content_source_id: cs.id).update_all(parent_content_source_id: nil)
+
+          # 7. Nullify x_posts.content_source_id
+          XPost.where(content_source_id: cs.id).update_all(content_source_id: nil)
+
+          # 8. Delete article_crawls
+          ArticleCrawl.where(content_source_id: cs.id).delete_all
+
+          # 9. Finally delete the source
+          cs.delete
+        end
+        orphans_removed += 1
+      end
+    end
+    puts "  Removed #{orphans_removed} orphaned sources"
+
     # Step 2: Rebuild blog posts
     puts ""
     puts "Step 2: Rebuilding blog post chunks..."
