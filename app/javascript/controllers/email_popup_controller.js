@@ -6,7 +6,7 @@ export default class extends Controller {
     authenticated: Boolean,
     scrollThreshold: { type: Number, default: 30 },
     timeThreshold: { type: Number, default: 30000 },
-    dismissDays: { type: Number, default: 7 }
+    dismissDays: { type: Number, default: 1 }
   }
 
   connect() {
@@ -57,12 +57,19 @@ export default class extends Controller {
     // Show popup with animation
     if (this.hasPopupTarget) {
       this.popupTarget.classList.remove('translate-y-full', 'opacity-0')
+
+      // Add padding to body to extend viewport by popup height
+      const popupHeight = this.popupTarget.offsetHeight
+      document.body.style.paddingBottom = `${popupHeight}px`
     }
   }
 
   dismiss() {
     // Save dismissal timestamp
     localStorage.setItem('email_popup_dismissed_at', Date.now().toString())
+
+    // Remove body padding
+    document.body.style.paddingBottom = ''
 
     // Hide with animation
     if (this.hasPopupTarget) {
@@ -74,5 +81,6 @@ export default class extends Controller {
   disconnect() {
     if (this.timeoutId) clearTimeout(this.timeoutId)
     if (this.scrollHandler) window.removeEventListener('scroll', this.scrollHandler)
+    document.body.style.paddingBottom = ''
   }
 }
