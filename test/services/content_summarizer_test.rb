@@ -1,43 +1,42 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "ostruct"
+
+# Unit tests for ContentSummarizer - tests LOGIC ONLY with mocks
+# No real API calls - these run fast as part of the regular test suite.
+#
+# For eval tests that make real API calls, see: test/evals/content_summarizer_eval_test.rb
 
 class ContentSummarizerTest < ActiveSupport::TestCase
   def setup
     @content_source = content_sources(:long_article)
 
-    # Stub Anthropic API (uses symbol keys)
+    # Standard mock response structure
     @mock_response = {
-      content: [{ text: "Summary with {{verbatim: \"Test quote\", source: \"Speaker Name, Title\"}}" }],
+      content: [{ text: "Mocked summary response" }],
       usage: { input_tokens: 1000, output_tokens: 500 }
     }
+
+    # Always stub the Anthropic client to prevent any real API calls
+    @mock_messages = mock("messages")
+    @mock_messages.stubs(:create).returns(@mock_response)
+
+    @mock_client = mock("anthropic_client")
+    @mock_client.stubs(:messages).returns(@mock_messages)
+
+    Anthropic::Client.stubs(:new).returns(@mock_client)
   end
 
-  test "does not summarize if already has summary" do
-    @content_source.update!(generated_summary: "Existing summary", word_count: 15000)
-
-    service = ContentSummarizer.new(@content_source)
-
-    # Should return early without calling API
-    assert_nil service.summarize!
-  end
-
-  test "does not summarize if below word threshold" do
-    @content_source.update!(generated_summary: nil, word_count: 5000)
-
-    service = ContentSummarizer.new(@content_source)
-
-    # Should return early without calling API
-    assert_nil service.summarize!
-  end
+  # ─────────────────────────────────────────────────────────
+  # Constants and Configuration
+  # ─────────────────────────────────────────────────────────
 
   test "word_threshold uses AppConstants" do
-    # Default is 10000 from constants.yml
     assert_equal 10000, ContentSummarizer.word_threshold
   end
 
   test "max_input_tokens uses AppConstants" do
-    # Default is 200000 from constants.yml
     assert_equal 200000, ContentSummarizer.max_input_tokens
   end
 
@@ -45,120 +44,63 @@ class ContentSummarizerTest < ActiveSupport::TestCase
     assert_equal ContentSummarizer.max_input_tokens * 4, ContentSummarizer.max_input_chars
   end
 
-  test "summarize produces verbatim tags" do
-    @content_source.update!(generated_summary: nil, word_count: 15000)
-    @content_source.update!(raw_content: "A" * 50000) # ~12k words
+  test "CHUNK_SIZE is 8000 words" do
+    assert_equal 8000, ContentSummarizer::CHUNK_SIZE
+  end
 
-    # Mock the API response with verbatim tags (uses symbol keys)
-    chunk_response = {
-      content: [{ text: "Chunk summary with {{verbatim: \"Important quote about taxes\", source: \"CEO Name, Company\"}}" }],
-      usage: { input_tokens: 500, output_tokens: 200 }
-    }
+  test "uses claude-sonnet model" do
+    assert_equal "claude-sonnet-4-20250514", ContentSummarizer::MODEL
+  end
 
-    combine_response = {
-      content: [{ text: "## Key Quotes\n\n{{verbatim: \"Important quote about taxes\", source: \"CEO Name, Company\"}}\n\n## Main Narrative\n\nSummary text..." }],
-      usage: { input_tokens: 800, output_tokens: 400 }
-    }
+  # ─────────────────────────────────────────────────────────
+  # Early Exit Conditions
+  # ─────────────────────────────────────────────────────────
 
-    mock_messages = mock("messages")
-    mock_messages.stubs(:create).returns(chunk_response, combine_response)
-
-    mock_client = mock("anthropic_client")
-    mock_client.stubs(:messages).returns(mock_messages)
-
-    Anthropic::Client.stubs(:new).returns(mock_client)
+  test "summarize! returns nil if already has valid summary" do
+    # Valid summary is >100 chars without error messages
+    @content_source.update!(
+      generated_summary: "A" * 150,  # Long enough to be valid
+      word_count: 15000
+    )
 
     service = ContentSummarizer.new(@content_source)
     result = service.summarize!
 
-    assert_includes result, "{{verbatim:"
-    assert @content_source.reload.generated_summary.present?
+    assert_nil result
   end
 
-  test "truncates content over max input chars" do
-    @content_source.update!(generated_summary: nil, word_count: 15000)
-
-    # Create content that exceeds max chars (200k tokens * 4 = 800k chars)
-    huge_content = "A" * 900_000
-    @content_source.update!(raw_content: huge_content)
-
-    chunk_response = {
-      content: [{ text: "Truncated chunk summary" }],
-      usage: { input_tokens: 500, output_tokens: 200 }
-    }
-
-    combine_response = {
-      content: [{ text: "Final summary" }],
-      usage: { input_tokens: 300, output_tokens: 100 }
-    }
-
-    mock_messages = mock("messages")
-    mock_messages.stubs(:create).returns(chunk_response, combine_response)
-
-    mock_client = mock("anthropic_client")
-    mock_client.stubs(:messages).returns(mock_messages)
-
-    Anthropic::Client.stubs(:new).returns(mock_client)
-
-    # Stub Sentry to verify it's called
-    if defined?(Sentry)
-      Sentry.expects(:capture_message).with("ContentSummarizer input truncated", has_key(:extra)).once
-    end
+  test "summarize! returns nil if content too short" do
+    @content_source.update!(
+      generated_summary: nil,
+      raw_content: "Short content"  # Under token threshold
+    )
 
     service = ContentSummarizer.new(@content_source)
-    service.summarize!
+    result = service.summarize!
+
+    assert_nil result
   end
 
-  test "accepts bundle_context parameter" do
-    @content_source.update!(generated_summary: nil, word_count: 15000)
-    @content_source.update!(raw_content: "A" * 50000)
-
-    mock_messages = mock("messages")
-    mock_messages.stubs(:create).returns(@mock_response)
-
-    mock_client = mock("anthropic_client")
-    mock_client.stubs(:messages).returns(mock_messages)
-
-    Anthropic::Client.stubs(:new).returns(mock_client)
-
-    service = ContentSummarizer.new(@content_source, bundle_context: "California wealth tax debate")
-    assert_equal "California wealth tax debate", service.bundle_context
+  test "has_valid_summary? rejects summaries under 100 chars" do
+    @content_source.update!(generated_summary: "Too short")
+    assert_not @content_source.has_valid_summary?
   end
 
-  test "logs cost estimates" do
-    @content_source.update!(generated_summary: nil, word_count: 15000)
-    @content_source.update!(raw_content: "A" * 50000)
-
-    chunk_response = {
-      content: [{ text: "Chunk summary" }],
-      usage: { input_tokens: 1000, output_tokens: 500 }
-    }
-
-    combine_response = {
-      content: [{ text: "Final summary" }],
-      usage: { input_tokens: 800, output_tokens: 400 }
-    }
-
-    mock_messages = mock("messages")
-    mock_messages.stubs(:create).returns(chunk_response, combine_response)
-
-    mock_client = mock("anthropic_client")
-    mock_client.stubs(:messages).returns(mock_messages)
-
-    Anthropic::Client.stubs(:new).returns(mock_client)
-
-    service = ContentSummarizer.new(@content_source, verbose: true)
-    service.summarize!
-
-    # Verify the cost logging happened (checking instance variables)
-    # Total should be sum of both calls
-    assert service.instance_variable_get(:@total_input_tokens) > 0
-    assert service.instance_variable_get(:@total_output_tokens) > 0
+  test "has_valid_summary? rejects error message summaries" do
+    @content_source.update!(generated_summary: "[Error summarizing chunk 1] Something went wrong " * 3)
+    assert_not @content_source.has_valid_summary?
   end
+
+  test "has_valid_summary? accepts valid summaries" do
+    @content_source.update!(generated_summary: "A" * 150)
+    assert @content_source.has_valid_summary?
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Prompt Building
+  # ─────────────────────────────────────────────────────────
 
   test "chunk prompt includes verbatim tag instructions" do
-    @content_source.update!(generated_summary: nil, word_count: 15000)
-
     service = ContentSummarizer.new(@content_source)
     prompt = service.send(:build_chunk_prompt, "Test content", 1, 2)
 
@@ -168,25 +110,42 @@ class ContentSummarizerTest < ActiveSupport::TestCase
     assert_includes prompt, "Direct quotes from notable figures"
   end
 
-  test "combine prompt preserves verbatim tags" do
-    @content_source.update!(generated_summary: nil, word_count: 15000)
-
+  test "chunk prompt includes source metadata" do
+    @content_source.update!(title: "Test Article Title")
     service = ContentSummarizer.new(@content_source)
-    prompt = service.send(:build_combine_prompt, "Section 1 summary with {{verbatim: \"quote\"}}")
+    prompt = service.send(:build_chunk_prompt, "Test content", 1, 2)
+
+    assert_includes prompt, "Document type: #{@content_source.source_type}"
+    assert_includes prompt, "Title: Test Article Title"
+    assert_includes prompt, "part 1 of 2"
+  end
+
+  test "chunk prompt includes bundle context when provided" do
+    service = ContentSummarizer.new(@content_source, bundle_context: "SF housing policy")
+    prompt = service.send(:build_chunk_prompt, "Test content", 1, 2)
+
+    assert_includes prompt, "Context: This content relates to SF housing policy"
+  end
+
+  test "chunk prompt excludes context line when no bundle_context" do
+    service = ContentSummarizer.new(@content_source)
+    prompt = service.send(:build_chunk_prompt, "Test content", 1, 2)
+
+    assert_not_includes prompt, "Context: This content relates to"
+  end
+
+  test "combine prompt instructs preservation of verbatim tags" do
+    service = ContentSummarizer.new(@content_source)
+    prompt = service.send(:build_combine_prompt, "Section 1 summary")
 
     assert_includes prompt, "Preserve ALL {{verbatim:}} tags"
     assert_includes prompt, "De-duplicate"
     assert_includes prompt, "5-15 verbatim tags"
   end
 
-  test "chunk prompt includes bundle context when provided" do
-    @content_source.update!(generated_summary: nil, word_count: 15000)
-
-    service = ContentSummarizer.new(@content_source, bundle_context: "SF housing policy")
-    prompt = service.send(:build_chunk_prompt, "Test content", 1, 2)
-
-    assert_includes prompt, "Context: This content relates to SF housing policy"
-  end
+  # ─────────────────────────────────────────────────────────
+  # Response Parsing (extract_text)
+  # ─────────────────────────────────────────────────────────
 
   test "extract_text handles symbol keys" do
     service = ContentSummarizer.new(@content_source)
@@ -196,7 +155,7 @@ class ContentSummarizerTest < ActiveSupport::TestCase
     assert_equal "Test response", result
   end
 
-  test "extract_text handles string keys for backwards compatibility" do
+  test "extract_text handles string keys" do
     service = ContentSummarizer.new(@content_source)
     response = { "content" => [{ "text" => "Test response" }] }
 
@@ -204,13 +163,29 @@ class ContentSummarizerTest < ActiveSupport::TestCase
     assert_equal "Test response", result
   end
 
-  test "extract_text returns empty string when no content" do
+  test "extract_text returns empty string for missing content" do
     service = ContentSummarizer.new(@content_source)
 
     assert_equal "", service.send(:extract_text, {})
     assert_equal "", service.send(:extract_text, { content: [] })
     assert_equal "", service.send(:extract_text, { content: [{}] })
   end
+
+  test "extract_text concatenates multiple text blocks" do
+    service = ContentSummarizer.new(@content_source)
+
+    # Create mock response object with multiple content blocks
+    block1 = OpenStruct.new(type: "text", text: "First part. ")
+    block2 = OpenStruct.new(type: "text", text: "Second part.")
+    response = OpenStruct.new(content: [block1, block2])
+
+    result = service.send(:extract_text, response)
+    assert_equal "First part. Second part.", result
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Usage Tracking (track_usage)
+  # ─────────────────────────────────────────────────────────
 
   test "track_usage handles symbol keys" do
     service = ContentSummarizer.new(@content_source)
@@ -221,7 +196,7 @@ class ContentSummarizerTest < ActiveSupport::TestCase
     assert_equal 50, service.instance_variable_get(:@total_output_tokens)
   end
 
-  test "track_usage handles string keys for backwards compatibility" do
+  test "track_usage handles string keys" do
     service = ContentSummarizer.new(@content_source)
     response = { "usage" => { "input_tokens" => 200, "output_tokens" => 75 } }
 
@@ -236,5 +211,117 @@ class ContentSummarizerTest < ActiveSupport::TestCase
     # Should not raise
     service.send(:track_usage, {})
     assert_equal 0, service.instance_variable_get(:@total_input_tokens)
+  end
+
+  test "track_usage accumulates across multiple calls" do
+    service = ContentSummarizer.new(@content_source)
+
+    service.send(:track_usage, { usage: { input_tokens: 100, output_tokens: 50 } })
+    service.send(:track_usage, { usage: { input_tokens: 200, output_tokens: 100 } })
+
+    assert_equal 300, service.instance_variable_get(:@total_input_tokens)
+    assert_equal 150, service.instance_variable_get(:@total_output_tokens)
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Chunking Logic
+  # ─────────────────────────────────────────────────────────
+
+  test "chunk_content splits into CHUNK_SIZE word chunks" do
+    service = ContentSummarizer.new(@content_source)
+
+    # Create content with 20k words
+    content = "word " * 20_000
+    chunks = service.send(:chunk_content, content)
+
+    # 20k words / 8k chunk size = 3 chunks (2 full + 1 partial)
+    assert_equal 3, chunks.count
+
+    # First chunk should be ~8k words
+    assert_in_delta 8000, chunks[0].split(/\s+/).count, 10
+  end
+
+  test "calculate_chunk_count returns correct count" do
+    service = ContentSummarizer.new(@content_source)
+
+    assert_equal 1, service.send(:calculate_chunk_count, 5000)
+    assert_equal 1, service.send(:calculate_chunk_count, 8000)
+    assert_equal 2, service.send(:calculate_chunk_count, 8001)
+    assert_equal 3, service.send(:calculate_chunk_count, 20000)
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # generate_summary vs summarize!
+  # ─────────────────────────────────────────────────────────
+
+  test "generate_summary returns summary without saving" do
+    @content_source.update!(generated_summary: nil, raw_content: "word " * 3000)
+
+    service = ContentSummarizer.new(@content_source)
+    result = service.generate_summary
+
+    assert_equal "Mocked summary response", result
+    # Should NOT save to DB
+    assert_nil @content_source.reload.generated_summary
+  end
+
+  test "summarize! returns and saves summary" do
+    @content_source.update!(generated_summary: nil, raw_content: "word " * 3000)
+
+    service = ContentSummarizer.new(@content_source)
+    result = service.summarize!
+
+    assert_equal "Mocked summary response", result
+    # SHOULD save to DB
+    assert_equal "Mocked summary response", @content_source.reload.generated_summary
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Duck Type Interface (for ContentMedia)
+  # ─────────────────────────────────────────────────────────
+
+  test "generate_summary works with duck-type OpenStruct" do
+    require "ostruct"
+
+    # ContentMedia uses this pattern to summarize video transcripts
+    transcript_source = OpenStruct.new(
+      id: "ContentMedia:123",
+      raw_content: "word " * 3000,
+      source_type: "video_transcript",
+      title: "Video transcript",
+      needs_summary?: true
+    )
+
+    service = ContentSummarizer.new(transcript_source)
+    result = service.generate_summary
+
+    assert_equal "Mocked summary response", result
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Bundle Context
+  # ─────────────────────────────────────────────────────────
+
+  test "accepts bundle_context parameter" do
+    service = ContentSummarizer.new(@content_source, bundle_context: "California wealth tax debate")
+    assert_equal "California wealth tax debate", service.bundle_context
+  end
+
+  test "bundle_context defaults to nil" do
+    service = ContentSummarizer.new(@content_source)
+    assert_nil service.bundle_context
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Truncation
+  # ─────────────────────────────────────────────────────────
+
+  test "truncate_for_llm adds truncation notice" do
+    service = ContentSummarizer.new(@content_source)
+
+    result = service.send(:truncate_for_llm, "A" * 1000, 500, 125)
+
+    assert result.length < 1000
+    assert_includes result, "[TRUNCATED - content exceeded 125 tokens]"
   end
 end

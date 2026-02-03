@@ -786,19 +786,19 @@ class PostPromptBuilder
       data[:photo_credit] = meta["photo_credit"] if meta["photo_credit"].present?
     end
 
-    # Visual description for photos and charts (truncated to limit token usage)
+    # Visual description for photos and charts (naturally short from Claude Vision)
     if (media.photo? || media.pdf_chart?) && media.visual_description.present?
-      data[:visual_description] = media.visual_description.truncate(MAX_VISUAL_DESC_LENGTH)
+      data[:visual_description] = media.displayable_visual_description
     end
 
-    # Transcript for videos (truncated to limit token usage)
+    # Transcript for videos (uses summary if available, token-capped)
     if media.video? && media.extracted_text.present?
-      data[:transcript] = media.extracted_text.truncate(MAX_TRANSCRIPT_LENGTH)
+      data[:transcript] = media.displayable_transcript
     end
 
-    # OCR/extracted text for images and charts (truncated)
+    # OCR/extracted text for images and charts (token-capped)
     if (media.photo? || media.pdf_chart?) && media.extracted_text.present?
-      data[:ocr_text] = media.extracted_text.truncate(MAX_VISUAL_DESC_LENGTH)
+      data[:ocr_text] = media.displayable_ocr_text
     end
 
     data.compact
@@ -1076,11 +1076,11 @@ class PostPromptBuilder
         data[:size] = size_label
       end
 
-      # Visual description is most important
-      data[:visual_description] = img.visual_description.truncate(300) if img.visual_description.present?
+      # Visual description is most important (naturally short from Claude Vision)
+      data[:visual_description] = img.displayable_visual_description if img.visual_description.present?
 
-      # OCR text if any
-      data[:text_in_image] = img.extracted_text.truncate(200) if img.extracted_text.present?
+      # OCR text if any (token-capped)
+      data[:text_in_image] = img.displayable_ocr_text if img.extracted_text.present?
 
       data
     end

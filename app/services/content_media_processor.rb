@@ -46,6 +46,9 @@ class ContentMediaProcessor
     # Transcribe any new videos
     run_transcription_on_new_videos
 
+    # Summarize long video transcripts
+    summarize_long_transcripts
+
     source.content_media.count
   end
 
@@ -856,6 +859,24 @@ class ContentMediaProcessor
         log "  Transcription ERROR: #{e.message}"
         Sentry.capture_exception(e, extra: { media_id: media.id, source_id: source.id })
         media.mark_error!(e.message, metadata: { error_type: "transcription_error", exception_class: e.class.name })
+      end
+    end
+  end
+
+  def summarize_long_transcripts
+    source.content_media.includes(:content_source)
+          .where(media_type: "video")
+          .where.not(extracted_text: nil)
+          .where(generated_summary: nil)
+          .each do |media|
+      log "[ContentMedia:#{media.id}] Checking transcript for summarization..."
+      begin
+        media.mark_processing_summary!
+        media.summarize_transcript_if_needed!(verbose: verbose)
+        media.mark_complete!
+      rescue => e
+        log "  Summarization ERROR: #{e.message}"
+        media.mark_error!(e.message, metadata: { error_type: "summarization_error" })
       end
     end
   end

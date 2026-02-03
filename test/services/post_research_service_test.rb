@@ -52,6 +52,9 @@ class PostResearchServiceTest < ActiveSupport::TestCase
       video?: false,
       photo?: true,
       visual_description: "A test image",
+      displayable_visual_description: "A test image",
+      displayable_transcript: nil,
+      displayable_ocr_text: nil,
       extracted_text: nil,
       content_source: source
     )

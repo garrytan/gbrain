@@ -326,6 +326,9 @@ module ParallelContentProcessor
           "transcript_source" => result[:source]
         )
       )
+
+      # Summarize if needed (long transcripts)
+      source.summarize_if_needed!(verbose: @verbose)
     else
       source.mark_crawl_error!(result[:error])
       track_degraded_item({ type: :youtube_transcript, record: source }, result[:error])

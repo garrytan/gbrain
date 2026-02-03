@@ -159,6 +159,12 @@ class ContentSource < ApplicationRecord
     true
   end
 
+  # Summarize content if over threshold (DRY method - single source of truth)
+  def summarize_if_needed!(verbose: false)
+    return unless needs_summary?
+    ContentSummarizer.new(self, verbose: verbose).summarize!
+  end
+
   def to_s
     title || source_url
   end

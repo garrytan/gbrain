@@ -1,3 +1,5 @@
+require "ostruct"
+
 class ContentMedia < ApplicationRecord
   self.table_name = "content_media"
 
@@ -38,6 +40,7 @@ class ContentMedia < ApplicationRecord
   MAX_OCR_DIMENSION = 8000  # Claude Vision max dimension in pixels
 
   before_validation :ensure_source_id
+  before_save :clear_summary_if_transcript_changed
 
   enum :media_type, {
     photo: "photo",
@@ -54,6 +57,7 @@ class ContentMedia < ApplicationRecord
     downloaded: "downloaded",
     processing_ocr: "processing_ocr",
     processing_transcription: "processing_transcription",
+    processing_summary: "processing_summary",
     complete: "complete",
     error: "error"
   }, prefix: :status
@@ -118,6 +122,10 @@ class ContentMedia < ApplicationRecord
     update!(processing_status: :processing_transcription, last_attempted_at: Time.current)
   end
 
+  def mark_processing_summary!
+    update!(processing_status: :processing_summary, last_attempted_at: Time.current)
+  end
+
   def mark_complete!
     update!(processing_status: :complete, last_error: nil, last_attempted_at: Time.current)
   end
@@ -150,6 +158,48 @@ class ContentMedia < ApplicationRecord
 
   def video?
     media_type.in?(%w[video animated_gif youtube])
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Token Budget Accessors
+  # ─────────────────────────────────────────────────────────
+
+  # Token budget caps (simple per-item approach)
+  TRANSCRIPT_TOKEN_CAP = 2000  # ~1500 words
+  OCR_TOKEN_CAP = 500         # ~375 words
+
+  # Returns visual description (no truncation - naturally short from Claude Vision)
+  def displayable_visual_description
+    visual_description
+  end
+
+  # Returns transcript: summary if available, else full (with token cap)
+  def displayable_transcript
+    content = generated_summary.presence || extracted_text
+    TokenCounter.truncate_to_tokens(content, TRANSCRIPT_TOKEN_CAP)
+  end
+
+  # Returns OCR text with token cap (OCR can be noisy)
+  def displayable_ocr_text
+    TokenCounter.truncate_to_tokens(extracted_text, OCR_TOKEN_CAP)
+  end
+
+  # Summarize transcript if needed (mirrors ContentSource#summarize_if_needed!)
+  def summarize_transcript_if_needed!(verbose: false)
+    return unless video? && extracted_text.present? && generated_summary.blank?
+    return unless TokenCounter.needs_summary?(extracted_text)
+
+    # Duck-type interface for ContentSummarizer
+    transcript_source = OpenStruct.new(
+      id: "ContentMedia:#{id}",
+      raw_content: extracted_text,
+      source_type: "video_transcript",
+      title: content_source&.title || "Video transcript",
+      needs_summary?: true
+    )
+
+    summarizer = ContentSummarizer.new(transcript_source, verbose: verbose)
+    update!(generated_summary: summarizer.generate_summary)
   end
 
   # Returns URL suitable for display (thumbnail for videos, original for photos)
@@ -347,5 +397,12 @@ class ContentMedia < ApplicationRecord
   # Generate a UUID for source_id if not provided (for non-Twitter media)
   def ensure_source_id
     self.source_id ||= SecureRandom.uuid
+  end
+
+  # Clear stale summary when transcript changes
+  def clear_summary_if_transcript_changed
+    if extracted_text_changed? && generated_summary.present?
+      self.generated_summary = nil
+    end
   end
 end

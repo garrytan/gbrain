@@ -195,7 +195,7 @@ class ContentBundleFormatter
     if images.any?
       tweet[:images] = images.map do |img|
         image_data = { url: img.original_url }
-        image_data[:ocr_text] = img.extracted_text.truncate(300) if img.extracted_text.present?
+        image_data[:ocr_text] = img.displayable_ocr_text if img.extracted_text.present?
         image_data
       end
     end
@@ -474,9 +474,9 @@ class ContentBundleFormatter
       # URL - prefer original_url
       parts << img.original_url if img.original_url.present?
 
-      # OCR text
+      # OCR text (token-capped)
       if img.extracted_text.present?
-        parts << "OCR: \"#{img.extracted_text.truncate(300)}\""
+        parts << "OCR: \"#{img.displayable_ocr_text}\""
       end
 
       parts.join(" | ")

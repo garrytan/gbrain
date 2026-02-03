@@ -125,6 +125,9 @@ class UrlContentFetcher
         indent do
           log "[UrlContentFetcher].fetch_youtube - transcript fetched, #{result[:transcript]&.length || 0} chars"
         end
+
+        # Summarize if needed (long transcripts)
+        youtube_source.summarize_if_needed!(verbose: @verbose)
       else
         youtube_source.update!(
           crawl_status: :crawl_error,

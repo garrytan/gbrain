@@ -86,6 +86,15 @@ class TokenCounter
       AppConstants.summarization_token_threshold || SUMMARIZATION_THRESHOLD
     end
 
+    # Truncate text to approximately max_tokens
+    # Uses rough estimate: 1 token ≈ 4 characters
+    def truncate_to_tokens(text, max_tokens)
+      return text if text.blank?
+      max_chars = max_tokens * 4
+      return text if text.length <= max_chars
+      text.truncate(max_chars, omission: "... [truncated]")
+    end
+
     private
 
     def token_cache

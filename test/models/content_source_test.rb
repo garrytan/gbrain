@@ -470,4 +470,51 @@ class ContentSourceTest < ActiveSupport::TestCase
       source.update!(garrylist_worthy: true)
     end
   end
+
+  # ─────────────────────────────────────────────────────────
+  # summarize_if_needed!
+  # ─────────────────────────────────────────────────────────
+
+  test "summarize_if_needed! calls ContentSummarizer when needs_summary? is true" do
+    source = ContentSource.create!(
+      source_url: "https://example.com/long-article-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      raw_content: "word " * 20_000  # Very long content (over threshold)
+    )
+
+    # Stub the summarizer to track if it was called (Mocha style)
+    mock_summarizer = mock("summarizer")
+    mock_summarizer.expects(:summarize!).returns("Summary text").once
+
+    ContentSummarizer.stubs(:new).returns(mock_summarizer)
+
+    source.summarize_if_needed!
+  end
+
+  test "summarize_if_needed! does nothing when needs_summary? is false" do
+    source = ContentSource.create!(
+      source_url: "https://example.com/short-article-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      raw_content: "Short content"  # Under threshold
+    )
+
+    # Should not call ContentSummarizer at all (Mocha style)
+    ContentSummarizer.expects(:new).never
+
+    source.summarize_if_needed!  # Should not raise
+  end
+
+  test "summarize_if_needed! does nothing when summary already exists" do
+    source = ContentSource.create!(
+      source_url: "https://example.com/already-summarized-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      raw_content: "word " * 20_000,
+      generated_summary: "A" * 150  # Must be 100+ chars to pass has_valid_summary? check
+    )
+
+    # Should not call ContentSummarizer (Mocha style)
+    ContentSummarizer.expects(:new).never
+
+    source.summarize_if_needed!  # Should not raise
+  end
 end

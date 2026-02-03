@@ -4,6 +4,28 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.14.2.13] - 2026-02-02
+
+### Added
+- **Video transcript summarization**: Long video transcripts (>2k tokens) now auto-summarized via ContentSummarizer
+  - YouTube transcripts summarized during ingest (UrlContentFetcher + ParallelContentProcessor)
+  - Tweet video transcripts summarized after Whisper transcription (ContentMediaProcessor)
+  - ContentMedia gets `generated_summary` column for storing summaries
+- **Token-budget accessor methods**: ContentMedia now has smart content retrieval methods
+  - `displayable_transcript` - returns summary if available, else full text (capped at 2k tokens)
+  - `displayable_visual_description` - returns full description (naturally short from Claude Vision)
+  - `displayable_ocr_text` - returns OCR text capped at 500 tokens
+- **ContentSummarizer.generate_summary**: Returns summary without saving (for duck-type usage with ContentMedia)
+- **ContentSource.summarize_if_needed!**: DRY method for triggering summarization
+- **TokenCounter.truncate_to_tokens**: Helper for token-budget truncation
+- **Admin UI**: Summary section on ContentSource show page
+
+### Changed
+- Prompt builders now use ContentMedia accessor methods instead of hard truncation
+- ContentSummarizer tests split: fast unit tests (mocked) + eval tests (real API, PROMPT_EVAL=1)
+
+---
+
 ## [0.14.2.12] - 2026-02-02
 
 ### Fixed

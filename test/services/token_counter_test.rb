@@ -164,4 +164,41 @@ class TokenCounterTest < ActiveSupport::TestCase
 
     assert_not_equal count1, count2, "Different texts should have different counts"
   end
+
+  # ─────────────────────────────────────────────────────────
+  # truncate_to_tokens tests
+  # ─────────────────────────────────────────────────────────
+
+  test "truncate_to_tokens returns text unchanged if under limit" do
+    text = "Hello world"
+    result = TokenCounter.truncate_to_tokens(text, 100)
+    assert_equal text, result
+  end
+
+  test "truncate_to_tokens truncates long text with omission marker" do
+    # 100 tokens * 4 chars = 400 chars max
+    long_text = "word " * 200  # 1000 chars
+    result = TokenCounter.truncate_to_tokens(long_text, 100)
+
+    assert result.length <= 400 + 20  # +20 for omission marker
+    assert result.end_with?("... [truncated]")
+  end
+
+  test "truncate_to_tokens handles nil" do
+    assert_nil TokenCounter.truncate_to_tokens(nil, 100)
+  end
+
+  test "truncate_to_tokens handles blank strings" do
+    assert_equal "", TokenCounter.truncate_to_tokens("", 100)
+    assert_equal "   ", TokenCounter.truncate_to_tokens("   ", 100)
+  end
+
+  test "truncate_to_tokens respects token cap calculation" do
+    # 50 tokens * 4 = 200 chars max
+    text = "a" * 300
+    result = TokenCounter.truncate_to_tokens(text, 50)
+
+    # Should be truncated to ~200 chars plus omission
+    assert result.length < 300
+  end
 end

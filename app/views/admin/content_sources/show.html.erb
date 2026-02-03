@@ -105,6 +105,40 @@
         </div>
       </div>
 
+      <%# Summary Section %>
+      <div class="card">
+        <h2 class="text-sm font-semibold mb-3">Summary</h2>
+        <div class="row">
+          <span class="row-label">Word Count</span>
+          <span class="row-value"><%= @content_source.word_count || 'N/A' %></span>
+        </div>
+        <div class="row">
+          <span class="row-label">Needs Summary?</span>
+          <span class="row-value">
+            <% if @content_source.needs_summary? %>
+              <span class="badge badge-warning">Yes</span>
+            <% elsif @content_source.generated_summary.present? %>
+              <span class="badge badge-success">Has Summary</span>
+            <% else %>
+              <span class="badge badge-neutral">No (under threshold)</span>
+            <% end %>
+          </span>
+        </div>
+        <% if @content_source.generated_summary.present? %>
+          <div class="row" style="flex-direction: column; align-items: flex-start;">
+            <span class="row-label">Generated Summary</span>
+            <div class="max-h-48 overflow-y-auto p-3 rounded mt-2 w-full" style="background: var(--fog);">
+              <pre class="whitespace-pre-wrap text-xs"><%= @content_source.generated_summary %></pre>
+            </div>
+          </div>
+        <% else %>
+          <div class="row">
+            <span class="row-label">Generated Summary</span>
+            <span class="row-value text-muted">(empty)</span>
+          </div>
+        <% end %>
+      </div>
+
       <%# Content Chunks %>
       <div class="card">
         <div class="flex justify-between items-center mb-3">

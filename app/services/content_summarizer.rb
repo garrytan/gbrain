@@ -56,12 +56,28 @@ class ContentSummarizer
     self.verbose_logging = verbose
   end
 
-  # Main entry point - summarizes the document if needed
+  # Main entry point - summarizes the document if needed and saves to source
   def summarize!
     return unless source.needs_summary?
 
-    log "[ContentSummarizer:ContentSource:#{source.id}].summarize - starting"
+    log "[ContentSummarizer:#{source.class}:#{source.id}].summarize - starting"
 
+    final_summary = generate_summary
+
+    source.update!(generated_summary: final_summary) if source.respond_to?(:update!)
+
+    # Log cost estimates
+    log_cost_summary
+
+    log "[ContentSummarizer:#{source.class}:#{source.id}].summarize - DONE"
+    final_summary
+  rescue => e
+    log "[ContentSummarizer:#{source.class}:#{source.id}].summarize - ERROR: #{e.class}: #{e.message}"
+    raise
+  end
+
+  # Returns summary without saving to source (for ContentMedia duck-type usage)
+  def generate_summary
     content = source.raw_content.to_s
 
     # Truncate if over max token limit
@@ -70,9 +86,10 @@ class ContentSummarizer
     if content.length > max_chars
       original_length = content.length
       content = truncate_for_llm(content, max_chars, max_tokens)
-      log "[ContentSummarizer:ContentSource:#{source.id}].summarize - TRUNCATED from #{original_length} to #{content.length} chars (max #{max_tokens} tokens)"
+      log "[ContentSummarizer:#{source.class}:#{source.id}].generate_summary - TRUNCATED from #{original_length} to #{content.length} chars (max #{max_tokens} tokens)"
       Sentry.capture_message("ContentSummarizer input truncated", extra: {
-        content_source_id: source.id,
+        source_class: source.class.name,
+        source_id: source.id,
         original_chars: original_length,
         truncated_chars: content.length,
         max_tokens: max_tokens
@@ -83,25 +100,14 @@ class ContentSummarizer
     word_count = words.count
 
     indent do
-      log "[ContentSummarizer:ContentSource:#{source.id}].summarize - word_count=#{word_count}, chunks=#{calculate_chunk_count(word_count)}"
-      log "[ContentSummarizer:ContentSource:#{source.id}].summarize - bundle_context=#{bundle_context}" if bundle_context.present?
+      log "[ContentSummarizer:#{source.class}:#{source.id}].generate_summary - word_count=#{word_count}, chunks=#{calculate_chunk_count(word_count)}"
+      log "[ContentSummarizer:#{source.class}:#{source.id}].generate_summary - bundle_context=#{bundle_context}" if bundle_context.present?
     end
 
     chunks = chunk_content(content)
     chunk_summaries = summarize_chunks(chunks)
 
-    final_summary = combine_summaries(chunk_summaries)
-
-    source.update!(generated_summary: final_summary)
-
-    # Log cost estimates
-    log_cost_summary
-
-    log "[ContentSummarizer:ContentSource:#{source.id}].summarize - DONE"
-    final_summary
-  rescue => e
-    log "[ContentSummarizer:ContentSource:#{source.id}].summarize - ERROR: #{e.class}: #{e.message}"
-    raise
+    combine_summaries(chunk_summaries)
   end
 
   private

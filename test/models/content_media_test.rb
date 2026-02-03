@@ -689,4 +689,199 @@ class ContentMediaTest < ActiveSupport::TestCase
     assert_not media.retriable?
     assert media.failed_permanently?
   end
+
+  # ─────────────────────────────────────────────────────────
+  # Token Budget Accessors
+  # ─────────────────────────────────────────────────────────
+
+  test "displayable_transcript returns generated_summary when present" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :video,
+      position: 0,
+      original_url: "https://example.com/video.mp4",
+      extracted_text: "Original long transcript " * 500
+    )
+    # Set summary separately to avoid before_save callback clearing it
+    media.update_column(:generated_summary, "Short summary of the video content")
+
+    assert_equal "Short summary of the video content", media.displayable_transcript
+  end
+
+  test "displayable_transcript falls back to extracted_text when no summary" do
+    transcript = "Video transcript content here"
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :video,
+      position: 0,
+      original_url: "https://example.com/video.mp4",
+      extracted_text: transcript
+    )
+
+    assert_equal transcript, media.displayable_transcript
+  end
+
+  test "displayable_transcript truncates to token limit" do
+    # Create very long transcript (more than 2000 tokens)
+    long_transcript = "word " * 3000  # ~3000 tokens
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :video,
+      position: 0,
+      original_url: "https://example.com/video.mp4",
+      extracted_text: long_transcript
+    )
+
+    result = media.displayable_transcript
+    # Should be truncated (2000 tokens * 4 chars = 8000 chars max)
+    assert result.length < long_transcript.length
+    assert result.end_with?("... [truncated]")
+  end
+
+  test "displayable_visual_description returns visual_description" do
+    description = "A photo of a sunset over the Golden Gate Bridge"
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/img.jpg",
+      visual_description: description
+    )
+
+    assert_equal description, media.displayable_visual_description
+  end
+
+  test "displayable_ocr_text truncates extracted_text with TokenCounter" do
+    # Create long OCR text (more than 500 tokens)
+    long_ocr = "text " * 800  # ~800 tokens
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/img.jpg",
+      extracted_text: long_ocr
+    )
+
+    result = media.displayable_ocr_text
+    # Should be truncated (500 tokens * 4 chars = 2000 chars max)
+    assert result.length < long_ocr.length
+    assert result.end_with?("... [truncated]")
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Summary Staleness Callback
+  # ─────────────────────────────────────────────────────────
+
+  test "clear_summary_if_transcript_changed clears summary when extracted_text changes" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :video,
+      position: 0,
+      original_url: "https://example.com/video.mp4",
+      extracted_text: "Original transcript",
+      generated_summary: "Original summary"
+    )
+
+    media.update!(extracted_text: "New transcript content")
+
+    assert_nil media.reload.generated_summary
+  end
+
+  test "clear_summary_if_transcript_changed preserves summary when extracted_text unchanged" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :video,
+      position: 0,
+      original_url: "https://example.com/video.mp4",
+      extracted_text: "Original transcript"
+    )
+    # Set summary separately to simulate it being generated after transcript is set
+    media.update_column(:generated_summary, "Original summary")
+
+    media.update!(position: 1)  # Change something else (not extracted_text)
+
+    assert_equal "Original summary", media.reload.generated_summary
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # summarize_transcript_if_needed!
+  # ─────────────────────────────────────────────────────────
+
+  test "summarize_transcript_if_needed! skips non-videos" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/img.jpg",
+      extracted_text: "word " * 3000  # Long text but not a video
+    )
+
+    # Should not raise or call summarizer
+    media.summarize_transcript_if_needed!
+
+    assert_nil media.generated_summary
+  end
+
+  test "summarize_transcript_if_needed! skips videos without transcript" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :video,
+      position: 0,
+      original_url: "https://example.com/video.mp4",
+      extracted_text: nil
+    )
+
+    media.summarize_transcript_if_needed!
+
+    assert_nil media.generated_summary
+  end
+
+  test "summarize_transcript_if_needed! skips short transcripts" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :video,
+      position: 0,
+      original_url: "https://example.com/video.mp4",
+      extracted_text: "Short transcript"  # Under threshold
+    )
+
+    media.summarize_transcript_if_needed!
+
+    assert_nil media.generated_summary
+  end
+
+  test "summarize_transcript_if_needed! skips when summary already exists" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :video,
+      position: 0,
+      original_url: "https://example.com/video.mp4",
+      extracted_text: "word " * 3000
+    )
+    # Set summary separately to avoid before_save callback clearing it
+    media.update_column(:generated_summary, "Existing summary")
+
+    media.summarize_transcript_if_needed!
+
+    assert_equal "Existing summary", media.generated_summary
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Processing Summary Status
+  # ─────────────────────────────────────────────────────────
+
+  test "mark_processing_summary! sets processing_summary status" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :video,
+      position: 0,
+      original_url: "https://example.com/video.mp4",
+      processing_status: :complete
+    )
+
+    media.mark_processing_summary!
+
+    assert media.status_processing_summary?
+    assert_not_nil media.last_attempted_at
+  end
 end
