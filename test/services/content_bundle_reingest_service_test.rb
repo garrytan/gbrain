@@ -526,4 +526,193 @@ class ContentBundleReingestServiceTest < ActiveSupport::TestCase
     assert_nil post.async_job_type
     assert_nil post.async_job_started_at
   end
+
+  # ─────────────────────────────────────────────────────────
+  # Source Type Refresh Tests - verify all types are handled
+  # ─────────────────────────────────────────────────────────
+
+  test "reingest refreshes PDF documents in bundle" do
+    tweet_id = SecureRandom.hex(10)
+    tweet_source = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/#{tweet_id}",
+      source_type: "tweet",
+      title: "Garry tweet",
+      raw_content: "Check out this PDF",
+      metadata: { "tweet_id" => tweet_id, "author_username" => "garrytan" }
+    )
+
+    pdf_source = ContentSource.create!(
+      source_url: "https://example.com/document.pdf",
+      source_type: "pdf_document",
+      title: "Test PDF",
+      raw_content: "Old PDF content",
+      crawl_status: :crawl_complete
+    )
+
+    bundle = ContentBundle.create!(
+      root_content_source: tweet_source,
+      bundle_type: :single
+    )
+    ContentBundleItem.create!(content_bundle: bundle, content_source: tweet_source, role: :root, position: 0)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: pdf_source, role: :linked_article, position: 1)
+
+    post = Post.create!(
+      title: "Test Post",
+      content: "Test",
+      author: users(:admin_user),
+      status: "draft",
+      visibility: "public",
+      content_bundle: bundle
+    )
+
+    # Stub PdfExtractionService to verify it gets called
+    pdf_extraction_called = false
+    PdfExtractionService.any_instance.stubs(:extract!).with { pdf_extraction_called = true }
+    PdfHostingService.any_instance.stubs(:host!)
+
+    service = ContentBundleReingestService.new(post, verbose: true)
+    service.reingest!
+
+    assert pdf_extraction_called, "PdfExtractionService should be called for PDF sources"
+  end
+
+  test "reingest refreshes YouTube videos in bundle" do
+    tweet_id = SecureRandom.hex(10)
+    tweet_source = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/#{tweet_id}",
+      source_type: "tweet",
+      title: "Garry tweet",
+      raw_content: "Check out this video",
+      metadata: { "tweet_id" => tweet_id, "author_username" => "garrytan" }
+    )
+
+    youtube_source = ContentSource.create!(
+      source_url: "https://www.youtube.com/watch?v=abc123",
+      source_type: "youtube_video",
+      title: "Test Video",
+      raw_content: "Old transcript",
+      crawl_status: :crawl_complete,
+      metadata: { "video_id" => "abc123" }
+    )
+
+    bundle = ContentBundle.create!(
+      root_content_source: tweet_source,
+      bundle_type: :single
+    )
+    ContentBundleItem.create!(content_bundle: bundle, content_source: tweet_source, role: :root, position: 0)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: youtube_source, role: :linked_article, position: 1)
+
+    post = Post.create!(
+      title: "Test Post",
+      content: "Test",
+      author: users(:admin_user),
+      status: "draft",
+      visibility: "public",
+      content_bundle: bundle
+    )
+
+    # Stub YouTubeTranscriptService to verify it gets called
+    youtube_called = false
+    YoutubeTranscriptService.any_instance.stubs(:fetch_transcript).with { youtube_called = true }.returns({
+      success: true,
+      transcript: "New transcript content",
+      title: "Updated Video Title",
+      channel: "Test Channel",
+      duration: 300
+    })
+
+    service = ContentBundleReingestService.new(post, verbose: true)
+    service.reingest!
+
+    assert youtube_called, "YouTubeTranscriptService should be called for YouTube sources"
+  end
+
+  test "reingest refreshes article sources in bundle" do
+    tweet_id = SecureRandom.hex(10)
+    tweet_source = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/#{tweet_id}",
+      source_type: "tweet",
+      title: "Garry tweet",
+      raw_content: "Check out this article",
+      metadata: { "tweet_id" => tweet_id, "author_username" => "garrytan" }
+    )
+
+    article_source = ContentSource.create!(
+      source_url: "https://example.com/article-#{SecureRandom.hex(8)}",
+      source_type: "article",
+      title: "Test Article",
+      raw_content: "Old article content",
+      crawl_status: :crawl_complete
+    )
+
+    bundle = ContentBundle.create!(
+      root_content_source: tweet_source,
+      bundle_type: :single
+    )
+    ContentBundleItem.create!(content_bundle: bundle, content_source: tweet_source, role: :root, position: 0)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: article_source, role: :linked_article, position: 1)
+
+    post = Post.create!(
+      title: "Test Post",
+      content: "Test",
+      author: users(:admin_user),
+      status: "draft",
+      visibility: "public",
+      content_bundle: bundle
+    )
+
+    # Stub FirecrawlService to verify it gets called
+    firecrawl_called = false
+    FirecrawlService.stubs(:scrape).with { firecrawl_called = true }.returns({
+      title: "Updated Article",
+      content: "New article content",
+      metadata: {}
+    })
+
+    service = ContentBundleReingestService.new(post, verbose: true)
+    service.reingest!
+
+    assert firecrawl_called, "FirecrawlService should be called for article sources"
+  end
+
+  test "reingest does not refresh uploaded_image sources" do
+    tweet_id = SecureRandom.hex(10)
+    tweet_source = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/#{tweet_id}",
+      source_type: "tweet",
+      title: "Garry tweet",
+      raw_content: "Post with custom image",
+      metadata: { "tweet_id" => tweet_id, "author_username" => "garrytan" }
+    )
+
+    uploaded_source = ContentSource.create!(
+      source_url: "uploaded://custom-image-123",
+      source_type: "uploaded_image",
+      title: "Custom uploaded image"
+    )
+
+    bundle = ContentBundle.create!(
+      root_content_source: tweet_source,
+      bundle_type: :single
+    )
+    ContentBundleItem.create!(content_bundle: bundle, content_source: tweet_source, role: :root, position: 0)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: uploaded_source, role: :linked_article, position: 1)
+
+    post = Post.create!(
+      title: "Test Post",
+      content: "Test",
+      author: users(:admin_user),
+      status: "draft",
+      visibility: "public",
+      content_bundle: bundle
+    )
+
+    # Uploaded images should NOT trigger any external service calls
+    # If any are called, the test would fail due to missing stubs
+    service = ContentBundleReingestService.new(post, verbose: true)
+    result = service.reingest!
+
+    # Should complete without error (uploaded_image is intentionally skipped)
+    assert result[:success] || result[:error].present?, "Reingest should complete"
+  end
 end

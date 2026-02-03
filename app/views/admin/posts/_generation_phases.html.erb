@@ -132,9 +132,114 @@ Reason: <%= @post.research_context["skip_outline_reason"] || "Simple content" %>
   </div>
 
 <% elsif @post.content_bundle.present? %>
-  <%# FALLBACK: No stored generation data, just show source content %>
-  <div class="source-bundle">
-    <div class="font-medium mb-2" style="color: var(--earth-dark);">Source Content</div>
-    <pre><%= @post.content_bundle.formatted_context_for_ai %></pre>
-  </div>
+  <%# Check for ProcessingRun data when Post failed before saving research_context %>
+  <%
+    x_post = XPost.find_by(post_id: @post.id)
+    all_runs = x_post ? ProcessingRun.where(x_post_id: x_post.id).order(created_at: :desc) : []
+    selected_run_id = params[:run_id]&.to_i
+    processing_run = selected_run_id ? all_runs.find { |r| r.id == selected_run_id } : all_runs.first
+  %>
+
+  <% if all_runs.any? %>
+    <%# Sub-nav for ProcessingRuns %>
+    <div style="margin-bottom: 16px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+      <span style="font-size: 11px; color: var(--hills);">ProcessingRuns:</span>
+      <% all_runs.each_with_index do |run, idx| %>
+        <%
+          is_selected = run.id == processing_run&.id
+          status_color = case run.status
+            when "complete" then "#166534"
+            when "failed" then "#991B1B"
+            when "running" then "#1D4ED8"
+            else "#6B7280"
+          end
+          bg_color = is_selected ? (run.status == "failed" ? "#FEE2E2" : "#E0E7FF") : "#F3F4F6"
+          border_color = is_selected ? status_color : "transparent"
+        %>
+        <%= link_to edit_admin_post_path(@post, run_id: run.id, tab: params[:tab]),
+            style: "padding: 4px 8px; font-size: 11px; border-radius: 4px; text-decoration: none; border: 2px solid #{border_color}; background: #{bg_color}; color: #{status_color}; display: inline-flex; align-items: center; gap: 4px;" do %>
+          <span style="font-weight: 600;">#<%= run.id %></span>
+          <span style="font-size: 10px;"><%= run.status %></span>
+          <span style="font-size: 10px; color: var(--hills);"><%= run.started_at&.strftime("%m/%d %H:%M") %></span>
+          <% if idx == 0 %><span style="font-size: 9px; background: var(--hills); color: white; padding: 1px 4px; border-radius: 2px;">latest</span><% end %>
+        <% end %>
+      <% end %>
+    </div>
+  <% end %>
+
+  <% if processing_run&.research_prompt.present? || processing_run&.research_response.present? %>
+    <%# Show debug data from ProcessingRun %>
+    <%
+      run_status_style = case processing_run.status
+        when "failed" then "background: #FEF2F2; border: 1px solid #FECACA;"
+        when "complete" then "background: #F0FDF4; border: 1px solid #BBF7D0;"
+        else "background: #F3F4F6; border: 1px solid #D1D5DB;"
+      end
+      status_badge_style = case processing_run.status
+        when "failed" then "background: #DC2626;"
+        when "complete" then "background: #16A34A;"
+        else "background: #6B7280;"
+      end
+    %>
+    <div style="margin-bottom: 16px; padding: 12px; border-radius: 6px; <%= run_status_style %>">
+      <div class="font-medium mb-2" style="color: var(--earth-dark); display: flex; align-items: center; gap: 6px;">
+        <span style="<%= status_badge_style %> color: white; padding: 2px 6px; border-radius: 3px; font-size: 10px;"><%= processing_run.status.upcase %></span>
+        ProcessingRun #<%= processing_run.id %> - <%= processing_run.job_type %>
+        <span style="font-size: 11px; color: var(--hills);"><%= processing_run.duration_seconds %>s</span>
+      </div>
+      <% if processing_run.error_message.present? %>
+        <div style="margin-bottom: 8px; padding: 8px; background: #FEE2E2; border-radius: 4px; font-family: monospace; font-size: 11px; color: #991B1B; word-break: break-all;">
+          <strong>Error:</strong> <%= processing_run.error_message.truncate(500) %>
+        </div>
+      <% end %>
+    </div>
+
+    <%# Phase 1: Research (from ProcessingRun) %>
+    <div style="margin-bottom: 16px;">
+      <div class="font-medium mb-2" style="color: var(--earth-dark); display: flex; align-items: center; gap: 6px;">
+        <span style="background: var(--bridge); color: white; padding: 2px 6px; border-radius: 3px; font-size: 10px;">PHASE 1</span>
+        Research + Planning (from ProcessingRun)
+      </div>
+      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
+        <div>
+          <%= render "admin/posts/copyable_textarea",
+              title: "Research Prompt",
+              content: processing_run.research_prompt || "No prompt stored" %>
+        </div>
+        <div>
+          <%= render "admin/posts/copyable_textarea",
+              title: "Research Response",
+              content: processing_run.research_response || "No response stored" %>
+        </div>
+      </div>
+    </div>
+
+    <% if processing_run.generation_prompt.present? || processing_run.generation_response.present? %>
+      <%# Phase 2: Generation (from ProcessingRun) %>
+      <div style="margin-bottom: 16px;">
+        <div class="font-medium mb-2" style="color: var(--earth-dark); display: flex; align-items: center; gap: 6px;">
+          <span style="background: #7C3AED; color: white; padding: 2px 6px; border-radius: 3px; font-size: 10px;">PHASE 2</span>
+          Write (from ProcessingRun)
+        </div>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
+          <div>
+            <%= render "admin/posts/copyable_textarea",
+                title: "Generation Prompt",
+                content: processing_run.generation_prompt || "No prompt stored" %>
+          </div>
+          <div>
+            <%= render "admin/posts/copyable_textarea",
+                title: "Generation Response",
+                content: processing_run.generation_response || "No response stored" %>
+          </div>
+        </div>
+      </div>
+    <% end %>
+  <% else %>
+    <%# FALLBACK: No stored generation data, just show source content %>
+    <div class="source-bundle">
+      <div class="font-medium mb-2" style="color: var(--earth-dark);">Source Content</div>
+      <pre><%= @post.content_bundle.formatted_context_for_ai %></pre>
+    </div>
+  <% end %>
 <% end %>

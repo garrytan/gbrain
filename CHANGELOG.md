@@ -4,6 +4,32 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.14.2.10] - 2026-02-02
+
+### Fixed
+- **ProcessJob error messages**: Failed posts now show actual error (e.g., "prompt is too long: 213264 tokens") instead of useless "Post generation previously failed"
+- **ProcessingRun status contradiction**: Fixed bug where `fail_processing_run!` was called but then overwritten by `complete_processing_run!`, causing status to show "Complete" with final_step "Failed"
+- **Error lookup**: New `find_previous_error_for_post` helper retrieves actual error from IngestLog or previous ProcessingRuns
+
+### Added
+- **ProcessingRun debug view**: Edit page now shows debug data from ProcessingRuns when Post doesn't have research_context (failed before saving)
+- **ProcessingRun selector**: Sub-nav on edit page lists all ProcessingRuns for the post with status badges, letting you browse history
+- **Error display**: ProcessingRun view shows actual error message prominently
+
+---
+
+## [0.14.2.9] - 2026-02-02
+
+### Fixed
+- **Reingest now handles all source types**: PDFs, YouTube videos, and articles are all refreshed during reingest. Previously only tweets and articles were handled, causing PDFs and YouTube videos to be skipped.
+- **YouTube video refresh**: Added `refresh_youtube_source!` to re-fetch transcripts and trigger summarization
+- **PDF refresh**: PDFs now properly trigger `PdfExtractionService` and summarization during reingest
+
+### Added
+- **Tests for source type refresh**: New tests verify reingest handles PDF, YouTube, article, and uploaded_image sources correctly
+
+---
+
 ## [0.14.2.8] - 2026-02-02
 
 ### Added

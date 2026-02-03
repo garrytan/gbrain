@@ -239,11 +239,11 @@ class ProcessJob < ApplicationJob
         ilog "Post already exists: Post##{post.id}"
         return
       elsif post.generation_status_failed?
-        # Failed state - mark XPost as failed too
-        @xpost.update!(processing_step: :failed, processing_error: "Post generation previously failed", post_id: post.id)
-        fail_processing_run!(error: StandardError.new("Post generation previously failed"), final_step: "generation_failed")
-        ilog "Post exists but generation failed: Post##{post.id}", level: :warn
-        return
+        # Failed state - look up actual error and propagate it
+        actual_error = find_previous_error_for_post(post) || "Post generation previously failed (no details available)"
+        @xpost.update!(processing_step: :failed, processing_error: actual_error, post_id: post.id)
+        ilog "Post exists but generation failed: Post##{post.id} - #{actual_error}", level: :warn
+        raise StandardError, actual_error  # Raise so rescue block handles status properly
       elsif post.generation_status_manual?
         # Manual posts have user_prompt - continue to generation (don't skip)
         ilog "Manual post exists, continuing to generation: Post##{post.id}"
@@ -265,9 +265,11 @@ class ProcessJob < ApplicationJob
       )
       ilog "Generated Post##{post.id}: #{post.title.truncate(50)}"
     elsif post&.generation_status_failed?
-      @xpost.update!(processing_step: :failed, processing_error: "Post generation failed", post_id: post.id)
-      fail_processing_run!(error: StandardError.new("Post generation failed"), final_step: "generation_failed")
-      ilog "Post generation failed: Post##{post.id}", level: :error
+      # Look up actual error (just logged by PostGenerationService)
+      actual_error = find_previous_error_for_post(post) || "Post generation failed (no details available)"
+      @xpost.update!(processing_step: :failed, processing_error: actual_error, post_id: post.id)
+      ilog "Post generation failed: Post##{post.id} - #{actual_error}", level: :error
+      raise StandardError, actual_error  # Raise so rescue block handles status properly
     else
       @xpost.update!(processing_step: :not_worthy)
       ilog "Post generation returned nil (likely pre-cutoff date)"
@@ -402,8 +404,9 @@ class ProcessJob < ApplicationJob
         ilog "Post already exists (degraded): Post##{post.id}"
         return
       elsif post.generation_status_failed?
-        @xpost.update!(processing_step: :failed, processing_error: "Post generation previously failed", post_id: post.id)
-        ilog "Post exists but generation failed (degraded): Post##{post.id}", level: :warn
+        actual_error = find_previous_error_for_post(post) || "Post generation previously failed (no details available)"
+        @xpost.update!(processing_step: :failed, processing_error: actual_error, post_id: post.id)
+        ilog "Post exists but generation failed (degraded): Post##{post.id} - #{actual_error}", level: :warn
         return
       end
       # For other states (generating, reingesting, manual), continue to regeneration
@@ -421,11 +424,37 @@ class ProcessJob < ApplicationJob
       )
       ilog "Generated degraded Post##{post.id}: #{post.title.truncate(50)}"
     elsif post&.generation_status_failed?
-      @xpost.update!(processing_step: :failed, processing_error: "Post generation failed", post_id: post.id)
-      ilog "Degraded generation failed: Post##{post.id}", level: :error
+      actual_error = find_previous_error_for_post(post) || "Post generation failed (no details available)"
+      @xpost.update!(processing_step: :failed, processing_error: actual_error, post_id: post.id)
+      ilog "Degraded generation failed: Post##{post.id} - #{actual_error}", level: :error
     else
       @xpost.update!(processing_step: :not_worthy)
       ilog "Degraded generation returned nil"
     end
+  end
+
+  # Look up actual error message from IngestLog for a failed post
+  # This provides useful context instead of "Post generation previously failed"
+  def find_previous_error_for_post(post)
+    return nil unless @xpost
+
+    # First check IngestLog for errors related to this XPost
+    error_log = IngestLog.where(x_post_id: @xpost.id, level: "error")
+                         .order(created_at: :desc)
+                         .first
+
+    if error_log&.message.present?
+      # Extract the useful part of the error message
+      return error_log.message.truncate(500)
+    end
+
+    # Fallback: check previous ProcessingRuns for this XPost
+    prev_run = ProcessingRun.where(x_post_id: @xpost.id)
+                            .where.not(error_message: nil)
+                            .where.not(error_message: "Post generation previously failed")
+                            .order(created_at: :desc)
+                            .first
+
+    prev_run&.error_message
   end
 end

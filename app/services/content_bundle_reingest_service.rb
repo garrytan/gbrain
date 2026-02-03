@@ -79,9 +79,12 @@ class ContentBundleReingestService
     @bundle.content_sources.each do |source|
       if source.source_type == "tweet"
         refresh_tweet_source!(source, refresh_stats)
-      elsif source.article?
+      elsif source.article? || source.pdf?
         refresh_article_source!(source, refresh_stats)
+      elsif source.youtube?
+        refresh_youtube_source!(source, refresh_stats)
       end
+      # uploaded_image sources are intentionally skipped (manually uploaded, nothing to refresh)
     end
 
     log "Refresh complete: #{refresh_stats[:tweets]} tweets, #{refresh_stats[:articles]} articles, #{refresh_stats[:media]} media"
@@ -166,6 +169,66 @@ class ContentBundleReingestService
     refresh_media_for_tweet!(source, fresh_data, stats)
   rescue => e
     stats[:errors] << "Tweet #{source.metadata&.dig('tweet_id')}: #{e.message}"
+  end
+
+  def refresh_youtube_source!(source, stats)
+    video_id = source.metadata&.dig("video_id") || YoutubeUrlDetector.extract_video_id(source.source_url)
+    unless video_id
+      stats[:errors] << "Source ##{source.id} has no video_id"
+      return
+    end
+
+    log ""
+    log "=" * 60
+    log "REFRESHING YOUTUBE VIDEO: #{source.source_url}"
+    log "=" * 60
+    log "  Source ID: #{source.id}"
+    log "  Video ID: #{video_id}"
+
+    source.mark_crawling!
+
+    begin
+      result = YoutubeTranscriptService.new(verbose: @verbose).fetch_transcript(video_id)
+
+      if result[:success]
+        source.update!(
+          title: result[:title] || source.title,
+          raw_content: result[:transcript],
+          word_count: result[:transcript]&.split(/\s+/)&.count,
+          crawl_status: :crawl_complete,
+          last_fetched_at: Time.current,
+          metadata: source.metadata.merge(
+            "channel" => result[:channel],
+            "duration_seconds" => result[:duration],
+            "transcript_source" => result[:source],
+            "refreshed_at" => Time.current.iso8601
+          )
+        )
+
+        stats[:articles] += 1
+        log "  Transcript refreshed: #{result[:transcript]&.length || 0} chars"
+
+        # Trigger summarization if needed
+        if source.needs_summary?
+          log "  Triggering summarization..."
+          ContentSummarizer.new(source, verbose: @verbose).summarize!
+        end
+
+        # Re-process thumbnail
+        ContentMediaProcessor.process(source, verbose: @verbose)
+      else
+        source.update!(
+          crawl_status: :crawl_error,
+          last_error: result[:error]
+        )
+        stats[:errors] << "YouTube #{video_id}: #{result[:error]}"
+        log "  ERROR: #{result[:error]}"
+      end
+    rescue => e
+      source.mark_crawl_error!(e.message)
+      stats[:errors] << "YouTube #{video_id}: #{e.message}"
+      log "  ERROR: #{e.message}"
+    end
   end
 
   def refresh_article_source!(source, stats)
