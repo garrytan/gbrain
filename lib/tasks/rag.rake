@@ -304,6 +304,9 @@ namespace :rag do
 
   desc "NUCLEAR: Delete all chunks and rebuild from scratch"
   task nuke: :environment do
+    # IMPORTANT: This task ONLY deletes ContentChunks.
+    # DO NOT delete ContentSources, ContentMedia, or any other records.
+    # RAG is just an index - we're rebuilding the index, not the source data.
     include GracefulShutdown
 
     puts "=== NUCLEAR RAG REBUILD ==="
@@ -318,25 +321,6 @@ namespace :rag do
     ContentChunk.delete_all
     ContentSource.update_all(last_embedded_at: nil, content_hash: nil)
     puts "  Done. Chunks: #{ContentChunk.count}"
-
-    # Step 1b: Clean up orphaned blog_post ContentSources (post was deleted but source remains)
-    puts ""
-    puts "Step 1b: Cleaning up orphaned blog_post sources..."
-    post_ids = Post.pluck(:id).map(&:to_s)
-    if post_ids.any?
-      # Find blog_post sources where post_id in metadata doesn't match any existing post
-      orphaned = ContentSource.where(source_type: :blog_post)
-                              .where.not("metadata->>'post_id' IN (?)", post_ids)
-      orphaned_count = orphaned.count
-      if orphaned_count > 0
-        orphaned.destroy_all
-        puts "  Removed #{orphaned_count} orphaned blog_post sources"
-      else
-        puts "  No orphaned sources found"
-      end
-    else
-      puts "  No published posts - skipping orphan check"
-    end
 
     # Step 2: Rebuild blog posts
     puts ""
