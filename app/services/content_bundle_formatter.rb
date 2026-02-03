@@ -6,18 +6,19 @@ class ContentBundleFormatter
   end
 
   # Format the bundle as structured JSON for AI consumption
+  # NOTE: Linked articles are NOT included here - they're handled separately
+  # by PostPromptBuilder.format_linked_articles_json with better metadata
+  # (author, publication_type, verbatim tags, etc.)
   def format
     # Group items by role
     root_items = bundle.content_bundle_items.where(role: :root)
     quoted_items = bundle.content_bundle_items.where(role: :quoted)
     thread_items = bundle.content_bundle_items.where(role: [:thread_item, :thread_context])
-    linked_items = bundle.content_bundle_items.where(role: :linked_article)
 
     result = {
       root_tweets: [],
       quoted_content: [],
-      thread_items: [],
-      linked_articles: []
+      thread_items: []
     }
 
     # 1. Format root tweet(s)
@@ -36,10 +37,7 @@ class ContentBundleFormatter
       result[:thread_items] = standalone_thread.map { |item| format_tweet_json(item.content_source) }
     end
 
-    # 4. Format linked articles
-    if linked_items.any?
-      result[:linked_articles] = format_articles_json(linked_items)
-    end
+    # NOTE: linked_articles excluded - PostPromptBuilder handles them with richer metadata
 
     JSON.pretty_generate(result)
   end

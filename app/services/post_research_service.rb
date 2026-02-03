@@ -591,19 +591,23 @@ class PostResearchService
       data[:article_title] = source.title || source.source_url
     end
 
-    # Visual description for photos (full - no truncation)
+    # Token budget limits
+    max_visual_desc = 300
+    max_transcript = 500
+
+    # Visual description for photos (truncated to limit token usage)
     if media.photo? && media.visual_description.present?
-      data[:visual_description] = media.visual_description
+      data[:visual_description] = media.visual_description.truncate(max_visual_desc)
     end
 
-    # Transcript for videos (full - no truncation)
+    # Transcript for videos (truncated to limit token usage)
     if media.video? && media.extracted_text.present?
-      data[:transcript] = media.extracted_text
+      data[:transcript] = media.extracted_text.truncate(max_transcript)
     end
 
-    # OCR text for images with text (full - no truncation)
+    # OCR text for images with text (truncated)
     if media.photo? && media.extracted_text.present?
-      data[:ocr_text] = media.extracted_text
+      data[:ocr_text] = media.extracted_text.truncate(max_visual_desc)
     end
 
     data.compact

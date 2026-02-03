@@ -485,6 +485,9 @@ class PostPromptBuilder
   # - Include BOTH summary (with verbatim tags) AND raw_content when available
   # - If budget enforcement excludes a source's raw_content, only include summary
   # - This gives the LLM maximum context while staying under limits
+  #
+  # NOTE: Linked articles are NOT in ContentBundleFormatter.format (Source Content)
+  # so there's no duplication concern here
   def format_linked_articles_json
     articles = []
     article_id = 1
@@ -783,19 +786,19 @@ class PostPromptBuilder
       data[:photo_credit] = meta["photo_credit"] if meta["photo_credit"].present?
     end
 
-    # Visual description for photos and charts (no truncation - let AI see full description)
+    # Visual description for photos and charts (truncated to limit token usage)
     if (media.photo? || media.pdf_chart?) && media.visual_description.present?
-      data[:visual_description] = media.visual_description
+      data[:visual_description] = media.visual_description.truncate(MAX_VISUAL_DESC_LENGTH)
     end
 
-    # Transcript for videos (full transcript - AI needs context for captions)
+    # Transcript for videos (truncated to limit token usage)
     if media.video? && media.extracted_text.present?
-      data[:transcript] = media.extracted_text
+      data[:transcript] = media.extracted_text.truncate(MAX_TRANSCRIPT_LENGTH)
     end
 
-    # OCR/extracted text for images and charts
+    # OCR/extracted text for images and charts (truncated)
     if (media.photo? || media.pdf_chart?) && media.extracted_text.present?
-      data[:ocr_text] = media.extracted_text
+      data[:ocr_text] = media.extracted_text.truncate(MAX_VISUAL_DESC_LENGTH)
     end
 
     data.compact
@@ -886,8 +889,14 @@ class PostPromptBuilder
     nil
   end
 
+  # Token budget limits for media
+  MAX_PDF_CHARTS = 20  # PDFs can have hundreds of charts - limit to most relevant
+  MAX_VISUAL_DESC_LENGTH = 300  # Truncate visual descriptions
+  MAX_TRANSCRIPT_LENGTH = 500  # Truncate video transcripts
+
   def collect_all_bundle_media
     media = []
+    pdf_charts = []
 
     all_bundles.each do |bundle|
       bundle.content_sources.each do |source|
@@ -901,9 +910,9 @@ class PostPromptBuilder
           media << m
         end
 
-        # PDF charts/graphs
+        # PDF charts/graphs - collect separately to limit
         source.content_media.pdf_charts.each do |m|
-          media << m
+          pdf_charts << m
         end
 
         # Media from linked articles
@@ -914,13 +923,21 @@ class PostPromptBuilder
           article.content_media.videos.each do |m|
             media << m
           end
-          # PDF charts from linked PDFs
+          # PDF charts from linked PDFs - collect separately to limit
           article.content_media.pdf_charts.each do |m|
-            media << m
+            pdf_charts << m
           end
         end
       end
     end
+
+    # Limit PDF charts to avoid token explosion (PDFs can have 100+ charts)
+    if pdf_charts.length > MAX_PDF_CHARTS
+      Rails.logger.info "[PostPromptBuilder] Limiting PDF charts from #{pdf_charts.length} to #{MAX_PDF_CHARTS}"
+      # Take first MAX_PDF_CHARTS (usually in page order)
+      pdf_charts = pdf_charts.first(MAX_PDF_CHARTS)
+    end
+    media.concat(pdf_charts)
 
     # Deduplicate by original_url or id
     media.uniq { |m| m.original_url || m.id }

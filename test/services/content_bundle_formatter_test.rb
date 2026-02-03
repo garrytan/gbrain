@@ -214,17 +214,14 @@ class ContentBundleFormatterTest < ActiveSupport::TestCase
     assert_equal "Second in the thread", parsed["thread_items"][0]["content"]
   end
 
-  test "formats linked articles with full content" do
-    full_article_content = "This is a comprehensive article about important policy matters. " \
-      "It contains multiple paragraphs of detailed analysis that the AI needs to reference " \
-      "when generating blog posts. The content should not be truncated because the AI " \
-      "needs access to specific quotes and facts from the article."
-
+  test "does not include linked_articles in output" do
+    # Linked articles are now handled by PostPromptBuilder with richer metadata
+    # (author, publication_type, verbatim tags, etc.) to avoid duplication
     article = ContentSource.create!(
       source_url: "https://example.com/article-#{SecureRandom.hex(8)}",
       source_type: :blog_post,
       title: "Important Article",
-      raw_content: full_article_content
+      raw_content: "Article content that should not be duplicated."
     )
 
     bundle = ContentBundle.create!(
@@ -238,11 +235,7 @@ class ContentBundleFormatterTest < ActiveSupport::TestCase
     output = formatter.format
     parsed = JSON.parse(output)
 
-    assert_equal 1, parsed["linked_articles"].length
-    article_json = parsed["linked_articles"][0]
-    assert_equal "Important Article", article_json["title"]
-    assert_includes article_json["url"], "example.com/article"
-    # CRITICAL: Full content should be included, not truncated
-    assert_equal full_article_content, article_json["content"]
+    # linked_articles should NOT be in the output - PostPromptBuilder handles them
+    assert_nil parsed["linked_articles"]
   end
 end

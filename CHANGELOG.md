@@ -4,6 +4,18 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.14.2.12] - 2026-02-02
+
+### Fixed
+- **PDF chart token explosion**: Limited PDF charts to 20 max (was unlimited - one PDF had 1126 charts = 200k tokens)
+- **Media description truncation**: Visual descriptions and transcripts now truncated (300/500 chars) to prevent token bloat
+- **Duplicate content in prompts**: Removed linked_articles from ContentBundleFormatter (they're handled better by PostPromptBuilder with richer metadata)
+
+### Changed
+- ContentBundleFormatter no longer includes `linked_articles` in output - PostPromptBuilder handles them with author, publication_type, and verbatim tags
+
+---
+
 ## [0.14.2.11] - 2026-02-02
 
 ### Fixed
