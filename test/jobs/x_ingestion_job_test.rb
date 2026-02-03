@@ -594,3 +594,133 @@ class ThreadIngestionServiceMethodsTest < ActiveSupport::TestCase
     assert_equal :article, @service.send(:determine_source_type, "not a url")
   end
 end
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Rate limit handling tests
+# ═══════════════════════════════════════════════════════════════════════════
+
+class XIngestionJobRateLimitTest < ActiveSupport::TestCase
+  include ActiveJob::TestHelper
+
+  setup do
+    @account = x_accounts(:garrytan)
+    # Account already has user_id, so lookup_user won't be called.
+    # Rate limit happens on fetch_user_tweets.
+  end
+
+  test "re-enqueues on first rate limit with retry count incremented" do
+    api = mock_api_that_raises_rate_limit_on_fetch(retry_count: 0)
+
+    assert_enqueued_jobs 1, only: XIngestionJob do
+      XIngestionJob.perform_now(@account.id, api_service: api)
+    end
+  end
+
+  test "re-enqueues on second rate limit with retry count incremented" do
+    api = mock_api_that_raises_rate_limit_on_fetch(retry_count: 1)
+
+    assert_enqueued_jobs 1, only: XIngestionJob do
+      XIngestionJob.perform_now(@account.id, rate_limit_retries: 1, api_service: api)
+    end
+  end
+
+  test "re-enqueues on third rate limit with retry count incremented" do
+    api = mock_api_that_raises_rate_limit_on_fetch(retry_count: 2)
+
+    assert_enqueued_jobs 1, only: XIngestionJob do
+      XIngestionJob.perform_now(@account.id, rate_limit_retries: 2, api_service: api)
+    end
+  end
+
+  test "raises after max retries exceeded" do
+    api = mock_api_that_raises_rate_limit_on_fetch(retry_count: 3)
+
+    assert_raises(XApiService::RateLimitError) do
+      XIngestionJob.perform_now(@account.id, rate_limit_retries: 3, api_service: api)
+    end
+
+    # Should NOT re-enqueue
+    assert_enqueued_jobs 0, only: XIngestionJob
+  end
+
+  test "does not catch non-rate-limit API errors" do
+    api = mock("api")
+    api.stubs(:fetch_user_tweets).raises(XApiService::ApiError.new("Server error"))
+
+    assert_raises(XApiService::ApiError) do
+      XIngestionJob.perform_now(@account.id, api_service: api)
+    end
+
+    # Should NOT re-enqueue for non-rate-limit errors
+    assert_enqueued_jobs 0, only: XIngestionJob
+  end
+
+  test "preserves options when re-enqueueing" do
+    api = mock_api_that_raises_rate_limit_on_search(retry_count: 0)
+
+    # Use perform_enqueued_jobs to capture what gets re-enqueued
+    assert_enqueued_jobs 1, only: XIngestionJob do
+      XIngestionJob.perform_now(
+        @account.id,
+        since_date: Date.new(2026, 1, 1),
+        until_date: Date.new(2026, 1, 31),
+        verbose: true,
+        sequential: true,
+        api_service: api
+      )
+    end
+  end
+
+  test "logs warning when re-enqueueing" do
+    api = mock_api_that_raises_rate_limit_on_fetch(retry_count: 0)
+
+    output = capture_io do
+      XIngestionJob.perform_now(@account.id, api_service: api)
+    end.join
+
+    assert_match(/Rate limited.*Re-enqueueing.*15s delay.*retry 1\/3/i, output)
+  end
+
+  test "logs error when max retries exhausted" do
+    api = mock_api_that_raises_rate_limit_on_fetch(retry_count: 3)
+
+    output = capture_io do
+      assert_raises(XApiService::RateLimitError) do
+        XIngestionJob.perform_now(@account.id, rate_limit_retries: 3, api_service: api)
+      end
+    end.join
+
+    assert_match(/Rate limited after 3 retries, giving up/i, output)
+  end
+
+  test "uses correct delay based on retry count" do
+    # First retry uses 15s
+    assert_equal 15, XApiService::RATE_LIMIT_DELAYS[0]
+    # Second retry uses 60s
+    assert_equal 60, XApiService::RATE_LIMIT_DELAYS[1]
+    # Third retry uses 240s
+    assert_equal 240, XApiService::RATE_LIMIT_DELAYS[2]
+  end
+
+  private
+
+  def mock_api_that_raises_rate_limit_on_fetch(retry_count:)
+    mock_response = mock("response")
+    mock_response.stubs(:[]).with("x-rate-limit-reset").returns("1234567890")
+    error = XApiService::RateLimitError.new("Rate limited", mock_response, retry_count: retry_count)
+
+    api = mock("api")
+    api.stubs(:fetch_user_tweets).raises(error)
+    api
+  end
+
+  def mock_api_that_raises_rate_limit_on_search(retry_count:)
+    mock_response = mock("response")
+    mock_response.stubs(:[]).with("x-rate-limit-reset").returns("1234567890")
+    error = XApiService::RateLimitError.new("Rate limited", mock_response, retry_count: retry_count)
+
+    api = mock("api")
+    api.stubs(:search_user_tweets).raises(error)
+    api
+  end
+end

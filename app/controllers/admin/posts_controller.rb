@@ -516,7 +516,7 @@ class Admin::PostsController < Admin::BaseController
   def post_params
     params.require(:post).permit(
       :title, :subtitle, :content, :visibility, :status,
-      :featured_image, :image_caption, :display_date, :published_at,
+      :featured_image, :image_caption, :featured_image_source_url, :display_date, :published_at,
       channel_ids: [],
       structured_content: [:tldr, :body, call_to_action: [:type, :text, :url, :deadline]]
     )

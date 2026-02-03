@@ -4,6 +4,10 @@ require "json"
 class XApiService
   BASE_URL = "https://api.twitter.com/2".freeze
 
+  # Rate limit retry delays (seconds): 15s, 60s, 4min
+  RATE_LIMIT_DELAYS = [15, 60, 240].freeze
+  MAX_RATE_LIMIT_RETRIES = 3
+
   TWEET_FIELDS = %w[
     author_id
     conversation_id
@@ -52,10 +56,22 @@ class XApiService
     end
   end
 
-  def initialize(logger: nil)
+  # Specific error for rate limits - allows caller to handle retry logic
+  class RateLimitError < ApiError
+    attr_reader :retry_delay, :reset_time
+
+    def initialize(message, response, retry_count: 0)
+      super(message, response)
+      @reset_time = response["x-rate-limit-reset"]
+      @retry_delay = RATE_LIMIT_DELAYS[retry_count] || RATE_LIMIT_DELAYS.last
+    end
+  end
+
+  def initialize(logger: nil, rate_limit_retry_count: 0)
     @bearer_token = Rails.application.credentials.dig(:x, :bearer_token)
     raise "X API bearer token not configured" if @bearer_token.blank?
     @logger = logger  # Optional callback for external logging
+    @rate_limit_retry_count = rate_limit_retry_count
   end
 
   def log(msg)
@@ -337,9 +353,8 @@ class XApiService
     when Net::HTTPSuccess
       JSON.parse(response.body)
     when Net::HTTPTooManyRequests
-      # Rate limited - raise with retry info
-      reset_time = response["x-rate-limit-reset"]
-      raise ApiError.new("Rate limited. Reset at: #{reset_time}", response)
+      # Rate limited - raise specific error so caller can handle retry
+      raise RateLimitError.new("Rate limited", response, retry_count: @rate_limit_retry_count)
     else
       error_body = begin
         JSON.parse(response.body)

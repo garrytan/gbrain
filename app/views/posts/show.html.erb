@@ -108,8 +108,13 @@
 
   <% if @post.hero_media.present? %>
     <%
-      # Get source URL from featured content media
-      featured_source_url = @post.featured_content_media.content_source&.source_url
+      # Use post's featured_image_source_url if set, otherwise fall back to ContentSource
+      # Skip uploaded images (upload:// URLs) since they don't have real sources
+      featured_source_url = @post.featured_image_source_url.presence
+      if featured_source_url.blank?
+        cs_url = @post.featured_content_media.content_source&.source_url
+        featured_source_url = cs_url unless cs_url&.start_with?("upload://")
+      end
       featured_source_domain = begin
         URI.parse(featured_source_url).host&.sub(/^www\./, "") if featured_source_url
       rescue

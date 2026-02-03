@@ -11,15 +11,17 @@ class XIngestionJob < ApplicationJob
   #   verbose        - Optional: enable verbose logging
   #   sequential     - Optional: run ProcessJob.perform_now instead of perform_later
   #   api_service    - Optional: inject API service for testing
+  #   rate_limit_retries - Internal: tracks retry count for rate limit backoff
   #
   # Backwards compatible: old callers using (id, verbose:, sequential:, api_service:) still work
   def perform(x_account_id, since_date: nil, until_date: nil, skip_fetch: false,
-              verbose: false, sequential: false, api_service: nil)
+              verbose: false, sequential: false, api_service: nil, rate_limit_retries: 0)
     @verbose = verbose
     @sequential = sequential
     @since_date = since_date
     @until_date = until_date || Date.current
     @skip_fetch = skip_fetch
+    @rate_limit_retries = rate_limit_retries
     setup_file_logging
 
     x_account = XAccount.find(x_account_id)
@@ -39,7 +41,7 @@ class XIngestionJob < ApplicationJob
       log "  Skip fetch: #{@skip_fetch}"
     end
 
-    service = api_service || XApiService.new
+    service = api_service || XApiService.new(rate_limit_retry_count: @rate_limit_retries)
 
     # Ensure we have the user_id (unless skip_fetch)
     if x_account.user_id.blank? && !@skip_fetch
@@ -112,6 +114,11 @@ class XIngestionJob < ApplicationJob
     log "Completed sync for @#{x_account.username}"
     complete_processing_run!(final_step: "complete: #{tweets.count} fetched, #{ingestion_tweets.count} to ingest")
 
+  rescue XApiService::RateLimitError => e
+    handle_rate_limit(x_account_id, e,
+      since_date: since_date, until_date: until_date, skip_fetch: skip_fetch,
+      verbose: verbose, sequential: sequential)
+
   rescue XApiService::ApiError => e
     # Transient API error - don't report to Sentry (re-raise lets retry_on handle it;
     # Sentry auto-captures after retries exhausted)
@@ -129,6 +136,31 @@ class XIngestionJob < ApplicationJob
   end
 
   private
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # Rate limit handling - re-enqueue with exponential backoff
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  def handle_rate_limit(x_account_id, error, **options)
+    if @rate_limit_retries >= XApiService::MAX_RATE_LIMIT_RETRIES
+      log_error "Rate limited after #{XApiService::MAX_RATE_LIMIT_RETRIES} retries, giving up"
+      fail_processing_run!(error: error, final_step: "rate_limit_exhausted")
+      raise error
+    end
+
+    delay = error.retry_delay
+    next_retry = @rate_limit_retries + 1
+    log_warn "Rate limited. Re-enqueueing with #{delay}s delay (retry #{next_retry}/#{XApiService::MAX_RATE_LIMIT_RETRIES})"
+
+    # Re-enqueue with incremented retry count
+    self.class.set(wait: delay.seconds).perform_later(
+      x_account_id,
+      rate_limit_retries: next_retry,
+      **options
+    )
+
+    complete_processing_run!(final_step: "rate_limited_requeued")
+  end
 
   # ═══════════════════════════════════════════════════════════════════════════
   # Sequential mode - runs ProcessJob inline with verbose logging

@@ -293,3 +293,136 @@ class XApiServiceTest < ActiveSupport::TestCase
     assert_equal "ref_author", ref_tweet["author"]["username"]
   end
 end
+
+# ─────────────────────────────────────────────────────────
+# RateLimitError tests
+# ─────────────────────────────────────────────────────────
+
+class XApiServiceRateLimitTest < ActiveSupport::TestCase
+  def setup
+    @service = XApiService.new
+  end
+
+  # Helper to create a mock response that will match case statements
+  class FakeHTTPTooManyRequests < Net::HTTPTooManyRequests
+    attr_accessor :reset_time
+
+    def initialize(reset_time = "1234567890")
+      @reset_time = reset_time
+    end
+
+    def [](key)
+      @reset_time if key == "x-rate-limit-reset"
+    end
+  end
+
+  class FakeHTTPSuccess < Net::HTTPOK
+    attr_accessor :body_content
+
+    def initialize(body = '{"data": "success"}')
+      @body_content = body
+    end
+
+    def body
+      @body_content
+    end
+  end
+
+  class FakeHTTPServerError < Net::HTTPInternalServerError
+    def initialize
+    end
+
+    def code
+      "500"
+    end
+
+    def body
+      '{"error": "server error"}'
+    end
+  end
+
+  test "raises RateLimitError on 429 response" do
+    fake_response = FakeHTTPTooManyRequests.new("1234567890")
+    stub_http_to_return(fake_response)
+
+    error = assert_raises(XApiService::RateLimitError) do
+      @service.send(:make_request, URI("https://api.twitter.com/2/test"))
+    end
+
+    assert_equal "Rate limited", error.message
+    assert_equal 15, error.retry_delay  # First retry = 15s
+    assert_equal "1234567890", error.reset_time
+  end
+
+  test "RateLimitError includes correct delay based on retry count" do
+    fake_response = FakeHTTPTooManyRequests.new("1234567890")
+    stub_http_to_return(fake_response)
+
+    # Simulate retry count 1 (second attempt) by creating service with retry_count
+    service = XApiService.new(rate_limit_retry_count: 1)
+
+    error = assert_raises(XApiService::RateLimitError) do
+      service.send(:make_request, URI("https://api.twitter.com/2/test"))
+    end
+
+    assert_equal 60, error.retry_delay  # Second retry = 60s
+  end
+
+  test "RateLimitError uses max delay after exhausting delays array" do
+    fake_response = FakeHTTPTooManyRequests.new("1234567890")
+    stub_http_to_return(fake_response)
+
+    # Retry count beyond array length should use last delay
+    service = XApiService.new(rate_limit_retry_count: 10)
+
+    error = assert_raises(XApiService::RateLimitError) do
+      service.send(:make_request, URI("https://api.twitter.com/2/test"))
+    end
+
+    assert_equal 240, error.retry_delay  # Last delay = 240s
+  end
+
+  test "does not raise RateLimitError on success" do
+    fake_response = FakeHTTPSuccess.new('{"data": "success"}')
+    stub_http_to_return(fake_response)
+
+    result = @service.send(:make_request, URI("https://api.twitter.com/2/test"))
+    assert_equal({ "data" => "success" }, result)
+  end
+
+  test "raises ApiError (not RateLimitError) on non-rate-limit errors" do
+    fake_response = FakeHTTPServerError.new
+    stub_http_to_return(fake_response)
+
+    error = assert_raises(XApiService::ApiError) do
+      @service.send(:make_request, URI("https://api.twitter.com/2/test"))
+    end
+
+    assert_match(/500/, error.message)
+    assert_not_kind_of XApiService::RateLimitError, error
+  end
+
+  test "RateLimitError is a subclass of ApiError" do
+    assert XApiService::RateLimitError < XApiService::ApiError
+  end
+
+  test "RATE_LIMIT_DELAYS constant is defined" do
+    assert_equal [15, 60, 240], XApiService::RATE_LIMIT_DELAYS
+  end
+
+  test "MAX_RATE_LIMIT_RETRIES constant is defined" do
+    assert_equal 3, XApiService::MAX_RATE_LIMIT_RETRIES
+  end
+
+  private
+
+  def stub_http_to_return(response)
+    mock_http = mock("http")
+    mock_http.stubs(:use_ssl=)
+    mock_http.stubs(:open_timeout=)
+    mock_http.stubs(:read_timeout=)
+    mock_http.stubs(:request).returns(response)
+    Net::HTTP.stubs(:new).returns(mock_http)
+    mock_http
+  end
+end

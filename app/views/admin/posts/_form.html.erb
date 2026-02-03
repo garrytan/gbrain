@@ -237,6 +237,12 @@
       <%= form.text_area :image_caption, rows: 2, placeholder: "Caption that appears next to the featured image. Include photo credit.", class: "form-input" %>
     </div>
 
+    <div style="margin-bottom: 16px;">
+      <%= form.label :featured_image_source_url, "Featured Image Source URL", class: "form-label" %>
+      <%= form.text_field :featured_image_source_url, placeholder: "https://... (leave blank to hide source attribution)", class: "form-input" %>
+      <p class="form-hint">URL linked under "Source:" below the featured image. Leave blank to hide.</p>
+    </div>
+
     <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px;">
       <div>
         <%= form.label :status, class: "form-label" %>

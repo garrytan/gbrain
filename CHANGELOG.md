@@ -4,6 +4,20 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.14.2.14] - 2026-02-02
+
+### Added
+- **X API rate limit handling**: Staggered job scheduling + exponential backoff retry
+  - XSyncAllJob now staggers account syncs by 10 seconds to avoid rate limits
+  - XIngestionJob re-enqueues with backoff (15s → 60s → 240s) on rate limit, max 3 retries
+  - New `XApiService::RateLimitError` for clean error handling
+- **Featured image source URL editing**: Admins can now set/clear the source attribution
+  - New `featured_image_source_url` field on Post model
+  - Editable in admin edit post form
+  - Uploaded images no longer show UUID as source (upload:// URLs skipped)
+
+---
+
 ## [0.14.2.13] - 2026-02-02
 
 ### Added
