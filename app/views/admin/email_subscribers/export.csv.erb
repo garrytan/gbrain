@@ -1,0 +1,4 @@
+email,source_url,utm_source,utm_medium,utm_campaign,signed_up_at
+<% @email_subscribers.each do |subscriber| -%>
+<%= subscriber.email %>,<%= subscriber.source_url %>,<%= subscriber.utm_params["utm_source"] %>,<%= subscriber.utm_params["utm_medium"] %>,<%= subscriber.utm_params["utm_campaign"] %>,<%= subscriber.created_at.iso8601 %>
+<% end -%>

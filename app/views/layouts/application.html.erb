@@ -114,7 +114,7 @@
               <%= link_to "Privacy", privacy_path, class: "text-water-light hover:text-white transition-colors" %>
             </div>
           </div>
-          <div class="mt-8 pt-8 border-t border-earth text-sm text-hills">
+          <div class="mt-8 text-sm text-hills">
             <p class="mb-2">Paid for by Garry's List, a 501(c)(4) non-profit organization.</p>
             <p>&copy; <%= Time.current.year %> Garry's List. All rights reserved.</p>
             <% if Rails.env.development? && cookies[:invited] == "true" %>

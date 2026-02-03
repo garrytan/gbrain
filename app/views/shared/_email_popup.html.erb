@@ -1,0 +1,53 @@
+<%# Only show to users who aren't logged in %>
+<% unless current_user %>
+<div data-controller="email-popup" data-email-popup-authenticated-value="<%= current_user.present? %>">
+  <div id="email-popup-container">
+    <div id="email-popup"
+         data-email-popup-target="popup"
+         class="fixed bottom-0 left-0 right-0 z-50 transform translate-y-full opacity-0 transition-all duration-300 ease-out">
+      <%# Solid background %>
+      <div class="absolute inset-0 bg-fog"></div>
+
+      <%# Close button - top right on mobile, vertically centered on desktop %>
+      <button type="button"
+              data-action="email-popup#dismiss"
+              class="absolute right-3 top-3 lg:top-1/2 lg:-translate-y-1/2 text-hills hover:text-earth-dark transition-colors z-10"
+              aria-label="Close">
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+        </svg>
+      </button>
+
+      <%# Content matching nav container %>
+      <div class="relative py-4 lg:py-5">
+        <div class="max-w-6xl mx-auto px-4 sm:px-6">
+          <div id="email-popup-content">
+            <%= form_with url: subscribe_path, method: :post, data: { turbo_stream: true }, class: "w-full flex flex-col lg:flex-row items-start lg:items-center lg:justify-between gap-3 lg:gap-4" do |f| %>
+              <%= hidden_field_tag :source_url, request.original_url %>
+
+              <%# Text %>
+              <div class="flex-shrink-0">
+                <p class="text-earth-dark text-base leading-snug"><span class="font-semibold">Welcome to Garry's List.</span> We explain the world from a builder's lens. </p>
+                <p class="text-sm text-hills leading-snug mt-1">If you liked this, join the list. We'll email you weekly. Just the good stuff.</p>
+              </div>
+
+              <%# Input and button - ml-auto pushes to right on desktop %>
+              <div class="flex gap-2 w-full lg:w-auto lg:flex-shrink-0 lg:ml-auto items-center">
+                <input type="email"
+                       name="email"
+                       placeholder="Enter your email"
+                       required
+                       class="flex-1 lg:w-72 lg:flex-none px-4 py-3 text-base border border-fog-dark rounded-lg focus:outline-none focus:ring-2 focus:ring-bridge/30 focus:border-bridge bg-white">
+                <button id="email-popup-submit" type="submit" class="px-6 py-3 text-base bg-bridge text-white font-semibold rounded-lg hover:bg-bridge-dark transition-colors whitespace-nowrap">
+                  Get Updates
+                </button>
+              </div>
+              <div id="email-popup-error" class="text-red-600 text-sm mt-1 lg:hidden"></div>
+            <% end %>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+<% end %>

@@ -4,6 +4,21 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.14.2.15] - 2026-02-03
+
+### Added
+- **Email subscription popup**: Scroll/time-triggered popup on post pages to capture email subscribers
+  - Triggers on 30% scroll OR 30 seconds (whichever first)
+  - Skips for authenticated users
+  - Remembers dismissal for 7 days via localStorage
+  - Tracks source URL and UTM params for analytics
+- **EmailSubscriber model**: Renamed from WaitlistEntry with new tracking fields
+  - `source_url` - captures which page the user subscribed from
+  - `utm_params` - extracts and stores UTM parameters from URL
+- **Admin subscribers view**: Updated to show source URL and UTM data with CSV export
+
+---
+
 ## [0.14.2.14] - 2026-02-02
 
 ### Added
