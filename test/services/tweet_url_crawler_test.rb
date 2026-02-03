@@ -43,24 +43,26 @@ class TweetUrlCrawlerTest < ActiveSupport::TestCase
     assert_equal :article, result
   end
 
-  test "determine_source_type returns blog_post for other URLs" do
+  test "determine_source_type returns article for other URLs" do
+    # External URLs should default to :article, not :blog_post
+    # :blog_post is reserved for our own garryslist.org posts
     result = @crawler.determine_source_type("https://example.com/article")
-    assert_equal :blog_post, result
+    assert_equal :article, result
   end
 
   test "determine_source_type handles invalid URLs" do
     result = @crawler.determine_source_type("not a valid url")
-    assert_equal :blog_post, result
+    assert_equal :article, result
   end
 
   test "determine_source_type handles empty URLs" do
     result = @crawler.determine_source_type("")
-    assert_equal :blog_post, result
+    assert_equal :article, result
   end
 
   test "determine_source_type handles nil URLs" do
     result = @crawler.determine_source_type(nil)
-    assert_equal :blog_post, result
+    assert_equal :article, result
   end
 
   # crawl_linked_url tests - existing source behavior

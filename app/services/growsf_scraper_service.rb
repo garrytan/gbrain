@@ -97,7 +97,7 @@ class GrowsfScraperService
 
           source = ContentSource.find_or_initialize_by(source_url: full_url)
           source.assign_attributes(
-            source_type: :growsf,
+            source_type: :article,
             title: article[:title],
             raw_content: article[:content],
             author: article[:author],
@@ -129,7 +129,7 @@ class GrowsfScraperService
 
       source = ContentSource.find_or_initialize_by(source_url: article[:url])
       source.assign_attributes(
-        source_type: :growsf,
+        source_type: :article,
         title: article[:title],
         raw_content: article[:content],
         author: article[:author],
@@ -143,7 +143,7 @@ class GrowsfScraperService
 
     # Refresh all existing GrowSF content
     def refresh_all
-      ContentSource.growsf.find_each do |source|
+      ContentSource.where("source_url LIKE ?", "%growsf.org%").find_each do |source|
         puts "Refreshing: #{source.title}"
         article = scrape_article(source.source_url)
 

@@ -126,24 +126,39 @@
           <span class="badge <%= status_badge %>"><%= @processing_run.status.titleize %></span>
         </div>
 
-        <div class="detail-label">XPost</div>
+        <div class="detail-label">Job Type</div>
         <div>
-          <% if @processing_run.x_post %>
-            <%= link_to "##{@processing_run.x_post_id}", admin_x_post_path(@processing_run.x_post), class: "link" %>
-            <span class="text-light ml-2"><%= truncate(@processing_run.x_post.text, length: 50) %></span>
-          <% else %>
-            <span class="text-light">-</span>
-          <% end %>
+          <span class="badge <%= @processing_run.job_type == 'PostReingestJob' ? 'badge-purple' : 'badge-info' %>">
+            <%= @processing_run.job_type %>
+          </span>
         </div>
 
-        <div class="detail-label">Bundle</div>
-        <div>
-          <% if @processing_run.content_bundle %>
+        <% if @processing_run.post %>
+          <div class="detail-label">Post</div>
+          <div>
+            <%= link_to "##{@processing_run.post_id}", admin_post_path(@processing_run.post), class: "link" %>
+            <span class="text-light ml-2"><%= truncate(@processing_run.post.title, length: 50) %></span>
+            <% if @processing_run.post.status %>
+              <span class="badge badge-info ml-2"><%= @processing_run.post.status %></span>
+            <% end %>
+          </div>
+        <% end %>
+
+        <% if @processing_run.x_post %>
+          <div class="detail-label">XPost</div>
+          <div>
+            <%= link_to "##{@processing_run.x_post_id}", admin_x_post_path(@processing_run.x_post), class: "link" %>
+            <span class="text-light ml-2"><%= truncate(@processing_run.x_post.text, length: 50) %></span>
+          </div>
+        <% end %>
+
+        <% if @processing_run.content_bundle %>
+          <div class="detail-label">Bundle</div>
+          <div>
             <%= link_to "##{@processing_run.content_bundle_id}", admin_content_bundle_path(@processing_run.content_bundle), class: "link" %>
-          <% else %>
-            <span class="text-light">-</span>
-          <% end %>
-        </div>
+            <span class="text-light ml-2">(<%= @processing_run.content_bundle.content_sources.count %> sources)</span>
+          </div>
+        <% end %>
 
         <div class="detail-label">Final Step</div>
         <div><%= @processing_run.final_step&.titleize || "-" %></div>
@@ -178,6 +193,106 @@
       </div>
     </div>
   </div>
+
+  <%# Phase Timing (for PostReingestJob) %>
+  <% if @processing_run.phase_1_started_at || @processing_run.phase_2_started_at %>
+    <div class="card">
+      <div class="card-header">Phase Timing</div>
+      <div class="card-body">
+        <div class="detail-grid">
+          <% if @processing_run.phase_1_started_at %>
+            <div class="detail-label">Phase 1 (Research)</div>
+            <div>
+              <%= @processing_run.phase_1_started_at&.strftime("%H:%M:%S") %>
+              <% if @processing_run.phase_1_completed_at %>
+                → <%= @processing_run.phase_1_completed_at.strftime("%H:%M:%S") %>
+                <span class="text-light ml-2">(<%= @processing_run.phase_1_duration %>s)</span>
+              <% else %>
+                <span class="badge badge-info ml-2">In Progress</span>
+              <% end %>
+            </div>
+          <% end %>
+          <% if @processing_run.phase_2_started_at %>
+            <div class="detail-label">Phase 2 (Generation)</div>
+            <div>
+              <%= @processing_run.phase_2_started_at&.strftime("%H:%M:%S") %>
+              <% if @processing_run.phase_2_completed_at %>
+                → <%= @processing_run.phase_2_completed_at.strftime("%H:%M:%S") %>
+                <span class="text-light ml-2">(<%= @processing_run.phase_2_duration %>s)</span>
+              <% else %>
+                <span class="badge badge-info ml-2">In Progress</span>
+              <% end %>
+            </div>
+          <% end %>
+        </div>
+      </div>
+    </div>
+  <% end %>
+
+  <%# Real-time Telemetry (tool calls) %>
+  <% if @processing_run.current_step_detail.present? && @processing_run.current_step_detail.any? %>
+    <div class="card">
+      <div class="card-header">Real-time Telemetry</div>
+      <div class="card-body">
+        <div class="detail-grid">
+          <% @processing_run.current_step_detail.each do |key, value| %>
+            <div class="detail-label"><%= key.titleize %></div>
+            <div><%= value %></div>
+          <% end %>
+        </div>
+      </div>
+    </div>
+  <% end %>
+
+  <%# Research Prompt/Response (for PostReingestJob) %>
+  <% if @processing_run.research_prompt.present? || @processing_run.research_response.present? %>
+    <div class="card">
+      <div class="card-header">Phase 1: Research</div>
+      <div class="card-body">
+        <% if @processing_run.research_prompt.present? %>
+          <details class="mb-4">
+            <summary class="cursor-pointer text-sm font-medium text-bridge hover:text-bridge-dark">
+              Research Prompt (<%= number_with_delimiter(@processing_run.research_prompt.length) %> chars)
+            </summary>
+            <pre class="mt-2 p-3 bg-gray-50 rounded text-xs overflow-x-auto whitespace-pre-wrap"><%= @processing_run.research_prompt %></pre>
+          </details>
+        <% end %>
+        <% if @processing_run.research_response.present? %>
+          <details>
+            <summary class="cursor-pointer text-sm font-medium text-bridge hover:text-bridge-dark">
+              Research Response (<%= number_with_delimiter(@processing_run.research_response.length) %> chars)
+            </summary>
+            <pre class="mt-2 p-3 bg-gray-50 rounded text-xs overflow-x-auto whitespace-pre-wrap"><%= @processing_run.research_response %></pre>
+          </details>
+        <% end %>
+      </div>
+    </div>
+  <% end %>
+
+  <%# Generation Prompt/Response (for PostReingestJob) %>
+  <% if @processing_run.generation_prompt.present? || @processing_run.generation_response.present? %>
+    <div class="card">
+      <div class="card-header">Phase 2: Generation</div>
+      <div class="card-body">
+        <% if @processing_run.generation_prompt.present? %>
+          <details class="mb-4">
+            <summary class="cursor-pointer text-sm font-medium text-bridge hover:text-bridge-dark">
+              Generation Prompt (<%= number_with_delimiter(@processing_run.generation_prompt.length) %> chars)
+            </summary>
+            <pre class="mt-2 p-3 bg-gray-50 rounded text-xs overflow-x-auto whitespace-pre-wrap"><%= @processing_run.generation_prompt %></pre>
+          </details>
+        <% end %>
+        <% if @processing_run.generation_response.present? %>
+          <details>
+            <summary class="cursor-pointer text-sm font-medium text-bridge hover:text-bridge-dark">
+              Generation Response (<%= number_with_delimiter(@processing_run.generation_response.length) %> chars)
+            </summary>
+            <pre class="mt-2 p-3 bg-gray-50 rounded text-xs overflow-x-auto whitespace-pre-wrap"><%= @processing_run.generation_response %></pre>
+          </details>
+        <% end %>
+      </div>
+    </div>
+  <% end %>
 
   <%# Error Details (if failed) %>
   <% if @processing_run.error_message.present? %>

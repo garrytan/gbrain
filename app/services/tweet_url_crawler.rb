@@ -94,6 +94,8 @@ class TweetUrlCrawler
   end
 
   # Determine content source type from URL
+  # All external crawled content should be :article (not :blog_post)
+  # :blog_post is reserved for our own garryslist.org posts synced via BlogPostRagService
   def determine_source_type(url)
     uri = URI.parse(url)
     host = uri.host.to_s.downcase
@@ -104,10 +106,10 @@ class TweetUrlCrawler
           host.include?("sfchronicle.com") || host.include?("missionlocal.org")
       :article
     else
-      :blog_post
+      :article  # External URLs default to article, not blog_post
     end
   rescue URI::InvalidURIError
-    :blog_post
+    :article
   end
 
   private
