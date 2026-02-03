@@ -4,6 +4,20 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.14.2.11] - 2026-02-02
+
+### Fixed
+- **Token budget enforcement**: Lowered soft limit from 160k to 140k tokens to account for tool definitions (~20k tokens)
+- **Bad summary detection**: ContentSource now has `has_valid_summary?` method that rejects error message summaries
+- **ContentSummarizer error handling**: No longer saves error messages as summaries when chunk summarization fails
+- **Two-phase budget enforcement**: Phase 1 removes sources with valid summaries, Phase 2 removes all sources if still over limit
+
+### Added
+- **Hard API limit check**: TokenBudgetEnforcement now raises `TokenBudgetExceededError` if prompt exceeds 190k tokens after all enforcement attempts
+- **Token budget logging**: PostPromptBuilder logs initial/final token counts to ProcessingRun's `current_step_detail`
+
+---
+
 ## [0.14.2.10] - 2026-02-02
 
 ### Fixed

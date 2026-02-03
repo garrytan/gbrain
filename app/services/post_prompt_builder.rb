@@ -3,12 +3,13 @@ class PostPromptBuilder
 
   TWEET_TRUNCATION_THRESHOLD = 280 # Twitter embeds truncate around this length
 
-  def initialize(bundle, research: nil, outline: nil, user_prompt: nil, associated_bundles: [])
+  def initialize(bundle, research: nil, outline: nil, user_prompt: nil, associated_bundles: [], processing_run: nil)
     @bundle = bundle
     @research = research || {}
     @outline = outline
     @user_prompt = user_prompt
     @associated_bundles = associated_bundles || []
+    @processing_run = processing_run
     @source_stats = nil
     @excluded_raw_content_ids = Set.new  # Sources whose raw_content was removed for budget
   end
@@ -26,7 +27,33 @@ class PostPromptBuilder
 
   def build
     prompt = build_full_prompt
-    enforce_token_budget(prompt, rebuild_method: :build_full_prompt)
+    initial_tokens = TokenCounter.count(prompt)
+    Rails.logger.info "[PostPromptBuilder] Initial prompt: #{initial_tokens} tokens (limit: #{TokenCounter.max_prompt_tokens})"
+
+    # Log to ProcessingRun for visibility
+    @processing_run&.update_step_detail(
+      prompt_initial_tokens: initial_tokens,
+      prompt_token_limit: TokenCounter.max_prompt_tokens
+    )
+
+    final_prompt = enforce_token_budget(prompt, rebuild_method: :build_full_prompt)
+    final_tokens = TokenCounter.count(final_prompt)
+
+    if final_tokens != initial_tokens
+      Rails.logger.info "[PostPromptBuilder] After enforcement: #{final_tokens} tokens (#{@excluded_raw_content_ids.size} sources excluded)"
+      @processing_run&.update_step_detail(
+        prompt_final_tokens: final_tokens,
+        sources_excluded: @excluded_raw_content_ids.to_a,
+        token_budget_enforced: true
+      )
+    else
+      @processing_run&.update_step_detail(
+        prompt_final_tokens: final_tokens,
+        token_budget_enforced: false
+      )
+    end
+
+    final_prompt
   end
 
   def build_full_prompt

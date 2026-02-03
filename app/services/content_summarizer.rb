@@ -134,6 +134,7 @@ class ContentSummarizer
 
   def summarize_chunks(chunks)
     summaries = []
+    errors = []
     total_start = Time.current
 
     chunks.each_with_index do |chunk, idx|
@@ -142,20 +143,32 @@ class ContentSummarizer
         log "[ContentSummarizer:ContentSource:#{source.id}].chunk #{idx + 1}/#{chunks.count} - #{chunk.split(/\s+/).count} words, #{chunk.length} chars"
       end
 
-      summary = summarize_chunk(chunk, idx + 1, chunks.count)
-      summaries << summary
+      begin
+        summary = summarize_chunk(chunk, idx + 1, chunks.count)
+        summaries << summary
 
-      chunk_elapsed = (Time.current - chunk_start).round(1)
-      indent do
+        chunk_elapsed = (Time.current - chunk_start).round(1)
         indent do
-          log "[ContentSummarizer:ContentSource:#{source.id}].chunk #{idx + 1}/#{chunks.count} - done in #{chunk_elapsed}s, response: #{summary.split(/\s+/).count} words"
+          indent do
+            log "[ContentSummarizer:ContentSource:#{source.id}].chunk #{idx + 1}/#{chunks.count} - done in #{chunk_elapsed}s, response: #{summary.split(/\s+/).count} words"
+          end
+        end
+      rescue => e
+        errors << { chunk: idx + 1, error: e.message }
+        indent do
+          log "[ContentSummarizer:ContentSource:#{source.id}].chunk #{idx + 1}/#{chunks.count} - ERROR: #{e.class}: #{e.message}", level: :error
         end
       end
     end
 
     total_elapsed = (Time.current - total_start).round(1)
     indent do
-      log "[ContentSummarizer:ContentSource:#{source.id}].summarize_chunks - all #{chunks.count} chunks done in #{total_elapsed}s"
+      log "[ContentSummarizer:ContentSource:#{source.id}].summarize_chunks - #{summaries.count}/#{chunks.count} chunks done in #{total_elapsed}s (#{errors.count} errors)"
+    end
+
+    # If all chunks failed, raise an error - don't save garbage
+    if summaries.empty? && errors.any?
+      raise "All #{chunks.count} chunks failed to summarize: #{errors.first[:error]}"
     end
 
     summaries
@@ -201,7 +214,8 @@ class ContentSummarizer
       log "[ContentSummarizer:ContentSource:#{source.id}].summarize_chunk - ERROR: #{e.class}: #{e.message}"
       log e.backtrace.first(3).join("\n") if verbose
     end
-    "[Error summarizing chunk #{chunk_num}: #{e.message}]"
+    # Re-raise the error - let summarize_chunks handle it
+    raise
   end
 
   def build_chunk_prompt(chunk, chunk_num, total_chunks)

@@ -76,7 +76,8 @@ module PostGenerationCore
       research: research,
       outline: outline,
       user_prompt: user_prompt,
-      associated_bundles: associated_bundles
+      associated_bundles: associated_bundles,
+      processing_run: @processing_run
     ).build
     log_info "Prompt built (#{generation_prompt.length} chars)"
 

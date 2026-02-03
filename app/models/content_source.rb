@@ -144,8 +144,19 @@ class ContentSource < ApplicationRecord
   # Check if document is long enough to need summarization.
   # Uses token counting for accuracy (word count is unreliable for mixed content).
   def needs_summary?
-    return false if generated_summary.present?
+    return false if has_valid_summary?
     TokenCounter.needs_summary?(raw_content)
+  end
+
+  # Check if summary exists and is actually usable (not error messages)
+  def has_valid_summary?
+    return false unless generated_summary.present?
+    # Reject summaries that are just error messages
+    return false if generated_summary.include?("[Error summarizing chunk")
+    return false if generated_summary.include?("wrong number of arguments")
+    # Reject summaries that are too short to be useful
+    return false if generated_summary.length < 100
+    true
   end
 
   def to_s

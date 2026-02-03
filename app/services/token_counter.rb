@@ -16,8 +16,15 @@ class TokenCounter
   # Safety multiplier: tiktoken underestimates Claude tokens by ~10-15%
   SAFETY_MULTIPLIER = 1.15
 
-  # Target prompt limit: 160k leaves room for 16k response + system overhead
-  MAX_PROMPT_TOKENS = 160_000
+  # Target prompt limit: 140k leaves room for:
+  # - 16k max response tokens
+  # - ~20k tool definitions (create_post schema is large)
+  # - ~20k buffer for system prompts, tool_choice overhead
+  # - Safety margin for tokenizer differences
+  MAX_PROMPT_TOKENS = 140_000
+
+  # Hard API limit - if we can't get under this, we MUST fail
+  HARD_API_LIMIT = 190_000
 
   # Summarization threshold: ~1500 words, ~10-12 min read aloud
   SUMMARIZATION_THRESHOLD = 2_000
@@ -52,6 +59,16 @@ class TokenCounter
     # Check if text exceeds the token limit
     def over_limit?(text, limit: max_prompt_tokens)
       count(text) > limit
+    end
+
+    # Check if text exceeds the hard API limit (will definitely fail at Anthropic)
+    def over_hard_limit?(text)
+      count(text) > HARD_API_LIMIT
+    end
+
+    # Get the hard API limit
+    def hard_api_limit
+      HARD_API_LIMIT
     end
 
     # Check if content is long enough to need summarization
