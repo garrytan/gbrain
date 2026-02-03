@@ -257,7 +257,7 @@ describe('AdminBar', () => {
       fireEvent.click(screen.getByText('Regenerate'));
 
       await waitFor(() => {
-        expect(screen.getByText('Regenerating...')).toBeInTheDocument();
+        expect(screen.getByText('Generating...')).toBeInTheDocument();
       });
     });
 

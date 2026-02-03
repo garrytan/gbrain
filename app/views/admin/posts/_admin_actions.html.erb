@@ -10,8 +10,8 @@
 <% btn_orange = dark ? "inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium bg-orange-600 hover:bg-orange-700 rounded transition-colors" : "btn btn-warning" %>
 
 <div id="admin-actions-<%= post.id %>">
-  <% if post.generation_status_generating? || post.generation_status_reingesting? %>
-    <%= render "admin/posts/generation_spinner", post: post, label: post.generation_status_reingesting? ? "Reingesting" : "Regenerating" %>
+  <% if post.generation_processing? %>
+    <%= render "admin/posts/generation_spinner", post: post, label: post.generation_status&.titleize&.gsub('_', ' ') || "Processing" %>
   <% else %>
     <div class="flex flex-wrap items-center gap-2">
       <%# Navigation: View or Edit depending on context %>

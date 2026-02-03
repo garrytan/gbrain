@@ -2,7 +2,9 @@ import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 
 type PostStatus = 'draft' | 'published' | 'archived' | 'rejected' | 'hidden';
-type GenerationStatus = 'manual' | 'generating' | 'reingesting' | 'generated' | 'edited' | 'failed' | null;
+type GenerationStatus = 'manual' | 'generating' | 'reingesting' | 'step_1_urls' | 'step_2_discovery' | 'step_3_parallel_io' | 'step_4_generation' | 'phase_1_research' | 'phase_2_write' | 'generated' | 'edited' | 'failed' | null;
+
+const PROCESSING_STATUSES: GenerationStatus[] = ['generating', 'reingesting', 'step_1_urls', 'step_2_discovery', 'step_3_parallel_io', 'step_4_generation', 'phase_1_research', 'phase_2_write'];
 
 interface Channel {
   id: number;
@@ -109,12 +111,19 @@ function StatusBadge({ status }: { status: PostStatus }) {
 function GenerationStatusBadge({ status }: { status: GenerationStatus }) {
   if (!status) return null;
 
-  const isAnimated = status === 'generating' || status === 'reingesting';
-  const bgColor = status === 'reingesting' ? 'bg-purple-600' : 'bg-bridge/80';
+  const isProcessing = PROCESSING_STATUSES.includes(status);
+  const bgColor = status === 'reingesting' ? 'bg-purple-600' :
+                  status === 'failed' ? 'bg-red-600' :
+                  isProcessing ? 'bg-amber-600' : 'bg-bridge/80';
+
+  // Format status for display (step_3_parallel_io -> Step 3 Parallel Io)
+  const displayStatus = status.split('_').map(word =>
+    word.charAt(0).toUpperCase() + word.slice(1)
+  ).join(' ');
 
   return (
-    <span className={`px-2 py-1 text-xs font-medium rounded ${bgColor} ${isAnimated ? 'animate-pulse' : ''}`}>
-      {status.charAt(0).toUpperCase() + status.slice(1)}
+    <span className={`px-2 py-1 text-xs font-medium rounded ${bgColor} ${isProcessing ? 'animate-pulse' : ''}`}>
+      {displayStatus}
     </span>
   );
 }
@@ -129,7 +138,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
   const pollingRef = useRef<number | null>(null);
   const startTimeRef = useRef<number | null>(null);
 
-  const isGenerating = post.generation_status === 'generating' || post.generation_status === 'reingesting';
+  const isGenerating = post.generation_status !== null && PROCESSING_STATUSES.includes(post.generation_status);
 
   // Polling for generation status
   useEffect(() => {
@@ -152,7 +161,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
         });
         const data = await response.json();
 
-        if (data.status !== 'generating' && data.status !== 'reingesting') {
+        if (!PROCESSING_STATUSES.includes(data.status)) {
           // Generation complete - redirect or reload based on context
           if (context === 'edit') {
             // From edit page, redirect to show page
@@ -309,7 +318,9 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
           {isGenerating ? (
             <div className="flex items-center gap-2 px-3 py-1.5 bg-white/10 rounded">
               <Spinner />
-              <span className="text-sm">{post.generation_status === 'reingesting' ? 'Reingesting...' : 'Regenerating...'}</span>
+              <span className="text-sm">
+                {post.generation_status?.split('_').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')}...
+              </span>
             </div>
           ) : (
             <>

@@ -187,6 +187,13 @@ class Post < ApplicationRecord
     generation_status == "reingesting"
   end
 
+  # Check if post is currently being processed (any processing state)
+  PROCESSING_STATUSES = %w[generating reingesting step_1_urls step_2_discovery step_3_parallel_io step_4_generation phase_1_research phase_2_write].freeze
+
+  def generation_processing?
+    PROCESSING_STATUSES.include?(generation_status)
+  end
+
   # Structured content accessors
   def tldr
     structured_content["tldr"]
