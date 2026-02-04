@@ -97,6 +97,9 @@
       <p class="text-muted text-sm">Posts currently generating or that failed generation</p>
     </div>
     <div class="flex items-center gap-3">
+      <% if @posts.any? %>
+        <%= button_to "Reset & Reingest All (#{@posts.count})", reingest_all_failed_admin_posts_path, method: :post, class: "btn btn-primary", data: { turbo_confirm: "Reset and reingest #{@posts.count} stuck/failed posts?" } %>
+      <% end %>
       <%= link_to "Pending Review", pending_admin_posts_path, class: "btn btn-secondary" %>
       <%= link_to "All Posts", admin_posts_path, class: "btn btn-secondary" %>
     </div>

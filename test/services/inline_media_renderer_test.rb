@@ -163,7 +163,8 @@ class InlineMediaRendererTest < ActiveSupport::TestCase
   test "render_video includes video tag" do
     media = stub(
       public_url: "https://example.com/video.mp4",
-      thumbnail: nil
+      thumbnail: nil,
+      metadata: nil
     )
 
     result = InlineMediaRenderer.render_video(media, "")
@@ -179,7 +180,8 @@ class InlineMediaRendererTest < ActiveSupport::TestCase
     thumbnail = stub(public_url: "https://example.com/thumb.jpg")
     media = stub(
       public_url: "https://example.com/video.mp4",
-      thumbnail: thumbnail
+      thumbnail: thumbnail,
+      metadata: { "width" => 1920, "height" => 1080 }
     )
 
     result = InlineMediaRenderer.render_video(media, "")
@@ -190,13 +192,26 @@ class InlineMediaRendererTest < ActiveSupport::TestCase
   test "render_video includes caption HTML" do
     media = stub(
       public_url: "https://example.com/video.mp4",
-      thumbnail: nil
+      thumbnail: nil,
+      metadata: nil
     )
     caption = "<figcaption>Video caption</figcaption>"
 
     result = InlineMediaRenderer.render_video(media, caption)
 
     assert_includes result, "Video caption"
+  end
+
+  test "render_video includes aspect ratio from metadata" do
+    media = stub(
+      public_url: "https://example.com/video.mp4",
+      thumbnail: nil,
+      metadata: { "width" => 1920, "height" => 1080 }
+    )
+
+    result = InlineMediaRenderer.render_video(media, "")
+
+    assert_includes result, "aspect-ratio: 1920 / 1080"
   end
 
   # ─────────────────────────────────────────────────────────

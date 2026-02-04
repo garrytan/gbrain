@@ -386,4 +386,18 @@ class VideoTranscriberTest < ActiveSupport::TestCase
       assert_match(/Groq API: 200 OK \(\d+\.\d+s\)/, output.first, "Should log success with timing")
     end
   end
+
+  # ─────────────────────────────────────────────────────────
+  # Progressive Bitrate Extraction
+  # ─────────────────────────────────────────────────────────
+
+  test "constants define file size limit and bitrates" do
+    assert_equal 25.megabytes, VideoTranscriber::MAX_FILE_SIZE
+    assert_equal %w[64k 48k 32k 24k 16k], VideoTranscriber::BITRATES
+  end
+
+  test "BITRATES are ordered from highest to lowest quality" do
+    bitrates = VideoTranscriber::BITRATES.map { |b| b.to_i }
+    assert_equal bitrates.sort.reverse, bitrates
+  end
 end

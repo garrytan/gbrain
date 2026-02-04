@@ -136,8 +136,14 @@
             ></iframe>
           </div>
         <% elsif @post.hero_video? %>
-          <%# Native video embed %>
-          <video controls class="max-w-full h-auto rounded-lg" style="max-height: 80vh;">
+          <%# Native video embed with aspect-ratio to prevent layout shift %>
+          <%
+            hero_width = @post.hero_media.metadata&.dig("width")
+            hero_height = @post.hero_media.metadata&.dig("height")
+            hero_aspect = (hero_width && hero_height && hero_width > 0 && hero_height > 0) ? "aspect-ratio: #{hero_width} / #{hero_height};" : "aspect-ratio: 16 / 9;"
+            hero_poster = @post.hero_media.thumbnail&.public_url
+          %>
+          <video controls playsinline preload="metadata" class="w-full rounded-lg bg-black" style="<%= hero_aspect %> max-height: 80vh;"<% if hero_poster %> poster="<%= hero_poster %>"<% end %>>
             <source src="<%= @post.hero_media.public_url %>" type="video/mp4">
           </video>
         <% else %>

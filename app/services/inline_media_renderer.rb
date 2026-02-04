@@ -103,9 +103,18 @@ class InlineMediaRenderer
         poster_attr = %( poster="#{ERB::Util.html_escape(media.thumbnail.public_url)}")
       end
 
+      # Get aspect ratio from metadata to prevent layout shift before video loads
+      width = media.metadata&.dig("width")
+      height = media.metadata&.dig("height")
+      aspect_style = if width && height && width > 0 && height > 0
+        "aspect-ratio: #{width} / #{height}; max-height: 75vh;"
+      else
+        "aspect-ratio: 16 / 9; max-height: 75vh;"  # Default to 16:9
+      end
+
       <<~HTML
         <figure class="my-6">
-          <video controls playsinline preload="metadata"#{poster_attr} class="w-full rounded-lg" style="max-height: 75vh;">
+          <video controls playsinline preload="metadata"#{poster_attr} class="w-full rounded-lg bg-black" style="#{aspect_style}">
             <source src="#{ERB::Util.html_escape(video_url)}" type="video/mp4">
             Your browser does not support the video tag.
           </video>
