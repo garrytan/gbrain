@@ -274,6 +274,13 @@ class PostPromptBuilder
       - NEVER use a statistic or quote from Related Context without linking to its source
       - This applies to third-party sources, expert quotes, polls, and specific numbers
 
+      **STRICT FACTUAL GROUNDING PROTOCOL (CRITICAL):**
+      1. **Zero Invention:** You may NOT invent statistics, specific event details, or quotes. Every claim must be directly supported by the provided context.
+      2. **Triangulate & Attribute:**
+         - If a tweet makes a controversial claim (e.g., "$400B left SF"), verify it against the related_context.
+         - **If context does NOT explicitly validate the number/fact:** attribute to the author (e.g., "Garry argues that...") rather than stating as objective truth.
+      3. **Citation Integrity:** When using a {{verbatim}} tag, ensure context supports exactly that wording. Do not round up or exaggerate for narrative effect.
+
       **EXAMPLES OF GOOD CITATIONS:**
       - `[The Chronicle reports](https://sfchronicle.com/...) that Kim launched her campaign with Bernie Sanders' endorsement`
       - `According to [the article](https://...), her three policy proposals include a state insurance option`

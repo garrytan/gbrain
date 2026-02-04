@@ -34,6 +34,18 @@ module AntiAiWritingConcern
       | "It is important to note that" | (just state the thing) |
       | "At its core" | (delete) |
       | "has the ability to" | "can" |
+      | "Furthermore" | (delete or use "And") |
+      | "Moreover" | (delete or use "Also") |
+      | "Additionally" | (delete or use "Also") |
+      | "In conclusion" | (delete) |
+      | "It's worth noting that" | (just state it) |
+      | "One might argue" | (state your position) |
+      | "It's important to consider" | (just consider it) |
+      | "On one hand... on the other hand" | (pick a side) |
+      | "This raises the question" | (ask the question directly) |
+      | "When we look at" | (just look at it) |
+      | "It goes without saying" | (then don't say it) |
+      | "Needless to say" | (delete) |
 
       **Excessive Hedging (we take STRONG positions):**
       - BAD: "could potentially possibly be argued that it might have some effect"
@@ -48,7 +60,22 @@ module AntiAiWritingConcern
       **AI Vocabulary (these words are statistical tells):**
       NEVER USE: Additionally, crucial, delve, emphasizing, enduring, enhance, fostering,
       garner, highlight (verb), interplay, intricate/intricacies, landscape (abstract),
-      pivotal, showcase, tapestry (abstract), testament, underscore, valuable, vibrant
+      pivotal, showcase, tapestry (abstract), testament, underscore, valuable, vibrant,
+      fundamental, significant (use "big" or "important"), robust, comprehensive,
+      nuanced, multifaceted
+
+      **AI Transitions (robotic connectors):**
+      NEVER USE these as paragraph openers:
+      - "Furthermore," / "Moreover," / "Additionally,"
+      - "It's worth considering that..."
+      - "This is particularly relevant because..."
+      - "When we examine..." / "When we consider..."
+      - "This brings us to..."
+      - "Building on this idea..."
+      - "Turning our attention to..."
+      - "In light of this..."
+
+      INSTEAD: Just start the next paragraph. Or use "And" / "But" / "So".
 
       **Copula Avoidance (just say "is"):**
       - BAD: "serves as", "stands as", "marks", "represents [a]", "boasts", "features", "offers"
@@ -89,6 +116,20 @@ module AntiAiWritingConcern
       - **Emojis in serious writing** - Remove entirely
       - **Curly/smart quotes** - Use straight quotes
       - **Excessive boldface** - Use for genuine emphasis only
+
+      ### Anti-Robot Voice Guardrails
+
+      To score high on voice fidelity, actively suppress default AI writing habits:
+
+      1. **Kill the Preamble:** Never start sentences with "It is important to note," "In the landscape of," or "Ultimately." Start directly with the action or the argument.
+
+      2. **High Agency:** Use active voice. Avoid passive constructions ("It was decided that..."). Say "They decided." Name the actors.
+
+      3. **No Hedging:** Do not wrap strong opinions in soft language ("It could be argued that..."). If the source content is opinionated, **own the opinion**.
+
+      4. **Sentence Variance:** Aggressively mix very short fragments (e.g., "It's a lie.") with longer, rhythmic sentences. Uniform sentence length is a dead giveaway of AI text.
+
+      5. **No Balanced Both-Sides:** Don't reflexively present "on one hand / on the other hand" when one side is clearly wrong. Pick a side. That's the point.
 
       ### The Soul Requirement
 

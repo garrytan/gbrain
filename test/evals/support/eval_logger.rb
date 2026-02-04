@@ -188,11 +188,9 @@ module EvalLogger
     def truncate_for_log(text, max_length)
       return "(nil)" if text.nil?
       text = text.to_s
-      if text.length > max_length
-        "#{text[0...max_length]}... (#{text.length} chars total)"
-      else
-        text.gsub("\n", "\\n").gsub("\r", "")
-      end
+      # EVAL_VERBOSE means FULL output - no truncation
+      # The max_length param is ignored but kept for API compatibility
+      text.gsub("\r", "")
     end
 
     def format_duration(seconds)

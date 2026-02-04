@@ -281,6 +281,17 @@ class PostResearchService
 
       When done searching, use the complete_research tool to compile your findings.
 
+      ### Entity-First Search Protocol (CRITICAL)
+
+      Before formulating general concept queries, scan the source text for **Named Entities**.
+
+      1. **Extraction:** Identify all People (e.g., "Jan Sramek"), Organizations (e.g., "California Forever", "TODCO"), Laws (e.g., "AB 1705", "Prop 57"), and Locations (e.g., "Solano County").
+      2. **Priority:** Your first round of searches **MUST** include these specific entities.
+         - Example: If the tweet mentions "California Forever," search for "California Forever lawsuit status," NOT just "new city projects California."
+         - Example: If the tweet mentions "@jansramek", search for "Jan Sramek" by name.
+         - You cannot write a factual post without the specific history of the people and projects named in the source.
+      3. **Then broaden:** After entity-specific searches, do concept searches for themes.
+
       ## Outline Decision (REQUIRED)
 
       You MUST ALWAYS include an outline in your complete_research response. Every post needs planning.

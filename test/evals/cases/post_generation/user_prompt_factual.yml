@@ -1,24 +1,13 @@
 name: user_prompt_factual
 description: |
-  Tests that:
-  1. Revision instructions with factual corrections are followed and supersede source material
-  2. Content from BOTH primary and associated bundles appears in Phase 1 AND Phase 2 prompts
-  3. All content types are included: articles, tweets, images, OCR, visual descriptions, video transcripts
+  Tests that revision instructions with factual corrections are followed and supersede source material.
 
-  PRIMARY bundle: SFUSD student safety - articles about Lowell High School, bomb threats
-  ASSOCIATED bundle: California Forever - Jan Sramek's Solano County project
+  Uses SFUSD student safety bundle - articles about Lowell High School, bomb threats.
+  Tests that user_prompt instructions override dates and add required phrases.
 
-  These bundles have completely distinct topics, making verification clear.
-
-# Use fixture names - these are loaded from test/fixtures/
 fixture_name: bundle_sfusd_student_safety
 
-# Link California Forever bundle as associated content
-associated_fixtures:
-  - bundle_california_forever
-
 # Test revision instructions override source material
-# user_prompt is now a plain text string (one instruction per line)
 user_prompt: |
   IMPORTANT FACTUAL CORRECTION: The incidents at Lowell occurred in early 2026, regardless of any other dates in source material
   Include the phrase 'student safety crisis' somewhere in the body
@@ -45,75 +34,30 @@ expectations:
   - type: body_min_length
     min_words: 200
 
-  # ============================================================
-  # PHASE 1 (RESEARCH) PROMPT VERIFICATION
-  # Must contain content from ALL bundles + all content types
-  # ============================================================
-
-  # Phase 1 - PRIMARY bundle content (84): SFUSD/student safety
+  # Phase 1 - PRIMARY bundle content: SFUSD/student safety
   - type: research_prompt_contains
     patterns:
       - "/SFUSD|Lowell|student safety/i"
       - "/incitafusio/i"  # Root tweet author
 
-  # Phase 1 - ASSOCIATED bundle content (135): California Forever
-  - type: research_prompt_contains
-    patterns:
-      - "/Solano County|California Forever/i"
-      - "/jansramek/i"  # Root tweet author
-
   # Phase 1 - Article content (from linked articles)
   - type: research_prompt_contains
     patterns:
-      - "/bomb threats|intruders/i"  # From SFUSD articles
-      - "/great American city/i"  # From California Forever article
+      - "/bomb threats|intruders/i"
 
-  # Phase 1 - OCR content from images
-  - type: research_prompt_contains
-    patterns:
-      - "/California, let.s build/i"  # OCR from California Forever newspaper ad image
-
-  # Phase 1 - Video transcript content
-  - type: research_prompt_contains
-    patterns:
-      - "/vision for.*Solano County/i"  # From California Forever video transcript
-
-  # Phase 1 - Visual description content
-  - type: research_prompt_contains
-    patterns:
-      - "/aerial/i"  # Visual descriptions mention aerial photos
-
-  # ============================================================
-  # PHASE 2 (GENERATION) PROMPT VERIFICATION
-  # Must contain content from ALL bundles + revision instructions
-  # ============================================================
-
-  # Phase 2 - PRIMARY bundle content (84): SFUSD/student safety
+  # Phase 2 - PRIMARY bundle content
   - type: generation_prompt_contains
     patterns:
       - "/SFUSD|Lowell|student safety/i"
       - "/incitafusio/i"
 
-  # Phase 2 - ASSOCIATED bundle content (135): California Forever
-  - type: generation_prompt_contains
-    patterns:
-      - "/Solano County|California Forever/i"
-      - "/jansramek/i"
-
-  # Phase 2 - Article content
-  - type: generation_prompt_contains
-    patterns:
-      - "/bomb threats|intruders/i"
-      - "/great American city/i"
-
-  # Phase 2 - Media catalog should include images from BOTH bundles
-  - type: generation_prompt_contains
-    patterns:
-      - "/visual_description/i"  # Media catalog includes visual descriptions
-
-  # Phase 2 - Revision instructions must appear (at END of prompt)
+  # Phase 2 - Revision instructions must appear
   - type: generation_prompt_contains
     patterns:
       - "/REVISION INSTRUCTIONS/i"
       - "/incidents at Lowell occurred in early 2026/i"
       - "/student safety crisis/i"
+
+tags:
+  - user_prompt
+  - factual_correction

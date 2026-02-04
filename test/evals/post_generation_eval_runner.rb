@@ -340,6 +340,8 @@ class PostGenerationEvalRunner
     end
 
     # Regenerate with instructions and/or associated bundles
+    # IMPORTANT: Reload post to pick up newly created associations (associated_bundles)
+    post.reload
     puts "    [RUNNER] Step 3: Regenerating..."
     $stdout.flush
     PostRegenerationService.new(post).regenerate!
