@@ -1,7 +1,7 @@
 <article class="relative bg-white rounded-xl border border-fog-dark overflow-hidden hover:shadow-lg transition-shadow group">
-  <% if post.featured_image.attached? %>
+  <% if (img_url = post.featured_content_media&.display_image_url).present? %>
     <div class="overflow-hidden [container-type:inline-size]">
-      <%= image_tag post.featured_image_url(:card) || post.featured_image.variant(:card),
+      <%= image_tag img_url,
           class: "w-full object-cover",
           style: "max-height: 66cqi;" %>
     </div>

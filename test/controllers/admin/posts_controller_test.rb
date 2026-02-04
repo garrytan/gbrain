@@ -957,7 +957,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_response :redirect
   end
 
-  test "set_featured_image does NOT purge the original ContentMedia blob" do
+  test "set_featured_media sets featured_content_media FK" do
     # Create a content source and media with attached file
     source = ContentSource.create!(
       source_type: :uploaded_image,
@@ -974,22 +974,19 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
       content_type: "image/jpeg"
     )
 
-    original_blob_id = media.file.blob.id
+    assert_nil @new_post.featured_content_media_id
 
-    # Set as featured image
-    post set_featured_image_admin_post_path(@new_post, media_id: media.id)
+    # Set as featured media
+    post set_featured_media_admin_post_path(@new_post, media_id: media.id)
     assert_redirected_to edit_admin_post_path(@new_post)
 
-    # Verify the original ContentMedia still has its blob attached
-    media.reload
-    assert media.file.attached?, "ContentMedia should still have file attached"
-    assert_equal original_blob_id, media.file.blob.id, "ContentMedia blob should be unchanged"
-
-    # Verify the blob still exists in storage
-    assert ActiveStorage::Blob.exists?(original_blob_id), "Original blob should NOT be purged"
+    # Verify the FK was set
+    @new_post.reload
+    assert_equal media.id, @new_post.featured_content_media_id
+    assert_equal media.id, @new_post.structured_content["featured_media_id"]
   end
 
-  test "set_featured_image allows changing to different image without purging either" do
+  test "set_featured_media allows changing to different image" do
     # Create two media items
     source = ContentSource.create!(
       source_type: :uploaded_image,
@@ -1003,7 +1000,6 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
       filename: "test1.jpg",
       content_type: "image/jpeg"
     )
-    blob1_id = media1.file.blob.id
 
     media2 = source.content_media.create!(media_type: :photo, processing_status: :complete)
     media2.file.attach(
@@ -1011,28 +1007,23 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
       filename: "test2.jpg",
       content_type: "image/jpeg"
     )
-    blob2_id = media2.file.blob.id
 
     # Set first image as featured
-    post set_featured_image_admin_post_path(@new_post, media_id: media1.id)
+    post set_featured_media_admin_post_path(@new_post, media_id: media1.id)
     assert_redirected_to edit_admin_post_path(@new_post)
+
+    @new_post.reload
+    assert_equal media1.id, @new_post.featured_content_media_id
 
     # Change to second image
-    post set_featured_image_admin_post_path(@new_post, media_id: media2.id)
+    post set_featured_media_admin_post_path(@new_post, media_id: media2.id)
     assert_redirected_to edit_admin_post_path(@new_post)
 
-    # Both original blobs should still exist
-    assert ActiveStorage::Blob.exists?(blob1_id), "First blob should NOT be purged"
-    assert ActiveStorage::Blob.exists?(blob2_id), "Second blob should NOT be purged"
-
-    # Both ContentMedia should still have their files
-    media1.reload
-    media2.reload
-    assert media1.file.attached?, "Media1 should still have file"
-    assert media2.file.attached?, "Media2 should still have file"
+    @new_post.reload
+    assert_equal media2.id, @new_post.featured_content_media_id
   end
 
-  test "set_featured_image handles clicking same image twice" do
+  test "set_featured_media handles clicking same image twice" do
     source = ContentSource.create!(
       source_type: :uploaded_image,
       source_url: "upload://#{SecureRandom.uuid}",
@@ -1046,16 +1037,35 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     )
 
     # Set as featured twice - should not error
-    post set_featured_image_admin_post_path(@new_post, media_id: media.id)
+    post set_featured_media_admin_post_path(@new_post, media_id: media.id)
     assert_redirected_to edit_admin_post_path(@new_post)
 
-    post set_featured_image_admin_post_path(@new_post, media_id: media.id)
+    post set_featured_media_admin_post_path(@new_post, media_id: media.id)
     assert_redirected_to edit_admin_post_path(@new_post)
 
-    # Media should still be fine
-    media.reload
-    assert media.file.attached?
-    assert ActiveStorage::Blob.exists?(media.file.blob.id)
+    @new_post.reload
+    assert_equal media.id, @new_post.featured_content_media_id
+  end
+
+  test "set_featured_media rejects non-displayable media" do
+    # Create a video without thumbnail
+    source = ContentSource.create!(
+      source_type: :tweet,
+      source_url: "https://twitter.com/test/status/123",
+      crawl_status: :crawl_complete
+    )
+    media = source.content_media.create!(
+      media_type: :video,
+      processing_status: :complete
+    )
+
+    # Try to set as featured - should fail
+    post set_featured_media_admin_post_path(@new_post, media_id: media.id)
+    assert_redirected_to edit_admin_post_path(@new_post)
+
+    # Verify the FK was NOT set
+    @new_post.reload
+    assert_nil @new_post.featured_content_media_id
   end
 
   private

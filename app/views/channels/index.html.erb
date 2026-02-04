@@ -35,9 +35,9 @@
             <div class="mt-4 grid gap-4 grid-cols-2 lg:grid-cols-4">
               <% recent_posts.each do |post| %>
                 <%= link_to post_path(post), class: "block bg-fog/50 rounded-lg overflow-hidden hover:bg-fog transition-colors group/card" do %>
-                  <% if post.featured_image.attached? %>
+                  <% if (img_url = post.featured_content_media&.display_image_url).present? %>
                     <div class="aspect-[16/9] overflow-hidden">
-                      <%= image_tag post.featured_image_url(:card) || post.featured_image.variant(:card), class: "w-full h-full object-cover" %>
+                      <%= image_tag img_url, class: "w-full h-full object-cover" %>
                     </div>
                   <% end %>
                   <div class="p-3">

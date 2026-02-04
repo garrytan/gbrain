@@ -15,33 +15,10 @@ class Post < ApplicationRecord
   has_many :processing_runs, dependent: :nullify
   has_one :primary_permaslug, -> { where(primary: true) }, class_name: "Permaslug"
   has_rich_text :content
-  has_one_attached :featured_image do |attachable|
-    attachable.variant :hero, resize_to_limit: [1500, 1500]    # Full-width hero images
-    attachable.variant :card, resize_to_fill: [800, 450]       # List/card thumbnails
-    attachable.variant :thumb, resize_to_limit: [400, 400]     # Small thumbnails
-    attachable.variant :og, resize_to_fill: [1200, 630]        # Open Graph social sharing
-  end
 
   # Standard OG image dimensions
   OG_IMAGE_WIDTH = 1200
   OG_IMAGE_HEIGHT = 630
-
-  # CloudFront CDN URL for featured images
-  # Returns CDN URL when CloudFront is configured; otherwise returns nil (use Rails helpers)
-  def featured_image_url(size = :hero)
-    return nil unless featured_image.attached?
-    return nil unless size.in?([:hero, :card, :thumb, :og])
-    return nil unless self.class.cloudfront_enabled?
-
-    begin
-      variant = featured_image.variant(size).processed
-      self.class.cloudfront_url(variant.key)
-    rescue ActiveStorage::InvariableError, ActiveStorage::FileNotFoundError
-      # InvariableError: file type can't be transformed
-      # FileNotFoundError: file was deleted (e.g., after re-ingest)
-      self.class.cloudfront_url(featured_image.key)
-    end
-  end
 
   # Class methods for CloudFront URL generation (shared across models)
   def self.cloudfront_host
@@ -65,7 +42,6 @@ class Post < ApplicationRecord
   validates :visibility, inclusion: { in: VISIBILITIES }
   validates :status, inclusion: { in: STATUSES }
   validates :generation_status, inclusion: { in: GENERATION_STATUSES }
-  validates :featured_image, content_type: %w[image/png image/jpeg image/gif image/webp image/avif]
 
   scope :published, -> { where(status: "published") }
   scope :drafts, -> { where(status: "draft") }
@@ -152,14 +128,10 @@ class Post < ApplicationRecord
       YoutubeUrlDetector.extract_video_id(featured_content_media.content_source&.source_url)
   end
 
-  # URL for OG image (thumbnail for videos, direct URL for photos)
+  # URL for OG image (uses og_url for proper 1200x630 dimensions, fallback to display_image_url)
   def og_image_url
-    if featured_content_media.present?
-      featured_content_media.display_image_url
-    elsif featured_image.attached?
-      # Fallback for legacy posts
-      featured_image_url(:og)
-    end
+    return nil unless featured_content_media.present?
+    featured_content_media.og_url || featured_content_media.display_image_url
   end
 
   # Generation status helpers

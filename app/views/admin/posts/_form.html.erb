@@ -223,13 +223,15 @@
     <% end %>
 
     <div style="margin-bottom: 16px;">
-      <%= form.label :featured_image, class: "form-label" %>
-      <% if post.featured_image.attached? %>
+      <label class="form-label">Featured Image</label>
+      <% if post.featured_content_media.present? %>
         <div style="margin-bottom: 8px;">
-          <%= image_tag post.featured_image, style: "max-width: 200px; border-radius: 4px;" %>
+          <%= image_tag post.featured_content_media.display_image_url, style: "max-width: 200px; border-radius: 4px;" %>
+          <p class="form-hint">ContentMedia#<%= post.featured_content_media.id %></p>
         </div>
+      <% else %>
+        <p class="form-hint">No featured image. Select from bundle media gallery or upload an image.</p>
       <% end %>
-      <%= form.file_field :featured_image, accept: "image/*" %>
     </div>
 
     <div style="margin-bottom: 16px;">

@@ -1,5 +1,5 @@
 class Admin::PostsController < Admin::BaseController
-  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :hide, :unhide, :regenerate, :reingest, :generation_status, :set_featured_media, :clear_featured_media, :set_featured_image, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision, :upload_image, :media_status]
+  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :hide, :unhide, :regenerate, :reingest, :generation_status, :set_featured_media, :clear_featured_media, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision, :upload_image, :media_status]
 
   def index
     posts = Post.newest_first.includes(:author)
@@ -249,21 +249,13 @@ class Admin::PostsController < Admin::BaseController
   def set_featured_media
     media = ContentMedia.find(params[:media_id])
 
-    # Set the FK directly
-    @post.featured_content_media = media
-
-    # Also populate featured_image for OG tags (if photo or has thumbnail)
-    if media.displayable_as_image?
-      source_media = media.featured_image_media  # thumbnail for videos
-      if source_media.file.attached?
-        @post.featured_image.purge if @post.featured_image.attached?
-        @post.featured_image.attach(
-          io: StringIO.new(source_media.file.download),
-          filename: source_media.file.filename.to_s,
-          content_type: source_media.file.content_type
-        )
-      end
+    unless media.displayable_as_image?
+      redirect_to edit_admin_post_path(@post), alert: "Media is not displayable as image"
+      return
     end
+
+    # Set the FK directly - no longer copying blobs
+    @post.featured_content_media = media
 
     # Update structured_content to track which media was selected
     @post.structured_content ||= {}
@@ -278,38 +270,6 @@ class Admin::PostsController < Admin::BaseController
   def clear_featured_media
     @post.update!(featured_content_media: nil)
     redirect_to edit_admin_post_path(@post), notice: "Featured media cleared"
-  end
-
-  # Legacy method for backwards compatibility
-  def set_featured_image
-    media = ContentMedia.find(params[:media_id])
-
-    # Attach the media file to the post's featured_image
-    if media.file.attached?
-      # Purge existing featured_image (safe because we create copies, not share blobs)
-      @post.featured_image.purge if @post.featured_image.attached?
-
-      # Create a COPY of the image data as a new blob (don't share ContentMedia's blob)
-      # This way purging the Post's featured_image never affects ContentMedia
-      @post.featured_image.attach(
-        io: StringIO.new(media.file.download),
-        filename: media.file.filename.to_s,
-        content_type: media.file.content_type
-      )
-
-      # Also set featured_content_media for new system
-      @post.featured_content_media = media
-
-      # Update structured_content to track which media was selected
-      @post.structured_content ||= {}
-      @post.structured_content["featured_media_id"] = media.id
-      @post.save!
-      redirect_to edit_admin_post_path(@post), notice: "Featured image updated"
-    else
-      redirect_to edit_admin_post_path(@post), alert: "Media file not available"
-    end
-  rescue ActiveRecord::RecordNotFound
-    redirect_to edit_admin_post_path(@post), alert: "Media not found"
   end
 
   def add_permaslug
@@ -539,7 +499,7 @@ class Admin::PostsController < Admin::BaseController
   def post_params
     params.require(:post).permit(
       :title, :subtitle, :content, :visibility, :status,
-      :featured_image, :image_caption, :featured_image_source_url, :display_date, :published_at,
+      :image_caption, :featured_image_source_url, :display_date, :published_at,
       channel_ids: [],
       structured_content: [:tldr, :body, call_to_action: [:type, :text, :url, :deadline]]
     )

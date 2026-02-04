@@ -33,6 +33,7 @@ class ContentMedia < ApplicationRecord
     attachable.variant :medium, resize_to_limit: [800, 800]
     attachable.variant :thumb, resize_to_limit: [300, 300]
     attachable.variant :ocr, resize_to_limit: [1500, 1500]  # Ensures <5MB for Claude API
+    attachable.variant :og, resize_to_fill: [1200, 630]     # Open Graph social sharing
   end
 
   # Size threshold for resizing before OCR (Claude API limit)
@@ -305,7 +306,7 @@ class ContentMedia < ApplicationRecord
   # Usage: content_media.variant_url(:large)
   def variant_url(size = :large)
     return nil unless photo? && attached_file.attached?
-    return nil unless size.in?([:large, :medium, :thumb, :ocr])
+    return nil unless size.in?([:large, :medium, :thumb, :ocr, :og])
 
     Rails.application.routes.url_helpers.rails_storage_proxy_url(
       attached_file.variant(size).processed,
@@ -314,6 +315,21 @@ class ContentMedia < ApplicationRecord
   rescue ActiveStorage::InvariableError
     # File type doesn't support variants (e.g., SVG)
     s3_url
+  end
+
+  # Get OG (Open Graph) variant URL for social sharing (1200x630)
+  # Returns CDN URL when CloudFront is configured
+  def og_url
+    return nil unless photo? && attached_file.attached?
+    return nil unless Post.cloudfront_enabled?
+
+    begin
+      variant = attached_file.variant(:og).processed
+      Post.cloudfront_url(variant.key)
+    rescue ActiveStorage::InvariableError, ActiveStorage::FileNotFoundError
+      # Fallback to regular CDN URL if variant fails
+      cdn_url
+    end
   end
 
   # Pre-process and store a variant in S3

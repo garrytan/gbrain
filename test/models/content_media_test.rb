@@ -517,6 +517,130 @@ class ContentMediaTest < ActiveSupport::TestCase
     assert_nil media.variant_url(:invalid_size)
   end
 
+  test "variant_url accepts :og size as valid" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/img.jpg"
+    )
+
+    media.file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.jpg")),
+      filename: "test.jpg",
+      content_type: "image/jpeg"
+    )
+
+    # :og should be in the allowed list - verify by checking that it doesn't
+    # return nil due to the size check (line: return nil unless size.in?([...]))
+    # We can verify by testing that :invalid returns nil but :og doesn't return
+    # nil due to the size check
+    assert_nil media.variant_url(:invalid_size), ":invalid_size should return nil"
+
+    # For :og, the method should pass the size check and then may raise
+    # due to missing host config in test env - but that's after the size check
+    # We just need to verify :og is accepted as a valid size
+    begin
+      media.variant_url(:og)
+    rescue ArgumentError => e
+      # Missing host error is expected in test env, but it means :og passed the size check
+      assert_includes e.message, "Missing host", "Should fail due to host, not size validation"
+    end
+  end
+
+  test "og_url returns nil for non-photos" do
+    media = ContentMedia.new(media_type: :video)
+    assert_nil media.og_url
+  end
+
+  test "og_url returns nil without attached file" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/img.jpg"
+    )
+
+    assert_nil media.og_url
+  end
+
+  test "og_url returns nil when cloudfront not enabled" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/img.jpg"
+    )
+
+    media.file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.jpg")),
+      filename: "test.jpg",
+      content_type: "image/jpeg"
+    )
+
+    # Mock cloudfront being disabled
+    Post.stubs(:cloudfront_enabled?).returns(false)
+
+    assert_nil media.og_url
+  ensure
+    Post.unstub(:cloudfront_enabled?)
+  end
+
+  test "og_url returns cloudfront URL when enabled" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/img.jpg"
+    )
+
+    media.file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.jpg")),
+      filename: "test.jpg",
+      content_type: "image/jpeg"
+    )
+
+    # If cloudfront is enabled (which it is in test credentials), og_url should return a CDN URL
+    if Post.cloudfront_enabled?
+      url = media.og_url
+      assert url.present?, "og_url should return a URL when cloudfront is enabled"
+      assert url.include?("cloudfront"), "og_url should include cloudfront domain"
+    else
+      skip "CloudFront not configured in test environment"
+    end
+  end
+
+  test "og variant is defined in allowed sizes list" do
+    # Verify the variant is defined in the model
+    attachment_reflection = ContentMedia.reflect_on_attachment(:file)
+    assert_not_nil attachment_reflection
+
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/img.jpg"
+    )
+
+    media.file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.jpg")),
+      filename: "test.jpg",
+      content_type: "image/jpeg"
+    )
+
+    # :invalid returns nil due to size check
+    assert_nil media.variant_url(:invalid_size)
+
+    # :og should pass the size check (may raise host error after, that's OK)
+    begin
+      media.variant_url(:og)
+      # If no error, great - og is accepted
+    rescue ArgumentError => e
+      # Missing host error is expected in test env, but it means :og passed the size check
+      assert_includes e.message, "Missing host", "Should fail due to host config, not size validation"
+    end
+  end
+
   test "process_variant! returns nil for non-photos" do
     media = ContentMedia.new(media_type: :video)
     assert_nil media.process_variant!(:large)

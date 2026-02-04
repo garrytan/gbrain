@@ -4,6 +4,22 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.14.2.20] - 2026-02-04
+
+### Changed
+- **Consolidated featured images**: Removed dual system (`Post.featured_image` + `Post.featured_content_media`)
+  - All featured images now use `featured_content_media` FK to ContentMedia
+  - Added `:og` variant (1200x630) to ContentMedia for social sharing
+  - Added `og_url` method to ContentMedia for CDN URLs
+  - Simplified `Post.og_image_url` to use only ContentMedia
+  - Views updated: `posts/show`, `feeds/_post_card`, `channels/index`, `admin/posts/show`, `admin/posts/_form`
+  - `PostGenerationCore.attach_featured_image` now just sets FK (no blob copying)
+  - Removed `set_featured_image` admin action (use `set_featured_media`)
+  - Added migration rake task: `bin/rails posts:migrate_featured_images`
+  - Added verification task: `bin/rails posts:verify_featured_images`
+
+---
+
 ## [0.14.2.19] - 2026-02-04
 
 ### Added

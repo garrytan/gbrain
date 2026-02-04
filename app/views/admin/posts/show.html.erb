@@ -100,9 +100,9 @@
   </div>
 
   <%# Featured Image %>
-  <% if @post.featured_image.attached? %>
+  <% if (img_url = @post.featured_content_media&.display_image_url).present? %>
     <div class="card">
-      <%= image_tag @post.featured_image_url(:card) || @post.featured_image.variant(:card), class: "rounded", style: "max-width: 100%;" %>
+      <%= image_tag img_url, class: "rounded", style: "max-width: 100%;" %>
     </div>
   <% end %>
 

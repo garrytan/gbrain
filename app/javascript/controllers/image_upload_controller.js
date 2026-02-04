@@ -187,7 +187,7 @@ export default class extends Controller {
     }
 
     card.innerHTML = `
-      <form action="/admin/posts/${this.postIdValue}/set_featured_image?media_id=${mediaId}" method="post" style="background: none; border: none; padding: 0; cursor: pointer;">
+      <form action="/admin/posts/${this.postIdValue}/set_featured_media?media_id=${mediaId}" method="post" style="background: none; border: none; padding: 0; cursor: pointer;">
         <input type="hidden" name="authenticity_token" value="${csrfToken}">
         <button type="submit" style="background: none; border: none; padding: 0; cursor: pointer;">
           <img src="${data.url}" style="max-width: 200px; max-height: 150px; border-radius: 4px; border: 1px solid var(--fog-dark);">

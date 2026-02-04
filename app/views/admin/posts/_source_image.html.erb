@@ -1,5 +1,5 @@
 <div style="text-align: center;">
-  <%= button_to set_featured_image_admin_post_path(post, media_id: img.id), method: :post, style: "background: none; border: none; padding: 0; cursor: pointer;" do %>
+  <%= button_to set_featured_media_admin_post_path(post, media_id: img.id), method: :post, style: "background: none; border: none; padding: 0; cursor: pointer;" do %>
     <% img_url = img.file.attached? ? url_for(img.file) : img.original_url %>
     <% if img_url.present? %>
       <%= image_tag img_url, style: "max-width: 200px; max-height: 150px; border-radius: 4px; border: #{is_featured ? '3px solid #2E7D32' : '1px solid var(--fog-dark)'};" %>

@@ -306,7 +306,7 @@ class PostGenerationErrorHandlingTest < ActiveSupport::TestCase
     post = service.generate!
     assert_not_nil post
     assert_equal "Test Title", post.title
-    # Featured image should not be attached since index was invalid
-    assert_not post.featured_image.attached?
+    # Featured image should not be set since ID was invalid
+    assert_nil post.featured_content_media_id
   end
 end

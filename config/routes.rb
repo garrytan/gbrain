@@ -94,7 +94,6 @@ Rails.application.routes.draw do
         get :generation_status
         post :set_featured_media
         post :clear_featured_media
-        post :set_featured_image  # kept for backwards compat
         post :add_permaslug
         patch "permaslugs/:permaslug_id/set_primary", action: :set_primary_permaslug, as: :set_primary_permaslug
         delete "permaslugs/:permaslug_id", action: :destroy_permaslug, as: :destroy_permaslug

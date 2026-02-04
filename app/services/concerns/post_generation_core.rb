@@ -330,50 +330,16 @@ module PostGenerationCore
       return
     end
 
-    # Set the FK directly (new system)
-    post.featured_content_media_id = source_media.id
-    log_info "Set featured_content_media_id to #{media_id}"
-
-    # For videos, use thumbnail if available for the featured_image attachment
-    source_image = source_media.video? ? source_media.thumbnail : source_media
-
-    unless source_image
-      log_warn "No displayable image for media ID #{media_id} (video without thumbnail)"
+    unless source_media.displayable_as_image?
+      log_warn "Media ID #{media_id} is not displayable as image (#{source_media.media_type})"
       return
     end
 
-    # Remove existing featured image if regenerating
-    if post.featured_image.attached?
-      post.featured_image.purge
-      log_info "Purged existing featured image"
-    end
-
-    # Try to get image data - prefer S3 (reliable), fall back to original URL
-    if source_image.file&.attached?
-      image_data = source_image.file.download
-      content_type = ImageFormatDetector.detect(image_data) || source_image.file.content_type
-      post.featured_image.attach(
-        io: StringIO.new(image_data),
-        filename: source_image.file.filename.to_s,
-        content_type: content_type
-      )
-      log_info "Attached featured image from S3: #{source_image.file.filename} (media ID #{media_id})"
-    elsif source_image.original_url.present?
-      require "open-uri"
-      image_data = URI.open(source_image.original_url).read
-      filename = File.basename(URI.parse(source_image.original_url).path)
-      content_type = ImageFormatDetector.detect(image_data) || "image/jpeg"
-      post.featured_image.attach(
-        io: StringIO.new(image_data),
-        filename: filename,
-        content_type: content_type
-      )
-      log_info "Attached featured image from URL: #{filename} (media ID #{media_id})"
-    else
-      log_warn "No image data available for media ID #{media_id}"
-    end
+    # Set the FK directly - no longer copying blobs
+    post.featured_content_media = source_media
+    log_info "Set featured_content_media to ContentMedia##{media_id}"
   rescue => e
-    log_warn "Failed to attach featured image: #{e.message}"
+    log_warn "Failed to set featured image: #{e.message}"
   end
 
   def save_channel_classifications(post, channel_names, replace: false)
