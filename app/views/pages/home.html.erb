@@ -1,234 +1,145 @@
-<!-- Hero with Chat Widget -->
-<div class="bg-gradient-to-br from-earth-dark via-earth to-earth-light overflow-hidden">
-  <div class="max-w-6xl mx-auto px-4 sm:px-6 py-4 sm:py-10">
-    <div class="grid lg:grid-cols-[2fr_3fr] gap-4 sm:gap-8 items-start overflow-hidden">
-      <!-- Left side: Headline and description -->
-      <div class="lg:pt-4 sm:pr-10">
-        <h1 class="text-2xl sm:text-5xl font-display font-light text-white tracking-tight leading-tight">
-          Building a better California, together.
-        </h1>
-        <p class="mt-3 sm:mt-4 text-sm sm:text-lg text-fog leading-relaxed">
-          Garry's List is a community of engaged citizens working to make the Bay Area and California a better place to live, work, and raise a family.
-        </p>
-      </div>
+<% content_for :head do %>
+  <title>Garry's List - Bay Area Politics</title>
+  <meta name="description" content="Independent journalism on California politics, housing, transit, and local issues.">
+<% end %>
 
-      <!-- Right side: Chat Widget (blurred for logged-out users) -->
-      <div class="relative">
-        <!-- Chat container (blurred when logged out) -->
-        <div id="chat-container"<% unless authenticated? %> style="filter: blur(1px); pointer-events: none; user-select: none;"<% end %>>
-          <%= render partial: "chat/widget", locals: {
-            conversation: @conversation,
-            messages: @messages || [],
-            needs_greeting: @needs_greeting || false,
-            demo_mode: !authenticated?
-          } %>
+<div class="min-h-screen bg-fog">
+  <%# Channel Sub-Navigation %>
+  <% if @nav_channels.any? %>
+    <nav class="hidden lg:block border-b border-fog-dark bg-white">
+      <div class="max-w-7xl mx-auto px-6">
+        <div class="flex items-center gap-8 h-12 text-sm font-medium">
+          <% @nav_channels.each do |channel| %>
+            <%= link_to channel.display_name.upcase, posts_path(channel: channel.name),
+                class: "text-earth-dark hover:text-bridge tracking-wide" %>
+          <% end %>
+          <%= link_to "ALL TOPICS", channels_path, class: "text-hills hover:text-earth tracking-wide" %>
         </div>
+      </div>
+    </nav>
+  <% end %>
 
-        <!-- Dark translucent overlay + modal (only for logged-out users) -->
-        <% unless authenticated? %>
-          <div id="chat-modal" class="absolute inset-0 flex items-center justify-center rounded-xl sm:rounded-xl" style="background: rgba(0, 0, 0, 0.7);" data-controller="chat-modal" data-chat-modal-target="overlay" data-action="click->chat-modal#expand">
-            <!-- Close button (visible only when expanded on mobile) -->
-            <button type="button" data-chat-modal-target="closeBtn" data-action="click->chat-modal#close" class="hidden absolute top-4 right-4 z-10 w-10 h-10 bg-white/90 hover:bg-white rounded-full flex items-center justify-center shadow-lg transition-colors">
-              <svg class="w-6 h-6 text-earth-dark" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
-              </svg>
-            </button>
-
-            <div data-chat-modal-target="content" class="bg-white rounded-xl shadow-sm p-4 sm:p-8 max-w-sm w-full mx-4 transition-all duration-200">
-              <div class="text-center mb-3 sm:mb-6">
-                <div class="w-10 h-10 sm:w-14 sm:h-14 bg-earth-dark rounded-full flex items-center justify-center mx-auto mb-2 sm:mb-4">
-                  <svg class="w-5 h-5 sm:w-8 sm:h-8 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z"/>
-                  </svg>
-                </div>
-                <h2 class="text-lg sm:text-xl font-display font-semibold text-earth-dark">Say Hi to Your Political AI</h2>
-                <p class="text-xs sm:text-sm text-hills mt-1">Get personalized info about your ballot</p>
-              </div>
-
-              <div id="home-chat-error"></div>
-
-              <%= form_with url: home_chat_start_path, class: "space-y-3 sm:space-y-4", data: { turbo_stream: true } do |f| %>
-                <div>
-                  <label for="email" class="sr-only">Email</label>
-                  <%= f.email_field :email,
-                      placeholder: "Your email",
-                      required: true,
-                      autocomplete: "email",
-                      class: "w-full px-3 sm:px-4 py-2.5 sm:py-3 border border-fog-dark rounded-lg focus:outline-none focus:ring-2 focus:ring-bridge focus:border-transparent text-earth-dark placeholder-hills text-base" %>
-                </div>
-                <div>
-                  <label for="zip_code" class="sr-only">ZIP Code</label>
-                  <%= f.text_field :zip_code,
-                      placeholder: "ZIP code",
-                      required: true,
-                      pattern: "\\d{5}(-\\d{4})?",
-                      inputmode: "numeric",
-                      maxlength: 10,
-                      class: "w-full px-3 sm:px-4 py-2.5 sm:py-3 border border-fog-dark rounded-lg focus:outline-none focus:ring-2 focus:ring-bridge focus:border-transparent text-earth-dark placeholder-hills text-base" %>
-                </div>
-                <%= f.submit "Start Chatting",
-                    class: "w-full bg-bridge hover:bg-bridge-dark text-white text-base sm:text-lg font-bold py-3 sm:py-4 rounded-lg cursor-pointer transition-colors shadow-lg" %>
-              <% end %>
-
-              <p class="text-xs text-hills text-center mt-3 sm:mt-4">
-                Already have an account? <%= link_to "Log in", new_session_path, class: "text-bridge hover:underline" %>
-              </p>
-            </div>
-          </div>
+  <%# Main Content Grid %>
+  <div class="max-w-7xl mx-auto px-4 sm:px-6 py-4 lg:py-5">
+    <% if @hero_post.nil? && @preview_posts.empty? && @latest_posts.empty? %>
+      <%# Empty State %>
+      <div class="text-center py-16">
+        <h2 class="font-display text-2xl text-earth-dark mb-4">No stories yet</h2>
+        <p class="text-hills mb-8">Check back soon for the latest on Bay Area politics.</p>
+        <%= link_to "Subscribe for Updates", "#subscribe", class: "inline-block px-6 py-3 bg-bridge text-white font-medium rounded hover:bg-bridge-dark transition-colors" %>
+      </div>
+    <% else %>
+      <%# Mobile: Stack layout %>
+      <div class="lg:hidden space-y-6">
+        <%# Hero first on mobile %>
+        <% if @hero_post %>
+          <%= render "pages/homepage/hero_card", post: @hero_post %>
         <% end %>
-      </div>
-    </div>
-  </div>
-</div>
 
-<!-- Our Values -->
-<div class="bg-white border-b-4 border-bridge">
-  <div class="max-w-6xl mx-auto px-4 sm:px-6 py-12">
-    <style>
-      .values-grid { display: grid; grid-template-columns: 1fr; gap: 1.5rem; }
-      .values-header { margin-bottom: 1rem; }
-      .values-header-border { display: none; }
-      @media (min-width: 640px) {
-        .values-grid { grid-template-columns: 1fr 1fr; }
-      }
-      @media (min-width: 1024px) {
-        .values-grid { grid-template-columns: auto 1fr 1fr 1fr 1fr; }
-        .values-header { margin-bottom: 0; }
-        .values-header-border { display: block; border-right: 1px solid #C9C5C0; padding-right: 1.5rem; }
-      }
-    </style>
-    <div class="values-grid">
-      <div class="values-header values-header-border flex items-center">
-        <h2 class="text-2xl font-display font-light text-earth-dark">Our Values</h2>
-      </div>
-      <div>
-        <h3 class="font-bold text-earth-dark mb-2">Economic Prosperity</h3>
-        <p class="text-sm text-earth">California thrives when builders build. We support policies that bring jobs, innovation, and affordability — and the leaders who make it happen.</p>
-      </div>
-      <div>
-        <h3 class="font-bold text-earth-dark mb-2">Technological Optimism</h3>
-        <p class="text-sm text-earth">We build the future, we don't fear it. California leads the world because we bet on progress — and we need leaders who believe that too.</p>
-      </div>
-      <div>
-        <h3 class="font-bold text-earth-dark mb-2">Public Safety</h3>
-        <p class="text-sm text-earth">Safe streets aren't controversial. We back leaders who take crime seriously and hold them accountable when they don't.</p>
-      </div>
-      <div>
-        <h3 class="font-bold text-earth-dark mb-2">Merit</h3>
-        <p class="text-sm text-earth">Competence over ideology. Strong schools with high standards. People judged by what they can do, not who they know or what boxes they check.</p>
-      </div>
-    </div>
-  </div>
-</div>
-
-<!-- How it works -->
-<div class="bg-fog">
-  <div class="max-w-6xl mx-auto px-4 sm:px-6 py-10">
-    <h2 class="text-2xl font-display font-light text-earth-dark mb-2">Your Personal Political AI</h2>
-    <p class="text-earth mb-6">Cut through the noise. Get clear answers about California politics tailored to you.</p>
-    <div class="grid md:grid-cols-3 gap-6">
-      <div class="bg-white rounded-xl p-6 shadow-sm border border-fog-dark">
-        <div class="w-12 h-12 bg-earth-dark rounded-xl flex items-center justify-center text-white font-bold text-lg mb-4">1</div>
-        <h3 class="text-lg font-display text-earth-dark mb-2">Tell us where you live</h3>
-        <p class="text-earth">Sign up and share your address. We'll figure out your districts — from City Council to Congress — so everything is personalized to your ballot.</p>
-      </div>
-      <div class="bg-white rounded-xl p-6 shadow-sm border border-fog-dark">
-        <div class="w-12 h-12 bg-earth-dark rounded-xl flex items-center justify-center text-white font-bold text-lg mb-4">2</div>
-        <h3 class="text-lg font-display text-earth-dark mb-2">Chat with your AI guide</h3>
-        <p class="text-earth">Ask anything — who's running, what a ballot measure means, which candidates align with your values. Get straight answers, not political spin.</p>
-      </div>
-      <div class="bg-white rounded-xl p-6 shadow-sm border border-fog-dark">
-        <div class="w-12 h-12 bg-earth-dark rounded-xl flex items-center justify-center text-white font-bold text-lg mb-4">3</div>
-        <h3 class="text-lg font-display text-earth-dark mb-2">Take real action</h3>
-        <p class="text-earth">Don't just get mad — get organized. Connect with people who care about what you care about, join community groups, and turn your frustration into real political change.</p>
-      </div>
-    </div>
-  </div>
-</div>
-
-<!-- The Feed -->
-<section class="bg-white py-12 border-t border-fog-dark">
-  <div class="max-w-6xl mx-auto px-4 sm:px-6">
-    <div class="feed-grid" style="display: grid; gap: 0;">
-      <style>
-        .feed-grid { grid-template-columns: 1fr; }
-        @media (min-width: 1024px) { .feed-grid { grid-template-columns: 2fr 1fr; } }
-      </style>
-      <!-- Left: Feed -->
-      <div style="min-width: 0;">
-        <div class="mb-6">
-          <h2 class="text-2xl font-display font-light text-earth-dark">The Feed</h2>
-          <p class="text-hills mt-1">What's happening in California politics</p>
-        </div>
-
-        <% if @posts.present? && @posts.any? %>
-          <div class="space-y-6">
-            <% @posts.each do |post| %>
-              <%= render "feeds/post_card", post: post %>
+        <%# Featured Row on mobile %>
+        <% if @featured_headline || @featured_pair.any? %>
+          <div class="space-y-4">
+            <% if @featured_headline %>
+              <%= render "pages/homepage/featured_headline", post: @featured_headline %>
+            <% end %>
+            <% @featured_pair.each do |post| %>
+              <%= render "pages/homepage/featured_card", post: post %>
+            <% end %>
+            <% if @center_extra.any? %>
+              <h3 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mt-6 mb-1">More Stories</h3>
+              <% @center_extra.each do |post| %>
+                <%= render "pages/homepage/featured_headline", post: post %>
+              <% end %>
             <% end %>
           </div>
-          <div class="mt-8 text-center">
-            <%= link_to "View all posts →", posts_path, class: "text-bridge hover:text-bridge-dark font-medium" %>
-          </div>
-        <% else %>
-          <div class="bg-white rounded-xl p-8 text-center">
-            <p class="text-hills">Check back soon for updates.</p>
+        <% end %>
+
+        <%# Preview posts: non-card items %>
+        <% if @preview_posts.any? %>
+          <div>
+            <h3 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-1">Most Read</h3>
+            <% @preview_posts.each do |post| %>
+              <%= render "pages/homepage/preview_item", post: post %>
+            <% end %>
           </div>
         <% end %>
 
-        <!-- Mobile: Email signup at end of feed -->
-        <div class="lg:hidden mt-10 pt-8 border-t border-fog-dark">
-          <div class="flex items-start gap-4 mb-4">
-            <div class="w-10 h-10 bg-bridge rounded-full flex items-center justify-center flex-shrink-0">
-              <svg class="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"/>
-              </svg>
-            </div>
-            <div>
-              <h3 class="text-lg font-display font-semibold text-earth-dark">Get the Feed in Your Inbox</h3>
-              <p class="text-sm text-hills mt-1">No spam, just the posts that matter.</p>
+        <%# Latest news %>
+        <% if @latest_posts.any? %>
+          <div class="pt-4">
+            <h3 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-1">Latest</h3>
+            <div class="space-y-3">
+              <% @latest_posts.each do |post| %>
+                <%= render "pages/homepage/headline_item", post: post %>
+              <% end %>
             </div>
           </div>
-          <%= form_with url: capture_email_path, method: :post, class: "flex gap-2" do |f| %>
-            <%= f.email_field :email,
-                placeholder: "Your email",
-                required: true,
-                autocomplete: "email",
-                class: "flex-1 px-4 py-2 border border-fog-dark rounded-lg focus:outline-none focus:ring-2 focus:ring-bridge focus:border-transparent text-earth-dark placeholder-hills bg-white" %>
-            <%= f.submit "Subscribe",
-                class: "bg-bridge hover:bg-bridge-dark text-white font-semibold px-4 py-2 rounded-lg cursor-pointer transition-colors" %>
+        <% end %>
+      </div>
+
+      <%# Desktop: 3-column Politico-style grid %>
+      <div class="hidden lg:grid lg:grid-cols-[280px_1fr_220px] gap-6">
+        <%# Left Column: Non-card items with borders %>
+        <div>
+          <h3 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-1">Most Read</h3>
+          <% @preview_posts.each do |post| %>
+            <%= render "pages/homepage/preview_item", post: post %>
+          <% end %>
+        </div>
+
+        <%# Center Column: Hero + Featured Row %>
+        <div>
+          <% if @hero_post %>
+            <%= render "pages/homepage/hero_card", post: @hero_post %>
+          <% end %>
+
+          <%# Featured Row: Full-width headline + two-column cards %>
+          <% if @featured_headline || @featured_pair.any? %>
+            <div class="mt-3">
+              <% if @featured_headline %>
+                <%= render "pages/homepage/featured_headline", post: @featured_headline %>
+              <% end %>
+
+              <% if @featured_pair.any? %>
+                <div class="grid grid-cols-2 gap-6 mt-4">
+                  <% @featured_pair.each do |post| %>
+                    <%= render "pages/homepage/featured_card", post: post %>
+                  <% end %>
+                </div>
+              <% end %>
+
+              <%# Extra featured headlines to balance column height %>
+              <% if @center_extra.any? %>
+                <h3 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mt-6 mb-1">More Stories</h3>
+                <% @center_extra.each do |post| %>
+                  <%= render "pages/homepage/featured_headline", post: post %>
+                <% end %>
+              <% end %>
+            </div>
+          <% end %>
+        </div>
+
+        <%# Right Column: Latest News with inline cards %>
+        <div>
+          <h3 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-1">Latest</h3>
+
+          <%# Repeating pattern: 1 compact card, then 4 headline bullets %>
+          <% @latest_posts.each_slice(5).each do |group| %>
+            <div class="mb-4">
+              <%= render "pages/homepage/preview_card", post: group.first, compact: true %>
+            </div>
+            <% if group.drop(1).any? %>
+              <div class="space-y-3 mb-4">
+                <% group.drop(1).each do |post| %>
+                  <%= render "pages/homepage/headline_item", post: post %>
+                <% end %>
+              </div>
+            <% end %>
           <% end %>
         </div>
       </div>
-
-      <!-- Right: Sign-up Panel (hidden on mobile) -->
-      <div class="hidden lg:block" style="position: sticky; top: 115px; align-self: start; border-left: 1px solid #C9C5C0; padding-left: 25px; margin-left: 25px;">
-        <div class="mb-4">
-          <div class="w-12 h-12 bg-bridge rounded-full flex items-center justify-center mb-4">
-            <svg class="w-6 h-6 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"/>
-            </svg>
-          </div>
-          <h3 class="text-xl font-display font-semibold text-earth-dark">Get the Feed in Your Inbox</h3>
-          <p class="text-sm text-hills mt-2">Stay informed on Bay Area politics. No spam, just the posts that matter.</p>
-        </div>
-
-        <%= form_with url: capture_email_path, method: :post, class: "space-y-3" do |f| %>
-          <div>
-            <%= f.email_field :email,
-                placeholder: "Your email",
-                required: true,
-                autocomplete: "email",
-                class: "w-full px-4 py-3 border border-fog-dark rounded-lg focus:outline-none focus:ring-2 focus:ring-bridge focus:border-transparent text-earth-dark placeholder-hills bg-white" %>
-          </div>
-          <%= f.submit "Subscribe",
-              class: "w-full bg-bridge hover:bg-bridge-dark text-white font-semibold py-3 rounded-lg cursor-pointer transition-colors" %>
-        <% end %>
-
-        <p class="text-xs text-hills mt-4">
-          Already have an account? <%= link_to "Log in", new_session_path, class: "text-bridge hover:underline" %>
-        </p>
-      </div>
-    </div>
+    <% end %>
   </div>
-</section>
+</div>
+
+<%= render "shared/email_popup", time_threshold: 0, scroll_threshold: 1, popup_bg: "bg-white", popup_subtitle: "Want to support the California boom loop? Join the list. We'll email you weekly. Just the good stuff." %>

@@ -47,6 +47,6 @@
 /node_modules
 log/parallel_io/
 
-# Ignore key files for decrypting credentials and more.
-/config/credentials/*.key
+# Ignore development credentials (each workspace has its own)
+/config/credentials/
 

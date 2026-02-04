@@ -1,4 +1,4 @@
-web: bin/rails server
+web: bin/rails server -p ${PORT:-3000}
 css: bin/rails tailwindcss:watch 1>/dev/null
 js: npm run watch
 worker: EAGER_LOAD=true bin/rails solid_queue:start

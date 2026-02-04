@@ -25,8 +25,10 @@ Rails.application.routes.draw do
   get "privacy", to: "pages#privacy"
   get "manifesto", to: "pages#manifesto"
   get "privacy/state", to: "pages#state_privacy", as: :state_privacy
+  get "homepage2", to: "pages#home_v1", as: :homepage2
 
   # Feed
+  get "feed", to: "pages#feed", as: :feed
   post "feed/load_more", to: "feeds#load_more", as: :load_more_feed
 
   # Home chat (email capture + instant chat start)
@@ -89,6 +91,8 @@ Rails.application.routes.draw do
         patch :unreject
         patch :hide
         patch :unhide
+        patch :pin
+        patch :unpin
         post :regenerate
         post :reingest
         get :generation_status

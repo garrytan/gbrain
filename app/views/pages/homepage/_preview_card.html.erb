@@ -1,0 +1,35 @@
+<%# Preview Card: Small thumbnail on right, category + headline on left
+    Local variables:
+    - compact: boolean - hides category, uses smaller font (default: false)
+%>
+<% compact ||= false %>
+<article class="preview-card group relative bg-white rounded-lg border border-fog-dark overflow-hidden hover:shadow-md transition-shadow <%= 'h-16' if compact %>">
+  <div class="flex h-full">
+    <%# Text content on left %>
+    <div class="flex-1 px-3 py-2">
+      <%# Category (hidden in compact mode) %>
+      <% if !compact && post.channels.any? %>
+        <div class="mb-1" style="line-height: 1.05;">
+          <%= post_category_link(post, class_name: "text-[11px] font-medium text-bridge hover:text-bridge-dark") %>
+        </div>
+      <% end %>
+
+      <%# Headline %>
+      <h3 class="font-display font-normal text-earth-dark leading-tight line-clamp-3" style="font-size: <%= compact ? '12px' : '14px' %>;">
+        <%= link_to post.title, post_path(post),
+            class: "hover:text-earth after:absolute after:inset-0",
+            data: { turbo_frame: "_top" } %>
+      </h3>
+    </div>
+
+    <%# Thumbnail on right - stretches to full card height %>
+    <% image_url = post_featured_image_url(post, variant: :thumb) %>
+    <% if image_url %>
+      <div class="flex-shrink-0 w-24 self-stretch overflow-hidden">
+        <%= image_tag image_url,
+            class: "w-full h-full object-cover group-hover:scale-105 transition-transform duration-300",
+            alt: "" %>
+      </div>
+    <% end %>
+  </div>
+</article>

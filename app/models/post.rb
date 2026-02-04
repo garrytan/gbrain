@@ -62,6 +62,15 @@ class Post < ApplicationRecord
   # Feed-eligible: only published posts (not archived, rejected, or hidden)
   scope :feed_eligible, -> { publicly_listed }
 
+  # Homepage scopes
+  scope :for_homepage, -> { published.public_posts }
+  scope :pinned, -> { where(pinned: true).order(pinned_at: :desc) }
+  scope :most_viewed_7d, -> { order(view_count_7d: :desc) }
+  scope :except_ids, ->(ids) { ids.present? ? where.not(id: ids) : all }
+  scope :with_featured_image, -> {
+    where.not(featured_content_media_id: nil)
+  }
+
   after_create_commit :classify_if_manual, unless: :content_bundle
 
   # Auto-create permaslug from title if none exists
@@ -71,6 +80,9 @@ class Post < ApplicationRecord
 
   # Sync to RAG when published (async), remove when unpublished/destroyed
   after_commit :queue_rag_sync, on: [:create, :update], if: :should_sync_to_rag?
+
+  # Invalidate homepage cache when posts are published/unpublished or pinned/unpinned
+  after_commit :invalidate_homepage_cache, on: [:create, :update, :destroy], if: :should_invalidate_homepage_cache?
   # Cache the slug before destruction - use prepend: true to run BEFORE dependent: :destroy
   before_destroy :cache_slug_for_rag_removal, prepend: true
   after_destroy_commit :remove_from_rag
@@ -230,6 +242,23 @@ class Post < ApplicationRecord
     update!(status: "published")
   end
 
+  # Pin this post as the hero (unpins any other pinned post)
+  # Transaction + unique index guarantees only one hero
+  def pin!
+    transaction do
+      Post.where(pinned: true).update_all(pinned: false, pinned_at: nil)
+      update!(pinned: true, pinned_at: Time.current)
+    end
+  end
+
+  def unpin!
+    update!(pinned: false, pinned_at: nil)
+  end
+
+  def pinned?
+    pinned
+  end
+
   # ─────────────────────────────────────────────────────────
   # Regeneration & Reingestion
   # ─────────────────────────────────────────────────────────
@@ -387,5 +416,27 @@ class Post < ApplicationRecord
     new_slug = Permaslug.generate_slug(title)
     return if new_slug == slug  # Don't update if slug would be the same
     Permaslug.create_primary_for_post!(self, new_slug)
+  end
+
+  def should_invalidate_homepage_cache?
+    return false if self.class.skip_callbacks_for_import
+    return true if destroyed?
+
+    # Invalidate if status changed (publishing/unpublishing affects homepage)
+    return true if saved_change_to_status?
+
+    # Invalidate if pinned state changed
+    return true if saved_change_to_pinned?
+
+    # Invalidate if view counts changed (for sorting)
+    return true if saved_change_to_view_count_7d?
+
+    false
+  end
+
+  def invalidate_homepage_cache
+    Rails.cache.delete("homepage_fragment")
+  rescue => e
+    Rails.logger.error("Post#invalidate_homepage_cache failed: #{e.message}")
   end
 end

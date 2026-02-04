@@ -1,0 +1,10 @@
+<%# Headline Item: Text-only with red bullet marker %>
+<article class="headline-item flex items-start gap-2 group">
+  <%# Red bullet marker %>
+  <span class="flex-shrink-0 w-1.5 h-1.5 mt-2 rounded-full bg-bridge"></span>
+
+  <%# Headline %>
+  <h4 class="font-display text-sm font-normal text-earth-dark leading-snug group-hover:text-earth transition-colors">
+    <%= link_to post.title, post_path(post), data: { turbo_frame: "_top" } %>
+  </h4>
+</article>

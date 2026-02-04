@@ -508,4 +508,19 @@ module ApplicationHelper
   def youtube_thumbnail_url(video_id, quality: :hqdefault)
     YoutubeUrlDetector.thumbnail_url(video_id, quality: quality)
   end
+
+  # Homepage helpers
+  def post_category_link(post, class_name: "")
+    return nil unless post.channels.any?
+    channel = post.channels.first
+    link_to channel.display_name, posts_path(channel: channel.name), class: class_name
+  end
+
+  def post_featured_image_url(post, variant: :card)
+    if post.featured_content_media&.display_image_url.present?
+      post.featured_content_media.display_image_url
+    elsif post.featured_image.attached?
+      post.featured_image_url(variant)
+    end
+  end
 end
