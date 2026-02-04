@@ -1,0 +1,33 @@
+name: sounds_like_garry_stage2
+description: |
+  Stage 2 (PostPromptBuilder/PostGenerationService) should prominently feature
+  sounds_like_garry elements identified in Stage 1.
+
+  Tests that Phase 2 actually USES the voice elements:
+  - High-score elements appear in opening or closing
+  - Cross-domain connections are visible, not buried
+  - Elements aren't diluted with generic language
+
+fixture_name: bundle_pirate_wires_exodus
+
+expectations:
+  - type: has_title
+
+  # Must have outline with sounds_like_garry for this test to be meaningful
+  - type: outline_has_sounds_like_garry
+    min_elements: 1
+
+  # LLM judge verifies usage
+  - type: quality_check
+    criteria:
+      sounds_like_garry_usage: 0.7
+      voice_fidelity: 0.6
+
+  # Also verify no AI tells (foundation for good voice)
+  - type: quality_check
+    criteria:
+      no_ai_tells: 0.7
+
+tags:
+  - stage2
+  - voice

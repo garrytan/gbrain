@@ -58,6 +58,29 @@ class Admin::PostsController < Admin::BaseController
     end
   end
 
+  def reingest_all_failed
+    # Reset and reingest all stuck/failed posts
+    stuck_statuses = %w[generating reingesting step_1_urls step_2_discovery step_3_parallel_io step_4_generation phase_1_research phase_2_write failed]
+    stuck_posts = Post.where(generation_status: stuck_statuses).where.not(content_bundle_id: nil)
+    count = 0
+
+    stuck_posts.find_each do |post|
+      next unless post.can_regenerate?
+
+      post.update!(
+        generation_status: :reingesting,
+        status: :draft,
+        async_job_type: "reingesting",
+        async_job_started_at: Time.current,
+        display_date: Time.current
+      )
+      PostReingestJob.perform_later(post.id)
+      count += 1
+    end
+
+    redirect_to generating_failed_admin_posts_path, notice: "Queued #{count} stuck/failed posts for reingest"
+  end
+
   def new
     @post = Post.new
   end

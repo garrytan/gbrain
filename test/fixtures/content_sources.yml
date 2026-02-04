@@ -69,7 +69,7 @@ growsf_article_2:
 
 unscored_article:
   source_url: "https://example.com/article"
-  source_type: blog_post
+  source_type: article
   title: "Some Article"
   author: Unknown
   raw_content: "This is an article that has not been scored yet."
@@ -213,7 +213,7 @@ garryslist_housing_post:
   published_at: <%= 3.days.ago %>
   crawl_status: complete
   garrylist_worthy: true
-  metadata: <%= { post_id: 999, slug: "why-housing-matters" }.to_json %>
+  metadata: <%= { post_id: ActiveRecord::FixtureSet.identify(:rag_test_housing_post), slug: "why-housing-matters" }.to_json %>
 
 # Tweet type (for completeness in type testing)
 worthy_tweet_for_chunking:

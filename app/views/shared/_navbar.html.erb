@@ -55,7 +55,7 @@
               <%= link_to "Manifesto", manifesto_path, class: "text-earth hover:text-earth text-sm" %>
             </div>
           <% end %>
-          <% if authenticated? %>
+          <% if authenticated? && current_user %>
             <% if current_user.admin? %>
               <%= link_to "Admin", admin_root_path, class: "hidden sm:inline text-earth hover:text-earth-dark text-sm font-medium" %>
             <% end %>

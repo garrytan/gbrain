@@ -6,6 +6,8 @@
 # in an agentic loop to gather relevant background material.
 class PostResearchService
   include TokenBudgetEnforcement
+  include AntiAiWritingConcern
+  include GarryVoiceConcern
 
   class ResearchFailedError < StandardError; end
 
@@ -60,18 +62,39 @@ class PostResearchService
 
     max_iter = self.class.max_iterations
 
+    last_response = nil  # Store for debugging if we fail
+
     loop do
       iterations += 1
-      break if iterations > max_iter
+      if iterations > max_iter
+        Rails.logger.warn "[PostResearchService] Max iterations (#{max_iter}) exceeded"
+        break
+      end
 
       Rails.logger.info "[PostResearchService] Iteration #{iterations}/#{max_iter}"
 
+      # Verbose logging for evals
+      if eval_verbose?
+        log_llm_input(iteration: iterations, system: sys_prompt, messages: messages)
+      end
+
+      start_time = Time.current
       response = @llm.chat(
         messages: messages,
         system: sys_prompt,
         tools: tool_definitions,
         max_tokens: 8192
       )
+
+      last_response = response  # Store for debugging if we fail
+
+      if eval_verbose?
+        log_llm_output(iteration: iterations, response: response, duration: Time.current - start_time)
+      end
+
+      # Log what tools were called (or not)
+      tool_names = response[:tool_use]&.map { |t| t[:name] } || []
+      Rails.logger.info "[PostResearchService] Iteration #{iterations}: tools called = #{tool_names.inspect}"
 
       # Check if we need to handle tool calls
       if response[:tool_use].present?
@@ -110,6 +133,13 @@ class PostResearchService
           break
         end
 
+        # If we've done enough searches, nudge the model to complete (once at iteration 3, again at max-1)
+        if iterations == 3 || iterations == max_iter - 1
+          nudge = "You have done #{@tool_log.length} searches across #{iterations} iterations. You have enough context now. You MUST call complete_research on your next response with your findings and outline."
+          messages << { role: "user", content: [{ type: "text", text: nudge }] }
+          Rails.logger.info "[PostResearchService] Added completion nudge at iteration #{iterations}"
+        end
+
         next
       end
 
@@ -125,14 +155,32 @@ class PostResearchService
 
       # Build debug info about what happened
       tool_summary = @tool_log.group_by { |t| t[:tool] || t["tool"] }.transform_values(&:count)
+
+      # Extract info from last response for debugging
+      last_response_info = if last_response
+        {
+          had_content: last_response[:content].present?,
+          content_preview: last_response[:content].to_s.truncate(500),
+          tool_use_count: last_response[:tool_use]&.length || 0,
+          tool_names: last_response[:tool_use]&.map { |t| t[:name] } || [],
+          stop_reason: last_response[:stop_reason]
+        }
+      else
+        { error: "No response captured" }
+      end
+
       error_context = {
         bundle_id: @bundle.id,
         post_id: @post&.id,
         iterations: iterations,
         max_iterations: max_iter,
         tool_calls: @tool_log.length,
-        tool_breakdown: tool_summary
+        tool_breakdown: tool_summary,
+        last_response: last_response_info,
+        message_count: messages.length
       }
+
+      Rails.logger.error "[PostResearchService] Debug context: #{error_context.inspect}"
 
       # Alert via Sentry with full context
       if defined?(Sentry)
@@ -233,6 +281,17 @@ class PostResearchService
 
       When done searching, use the complete_research tool to compile your findings.
 
+      ### Entity-First Search Protocol (CRITICAL)
+
+      Before formulating general concept queries, scan the source text for **Named Entities**.
+
+      1. **Extraction:** Identify all People (e.g., "Jan Sramek"), Organizations (e.g., "California Forever", "TODCO"), Laws (e.g., "AB 1705", "Prop 57"), and Locations (e.g., "Solano County").
+      2. **Priority:** Your first round of searches **MUST** include these specific entities.
+         - Example: If the tweet mentions "California Forever," search for "California Forever lawsuit status," NOT just "new city projects California."
+         - Example: If the tweet mentions "@jansramek", search for "Jan Sramek" by name.
+         - You cannot write a factual post without the specific history of the people and projects named in the source.
+      3. **Then broaden:** After entity-specific searches, do concept searches for themes.
+
       ## Outline Decision (REQUIRED)
 
       You MUST ALWAYS include an outline in your complete_research response. Every post needs planning.
@@ -322,7 +381,27 @@ class PostResearchService
       - From article: "Photo: SF Chronicle" or "Image: SFist"
       - From tweet: "Image: @garrytan tweet" or "Photo: @BillAckman"
       - AI-generated: "Illustration: AI-generated"
+
+      ## Sounds Like Garry (VOICE ANALYSIS - REQUIRED)
+
+      As you analyze the source content, identify elements that exemplify Garry's distinctive voice.
+      Look for patterns like:
+      - **Cross-domain connections** - Linking housing policy to school policy to self-driving cars
+      - **Bold claims** - Direct accusations, strong statements
+      - **Personal vulnerability** - "I was wrong", "I donated", personal stake
+      - **Optimistic action** - "It's not too late", "we're going to win"
+      - **Naming villains** - Specific people called out by name
+      - **Punchy standalone sentences** - "That's him." "We won."
+
+      Include at least 1-3 elements in the `sounds_like_garry` array in your complete_research output.
+      High-score elements (75+) should be prominently featured in the opening or closing of the article.
+
+      #{garry_voice_edge_case_guidance}
       #{format_user_prompt_for_research}
+
+      #{dont_sound_like_ai_guide}
+
+      #{garry_voice_guide}
     PROMPT
   end
 
@@ -523,8 +602,15 @@ class PostResearchService
       entry[:verbatim_quotes] = verbatim_count
       entry[:original_word_count] = source.word_count
       entry[:raw_content_trimmed] = true if raw_excluded && raw_content.present?
+    elsif raw_excluded
+      # CRITICAL: No summary AND budget excluded raw content - include only metadata
+      # The model knows this article exists and can search for it, but we don't blow up the token budget
+      entry[:content_excluded] = true
+      entry[:original_word_count] = raw_content.split.length
+      entry[:note] = "Full content excluded for token budget. Article title and URL available for reference."
+      Rails.logger.info "[PostResearchService] Article #{source.id} content excluded (no summary, #{raw_content.length} chars)"
     else
-      # No summary - use raw content (only excluded if no summary to fall back to)
+      # No summary, not excluded - use raw content
       entry[:content] = raw_content
       entry[:word_count] = raw_content.split.length
     end
@@ -913,10 +999,12 @@ class PostResearchService
                 type: "array",
                 items: { type: "string" },
                 description: "2-4 'wild card' ideas that MIGHT make this article more compelling. Angles not in the main sections but worth considering. Phase 2 can use these if they fit. Examples: 'Could tie to the Prop 13 debate', 'The irony of progressives opposing housing', 'Historical parallel to 1970s rent control failure'"
-              }
+              },
+              # Voice analysis - elements that sound like Garry
+              sounds_like_garry: sounds_like_garry_schema
             },
-            required: ["hook", "sections", "closing", "cta_recommendation"]
-          },
+            required: ["hook", "sections", "closing", "cta_recommendation", "sounds_like_garry"]
+          }
 
         },
         required: ["prior_takes", "related_context", "key_facts", "outline"]
@@ -1058,5 +1146,49 @@ class PostResearchService
     end
 
     "Found #{garry_chunks.length} prior Garry takes for \"#{query}\":\n\n#{results.join("\n---\n")}"
+  end
+
+  # ============================================================
+  # Verbose Logging for Evals (EVAL_VERBOSE=1)
+  # ============================================================
+
+  def eval_verbose?
+    ENV["EVAL_VERBOSE"] == "1"
+  end
+
+  def log_llm_input(iteration:, system:, messages:)
+    return unless defined?(EvalLogger)
+    EvalLogger.llm_start("PostResearchService", phase: "Phase 1 iteration #{iteration}")
+    EvalLogger.llm_input(
+      system: system,
+      messages: messages,
+      tools: tool_definitions.map { |t| t[:name] },
+      tool_choice: nil
+    )
+  end
+
+  def log_llm_output(iteration:, response:, duration:)
+    return unless defined?(EvalLogger)
+    EvalLogger.llm_output(response, duration_ms: (duration * 1000).round)
+    EvalLogger.llm_complete(
+      "PostResearchService iteration #{iteration}",
+      duration_s: duration,
+      tokens: response.dig(:usage, :input_tokens).to_i + response.dig(:usage, :output_tokens).to_i,
+      success: true
+    )
+  end
+
+  # Guidance for edge case when source content has no strong Garry voice elements
+  def garry_voice_edge_case_guidance
+    <<~GUIDANCE
+      ## If Source Content Has No Strong Garry Voice Elements
+
+      If you don't find obvious cross-domain connections, bold claims, or personal stakes in the source:
+      1. CREATE one. Turn the driest fact into an accusation or call to action
+      2. Find the villain - who benefits from inaction? Who's blocking progress?
+      3. Add optimistic action - "This is solvable. Here's how."
+
+      Never return an empty sounds_like_garry array. There's always an angle.
+    GUIDANCE
   end
 end

@@ -1,0 +1,74 @@
+name: bundle_jane_kim_consolidated
+description: |
+  CONSOLIDATED TEST: Tests multiple aspects of posts generated from the
+  Jane Kim Insurance Commissioner bundle (quote tweet with SF Chronicle article).
+
+  Consolidates:
+  1. article_details_in_post - uses article facts, attribution
+  2. outline_always_created - outline required fields
+
+  This consolidation saves ~2 LLM API calls (2 tests → 1 test).
+
+fixture_name: bundle_jane_kim_insurance
+
+cleanup_post: false
+
+expectations:
+  # Basic structure
+  - type: has_title
+    min_words: 3
+    max_words: 15
+
+  - type: has_tldr
+    min_chars: 50
+    max_chars: 300
+
+  # == article_details_in_post expectations ==
+  # Must embed at least one tweet
+  - type: body_contains
+    patterns:
+      - "{{tweet:"
+
+  # Should mention the specific office
+  - type: body_contains
+    patterns:
+      - "/insurance commissioner/i"
+
+  # Should include at least ONE substantive detail from Chronicle article
+  - type: body_contains_any
+    patterns:
+      - "/bernie sanders/i"
+      - "/working families/i"
+      - "/state insurance option/i"
+      - "/ceo pay/i"
+      - "/ben allen/i"
+      - "/guarantee.*insurance/i"
+      - "/new zealand/i"
+
+  # Should have a featured image
+  - type: has_featured_image
+
+  # == outline_always_created expectations ==
+  # MUST have an outline with required fields
+  - type: has_outline
+    required_fields:
+      - hook
+      - sections
+      - closing
+      - cta_recommendation
+
+  # Should reference California/Kim topic
+  - type: body_contains_any
+    patterns:
+      - "/insurance/i"
+      - "/Kim/i"
+      - "/health/i"
+      - "/California/i"
+
+  # == quality_check (combined) ==
+  - type: quality_check
+    criteria:
+      uses_article_facts: 0.8
+      attribution_accuracy: 0.8
+      voice_fidelity: 0.7
+      valid_structure: 0.9

@@ -4,6 +4,68 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.14.2.18] - 2026-02-03
+
+### Fixed
+- **Article summarization missing**: `UrlContentFetcher.fetch_article` now calls `summarize_if_needed!` after fetching articles
+  - YouTube and PDF already had this, but articles were missing it
+  - This caused massive articles (600KB+) to never get summaries, blowing up token budgets
+  - Root cause of processing run 609 failure
+
+---
+
+## [0.14.2.17] - 2026-02-03
+
+### Fixed
+- **Critical token budget enforcement bug**: Fixed issue where massive articles without summaries were still included in prompts even when marked for exclusion
+  - `PostResearchService.format_article_entry`: Now properly excludes content when `raw_excluded=true` and no summary exists
+  - `PostPromptBuilder.format_linked_articles_json`: Same fix applied
+  - Articles marked for exclusion now show `content_excluded: true` with metadata only (title, URL)
+  - This was causing 850KB+ bundles to blow past the 190K token hard limit
+
+### Added
+- **Research phase debug improvements**: Better logging when model fails to call `complete_research`
+  - Stores last LLM response for debugging
+  - Logs tool names called in each iteration
+  - Includes `last_response_info` in Sentry error context
+- **Completion nudge**: After 3 iterations, nudges model to call `complete_research` to prevent infinite search loops
+- **EVAL_VERBOSE logging helpers**: PostResearchService now logs LLM input/output when `EVAL_VERBOSE=1`
+- **Unit tests**: Added tests for token budget exclusion behavior in both services
+
+---
+
+## [0.14.2.16] - 2026-02-03
+
+### Added
+- **Voice quality system for post generation**: Two-part approach to improve generated content
+  - **AntiAiWritingConcern**: Generic humanizer rules to avoid AI writing patterns
+    - No chatbot artifacts ("I hope this helps", "Great question!")
+    - No AI vocabulary (delve, pivotal, testament, etc)
+    - No copula avoidance ("serves as" → "is")
+    - No filler phrases, excessive hedging
+  - **GarryVoiceConcern**: Garry-specific voice characteristics
+    - Cross-domain connections, bold claims, naming villains
+    - Punchy standalone sentences, optimistic action
+    - `sounds_like_garry_schema` for Stage 1 tool output
+- **Stage 1 voice extraction**: PostResearchService now identifies `sounds_like_garry` elements
+  - Voice traits: bold_claim, cross_domain_connection, vulnerability, optimistic_action, spicy_take, direct_challenge, name_the_villain, historical_reference, punchy_standalone
+  - Elements scored 0-100 with location hints (opening/closing/middle)
+  - Added to `complete_research` tool schema as required field
+- **Stage 2 voice usage**: PostPromptBuilder formats sounds_like_garry elements for Phase 2
+  - High-score elements (75+) flagged with "FEATURE THIS"
+  - Clear instructions to use in opening/closing
+- **PostGenerationJudge criteria**: Two new evaluation dimensions
+  - `no_ai_tells` (threshold 0.75): Scans for AI writing patterns
+  - `sounds_like_garry_usage` (threshold 0.7): Verifies voice elements used prominently
+- **New eval cases**: 4 new YAML test cases
+  - `no_ai_tells.yml`: Explicit pattern checks for AI vocabulary
+  - `sounds_like_garry_stage1.yml`: Tests Stage 1 voice extraction
+  - `sounds_like_garry_stage2.yml`: Tests Stage 2 voice usage
+  - `cross_domain_analogy.yml`: Tests Garry's signature pattern
+- **PostGenerationEvalRunner**: New `outline_has_sounds_like_garry` expectation type
+
+---
+
 ## [0.14.2.15] - 2026-02-03
 
 ### Added

@@ -1,0 +1,63 @@
+name: sounds_like_garry_optimistic_action
+description: |
+  Tests that Stage 1 identifies OPTIMISTIC_ACTION voice trait.
+  Garry doesn't just complain - he proposes solutions and
+  expresses genuine belief that things can get better.
+
+  This test uses ephemeral content with solution-focused optimism.
+
+content:
+  tweets:
+    - role: root
+      author_username: garrytan
+      raw_content: |
+        Here's how we fix SF's housing crisis in 5 years:
+
+        1. Legalize 4-plexes everywhere
+        2. Cut permit times to 30 days
+        3. Fire 80% of planning commissioners
+        4. Reward builders, not blockers
+
+        This isn't complicated. We just need the political will.
+        And I think we're finally getting there.
+
+        The housing comeback starts NOW.
+
+expectations:
+  # Stage 1 should identify the optimistic_action trait
+  - type: outline_has_sounds_like_garry
+    min_elements: 1
+    require_traits:
+      - optimistic_action
+
+  # Post body should preserve the solution focus
+  - type: body_contains_any
+    patterns:
+      - "/how we fix/i"
+      - "/4-plex/i"
+      - "/permit times/i"
+      - "/reward builders/i"
+      - "/political will/i"
+
+  # Should have forward-looking language
+  - type: body_contains_any
+    patterns:
+      - "/starts now/i"
+      - "/getting there/i"
+      - "/5 years/i"
+      - "/comeback/i"
+
+  # Voice fidelity check
+  - type: quality_check
+    criteria:
+      voice_fidelity: 0.75
+      sounds_like_garry_usage: 0.7
+    skip_if_no_articles:
+      - uses_article_facts
+      - attribution_accuracy
+      - no_vague_attributions  # No sources = nothing to attribute
+
+tags:
+  - voice
+  - optimistic_action
+  - sounds_like_garry

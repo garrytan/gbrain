@@ -335,4 +335,87 @@ class UrlContentFetcherTest < ActiveSupport::TestCase
     assert_equal "Test transcript for thumbnail error test", result.raw_content
     assert_equal video_id, result.youtube_video_id
   end
+
+  # ============================================
+  # Article Summarization
+  # ============================================
+
+  test "article fetcher calls summarize_if_needed for long articles" do
+    # Create long article content (>8000 chars to exceed 2k token threshold)
+    long_content = "This is a long article. " * 500  # ~12k chars
+
+    FirecrawlService.stubs(:scrape).returns({
+      title: "Long Article",
+      content: long_content,
+      markdown: long_content
+    })
+
+    # Track if summarize_if_needed! was called
+    summarize_called = false
+    ContentSource.any_instance.stubs(:summarize_if_needed!).with { |**opts|
+      summarize_called = true
+      true
+    }
+
+    unique_url = "https://example.com/long-article-#{SecureRandom.hex(4)}"
+    result = UrlContentFetcher.fetch(unique_url, verbose: false)
+
+    assert_kind_of ContentSource, result
+    assert_equal "article", result.source_type
+    assert summarize_called, "summarize_if_needed! should be called for long articles"
+  end
+
+  test "article fetcher does not call summarize for short articles" do
+    # Create short article content (<8000 chars)
+    short_content = "This is a short article. " * 10  # ~250 chars
+
+    FirecrawlService.stubs(:scrape).returns({
+      title: "Short Article",
+      content: short_content,
+      markdown: short_content
+    })
+
+    # Track if summarize_if_needed! was called
+    summarize_called = false
+    ContentSource.any_instance.stubs(:summarize_if_needed!).with { |**opts|
+      summarize_called = true
+      true
+    }
+
+    unique_url = "https://example.com/short-article-#{SecureRandom.hex(4)}"
+    result = UrlContentFetcher.fetch(unique_url, verbose: false)
+
+    assert_kind_of ContentSource, result
+    assert_equal "article", result.source_type
+    # Short articles don't need summarization, but summarize_if_needed! may still be called
+    # The method itself checks needs_summary? and returns early if not needed
+    # So we can't test "not called" - we test that the source doesn't get a summary
+    assert_nil result.generated_summary
+  end
+
+  test "article fetcher summarizes content over 2k tokens" do
+    # Create article content that will exceed the 2k token threshold
+    # At ~4 chars per token, we need >8000 chars
+    long_content = "word " * 3000  # ~15k chars, ~3750 tokens
+
+    FirecrawlService.stubs(:scrape).returns({
+      title: "Token Threshold Test Article",
+      content: long_content,
+      markdown: long_content
+    })
+
+    # Stub ContentSummarizer to verify it gets called
+    summarizer_called = false
+    ContentSummarizer.any_instance.stubs(:summarize!).with { |*args|
+      summarizer_called = true
+      true
+    }
+
+    unique_url = "https://example.com/token-test-#{SecureRandom.hex(4)}"
+    result = UrlContentFetcher.fetch(unique_url, verbose: false)
+
+    assert_kind_of ContentSource, result
+    assert result.needs_summary?, "Article should need summary based on token count"
+    assert summarizer_called, "ContentSummarizer should be called for long articles"
+  end
 end

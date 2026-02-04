@@ -59,7 +59,7 @@ class Admin::ProcessingRunsController < Admin::BaseController
     run = ProcessingRun.find(params[:id])
 
     unless %w[failed timeout].include?(run.status)
-      redirect_to admin_processing_runs_path, alert: "Can only retry failed or timed out runs"
+      redirect_back fallback_location: admin_processing_runs_path, alert: "Can only retry failed or timed out runs"
       return
     end
 
@@ -95,19 +95,19 @@ class Admin::ProcessingRunsController < Admin::BaseController
 
         concurrency_key = xpost.conversation_id || xpost.tweet_id
         ProcessJob.perform_later(xpost.id, concurrency_key, { verbose: true })
-        redirect_to admin_processing_runs_path, notice: "Re-queued ProcessJob for XPost ##{run.x_post_id} (reset to #{xpost.reload.processing_step})"
+        redirect_back fallback_location: admin_processing_runs_path, notice: "Re-queued ProcessJob for XPost ##{run.x_post_id} (reset to #{xpost.reload.processing_step})"
       else
-        redirect_to admin_processing_runs_path, alert: "No XPost associated with this run"
+        redirect_back fallback_location: admin_processing_runs_path, alert: "No XPost associated with this run"
       end
     when "PostReingestJob"
       if run.post
         PostReingestJob.perform_later(run.post.id)
-        redirect_to admin_processing_runs_path, notice: "Re-queued PostReingestJob for Post ##{run.post_id}"
+        redirect_back fallback_location: admin_processing_runs_path, notice: "Re-queued PostReingestJob for Post ##{run.post_id}"
       else
-        redirect_to admin_processing_runs_path, alert: "No Post associated with this run"
+        redirect_back fallback_location: admin_processing_runs_path, alert: "No Post associated with this run"
       end
     else
-      redirect_to admin_processing_runs_path, alert: "Unknown job type: #{run.job_type}"
+      redirect_back fallback_location: admin_processing_runs_path, alert: "Unknown job type: #{run.job_type}"
     end
   end
 

@@ -356,11 +356,25 @@ PROMPT_EVAL=1 EVAL_VERBOSE=1 bin/rails test test/evals/summarization_eval_test.r
 - Simplify to essential searchable terms
 - Keep content short but distinctive enough for vector search
 
+**Persistent Eval Logging:**
+- Logs auto-saved to `log/evals/` (gitignored) with EVAL_VERBOSE=1
+- Filename format: `YYYYMMDD-[test-name]-[4-random-chars].txt`
+- Contains FULL untruncated LLM inputs/outputs
+- LLM inputs prefixed with `IN:|` for easy grep filtering
+- LLM outputs prefixed with `OUT:|` for easy grep filtering
+- Example: `grep "^OUT:|" log/evals/20260203-bundle_pirate_wires-a7f3.txt`
+
+**Consolidated Post Gen Tests:**
+- Individual tests sharing bundles are consolidated in `test/evals/cases/post_generation/`
+- Legacy individual tests moved to `_legacy/` subdirectory (not run)
+- 4 consolidated tests replace ~23 individual tests (75% cost reduction)
+- Bundle-specific tests: `bundle_pirate_wires_consolidated.yml`, `bundle_uc_regents_consolidated.yml`, etc.
+
 **Running Evals Properly** (non-deterministic LLM calls):
 1. Always use verbose logging: `EVAL_VERBOSE=1`
-2. Always save output to `/tmp/` file: `| tee /tmp/eval_<name>.txt`
+2. Logs auto-saved to `log/evals/` (check there after run)
 3. Run in background: append `&` at end
-4. Check results: `cat /tmp/eval_<name>.txt` or `tail -f` while running
+4. Check progress: `tail -f /tmp/eval_output.txt` or read `log/evals/` after
 5. Report: which test, tool calls made, search results, pass/fail, failure analysis
 
 **Unit tests vs Eval tests:**
@@ -531,6 +545,47 @@ class MyService
   end
 end
 ```
+
+### Visual Log Format (for evals and major operations)
+
+For high-visibility logs (evals, batch tasks, LLM calls), use this visual format:
+
+```
+═══════════════════════════════════════════════════════════════
+▶ TASK START: Import users
+───────────────────────────────────────────────────────────────
+[14:32:01.234]   → Processing batch              batch=1/10
+[14:32:01.891]   → Processing batch              batch=2/10
+...
+═══════════════════════════════════════════════════════════════
+✓ TASK COMPLETE: Import users                   rows=1000 (4.2s)
+```
+
+**Key principles:**
+- Double-line separators (═══) for major tasks
+- Single-line separators (───) for loop iterations
+- Timestamps: `[HH:MM:SS.mmm]`
+- Indent nested operations with `→`
+- Always include duration in ms/s at block completion
+- Status symbols: `▶` start, `✓` success, `✗` failure
+
+**For LLM calls with EVAL_VERBOSE=1:**
+```
+═══════════════════════════════════════════════════════════════
+▶ LLM CALL: PostResearchService (Phase 1)
+───────────────────────────────────────────────────────────────
+INPUT:
+  System: You are a research assistant...
+  User: Research background context for...
+───────────────────────────────────────────────────────────────
+OUTPUT:
+  Tool: complete_research
+  {outline: {...}, sounds_like_garry: [...]}
+═══════════════════════════════════════════════════════════════
+✓ LLM COMPLETE: PostResearchService             tokens=4521 (12.3s)
+```
+
+**The core UX insight:** The message should POP, everything else (timestamps, metadata) should fade into the background visually.
 
 **Kill files:** `touch tmp/.kill.ocr` (specific) or `touch tmp/.kill` (global)
 

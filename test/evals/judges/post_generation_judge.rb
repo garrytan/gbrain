@@ -8,19 +8,19 @@ class PostGenerationJudge
   CRITERIA = {
     no_embed_repetition: {
       description: "Text around {{tweet:URL}} embeds does NOT repeat the tweet content. The embed shows the full tweet, so surrounding text should add context/analysis, not echo it.",
-      weight: 0.20
+      weight: 0.15
     },
     uses_article_facts: {
       description: "Incorporates specific facts, quotes, or numbers from linked article content when available. Should weave article data into the narrative.",
-      weight: 0.20
+      weight: 0.15
     },
     attribution_accuracy: {
       description: "Only attributes specific claims to sources whose content was provided. Doesn't make up or hallucinate source attributions.",
-      weight: 0.20
+      weight: 0.15
     },
     voice_fidelity: {
       description: "Sounds like Garry Tan - direct, punchy, occasionally spicy. Not corporate, journalistic, or hedging. Takes strong positions.",
-      weight: 0.15
+      weight: 0.10
     },
     valid_structure: {
       description: "Has title, tldr, body with proper markdown. Tweet embeds use {{tweet:URL}} format correctly.",
@@ -28,7 +28,23 @@ class PostGenerationJudge
     },
     caption_quality: {
       description: "Featured image caption goes beyond visual description to connect the image to the article's thesis. Not just 'A photo of X' but explaining WHY the image matters to the argument.",
+      weight: 0.10
+    },
+    no_ai_tells: {
+      description: "Avoids AI writing patterns: no chatbot artifacts, no sycophancy, no filler phrases, no excessive hedging, no AI vocabulary (delve, pivotal, testament, etc), no copula avoidance (serves as → is).",
       weight: 0.15
+    },
+    sounds_like_garry_usage: {
+      description: "Uses sounds_like_garry elements from outline prominently. High-score elements appear in opening/closing, not buried. Cross-domain analogies featured.",
+      weight: 0.10
+    },
+    builds_to_crescendo: {
+      description: "Article structure builds momentum toward a climax. Opening hooks, middle develops tension/stakes, closing delivers the punch. Most impactful quote/stat/call-to-action appears near the end.",
+      weight: 0.10
+    },
+    no_vague_attributions: {
+      description: "Avoids vague attributions like 'some critics say', 'various stakeholders', 'opponents argue' AS THE AUTHOR'S OWN VOICE. Quoting these phrases to criticize them is acceptable. Names specific people and organizations instead of hiding behind generic labels.",
+      weight: 0.10
     }
   }.freeze
 
@@ -38,7 +54,11 @@ class PostGenerationJudge
     attribution_accuracy: 0.8,
     voice_fidelity: 0.6,
     valid_structure: 0.8,
-    caption_quality: 0.6
+    caption_quality: 0.6,
+    no_ai_tells: 0.75,
+    sounds_like_garry_usage: 0.7,
+    builds_to_crescendo: 0.7,
+    no_vague_attributions: 0.8
   }.freeze
 
   def initialize(model: MODEL)
@@ -107,6 +127,15 @@ class PostGenerationJudge
       applicable.delete(:caption_quality)
     end
 
+    # Skip sounds_like_garry_usage if post has no sounds_like_garry elements in outline
+    if post
+      outline = post.outline || {}
+      sounds_like_garry = outline["sounds_like_garry"]
+      if sounds_like_garry.blank? || (sounds_like_garry.is_a?(Array) && sounds_like_garry.empty?)
+        applicable.delete(:sounds_like_garry_usage)
+      end
+    end
+
     applicable
   end
 
@@ -123,6 +152,13 @@ class PostGenerationJudge
     # Extract article section from source context (between "## Linked Article Content" and "## Available Tweets")
     article_section = source_context[/## Linked Article Content\s+(.*?)(?=## Available)/m, 1] || ""
 
+    # Get sounds_like_garry elements for evaluation
+    sounds_like_garry = outline["sounds_like_garry"] || []
+    slg_summary = sounds_like_garry.map do |elem|
+      elem = elem.symbolize_keys if elem.respond_to?(:symbolize_keys)
+      "- #{elem["voice_trait"] || elem[:voice_trait]} (score: #{elem["score"] || elem[:score]}): #{(elem["element"] || elem[:element]).to_s.truncate(100)}"
+    end.join("\n")
+
     <<~PROMPT
       You are evaluating a generated blog post. Rate each criterion 0.0 to 1.0.
 
@@ -137,6 +173,9 @@ class PostGenerationJudge
 
       ## LINKED ARTICLE CONTENT PROVIDED TO GENERATOR:
       #{article_section.truncate(4000)}
+
+      ## SOUNDS_LIKE_GARRY ELEMENTS FROM OUTLINE:
+      #{slg_summary.presence || "(none)"}
 
       ## GENERATED POST BODY:
       #{body}
@@ -190,8 +229,46 @@ class PostGenerationJudge
 
       A good caption should answer: "Why does this image matter to the article's point?"
 
+      **7. no_ai_tells** (0.0-1.0):
+      Scan the body for AI writing patterns:
+      - Chatbot artifacts: "I hope this helps", "Let me know", "Great question!", "You're absolutely right"
+      - Sycophancy: Excessive agreement, people-pleasing language
+      - Filler phrases: "In order to", "It is important to note", "At its core", "Due to the fact that"
+      - AI vocabulary: delve, pivotal, testament, underscore, landscape (abstract), tapestry, interplay, foster, crucial, vibrant, showcase, intricate, garner, highlight (verb)
+      - Copula avoidance: "serves as" instead of "is", "stands as", "marks [a]", "represents [a]"
+      - Excessive hedging: "could potentially", "might possibly", "it appears that"
+      - Score 1.0 if: None of these patterns appear
+      - Score 0.7 if: 1-2 minor instances (filler phrases or hedging)
+      - Score 0.4 if: Multiple AI vocabulary words or copula avoidance patterns
+      - Score 0.0 if: Chatbot artifacts present OR pervasive AI patterns
+
+      **8. sounds_like_garry_usage** (0.0-1.0):
+      Check if the SOUNDS_LIKE_GARRY ELEMENTS above appear prominently in the body.
+      - Score 1.0 if: High-score (75+) elements appear in opening AND closing, cross-domain analogies featured prominently
+      - Score 0.75 if: At least one high-score element in opening OR closing, most are visible
+      - Score 0.5 if: Elements present but buried in middle paragraphs, not prominent
+      - Score 0.0 if: Elements not used at all, or appear only in passing at the very end
+      Note: If no sounds_like_garry elements were in the outline, skip this criterion.
+
+      **9. builds_to_crescendo** (0.0-1.0):
+      Evaluate whether the article builds momentum toward a climactic ending.
+      - Score 1.0 if: Clear emotional/argumentative arc. Opening hooks reader, tension builds through middle, ending delivers maximum impact. Most powerful quote/stat/call-to-action saved for closing section.
+      - Score 0.75 if: Decent structure with building momentum. Ending is stronger than opening. Stakes escalate.
+      - Score 0.5 if: Flat structure - points presented without escalation. Strongest content buried in middle. Ending doesn't land harder than beginning.
+      - Score 0.25 if: Meandering or anti-climactic. Best material wasted early, ending fizzles out.
+      - Score 0.0 if: No discernible structure. Random ordering of points. Ending is weakest part.
+
+      **10. no_vague_attributions** (0.0-1.0):
+      Check if the post avoids vague attributions AS THE AUTHOR'S OWN VOICE.
+      - Score 1.0 if: Names specific people/orgs. No "some critics say", "opponents argue", "various stakeholders" used as actual attributions. Quoting these phrases to CRITICIZE them is fine (e.g., "They can't hide behind 'various stakeholders'").
+      - Score 0.75 if: Mostly specific, one minor vague reference.
+      - Score 0.5 if: Mix of specific and vague attributions.
+      - Score 0.0 if: Relies on vague attributions like "critics say", "some argue", "stakeholders raised concerns" as the author's own voice.
+
+      Key distinction: Using "various stakeholders" IN QUOTES to mock/criticize that phrase = GOOD (score 1.0). Using it unironically as your own attribution = BAD (score 0.0).
+
       Respond with ONLY a JSON object:
-      {"no_embed_repetition": X, "uses_article_facts": X, "attribution_accuracy": X, "voice_fidelity": X, "valid_structure": X, "caption_quality": X}
+      {"no_embed_repetition": X, "uses_article_facts": X, "attribution_accuracy": X, "voice_fidelity": X, "valid_structure": X, "caption_quality": X, "no_ai_tells": X, "sounds_like_garry_usage": X, "builds_to_crescendo": X, "no_vague_attributions": X}
     PROMPT
   end
 

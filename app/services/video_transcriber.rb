@@ -15,10 +15,12 @@ class VideoTranscriber
   include GracefulShutdown
 
   WHISPER_MODEL = "whisper-large-v3-turbo"
-  MAX_FILE_SIZE = 25.megabytes  # Whisper API limit
+  MAX_FILE_SIZE = 25.megabytes  # Groq enforces 25MB even for URL-based (despite docs saying 100MB for paid)
   SUPPORTED_AUDIO_FORMATS = %w[mp3 mp4 mpeg mpga m4a wav webm].freeze
   MAX_RETRIES = 5
   BASE_RETRY_DELAY = 10  # seconds
+  # Progressive bitrates: try highest quality first, step down until under 25MB
+  BITRATES = %w[64k 48k 32k 24k 16k].freeze
 
   def kill_file_name = "transcribe"
 
@@ -129,13 +131,17 @@ class VideoTranscriber
     if transcript.present?
       media.update!(
         extracted_text: transcript,
-        ocr_completed_at: Time.current
+        ocr_completed_at: Time.current,
+        processing_status: :complete
       )
       @stats[:processed] += 1
       :success
     else
       log "  No transcript returned (silent video?)" if @verbose
-      media.update!(ocr_completed_at: Time.current)  # Mark as processed
+      media.update!(
+        ocr_completed_at: Time.current,
+        processing_status: :complete  # Mark as complete even without transcript (silent video)
+      )
       @stats[:skipped] += 1
       :skipped
     end
@@ -190,14 +196,14 @@ class VideoTranscriber
       # Always extract audio to ensure compatibility with Whisper API
       # (raw MP4 videos may have incompatible audio codecs)
       log "  Extracting audio (#{(video_size / 1.megabyte.to_f).round(1)}MB video)..." if @verbose
-      file_path = extract_audio(tempfile.path)
+      audio_path = extract_audio(tempfile.path)
+      audio_size = File.size(audio_path)
 
-      # Call Whisper API with retry for rate limits
-      log "  Calling Whisper API..." if @verbose
-      response = call_whisper_with_retry(file_path)
+      log "  Audio: #{(audio_size / 1.megabyte.to_f).round(2)}MB" if @verbose
+      response = call_whisper_with_retry(audio_path)
 
-      # Clean up extracted audio
-      File.delete(file_path) if file_path != tempfile.path && File.exist?(file_path)
+      # Clean up local extracted audio
+      File.delete(audio_path) if audio_path != tempfile.path && File.exist?(audio_path)
 
       transcript = response.to_s.strip.presence
       if transcript
@@ -213,7 +219,7 @@ class VideoTranscriber
       error_body = e.response&.dig(:body) rescue nil
       log "  HTTP #{status}: Bad request - #{e.message}"
       log "  Response: #{error_body}" if error_body
-      log "  File size: #{(File.size(file_path) / 1.kilobyte.to_f).round(1)}KB" if file_path && File.exist?(file_path)
+      log "  File size: #{(File.size(audio_path) / 1.kilobyte.to_f).round(1)}KB" if defined?(audio_path) && audio_path && File.exist?(audio_path)
       raise
     end
   end
@@ -306,30 +312,42 @@ class VideoTranscriber
 
     audio_path = video_path.sub(/\.\w+$/, ".mp3")
 
-    # Extract audio only, compress to 64kbps mono (good enough for speech)
-    system(
-      "ffmpeg", "-i", video_path,
-      "-vn",               # No video
-      "-acodec", "libmp3lame",
-      "-ab", "64k",        # 64kbps bitrate
-      "-ac", "1",          # Mono
-      "-y",                # Overwrite
-      audio_path,
-      out: File::NULL, err: File::NULL
-    )
+    # Try progressively lower bitrates until under MAX_FILE_SIZE
+    BITRATES.each do |bitrate|
+      system(
+        "ffmpeg", "-i", video_path,
+        "-vn",               # No video
+        "-acodec", "libmp3lame",
+        "-ab", bitrate,
+        "-ac", "1",          # Mono
+        "-y",                # Overwrite
+        audio_path,
+        out: File::NULL, err: File::NULL
+      )
 
-    raise "ffmpeg audio extraction failed" unless File.exist?(audio_path)
+      raise "ffmpeg audio extraction failed" unless File.exist?(audio_path)
 
-    audio_size = File.size(audio_path)
-    log "  Extracted audio: #{(audio_size / 1.megabyte.to_f).round(2)}MB" if @verbose
+      audio_size = File.size(audio_path)
 
-    # Very small audio files (<1KB) likely have no real audio content
-    if audio_size < 1024
-      File.delete(audio_path) if File.exist?(audio_path)
-      raise "Audio track too short or empty"
+      # Very small audio files (<1KB) likely have no real audio content
+      if audio_size < 1024
+        File.delete(audio_path) if File.exist?(audio_path)
+        raise "Audio track too short or empty"
+      end
+
+      # If under limit, we're done
+      if audio_size <= MAX_FILE_SIZE
+        log "  Extracted audio: #{(audio_size / 1.megabyte.to_f).round(2)}MB @ #{bitrate}" if @verbose
+        return audio_path
+      end
+
+      log "  #{bitrate}: #{(audio_size / 1.megabyte.to_f).round(2)}MB (too large, trying lower...)" if @verbose
     end
 
-    audio_path
+    # Even lowest bitrate exceeded limit - this is a very long video
+    final_size = File.size(audio_path)
+    File.delete(audio_path) if File.exist?(audio_path)
+    raise "Audio exceeds 25MB even at 16kbps (#{(final_size / 1.megabyte.to_f).round(1)}MB) - video too long (>3.5 hours)"
   end
 
   def has_audio_stream?(video_path)

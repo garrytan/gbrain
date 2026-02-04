@@ -1,0 +1,65 @@
+name: revision_flow
+description: |
+  CONSOLIDATED TEST: Tests the revision/user_prompt flow.
+  Combines user_prompt_complete_research + user_prompt_factual into one test.
+
+  Tests that:
+  1. Revision instructions do NOT break the research phase
+  2. Revision instructions ARE followed in the output
+  3. Factual corrections supersede source material
+
+  Uses SFUSD student safety bundle with revision instructions.
+
+fixture_name: bundle_sfusd_student_safety
+
+# Test revision instructions override source material
+user_prompt: |
+  Make the tone more measured and less emphatic.
+  Avoid using exclamation points.
+  IMPORTANT FACTUAL CORRECTION: The incidents at Lowell occurred in early 2026.
+  Include the phrase 'student safety crisis' somewhere in the body.
+
+cleanup_post: true
+
+expectations:
+  - type: has_title
+    min_words: 3
+
+  # == research_completed expectations (from user_prompt_complete_research) ==
+  # The key test: research must complete successfully even with revision instructions
+  - type: research_completed
+
+  # Body should exist and be substantive
+  - type: body_min_length
+    min_words: 150
+
+  # == factual_correction expectations (from user_prompt_factual) ==
+  # Must include content about SFUSD/Lowell from primary bundle
+  - type: body_contains_any
+    patterns:
+      - "/SFUSD/i"
+      - "/Lowell/i"
+      - "/student safety/i"
+
+  # Must include the required phrase from revision instructions
+  - type: body_contains
+    patterns:
+      - "/student safety crisis/i"
+
+  # == prompt_verification expectations ==
+  # Phase 1 - PRIMARY bundle content
+  - type: research_prompt_contains
+    patterns:
+      - "/SFUSD|Lowell|student safety/i"
+
+  # Phase 2 - Revision instructions must appear
+  - type: generation_prompt_contains
+    patterns:
+      - "/REVISION INSTRUCTIONS/i"
+      - "/measured/i"
+      - "/student safety crisis/i"
+
+tags:
+  - user_prompt
+  - revision
+  - factual_correction

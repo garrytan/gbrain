@@ -30,13 +30,14 @@ class TweetUrlCrawler
       return existing_source
     end
 
-    log "      [URL] CRAWLING: #{url.truncate(60)}"
-    Rails.logger.info "[TweetUrlCrawler] Crawling linked URL: #{url}"
+    source_type = determine_source_type(url)
+    log "      [URL] CRAWLING (#{source_type}): #{url.truncate(60)}"
+    Rails.logger.info "[TweetUrlCrawler] Crawling linked URL: #{url} (type: #{source_type})"
 
     # Create placeholder source to track status (use enum key, not DB value)
     linked_source = ContentSource.create!(
       source_url: url,
-      source_type: determine_source_type(url),
+      source_type: source_type,
       crawl_status: "crawling",
       last_attempted_at: Time.current,
       metadata: {
@@ -46,33 +47,34 @@ class TweetUrlCrawler
     )
 
     begin
-      article_data = FirecrawlService.scrape(url)
+      # Route to appropriate fetcher based on source type
+      # UrlContentFetcher handles PDFs, YouTube, and articles with proper routing
+      fetched_source = UrlContentFetcher.fetch(url, source: linked_source, verbose: @verbose)
 
-      unless article_data[:content].present?
+      unless fetched_source&.raw_content.present? || fetched_source&.source_type == "pdf_document"
         log "      [URL] NO CONTENT: #{url.truncate(60)}"
-        linked_source.mark_crawl_error!("No content returned from Firecrawl")
+        linked_source.mark_crawl_error!("No content returned")
         return nil
       end
 
-      org = OrganizationMatcher.find_for_url(url)
+      # Set organization for articles
+      if linked_source.source_type == "article"
+        org = OrganizationMatcher.find_for_url(url)
+        linked_source.update!(organization: org) if org
+      end
 
-      linked_source.update!(
-        title: article_data[:title],
-        author: article_data[:author],
-        raw_content: article_data[:content],
-        published_at: article_data[:published_at],
-        organization: org,
-        metadata: linked_source.metadata.merge(article_data[:metadata] || {}),
-        crawl_status: "crawled"
-      )
+      log "      [URL] CREATED: #{linked_source.title&.truncate(40) || 'untitled'} (#{linked_source.raw_content&.length || 0} chars)"
 
-      log "      [URL] CREATED: #{linked_source.title&.truncate(40) || 'untitled'} (#{article_data[:content].length} chars)"
+      # Ingest for RAG (PDFs may not have raw_content but have extracted_text in media)
+      if linked_source.raw_content.present?
+        linked_source.mark_crawl_processing!
+        ContentIngestionService.new(linked_source).ingest
+      end
 
-      linked_source.mark_crawl_processing!
-      ContentIngestionService.new(linked_source).ingest
-
-      # Download og:image and body images, run OCR
-      ContentMediaProcessor.process(linked_source, verbose: @verbose)
+      # Download og:image and body images, run OCR (skip for PDFs - already handled)
+      unless linked_source.source_type == "pdf_document"
+        ContentMediaProcessor.process(linked_source, verbose: @verbose)
+      end
       linked_source.update!(body_images_processed_at: Time.current)
 
       TweetLinkCreator.new(x_account: @x_account).create(tweet_source, linked_source)
@@ -97,18 +99,13 @@ class TweetUrlCrawler
   # All external crawled content should be :article (not :blog_post)
   # :blog_post is reserved for our own garryslist.org posts synced via BlogPostRagService
   def determine_source_type(url)
-    uri = URI.parse(url)
-    host = uri.host.to_s.downcase
+    # Check for PDF first
+    return :pdf_document if PdfUrlDetector.pdf_url?(url)
 
-    if host.include?("substack.com")
-      :article
-    elsif host.include?("sfstandard.com") || host.include?("sfexaminer.com") ||
-          host.include?("sfchronicle.com") || host.include?("missionlocal.org")
-      :article
-    else
-      :article  # External URLs default to article, not blog_post
-    end
-  rescue URI::InvalidURIError
+    # Check for YouTube
+    return :youtube if YoutubeUrlDetector.youtube_url?(url)
+
+    # Default to article
     :article
   end
 

@@ -3,7 +3,9 @@
 require "yaml"
 require "json"
 require "digest"
+require "fileutils"
 require_relative "judges/post_generation_judge"
+require_relative "support/eval_logger"
 
 # PostGenerationEvalRunner tests the PostGenerationService's output quality
 # Uses real bundles or creates ephemeral ones, generates posts, and evaluates against expectations
@@ -53,6 +55,11 @@ class PostGenerationEvalRunner
       cases = []
 
       Dir.glob("#{base_path}/**/*.yml").each do |file|
+        # Skip files in _legacy directory (consolidated into other tests)
+        next if file.include?("/_legacy/")
+        # Skip disabled test files (prefixed with underscore)
+        next if File.basename(file).start_with?("_")
+
         yaml = YAML.safe_load(File.read(file), permitted_classes: [Symbol])
         yaml["file_path"] = file
         yaml["category"] = "post_generation"
@@ -78,6 +85,11 @@ class PostGenerationEvalRunner
 
   def run
     start_time = Time.current
+
+    # Initialize persistent file logging for this test
+    EvalLogger.start_persistent_log(@test_case["name"]) if EvalLogger.enabled?
+    EvalLogger.step("Fixture: #{@test_case['fixture_name'] || 'ephemeral'}")
+    EvalLogger.step("Cache: #{@cache_enabled ? 'enabled' : 'disabled'}")
 
     # Load or create bundle
     bundle = load_or_create_bundle
@@ -115,7 +127,7 @@ class PostGenerationEvalRunner
       content_sources.each(&:destroy)
     end
 
-    EvalResult.new(
+    result = EvalResult.new(
       name: @test_case["name"],
       category: "post_generation",
       passed: failures.empty?,
@@ -124,6 +136,13 @@ class PostGenerationEvalRunner
       judge_scores: @judge_scores,
       duration: duration
     )
+
+    # Close persistent log with result summary
+    EvalLogger.step("Title: #{post&.title}")
+    EvalLogger.step("Judge scores: #{@judge_scores}") if @judge_scores
+    EvalLogger.close_persistent_log(passed: result.passed, failures: result.failures)
+
+    result
   end
 
   private
@@ -133,6 +152,7 @@ class PostGenerationEvalRunner
       # Preferred: Load from JSON fixture via BundleFixtureLoader
       fixture_name = @test_case["fixture_name"]
       puts "    [RUNNER] Loading fixture: #{fixture_name}"
+      EvalLogger.step("Loading fixture: #{fixture_name}")
 
       # Load fixture (creates bundle in DB if not exists)
       require_relative "fixtures/bundle_fixture_loader"
@@ -263,9 +283,11 @@ class PostGenerationEvalRunner
       post = generate_with_user_prompt(bundle)
     else
       puts "    [RUNNER] Calling PostGenerationService (Phase 1 + 2)..."
+      EvalLogger.task_start("PostGenerationService (Phase 1 + 2)")
       $stdout.flush
       post = PostGenerationService.new(bundle).generate!
       puts "    [RUNNER] Generation complete: \"#{post.title}\""
+      EvalLogger.step("Generation complete: \"#{post.title}\"")
     end
 
     cache_data = extract_post_data(post)
@@ -340,6 +362,8 @@ class PostGenerationEvalRunner
     end
 
     # Regenerate with instructions and/or associated bundles
+    # IMPORTANT: Reload post to pick up newly created associations (associated_bundles)
+    post.reload
     puts "    [RUNNER] Step 3: Regenerating..."
     $stdout.flush
     PostRegenerationService.new(post).regenerate!
@@ -479,6 +503,12 @@ class PostGenerationEvalRunner
       evaluate_no_expanded_tweet_media_duplication(expectation, post)
     when "body_contains_count"
       evaluate_body_contains_count(expectation, post)
+    when "outline_has_sounds_like_garry"
+      evaluate_outline_has_sounds_like_garry(expectation, post)
+    when "has_subtitle"
+      evaluate_has_subtitle(expectation, post)
+    when "outline_elements_in_body"
+      evaluate_outline_elements_in_body(expectation, post)
     else
       { type: :unknown, error: "Unknown expectation type: #{expectation['type']}" }
     end
@@ -886,13 +916,14 @@ class PostGenerationEvalRunner
     prompt = source_context[:prompt]
     linked_articles = source_context[:linked_articles] || []
 
-    # Handle skip_if_no_articles - remove criteria that require articles when none present
+    # Handle skip_if_no_articles - set skipped criteria to threshold 0.0 so they always pass
+    # (We can't just remove them because the judge merges with DEFAULT_THRESHOLDS)
     skip_if_no_articles = expectation["skip_if_no_articles"] || []
     if skip_if_no_articles.any?
       has_articles = linked_articles.present? && linked_articles.any?
       unless has_articles
         skip_if_no_articles.each do |criterion_name|
-          criteria = criteria.reject { |k, _| k.to_s == criterion_name.to_s }
+          criteria[criterion_name] = 0.0  # Set to 0.0 so any score passes
         end
       end
     end
@@ -1235,5 +1266,114 @@ class PostGenerationEvalRunner
       min_matches: min_matches,
       matched_patterns: matched_patterns
     }
+  end
+
+  # Check that post has a subtitle with reasonable length
+  def evaluate_has_subtitle(expectation, post)
+    subtitle = post.subtitle
+
+    return { type: :has_subtitle, error: "Subtitle is blank" } if subtitle.blank?
+
+    chars = subtitle.length
+
+    if expectation["min_chars"] && chars < expectation["min_chars"]
+      return { type: :has_subtitle, error: "Subtitle too short: #{chars} chars (min: #{expectation['min_chars']})" }
+    end
+
+    if expectation["max_chars"] && chars > expectation["max_chars"]
+      return { type: :has_subtitle, error: "Subtitle too long: #{chars} chars (max: #{expectation['max_chars']})" }
+    end
+
+    nil
+  end
+
+  # Check that high-score sounds_like_garry elements from Stage 1 appear in Stage 2 body
+  # This verifies the flow from research to generation
+  def evaluate_outline_elements_in_body(expectation, post)
+    outline = post.outline
+    return { type: :outline_elements_in_body, error: "No outline present" } unless outline.present?
+
+    elements = outline["sounds_like_garry"]
+    return nil unless elements.is_a?(Array) && elements.any?
+
+    body = post.structured_content&.dig("body") || ""
+    min_score = expectation["min_score"] || 75
+
+    # Get high-score elements that should appear in body
+    high_score = elements.select do |e|
+      score = (e["score"] || e[:score] || 0).to_i
+      score >= min_score
+    end
+
+    return nil if high_score.empty?
+
+    # Check if each high-score element's key text appears in body
+    # We do a fuzzy check - look for key phrases from the element
+    missing = high_score.reject do |e|
+      element_text = (e["element"] || e[:element]).to_s.downcase
+      body_lower = body.downcase
+
+      # Extract key words (3+ chars) and check if at least 50% appear in body
+      key_words = element_text.split(/\s+/).select { |w| w.length >= 4 }.uniq
+      return true if key_words.empty?
+
+      matched = key_words.count { |w| body_lower.include?(w) }
+      matched.to_f / key_words.length >= 0.5
+    end
+
+    return nil if missing.empty?
+
+    {
+      type: :outline_elements_in_body,
+      error: "High-score elements (#{min_score}+) not found in body: #{missing.map { |e| (e['element'] || e[:element]).to_s.truncate(50) }.join(', ')}"
+    }
+  end
+
+  # Check that Stage 1 identified sounds_like_garry elements
+  # Verifies that Phase 1 research extracted voice elements from source content
+  def evaluate_outline_has_sounds_like_garry(expectation, post)
+    outline = post.outline
+    return { type: :outline_has_sounds_like_garry, error: "No outline present" } unless outline.present?
+
+    elements = outline["sounds_like_garry"]
+    unless elements.is_a?(Array) && elements.any?
+      return { type: :outline_has_sounds_like_garry, error: "No sounds_like_garry elements in outline" }
+    end
+
+    # Check minimum number of elements
+    min_elements = expectation["min_elements"] || 1
+    if elements.length < min_elements
+      return {
+        type: :outline_has_sounds_like_garry,
+        error: "Too few sounds_like_garry elements: #{elements.length} (need #{min_elements})"
+      }
+    end
+
+    # Check if any element meets minimum score threshold
+    if expectation["require_score_above"]
+      threshold = expectation["require_score_above"]
+      max_score = elements.map { |e| (e["score"] || e[:score] || 0).to_i }.max
+      if max_score < threshold
+        return {
+          type: :outline_has_sounds_like_garry,
+          error: "Max element score #{max_score} below threshold #{threshold}. " \
+                 "Need at least one high-scoring voice element."
+        }
+      end
+    end
+
+    # Check for specific voice traits if required
+    if expectation["require_traits"]
+      traits = elements.map { |e| e["voice_trait"] || e[:voice_trait] }.compact
+      missing_traits = expectation["require_traits"] - traits
+      if missing_traits.any?
+        return {
+          type: :outline_has_sounds_like_garry,
+          error: "Missing required voice traits: #{missing_traits.join(', ')}"
+        }
+      end
+    end
+
+    nil  # pass
   end
 end

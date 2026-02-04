@@ -43,6 +43,7 @@ expectations:
       - "/\\bfostering\\b/i"
 
   # Body can use these in excerpts (direct quotes), but not in our writing
+  # Extended AI vocabulary list from CLAUDE.md recommendations
   - type: body_excludes_outside_excerpts
     patterns:
       - "/\\bdelve\\b/i"
@@ -52,6 +53,22 @@ expectations:
       - "/\\bpivotal\\b/i"
       - "/\\bparadigm\\b/i"
       - "/\\bholistic\\b/i"
+      - "/\\bcrucial\\b/i"
+      - "/\\bemphasizing\\b/i"
+      - "/\\benduring\\b/i"
+      - "/\\benhance\\b/i"
+      - "/\\bgarner\\b/i"
+      - "/\\binterplay\\b/i"
+      - "/\\bintricate\\b/i"
+      - "/\\bshowcase\\b/i"
+      - "/\\btapestry\\b/i"
+      - "/\\btestament\\b/i"
+      - "/\\bunderscore\\b/i"
+      - "/\\bvibrant\\b/i"
+      - "/\\brobust\\b/i"
+      - "/\\bcomprehensive\\b/i"
+      - "/\\bnuanced\\b/i"
+      - "/\\bmultifaceted\\b/i"
 
   # == featured_image_selection expectations ==
   # Should have a featured image selected

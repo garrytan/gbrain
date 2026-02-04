@@ -212,6 +212,15 @@ class UrlContentFetcher
       end
 
       update_source_with_article_data(result)
+
+      # Summarize long articles (same as YouTube transcripts)
+      if @source.needs_summary?
+        indent do
+          log "[UrlContentFetcher].fetch_article - summarizing (#{@source.raw_content&.length} chars)..."
+        end
+        @source.summarize_if_needed!(verbose: @verbose)
+      end
+
       @source
     rescue FirecrawlService::Error => e
       # Handle 403/paywall errors gracefully for known paywalled sites

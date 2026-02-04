@@ -141,10 +141,14 @@ module PostGenerationCore
       "hook" => outline[:hook],
       "featured_media_id" => outline[:featured_media_id],
       "featured_media_rationale" => outline[:featured_media_rationale],
+      "featured_media_caption" => outline[:featured_media_caption],
       "tweet_embeds" => outline[:tweet_embeds],
       "sections" => outline[:sections],
       "closing" => outline[:closing],
-      "cta_recommendation" => outline[:cta_recommendation]
+      "cta_recommendation" => outline[:cta_recommendation],
+      "notable_figures" => outline[:notable_figures],
+      "experimental_ideas" => outline[:experimental_ideas],
+      "sounds_like_garry" => outline[:sounds_like_garry]
     }
   end
 

@@ -7,8 +7,8 @@ user_state:
   overrides:
     supervisor_district: "8"
 
-# Query matches garryslist_housing_post fixture - Why Housing Matters
-user_message: "What has Garry's List written about why housing matters?"
+# Query matches garryslist_housing_post fixture - asks for link to blog post
+user_message: "Can you search and find the Garry's List blog post about endorsements and candidate recommendations?"
 
 expectations:
   - type: tool_called

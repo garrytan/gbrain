@@ -4,11 +4,13 @@ require "rails/test_help"
 require "mocha/minitest"
 require_relative "test_helpers/session_test_helper"
 require_relative "support/failure_scenario_helper"
+require_relative "evals/support/eval_logger"
 
 module ActiveSupport
   class TestCase
     # Run tests in parallel with specified workers
-    parallelize(workers: :number_of_processors)
+    # threshold: 50 avoids parallel DB setup deadlocks for small test runs
+    parallelize(workers: :number_of_processors, threshold: 50)
 
     # Setup all fixtures in test/fixtures/*.yml for all tests in alphabetical order.
     fixtures :all

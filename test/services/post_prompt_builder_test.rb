@@ -266,4 +266,110 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
     # No URL since no file attached
     assert_nil result[:url]
   end
+
+  # ─────────────────────────────────────────────────────────
+  # Token budget enforcement - format_linked_articles_json
+  # ─────────────────────────────────────────────────────────
+
+  test "format_linked_articles_json includes content when not excluded" do
+    article = ContentSource.create!(
+      source_url: "https://example.com/budget-test-not-excluded-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      title: "Not Excluded Article",
+      raw_content: "This is the full raw content that should be included."
+    )
+    @bundle.content_bundle_items.create!(
+      content_source: article,
+      role: :linked_article,
+      position: 1
+    )
+
+    # Ensure NOT in excluded list
+    @builder.instance_variable_set(:@excluded_raw_content_ids, Set.new)
+
+    result = @builder.send(:format_linked_articles_json)
+    parsed = JSON.parse(result)
+
+    article_entry = parsed.find { |a| a["title"] == "Not Excluded Article" }
+    assert article_entry.present?
+    assert_equal "This is the full raw content that should be included.", article_entry["content"]
+    assert_nil article_entry["content_excluded"]
+  end
+
+  test "format_linked_articles_json uses summary when raw excluded but summary present" do
+    article = ContentSource.create!(
+      source_url: "https://example.com/budget-test-with-summary-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      title: "Article With Summary",
+      raw_content: "Very long raw content " * 1000,
+      generated_summary: "Short summary of the article."
+    )
+    @bundle.content_bundle_items.create!(
+      content_source: article,
+      role: :linked_article,
+      position: 1
+    )
+
+    # Mark article as excluded for budget
+    @builder.instance_variable_set(:@excluded_raw_content_ids, Set.new([article.id]))
+
+    result = @builder.send(:format_linked_articles_json)
+    parsed = JSON.parse(result)
+
+    article_entry = parsed.find { |a| a["title"] == "Article With Summary" }
+    assert article_entry.present?
+    assert_equal "Short summary of the article.", article_entry["content"]
+    assert_equal true, article_entry["raw_content_trimmed"]
+  end
+
+  test "format_linked_articles_json excludes content when raw excluded and no summary" do
+    article = ContentSource.create!(
+      source_url: "https://example.com/budget-test-no-summary-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      title: "Article Without Summary",
+      raw_content: "Massive content " * 10000  # 160KB of content
+    )
+    @bundle.content_bundle_items.create!(
+      content_source: article,
+      role: :linked_article,
+      position: 1
+    )
+
+    # Mark article as excluded for budget
+    @builder.instance_variable_set(:@excluded_raw_content_ids, Set.new([article.id]))
+
+    result = @builder.send(:format_linked_articles_json)
+    parsed = JSON.parse(result)
+
+    article_entry = parsed.find { |a| a["title"] == "Article Without Summary" }
+    assert article_entry.present?
+
+    # Should NOT include the massive content - the key fix for the bug
+    assert_nil article_entry["content"]
+    assert_equal true, article_entry["content_excluded"]
+    assert article_entry["note"].include?("excluded for token budget")
+  end
+
+  test "format_linked_articles_json skips articles with no content at all" do
+    article = ContentSource.create!(
+      source_url: "https://example.com/budget-test-empty-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      title: "Empty Article",
+      raw_content: ""
+    )
+    @bundle.content_bundle_items.create!(
+      content_source: article,
+      role: :linked_article,
+      position: 1
+    )
+
+    @builder.instance_variable_set(:@excluded_raw_content_ids, Set.new)
+
+    result = @builder.send(:format_linked_articles_json)
+    parsed = JSON.parse(result)
+
+    # Empty article should be skipped
+    article_entry = parsed.find { |a| a["title"] == "Empty Article" }
+    assert_nil article_entry
+  end
 end

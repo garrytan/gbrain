@@ -1,0 +1,27 @@
+name: sounds_like_garry_stage1
+description: |
+  Stage 1 (PostResearchService) should identify sounds_like_garry elements.
+  Tests that Phase 1 extracts voice characteristics from source content
+  and includes them in the outline for Phase 2 to use.
+
+fixture_name: bundle_pirate_wires_exodus
+
+expectations:
+  - type: has_outline
+
+  # Must have sounds_like_garry elements
+  - type: outline_has_sounds_like_garry
+    min_elements: 1
+    require_score_above: 50
+
+  # Outline should still have all the usual fields
+  - type: has_outline
+    required_fields:
+      - hook
+      - sections
+      - closing
+
+tags:
+  - stage1
+  - voice
+  - outline

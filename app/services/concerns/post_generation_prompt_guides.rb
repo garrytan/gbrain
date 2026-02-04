@@ -65,20 +65,32 @@ module PostGenerationPromptGuides
   def citation_guidance
     <<~GUIDANCE
       **INLINE CITATIONS (MANDATORY):**
-      When you use facts from the linked articles, you MUST cite with inline links:
-      - Format: `[Source Name](url)` or `According to [the Chronicle](url), ...`
-      - You MUST include at least 2 inline citations if article content was provided
-      - NEVER cite sources whose content is NOT in "Linked Article Content"
+      EVERY fact, statistic, or claim from source material MUST have an inline link.
 
-      **CITING RELATED CONTEXT (MANDATORY):**
-      When you use statistics, quotes, or claims from the "Related Context" section:
-      - You MUST include an inline link to the source URL provided
-      - Format: `According to [David Friedberg](https://x.com/friedberg/...), 80-90% of billionaires...`
-      - NEVER use a statistic or quote from Related Context without linking to its source
+      **The Rule:** If it's not common knowledge, LINK IT.
+      - "$7.2 billion" → "[The Controller's report](url) found $7.2 billion..."
+      - "287 days for a permit" → "permits now take [287 days](url)"
+      - "25% vacancy rate" → "Planning is running at [25% vacant](url)"
 
-      **EXAMPLES OF GOOD CITATIONS:**
-      - `[The Chronicle reports](https://sfchronicle.com/...) that Kim launched her campaign with Bernie Sanders' endorsement`
-      - `According to [the article](https://...), her three policy proposals include a state insurance option`
+      **Format options:**
+      - Lead with source: `[The Chronicle reports](url) that...`
+      - Inline link: `permits now take [287 days](url)`
+      - Attribution phrase: `According to [the report](url), ...`
+
+      **MINIMUM REQUIREMENT:**
+      - If article/PDF content was provided → at least 3 inline citations
+      - If only tweets → embed the tweets, no separate citations needed
+
+      **CITING RELATED CONTEXT:**
+      Statistics or claims from "Related Context" MUST link to the source URL provided.
+
+      **NEVER DO THIS:**
+      ❌ "The city has 25% vacancy in Planning." (no link - WHERE did this come from?)
+      ❌ "According to sources, permits take 287 days." (vague - WHICH source?)
+
+      **DO THIS:**
+      ✅ "The city has [25% vacancy in Planning](https://sfcontroller.org/...)."
+      ✅ "[The Controller's report](url) found permits now take 287 days."
     GUIDANCE
   end
 

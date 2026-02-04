@@ -111,6 +111,7 @@ Rails.application.routes.draw do
         get :rejected
         get :generating_failed
         post :sync_garry
+        post :reingest_all_failed
       end
     end
     resources :donation_receipts, only: %i[index show] do

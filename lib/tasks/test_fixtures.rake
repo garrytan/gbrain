@@ -21,6 +21,14 @@ namespace :test do
       growsf_article: {
         content_source_ref: "growsf_article",
         chunk_text: "San Francisco approved 500 new units this month. This is great progress for housing affordability."
+      },
+      housing_debate_video: {
+        content_source_ref: "housing_debate_video",
+        chunk_text: "Transcript: The Board of Supervisors debated the housing bond measure today. Supervisor Preston argued against market-rate development while Supervisor Dorsey pushed for more streamlined approvals. The debate highlights the ongoing tension between progressive and moderate factions on housing policy."
+      },
+      garryslist_housing_post: {
+        content_source_ref: "garryslist_housing_post",
+        chunk_text: "Garry's List endorsement guide and candidate recommendations for SF housing policy. Our official blog post about which pro-housing candidates we endorse for San Francisco supervisor races. Read our full endorsements at garryslist.org for all local races and ballot measures."
       }
     }
 

@@ -1,0 +1,63 @@
+name: user_prompt_factual
+description: |
+  Tests that revision instructions with factual corrections are followed and supersede source material.
+
+  Uses SFUSD student safety bundle - articles about Lowell High School, bomb threats.
+  Tests that user_prompt instructions override dates and add required phrases.
+
+fixture_name: bundle_sfusd_student_safety
+
+# Test revision instructions override source material
+user_prompt: |
+  IMPORTANT FACTUAL CORRECTION: The incidents at Lowell occurred in early 2026, regardless of any other dates in source material
+  Include the phrase 'student safety crisis' somewhere in the body
+
+cleanup_post: true
+
+expectations:
+  - type: has_title
+    min_words: 3
+
+  # Must include content about SFUSD/Lowell from primary bundle
+  - type: body_contains_any
+    patterns:
+      - "/SFUSD/i"
+      - "/Lowell/i"
+      - "/student safety/i"
+
+  # Must include the required phrase from revision instructions
+  - type: body_contains
+    patterns:
+      - "/student safety crisis/i"
+
+  # Verify body is substantive
+  - type: body_min_length
+    min_words: 200
+
+  # Phase 1 - PRIMARY bundle content: SFUSD/student safety
+  - type: research_prompt_contains
+    patterns:
+      - "/SFUSD|Lowell|student safety/i"
+      - "/incitafusio/i"  # Root tweet author
+
+  # Phase 1 - Article content (from linked articles)
+  - type: research_prompt_contains
+    patterns:
+      - "/bomb threats|intruders/i"
+
+  # Phase 2 - PRIMARY bundle content
+  - type: generation_prompt_contains
+    patterns:
+      - "/SFUSD|Lowell|student safety/i"
+      - "/incitafusio/i"
+
+  # Phase 2 - Revision instructions must appear
+  - type: generation_prompt_contains
+    patterns:
+      - "/REVISION INSTRUCTIONS/i"
+      - "/incidents at Lowell occurred in early 2026/i"
+      - "/student safety crisis/i"
+
+tags:
+  - user_prompt
+  - factual_correction
