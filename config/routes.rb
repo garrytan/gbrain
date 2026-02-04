@@ -28,6 +28,7 @@ Rails.application.routes.draw do
   get "homepage2", to: "pages#home_v1", as: :homepage2
 
   # Feed
+  get "feed", to: "pages#feed", as: :feed
   post "feed/load_more", to: "feeds#load_more", as: :load_more_feed
 
   # Home chat (email capture + instant chat start)

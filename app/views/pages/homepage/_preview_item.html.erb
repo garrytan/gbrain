@@ -1,0 +1,31 @@
+<%# Preview Item: Non-card layout with image, category, headline - separated by border %>
+<article class="preview-item group py-2 first-of-type:pt-0 border-b border-fog-dark last:border-b-0">
+  <div class="flex gap-2">
+    <%# Thumbnail on left %>
+    <% image_url = post_featured_image_url(post, variant: :thumb) %>
+    <% if image_url %>
+      <div class="flex-shrink-0 w-20 h-16 overflow-hidden rounded">
+        <%= link_to post_path(post), data: { turbo_frame: "_top" } do %>
+          <%= image_tag image_url,
+              class: "w-full h-full object-cover group-hover:scale-105 transition-transform duration-300",
+              alt: "" %>
+        <% end %>
+      </div>
+    <% end %>
+
+    <%# Text content %>
+    <div class="flex-1 min-w-0">
+      <%# Category %>
+      <% if post.channels.any? %>
+        <div class="mb-0.5" style="line-height: 1.05;">
+          <%= post_category_link(post, class_name: "text-[10px] font-medium text-bridge hover:text-bridge-dark") %>
+        </div>
+      <% end %>
+
+      <%# Headline %>
+      <h3 class="font-display text-sm font-normal text-earth-dark leading-tight line-clamp-2 group-hover:text-earth transition-colors">
+        <%= link_to post.title, post_path(post), data: { turbo_frame: "_top" } %>
+      </h3>
+    </div>
+  </div>
+</article>

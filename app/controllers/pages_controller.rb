@@ -3,26 +3,27 @@ class PagesController < ApplicationController
   rate_limit to: 10, within: 3.minutes, only: :capture_email, with: -> { redirect_to root_path, alert: "Try again later." }
 
   def home
-    if authenticated? && current_user
-      # Logged-in users see feed of published posts
-      @posts = Post.published.newest_first.limit(20)
-      # Admins see up to 5 pending posts for inline review (newest content first)
-      # Full list available at /posts/drafts
-      if current_user.admin?
-        @pending_posts = Post.pending_review.newest_first.limit(5)
-        @total_pending_count = Post.pending_review.count
-      else
-        @pending_posts = []
-        @total_pending_count = 0
-      end
-      @conversation = current_user.chat_conversations.first_or_create!
-      @messages = @conversation.chat_messages.by_created
-      @needs_greeting = @messages.empty?
-      render :feed
-    else
-      # Anonymous users get Politico-style media grid
-      load_homepage_content
+    @wide_layout = true
+    load_homepage_content
+  end
+
+  def feed
+    if !authenticated? || !current_user
+      redirect_to root_path
+      return
     end
+
+    @posts = Post.published.newest_first.limit(20)
+    if current_user.admin?
+      @pending_posts = Post.pending_review.newest_first.limit(5)
+      @total_pending_count = Post.pending_review.count
+    else
+      @pending_posts = []
+      @total_pending_count = 0
+    end
+    @conversation = current_user.chat_conversations.first_or_create!
+    @messages = @conversation.chat_messages.by_created
+    @needs_greeting = @messages.empty?
   end
 
   # Old chat-focused homepage preserved at /homepage2
@@ -88,16 +89,27 @@ class PagesController < ApplicationController
     # Fallback: if all view_count_7d = 0 (cold start), use newest_first
     has_view_data = Post.where("view_count_7d > 0").exists?
     @preview_posts = if has_view_data
-      base.with_featured_image.except_ids(used_ids).most_viewed_7d.includes(:channels).limit(6)
+      base.with_featured_image.except_ids(used_ids).most_viewed_7d.includes(:channels).limit(13)
     else
-      base.with_featured_image.except_ids(used_ids).newest_first.includes(:channels).limit(6)
+      base.with_featured_image.except_ids(used_ids).newest_first.includes(:channels).limit(13)
     end
     used_ids += @preview_posts.pluck(:id)
 
     # Right column: most recent (excluding hero + preview cards)
-    @latest_posts = base.except_ids(used_ids).newest_first.includes(:channels).limit(8)
+    @latest_posts = base.except_ids(used_ids).newest_first.includes(:channels).limit(18)
+    used_ids += @latest_posts.pluck(:id)
 
-    # Channel sub-nav
-    @nav_channels = Channel.issues.active.ordered.limit(5)
+    # Featured row below hero: 1 full-width headline + 2 side-by-side cards + all remaining
+    remaining = base.except_ids(used_ids).newest_first.includes(:channels)
+    @featured_headline = remaining.first
+    @featured_pair = remaining.drop(1).take(2)
+    @center_extra = remaining.drop(3)
+
+    # Channel sub-nav: sorted by number of published posts
+    @nav_channels = Channel.issues.active
+      .joins(:posts).where(posts: { status: :published })
+      .group(:id)
+      .order("COUNT(posts.id) DESC")
+      .limit(6)
   end
 end

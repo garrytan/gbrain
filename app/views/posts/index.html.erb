@@ -14,12 +14,6 @@
         <p class="text-hills mt-1">The latest on California politics</p>
       <% end %>
     </div>
-    <% if current_user&.verified? || current_user&.admin? %>
-      <div class="flex gap-4">
-        <%= link_to "All Posts", posts_path, class: "text-sm font-medium #{params[:filter].blank? ? 'text-bridge' : 'text-hills hover:text-earth'}" %>
-        <%= link_to "Members Only", posts_path(filter: "members"), class: "text-sm font-medium #{params[:filter] == 'members' ? 'text-bridge' : 'text-hills hover:text-earth'}" %>
-      </div>
-    <% end %>
   </div>
 
   <% if @posts.empty? %>

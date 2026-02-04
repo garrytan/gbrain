@@ -1,0 +1,26 @@
+<%# Featured Card: Image on top, headline and byline below %>
+<article class="featured-card group">
+  <%# Image %>
+  <% image_url = post_featured_image_url(post, variant: :card) %>
+  <% if image_url %>
+    <div class="overflow-hidden mb-3">
+      <%= link_to post_path(post), data: { turbo_frame: "_top" } do %>
+        <%= image_tag image_url,
+            class: "w-full aspect-[16/10] object-cover group-hover:scale-105 transition-transform duration-300",
+            alt: post.title %>
+      <% end %>
+    </div>
+  <% end %>
+
+  <%# Headline %>
+  <h3 class="font-display text-base font-normal text-earth-dark leading-snug mb-1 group-hover:text-earth transition-colors">
+    <%= link_to post.title, post_path(post), data: { turbo_frame: "_top" } %>
+  </h3>
+
+  <%# Subtitle %>
+  <% if post.subtitle.present? %>
+    <p class="text-xs text-hills leading-snug line-clamp-2"><%= post.subtitle %></p>
+  <% elsif post.tldr.present? %>
+    <p class="text-xs text-hills leading-snug line-clamp-2"><%= post.tldr %></p>
+  <% end %>
+</article>

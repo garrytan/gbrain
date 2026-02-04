@@ -1,12 +1,16 @@
 <%# Only show to users who aren't logged in %>
 <% unless current_user %>
-<div data-controller="email-popup" data-email-popup-authenticated-value="<%= current_user.present? %>">
+<% time_threshold ||= 30000 %>
+<% scroll_threshold ||= 30 %>
+<% popup_bg ||= "bg-fog" %>
+<% popup_subtitle ||= "If you liked this, join the list. We'll email you weekly. Just the good stuff." %>
+<div data-controller="email-popup" data-email-popup-authenticated-value="<%= current_user.present? %>" data-email-popup-time-threshold-value="<%= time_threshold %>" data-email-popup-scroll-threshold-value="<%= scroll_threshold %>">
   <div id="email-popup-container">
     <div id="email-popup"
          data-email-popup-target="popup"
          class="fixed bottom-0 left-0 right-0 z-50 transform translate-y-full opacity-0 transition-all duration-300 ease-out">
       <%# Solid background %>
-      <div class="absolute inset-0 bg-fog"></div>
+      <div class="absolute inset-0 <%= popup_bg %>"></div>
 
       <%# Close button - top right on mobile, vertically centered on desktop %>
       <button type="button"
@@ -28,7 +32,7 @@
               <%# Text %>
               <div class="flex-shrink-0">
                 <p class="text-earth-dark text-base leading-snug"><span class="font-semibold">Welcome to Garry's List.</span> We explain the world from a builder's lens. </p>
-                <p class="text-sm text-hills leading-snug mt-1">If you liked this, join the list. We'll email you weekly. Just the good stuff.</p>
+                <p class="text-sm text-hills leading-snug mt-1"><%= popup_subtitle %></p>
               </div>
 
               <%# Input and button - ml-auto pushes to right on desktop %>

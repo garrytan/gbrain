@@ -68,11 +68,7 @@ class Post < ApplicationRecord
   scope :most_viewed_7d, -> { order(view_count_7d: :desc) }
   scope :except_ids, ->(ids) { ids.present? ? where.not(id: ids) : all }
   scope :with_featured_image, -> {
-    # Posts that have either featured_content_media OR attached featured_image
-    # Use subquery approach to avoid incompatible or() joins
-    has_content_media = where.not(featured_content_media_id: nil)
-    has_attachment = where(id: Post.joins(:featured_image_attachment).select(:id))
-    has_content_media.or(has_attachment)
+    where.not(featured_content_media_id: nil)
   }
 
   after_create_commit :classify_if_manual, unless: :content_bundle

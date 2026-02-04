@@ -1,0 +1,30 @@
+<%# Featured Headline: Image on left, headline + TLDR on right %>
+<article class="featured-headline group py-4 first-of-type:pt-0 border-b border-fog-dark">
+  <div class="flex gap-4">
+    <%# Image on left %>
+    <% image_url = post_featured_image_url(post, variant: :card) %>
+    <% if image_url %>
+      <div class="flex-shrink-0 w-28 overflow-hidden rounded">
+        <%= link_to post_path(post), data: { turbo_frame: "_top" } do %>
+          <%= image_tag image_url,
+              class: "w-full aspect-[4/3] object-cover group-hover:scale-105 transition-transform duration-300",
+              alt: "" %>
+        <% end %>
+      </div>
+    <% end %>
+
+    <div class="flex-1 min-w-0">
+      <%# Headline %>
+      <h3 class="font-display text-lg font-normal text-earth-dark leading-snug mb-1 group-hover:text-earth transition-colors">
+        <%= link_to post.title, post_path(post), data: { turbo_frame: "_top" } %>
+      </h3>
+
+      <%# TLDR %>
+      <% if post.subtitle.present? %>
+        <p class="text-sm text-hills leading-snug line-clamp-2"><%= post.subtitle %></p>
+      <% elsif post.tldr.present? %>
+        <p class="text-sm text-hills leading-snug line-clamp-2"><%= post.tldr %></p>
+      <% end %>
+    </div>
+  </div>
+</article>

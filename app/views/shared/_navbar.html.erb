@@ -4,6 +4,7 @@
     - show_flash_bubble: boolean - shows flash as speech bubble vs banner (default: !compact)
 %>
 <% compact ||= false %>
+<% wide ||= @wide_layout %>
 <% show_flash_bubble = local_assigns.fetch(:show_flash_bubble, !compact) %>
 
 <% if !compact && impersonating? %>
@@ -15,7 +16,7 @@
 <% end %>
 
 <nav class="bg-white <%= compact ? 'border-b border-fog-dark shrink-0' : 'sticky top-0 z-50 border-b border-fog-dark' %>" data-controller="mobile-menu">
-  <div class="<%= compact ? 'px-3 py-1' : 'max-w-6xl mx-auto px-4 sm:px-6' %>">
+  <div class="<%= compact ? 'px-3 py-1' : "#{wide ? 'max-w-7xl' : 'max-w-6xl'} mx-auto px-4 sm:px-6" %>">
     <div class="flex justify-between items-center <%= 'py-1 sm:py-2' unless compact %>">
       <div class="flex items-center <%= compact ? 'gap-4' : 'gap-4 sm:gap-8' %>">
         <div class="relative">
@@ -42,7 +43,7 @@
         </div>
         <% if has_invite? %>
           <div class="hidden sm:flex items-center <%= compact ? 'gap-4 text-sm' : 'gap-6' %>">
-            <%= link_to "Feed", root_path, class: "text-earth hover:text-earth-dark text-sm font-medium" %>
+            <%= link_to "Feed", feed_path, class: "text-earth hover:text-earth-dark text-sm font-medium" %>
             <%= link_to "Issues", channels_path, class: "text-earth hover:text-earth-dark text-sm font-medium" %>
             <%= link_to "Your Political AI", chat_path, class: "text-earth hover:text-earth-dark text-sm font-medium", data: { turbo: false } %>
           </div>
@@ -93,7 +94,7 @@
     <div data-mobile-menu-target="menu" class="hidden absolute top-full left-0 right-0 bg-white border-b border-fog-dark shadow-lg z-50 sm:hidden">
       <div class="px-4 py-4 space-y-1">
         <% if has_invite? %>
-          <%= link_to "Feed", root_path, class: "block py-3 text-earth-dark font-medium border-b border-fog" %>
+          <%= link_to "Feed", feed_path, class: "block py-3 text-earth-dark font-medium border-b border-fog" %>
           <%= link_to "Issues", channels_path, class: "block py-3 text-earth-dark font-medium border-b border-fog" %>
           <%= link_to "Your Political AI", chat_path, class: "block py-3 text-earth-dark font-medium border-b border-fog", data: { turbo: false } %>
           <%= link_to "Manifesto", manifesto_path, class: "block py-3 text-earth-dark font-medium border-b border-fog" %>

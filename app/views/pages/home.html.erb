@@ -20,7 +20,7 @@
   <% end %>
 
   <%# Main Content Grid %>
-  <div class="max-w-7xl mx-auto px-4 sm:px-6 py-6 lg:py-8">
+  <div class="max-w-7xl mx-auto px-4 sm:px-6 py-4 lg:py-5">
     <% if @hero_post.nil? && @preview_posts.empty? && @latest_posts.empty? %>
       <%# Empty State %>
       <div class="text-center py-16">
@@ -36,11 +36,30 @@
           <%= render "pages/homepage/hero_card", post: @hero_post %>
         <% end %>
 
-        <%# Preview cards %>
-        <% if @preview_posts.any? %>
+        <%# Featured Row on mobile %>
+        <% if @featured_headline || @featured_pair.any? %>
           <div class="space-y-4">
+            <% if @featured_headline %>
+              <%= render "pages/homepage/featured_headline", post: @featured_headline %>
+            <% end %>
+            <% @featured_pair.each do |post| %>
+              <%= render "pages/homepage/featured_card", post: post %>
+            <% end %>
+            <% if @center_extra.any? %>
+              <h3 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mt-6 mb-1">More Stories</h3>
+              <% @center_extra.each do |post| %>
+                <%= render "pages/homepage/featured_headline", post: post %>
+              <% end %>
+            <% end %>
+          </div>
+        <% end %>
+
+        <%# Preview posts: non-card items %>
+        <% if @preview_posts.any? %>
+          <div>
+            <h3 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-1">Most Read</h3>
             <% @preview_posts.each do |post| %>
-              <%= render "pages/homepage/preview_card", post: post %>
+              <%= render "pages/homepage/preview_item", post: post %>
             <% end %>
           </div>
         <% end %>
@@ -48,7 +67,7 @@
         <%# Latest news %>
         <% if @latest_posts.any? %>
           <div class="pt-4">
-            <h3 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4">Latest</h3>
+            <h3 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-1">Latest</h3>
             <div class="space-y-3">
               <% @latest_posts.each do |post| %>
                 <%= render "pages/homepage/headline_item", post: post %>
@@ -60,30 +79,67 @@
 
       <%# Desktop: 3-column Politico-style grid %>
       <div class="hidden lg:grid lg:grid-cols-[280px_1fr_220px] gap-6">
-        <%# Left Column: Preview Cards %>
-        <div class="space-y-4">
+        <%# Left Column: Non-card items with borders %>
+        <div>
+          <h3 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-1">Most Read</h3>
           <% @preview_posts.each do |post| %>
-            <%= render "pages/homepage/preview_card", post: post %>
+            <%= render "pages/homepage/preview_item", post: post %>
           <% end %>
         </div>
 
-        <%# Center Column: Hero %>
+        <%# Center Column: Hero + Featured Row %>
         <div>
           <% if @hero_post %>
             <%= render "pages/homepage/hero_card", post: @hero_post %>
           <% end %>
+
+          <%# Featured Row: Full-width headline + two-column cards %>
+          <% if @featured_headline || @featured_pair.any? %>
+            <div class="mt-3">
+              <% if @featured_headline %>
+                <%= render "pages/homepage/featured_headline", post: @featured_headline %>
+              <% end %>
+
+              <% if @featured_pair.any? %>
+                <div class="grid grid-cols-2 gap-6 mt-4">
+                  <% @featured_pair.each do |post| %>
+                    <%= render "pages/homepage/featured_card", post: post %>
+                  <% end %>
+                </div>
+              <% end %>
+
+              <%# Extra featured headlines to balance column height %>
+              <% if @center_extra.any? %>
+                <h3 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mt-6 mb-1">More Stories</h3>
+                <% @center_extra.each do |post| %>
+                  <%= render "pages/homepage/featured_headline", post: post %>
+                <% end %>
+              <% end %>
+            </div>
+          <% end %>
         </div>
 
-        <%# Right Column: Latest News %>
+        <%# Right Column: Latest News with inline cards %>
         <div>
-          <h3 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4">Latest</h3>
-          <div class="space-y-3">
-            <% @latest_posts.each do |post| %>
-              <%= render "pages/homepage/headline_item", post: post %>
+          <h3 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-1">Latest</h3>
+
+          <%# Repeating pattern: 1 compact card, then 4 headline bullets %>
+          <% @latest_posts.each_slice(5).each do |group| %>
+            <div class="mb-4">
+              <%= render "pages/homepage/preview_card", post: group.first, compact: true %>
+            </div>
+            <% if group.drop(1).any? %>
+              <div class="space-y-3 mb-4">
+                <% group.drop(1).each do |post| %>
+                  <%= render "pages/homepage/headline_item", post: post %>
+                <% end %>
+              </div>
             <% end %>
-          </div>
+          <% end %>
         </div>
       </div>
     <% end %>
   </div>
 </div>
+
+<%= render "shared/email_popup", time_threshold: 0, scroll_threshold: 1, popup_bg: "bg-white", popup_subtitle: "Want to support the California boom loop? Join the list. We'll email you weekly. Just the good stuff." %>
