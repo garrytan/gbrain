@@ -89,9 +89,12 @@ namespace :db do
       Rake::Task["db:backup:rotate"].invoke
     end
 
-    desc "List available backups in S3"
-    task list: :environment do
+    desc "List available backups in S3 (use env=prod to list production backups)"
+    task :list, [:env] => :environment do |_t, args|
       require "aws-sdk-s3"
+
+      source_env = args[:env] || (Rails.env.production? ? "prod" : "dev")
+      prefix = "db_backups/#{source_env}"
 
       s3 = Aws::S3::Client.new(
         region: Rails.application.credentials.dig(:aws, :region) || "us-east-1",
@@ -101,11 +104,11 @@ namespace :db do
 
       bucket = Rails.application.credentials.dig(:aws, :bucket)
 
-      puts "Backups in s3://#{bucket}/#{BACKUP_PREFIX.call}/"
+      puts "Backups in s3://#{bucket}/#{prefix}/"
       puts "Retention: #{DAILY_RETENTION} daily, #{WEEKLY_RETENTION} weekly, #{MONTHLY_RETENTION} monthly"
       puts ""
 
-      response = s3.list_objects_v2(bucket: bucket, prefix: "#{BACKUP_PREFIX.call}/")
+      response = s3.list_objects_v2(bucket: bucket, prefix: "#{prefix}/")
 
       if response.contents.empty?
         puts "  (no backups found)"
@@ -116,7 +119,7 @@ namespace :db do
       retention_status = analyze_retention(backups)
 
       backups.each do |object|
-        filename = object.key.sub("#{BACKUP_PREFIX.call}/", "")
+        filename = object.key.sub("#{prefix}/", "")
         size_mb = (object.size / 1024.0 / 1024.0).round(2)
         age = time_ago_in_words(object.last_modified)
         status = retention_status[object.key] || "delete"
@@ -126,6 +129,7 @@ namespace :db do
 
       puts ""
       puts "* = kept by retention policy"
+      puts "To restore: bin/rails 'db:backup:restore[FILENAME,#{source_env}]'"
     end
 
     desc "Apply retention policy (keep 7 daily, 3 weekly, 12 monthly)"
@@ -170,20 +174,30 @@ namespace :db do
       puts "[#{Time.current.strftime('%H:%M:%S')}] Deleted #{to_delete.size}, kept #{kept}"
     end
 
-    desc "Download and restore a backup from S3"
-    task :restore, [:filename] => :environment do |_t, args|
+    desc "Download and restore a backup from S3 (use env=prod to restore from production)"
+    task :restore, [:filename, :env] => :environment do |_t, args|
       require "aws-sdk-s3"
 
       filename = args[:filename]
+      source_env = args[:env] || (Rails.env.production? ? "prod" : "dev")
+      prefix = "db_backups/#{source_env}"
+
       unless filename
-        puts "Usage: rake db:backup:restore[filename]"
-        puts "Run 'rake db:backup:list' to see available backups"
+        puts "Usage: bin/rails 'db:backup:restore[filename]'       # restore from current env"
+        puts "       bin/rails 'db:backup:restore[filename,prod]'  # restore from prod"
+        puts "Run 'bin/rails db:backup:list' or 'bin/rails \"db:backup:list[prod]\"' to see available backups"
+        exit 1
+      end
+
+      # Safety check: don't restore prod backup to prod DB from dev machine
+      if source_env == "prod" && !Rails.env.development?
+        puts "ERROR: Restoring prod backups is only allowed in development environment"
         exit 1
       end
 
       local_path = Rails.root.join("tmp", filename)
 
-      puts "[#{Time.current.strftime('%H:%M:%S')}] Downloading #{filename}..."
+      puts "[#{Time.current.strftime('%H:%M:%S')}] Downloading #{filename} from #{source_env} backups..."
 
       s3 = Aws::S3::Client.new(
         region: Rails.application.credentials.dig(:aws, :region) || "us-east-1",
@@ -192,7 +206,7 @@ namespace :db do
       )
 
       bucket = Rails.application.credentials.dig(:aws, :bucket)
-      s3_key = "#{BACKUP_PREFIX.call}/#{filename}"
+      s3_key = "#{prefix}/#{filename}"
 
       begin
         File.open(local_path, "wb") do |file|
@@ -234,24 +248,28 @@ namespace :db do
 
       env = db_config[:password] ? { "PGPASSWORD" => db_config[:password] } : {}
 
+      # Build connection args (only include if present)
+      conn_args = []
+      conn_args += ["-h", host] if host.present?
+      conn_args += ["-p", port.to_s] if port.present?
+      conn_args += ["-U", username] if username.present?
+
       # Terminate existing connections
       system(env,
-        "psql", "-h", host, "-p", port.to_s, "-U", username, "-d", "postgres",
+        "psql", *conn_args, "-d", "postgres",
         "-c", "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '#{database}' AND pid <> pg_backend_pid();",
         out: File::NULL, err: File::NULL
       )
 
       # Drop and recreate
-      system(env, "dropdb", "-h", host, "-p", port.to_s, "-U", username, "--if-exists", database)
-      system(env, "createdb", "-h", host, "-p", port.to_s, "-U", username, database)
+      system(env, "dropdb", *conn_args, "--if-exists", database)
+      system(env, "createdb", *conn_args, database)
 
       # Restore
       puts "[#{Time.current.strftime('%H:%M:%S')}] Restoring database..."
       success = system(env,
         "pg_restore",
-        "-h", host,
-        "-p", port.to_s,
-        "-U", username,
+        *conn_args,
         "-d", database,
         "--no-owner",
         "--no-privileges",

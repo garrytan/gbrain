@@ -48,7 +48,11 @@ class BlogPostRagService
     end
 
     # Check if content has changed
+    body_text = @post.content.to_plain_text
+    return :skipped if body_text.blank?  # Skip posts with no body content
+
     content_text = extract_content
+
     content_hash = Digest::SHA256.hexdigest(content_text)
 
     if !force_rebuild && source.persisted? && source.content_hash == content_hash

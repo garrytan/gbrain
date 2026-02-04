@@ -309,57 +309,6 @@ class ExternalApisTest < ActiveSupport::TestCase
     puts "  [PASS] Groq client configured correctly"
   end
 
-  # ============================================
-  # RAG Search (requires embeddings + chunks)
-  # ============================================
-
-  test "rag can retrieve recent published posts" do
-    skip "OPENAI_API_KEY not configured" unless Rails.application.credentials.dig(:openai, :api_key)
-
-    # Unstub for this test
-    EmbeddingService.unstub(:embed)
-
-    # Get last 10 published posts with content
-    posts = Post.published.order(created_at: :desc).limit(10)
-    skip "No published posts in database" if posts.empty?
-
-    passed = 0
-    failed = []
-
-    posts.each do |post|
-      # Search for the post using a key phrase from its title
-      query = post.title.split.first(5).join(" ")
-
-      begin
-        results = ContentChunk.search(query, limit: 10)
-
-        # Check if any result is from this post's content source
-        post_source = ContentSource.find_by(source_type: :blog_post, source_url: post.slug)
-        found = results.any? { |chunk| chunk.content_source_id == post_source&.id }
-
-        # Also check if any result mentions key terms from the post
-        title_words = post.title.downcase.split.select { |w| w.length > 4 }
-        text_match = results.any? do |chunk|
-          title_words.any? { |word| chunk.chunk_text.downcase.include?(word) }
-        end
-
-        if found || text_match
-          passed += 1
-        else
-          failed << { post: post.title.truncate(40), query: query }
-        end
-      rescue => e
-        failed << { post: post.title.truncate(40), error: e.message }
-      end
-    end
-
-    puts "  RAG retrieval: #{passed}/#{posts.count} posts found"
-    failed.each { |f| puts "    MISS: #{f[:post]} (#{f[:error] || f[:query]})" }
-
-    # Require at least 70% retrieval rate
-    assert passed >= (posts.count * 0.7).floor,
-           "Expected at least 70% retrieval rate, got #{passed}/#{posts.count}. Failed: #{failed.map { |f| f[:post] }.join(', ')}"
-
-    puts "  [PASS] RAG retrieval: #{passed}/#{posts.count} posts retrievable"
-  end
+  # RAG smoke tests moved to test/smoke/rag_test.rb
+  # Each test creates its own data, embeds with real OpenAI, and verifies retrieval
 end

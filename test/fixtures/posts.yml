@@ -1,5 +1,13 @@
 # Post fixtures
 
+# Post specifically for RAG blog_post chunk testing
+rag_test_housing_post:
+  title: "Why Housing Matters for San Francisco's Future"
+  author: admin_user
+  status: published
+  visibility: public
+  published_at: <%= 1.day.ago %>
+
 published_post:
   title: "Published Test Post"
   author: admin_user

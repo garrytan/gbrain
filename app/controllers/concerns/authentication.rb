@@ -15,7 +15,7 @@ module Authentication
 
   private
     def authenticated?
-      resume_session
+      resume_session && current_user.present?
     end
 
     def current_user
