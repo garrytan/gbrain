@@ -337,7 +337,6 @@ class PostPromptBuilder
       - Add context and depth FROM THE ARTICLES (with citations)
       - Name names - call out specific politicians, orgs
       - Explain why this matters to regular Bay Area residents
-      - End with: "Follow [@garrytan](https://x.com/garrytan) for more."
 
       ### Featured Image (REQUIRED)
 
