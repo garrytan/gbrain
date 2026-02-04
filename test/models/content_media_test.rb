@@ -610,6 +610,56 @@ class ContentMediaTest < ActiveSupport::TestCase
     end
   end
 
+  test "og_url delegates to thumbnail for videos" do
+    # Create a video
+    video = ContentMedia.create!(
+      content_source: @source,
+      media_type: :video,
+      position: 0,
+      original_url: "https://example.com/video.mp4"
+    )
+
+    # Create a thumbnail photo
+    thumbnail = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 1,
+      original_url: "https://example.com/thumb.jpg"
+    )
+
+    thumbnail.file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.jpg")),
+      filename: "thumb.jpg",
+      content_type: "image/jpeg"
+    )
+
+    # Link thumbnail to video
+    video.update!(thumbnail: thumbnail)
+
+    # Video's og_url should delegate to thumbnail's og_url
+    if Post.cloudfront_enabled?
+      video_og_url = video.og_url
+      thumbnail_og_url = thumbnail.og_url
+
+      assert video_og_url.present?, "video.og_url should return a URL via thumbnail"
+      assert_equal thumbnail_og_url, video_og_url, "video.og_url should equal thumbnail.og_url"
+      assert video_og_url.include?("cloudfront"), "video.og_url should be a cloudfront URL"
+    else
+      skip "CloudFront not configured in test environment"
+    end
+  end
+
+  test "og_url returns nil for videos without thumbnail" do
+    video = ContentMedia.create!(
+      content_source: @source,
+      media_type: :video,
+      position: 0,
+      original_url: "https://example.com/video.mp4"
+    )
+
+    assert_nil video.og_url, "video without thumbnail should return nil for og_url"
+  end
+
   test "og variant is defined in allowed sizes list" do
     # Verify the variant is defined in the model
     attachment_reflection = ContentMedia.reflect_on_attachment(:file)

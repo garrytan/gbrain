@@ -48,4 +48,15 @@
       <% if is_video %>Transcript<% else %>OCR<% end %>: <%= media.extracted_text.truncate(40) %>
     </div>
   <% end %>
+  <% if is_video && !is_youtube && media.public_url.present? %>
+    <button
+      type="button"
+      class="text-xs text-bridge hover:underline mt-1"
+      data-controller="video-thumbnail"
+      data-video-thumbnail-url-value="<%= media.public_url %>"
+      data-video-thumbnail-id-value="<%= media.id %>"
+    >
+      Set thumbnail for video
+    </button>
+  <% end %>
 </div>

@@ -1,0 +1,29 @@
+class Admin::ContentMediaController < Admin::BaseController
+  def set_thumbnail
+    @media = ContentMedia.find(params[:id])
+
+    unless @media.video?
+      return render json: { error: "Not a video" }, status: :unprocessable_entity
+    end
+
+    # YouTube videos don't have direct URLs we can process
+    if @media.youtube?
+      return render json: { error: "Cannot extract frames from YouTube videos" }, status: :unprocessable_entity
+    end
+
+    timestamp = params[:timestamp].to_f
+    frame = VideoFrameExtractor.extract(@media, timestamp)
+
+    render json: {
+      success: true,
+      thumbnail_url: frame.display_image_url,
+      thumbnail_id: frame.id
+    }
+  rescue VideoFrameExtractor::ExtractionError => e
+    render json: { error: e.message }, status: :unprocessable_entity
+  rescue => e
+    Rails.logger.error "[ContentMediaController] set_thumbnail failed: #{e.class} - #{e.message}"
+    Rails.logger.error e.backtrace.first(5).join("\n")
+    render json: { error: e.message }, status: :unprocessable_entity
+  end
+end

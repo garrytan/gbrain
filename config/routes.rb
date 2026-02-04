@@ -172,6 +172,11 @@ Rails.application.routes.draw do
         get :stats
       end
     end
+    resources :content_media, only: [] do
+      member do
+        post :set_thumbnail
+      end
+    end
     resources :email_subscribers, only: [:index, :destroy] do
       collection do
         get :export

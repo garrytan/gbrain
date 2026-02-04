@@ -319,7 +319,13 @@ class ContentMedia < ApplicationRecord
 
   # Get OG (Open Graph) variant URL for social sharing (1200x630)
   # Returns CDN URL when CloudFront is configured
+  # For videos, delegates to thumbnail's og_url
   def og_url
+    # Videos delegate to their thumbnail
+    if video? && thumbnail.present?
+      return thumbnail.og_url
+    end
+
     return nil unless photo? && attached_file.attached?
     return nil unless Post.cloudfront_enabled?
 
