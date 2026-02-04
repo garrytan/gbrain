@@ -106,11 +106,12 @@ class Admin::XPostsController < Admin::BaseController
       processing_attempted_at: Time.current
     )
 
-    # Queue for processing
+    # Queue for processing WITH force=true to bypass author check
+    # This allows admin to process any tweet, not just Garry's
     concurrency_key = @x_post.conversation_id || @x_post.tweet_id
-    ProcessJob.perform_later(@x_post.id, concurrency_key, { verbose: true })
+    ProcessJob.perform_later(@x_post.id, concurrency_key, { verbose: true, force: true })
 
     redirect_back fallback_location: admin_x_posts_path,
-      notice: "ProcessJob queued for XPost ##{@x_post.id}"
+      notice: "ProcessJob queued for XPost ##{@x_post.id} (force=true)"
   end
 end

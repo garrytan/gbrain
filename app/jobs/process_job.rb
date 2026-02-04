@@ -50,6 +50,7 @@ class ProcessJob < ApplicationJob
     @xpost = XPost.find(xpost_id)
     @job_id = job_id  # Solid Queue provides this
     @verbose = options[:verbose] || false
+    @force = options[:force] || false  # Admin override: bypass author check
     @options = options
     @degraded_items = { urls: [], media: [], services: [] }
     @job_start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
@@ -197,10 +198,11 @@ class ProcessJob < ApplicationJob
       return
     end
 
-    # Skip if not from Garry (only Garry's tweets become posts)
-    unless @xpost.author_username == "garrytan"
+    # Skip if not from Garry (only Garry's tweets become posts automatically)
+    # BUT allow if force=true (admin override via "Process" button)
+    unless @force || @xpost.author_username == "garrytan"
       @xpost.update!(processing_step: :skipped)
-      ilog "Non-Garry tweet - skipping"
+      ilog "Non-Garry tweet - skipping (use force=true to override)"
       return
     end
 
@@ -377,8 +379,8 @@ class ProcessJob < ApplicationJob
       return
     end
 
-    # Skip non-Garry
-    unless @xpost.author_username == "garrytan"
+    # Skip non-Garry (unless force=true)
+    unless @force || @xpost.author_username == "garrytan"
       @xpost.update!(processing_step: :skipped)
       ilog "Non-Garry tweet - skipping (degraded)"
       return
