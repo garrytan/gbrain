@@ -3,7 +3,9 @@
 require "yaml"
 require "json"
 require "digest"
+require "fileutils"
 require_relative "judges/post_generation_judge"
+require_relative "support/eval_logger"
 
 # PostGenerationEvalRunner tests the PostGenerationService's output quality
 # Uses real bundles or creates ephemeral ones, generates posts, and evaluates against expectations
@@ -53,6 +55,11 @@ class PostGenerationEvalRunner
       cases = []
 
       Dir.glob("#{base_path}/**/*.yml").each do |file|
+        # Skip files in _legacy directory (consolidated into other tests)
+        next if file.include?("/_legacy/")
+        # Skip disabled test files (prefixed with underscore)
+        next if File.basename(file).start_with?("_")
+
         yaml = YAML.safe_load(File.read(file), permitted_classes: [Symbol])
         yaml["file_path"] = file
         yaml["category"] = "post_generation"
@@ -78,6 +85,11 @@ class PostGenerationEvalRunner
 
   def run
     start_time = Time.current
+
+    # Initialize persistent file logging for this test
+    EvalLogger.start_persistent_log(@test_case["name"]) if EvalLogger.enabled?
+    EvalLogger.step("Fixture: #{@test_case['fixture_name'] || 'ephemeral'}")
+    EvalLogger.step("Cache: #{@cache_enabled ? 'enabled' : 'disabled'}")
 
     # Load or create bundle
     bundle = load_or_create_bundle
@@ -115,7 +127,7 @@ class PostGenerationEvalRunner
       content_sources.each(&:destroy)
     end
 
-    EvalResult.new(
+    result = EvalResult.new(
       name: @test_case["name"],
       category: "post_generation",
       passed: failures.empty?,
@@ -124,6 +136,13 @@ class PostGenerationEvalRunner
       judge_scores: @judge_scores,
       duration: duration
     )
+
+    # Close persistent log with result summary
+    EvalLogger.step("Title: #{post&.title}")
+    EvalLogger.step("Judge scores: #{@judge_scores}") if @judge_scores
+    EvalLogger.close_persistent_log(passed: result.passed, failures: result.failures)
+
+    result
   end
 
   private
@@ -133,6 +152,7 @@ class PostGenerationEvalRunner
       # Preferred: Load from JSON fixture via BundleFixtureLoader
       fixture_name = @test_case["fixture_name"]
       puts "    [RUNNER] Loading fixture: #{fixture_name}"
+      EvalLogger.step("Loading fixture: #{fixture_name}")
 
       # Load fixture (creates bundle in DB if not exists)
       require_relative "fixtures/bundle_fixture_loader"
@@ -263,9 +283,11 @@ class PostGenerationEvalRunner
       post = generate_with_user_prompt(bundle)
     else
       puts "    [RUNNER] Calling PostGenerationService (Phase 1 + 2)..."
+      EvalLogger.task_start("PostGenerationService (Phase 1 + 2)")
       $stdout.flush
       post = PostGenerationService.new(bundle).generate!
       puts "    [RUNNER] Generation complete: \"#{post.title}\""
+      EvalLogger.step("Generation complete: \"#{post.title}\"")
     end
 
     cache_data = extract_post_data(post)

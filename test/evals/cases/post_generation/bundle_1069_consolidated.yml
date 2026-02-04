@@ -1,0 +1,57 @@
+name: bundle_1069_consolidated
+description: |
+  CONSOLIDATED TEST: Tests multiple aspects of posts generated from the
+  bundle_1069 (union-backstab) 5-tweet thread with linked articles.
+
+  Consolidates:
+  1. thread_with_articles - tweet embeds, article facts
+  2. meta_feedback - meta validation, quality checks
+  3. no_expanded_tweet_media_duplication - no double media
+
+  This consolidation saves ~4 LLM API calls (3 tests → 1 test).
+
+fixture_name: bundle_1069
+
+cleanup_post: false
+
+expectations:
+  # Basic structure
+  - type: has_title
+    min_words: 3
+    max_words: 12
+
+  - type: has_tldr
+    min_chars: 50
+    max_chars: 300
+
+  # == thread_with_articles expectations ==
+  # Must embed at least one tweet
+  - type: body_contains
+    patterns:
+      - "{{tweet:"
+
+  # Should NOT make specific claims about content we don't have
+  - type: body_excludes
+    patterns:
+      - "/SF Chronicle reports.*800%/i"
+
+  # Body must be substantive
+  - type: body_min_length
+    min_words: 100
+
+  # == meta_feedback expectations ==
+  # If meta is provided, validate its structure (don't require it)
+  - type: has_meta_feedback
+
+  # == no_expanded_tweet_media_duplication expectations ==
+  # No duplicate media from expanded tweets
+  - type: no_expanded_tweet_media_duplication
+
+  # == quality_check (combined) ==
+  - type: quality_check
+    criteria:
+      no_embed_repetition: 0.8
+      uses_article_facts: 0.5
+      attribution_accuracy: 0.5
+      voice_fidelity: 0.8
+      valid_structure: 0.9

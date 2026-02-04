@@ -356,11 +356,25 @@ PROMPT_EVAL=1 EVAL_VERBOSE=1 bin/rails test test/evals/summarization_eval_test.r
 - Simplify to essential searchable terms
 - Keep content short but distinctive enough for vector search
 
+**Persistent Eval Logging:**
+- Logs auto-saved to `log/evals/` (gitignored) with EVAL_VERBOSE=1
+- Filename format: `YYYYMMDD-[test-name]-[4-random-chars].txt`
+- Contains FULL untruncated LLM inputs/outputs
+- LLM inputs prefixed with `IN:|` for easy grep filtering
+- LLM outputs prefixed with `OUT:|` for easy grep filtering
+- Example: `grep "^OUT:|" log/evals/20260203-bundle_pirate_wires-a7f3.txt`
+
+**Consolidated Post Gen Tests:**
+- Individual tests sharing bundles are consolidated in `test/evals/cases/post_generation/`
+- Legacy individual tests moved to `_legacy/` subdirectory (not run)
+- 4 consolidated tests replace ~23 individual tests (75% cost reduction)
+- Bundle-specific tests: `bundle_pirate_wires_consolidated.yml`, `bundle_uc_regents_consolidated.yml`, etc.
+
 **Running Evals Properly** (non-deterministic LLM calls):
 1. Always use verbose logging: `EVAL_VERBOSE=1`
-2. Always save output to `/tmp/` file: `| tee /tmp/eval_<name>.txt`
+2. Logs auto-saved to `log/evals/` (check there after run)
 3. Run in background: append `&` at end
-4. Check results: `cat /tmp/eval_<name>.txt` or `tail -f` while running
+4. Check progress: `tail -f /tmp/eval_output.txt` or read `log/evals/` after
 5. Report: which test, tool calls made, search results, pass/fail, failure analysis
 
 **Unit tests vs Eval tests:**
