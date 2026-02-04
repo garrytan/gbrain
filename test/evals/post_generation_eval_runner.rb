@@ -479,6 +479,8 @@ class PostGenerationEvalRunner
       evaluate_no_expanded_tweet_media_duplication(expectation, post)
     when "body_contains_count"
       evaluate_body_contains_count(expectation, post)
+    when "outline_has_sounds_like_garry"
+      evaluate_outline_has_sounds_like_garry(expectation, post)
     else
       { type: :unknown, error: "Unknown expectation type: #{expectation['type']}" }
     end
@@ -886,13 +888,14 @@ class PostGenerationEvalRunner
     prompt = source_context[:prompt]
     linked_articles = source_context[:linked_articles] || []
 
-    # Handle skip_if_no_articles - remove criteria that require articles when none present
+    # Handle skip_if_no_articles - set skipped criteria to threshold 0.0 so they always pass
+    # (We can't just remove them because the judge merges with DEFAULT_THRESHOLDS)
     skip_if_no_articles = expectation["skip_if_no_articles"] || []
     if skip_if_no_articles.any?
       has_articles = linked_articles.present? && linked_articles.any?
       unless has_articles
         skip_if_no_articles.each do |criterion_name|
-          criteria = criteria.reject { |k, _| k.to_s == criterion_name.to_s }
+          criteria[criterion_name] = 0.0  # Set to 0.0 so any score passes
         end
       end
     end
@@ -1235,5 +1238,53 @@ class PostGenerationEvalRunner
       min_matches: min_matches,
       matched_patterns: matched_patterns
     }
+  end
+
+  # Check that Stage 1 identified sounds_like_garry elements
+  # Verifies that Phase 1 research extracted voice elements from source content
+  def evaluate_outline_has_sounds_like_garry(expectation, post)
+    outline = post.outline
+    return { type: :outline_has_sounds_like_garry, error: "No outline present" } unless outline.present?
+
+    elements = outline["sounds_like_garry"]
+    unless elements.is_a?(Array) && elements.any?
+      return { type: :outline_has_sounds_like_garry, error: "No sounds_like_garry elements in outline" }
+    end
+
+    # Check minimum number of elements
+    min_elements = expectation["min_elements"] || 1
+    if elements.length < min_elements
+      return {
+        type: :outline_has_sounds_like_garry,
+        error: "Too few sounds_like_garry elements: #{elements.length} (need #{min_elements})"
+      }
+    end
+
+    # Check if any element meets minimum score threshold
+    if expectation["require_score_above"]
+      threshold = expectation["require_score_above"]
+      max_score = elements.map { |e| (e["score"] || e[:score] || 0).to_i }.max
+      if max_score < threshold
+        return {
+          type: :outline_has_sounds_like_garry,
+          error: "Max element score #{max_score} below threshold #{threshold}. " \
+                 "Need at least one high-scoring voice element."
+        }
+      end
+    end
+
+    # Check for specific voice traits if required
+    if expectation["require_traits"]
+      traits = elements.map { |e| e["voice_trait"] || e[:voice_trait] }.compact
+      missing_traits = expectation["require_traits"] - traits
+      if missing_traits.any?
+        return {
+          type: :outline_has_sounds_like_garry,
+          error: "Missing required voice traits: #{missing_traits.join(', ')}"
+        }
+      end
+    end
+
+    nil  # pass
   end
 end

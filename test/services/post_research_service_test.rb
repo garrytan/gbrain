@@ -338,4 +338,89 @@ class PostResearchServiceTest < ActiveSupport::TestCase
     result = @service.send(:format_tweet_json, nil)
     assert_nil result
   end
+
+  # ─────────────────────────────────────────────────────────
+  # Token budget enforcement - format_article_entry
+  # ─────────────────────────────────────────────────────────
+
+  test "format_article_entry includes content when not excluded" do
+    article = stub(
+      id: 123,
+      title: "Test Article",
+      source_url: "https://example.com/article",
+      raw_content: "This is the full raw content of the article.",
+      clean_content: nil,
+      generated_summary: nil,
+      word_count: 10
+    )
+
+    # Ensure NOT in excluded list
+    @service.instance_variable_set(:@excluded_raw_content_ids, Set.new)
+
+    entry = @service.send(:format_article_entry, article, 1)
+
+    assert_equal "This is the full raw content of the article.", entry[:content]
+    assert_nil entry[:content_excluded]
+  end
+
+  test "format_article_entry uses summary when raw excluded but summary present" do
+    article = stub(
+      id: 456,
+      title: "Article with Summary",
+      source_url: "https://example.com/summary-article",
+      raw_content: "Very long raw content " * 1000,
+      clean_content: nil,
+      generated_summary: "Short summary of the article.",
+      word_count: 5000
+    )
+
+    # Mark as excluded
+    @service.instance_variable_set(:@excluded_raw_content_ids, Set.new([456]))
+
+    entry = @service.send(:format_article_entry, article, 1)
+
+    assert_equal "Short summary of the article.", entry[:content]
+    assert_equal true, entry[:raw_content_trimmed]
+  end
+
+  test "format_article_entry excludes content when raw excluded and no summary" do
+    article = stub(
+      id: 789,
+      title: "Article without Summary",
+      source_url: "https://example.com/no-summary",
+      raw_content: "Massive content " * 10000,  # 160KB of content
+      clean_content: nil,
+      generated_summary: nil,
+      word_count: 20000
+    )
+
+    # Mark as excluded
+    @service.instance_variable_set(:@excluded_raw_content_ids, Set.new([789]))
+
+    entry = @service.send(:format_article_entry, article, 1)
+
+    # Should NOT include the massive content
+    assert_nil entry[:content]
+    assert_equal true, entry[:content_excluded]
+    assert_equal 20000, entry[:original_word_count]
+    assert entry[:note].include?("excluded for token budget")
+  end
+
+  test "format_article_entry returns nil for article with no content" do
+    article = stub(
+      id: 999,
+      title: "Empty Article",
+      source_url: "https://example.com/empty",
+      raw_content: "",
+      clean_content: nil,
+      generated_summary: nil,
+      word_count: 0
+    )
+
+    @service.instance_variable_set(:@excluded_raw_content_ids, Set.new)
+
+    entry = @service.send(:format_article_entry, article, 1)
+
+    assert_nil entry
+  end
 end

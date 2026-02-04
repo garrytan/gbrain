@@ -532,6 +532,47 @@ class MyService
 end
 ```
 
+### Visual Log Format (for evals and major operations)
+
+For high-visibility logs (evals, batch tasks, LLM calls), use this visual format:
+
+```
+═══════════════════════════════════════════════════════════════
+▶ TASK START: Import users
+───────────────────────────────────────────────────────────────
+[14:32:01.234]   → Processing batch              batch=1/10
+[14:32:01.891]   → Processing batch              batch=2/10
+...
+═══════════════════════════════════════════════════════════════
+✓ TASK COMPLETE: Import users                   rows=1000 (4.2s)
+```
+
+**Key principles:**
+- Double-line separators (═══) for major tasks
+- Single-line separators (───) for loop iterations
+- Timestamps: `[HH:MM:SS.mmm]`
+- Indent nested operations with `→`
+- Always include duration in ms/s at block completion
+- Status symbols: `▶` start, `✓` success, `✗` failure
+
+**For LLM calls with EVAL_VERBOSE=1:**
+```
+═══════════════════════════════════════════════════════════════
+▶ LLM CALL: PostResearchService (Phase 1)
+───────────────────────────────────────────────────────────────
+INPUT:
+  System: You are a research assistant...
+  User: Research background context for...
+───────────────────────────────────────────────────────────────
+OUTPUT:
+  Tool: complete_research
+  {outline: {...}, sounds_like_garry: [...]}
+═══════════════════════════════════════════════════════════════
+✓ LLM COMPLETE: PostResearchService             tokens=4521 (12.3s)
+```
+
+**The core UX insight:** The message should POP, everything else (timestamps, metadata) should fade into the background visually.
+
 **Kill files:** `touch tmp/.kill.ocr` (specific) or `touch tmp/.kill` (global)
 
 | Job | Kill File |

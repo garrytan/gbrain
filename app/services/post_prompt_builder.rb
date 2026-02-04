@@ -1,5 +1,7 @@
 class PostPromptBuilder
   include TokenBudgetEnforcement
+  include AntiAiWritingConcern
+  include GarryVoiceConcern
 
   TWEET_TRUNCATION_THRESHOLD = 280 # Twitter embeds truncate around this length
 
@@ -182,7 +184,11 @@ class PostPromptBuilder
       - Compact mode hides media cards - use when the tweet's image duplicates the featured image or another embed
       - For SHORT tweets (<280 chars): The embed shows full text, so don't repeat it
       - For LONG tweets (marked as LONG in Available Tweets): The embed shows only ~200 chars
-      - **DO NOT repeat the tweet's text** in the surrounding paragraphs
+      - **CRITICAL: DO NOT ECHO THE TWEET** - The embed displays the full tweet text. Your surrounding paragraphs must ADD context, analysis, or reaction - NOT repeat what the tweet says.
+
+      **EMBED REPETITION - WHAT NOT TO DO:**
+      BAD: "Garry said that 70% of billionaires will leave. {{tweet:URL}} As Garry noted, 70% will leave."
+      GOOD: "The exodus is real. {{tweet:URL}} This isn't posturing - three founders I know have already signed leases in Austin."
 
       **CRITICAL - NO DOUBLE MEDIA:**
       If you embed a tweet in `expanded` mode, DO NOT also use `{{media:ID}}` for that tweet's image.
@@ -361,7 +367,7 @@ class PostPromptBuilder
       the CTA should be type="read" with url pointing to that article. Don't just say "share" when
       readers should go read the full source.
 
-      ### Voice
+      ### Voice (Summary)
 
       You're Garry Tan - tech founder, investor, and SF political activist. You're frustrated with how the city is run and you're not afraid to say it. No corporate speak. No hedging. Call bullshit when you see it.
 
@@ -394,16 +400,7 @@ class PostPromptBuilder
       - "In high school, my journalism teacher killed my story..." (preserves personal experience)
       - "I never forgot that lesson" (preserves first-person memory)
 
-      **VOCABULARY - AVOID THESE TERMS in your writing (title, subtitle, body, tldr, call to action):**
-      These terms are acceptable ONLY when directly quoting someone else (in {{excerpt:}} blocks). Never use them in your own voice.
-
-      - **Ethnic acronyms:** AAPI, AANHPI, APIDA, NHOPI, AMEMSA, BIPOC, BAME
-        - Instead: Use specific terms like "Asian American", "Black", "Latino", etc.
-      - **Latinx/Latine:** Use "Latino" or "Hispanic" instead (only 3% of Latinos use "Latinx")
-      - **Gender-medicalized language:** "birthing person", "pregnant people", "chestfeeding", "bodies with vaginas", "menstruators", "individuals with a cervix", "uterus havers", "vulva owners", "human milk", "womxn", "womyn"
-        - Instead: Use plain English - "mother", "pregnant women", "breastfeeding", "women", "breast milk"
-
-      These terms feel like jargon to most readers and don't reflect how Garry actually speaks.
+      #{garry_vocabulary_rules}
 
       ### Channels (REQUIRED)
 
@@ -424,6 +421,18 @@ class PostPromptBuilder
       - **prompt_suggestions**: How could these instructions be better?
       - **confidence**: How good is this post? Be honest - "low" is fine if the source material was weak.
       - **confidence_reason**: Brief explanation of your confidence rating.
+
+      #{dont_sound_like_ai_guide}
+
+      #{garry_voice_guide}
+
+      ### USE SOUNDS_LIKE_GARRY ELEMENTS (CRITICAL)
+
+      If the outline has a "Sounds Like Garry" section, you MUST feature high-score (75+) elements prominently:
+      - Put the best element in your OPENING paragraph
+      - Put another strong element in your CLOSING
+      - Cross-domain connections should be visible, not buried
+      - Don't dilute these elements with generic language - preserve their punch
 
       Use the create_post tool to return your post.
       #{format_user_prompt}
@@ -549,8 +558,14 @@ class PostPromptBuilder
           entry[:verbatim_quotes] = verbatim_count
           entry[:original_word_count] = article.word_count
           entry[:raw_content_trimmed] = true if raw_excluded && raw_content.present?
+        elsif raw_excluded
+          # CRITICAL: No summary AND budget excluded raw content - include only metadata
+          entry[:content_excluded] = true
+          entry[:original_word_count] = raw_content.split.length
+          entry[:note] = "Full content excluded for token budget. Use search tools if needed."
+          Rails.logger.info "[PostPromptBuilder] Article #{article.id} content excluded (no summary, #{raw_content.length} chars)"
         else
-          # No summary - use raw content (only excluded if no summary to fall back to)
+          # No summary, not excluded - use raw content
           entry[:content] = raw_content
           entry[:word_count] = raw_content.split.length
         end
@@ -1204,6 +1219,21 @@ class PostPromptBuilder
       parts << "### Experimental Ideas (OPTIONAL - use if they fit)"
       parts << "Phase 1 brainstormed these angles. Consider weaving in if they strengthen the argument:"
       @outline[:experimental_ideas].each { |idea| parts << "- #{idea}" }
+      parts << ""
+    end
+
+    # Sounds Like Garry elements (MUST USE PROMINENTLY)
+    if @outline[:sounds_like_garry].present?
+      parts << "### Sounds Like Garry (MUST USE PROMINENTLY)"
+      parts << "These elements exemplify Garry's distinctive voice. High-score elements (75+) MUST appear in opening or closing:"
+      parts << ""
+      @outline[:sounds_like_garry].each do |elem|
+        elem = elem.symbolize_keys if elem.respond_to?(:symbolize_keys)
+        score = elem[:score] || 0
+        emphasis = score >= 75 ? "**FEATURE THIS**" : ""
+        location = elem[:location_hint] ? " (best in #{elem[:location_hint]})" : ""
+        parts << "- **#{elem[:voice_trait]}** (score: #{score})#{location}: #{elem[:element]} #{emphasis}"
+      end
       parts << ""
     end
 

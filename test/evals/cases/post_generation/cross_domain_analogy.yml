@@ -1,0 +1,57 @@
+name: cross_domain_analogy
+description: |
+  Test that posts with cross-domain analogy potential identify and use them.
+  Cross-domain analogies are Garry's signature pattern:
+  - Linking housing policy to school policy to self-driving cars
+  - AI/tech concepts mapped to societal structures
+  - Historical parallels to current events
+
+  This test uses ephemeral content with an explicit cross-domain connection.
+
+content:
+  tweets:
+    - role: root
+      author_username: garrytan
+      raw_content: |
+        AI swarm intelligence vs large parameter mega-models is like
+        the contrast between individuals in society vs the concept of God.
+
+        Both useful. Both have their place. But swarms are more resilient.
+
+        This is also why decentralized systems beat centralized ones long-term.
+
+expectations:
+  # Stage 1 should identify the cross-domain connection
+  - type: outline_has_sounds_like_garry
+    min_elements: 1
+    require_traits:
+      - cross_domain_connection
+
+  # Post body should include the analogy concepts
+  - type: body_contains_any
+    patterns:
+      - "/swarm/i"
+      - "/individual/i"
+      - "/decentralized/i"
+      - "/resilient/i"
+
+  # Should not lose the philosophical connection
+  - type: body_contains_any
+    patterns:
+      - "/God/i"
+      - "/society/i"
+      - "/centralized/i"
+
+  # LLM judge checks voice element usage
+  - type: quality_check
+    criteria:
+      sounds_like_garry_usage: 0.75
+      voice_fidelity: 0.7
+    skip_if_no_articles:
+      - uses_article_facts
+      - attribution_accuracy
+
+tags:
+  - voice
+  - cross_domain
+  - analogy

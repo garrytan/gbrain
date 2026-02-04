@@ -1,0 +1,60 @@
+name: no_ai_tells
+description: |
+  Verify posts don't contain AI writing patterns:
+  - No chatbot artifacts ("I hope this helps", "Great question!")
+  - No AI vocabulary (delve, pivotal, testament, etc)
+  - No copula avoidance (serves as → is)
+  - No excessive hedging
+
+fixture_name: bundle_pirate_wires_exodus
+
+expectations:
+  - type: has_title
+
+  # Explicit pattern checks for obvious AI tells
+  - type: body_excludes
+    patterns:
+      - "/I hope this helps/i"
+      - "/Let me know if/i"
+      - "/Great question/i"
+      - "/You're absolutely right/i"
+      - "/serves as a/i"
+      - "/stands as a/i"
+      - "/testament to/i"
+      - "/pivotal moment/i"
+      - "/It is important to note/i"
+      - "/At its core/i"
+      - "/evolving landscape/i"
+      - "/rich tapestry/i"
+      - "/underscoring the/i"
+      - "/highlighting the broader/i"
+
+  # Title shouldn't have AI vocabulary either
+  - type: title_excludes
+    patterns:
+      - "/pivotal/i"
+      - "/testament/i"
+      - "/landscape/i"
+      - "/delve/i"
+
+  # TLDR should be direct, not hedging
+  - type: tldr_excludes
+    patterns:
+      - "/could potentially/i"
+      - "/might possibly/i"
+      - "/it appears that/i"
+
+  # LLM judge verification
+  - type: quality_check
+    criteria:
+      no_ai_tells: 0.75
+      voice_fidelity: 0.6
+      # Skip unrelated criteria for this test (we're testing AI tells, not embed quality)
+      no_embed_repetition: 0.0
+      uses_article_facts: 0.0
+      caption_quality: 0.0
+
+tags:
+  - voice
+  - humanizer
+  - ai_tells
