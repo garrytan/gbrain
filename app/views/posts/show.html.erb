@@ -6,6 +6,7 @@
   <meta property="og:type" content="article">
   <meta property="og:url" content="<%= post_url(@post) %>">
   <meta property="og:site_name" content="Garry's List">
+  <meta property="og:locale" content="en_US">
   <% if @post.subtitle.present? %>
     <meta property="og:description" content="<%= @post.subtitle %>">
   <% elsif @post.tldr.present? %>
@@ -21,6 +22,8 @@
 
   <%# Twitter Card meta tags %>
   <meta name="twitter:card" content="summary_large_image">
+  <meta property="twitter:domain" content="garryslist.org">
+  <meta property="twitter:url" content="<%= post_url(@post) %>">
   <meta name="twitter:site" content="@garryslist">
   <meta name="twitter:title" content="<%= @post.title %>">
   <% if @post.subtitle.present? %>
