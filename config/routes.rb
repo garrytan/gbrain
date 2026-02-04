@@ -161,6 +161,7 @@ Rails.application.routes.draw do
         post :reprocess
         post :resync
         post :reingest
+        post :force_ingest
       end
     end
     resources :processing_runs, only: [:index, :show] do

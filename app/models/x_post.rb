@@ -233,11 +233,21 @@ class XPost < ApplicationRecord
   end
 
   def repost?
-    reposted_id.present?
+    reposted_id.present? || referenced_tweet_type?("retweeted")
   end
 
   def quote_tweet?
-    quoted_id.present?
+    quoted_id.present? || referenced_tweet_type?("quoted")
+  end
+
+  def reply?
+    in_reply_to_id.present? || referenced_tweet_type?("replied_to")
+  end
+
+  # Check referenced_tweets in raw_api_response for a specific type
+  def referenced_tweet_type?(type)
+    refs = raw_api_response&.dig("referenced_tweets") || []
+    refs.any? { |r| r["type"] == type }
   end
 
   # Extract URLs from the raw API response

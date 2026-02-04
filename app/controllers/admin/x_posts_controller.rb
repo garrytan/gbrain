@@ -22,12 +22,18 @@ class Admin::XPostsController < Admin::BaseController
       x_posts = params[:has_post] == "true" ? x_posts.where.not(post_id: nil) : x_posts.where(post_id: nil)
     end
 
-    # Filter by tweet type
+    # Filter by tweet type (check both FK columns and raw_api_response JSON)
     case params[:tweet_type]
-    when "repost" then x_posts = x_posts.where.not(reposted_id: nil)
-    when "quote" then x_posts = x_posts.where.not(quoted_id: nil)
-    when "reply" then x_posts = x_posts.where.not(in_reply_to_id: nil)
-    when "original" then x_posts = x_posts.where(reposted_id: nil, quoted_id: nil, in_reply_to_id: nil)
+    when "repost"
+      x_posts = x_posts.where("reposted_id IS NOT NULL OR raw_api_response->'referenced_tweets' @> ?", '[{"type":"retweeted"}]')
+    when "quote"
+      x_posts = x_posts.where("quoted_id IS NOT NULL OR raw_api_response->'referenced_tweets' @> ?", '[{"type":"quoted"}]')
+    when "reply"
+      x_posts = x_posts.where("in_reply_to_id IS NOT NULL OR raw_api_response->'referenced_tweets' @> ?", '[{"type":"replied_to"}]')
+    when "original"
+      x_posts = x_posts.where(reposted_id: nil, quoted_id: nil, in_reply_to_id: nil)
+                       .where("NOT (raw_api_response->'referenced_tweets' @> ? OR raw_api_response->'referenced_tweets' @> ? OR raw_api_response->'referenced_tweets' @> ?)",
+                              '[{"type":"retweeted"}]', '[{"type":"quoted"}]', '[{"type":"replied_to"}]')
     end
 
     @page = (params[:page] || 1).to_i
@@ -80,5 +86,31 @@ class Admin::XPostsController < Admin::BaseController
 
     PostReingestJob.perform_later(post.id)
     redirect_back fallback_location: admin_x_posts_path, notice: "Post reingest queued for XPost ##{@x_post.id}"
+  end
+
+  def force_ingest
+    @x_post = XPost.find(params[:id])
+
+    # If it was marked not worthy, override to worthy
+    if @x_post.garrylist_worthy == false
+      @x_post.update!(
+        garrylist_worthy: true,
+        classification_reasoning: "#{@x_post.classification_reasoning} [ADMIN OVERRIDE]"
+      )
+    end
+
+    # Reset to pending and clear errors
+    @x_post.update!(
+      processing_step: :pending,
+      processing_error: nil,
+      processing_attempted_at: Time.current
+    )
+
+    # Queue for processing
+    concurrency_key = @x_post.conversation_id || @x_post.tweet_id
+    ProcessJob.perform_later(@x_post.id, concurrency_key, { verbose: true })
+
+    redirect_back fallback_location: admin_x_posts_path,
+      notice: "ProcessJob queued for XPost ##{@x_post.id}"
   end
 end

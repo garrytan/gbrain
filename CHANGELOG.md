@@ -4,6 +4,19 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.14.2.19] - 2026-02-04
+
+### Added
+- **XPosts admin improvements**: Better visibility into classification and processing
+  - Show full tweet text (no truncation)
+  - Add back Worthy column (Yes/No/-)
+  - Show classification category and reasoning visibly
+  - Add "Process" button to queue ProcessJob for any tweet
+  - Fix repost/quote/reply detection from raw_api_response JSON
+  - Add tweet type filter (RT/QT/Reply/Orig)
+
+---
+
 ## [0.14.2.18] - 2026-02-03
 
 ### Fixed
