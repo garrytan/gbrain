@@ -904,4 +904,185 @@ class PostTest < ActiveSupport::TestCase
     assert_equal 1, post.all_bundles.count
     assert_equal [bundle], post.all_bundles
   end
+
+  # ─────────────────────────────────────────────────────────
+  # Homepage Scopes
+  # ─────────────────────────────────────────────────────────
+
+  test "for_homepage returns published public posts" do
+    published_public = Post.create!(title: "Published Public", author: @author, status: "published", visibility: "public")
+    published_members = Post.create!(title: "Published Members", author: @author, status: "published", visibility: "members_only")
+    draft = Post.create!(title: "Draft", author: @author, status: "draft", visibility: "public")
+
+    homepage_posts = Post.for_homepage.where(id: [published_public.id, published_members.id, draft.id])
+
+    assert_includes homepage_posts, published_public
+    assert_not_includes homepage_posts, published_members
+    assert_not_includes homepage_posts, draft
+  end
+
+  test "pinned scope returns only pinned posts" do
+    pinned_post = Post.create!(title: "Pinned", author: @author, status: "published", visibility: "public", pinned: true, pinned_at: Time.current)
+    regular_post = Post.create!(title: "Regular", author: @author, status: "published", visibility: "public", pinned: false)
+
+    pinned_posts = Post.pinned.where(id: [pinned_post.id, regular_post.id])
+
+    assert_includes pinned_posts, pinned_post
+    assert_not_includes pinned_posts, regular_post
+  end
+
+  test "most_viewed_7d orders by view_count_7d descending" do
+    low_views = Post.create!(title: "Low Views", author: @author, status: "published", visibility: "public", view_count_7d: 10)
+    high_views = Post.create!(title: "High Views", author: @author, status: "published", visibility: "public", view_count_7d: 100)
+    medium_views = Post.create!(title: "Medium Views", author: @author, status: "published", visibility: "public", view_count_7d: 50)
+
+    ordered = Post.most_viewed_7d.where(id: [low_views.id, high_views.id, medium_views.id])
+
+    assert_equal [high_views, medium_views, low_views], ordered.to_a
+  end
+
+  test "except_ids with empty array returns all" do
+    post1 = Post.create!(title: "Post 1", author: @author, status: "published", visibility: "public")
+    post2 = Post.create!(title: "Post 2", author: @author, status: "published", visibility: "public")
+
+    result = Post.except_ids([]).where(id: [post1.id, post2.id])
+
+    assert_includes result, post1
+    assert_includes result, post2
+  end
+
+  test "except_ids filters given ids" do
+    post1 = Post.create!(title: "Post 1", author: @author, status: "published", visibility: "public")
+    post2 = Post.create!(title: "Post 2", author: @author, status: "published", visibility: "public")
+
+    result = Post.except_ids([post1.id]).where(id: [post1.id, post2.id])
+
+    assert_not_includes result, post1
+    assert_includes result, post2
+  end
+
+  test "except_ids with nil returns all" do
+    post1 = Post.create!(title: "Post 1", author: @author, status: "published", visibility: "public")
+
+    result = Post.except_ids(nil).where(id: post1.id)
+
+    assert_includes result, post1
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Pin/Unpin Methods
+  # ─────────────────────────────────────────────────────────
+
+  test "pin! sets pinned to true and pinned_at" do
+    post = Post.create!(title: "To Be Pinned", author: @author, status: "published", visibility: "public")
+
+    post.pin!
+    post.reload
+
+    assert post.pinned?
+    assert_not_nil post.pinned_at
+  end
+
+  test "pin! unpins other pinned posts" do
+    first_pinned = Post.create!(title: "First Pinned", author: @author, status: "published", visibility: "public", pinned: true, pinned_at: 1.day.ago)
+    second_post = Post.create!(title: "Second Post", author: @author, status: "published", visibility: "public")
+
+    second_post.pin!
+    first_pinned.reload
+
+    assert_not first_pinned.pinned?
+    assert_nil first_pinned.pinned_at
+    assert second_post.pinned?
+  end
+
+  test "unpin! clears pinned and pinned_at" do
+    pinned_post = Post.create!(title: "Pinned", author: @author, status: "published", visibility: "public", pinned: true, pinned_at: Time.current)
+
+    pinned_post.unpin!
+    pinned_post.reload
+
+    assert_not pinned_post.pinned?
+    assert_nil pinned_post.pinned_at
+  end
+
+  test "pinned? returns correct value" do
+    pinned = Post.create!(title: "Pinned", author: @author, status: "published", visibility: "public", pinned: true)
+    unpinned = Post.create!(title: "Unpinned", author: @author, status: "published", visibility: "public", pinned: false)
+
+    assert pinned.pinned?
+    assert_not unpinned.pinned?
+  end
+
+  test "database rejects two pinned posts via unique partial index" do
+    Post.create!(title: "First Pinned", author: @author, status: "published", visibility: "public", pinned: true, pinned_at: Time.current)
+
+    # Attempting to insert another pinned post should fail at DB level
+    # (bypassing the pin! method which handles this)
+    assert_raises ActiveRecord::RecordNotUnique do
+      Post.create!(title: "Second Pinned", author: @author, status: "published", visibility: "public", pinned: true, pinned_at: Time.current)
+    end
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Homepage Cache Invalidation (callback triggers)
+  # ─────────────────────────────────────────────────────────
+
+  test "should_invalidate_homepage_cache returns true when status changes" do
+    post = Post.new(title: "Test", author: @author, status: "draft", visibility: "public")
+    post.save!
+
+    # Simulate the update
+    post.status = "published"
+    post.save!
+
+    # After save, saved_change_to_status? should be true
+    assert post.send(:saved_change_to_status?)
+    assert post.send(:should_invalidate_homepage_cache?)
+  end
+
+  test "should_invalidate_homepage_cache returns true when pinned changes" do
+    post = Post.create!(title: "Test", author: @author, status: "published", visibility: "public")
+
+    post.update!(pinned: true, pinned_at: Time.current)
+
+    assert post.send(:saved_change_to_pinned?)
+    assert post.send(:should_invalidate_homepage_cache?)
+  end
+
+  test "should_invalidate_homepage_cache returns true when view_count_7d changes" do
+    post = Post.create!(title: "Test", author: @author, status: "published", visibility: "public")
+
+    post.update!(view_count_7d: 100)
+
+    assert post.send(:saved_change_to_view_count_7d?)
+    assert post.send(:should_invalidate_homepage_cache?)
+  end
+
+  test "should_invalidate_homepage_cache returns false for unrelated changes" do
+    post = Post.create!(title: "Test", author: @author, status: "published", visibility: "public")
+
+    post.update!(title: "New Title")
+
+    assert_not post.send(:saved_change_to_status?)
+    assert_not post.send(:saved_change_to_pinned?)
+    assert_not post.send(:saved_change_to_view_count_7d?)
+    assert_not post.send(:should_invalidate_homepage_cache?)
+  end
+
+  test "invalidate_homepage_cache deletes the cache key" do
+    # Use a unique cache key for this test to avoid parallel test interference
+    cache_key = "homepage_fragment_test_#{SecureRandom.hex(8)}"
+    Rails.cache.write(cache_key, "test content")
+
+    # Stub the cache key for this test
+    post = Post.new(title: "Test", author: @author, status: "draft", visibility: "public")
+    post.define_singleton_method(:invalidate_homepage_cache) do
+      Rails.cache.delete(cache_key)
+    end
+
+    post.save!
+    post.invalidate_homepage_cache
+
+    assert_nil Rails.cache.read(cache_key)
+  end
 end

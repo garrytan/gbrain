@@ -13,8 +13,13 @@ interface Post {
   tldr?: string;
   published_at?: string;
   channels: { id: number; name: string }[];
+  pinned?: boolean;
+  view_count?: number;
+  view_count_7d?: number;
   edit_url: string;
   view_url: string;
+  pin_url?: string;
+  unpin_url?: string;
 }
 
 interface ActionButtonProps {
@@ -104,6 +109,10 @@ function getSuccessMessage(action: string, title: string): string {
       return `"${truncatedTitle}" is now visible`;
     case 'reingest':
       return `"${truncatedTitle}" queued for reingest`;
+    case 'pin':
+      return `"${truncatedTitle}" pinned as hero`;
+    case 'unpin':
+      return `"${truncatedTitle}" unpinned`;
     default:
       return `Action completed`;
   }
@@ -203,7 +212,7 @@ function AdminPostRow({ post, context, csrfToken, onRemove, onUpdate }: AdminPos
   if (successMessage) {
     return (
       <tr id={`post_row_${currentPost.id}`} style={rowStyle}>
-        <td colSpan={5} className="px-3 py-4 border-b border-fog">
+        <td colSpan={6} className="px-3 py-4 border-b border-fog">
           <div className="flex items-center gap-2 text-emerald-700">
             <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
@@ -272,7 +281,19 @@ function AdminPostRow({ post, context, csrfToken, onRemove, onUpdate }: AdminPos
             {currentPost.generation_status === 'failed' && (
               <span className="inline-block px-2 py-0.5 text-xs font-medium bg-red-100 text-red-700 rounded ml-1">Gen Failed</span>
             )}
+            {currentPost.pinned && (
+              <span className="inline-block px-2 py-0.5 text-xs font-medium bg-bridge text-white rounded ml-1">HERO</span>
+            )}
           </>
+        )}
+      </td>
+      <td className="px-3 py-2.5 border-b border-fog text-hills text-xs">
+        {currentPost.view_count_7d !== undefined && currentPost.view_count_7d > 0 ? (
+          <span title={`All-time: ${currentPost.view_count || 0}`}>
+            {currentPost.view_count_7d.toLocaleString()} <span className="text-water">(7d)</span>
+          </span>
+        ) : (
+          <span className="text-water">-</span>
         )}
       </td>
       <td className="px-3 py-2.5 border-b border-fog text-right">
@@ -313,6 +334,27 @@ function AdminPostRow({ post, context, csrfToken, onRemove, onUpdate }: AdminPos
           {/* Published actions */}
           {currentPost.status === 'published' && (
             <>
+              {currentPost.pinned ? (
+                <ActionButton
+                  onClick={() => performAction('unpin')}
+                  loading={loading === 'unpin'}
+                  loadingText="..."
+                  className={btnSecondary}
+                  confirm="Unpin this post as hero?"
+                >
+                  Unpin
+                </ActionButton>
+              ) : (
+                <ActionButton
+                  onClick={() => performAction('pin')}
+                  loading={loading === 'pin'}
+                  loadingText="..."
+                  className={btnSecondary}
+                  confirm="Pin this post as hero? (Current hero will be unpinned)"
+                >
+                  Pin
+                </ActionButton>
+              )}
               <ActionButton
                 onClick={() => performAction('hide')}
                 loading={loading === 'hide'}
@@ -434,6 +476,7 @@ function AdminPostTable({ initialPosts, context, csrfToken }: AdminPostTableProp
           <th className="px-3 py-2 text-left text-xs font-medium text-hills uppercase tracking-wide border-b border-fog-dark">Channels</th>
           <th className="px-3 py-2 text-left text-xs font-medium text-hills uppercase tracking-wide border-b border-fog-dark">Published</th>
           <th className="px-3 py-2 text-left text-xs font-medium text-hills uppercase tracking-wide border-b border-fog-dark">Status</th>
+          <th className="px-3 py-2 text-left text-xs font-medium text-hills uppercase tracking-wide border-b border-fog-dark">Views</th>
           <th className="px-3 py-2 text-right text-xs font-medium text-hills uppercase tracking-wide border-b border-fog-dark">Actions</th>
         </tr>
       </thead>

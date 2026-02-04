@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_02_03_152439) do
+ActiveRecord::Schema[8.1].define(version: 2026_02_04_034323) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -576,6 +576,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_03_152439) do
     t.text "image_caption"
     t.jsonb "outline"
     t.jsonb "pending_content_urls", default: []
+    t.boolean "pinned", default: false, null: false
+    t.datetime "pinned_at"
     t.datetime "published_at"
     t.jsonb "research_context"
     t.string "status", default: "draft", null: false
@@ -584,6 +586,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_03_152439) do
     t.string "title", null: false
     t.datetime "updated_at", null: false
     t.text "user_prompt"
+    t.integer "view_count", default: 0, null: false
+    t.integer "view_count_7d", default: 0, null: false
+    t.datetime "view_count_synced_at"
     t.string "visibility", default: "public", null: false
     t.index ["approved_by_id"], name: "index_posts_on_approved_by_id"
     t.index ["author_id"], name: "index_posts_on_author_id"
@@ -591,9 +596,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_03_152439) do
     t.index ["content_bundle_id"], name: "index_posts_on_content_bundle_id"
     t.index ["featured_content_media_id"], name: "index_posts_on_featured_content_media_id"
     t.index ["generation_status"], name: "index_posts_on_generation_status"
+    t.index ["pinned"], name: "index_posts_on_pinned_unique", unique: true, where: "(pinned = true)"
     t.index ["status", "display_date"], name: "index_posts_on_status_and_display_date"
     t.index ["status", "published_at"], name: "index_posts_on_status_and_published_at"
     t.index ["status"], name: "index_posts_on_status"
+    t.index ["view_count"], name: "index_posts_on_view_count"
+    t.index ["view_count_7d"], name: "index_posts_on_view_count_7d"
     t.index ["visibility"], name: "index_posts_on_visibility"
   end
 

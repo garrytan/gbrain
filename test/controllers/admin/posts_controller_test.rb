@@ -342,6 +342,82 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_equal "published", @new_post.status
   end
 
+  # ─────────────────────────────────────────────────────────
+  # Pin/Unpin tests
+  # ─────────────────────────────────────────────────────────
+
+  test "pin action requires admin" do
+    sign_out_and_sign_in_as(users(:verified_user))
+    @new_post.update!(status: "published")
+
+    patch pin_admin_post_path(@new_post)
+
+    assert_response :redirect
+    @new_post.reload
+    assert_not @new_post.pinned?
+  end
+
+  test "pin action sets pinned to true" do
+    @new_post.update!(status: "published")
+
+    patch pin_admin_post_path(@new_post)
+
+    assert_redirected_to admin_posts_path
+    @new_post.reload
+    assert @new_post.pinned?
+    assert_not_nil @new_post.pinned_at
+  end
+
+  test "pin action returns JSON with pinned true" do
+    @new_post.update!(status: "published")
+
+    patch pin_admin_post_path(@new_post), as: :json
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert json["pinned"]
+  end
+
+  test "unpin action clears pinned" do
+    @new_post.update!(status: "published", pinned: true, pinned_at: Time.current)
+
+    patch unpin_admin_post_path(@new_post)
+
+    assert_redirected_to root_path
+    @new_post.reload
+    assert_not @new_post.pinned?
+    assert_nil @new_post.pinned_at
+  end
+
+  test "unpin action returns JSON with pinned false" do
+    @new_post.update!(status: "published", pinned: true, pinned_at: Time.current)
+
+    patch unpin_admin_post_path(@new_post), as: :json
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert_not json["pinned"]
+  end
+
+  test "pin action unpins previously pinned post" do
+    other_post = Post.create!(
+      title: "Other Pinned",
+      status: "published",
+      visibility: "public",
+      author: @admin,
+      pinned: true,
+      pinned_at: 1.day.ago
+    )
+    @new_post.update!(status: "published")
+
+    patch pin_admin_post_path(@new_post)
+
+    other_post.reload
+    @new_post.reload
+    assert_not other_post.pinned?
+    assert @new_post.pinned?
+  end
+
   test "destroy deletes post and permaslugs" do
     post = Post.create!(
       title: "To Delete",

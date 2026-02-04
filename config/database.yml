@@ -23,10 +23,10 @@ default: &default
 development:
   primary:
     <<: *default
-    database: garryslist_development
+    database: garryslist_development<%= ENV["INSTANCE"] ? "_#{ENV['INSTANCE']}" : "" %>
   queue:
     <<: *default
-    database: garryslist_development_queue
+    database: garryslist_development<%= ENV["INSTANCE"] ? "_#{ENV['INSTANCE']}" : "" %>_queue
     migrations_paths: db/queue_migrate
 
   # The specified database role being used to connect to PostgreSQL.
@@ -62,10 +62,10 @@ development:
 test:
   primary:
     <<: *default
-    database: garryslist_test
+    database: garryslist_test<%= ENV["INSTANCE"] ? "_#{ENV['INSTANCE']}" : "" %>
   queue:
     <<: *default
-    database: garryslist_test_queue
+    database: garryslist_test<%= ENV["INSTANCE"] ? "_#{ENV['INSTANCE']}" : "" %>_queue
     migrations_paths: db/queue_migrate
 
 # As with config/credentials.yml, you never want to store sensitive information,

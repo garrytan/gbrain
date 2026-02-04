@@ -5,6 +5,13 @@ if ! gem list foreman -i --silent; then
   gem install foreman
 fi
 
+# Load instance-specific config if present
+if [ -f .env.local ]; then
+  set -a
+  . .env.local
+  set +a
+fi
+
 # Default to port 3000 if not specified
 export PORT="${PORT:-3000}"
 

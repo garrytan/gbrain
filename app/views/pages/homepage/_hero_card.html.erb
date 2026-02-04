@@ -1,0 +1,58 @@
+<%# Hero Card: Large featured post with 16:9 image, category, headline, excerpt, byline %>
+<article class="hero-card relative bg-white rounded-xl border border-fog-dark overflow-hidden">
+  <%# Featured Image %>
+  <% image_url = post_featured_image_url(post, variant: :hero) %>
+  <% if image_url %>
+    <div class="overflow-hidden">
+      <%= link_to post_path(post), data: { turbo_frame: "_top" } do %>
+        <%= image_tag image_url,
+            class: "w-full aspect-video object-cover hover:scale-105 transition-transform duration-300",
+            alt: post.title %>
+      <% end %>
+    </div>
+  <% end %>
+
+  <div class="p-6">
+    <%# Category %>
+    <% if post.channels.any? %>
+      <div class="mb-2">
+        <%= post_category_link(post, class_name: "text-xs font-bold text-bridge uppercase tracking-wide hover:text-bridge-dark") %>
+      </div>
+    <% end %>
+
+    <%# Headline %>
+    <h2 class="font-display text-2xl lg:text-3xl font-semibold text-earth-dark mb-3 leading-tight">
+      <%= link_to post.title, post_path(post), class: "hover:text-earth", data: { turbo_frame: "_top" } %>
+    </h2>
+
+    <%# Excerpt/TLDR %>
+    <% if post.tldr.present? %>
+      <p class="text-earth text-base lg:text-lg leading-relaxed mb-4 line-clamp-3"><%= post.tldr %></p>
+    <% elsif post.subtitle.present? %>
+      <p class="text-earth text-base lg:text-lg leading-relaxed mb-4"><%= post.subtitle %></p>
+    <% end %>
+
+    <%# Byline and metadata %>
+    <div class="flex items-center justify-between text-sm text-hills">
+      <div>
+        <% if post.author&.name.present? %>
+          <span class="font-medium text-earth">By <%= post.author.name %></span>
+          <span class="mx-2">&middot;</span>
+        <% end %>
+        <span><%= (post.display_date || post.published_at)&.strftime("%B %d, %Y") %></span>
+        <% if post.read_time_minutes %>
+          <span class="mx-2">&middot;</span>
+          <span><%= post.read_time_minutes %> min read</span>
+        <% end %>
+      </div>
+
+      <%# Admin unpin button - only show if pinned and user is admin %>
+      <% if post.pinned? && current_user&.admin? %>
+        <%= button_to "unpin hero", unpin_admin_post_path(post),
+            method: :patch,
+            class: "text-xs text-hills hover:text-earth transition-colors",
+            data: { turbo_confirm: "Unpin this post as hero?" } %>
+      <% end %>
+    </div>
+  </div>
+</article>

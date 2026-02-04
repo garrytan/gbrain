@@ -1,5 +1,5 @@
 class Admin::PostsController < Admin::BaseController
-  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :hide, :unhide, :regenerate, :reingest, :generation_status, :set_featured_media, :clear_featured_media, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision, :upload_image, :media_status]
+  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :hide, :unhide, :pin, :unpin, :regenerate, :reingest, :generation_status, :set_featured_media, :clear_featured_media, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision, :upload_image, :media_status]
 
   def index
     posts = Post.newest_first.includes(:author)
@@ -177,6 +177,24 @@ class Admin::PostsController < Admin::BaseController
       format.json { render json: { post: post_json(@post) } }
       format.turbo_stream
       format.html { redirect_back fallback_location: published_admin_posts_path, notice: "Post visible in feeds" }
+    end
+  end
+
+  def pin
+    @post.pin!
+    respond_to do |format|
+      format.json { render json: { post: post_json(@post).merge(pinned: true) } }
+      format.turbo_stream
+      format.html { redirect_back fallback_location: admin_posts_path, notice: "Post pinned as hero" }
+    end
+  end
+
+  def unpin
+    @post.unpin!
+    respond_to do |format|
+      format.json { render json: { post: post_json(@post).merge(pinned: false) } }
+      format.turbo_stream
+      format.html { redirect_back fallback_location: root_path, notice: "Post unpinned" }
     end
   end
 
@@ -513,6 +531,9 @@ class Admin::PostsController < Admin::BaseController
       tldr: post.tldr,
       published_at: post.published_at&.iso8601,
       channels: post.channels.map { |c| { id: c.id, name: c.name } },
+      pinned: post.pinned?,
+      view_count: post.view_count,
+      view_count_7d: post.view_count_7d,
       edit_url: edit_admin_post_path(post),
       view_url: post_path(post)
     }

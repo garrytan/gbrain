@@ -20,9 +20,14 @@ class PagesController < ApplicationController
       @needs_greeting = @messages.empty?
       render :feed
     else
-      # Anonymous users see recent posts on homepage
-      @posts = Post.published.public_posts.newest_first.limit(10)
+      # Anonymous users get Politico-style media grid
+      load_homepage_content
     end
+  end
+
+  # Old chat-focused homepage preserved at /homepage2
+  def home_v1
+    @posts = Post.published.public_posts.newest_first.limit(10)
   end
 
   def join
@@ -67,5 +72,32 @@ class PagesController < ApplicationController
         redirect_to root_path, alert: "Something went wrong. Please try again."
       end
     end
+  end
+
+  private
+
+  def load_homepage_content
+    base = Post.for_homepage
+    used_ids = []
+
+    # Hero: pinned post with image, or fallback to most recent with image
+    @hero_post = base.with_featured_image.pinned.first || base.with_featured_image.newest_first.first
+    used_ids << @hero_post.id if @hero_post
+
+    # Left column: most viewed last 7 days with images (excluding hero)
+    # Fallback: if all view_count_7d = 0 (cold start), use newest_first
+    has_view_data = Post.where("view_count_7d > 0").exists?
+    @preview_posts = if has_view_data
+      base.with_featured_image.except_ids(used_ids).most_viewed_7d.includes(:channels).limit(6)
+    else
+      base.with_featured_image.except_ids(used_ids).newest_first.includes(:channels).limit(6)
+    end
+    used_ids += @preview_posts.pluck(:id)
+
+    # Right column: most recent (excluding hero + preview cards)
+    @latest_posts = base.except_ids(used_ids).newest_first.includes(:channels).limit(8)
+
+    # Channel sub-nav
+    @nav_channels = Channel.issues.active.ordered.limit(5)
   end
 end

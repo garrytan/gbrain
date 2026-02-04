@@ -1,0 +1,31 @@
+<%# Preview Card: Small thumbnail on right, category + headline on left %>
+<article class="preview-card group relative bg-white rounded-lg border border-fog-dark overflow-hidden hover:shadow-md transition-shadow">
+  <div class="flex">
+    <%# Text content on left %>
+    <div class="flex-1 p-4">
+      <%# Category %>
+      <% if post.channels.any? %>
+        <div class="mb-1">
+          <%= post_category_link(post, class_name: "text-xs font-bold text-bridge uppercase tracking-wide hover:text-bridge-dark") %>
+        </div>
+      <% end %>
+
+      <%# Headline %>
+      <h3 class="font-display text-base font-semibold text-earth-dark leading-snug line-clamp-3">
+        <%= link_to post.title, post_path(post),
+            class: "hover:text-earth after:absolute after:inset-0",
+            data: { turbo_frame: "_top" } %>
+      </h3>
+    </div>
+
+    <%# Thumbnail on right %>
+    <% image_url = post_featured_image_url(post, variant: :thumb) %>
+    <% if image_url %>
+      <div class="flex-shrink-0 w-24 h-24 overflow-hidden">
+        <%= image_tag image_url,
+            class: "w-full h-full object-cover group-hover:scale-105 transition-transform duration-300",
+            alt: "" %>
+      </div>
+    <% end %>
+  </div>
+</article>
