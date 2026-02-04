@@ -1,195 +1,94 @@
-<style>
-  @import url('https://fonts.googleapis.com/css2?family=Fraunces:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600&display=swap');
-
-  .admin-panel {
-    --bridge: #B04A32;
-    --bridge-dark: #8A3A28;
-    --fog: #E2DFDA;
-    --fog-dark: #C9C5C0;
-    --water: #9E9A94;
-    --earth-dark: #2F2C27;
-    --earth-mid: #4A4840;
-    --hills: #7A7570;
-    background: var(--fog);
-    font-family: 'Source Sans 3', -apple-system, sans-serif;
-    font-size: 13px;
-    line-height: 1.5;
-    color: var(--earth-mid);
-  }
-  .admin-panel h1, .admin-panel h2, .admin-panel h3 {
-    font-family: 'Fraunces', Georgia, serif;
-    color: var(--earth-dark);
-  }
-  .admin-panel .card {
-    background: white;
-    border: 1px solid var(--fog-dark);
-    border-radius: 6px;
-    overflow: hidden;
-    margin-bottom: 16px;
-  }
-  .admin-panel .card-header {
-    padding: 12px 16px;
-    background: var(--fog);
-    border-bottom: 1px solid var(--fog-dark);
-    font-weight: 500;
-  }
-  .admin-panel .card-body { padding: 16px; }
-  .admin-panel .text-muted { color: var(--hills); }
-  .admin-panel .text-light { color: var(--water); }
-  .admin-panel .btn {
-    display: inline-flex;
-    align-items: center;
-    padding: 6px 12px;
-    font-size: 12px;
-    font-weight: 500;
-    border-radius: 4px;
-    border: 1px solid transparent;
-    cursor: pointer;
-  }
-  .admin-panel .btn-secondary { background: var(--fog); color: var(--earth-mid); border-color: var(--fog-dark); }
-  .admin-panel .badge {
-    display: inline-block;
-    padding: 3px 8px;
-    font-size: 11px;
-    font-weight: 500;
-    border-radius: 3px;
-  }
-  .admin-panel .badge-success { background: #E8F5E9; color: #2E7D32; }
-  .admin-panel .badge-warning { background: #FFF3E0; color: #E65100; }
-  .admin-panel .badge-danger { background: #FFEBEE; color: #C62828; }
-  .admin-panel .badge-info { background: #E3F2FD; color: #1565C0; }
-  .admin-panel .badge-purple { background: #F3E5F5; color: #7B1FA2; }
-  .admin-panel a.link { color: var(--bridge); }
-  .admin-panel a.link:hover { color: var(--bridge-dark); }
-  .admin-panel table { width: 100%; border-collapse: collapse; }
-  .admin-panel th {
-    padding: 8px 12px;
-    text-align: left;
-    font-size: 11px;
-    font-weight: 500;
-    color: var(--hills);
-    text-transform: uppercase;
-    background: var(--fog);
-    border-bottom: 1px solid var(--fog-dark);
-  }
-  .admin-panel td {
-    padding: 10px 12px;
-    border-bottom: 1px solid var(--fog);
-  }
-  .admin-panel tr:last-child td { border-bottom: none; }
-  .admin-panel .detail-grid {
-    display: grid;
-    grid-template-columns: 120px 1fr;
-    gap: 8px 16px;
-  }
-  .admin-panel .detail-label {
-    font-size: 11px;
-    color: var(--hills);
-    text-transform: uppercase;
-  }
-  .admin-panel .error-box {
-    background: #FFEBEE;
-    border: 1px solid #FFCDD2;
-    border-radius: 4px;
-    padding: 12px;
-    font-family: monospace;
-    font-size: 12px;
-    white-space: pre-wrap;
-    overflow-x: auto;
-  }
-</style>
-
 <div class="admin-panel min-h-screen p-6">
   <%# Header %>
   <div class="flex justify-between items-center mb-4">
     <div>
       <h1 class="text-xl font-semibold">Processing Run #<%= @processing_run.id %></h1>
-      <p class="text-muted text-sm">Job ID: <%= @processing_run.job_id %></p>
+      <p class="admin-text-muted text-sm">Job ID: <%= @processing_run.job_id %></p>
     </div>
     <div class="inline-flex gap-2">
       <% if %w[failed timeout].include?(@processing_run.status) %>
-        <%= button_to "Retry", retry_admin_processing_run_path(@processing_run), method: :post, class: "btn btn-secondary", data: { turbo_confirm: "Re-queue this job?" } %>
+        <%= button_to "Retry", retry_admin_processing_run_path(@processing_run), method: :post, class: "admin-btn admin-btn--secondary", data: { turbo_confirm: "Re-queue this job?" } %>
       <% end %>
       <% if @processing_run.post || @processing_run.x_post&.post %>
-        <%= button_to "Reingest", reingest_admin_processing_run_path(@processing_run), method: :post, class: "btn btn-secondary", data: { turbo_confirm: "Reingest post?" } %>
+        <%= button_to "Reingest", reingest_admin_processing_run_path(@processing_run), method: :post, class: "admin-btn admin-btn--secondary", data: { turbo_confirm: "Reingest post?" } %>
       <% end %>
-      <%= link_to "Back to Runs", admin_processing_runs_path, class: "btn btn-secondary" %>
+      <%= link_to "Back to Runs", admin_processing_runs_path, class: "admin-btn admin-btn--secondary" %>
     </div>
   </div>
 
   <%# Summary Card %>
-  <div class="card">
-    <div class="card-header">Summary</div>
-    <div class="card-body">
-      <div class="detail-grid">
-        <div class="detail-label">Status</div>
+  <div class="admin-card mb-4">
+    <div class="admin-card-header">Summary</div>
+    <div class="admin-card-body">
+      <div class="admin-detail-grid">
+        <div class="admin-detail-label">Status</div>
         <div>
           <% status_badge = case @processing_run.status
-             when "complete" then "badge-success"
-             when "failed" then "badge-danger"
-             when "timeout" then "badge-warning"
-             when "degraded" then "badge-purple"
-             else "badge-info"
+             when "complete" then "success"
+             when "failed" then "danger"
+             when "timeout" then "warning"
+             when "degraded" then "purple"
+             else "info"
              end %>
-          <span class="badge <%= status_badge %>"><%= @processing_run.status.titleize %></span>
+          <span class="admin-badge admin-badge--<%= status_badge %>"><%= @processing_run.status.titleize %></span>
         </div>
 
-        <div class="detail-label">Job Type</div>
+        <div class="admin-detail-label">Job Type</div>
         <div>
-          <span class="badge <%= @processing_run.job_type == 'PostReingestJob' ? 'badge-purple' : 'badge-info' %>">
+          <span class="admin-badge admin-badge--<%= @processing_run.job_type == 'PostReingestJob' ? 'purple' : 'info' %>">
             <%= @processing_run.job_type %>
           </span>
         </div>
 
         <% if @processing_run.post %>
-          <div class="detail-label">Post</div>
+          <div class="admin-detail-label">Post</div>
           <div>
-            <%= link_to "##{@processing_run.post_id}", admin_post_path(@processing_run.post), class: "link" %>
-            <span class="text-light ml-2"><%= truncate(@processing_run.post.title, length: 50) %></span>
+            <%= link_to "##{@processing_run.post_id}", admin_post_path(@processing_run.post), class: "admin-link" %>
+            <span class="admin-text-light ml-2"><%= truncate(@processing_run.post.title, length: 50) %></span>
             <% if @processing_run.post.status %>
-              <span class="badge badge-info ml-2"><%= @processing_run.post.status %></span>
+              <span class="admin-badge admin-badge--info ml-2"><%= @processing_run.post.status %></span>
             <% end %>
           </div>
         <% end %>
 
         <% if @processing_run.x_post %>
-          <div class="detail-label">XPost</div>
+          <div class="admin-detail-label">XPost</div>
           <div>
-            <%= link_to "##{@processing_run.x_post_id}", admin_x_post_path(@processing_run.x_post), class: "link" %>
-            <span class="text-light ml-2"><%= truncate(@processing_run.x_post.text, length: 50) %></span>
+            <%= link_to "##{@processing_run.x_post_id}", admin_x_post_path(@processing_run.x_post), class: "admin-link" %>
+            <span class="admin-text-light ml-2"><%= truncate(@processing_run.x_post.text, length: 50) %></span>
           </div>
         <% end %>
 
         <% if @processing_run.content_bundle %>
-          <div class="detail-label">Bundle</div>
+          <div class="admin-detail-label">Bundle</div>
           <div>
-            <%= link_to "##{@processing_run.content_bundle_id}", admin_content_bundle_path(@processing_run.content_bundle), class: "link" %>
-            <span class="text-light ml-2">(<%= @processing_run.content_bundle.content_sources.count %> sources)</span>
+            <%= link_to "##{@processing_run.content_bundle_id}", admin_content_bundle_path(@processing_run.content_bundle), class: "admin-link" %>
+            <span class="admin-text-light ml-2">(<%= @processing_run.content_bundle.content_sources.count %> sources)</span>
           </div>
         <% end %>
 
-        <div class="detail-label">Final Step</div>
+        <div class="admin-detail-label">Final Step</div>
         <div><%= @processing_run.final_step&.titleize || "-" %></div>
 
-        <div class="detail-label">Duration</div>
+        <div class="admin-detail-label">Duration</div>
         <div>
           <% if @processing_run.duration_ms %>
             <%= (@processing_run.duration_ms / 1000.0).round(2) %>s
             <% if @processing_run.estimated_duration_ms %>
-              <span class="text-light">(estimated: <%= (@processing_run.estimated_duration_ms / 1000.0).round(2) %>s)</span>
+              <span class="admin-text-light">(estimated: <%= (@processing_run.estimated_duration_ms / 1000.0).round(2) %>s)</span>
             <% end %>
           <% else %>
-            <span class="text-light">In progress...</span>
+            <span class="admin-text-light">In progress...</span>
           <% end %>
         </div>
 
-        <div class="detail-label">Started</div>
+        <div class="admin-detail-label">Started</div>
         <div><%= @processing_run.started_at&.strftime("%b %d, %Y %H:%M:%S") %></div>
 
-        <div class="detail-label">Completed</div>
+        <div class="admin-detail-label">Completed</div>
         <div><%= @processing_run.completed_at&.strftime("%b %d, %Y %H:%M:%S") || "-" %></div>
 
-        <div class="detail-label">Work Items</div>
+        <div class="admin-detail-label">Work Items</div>
         <div>
           <%= @processing_run.work_items_success %> success /
           <%= @processing_run.work_items_failed %> failed /
@@ -204,31 +103,31 @@
 
   <%# Phase Timing (for PostReingestJob) %>
   <% if @processing_run.phase_1_started_at || @processing_run.phase_2_started_at %>
-    <div class="card">
-      <div class="card-header">Phase Timing</div>
-      <div class="card-body">
-        <div class="detail-grid">
+    <div class="admin-card mb-4">
+      <div class="admin-card-header">Phase Timing</div>
+      <div class="admin-card-body">
+        <div class="admin-detail-grid">
           <% if @processing_run.phase_1_started_at %>
-            <div class="detail-label">Phase 1 (Research)</div>
+            <div class="admin-detail-label">Phase 1 (Research)</div>
             <div>
               <%= @processing_run.phase_1_started_at&.strftime("%H:%M:%S") %>
               <% if @processing_run.phase_1_completed_at %>
                 → <%= @processing_run.phase_1_completed_at.strftime("%H:%M:%S") %>
-                <span class="text-light ml-2">(<%= @processing_run.phase_1_duration %>s)</span>
+                <span class="admin-text-light ml-2">(<%= @processing_run.phase_1_duration %>s)</span>
               <% else %>
-                <span class="badge badge-info ml-2">In Progress</span>
+                <span class="admin-badge admin-badge--info ml-2">In Progress</span>
               <% end %>
             </div>
           <% end %>
           <% if @processing_run.phase_2_started_at %>
-            <div class="detail-label">Phase 2 (Generation)</div>
+            <div class="admin-detail-label">Phase 2 (Generation)</div>
             <div>
               <%= @processing_run.phase_2_started_at&.strftime("%H:%M:%S") %>
               <% if @processing_run.phase_2_completed_at %>
                 → <%= @processing_run.phase_2_completed_at.strftime("%H:%M:%S") %>
-                <span class="text-light ml-2">(<%= @processing_run.phase_2_duration %>s)</span>
+                <span class="admin-text-light ml-2">(<%= @processing_run.phase_2_duration %>s)</span>
               <% else %>
-                <span class="badge badge-info ml-2">In Progress</span>
+                <span class="admin-badge admin-badge--info ml-2">In Progress</span>
               <% end %>
             </div>
           <% end %>
@@ -239,12 +138,12 @@
 
   <%# Real-time Telemetry (tool calls) %>
   <% if @processing_run.current_step_detail.present? && @processing_run.current_step_detail.any? %>
-    <div class="card">
-      <div class="card-header">Real-time Telemetry</div>
-      <div class="card-body">
-        <div class="detail-grid">
+    <div class="admin-card mb-4">
+      <div class="admin-card-header">Real-time Telemetry</div>
+      <div class="admin-card-body">
+        <div class="admin-detail-grid">
           <% @processing_run.current_step_detail.each do |key, value| %>
-            <div class="detail-label"><%= key.titleize %></div>
+            <div class="admin-detail-label"><%= key.titleize %></div>
             <div><%= value %></div>
           <% end %>
         </div>
@@ -254,12 +153,12 @@
 
   <%# Research Prompt/Response (for PostReingestJob) %>
   <% if @processing_run.research_prompt.present? || @processing_run.research_response.present? %>
-    <div class="card">
-      <div class="card-header">Phase 1: Research</div>
-      <div class="card-body">
+    <div class="admin-card mb-4">
+      <div class="admin-card-header">Phase 1: Research</div>
+      <div class="admin-card-body">
         <% if @processing_run.research_prompt.present? %>
           <details class="mb-4">
-            <summary class="cursor-pointer text-sm font-medium text-bridge hover:text-bridge-dark">
+            <summary class="cursor-pointer text-sm font-medium admin-link">
               Research Prompt (<%= number_with_delimiter(@processing_run.research_prompt.length) %> chars)
             </summary>
             <pre class="mt-2 p-3 bg-gray-50 rounded text-xs overflow-x-auto whitespace-pre-wrap"><%= @processing_run.research_prompt %></pre>
@@ -267,7 +166,7 @@
         <% end %>
         <% if @processing_run.research_response.present? %>
           <details>
-            <summary class="cursor-pointer text-sm font-medium text-bridge hover:text-bridge-dark">
+            <summary class="cursor-pointer text-sm font-medium admin-link">
               Research Response (<%= number_with_delimiter(@processing_run.research_response.length) %> chars)
             </summary>
             <pre class="mt-2 p-3 bg-gray-50 rounded text-xs overflow-x-auto whitespace-pre-wrap"><%= @processing_run.research_response %></pre>
@@ -279,12 +178,12 @@
 
   <%# Generation Prompt/Response (for PostReingestJob) %>
   <% if @processing_run.generation_prompt.present? || @processing_run.generation_response.present? %>
-    <div class="card">
-      <div class="card-header">Phase 2: Generation</div>
-      <div class="card-body">
+    <div class="admin-card mb-4">
+      <div class="admin-card-header">Phase 2: Generation</div>
+      <div class="admin-card-body">
         <% if @processing_run.generation_prompt.present? %>
           <details class="mb-4">
-            <summary class="cursor-pointer text-sm font-medium text-bridge hover:text-bridge-dark">
+            <summary class="cursor-pointer text-sm font-medium admin-link">
               Generation Prompt (<%= number_with_delimiter(@processing_run.generation_prompt.length) %> chars)
             </summary>
             <pre class="mt-2 p-3 bg-gray-50 rounded text-xs overflow-x-auto whitespace-pre-wrap"><%= @processing_run.generation_prompt %></pre>
@@ -292,7 +191,7 @@
         <% end %>
         <% if @processing_run.generation_response.present? %>
           <details>
-            <summary class="cursor-pointer text-sm font-medium text-bridge hover:text-bridge-dark">
+            <summary class="cursor-pointer text-sm font-medium admin-link">
               Generation Response (<%= number_with_delimiter(@processing_run.generation_response.length) %> chars)
             </summary>
             <pre class="mt-2 p-3 bg-gray-50 rounded text-xs overflow-x-auto whitespace-pre-wrap"><%= @processing_run.generation_response %></pre>
@@ -304,14 +203,14 @@
 
   <%# Error Details (if failed) %>
   <% if @processing_run.error_message.present? %>
-    <div class="card">
-      <div class="card-header">Error Details</div>
-      <div class="card-body">
+    <div class="admin-card mb-4">
+      <div class="admin-card-header">Error Details</div>
+      <div class="admin-card-body">
         <div class="mb-2">
           <strong><%= @processing_run.error_class %></strong>: <%= @processing_run.error_message %>
         </div>
         <% if @processing_run.error_backtrace.present? %>
-          <div class="error-box"><%= @processing_run.error_backtrace %></div>
+          <div class="admin-error-box"><%= @processing_run.error_backtrace %></div>
         <% end %>
       </div>
     </div>
@@ -319,17 +218,17 @@
 
   <%# Degradation Details (if degraded) %>
   <% if @processing_run.degraded_details.present? && @processing_run.degraded_details.values.any?(&:present?) %>
-    <div class="card">
-      <div class="card-header">Degradation Details (<%= @processing_run.degraded_reason %>)</div>
-      <div class="card-body">
+    <div class="admin-card mb-4">
+      <div class="admin-card-header">Degradation Details (<%= @processing_run.degraded_reason %>)</div>
+      <div class="admin-card-body">
         <% if @processing_run.degraded_details["urls"]&.any? %>
           <h3 class="text-sm font-semibold mb-2">Failed URLs (<%= @processing_run.degraded_details["urls"].count %>)</h3>
           <ul class="mb-4 text-sm">
             <% @processing_run.degraded_details["urls"].each do |url_info| %>
               <li class="mb-1">
-                <span class="text-muted"><%= url_info["type"] %>:</span>
+                <span class="admin-text-muted"><%= url_info["type"] %>:</span>
                 <span class="truncate max-w-md inline-block align-bottom"><%= url_info["url"] %></span>
-                <span class="text-danger text-xs">(<%= url_info["error"] || url_info["status"] %>)</span>
+                <span class="text-red-600 text-xs">(<%= url_info["error"] || url_info["status"] %>)</span>
               </li>
             <% end %>
           </ul>
@@ -340,7 +239,7 @@
             <% @processing_run.degraded_details["media"].each do |media_info| %>
               <li class="mb-1">
                 ContentMedia#<%= media_info["id"] %> (<%= media_info["type"] %>)
-                <span class="text-danger text-xs">(<%= media_info["error"] || media_info["status"] %>)</span>
+                <span class="text-red-600 text-xs">(<%= media_info["error"] || media_info["status"] %>)</span>
               </li>
             <% end %>
           </ul>
@@ -351,15 +250,15 @@
 
   <%# Outcomes by Type %>
   <% @outcomes_by_type.each do |type, outcomes| %>
-    <div class="card">
-      <div class="card-header">
+    <div class="admin-card mb-4">
+      <div class="admin-card-header">
         <%= type.titleize %> (<%= outcomes.count %>)
         <% successes = outcomes.count { |o| o.outcome == "success" } %>
-        <span class="text-light ml-2">
+        <span class="admin-text-light ml-2">
           <%= successes %> success / <%= outcomes.count - successes %> failed
         </span>
       </div>
-      <table>
+      <table class="admin-table">
         <thead>
           <tr>
             <th>Record</th>
@@ -374,30 +273,30 @@
             <tr>
               <td>
                 <% if outcome.content_source %>
-                  <%= link_to "ContentSource##{outcome.content_source_id}", admin_content_source_path(outcome.content_source), class: "link" %>
-                  <div class="text-xs text-light truncate max-w-xs"><%= outcome.content_source.source_url %></div>
+                  <%= link_to "ContentSource##{outcome.content_source_id}", admin_content_source_path(outcome.content_source), class: "admin-link" %>
+                  <div class="text-xs admin-text-light truncate max-w-xs"><%= outcome.content_source.source_url %></div>
                 <% elsif outcome.content_media %>
                   ContentMedia#<%= outcome.content_media_id %>
-                  <div class="text-xs text-light"><%= outcome.content_media.media_type %></div>
+                  <div class="text-xs admin-text-light"><%= outcome.content_media.media_type %></div>
                 <% else %>
                   -
                 <% end %>
               </td>
               <td>
-                <span class="<%= outcome.status_badge_class %> badge"><%= outcome.outcome.titleize %></span>
+                <span class="admin-badge admin-badge--<%= outcome.status_badge_class %>"><%= outcome.outcome.titleize %></span>
                 <% if outcome.will_retry %>
-                  <span class="badge badge-info ml-1">Will Retry</span>
+                  <span class="admin-badge admin-badge--info ml-1">Will Retry</span>
                 <% end %>
               </td>
               <td class="text-sm">
                 <%= outcome.duration_ms ? "#{outcome.duration_ms.round(1)}ms" : "-" %>
               </td>
-              <td class="text-xs text-muted">
+              <td class="text-xs admin-text-muted">
                 <%= outcome.pass_number || "-" %> / <%= outcome.batch_number || "-" %>
               </td>
               <td class="text-sm">
                 <% if outcome.error_message.present? %>
-                  <div class="text-danger text-xs font-mono break-all">
+                  <div class="text-red-600 text-xs font-mono break-all">
                     <strong><%= outcome.error_class %></strong>: <%= outcome.error_message %>
                   </div>
                 <% else %>
@@ -412,8 +311,8 @@
   <% end %>
 
   <% if @outcomes.empty? %>
-    <div class="card">
-      <div class="card-body text-center text-muted py-8">
+    <div class="admin-card">
+      <div class="admin-card-body text-center admin-text-muted py-8">
         No work items were processed in this run.
       </div>
     </div>

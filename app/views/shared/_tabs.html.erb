@@ -1,0 +1,38 @@
+<%#
+  Reusable tab navigation (server-side, page reload on switch)
+
+  Required:
+    tabs: [{ id:, label:, active: bool, disabled: bool (optional), count: int (optional) }]
+
+  Optional:
+    param_name: URL param name (default: "tab")
+    size: "sm" | "md" | "lg" (default: "md")
+    class: Additional CSS classes for the nav element
+%>
+<% param_name ||= "tab" %>
+<% size ||= "md" %>
+<% extra_class = local_assigns[:class] %>
+
+<nav class="tabs <%= "tabs--#{size}" unless size == "md" %> <%= extra_class %>" role="tablist">
+  <% tabs.each do |tab| %>
+    <% if tab[:disabled] %>
+      <span class="tab tab--disabled" role="tab" aria-disabled="true" tabindex="-1">
+        <%= tab[:label] %>
+        <% if tab[:count] %>
+          <span class="ml-1 text-xs opacity-60">(<%= tab[:count] %>)</span>
+        <% end %>
+      </span>
+    <% else %>
+      <%= link_to url_for(request.query_parameters.merge(param_name => tab[:id])),
+          class: "tab #{tab[:active] ? 'tab--active' : ''}",
+          role: "tab",
+          "aria-selected": tab[:active],
+          tabindex: 0 do %>
+        <%= tab[:label] %>
+        <% if tab[:count] %>
+          <span class="ml-1 text-xs opacity-60">(<%= tab[:count] %>)</span>
+        <% end %>
+      <% end %>
+    <% end %>
+  <% end %>
+</nav>

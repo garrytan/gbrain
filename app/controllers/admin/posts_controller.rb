@@ -97,6 +97,9 @@ class Admin::PostsController < Admin::BaseController
   end
 
   def edit
+    # @post already set by set_post before_action
+    # Eager load processing runs for the Content Debug tab
+    @processing_runs = @post.processing_runs.order(created_at: :desc)
   end
 
   def update
