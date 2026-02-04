@@ -1,8 +1,9 @@
 name: bundle_10024_pirate_wires_consolidated
 description: |
-  CONSOLIDATED TEST: Tests multiple aspects of posts generated from the Pirate Wires
-  "Exodus" article (3000+ words). This single generation tests:
+  COMPREHENSIVE TEST: Tests multiple aspects of posts generated from the Pirate Wires
+  "Exodus" article (3000+ words). This single generation tests 40+ assertions:
 
+  STRUCTURE:
   1. Article excerpts ({{excerpt:ID|text}} syntax)
   2. Structured headers (2+ ## sections for long-form)
   3. Related context stats (using RAG search results)
@@ -11,7 +12,21 @@ description: |
   6. No self-reference ("As a blog post", "This article")
   7. Read CTA with piratewires.com link
 
-  This consolidation saves ~12 LLM API calls (7 tests → 1 test).
+  AI TELLS (deterministic regex - FREE):
+  8. Chatbot artifacts (I hope this helps, Let me know if, etc.)
+  9. Significance inflation (testament to, pivotal moment, etc.)
+  10. AI vocabulary (At its core, evolving landscape, etc.)
+  11. AI transitions as paragraph openers (Furthermore, Moreover, etc.)
+  12. Copula avoidance (serves as a, stands as a, etc.)
+  13. Hedging patterns (could potentially, might possibly, etc.)
+  14. AI jargon in title/TLDR
+
+  VOICE QUALITY:
+  15. Verbatim preservation (quotes from source)
+  16. Attribution accuracy
+  17. Voice fidelity
+
+  This consolidation saves ~18 LLM API calls (9+ tests → 1 test).
 
 fixture_name: bundle_pirate_wires_exodus
 
@@ -26,6 +41,16 @@ expectations:
   - type: has_tldr
     min_chars: 50
     max_chars: 300
+
+  # == subtitle expectations ==
+  - type: has_subtitle
+    min_chars: 20
+    max_chars: 150
+
+  # == read_time expectations ==
+  - type: has_read_time
+    min_minutes: 2
+    max_minutes: 15
 
   # == article_excerpts expectations ==
   # For long articles, should use at least one excerpt
@@ -90,6 +115,83 @@ expectations:
       - "/\\bas (a|an|this) (post|article|piece)\\b/i"
       - "/\\bin this (post|article|piece)\\b/i"
 
+  # == no_ai_tells expectations (FREE - deterministic regex) ==
+  # Chatbot artifacts - never in a blog post
+  - type: body_excludes
+    patterns:
+      - "/I hope this helps/i"
+      - "/Let me know if/i"
+      - "/Great question/i"
+      - "/You're absolutely right/i"
+      - "/Feel free to/i"
+      - "/I'd be happy to/i"
+
+  # Significance inflation - AI loves to oversell importance
+  - type: body_excludes
+    patterns:
+      - "/testament to/i"
+      - "/pivotal moment/i"
+      - "/It is important to note/i"
+      - "/It's worth noting that/i"
+      - "/It bears mentioning/i"
+
+  # AI vocabulary patterns
+  - type: body_excludes
+    patterns:
+      - "/At its core/i"
+      - "/evolving landscape/i"
+      - "/rich tapestry/i"
+      - "/underscoring the/i"
+      - "/highlighting the broader/i"
+      - "/underscores the/i"
+      - "/In today's world/i"
+      - "/In conclusion/i"
+
+  # AI transitions as paragraph openers (CRITICAL - these are paragraph-start patterns)
+  - type: body_excludes
+    patterns:
+      - "/^Furthermore,/im"
+      - "/^Moreover,/im"
+      - "/^Additionally,/im"
+      - "/^It's worth considering/im"
+      - "/^This brings us to/im"
+      - "/^That being said,/im"
+      - "/^With that in mind,/im"
+
+  # Copula avoidance - AI replaces "is" with these
+  - type: body_excludes
+    patterns:
+      - "/serves as a/i"
+      - "/stands as a/i"
+      - "/marks a/i"
+      - "/represents a/i"
+
+  # Hedging patterns
+  - type: body_excludes
+    patterns:
+      - "/could potentially/i"
+      - "/might possibly/i"
+      - "/it appears that/i"
+      - "/seems to suggest/i"
+
+  # Title should not have AI vocabulary
+  - type: title_excludes
+    patterns:
+      - "/pivotal/i"
+      - "/testament/i"
+      - "/landscape/i"
+      - "/delve/i"
+      - "/game-?changer/i"
+      - "/paradigm/i"
+
+  # TLDR should be direct, not hedging
+  - type: tldr_excludes
+    patterns:
+      - "/could potentially/i"
+      - "/might possibly/i"
+      - "/it appears that/i"
+      - "/seems to suggest/i"
+
   # == read_cta_pirate_wires expectations ==
   # CTA should link to the article
   - type: call_to_action_type
@@ -97,9 +199,36 @@ expectations:
     url_required: true
     url_contains: piratewires.com
 
+  # == verbatim preservation expectations ==
+  # Post should contain direct quotes (evidence of verbatim preservation)
+  - type: body_contains_any
+    patterns:
+      # Direct quote indicators
+      - "\""
+      # Excerpt syntax (for styled quotes)
+      - "{{excerpt:"
+      # Quote attribution patterns
+      - "/said [A-Z]/i"
+      - "/according to/i"
+      - "/noted that/i"
+      - "/explained/i"
+      - "/reported/i"
+
+  # == cite_related_context_stats expectations ==
+  # When using stats from sources, should include inline citations with links
+  - type: body_contains_any
+    patterns:
+      # Stats should be followed by attribution with links
+      - "/\\[.*\\]\\(https?:\\/\\/piratewires\\.com\\//i"
+      - "/\\[.*\\]\\(https?:\\/\\/x\\.com\\//i"
+      - "/according to \\[/i"
+      - "/\\]\\(https:\\/\\//i"
+
   # == quality_check (combined) ==
   - type: quality_check
     criteria:
       valid_structure: 0.8
       uses_article_facts: 0.8
+      attribution_accuracy: 0.75
       voice_fidelity: 0.7
+      builds_to_crescendo: 0.7

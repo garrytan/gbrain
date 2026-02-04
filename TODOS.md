@@ -51,6 +51,9 @@ Tracked tasks and future work for Garry's List.
 
 ## Pre-Launch (P2)
 
+### RAG & Post Generation
+- [ ] **Investigate entity search and RAG as a tool** - RAG is not really helping enough - the search results aren't adding value to post generation. Need to investigate: (1) Is entity-first search actually happening? (2) Are search results being used in the final post? (3) Should RAG be a more prominent tool in the research phase? Consider: auditing tool_log for search patterns, adding assertions for RAG result usage, investigating whether SearchKnowledgeTool is being called with entity names before concept queries.
+
 ### Testing
 - [ ] **Expand PostReingestJob tests** - Add tests for 4-step pipeline execution, graceful timeout handling, and status tracking
 

@@ -37,6 +37,14 @@ class PostGenerationJudge
     sounds_like_garry_usage: {
       description: "Uses sounds_like_garry elements from outline prominently. High-score elements appear in opening/closing, not buried. Cross-domain analogies featured.",
       weight: 0.10
+    },
+    builds_to_crescendo: {
+      description: "Article structure builds momentum toward a climax. Opening hooks, middle develops tension/stakes, closing delivers the punch. Most impactful quote/stat/call-to-action appears near the end.",
+      weight: 0.10
+    },
+    no_vague_attributions: {
+      description: "Avoids vague attributions like 'some critics say', 'various stakeholders', 'opponents argue' AS THE AUTHOR'S OWN VOICE. Quoting these phrases to criticize them is acceptable. Names specific people and organizations instead of hiding behind generic labels.",
+      weight: 0.10
     }
   }.freeze
 
@@ -48,7 +56,9 @@ class PostGenerationJudge
     valid_structure: 0.8,
     caption_quality: 0.6,
     no_ai_tells: 0.75,
-    sounds_like_garry_usage: 0.7
+    sounds_like_garry_usage: 0.7,
+    builds_to_crescendo: 0.7,
+    no_vague_attributions: 0.8
   }.freeze
 
   def initialize(model: MODEL)
@@ -240,8 +250,25 @@ class PostGenerationJudge
       - Score 0.0 if: Elements not used at all, or appear only in passing at the very end
       Note: If no sounds_like_garry elements were in the outline, skip this criterion.
 
+      **9. builds_to_crescendo** (0.0-1.0):
+      Evaluate whether the article builds momentum toward a climactic ending.
+      - Score 1.0 if: Clear emotional/argumentative arc. Opening hooks reader, tension builds through middle, ending delivers maximum impact. Most powerful quote/stat/call-to-action saved for closing section.
+      - Score 0.75 if: Decent structure with building momentum. Ending is stronger than opening. Stakes escalate.
+      - Score 0.5 if: Flat structure - points presented without escalation. Strongest content buried in middle. Ending doesn't land harder than beginning.
+      - Score 0.25 if: Meandering or anti-climactic. Best material wasted early, ending fizzles out.
+      - Score 0.0 if: No discernible structure. Random ordering of points. Ending is weakest part.
+
+      **10. no_vague_attributions** (0.0-1.0):
+      Check if the post avoids vague attributions AS THE AUTHOR'S OWN VOICE.
+      - Score 1.0 if: Names specific people/orgs. No "some critics say", "opponents argue", "various stakeholders" used as actual attributions. Quoting these phrases to CRITICIZE them is fine (e.g., "They can't hide behind 'various stakeholders'").
+      - Score 0.75 if: Mostly specific, one minor vague reference.
+      - Score 0.5 if: Mix of specific and vague attributions.
+      - Score 0.0 if: Relies on vague attributions like "critics say", "some argue", "stakeholders raised concerns" as the author's own voice.
+
+      Key distinction: Using "various stakeholders" IN QUOTES to mock/criticize that phrase = GOOD (score 1.0). Using it unironically as your own attribution = BAD (score 0.0).
+
       Respond with ONLY a JSON object:
-      {"no_embed_repetition": X, "uses_article_facts": X, "attribution_accuracy": X, "voice_fidelity": X, "valid_structure": X, "caption_quality": X, "no_ai_tells": X, "sounds_like_garry_usage": X}
+      {"no_embed_repetition": X, "uses_article_facts": X, "attribution_accuracy": X, "voice_fidelity": X, "valid_structure": X, "caption_quality": X, "no_ai_tells": X, "sounds_like_garry_usage": X, "builds_to_crescendo": X, "no_vague_attributions": X}
     PROMPT
   end
 

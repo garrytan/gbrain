@@ -1,0 +1,41 @@
+name: quote_thread_handling
+description: |
+  Tests that quote tweets are handled correctly:
+  - The quoted tweet's media should NOT be embedded separately when the quoting tweet is embedded
+  - Prompt says "DO NOT embed quoted tweet separately" - this tests that rule
+
+  When Garry quotes someone's tweet, the quote embed already shows the quoted content.
+  We should NOT also embed the quoted tweet separately, which would create duplication.
+
+  This test uses the UC Regents bundle which has a quote tweet structure.
+
+fixture_name: bundle_uc_regents_sat
+
+cleanup_post: false
+
+expectations:
+  - type: has_title
+    min_words: 3
+
+  - type: has_tldr
+    min_chars: 50
+
+  # Must embed at least one tweet
+  - type: body_contains
+    patterns:
+      - "{{tweet:"
+
+  # No duplicate expanded tweet media
+  - type: no_expanded_tweet_media_duplication
+
+  # Basic quality check
+  - type: quality_check
+    criteria:
+      no_embed_repetition: 0.85
+      voice_fidelity: 0.7
+      valid_structure: 0.9
+
+tags:
+  - quote_tweet
+  - embed_handling
+  - duplication

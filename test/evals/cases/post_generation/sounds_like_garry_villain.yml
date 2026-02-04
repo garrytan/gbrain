@@ -1,0 +1,54 @@
+name: sounds_like_garry_name_the_villain
+description: |
+  Tests that Stage 1 identifies NAME_THE_VILLAIN voice trait.
+  Garry calls out specific people and organizations by name
+  rather than using vague abstractions like "some critics" or "opponents".
+
+  This test uses ephemeral content that explicitly names antagonists.
+
+content:
+  tweets:
+    - role: root
+      author_username: garrytan
+      raw_content: |
+        The California Teachers Association killed SB 1234.
+
+        Not "various stakeholders raised concerns" - THE CTA KILLED IT.
+
+        We know exactly who blocked school choice. We know their names.
+        President David Goldberg, lobbyist Maria Chen, and every
+        legislator who took their money.
+
+        Accountability means naming names.
+
+expectations:
+  # Stage 1 should identify the name_the_villain trait
+  - type: outline_has_sounds_like_garry
+    min_elements: 1
+    require_traits:
+      - name_the_villain
+
+  # Post body should preserve specific names
+  - type: body_contains_any
+    patterns:
+      - "/California Teachers Association/i"
+      - "/CTA/i"
+      - "/David Goldberg/i"
+      - "/Maria Chen/i"
+
+  # Voice fidelity + vague attributions check (LLM judge understands context)
+  # The source content quotes "various stakeholders" to CRITICIZE it, which is fine
+  # LLM judge can distinguish between quoting to mock vs. using unironically
+  - type: quality_check
+    criteria:
+      voice_fidelity: 0.75
+      sounds_like_garry_usage: 0.7
+      no_vague_attributions: 0.9  # Must name names, not hide behind vague attribution
+    skip_if_no_articles:
+      - uses_article_facts
+      - attribution_accuracy
+
+tags:
+  - voice
+  - name_the_villain
+  - sounds_like_garry

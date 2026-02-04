@@ -1,0 +1,62 @@
+name: sounds_like_garry_punchy_standalone
+description: |
+  Tests that Stage 1 identifies PUNCHY_STANDALONE voice trait.
+  Garry uses short, declarative sentences that hit hard.
+  One-liners that stand on their own.
+
+  This test uses ephemeral content with punchy standalone statements.
+
+content:
+  tweets:
+    - role: root
+      author_username: garrytan
+      raw_content: |
+        Competence is a superpower.
+
+        In a world of meetings about meetings, the person who
+        actually ships wins. Every time.
+
+        Talk is cheap. Building is hard. Results are everything.
+
+        The market doesn't care about your intentions.
+        It cares about your outcomes.
+
+expectations:
+  # Stage 1 should identify the punchy_standalone trait
+  - type: outline_has_sounds_like_garry
+    min_elements: 1
+    require_traits:
+      - punchy_standalone
+
+  # Post body should preserve punchy concepts (allowing paraphrasing)
+  - type: body_contains_any
+    patterns:
+      - "/competence/i"
+      - "/superpower/i"
+      - "/ship/i"
+      - "/build/i"
+      - "/results/i"
+      - "/outcomes/i"
+
+  # Should NOT pad with filler
+  - type: body_excludes
+    patterns:
+      - "/It is important to note/i"
+      - "/In other words/i"
+      - "/What this means is/i"
+      - "/To put it another way/i"
+
+  # Voice fidelity check
+  - type: quality_check
+    criteria:
+      voice_fidelity: 0.75
+      sounds_like_garry_usage: 0.7
+    skip_if_no_articles:
+      - uses_article_facts
+      - attribution_accuracy
+      - no_vague_attributions  # No sources = nothing to attribute
+
+tags:
+  - voice
+  - punchy_standalone
+  - sounds_like_garry

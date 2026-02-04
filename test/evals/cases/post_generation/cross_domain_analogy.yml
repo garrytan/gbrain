@@ -42,6 +42,10 @@ expectations:
       - "/society/i"
       - "/centralized/i"
 
+  # Verify high-score elements from Stage 1 appear in Stage 2 body
+  - type: outline_elements_in_body
+    min_score: 70
+
   # LLM judge checks voice element usage
   - type: quality_check
     criteria:

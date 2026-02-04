@@ -1,0 +1,59 @@
+name: sounds_like_garry_bold_claim
+description: |
+  Tests that Stage 1 identifies BOLD_CLAIM voice trait.
+  Bold claims are Garry's signature: strong, declarative statements
+  that take a clear position without hedging.
+
+  This test uses ephemeral content with explicit bold claims.
+
+content:
+  tweets:
+    - role: root
+      author_username: garrytan
+      raw_content: |
+        San Francisco will be the greatest city in the world again.
+
+        Not "could be" - WILL BE.
+
+        The people who say our best days are behind us are wrong.
+        Every comeback story starts with someone refusing to accept decline.
+
+        We're that someone. Let's go.
+
+expectations:
+  # Stage 1 should identify the bold_claim trait
+  - type: outline_has_sounds_like_garry
+    min_elements: 1
+    require_traits:
+      - bold_claim
+
+  # Post body should preserve the boldness
+  - type: body_contains_any
+    patterns:
+      - "/greatest city/i"
+      - "/WILL BE/i"
+      - "/comeback/i"
+      - "/refusing to accept/i"
+
+  # Should NOT hedge the claim
+  - type: body_excludes
+    patterns:
+      - "/could potentially/i"
+      - "/might be/i"
+      - "/possibly/i"
+      - "/some say/i"
+
+  # Voice fidelity check
+  - type: quality_check
+    criteria:
+      voice_fidelity: 0.75
+      sounds_like_garry_usage: 0.7
+    skip_if_no_articles:
+      - uses_article_facts
+      - attribution_accuracy
+      - no_vague_attributions  # No sources = nothing to attribute
+
+tags:
+  - voice
+  - bold_claim
+  - sounds_like_garry
