@@ -29,6 +29,7 @@
   .admin-panel .text-primary { color: var(--earth-dark); }
   .admin-panel .text-muted { color: var(--hills); }
   .admin-panel .text-light { color: var(--water); }
+  .admin-panel .text-success { color: #2E7D32; }
   .admin-panel .btn {
     display: inline-flex;
     align-items: center;
@@ -166,7 +167,15 @@
         <option value="false" <%= params[:has_post] == "false" ? "selected" : "" %>>No Post</option>
       </select>
 
-      <% if params[:step].present? || params[:worthy].present? || params[:has_post].present? %>
+      <select name="tweet_type" onchange="this.form.submit()">
+        <option value="">All Types</option>
+        <option value="repost" <%= params[:tweet_type] == "repost" ? "selected" : "" %>>Reposts (RT)</option>
+        <option value="quote" <%= params[:tweet_type] == "quote" ? "selected" : "" %>>Quote Tweets (QT)</option>
+        <option value="reply" <%= params[:tweet_type] == "reply" ? "selected" : "" %>>Replies</option>
+        <option value="original" <%= params[:tweet_type] == "original" ? "selected" : "" %>>Original</option>
+      </select>
+
+      <% if params[:step].present? || params[:worthy].present? || params[:has_post].present? || params[:tweet_type].present? %>
         <%= link_to "Clear Filters", admin_x_posts_path, class: "btn btn-secondary" %>
       <% end %>
     <% end %>
@@ -179,9 +188,9 @@
           <tr>
             <th>ID</th>
             <th>Tweet</th>
-            <th>Author</th>
+            <th>Type</th>
             <th>Step</th>
-            <th>Worthy</th>
+            <th>Why No Post?</th>
             <th>Bundle</th>
             <th>Post</th>
             <th>Tweeted</th>
@@ -203,7 +212,17 @@
                 </div>
               </td>
               <td>
-                <span class="text-sm">@<%= xpost.author_username %></span>
+                <%# Tweet type: repost, quote, reply, or original %>
+                <% if xpost.reposted_id.present? %>
+                  <span class="badge badge-purple" title="Repost of another tweet">RT</span>
+                <% elsif xpost.quoted_id.present? %>
+                  <span class="badge badge-info" title="Quote tweet">QT</span>
+                <% elsif xpost.in_reply_to_id.present? %>
+                  <span class="badge badge-neutral" title="Reply to another tweet">Reply</span>
+                <% else %>
+                  <span class="badge badge-success" title="Original tweet">Orig</span>
+                <% end %>
+                <div class="text-xs text-muted mt-1">@<%= xpost.author_username %></div>
               </td>
               <td>
                 <% step_badge = case xpost.processing_step
@@ -216,12 +235,39 @@
                 <span class="badge <%= step_badge %>"><%= xpost.processing_step.titleize %></span>
               </td>
               <td>
-                <% if xpost.garrylist_worthy == true %>
-                  <span class="badge badge-success">Yes</span>
-                <% elsif xpost.garrylist_worthy == false %>
-                  <span class="badge badge-danger">No</span>
+                <%# Explain why there's no post (or confirm there is one) %>
+                <% if xpost.post %>
+                  <span class="text-sm text-success">Has Post</span>
                 <% else %>
-                  <span class="badge badge-neutral">-</span>
+                  <% reason = case xpost.processing_step
+                     when "skipped"
+                       if !xpost.x_account_id
+                         "Discovered tweet (not from timeline)"
+                       elsif xpost.in_reply_to_id.present?
+                         "Thread continuation"
+                       elsif xpost.author_username != "garrytan"
+                         "Not @garrytan's tweet"
+                       else
+                         "Skipped"
+                       end
+                     when "not_worthy"
+                       xpost.channel ? "Ignored: #{xpost.channel.name}" : "Not civic/political"
+                     when "corpus_only"
+                       "Pre-2026 (RAG only)"
+                     when "failed"
+                       xpost.processing_error&.truncate(40) || "Processing failed"
+                     when "pending"
+                       "Awaiting processing"
+                     when "ingesting", "ingested", "parallel_io", "checking_completeness"
+                       "In progress..."
+                     when "bundle_ready", "evaluating"
+                       "Evaluating worthiness..."
+                     when "worthy", "generating"
+                       "Generating post..."
+                     else
+                       xpost.garrylist_worthy == false ? "Not worthy" : "-"
+                     end %>
+                  <span class="text-xs text-muted" title="<%= xpost.processing_error %>"><%= reason %></span>
                 <% end %>
               </td>
               <td>
@@ -261,11 +307,11 @@
     <% if @total_pages > 1 %>
       <div class="mt-4 flex items-center justify-center gap-2">
         <% if @page > 1 %>
-          <%= link_to "Previous", admin_x_posts_path(page: @page - 1, step: params[:step], worthy: params[:worthy], has_post: params[:has_post]), class: "btn btn-secondary" %>
+          <%= link_to "Previous", admin_x_posts_path(page: @page - 1, step: params[:step], worthy: params[:worthy], has_post: params[:has_post], tweet_type: params[:tweet_type]), class: "btn btn-secondary" %>
         <% end %>
         <span class="text-muted px-3">Page <%= @page %> of <%= @total_pages %></span>
         <% if @page < @total_pages %>
-          <%= link_to "Next", admin_x_posts_path(page: @page + 1, step: params[:step], worthy: params[:worthy], has_post: params[:has_post]), class: "btn btn-secondary" %>
+          <%= link_to "Next", admin_x_posts_path(page: @page + 1, step: params[:step], worthy: params[:worthy], has_post: params[:has_post], tweet_type: params[:tweet_type]), class: "btn btn-secondary" %>
         <% end %>
       </div>
     <% end %>

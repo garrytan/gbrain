@@ -22,6 +22,14 @@ class Admin::XPostsController < Admin::BaseController
       x_posts = params[:has_post] == "true" ? x_posts.where.not(post_id: nil) : x_posts.where(post_id: nil)
     end
 
+    # Filter by tweet type
+    case params[:tweet_type]
+    when "repost" then x_posts = x_posts.where.not(reposted_id: nil)
+    when "quote" then x_posts = x_posts.where.not(quoted_id: nil)
+    when "reply" then x_posts = x_posts.where.not(in_reply_to_id: nil)
+    when "original" then x_posts = x_posts.where(reposted_id: nil, quoted_id: nil, in_reply_to_id: nil)
+    end
+
     @page = (params[:page] || 1).to_i
     @per_page = 30
     @total_count = x_posts.count
