@@ -193,6 +193,86 @@ class Admin::ProcessingRunsControllerTest < ActionDispatch::IntegrationTest
     assert_match /can only retry/i, flash[:alert]
   end
 
+  test "retry resets failed ContentMedia and ContentSources" do
+    # Create a failed ContentMedia in the bundle
+    failed_media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :video,
+      original_url: "https://example.com/video-#{SecureRandom.hex(4)}.mp4",
+      processing_status: :error,
+      last_error: "413 too large",
+      error_count: 3
+    )
+
+    # Create a failed ContentSource in the bundle
+    failed_source = ContentSource.create!(
+      source_url: "https://example.com/article-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      crawl_status: :crawl_error,
+      last_error: "Connection timeout",
+      error_count: 2
+    )
+    ContentBundleItem.create!(
+      content_bundle: @bundle,
+      content_source: failed_source,
+      role: :linked_article,
+      position: 1
+    )
+
+    # XPost in failed state
+    @xpost.update!(processing_step: :failed, processing_error: "Bundle incomplete")
+
+    run = ProcessingRun.create!(
+      job_id: SecureRandom.uuid,
+      job_type: "ProcessJob",
+      status: "failed",
+      x_post: @xpost,
+      started_at: Time.current
+    )
+
+    assert_enqueued_with(job: ProcessJob) do
+      post retry_admin_processing_run_path(run)
+    end
+
+    # Verify ContentMedia was reset
+    failed_media.reload
+    assert_equal "pending", failed_media.processing_status
+    assert_nil failed_media.last_error
+    assert_equal 0, failed_media.error_count
+
+    # Verify ContentSource was reset
+    failed_source.reload
+    assert_equal "crawl_pending", failed_source.crawl_status
+    assert_nil failed_source.last_error
+    assert_equal 0, failed_source.error_count
+
+    # Verify XPost was reset
+    @xpost.reload
+    assert_equal "parallel_io", @xpost.processing_step
+    assert_nil @xpost.processing_error
+
+    # Verify flash message mentions resets
+    assert_match /failed media/, flash[:notice]
+    assert_match /failed sources/, flash[:notice]
+  end
+
+  test "retry resets XPost from checking_completeness state" do
+    @xpost.update!(processing_step: :checking_completeness)
+
+    run = ProcessingRun.create!(
+      job_id: SecureRandom.uuid,
+      job_type: "ProcessJob",
+      status: "failed",
+      x_post: @xpost,
+      started_at: Time.current
+    )
+
+    post retry_admin_processing_run_path(run)
+
+    @xpost.reload
+    assert_equal "parallel_io", @xpost.processing_step
+  end
+
   private
 
   def sign_in_as(user)

@@ -67,35 +67,61 @@ class Admin::ProcessingRunsController < Admin::BaseController
     when "ProcessJob"
       if run.x_post
         xpost = run.x_post
+        bundle = xpost.content_bundle
+        reset_details = []
 
-        # Reset XPost state so ProcessJob actually re-processes
-        # For timeout/failed runs, we want to retry the parallel I/O and generation
-        if xpost.processing_step.in?(%w[complete generating])
-          # Check if post has empty content (degraded generation)
-          post = xpost.post
-          if post && post.content.blank?
-            # Delete the empty post so it can be regenerated
-            post.destroy!
-            xpost.update!(
-              processing_step: :bundle_ready,
-              post_id: nil,
-              post_generated_at: nil,
-              degraded_reason: nil,
-              degraded_details: nil
+        # Reset failed ContentMedia so they can be re-processed
+        if bundle
+          # Get all source IDs including root and all bundle items
+          all_source_ids = [bundle.root_content_source_id] + bundle.content_sources.pluck(:id)
+          all_source_ids = all_source_ids.compact.uniq
+
+          failed_media = ContentMedia.where(content_source_id: all_source_ids)
+            .where(processing_status: :error)
+
+          if failed_media.any?
+            failed_media.update_all(
+              processing_status: "pending",
+              last_error: nil,
+              error_count: 0,
+              ocr_completed_at: nil
             )
-          else
-            # Post has content - reset to re-run parallel I/O for pending items
-            xpost.update!(
-              processing_step: :parallel_io,
-              degraded_reason: nil,
-              degraded_details: nil
-            )
+            reset_details << "#{failed_media.count} failed media"
           end
+
+          # Reset failed ContentSources (articles, PDFs, YouTube)
+          failed_sources = ContentSource.where(id: all_source_ids).where(crawl_status: :crawl_error)
+          if failed_sources.any?
+            failed_sources.update_all(
+              crawl_status: "crawl_pending",
+              last_error: nil,
+              error_count: 0
+            )
+            reset_details << "#{failed_sources.count} failed sources"
+          end
+
+          # Reset bundle completeness so it re-checks
+          bundle.update!(completeness_status: :completeness_pending) unless bundle.completeness_completeness_pending?
+        end
+
+        # Reset XPost processing step to re-run from parallel I/O
+        # This handles any step that failed after ingestion
+        if xpost.processing_step.in?(%w[parallel_io checking_completeness bundle_ready evaluating worthy generating complete failed])
+          xpost.update!(
+            processing_step: :parallel_io,
+            processing_error: nil,
+            degraded_reason: nil,
+            degraded_details: nil
+          )
+          reset_details << "XPost reset to parallel_io"
         end
 
         concurrency_key = xpost.conversation_id || xpost.tweet_id
         ProcessJob.perform_later(xpost.id, concurrency_key, { verbose: true })
-        redirect_back fallback_location: admin_processing_runs_path, notice: "Re-queued ProcessJob for XPost ##{run.x_post_id} (reset to #{xpost.reload.processing_step})"
+
+        notice = "Re-queued ProcessJob for XPost ##{xpost.id}"
+        notice += " (#{reset_details.join(', ')})" if reset_details.any?
+        redirect_back fallback_location: admin_processing_runs_path, notice: notice
       else
         redirect_back fallback_location: admin_processing_runs_path, alert: "No XPost associated with this run"
       end
