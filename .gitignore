@@ -47,6 +47,7 @@
 /node_modules
 log/parallel_io/
 
-# Ignore development credentials (each workspace has its own)
-/config/credentials/
+# Ignore credential keys but track encrypted credential files
+/config/credentials/*.key
+!/config/credentials/*.yml.enc
 
