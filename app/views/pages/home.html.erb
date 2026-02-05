@@ -1,19 +1,36 @@
 <% content_for :head do %>
   <title>Garry's List - Bay Area Politics</title>
-  <meta name="description" content="Independent journalism on California politics, housing, transit, and local issues.">
+  <meta name="description" content="News and commentary on California politics, housing, transit, and local issues.">
+  <meta property="og:title" content="Garry's List - Bay Area Politics">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="<%= request.original_url %>">
+  <meta property="og:site_name" content="Garry's List">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:description" content="News and commentary on California politics, housing, transit, and local issues.">
+  <meta property="og:image" content="<%= image_url('og-default.png') %>">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:type" content="image/png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta property="twitter:domain" content="garryslist.org">
+  <meta property="twitter:url" content="<%= request.original_url %>">
+  <meta name="twitter:site" content="@garryslist">
+  <meta name="twitter:title" content="Garry's List - Bay Area Politics">
+  <meta name="twitter:description" content="News and commentary on California politics, housing, transit, and local issues.">
+  <meta name="twitter:image" content="<%= image_url('og-default.png') %>">
 <% end %>
 
 <div class="min-h-screen bg-fog">
   <%# Channel Sub-Navigation %>
   <% if @nav_channels.any? %>
-    <nav class="hidden lg:block border-b border-fog-dark bg-white">
+    <nav class="hidden lg:block border-b border-earth-light bg-earth-light">
       <div class="max-w-7xl mx-auto px-6">
-        <div class="flex items-center gap-8 h-12 text-sm font-medium">
+        <div class="flex items-center gap-8 h-9 text-xs font-semibold tracking-wide">
           <% @nav_channels.each do |channel| %>
             <%= link_to channel.display_name.upcase, posts_path(channel: channel.name),
-                class: "text-earth-dark hover:text-bridge tracking-wide" %>
+                class: "text-fog hover:text-white" %>
           <% end %>
-          <%= link_to "ALL TOPICS", channels_path, class: "text-hills hover:text-earth tracking-wide" %>
+          <%= link_to "ALL TOPICS", channels_path, class: "text-water-light hover:text-white" %>
         </div>
       </div>
     </nav>
@@ -95,7 +112,7 @@
 
           <%# Featured Row: Full-width headline + two-column cards %>
           <% if @featured_headline || @featured_pair.any? %>
-            <div class="mt-3">
+            <div style="margin-top: 15px;">
               <% if @featured_headline %>
                 <%= render "pages/homepage/featured_headline", post: @featured_headline %>
               <% end %>
@@ -123,17 +140,23 @@
         <div>
           <h3 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-1">Latest</h3>
 
-          <%# Repeating pattern: 1 compact card, then 4 headline bullets %>
-          <% @latest_posts.each_slice(5).each do |group| %>
+          <%# First post: large card with image + TLDR, then compact cards + bullets %>
+          <% if @latest_posts.any? %>
             <div class="mb-4">
-              <%= render "pages/homepage/preview_card", post: group.first, compact: true %>
+              <%= render "pages/homepage/latest_lead_card", post: @latest_posts.first %>
             </div>
-            <% if group.drop(1).any? %>
-              <div class="space-y-3 mb-4">
-                <% group.drop(1).each do |post| %>
-                  <%= render "pages/homepage/headline_item", post: post %>
-                <% end %>
+            <% remaining = @latest_posts.drop(1) %>
+            <% remaining.each_slice(6).each do |group| %>
+              <div class="mb-4">
+                <%= render "pages/homepage/preview_card", post: group.first, compact: true %>
               </div>
+              <% if group.drop(1).any? %>
+                <div class="space-y-3 mb-4">
+                  <% group.drop(1).each do |post| %>
+                    <%= render "pages/homepage/headline_item", post: post %>
+                  <% end %>
+                </div>
+              <% end %>
             <% end %>
           <% end %>
         </div>

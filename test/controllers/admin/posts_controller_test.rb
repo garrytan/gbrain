@@ -375,7 +375,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
 
     assert_response :success
     json = JSON.parse(response.body)
-    assert json["pinned"]
+    assert json["post"]["pinned"]
   end
 
   test "unpin action clears pinned" do

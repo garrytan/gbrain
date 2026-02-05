@@ -1,10 +1,11 @@
 <%# Featured Card: Image on top, headline and byline below %>
-<article class="featured-card group">
+<article class="featured-card group relative">
+  <%= render "pages/homepage/admin_pin_button", post: post %>
   <%# Image %>
   <% image_url = post_featured_image_url(post, variant: :card) %>
   <% if image_url %>
     <div class="overflow-hidden mb-3">
-      <%= link_to post_path(post), data: { turbo_frame: "_top" } do %>
+      <%= link_to post_path(post), data: { turbo_frame: "_top" }, tabindex: "-1", aria: { hidden: true } do %>
         <%= image_tag image_url,
             class: "w-full aspect-[16/10] object-cover group-hover:scale-105 transition-transform duration-300",
             alt: post.title %>
@@ -12,9 +13,9 @@
     </div>
   <% end %>
 
-  <%# Headline %>
+  <%# Headline — overlay link makes entire card clickable %>
   <h3 class="font-display text-base font-normal text-earth-dark leading-snug mb-1 group-hover:text-earth transition-colors">
-    <%= link_to post.title, post_path(post), data: { turbo_frame: "_top" } %>
+    <%= link_to post.title, post_path(post), class: "after:absolute after:inset-0 after:z-10", data: { turbo_frame: "_top" } %>
   </h3>
 
   <%# Subtitle %>

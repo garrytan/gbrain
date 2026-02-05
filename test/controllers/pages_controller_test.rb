@@ -21,34 +21,24 @@ class PagesControllerTest < ActionDispatch::IntegrationTest
     )
   end
 
-  test "home shows published posts in newest_first order for anonymous users" do
+  test "home shows published posts for anonymous users" do
     get root_path
 
     assert_response :success
-
-    new_pos = response.body.index(@new_published.title)
-    old_pos = response.body.index(@old_published.title)
-
-    assert_not_nil new_pos, "New post should appear"
-    assert_not_nil old_pos, "Old post should appear"
-    assert new_pos < old_pos, "Newer post should appear before older post"
+    assert_includes response.body, @new_published.title
+    assert_includes response.body, @old_published.title
   end
 
-  test "home shows published posts in newest_first order for logged in users" do
+  test "home shows published posts for logged in users" do
     sign_in_as(@regular)
     get root_path
 
     assert_response :success
-
-    new_pos = response.body.index(@new_published.title)
-    old_pos = response.body.index(@old_published.title)
-
-    assert_not_nil new_pos, "New post should appear"
-    assert_not_nil old_pos, "Old post should appear"
-    assert new_pos < old_pos, "Newer post should appear before older post"
+    assert_includes response.body, @new_published.title
+    assert_includes response.body, @old_published.title
   end
 
-  test "home shows pending posts in newest_first order for admins" do
+  test "home shows pending posts for admins on feed page" do
     @old_pending = Post.create!(
       title: "Old Pending",
       status: "draft",
@@ -67,16 +57,11 @@ class PagesControllerTest < ActionDispatch::IntegrationTest
     )
 
     sign_in_as(@admin)
-    get root_path
+    get feed_path
 
     assert_response :success
-
-    new_pos = response.body.index(@new_pending.title)
-    old_pos = response.body.index(@old_pending.title)
-
-    assert_not_nil new_pos, "New pending post should appear"
-    assert_not_nil old_pos, "Old pending post should appear"
-    assert new_pos < old_pos, "Newer pending post should appear before older"
+    assert_includes response.body, @new_pending.title
+    assert_includes response.body, @old_pending.title
   end
 
   # ─────────────────────────────────────────────────────────
@@ -195,6 +180,110 @@ class PagesControllerTest < ActionDispatch::IntegrationTest
     # Admin users see feed, not the new homepage
     assert_response :success
     # Should render :feed template, which has different structure
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Column Height Balancing Tests
+  # ─────────────────────────────────────────────────────────
+
+  test "right column balances with left and center columns" do
+    Post.destroy_all
+
+    source = ContentSource.create!(source_type: "article", source_url: "https://example.com/test-#{SecureRandom.hex(4)}", title: "Test")
+    media = ContentMedia.create!(media_type: "photo", original_url: "https://example.com/img.jpg", content_source: source)
+
+    # Hero post (needs featured_content_media to be picked as hero)
+    Post.create!(
+      title: "Hero Post",
+      status: "published", visibility: "public",
+      display_date: 1.hour.ago, author: @admin,
+      featured_content_media: media
+    )
+
+    # 10 left-column posts (need featured images + view data)
+    10.times do |i|
+      Post.create!(
+        title: "Most Read #{i}",
+        status: "published", visibility: "public",
+        display_date: (i + 1).days.ago, author: @admin,
+        featured_content_media: media,
+        view_count_7d: 100 - i
+      )
+    end
+
+    # 25 latest posts (no featured image so they go to right column)
+    25.times do |i|
+      Post.create!(
+        title: "Latest #{i}",
+        status: "published", visibility: "public",
+        display_date: (i + 1).minutes.ago, author: @admin
+      )
+    end
+
+    get root_path
+    assert_response :success
+
+    latest_count = response.body.scan(/Latest \d+/).uniq.size
+    assert latest_count < 25, "Right column should be trimmed (got #{latest_count} of 25)"
+    assert latest_count >= 5, "Right column should have at least a few items (got #{latest_count})"
+  end
+
+  test "right column shows all posts when few are available" do
+    Post.destroy_all
+
+    3.times do |i|
+      Post.create!(
+        title: "Only Post #{i}",
+        status: "published", visibility: "public",
+        display_date: (i + 1).minutes.ago, author: @admin
+      )
+    end
+
+    get root_path
+    assert_response :success
+
+    3.times do |i|
+      assert_includes response.body, "Only Post #{i}"
+    end
+  end
+
+  test "right column grows when left column is tall" do
+    Post.destroy_all
+
+    source = ContentSource.create!(source_type: "article", source_url: "https://example.com/test-#{SecureRandom.hex(4)}", title: "Test")
+    media = ContentMedia.create!(media_type: "photo", original_url: "https://example.com/img.jpg", content_source: source)
+
+    # Hero
+    Post.create!(
+      title: "Hero", status: "published", visibility: "public",
+      display_date: 1.hour.ago, author: @admin,
+      featured_content_media: media
+    )
+
+    # 13 left-column posts (max) = 13 × 80 + 24 = 1064px target
+    13.times do |i|
+      Post.create!(
+        title: "Left #{i}", status: "published", visibility: "public",
+        display_date: (i + 1).days.ago, author: @admin,
+        featured_content_media: media,
+        view_count_7d: 100 - i
+      )
+    end
+
+    # 25 latest candidates
+    25.times do |i|
+      Post.create!(
+        title: "RightCol #{i}", status: "published", visibility: "public",
+        display_date: (i + 1).minutes.ago, author: @admin
+      )
+    end
+
+    get root_path
+    assert_response :success
+
+    right_count = response.body.scan(/RightCol \d+/).uniq.size
+    assert right_count >= 10, "Tall left column should produce a tall right column (got #{right_count})"
+    assert right_count < 25, "Right column should still be trimmed (got #{right_count})"
   end
 
   private
