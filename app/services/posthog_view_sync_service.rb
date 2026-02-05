@@ -12,7 +12,7 @@ class PosthogViewSyncService
   include VerboseLogging
 
   API_BASE = "https://us.i.posthog.com".freeze
-  PROJECT_ID = "oTIFT0ZjuHtkTe6hqaqyRxl75nvidJYFXWdRchXu9Sq".freeze
+  PROJECT_ID = "301850".freeze
 
   def initialize
     @api_key = Rails.application.credentials.dig(:posthog, :api_key)
@@ -25,14 +25,14 @@ class PosthogViewSyncService
 
     log "[PosthogViewSyncService].test_connection! - testing API connectivity"
 
-    # Simple test: query recent events
-    response = make_request("/api/projects/#{PROJECT_ID}/insights/trend", {
-      events: [{ id: "$pageview", math: "total" }],
-      date_from: "-1d"
+    # Simple test: count recent pageviews via HogQL
+    response = make_request("/api/projects/#{PROJECT_ID}/query", {
+      query: { kind: "HogQLQuery", query: "SELECT count() FROM events WHERE event = '$pageview' AND timestamp >= now() - INTERVAL 1 DAY" }
     })
 
     if response[:results]
-      log "[PosthogViewSyncService].test_connection! - success"
+      count = response[:results]&.first&.first || 0
+      log "[PosthogViewSyncService].test_connection! - success (#{count} pageviews in last 24h)"
       true
     else
       raise "Unexpected response format: #{response.inspect}"
@@ -57,6 +57,14 @@ class PosthogViewSyncService
       seven_day_views = fetch_pageviews_by_slug(period: :last_7_days)
       log "[PosthogViewSyncService].sync_all - found #{seven_day_views.size} slugs with 7-day data"
 
+      log "[PosthogViewSyncService].sync_all - fetching all-time avg time on page"
+      avg_time_all = fetch_median_time_on_page_by_slug(period: :all_time)
+      log "[PosthogViewSyncService].sync_all - found #{avg_time_all.size} slugs with all-time time-on-page data"
+
+      log "[PosthogViewSyncService].sync_all - fetching 7-day avg time on page"
+      avg_time_7d = fetch_median_time_on_page_by_slug(period: :last_7_days)
+      log "[PosthogViewSyncService].sync_all - found #{avg_time_7d.size} slugs with 7-day time-on-page data"
+
       # Update each published post
       Post.published.find_each do |post|
         slug = post.slug
@@ -72,6 +80,8 @@ class PosthogViewSyncService
           post.update!(
             view_count: all_time,
             view_count_7d: seven_day,
+            median_time_on_page: avg_time_all[slug],
+            median_time_on_page_7d: avg_time_7d[slug],
             view_count_synced_at: Time.current
           )
           results[:success] += 1
@@ -95,23 +105,22 @@ class PosthogViewSyncService
 
   # Fetch pageviews grouped by /posts/* URL, returns hash of slug => count
   def fetch_pageviews_by_slug(period:)
-    date_from = case period
-    when :all_time then "-365d"  # PostHog max is typically 365 days
-    when :last_7_days then "-7d"
-    else "-7d"
+    days = case period
+    when :all_time then 365
+    when :last_7_days then 7
+    else 7
     end
 
-    # Use HogQL to query pageviews grouped by URL
-    # This is more efficient than querying per-post
+    # Query pageviews grouped by URL, extract slugs in Ruby
     query = <<~SQL
       SELECT
-        replaceRegexpOne(properties.$current_url, '^https?://[^/]+/posts/([^/?#]+).*$', '\\\\1') AS slug,
+        properties.$current_url AS url,
         count() AS views
       FROM events
       WHERE event = '$pageview'
         AND properties.$current_url LIKE '%/posts/%'
-        AND timestamp >= now() - INTERVAL #{date_from.sub('-', '')}
-      GROUP BY slug
+        AND timestamp >= now() - INTERVAL #{days} DAY
+      GROUP BY url
       ORDER BY views DESC
     SQL
 
@@ -119,18 +128,70 @@ class PosthogViewSyncService
       query: { kind: "HogQLQuery", query: query }
     })
 
-    # Parse response into slug => count hash
-    results = {}
+    # Parse response: extract slug from URL, aggregate counts per slug
+    results = Hash.new(0)
     if response[:results]
       response[:results].each do |row|
-        slug, count = row
-        results[slug] = count.to_i if slug.present? && !slug.include?("/")
+        url, count = row
+        next unless url.present?
+        slug = url.to_s[%r{/posts/([^/?#]+)}, 1]
+        results[slug] += count.to_i if slug.present?
       end
     end
 
     results
   rescue => e
     log "[PosthogViewSyncService].fetch_pageviews_by_slug - ERROR: #{e.message}"
+    {}
+  end
+
+  # Fetch average time on page (seconds) from $pageleave events
+  def fetch_median_time_on_page_by_slug(period: :last_7_days)
+    days = case period
+    when :all_time then 365
+    when :last_7_days then 7
+    else 7
+    end
+
+    query = <<~SQL
+      SELECT
+        properties.$current_url AS url,
+        median(properties.$prev_pageview_duration) AS median_seconds
+      FROM events
+      WHERE event = '$pageleave'
+        AND properties.$current_url LIKE '%/posts/%'
+        AND properties.$prev_pageview_duration > 0
+        AND properties.$prev_pageview_duration < 1800
+        AND timestamp >= now() - INTERVAL #{days} DAY
+      GROUP BY url
+    SQL
+
+    response = make_request("/api/projects/#{PROJECT_ID}/query", {
+      query: { kind: "HogQLQuery", query: query }
+    })
+
+    results = {}
+    if response[:results]
+      response[:results].each do |row|
+        url, median_seconds = row
+        next unless url.present? && median_seconds.present?
+        slug = url.to_s[%r{/posts/([^/?#]+)}, 1]
+        # Multiple URLs can map to same slug; collect and take median
+        if slug.present?
+          results[slug] ||= []
+          results[slug] << median_seconds.to_f
+        end
+      end
+    end
+
+    # Median across URL variants for same slug
+    results.transform_values do |vals|
+      sorted = vals.sort
+      mid = sorted.size / 2
+      (sorted.size.odd? ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2.0).round(1)
+    end
+  rescue => e
+    log "[PosthogViewSyncService].fetch_median_time_on_page_by_slug - ERROR: #{e.message}"
     {}
   end
 

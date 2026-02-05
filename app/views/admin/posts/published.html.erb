@@ -66,7 +66,7 @@
         id="admin-posts-table"
         data-react-component="AdminPostTable"
         data-context="published"
-        data-posts="<%= @posts.map { |p| { id: p.id, title: p.title, status: p.status, tldr: p.tldr, published_at: p.published_at&.iso8601, channels: p.channels.map { |c| { id: c.id, name: c.name } }, edit_url: edit_admin_post_path(p), view_url: post_path(p) } }.to_json %>"
+        data-posts="<%= @posts.map { |p| { id: p.id, title: p.title, status: p.status, tldr: p.tldr, published_at: p.published_at&.iso8601, channels: p.channels.map { |c| { id: c.id, name: c.name } }, view_count: p.view_count, view_count_7d: p.view_count_7d, median_time_on_page: p.median_time_on_page, median_time_on_page_7d: p.median_time_on_page_7d, edit_url: edit_admin_post_path(p), view_url: post_path(p) } }.to_json %>"
       ></div>
     </div>
 
