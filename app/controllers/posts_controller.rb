@@ -12,11 +12,7 @@ class PostsController < ApplicationController
       posts = posts.joins(:channels).where(channels: { name: params[:channel] }) if @channel
     end
 
-    if params[:filter] == "members" && (current_user&.verified? || current_user&.admin?)
-      posts = posts.members_only
-    else
-      posts = posts.public_posts unless current_user&.verified? || current_user&.admin?
-    end
+    # All posts are now public — no members_only filtering
 
     @page = (params[:page] || 1).to_i
     @per_page = 10
@@ -54,10 +50,7 @@ class PostsController < ApplicationController
       return
     end
 
-    unless @post.visible_to?(current_user)
-      redirect_to verification_path, alert: "This post is only available to verified members."
-      return
-    end
+    # All posts are now public — no visibility gating
 
     @comments = @post.comments.top_level.includes(:user, replies: :user).recent
     @comment = Comment.new

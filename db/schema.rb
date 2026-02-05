@@ -470,6 +470,27 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_06_084900) do
     t.index ["parent_id"], name: "index_jurisdictions_on_parent_id"
   end
 
+  create_table "memberships", force: :cascade do |t|
+    t.datetime "activated_at"
+    t.string "activation_source"
+    t.datetime "applied_at"
+    t.datetime "approved_at"
+    t.text "civic_engagement"
+    t.text "civic_issues"
+    t.datetime "created_at", null: false
+    t.datetime "expires_at"
+    t.string "location"
+    t.string "membership_type", default: "standard", null: false
+    t.string "referral_source"
+    t.datetime "rejected_at"
+    t.string "status", default: "applied", null: false
+    t.datetime "updated_at", null: false
+    t.bigint "user_id", null: false
+    t.text "why_join"
+    t.index ["status"], name: "index_memberships_on_status"
+    t.index ["user_id"], name: "index_memberships_on_user_id", unique: true
+  end
+
   create_table "offices", force: :cascade do |t|
     t.datetime "created_at", null: false
     t.integer "district_count"
@@ -760,6 +781,18 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_06_084900) do
     t.index ["user_id"], name: "index_sessions_on_user_id"
   end
 
+  create_table "stripe_payments", force: :cascade do |t|
+    t.integer "amount_cents", null: false
+    t.datetime "created_at", null: false
+    t.string "status", default: "pending", null: false
+    t.string "stripe_payment_intent_id"
+    t.string "stripe_session_id", null: false
+    t.datetime "updated_at", null: false
+    t.bigint "user_id", null: false
+    t.index ["stripe_session_id"], name: "index_stripe_payments_on_stripe_session_id", unique: true
+    t.index ["user_id"], name: "index_stripe_payments_on_user_id"
+  end
+
   create_table "team_members", force: :cascade do |t|
     t.text "bio"
     t.datetime "created_at", null: false
@@ -992,6 +1025,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_06_084900) do
   add_foreign_key "incumbents", "offices"
   add_foreign_key "incumbents", "people"
   add_foreign_key "jurisdictions", "jurisdictions", column: "parent_id"
+  add_foreign_key "memberships", "users"
   add_foreign_key "offices", "jurisdictions"
   add_foreign_key "permaslugs", "posts"
   add_foreign_key "post_bundle_associations", "content_bundles"
@@ -1009,6 +1043,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_06_084900) do
   add_foreign_key "races", "offices"
   add_foreign_key "races", "races", column: "primary_race_id"
   add_foreign_key "sessions", "users"
+  add_foreign_key "stripe_payments", "users"
   add_foreign_key "tweet_links", "content_sources", column: "linked_content_id"
   add_foreign_key "tweet_links", "content_sources", column: "tweet_id"
   add_foreign_key "tweet_links", "x_accounts"

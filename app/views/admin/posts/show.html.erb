@@ -89,9 +89,7 @@
       <% when "archived" %>
         <span class="badge badge-neutral">Archived</span>
       <% end %>
-      <% if @post.members_only? %>
-        <span class="badge badge-purple">Members Only</span>
-      <% end %>
+      <%# Members Only badge removed — all posts are now public %>
       <span class="text-muted">by <%= @post.author.name || @post.author.email_address %></span>
       <% if @post.published_at %>
         <span class="text-light">· Published <%= @post.published_at.strftime("%d %b %Y at %H:%M") %></span>

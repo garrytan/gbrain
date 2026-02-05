@@ -19,7 +19,7 @@ members_only_post:
   title: "Members Only Post"
   author: admin_user
   status: published
-  visibility: members_only
+  visibility: public
   published_at: <%= 2.days.ago %>
 
 draft_post:

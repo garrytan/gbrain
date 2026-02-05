@@ -909,15 +909,13 @@ class PostTest < ActiveSupport::TestCase
   # Homepage Scopes
   # ─────────────────────────────────────────────────────────
 
-  test "for_homepage returns published public posts" do
-    published_public = Post.create!(title: "Published Public", author: @author, status: "published", visibility: "public")
-    published_members = Post.create!(title: "Published Members", author: @author, status: "published", visibility: "members_only")
+  test "for_homepage returns published posts" do
+    published = Post.create!(title: "Published", author: @author, status: "published", visibility: "public")
     draft = Post.create!(title: "Draft", author: @author, status: "draft", visibility: "public")
 
-    homepage_posts = Post.for_homepage.where(id: [published_public.id, published_members.id, draft.id])
+    homepage_posts = Post.for_homepage.where(id: [published.id, draft.id])
 
-    assert_includes homepage_posts, published_public
-    assert_not_includes homepage_posts, published_members
+    assert_includes homepage_posts, published
     assert_not_includes homepage_posts, draft
   end
 

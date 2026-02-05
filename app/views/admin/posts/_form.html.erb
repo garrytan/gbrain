@@ -178,10 +178,7 @@
         <%= form.label :status, class: "form-label" %>
         <%= form.select :status, Post::STATUSES.map { |s| [s.titleize, s] }, {}, class: "form-select" %>
       </div>
-      <div>
-        <%= form.label :visibility, class: "form-label" %>
-        <%= form.select :visibility, Post::VISIBILITIES.map { |v| [v.titleize.gsub("_", " "), v] }, {}, class: "form-select" %>
-      </div>
+      <%# Visibility dropdown removed — all posts are now public %>
     </div>
 
     <div style="margin-bottom: 20px;">

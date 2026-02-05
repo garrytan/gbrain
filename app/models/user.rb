@@ -10,6 +10,8 @@ class User < ApplicationRecord
   has_many :comments, dependent: :destroy
   has_many :donation_receipts, dependent: :destroy
   has_many :chat_conversations, dependent: :destroy
+  has_one :membership, dependent: :destroy
+  has_many :stripe_payments, dependent: :destroy
 
   # Political profile and memory system
   has_one :political_profile, class_name: "UserPoliticalProfile", dependent: :destroy
@@ -50,6 +52,18 @@ class User < ApplicationRecord
 
   def admin?
     admin
+  end
+
+  def member?
+    verified?
+  end
+
+  def membership_expired?
+    membership&.expires_at.present? && membership.expires_at < Time.current
+  end
+
+  def lifetime_member?
+    membership&.lifetime?
   end
 
   def self.find_or_create_from_oauth(auth_hash)

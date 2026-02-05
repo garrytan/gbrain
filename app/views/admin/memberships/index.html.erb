@@ -1,0 +1,164 @@
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Fraunces:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600&display=swap');
+
+  .admin-panel {
+    --bridge: #B04A32;
+    --bridge-dark: #8A3A28;
+    --fog: #E2DFDA;
+    --fog-dark: #C9C5C0;
+    --water: #9E9A94;
+    --earth-dark: #2F2C27;
+    --earth-mid: #4A4840;
+    --hills: #7A7570;
+    background: var(--fog);
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--earth-mid);
+  }
+  .admin-panel h1, .admin-panel h2, .admin-panel h3 {
+    font-family: 'Fraunces', Georgia, serif;
+    color: var(--earth-dark);
+  }
+  .admin-panel .card {
+    background: white;
+    border: 1px solid var(--fog-dark);
+    border-radius: 6px;
+    overflow: hidden;
+  }
+  .admin-panel .text-primary { color: var(--earth-dark); }
+  .admin-panel .text-muted { color: var(--hills); }
+  .admin-panel .text-light { color: var(--water); }
+  .admin-panel .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 4px 10px;
+    font-size: 12px;
+    font-weight: 500;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .admin-panel .btn-tab { background: var(--fog); color: var(--earth-mid); border-color: var(--fog-dark); }
+  .admin-panel .btn-tab:hover { background: var(--fog-dark); }
+  .admin-panel .btn-tab-active { background: var(--earth-dark); color: white; border-color: var(--earth-dark); }
+  .admin-panel .btn-success { background: #2E7D32; color: white; border-color: #2E7D32; }
+  .admin-panel .btn-success:hover { background: #1B5E20; }
+  .admin-panel .btn-danger { background: #C62828; color: white; border-color: #C62828; }
+  .admin-panel .btn-danger:hover { background: #B71C1C; }
+  .admin-panel .btn-gold { background: #F59E0B; color: white; border-color: #F59E0B; }
+  .admin-panel .btn-gold:hover { background: #D97706; }
+  .admin-panel table { width: 100%; border-collapse: collapse; }
+  .admin-panel th {
+    padding: 8px 12px;
+    text-align: left;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--hills);
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    background: var(--fog);
+    border-bottom: 1px solid var(--fog-dark);
+  }
+  .admin-panel td {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--fog);
+  }
+  .admin-panel tr:last-child td { border-bottom: none; }
+  .admin-panel a.link { color: var(--bridge); }
+  .admin-panel a.link:hover { color: var(--bridge-dark); }
+  .admin-panel .pagination {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    margin-top: 16px;
+  }
+  .admin-panel .pagination a {
+    padding: 6px 12px;
+    font-size: 12px;
+    background: white;
+    border: 1px solid var(--fog-dark);
+    border-radius: 4px;
+    color: var(--earth-mid);
+  }
+  .admin-panel .pagination a:hover { background: var(--fog); }
+</style>
+
+<div class="admin-panel min-h-screen p-6">
+  <div class="flex justify-between items-center mb-4">
+    <h1 class="text-xl font-semibold">Membership Applications</h1>
+    <div class="flex gap-1">
+      <%= link_to "Applied", admin_memberships_path, class: "btn #{params[:status].blank? ? 'btn-tab-active' : 'btn-tab'}" %>
+      <%= link_to "Approved", admin_memberships_path(status: "approved"), class: "btn #{params[:status] == 'approved' ? 'btn-tab-active' : 'btn-tab'}" %>
+      <%= link_to "Active", admin_memberships_path(status: "active"), class: "btn #{params[:status] == 'active' ? 'btn-tab-active' : 'btn-tab'}" %>
+      <%= link_to "Rejected", admin_memberships_path(status: "rejected"), class: "btn #{params[:status] == 'rejected' ? 'btn-tab-active' : 'btn-tab'}" %>
+    </div>
+  </div>
+
+  <% if @memberships.empty? %>
+    <div class="card p-8 text-center">
+      <p class="text-light">No <%= params[:status].presence || "pending" %> applications</p>
+    </div>
+  <% else %>
+    <div class="card">
+      <table>
+        <thead>
+          <tr>
+            <th>Applicant</th>
+            <th>Location</th>
+            <th>Why Join</th>
+            <th>Applied</th>
+            <th>Type</th>
+            <th style="text-align: right;">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @memberships.each do |membership| %>
+            <tr>
+              <td>
+                <div class="font-medium text-primary"><%= membership.user.name || membership.user.email_address %></div>
+                <div class="text-xs text-muted"><%= membership.user.email_address %></div>
+              </td>
+              <td><%= membership.location %></td>
+              <td>
+                <div style="max-width: 300px;" class="truncate text-muted"><%= membership.why_join&.truncate(100) %></div>
+              </td>
+              <td class="text-muted"><%= membership.applied_at&.strftime("%d %b %Y") %></td>
+              <td>
+                <% if membership.lifetime? %>
+                  <span style="background: #FEF3C7; color: #92400E; padding: 2px 8px; border-radius: 10px; font-size: 11px; font-weight: 500;">Lifetime</span>
+                <% else %>
+                  <span style="background: var(--fog); color: var(--hills); padding: 2px 8px; border-radius: 10px; font-size: 11px; font-weight: 500;">Standard</span>
+                <% end %>
+              </td>
+              <td style="text-align: right;">
+                <div class="flex items-center justify-end gap-2">
+                  <%= link_to "View", admin_membership_path(membership), class: "link" %>
+                  <% if membership.applied? %>
+                    <%= button_to "Approve", approve_admin_membership_path(membership), method: :post, class: "btn btn-success", style: "font-size: 11px; padding: 3px 8px;" %>
+                    <%= button_to "Reject", reject_admin_membership_path(membership), method: :post, class: "btn btn-danger", style: "font-size: 11px; padding: 3px 8px;" %>
+                  <% end %>
+                </div>
+              </td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+
+    <% if @total_pages > 1 %>
+      <div class="pagination">
+        <% if @page > 1 %>
+          <%= link_to "&larr; Previous".html_safe, admin_memberships_path(page: @page - 1, status: params[:status]) %>
+        <% end %>
+        <span class="text-muted">Page <%= @page %> of <%= @total_pages %></span>
+        <% if @page < @total_pages %>
+          <%= link_to "Next &rarr;".html_safe, admin_memberships_path(page: @page + 1, status: params[:status]) %>
+        <% end %>
+      </div>
+    <% end %>
+  <% end %>
+</div>

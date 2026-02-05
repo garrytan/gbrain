@@ -35,8 +35,13 @@ Rails.application.routes.draw do
   post "start-chat", to: "home_chat#start", as: :home_chat_start
   post "complete-signup", to: "home_chat#complete_signup", as: :complete_signup
 
-  # Verification
-  resource :verification, only: %i[show create]
+  # Membership
+  resource :membership, only: %i[show create], controller: "memberships" do
+    post :upload_receipt, on: :member
+    post :checkout, on: :member
+  end
+  get "verification", to: redirect("/membership")
+  post "verification", to: redirect("/membership")
 
   # Blog
   resources :posts, only: %i[index show] do
@@ -115,6 +120,13 @@ Rails.application.routes.draw do
         get :generating_failed
         post :sync_garry
         post :reingest_all_failed
+      end
+    end
+    resources :memberships, only: %i[index show] do
+      member do
+        post :approve
+        post :reject
+        post :grant_lifetime
       end
     end
     resources :donation_receipts, only: %i[index show] do
