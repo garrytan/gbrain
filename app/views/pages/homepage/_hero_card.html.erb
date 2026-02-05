@@ -5,16 +5,38 @@
 </style>
 <article class="hero-card relative bg-white rounded-xl border border-fog-dark overflow-hidden group">
   <%= render "pages/homepage/admin_pin_button", post: post %>
-  <%# Featured Image %>
-  <% image_url = post_featured_image_url(post, variant: :hero) %>
-  <% if image_url %>
-    <div class="overflow-hidden">
-      <%= link_to post_path(post), data: { turbo_frame: "_top" }, tabindex: "-1", aria: { hidden: true } do %>
-        <%= image_tag image_url,
-            class: "w-full aspect-video object-cover group-hover:scale-105 transition-transform duration-300",
-            alt: post.title %>
-      <% end %>
+  <%# Featured Media: YouTube / MP4 video / Image %>
+  <% if post.hero_youtube? %>
+    <div class="relative aspect-video z-20">
+      <iframe
+        class="absolute inset-0 w-full h-full"
+        src="https://www.youtube.com/embed/<%= post.hero_youtube_video_id %>?autoplay=1&mute=1"
+        title="<%= post.title %>"
+        frameborder="0"
+        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+        allowfullscreen
+        loading="lazy"
+      ></iframe>
     </div>
+  <% elsif post.hero_video? %>
+    <div class="relative z-20 overflow-hidden">
+      <video controls autoplay muted playsinline preload="metadata"
+        class="w-full aspect-video object-cover"
+        <% if post.hero_media.thumbnail&.public_url %>poster="<%= post.hero_media.thumbnail.public_url %>"<% end %>>
+        <source src="<%= post.hero_media.public_url %>" type="video/mp4">
+      </video>
+    </div>
+  <% else %>
+    <% image_url = post_featured_image_url(post, variant: :hero) %>
+    <% if image_url %>
+      <div class="overflow-hidden">
+        <%= link_to post_path(post), data: { turbo_frame: "_top" }, tabindex: "-1", aria: { hidden: true } do %>
+          <%= image_tag image_url,
+              class: "w-full aspect-video object-cover group-hover:scale-105 transition-transform duration-300",
+              alt: post.title %>
+        <% end %>
+      </div>
+    <% end %>
   <% end %>
 
   <div class="p-4">
