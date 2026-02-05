@@ -4,6 +4,35 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.14.2.21] - 2026-02-05
+
+### Added
+- **PostHog median time on page**: New `median_time_on_page` and `median_time_on_page_7d` columns on posts
+  - Queries PostHog `$pageleave` events with `$prev_pageview_duration` property
+  - Uses `median()` aggregation instead of `avg()` — resistant to outlier tabs left open for hours/days
+  - Filters durations to 0–1800s (30-min cap, industry standard matching Google Analytics)
+  - Aggregates across URL variants (fbclid, query params) per slug using median
+  - Three new migrations: add `avg_time_on_page`, add `avg_time_on_page_7d`, rename both to `median_*`
+- **PostHog 15-minute sync**: Added `posthog_view_sync` to `config/recurring.yml`
+  - Runs `PosthogViewSyncService.new.sync_all` every 15 minutes via Solid Queue
+- **Admin posts view columns**: Split single "Views" column into four separate columns
+  - 7d Views, Total Views, 7d Time, Time on Page
+  - `formatDuration()` helper displays seconds as `Xm Ys` format
+  - Data passed from both `published.html.erb` and `index.html.erb`
+- **Rake task debug output**: `rake posthog:sync_views` prints per-post breakdown table
+  - Columns: Slug, 7d Views, Total, 7d Median, Median Time
+  - Sorted by 7d views descending, numbers formatted with delimiters
+- **Hero video looping**: YouTube embeds and native videos loop on homepage hero cards
+
+### Fixed
+- **PostHog test mocks**: Existing test fixtures used bare slugs instead of full URLs
+  - `fetch_pageviews_by_slug` extracts slug via `/posts/([^/?#]+)` regex, bare slugs never matched
+  - All test mocks now use `https://garryslist.org/posts/#{slug}` format
+- **Rake task crash**: `Integer#to_s(:delimited)` is not valid Ruby
+  - Replaced with `ActiveSupport::NumberHelper.number_to_delimited`
+
+---
+
 ## [0.14.2.20] - 2026-02-04
 
 ### Changed
