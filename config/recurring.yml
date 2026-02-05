@@ -37,6 +37,11 @@ production:
     queue: low
     schedule: at 3am every day
 
+  # PostHog view counts - sync every 15 minutes
+  posthog_view_sync:
+    command: "PosthogViewSyncService.new.sync_all"
+    schedule: every 15 minutes
+
   # RAG sync - daily maintenance at 4am (after db backup)
   rag_sync_daily:
     class: RagSyncJob

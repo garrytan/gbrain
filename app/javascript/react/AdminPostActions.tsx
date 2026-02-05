@@ -3,6 +3,12 @@ import { createRoot } from 'react-dom/client';
 
 type PostStatus = 'draft' | 'published' | 'archived' | 'rejected' | 'hidden';
 
+function formatDuration(seconds: number): string {
+  const m = Math.floor(seconds / 60);
+  const s = Math.round(seconds % 60);
+  return m > 0 ? `${m}m ${s}s` : `${s}s`;
+}
+
 type GenerationStatus = 'pending' | 'generating' | 'generated' | 'failed' | 'reingesting' | 'step_1_urls' | 'step_2_discovery' | 'step_3_parallel_io' | 'step_4_generation' | 'phase_1_research' | 'phase_2_write' | null;
 
 interface Post {
@@ -16,6 +22,8 @@ interface Post {
   pinned?: boolean;
   view_count?: number;
   view_count_7d?: number;
+  median_time_on_page?: number;
+  median_time_on_page_7d?: number;
   edit_url: string;
   view_url: string;
   pin_url?: string;
@@ -289,9 +297,28 @@ function AdminPostRow({ post, context, csrfToken, onRemove, onUpdate }: AdminPos
       </td>
       <td className="px-3 py-2.5 border-b border-fog text-hills text-xs">
         {currentPost.view_count_7d !== undefined && currentPost.view_count_7d > 0 ? (
-          <span title={`All-time: ${currentPost.view_count || 0}`}>
-            {currentPost.view_count_7d.toLocaleString()} <span className="text-water">(7d)</span>
-          </span>
+          currentPost.view_count_7d.toLocaleString()
+        ) : (
+          <span className="text-water">-</span>
+        )}
+      </td>
+      <td className="px-3 py-2.5 border-b border-fog text-hills text-xs">
+        {currentPost.view_count !== undefined && currentPost.view_count > 0 ? (
+          currentPost.view_count.toLocaleString()
+        ) : (
+          <span className="text-water">-</span>
+        )}
+      </td>
+      <td className="px-3 py-2.5 border-b border-fog text-hills text-xs">
+        {currentPost.median_time_on_page_7d != null && currentPost.median_time_on_page_7d > 0 ? (
+          formatDuration(currentPost.median_time_on_page_7d)
+        ) : (
+          <span className="text-water">-</span>
+        )}
+      </td>
+      <td className="px-3 py-2.5 border-b border-fog text-hills text-xs">
+        {currentPost.median_time_on_page != null && currentPost.median_time_on_page > 0 ? (
+          formatDuration(currentPost.median_time_on_page)
         ) : (
           <span className="text-water">-</span>
         )}
@@ -476,7 +503,10 @@ function AdminPostTable({ initialPosts, context, csrfToken }: AdminPostTableProp
           <th className="px-3 py-2 text-left text-xs font-medium text-hills uppercase tracking-wide border-b border-fog-dark">Channels</th>
           <th className="px-3 py-2 text-left text-xs font-medium text-hills uppercase tracking-wide border-b border-fog-dark">Published</th>
           <th className="px-3 py-2 text-left text-xs font-medium text-hills uppercase tracking-wide border-b border-fog-dark">Status</th>
-          <th className="px-3 py-2 text-left text-xs font-medium text-hills uppercase tracking-wide border-b border-fog-dark">Views</th>
+          <th className="px-3 py-2 text-left text-xs font-medium text-hills uppercase tracking-wide border-b border-fog-dark">7d Views</th>
+          <th className="px-3 py-2 text-left text-xs font-medium text-hills uppercase tracking-wide border-b border-fog-dark">Total Views</th>
+          <th className="px-3 py-2 text-left text-xs font-medium text-hills uppercase tracking-wide border-b border-fog-dark">7d Time</th>
+          <th className="px-3 py-2 text-left text-xs font-medium text-hills uppercase tracking-wide border-b border-fog-dark">Time on Page</th>
           <th className="px-3 py-2 text-right text-xs font-medium text-hills uppercase tracking-wide border-b border-fog-dark">Actions</th>
         </tr>
       </thead>

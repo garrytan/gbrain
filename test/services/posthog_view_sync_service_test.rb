@@ -43,13 +43,13 @@ class PosthogViewSyncServiceTest < ActiveSupport::TestCase
     # Stub API key
     Rails.application.credentials.stubs(:dig).with(:posthog, :api_key).returns("test_api_key")
 
-    # Mock the HTTP response for HogQL query
+    # Mock the HTTP response for HogQL query — URLs must include /posts/ for slug extraction
     mock_response = stub(
       is_a?: true,
       body: {
         results: [
-          [@post1.slug, 150],
-          [@post2.slug, 75]
+          ["https://garryslist.org/posts/#{@post1.slug}", 150],
+          ["https://garryslist.org/posts/#{@post2.slug}", 75]
         ]
       }.to_json
     )
@@ -75,6 +75,40 @@ class PosthogViewSyncServiceTest < ActiveSupport::TestCase
     assert_equal 0, results[:failed]
   end
 
+  test "sync_all updates avg time on page from PostHog" do
+    Rails.application.credentials.stubs(:dig).with(:posthog, :api_key).returns("test_api_key")
+
+    call_count = 0
+    # Return different data for each of the 4 API calls:
+    # 1: all-time views, 2: 7d views, 3: all-time avg time, 4: 7d avg time
+    Net::HTTP.any_instance.stubs(:request).returns(nil).with do |req|
+      true
+    end
+
+    responses = [
+      # all-time views
+      stub(is_a?: true, body: { results: [["https://garryslist.org/posts/#{@post1.slug}", 200]] }.to_json),
+      # 7d views
+      stub(is_a?: true, body: { results: [["https://garryslist.org/posts/#{@post1.slug}", 50]] }.to_json),
+      # all-time avg time on page
+      stub(is_a?: true, body: { results: [["https://garryslist.org/posts/#{@post1.slug}", 185.3]] }.to_json),
+      # 7d avg time on page
+      stub(is_a?: true, body: { results: [["https://garryslist.org/posts/#{@post1.slug}", 120.7]] }.to_json),
+    ]
+
+    Net::HTTP.any_instance.unstub(:request)
+    Net::HTTP.any_instance.stubs(:request).returns(*responses)
+
+    service = PosthogViewSyncService.new
+    service.sync_all
+
+    @post1.reload
+    assert_equal 200, @post1.view_count
+    assert_equal 50, @post1.view_count_7d
+    assert_in_delta 185.3, @post1.median_time_on_page, 0.1
+    assert_in_delta 120.7, @post1.median_time_on_page_7d, 0.1
+  end
+
   test "sync_all continues on single post failure" do
     Rails.application.credentials.stubs(:dig).with(:posthog, :api_key).returns("test_api_key")
 
@@ -96,9 +130,9 @@ class PosthogViewSyncServiceTest < ActiveSupport::TestCase
       is_a?: true,
       body: {
         results: [
-          [@post1.slug, 100],
-          [broken_post.slug, 999],
-          [@post2.slug, 50]
+          ["https://garryslist.org/posts/#{@post1.slug}", 100],
+          ["https://garryslist.org/posts/#{broken_post.slug}", 999],
+          ["https://garryslist.org/posts/#{@post2.slug}", 50]
         ]
       }.to_json
     )
@@ -149,7 +183,7 @@ class PosthogViewSyncServiceTest < ActiveSupport::TestCase
 
     mock_response = stub(
       is_a?: true,
-      body: { results: [[@post1.slug, 100]] }.to_json
+      body: { results: [["https://garryslist.org/posts/#{@post1.slug}", 100]] }.to_json
     )
     Net::HTTP.any_instance.stubs(:request).returns(mock_response)
 
@@ -165,7 +199,7 @@ class PosthogViewSyncServiceTest < ActiveSupport::TestCase
 
     mock_response = stub(
       is_a?: true,
-      body: { results: [[@post1.slug, 100]] }.to_json
+      body: { results: [["https://garryslist.org/posts/#{@post1.slug}", 100]] }.to_json
     )
     Net::HTTP.any_instance.stubs(:request).returns(mock_response)
 
