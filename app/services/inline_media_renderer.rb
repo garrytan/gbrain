@@ -107,9 +107,9 @@ class InlineMediaRenderer
       width = media.metadata&.dig("width")
       height = media.metadata&.dig("height")
       aspect_style = if width && height && width > 0 && height > 0
-        "aspect-ratio: #{width} / #{height}; max-height: 75vh;"
+        "aspect-ratio: #{width} / #{height}; max-height: 70vh;"
       else
-        "aspect-ratio: 16 / 9; max-height: 75vh;"  # Default to 16:9
+        "aspect-ratio: 16 / 9; max-height: 70vh;"  # Default to 16:9
       end
 
       <<~HTML

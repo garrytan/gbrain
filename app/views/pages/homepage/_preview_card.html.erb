@@ -4,6 +4,7 @@
 %>
 <% compact ||= false %>
 <article class="preview-card group relative bg-white rounded-lg border border-fog-dark overflow-hidden hover:shadow-md transition-shadow <%= 'h-16' if compact %>">
+  <%= render "pages/homepage/admin_pin_button", post: post %>
   <div class="flex h-full">
     <%# Text content on left %>
     <div class="flex-1 px-3 py-2">
@@ -17,7 +18,7 @@
       <%# Headline %>
       <h3 class="font-display font-normal text-earth-dark leading-tight line-clamp-3" style="font-size: <%= compact ? '12px' : '14px' %>;">
         <%= link_to post.title, post_path(post),
-            class: "hover:text-earth after:absolute after:inset-0",
+            class: "hover:text-earth after:absolute after:inset-0 after:z-10",
             data: { turbo_frame: "_top" } %>
       </h3>
     </div>

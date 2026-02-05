@@ -1,0 +1,246 @@
+<%#
+  Content Debug Tab - Full debugging view of bundle, sources, media, and processing runs
+  Expected: @post, @processing_runs (from controller)
+%>
+
+<% bundle = @post.content_bundle %>
+
+<% if bundle.blank? %>
+  <div class="admin-card p-8 text-center">
+    <p class="admin-text-muted">No content bundle associated with this post.</p>
+    <p class="text-xs admin-text-light mt-2">This appears to be a manually created post without AI generation.</p>
+  </div>
+<% else %>
+  <%# Bundle Summary Section %>
+  <div class="admin-card mb-4">
+    <div class="admin-card-header flex justify-between items-center">
+      <span>Bundle #<%= bundle.id %></span>
+      <div class="flex gap-2">
+        <%= link_to "View Full Bundle", admin_content_bundle_path(bundle), class: "admin-btn admin-btn--secondary text-xs" %>
+        <%= button_to "Resync", resync_admin_content_bundle_path(bundle), method: :post, class: "admin-btn admin-btn--secondary text-xs", data: { turbo_confirm: "Resync bundle content?" } %>
+      </div>
+    </div>
+    <div class="admin-card-body">
+      <div class="flex flex-wrap gap-2 mb-3">
+        <span class="admin-badge admin-badge--info"><%= bundle.bundle_type.titleize %></span>
+        <% if bundle.completeness_bundle_complete? %>
+          <span class="admin-badge admin-badge--success">Complete</span>
+        <% elsif bundle.completeness_incomplete? %>
+          <span class="admin-badge admin-badge--danger">Incomplete</span>
+        <% end %>
+        <% if bundle.post_worthy == true %>
+          <span class="admin-badge admin-badge--success">Worthy</span>
+        <% elsif bundle.post_worthy == false %>
+          <span class="admin-badge admin-badge--danger">Not Worthy</span>
+        <% end %>
+        <span class="admin-badge admin-badge--neutral"><%= bundle.content_bundle_items.size %> items</span>
+      </div>
+
+      <% if bundle.completeness_incomplete? && bundle.incomplete_issues.present? %>
+        <div class="mt-3 p-3 bg-red-50 rounded text-sm">
+          <div class="font-medium text-red-800 mb-1">Incomplete Reasons:</div>
+          <ul class="list-disc list-inside text-red-700 text-xs space-y-1">
+            <% bundle.incomplete_issues.each do |issue| %>
+              <li><%= issue %></li>
+            <% end %>
+          </ul>
+        </div>
+      <% end %>
+    </div>
+  </div>
+
+  <%# Bundle Items / Sources Tree %>
+  <div class="admin-card mb-4">
+    <div class="admin-card-header">
+      Sources Tree (<%= bundle.content_bundle_items.size %>)
+    </div>
+    <div class="admin-card-body space-y-4">
+      <% bundle.content_bundle_items.order(:position).each do |item| %>
+        <% source = item.content_source %>
+        <div class="bundle-item bundle-item--<%= item.role %>">
+          <%# Item Header %>
+          <div class="flex items-center gap-2 mb-2">
+            <span class="admin-badge admin-badge--<%= item.role == 'root' ? 'purple' : 'neutral' %>">
+              <%= item.role.titleize %>
+            </span>
+            <span class="admin-badge admin-badge--<%= source.source_type == 'pdf_document' ? 'pdf' : (source.source_type == 'tweet' ? 'info' : 'neutral') %>">
+              <%= source.source_type.titleize %>
+            </span>
+            <span class="text-xs admin-text-muted">#<%= item.position %> | CS#<%= source.id %></span>
+            <%= link_to "Admin", admin_content_source_path(source), class: "admin-link text-xs" %>
+            <% if source.source_url.present? && source.source_url.start_with?('http') %>
+              <%= link_to "Source", source.source_url, class: "admin-link text-xs", target: "_blank" %>
+            <% end %>
+          </div>
+
+          <%# Title %>
+          <% if source.title.present? %>
+            <div class="font-medium text-sm mb-2"><%= source.title %></div>
+          <% end %>
+
+          <%# Metadata Row %>
+          <div class="flex flex-wrap items-center gap-3 text-xs admin-text-light mb-3">
+            <% if source.metadata&.dig("author_username") %>
+              <span>@<%= source.metadata["author_username"] %></span>
+            <% end %>
+            <% if source.published_at %>
+              <span><%= source.published_at.strftime("%b %d, %Y") %></span>
+            <% end %>
+            <% if source.word_count.present? %>
+              <span><%= number_with_delimiter(source.word_count) %> words</span>
+            <% end %>
+          </div>
+
+          <%# Content Textareas %>
+          <div class="space-y-2">
+            <% if source.raw_content.present? %>
+              <%= render "admin/posts/copyable_textarea",
+                  title: "Raw Content (#{source.raw_content.length} chars)",
+                  content: source.raw_content,
+                  height: "200px" %>
+            <% end %>
+
+            <% if source.clean_content.present? && source.clean_content != source.raw_content %>
+              <%= render "admin/posts/copyable_textarea",
+                  title: "Clean Content (#{source.clean_content.length} chars)",
+                  content: source.clean_content,
+                  height: "200px" %>
+            <% end %>
+
+            <% if source.generated_summary.present? %>
+              <%= render "admin/posts/copyable_textarea",
+                  title: "Generated Summary (#{source.generated_summary.length} chars)",
+                  content: source.generated_summary,
+                  height: "200px" %>
+            <% end %>
+          </div>
+
+          <%# Content Media %>
+          <% if source.content_media.any? %>
+            <div class="mt-3">
+              <div class="text-xs font-medium admin-text-muted mb-2">Media (<%= source.content_media.count %>)</div>
+              <div class="space-y-2">
+                <% source.content_media.each do |media| %>
+                  <div class="flex gap-3 p-2 bg-gray-50 rounded text-xs">
+                    <%# Thumbnail %>
+                    <div class="flex-shrink-0">
+                      <% if media.youtube? %>
+                        <div class="w-16 h-12 bg-red-100 rounded flex items-center justify-center">
+                          <span class="text-xs text-red-600">YT</span>
+                        </div>
+                      <% elsif media.displayable_as_image? && media.public_url.present? %>
+                        <%= image_tag media.public_url, class: "h-12 w-auto rounded border border-fog-dark object-cover" %>
+                      <% else %>
+                        <div class="w-16 h-12 bg-gray-200 rounded flex items-center justify-center">
+                          <span class="text-xs text-gray-500"><%= media.media_type %></span>
+                        </div>
+                      <% end %>
+                    </div>
+
+                    <%# Media Info %>
+                    <div class="flex-1 min-w-0">
+                      <div class="flex items-center gap-2 mb-1">
+                        <span class="admin-badge admin-badge--<%= media.youtube? ? 'youtube' : (media.pdf_chart? ? 'pdf' : 'neutral') %> text-[10px]">
+                          <%= media.media_type %>
+                        </span>
+                        <span class="admin-text-muted">CM#<%= media.id %></span>
+                        <span class="admin-badge admin-badge--<%= media.processing_status == 'complete' ? 'success' : 'warning' %> text-[10px]">
+                          <%= media.processing_status %>
+                        </span>
+                      </div>
+
+                      <% if media.extracted_text.present? %>
+                        <%= render "admin/posts/copyable_textarea",
+                            title: "#{media.youtube? ? 'Transcript' : 'Extracted Text'} (#{media.extracted_text.length} chars)",
+                            content: media.extracted_text,
+                            height: "150px" %>
+                      <% end %>
+                    </div>
+                  </div>
+                <% end %>
+              </div>
+            </div>
+          <% end %>
+        </div>
+      <% end %>
+    </div>
+  </div>
+
+  <%# Formatted AI Context %>
+  <% if bundle.formatted_context.present? %>
+    <div class="admin-card mb-4">
+      <div class="admin-card-header">Formatted AI Context</div>
+      <div class="admin-card-body">
+        <%= render "admin/posts/copyable_textarea",
+            title: "Full context sent to AI (#{bundle.formatted_context.length} chars)",
+            content: bundle.formatted_context,
+            height: "400px" %>
+      </div>
+    </div>
+  <% end %>
+<% end %>
+
+<%# Processing Runs Section %>
+<% if @processing_runs.present? && @processing_runs.any? %>
+  <div class="admin-card">
+    <div class="admin-card-header">
+      Processing Runs (<%= @processing_runs.count %>)
+    </div>
+    <table class="admin-table">
+      <thead>
+        <tr>
+          <th>ID</th>
+          <th>Job Type</th>
+          <th>Status</th>
+          <th>Duration</th>
+          <th>Started</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        <% @processing_runs.each do |run| %>
+          <tr>
+            <td class="font-mono text-xs">#<%= run.id %></td>
+            <td>
+              <span class="admin-badge admin-badge--<%= run.job_type == 'PostReingestJob' ? 'purple' : 'info' %>">
+                <%= run.job_type %>
+              </span>
+            </td>
+            <td>
+              <% status_badge = case run.status
+                 when "complete" then "success"
+                 when "failed" then "danger"
+                 when "timeout" then "warning"
+                 when "degraded" then "purple"
+                 else "info"
+                 end %>
+              <span class="admin-badge admin-badge--<%= status_badge %>">
+                <%= run.status.titleize %>
+              </span>
+            </td>
+            <td class="text-xs admin-text-muted">
+              <%= run.duration_ms ? "#{(run.duration_ms / 1000.0).round(1)}s" : "-" %>
+            </td>
+            <td class="text-xs admin-text-muted">
+              <%= run.started_at&.strftime("%m/%d %H:%M") || "-" %>
+            </td>
+            <td>
+              <div class="flex gap-2">
+                <%= link_to "View", admin_processing_run_path(run), class: "admin-link text-xs" %>
+                <% if %w[failed timeout].include?(run.status) %>
+                  <%= button_to "Retry", retry_admin_processing_run_path(run), method: :post, class: "admin-link text-xs", data: { turbo_confirm: "Retry this run?" } %>
+                <% end %>
+              </div>
+            </td>
+          </tr>
+        <% end %>
+      </tbody>
+    </table>
+  </div>
+<% elsif @post.content_bundle.present? %>
+  <div class="admin-card">
+    <div class="admin-card-body text-center admin-text-muted py-6">
+      No processing runs found for this post.
+    </div>
+  </div>
+<% end %>

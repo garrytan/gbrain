@@ -1,0 +1,27 @@
+<%# Latest Lead Card: Full-width image on top, headline + TLDR below %>
+<%# Entire card is clickable via CSS overlay on the headline link %>
+<article class="latest-lead-card group relative">
+  <%= render "pages/homepage/admin_pin_button", post: post %>
+  <% image_url = post_featured_image_url(post, variant: :card) %>
+  <% if image_url %>
+    <div class="overflow-hidden rounded-lg mb-2">
+      <%= link_to post_path(post), data: { turbo_frame: "_top" }, tabindex: "-1", aria: { hidden: true } do %>
+        <%= image_tag image_url,
+            class: "w-full aspect-[3/2] object-cover group-hover:scale-105 transition-transform duration-300",
+            alt: "" %>
+      <% end %>
+    </div>
+  <% end %>
+
+  <h3 class="font-display text-lg font-normal text-earth-dark leading-snug mb-1">
+    <%= link_to post.title, post_path(post),
+        class: "group-hover:text-earth transition-colors after:absolute after:inset-0 after:z-10",
+        data: { turbo_frame: "_top" } %>
+  </h3>
+
+  <% if post.tldr.present? %>
+    <div class="text-sm text-hills leading-snug"><%= markdown(post.tldr) %></div>
+  <% elsif post.subtitle.present? %>
+    <p class="text-sm text-hills leading-snug"><%= post.subtitle %></p>
+  <% end %>
+</article>

@@ -1,185 +1,151 @@
-<style>
-  @import url('https://fonts.googleapis.com/css2?family=Fraunces:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600&display=swap');
-
-  .admin-panel {
-    --bridge: #B04A32;
-    --bridge-dark: #8A3A28;
-    --fog: #E2DFDA;
-    --fog-dark: #C9C5C0;
-    --water: #9E9A94;
-    --earth-dark: #2F2C27;
-    --earth-mid: #4A4840;
-    --hills: #7A7570;
-    background: var(--fog);
-    font-family: 'Source Sans 3', -apple-system, sans-serif;
-    font-size: 13px;
-    line-height: 1.5;
-    color: var(--earth-mid);
-  }
-  .admin-panel h1, .admin-panel h2, .admin-panel h3 {
-    font-family: 'Fraunces', Georgia, serif;
-    color: var(--earth-dark);
-  }
-  .admin-panel .card {
-    background: white;
-    border: 1px solid var(--fog-dark);
-    border-radius: 6px;
-    padding: 16px;
-  }
-  .admin-panel .source-bundle {
-    background: #FAFAFA;
-    border: 1px solid var(--fog-dark);
-    border-radius: 6px;
-    padding: 16px;
-    margin-bottom: 20px;
-    font-size: 12px;
-    max-height: 300px;
-    overflow-y: auto;
-  }
-  .admin-panel .source-bundle pre {
-    white-space: pre-wrap;
-    word-wrap: break-word;
-    margin: 0;
-    font-family: 'Source Sans 3', -apple-system, sans-serif;
-  }
-  .admin-panel .badge {
-    display: inline-block;
-    padding: 3px 8px;
-    font-size: 11px;
-    font-weight: 500;
-    border-radius: 3px;
-  }
-  .admin-panel .badge-warning { background: #FFF3E0; color: #E65100; }
-  .admin-panel .badge-purple { background: #F3E5F5; color: #7B1FA2; }
-  .admin-panel .badge-success { background: #E8F5E9; color: #2E7D32; }
-  .admin-panel .badge-danger { background: #FFEBEE; color: #C62828; }
-  .admin-panel .btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    padding: 6px 12px;
-    font-size: 12px;
-    font-weight: 500;
-    border-radius: 4px;
-    border: 1px solid transparent;
-    cursor: pointer;
-    transition: all 0.15s;
-  }
-  .admin-panel .btn-success { background: #2E7D32; color: white; border-color: #2E7D32; }
-  .admin-panel .btn-success:hover { background: #1B5E20; border-color: #1B5E20; }
-  .admin-panel .btn-danger { background: #C62828; color: white; border-color: #C62828; }
-  .admin-panel .btn-danger:hover { background: #B71C1C; border-color: #B71C1C; }
-  .admin-panel .btn-secondary { background: var(--fog); color: var(--earth-mid); border-color: var(--fog-dark); }
-  .admin-panel .btn-secondary:hover { background: var(--fog-dark); }
-</style>
-
 <div class="admin-panel min-h-screen p-6">
   <h1 class="text-xl font-semibold mb-4">Edit Post</h1>
   <%= render "admin/posts/admin_bar", post: @post, context: :edit %>
 
-  <% if (root_xpost = @post.root_xpost) %>
-    <div style="margin-bottom: 16px; padding: 12px; background: white; border: 1px solid var(--fog-dark); border-radius: 6px;">
-      <div class="font-medium mb-2" style="color: var(--earth-dark); display: flex; align-items: center; gap: 8px;">
-        <svg style="width: 16px; height: 16px;" viewBox="0 0 24 24" fill="currentColor"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>
-        Source Tweet
-        <span style="font-weight: normal; font-size: 11px; color: var(--hills);">by @<%= root_xpost.author_username %></span>
-      </div>
-      <div style="display: flex; gap: 12px;">
-        <div style="flex: 1; padding: 10px; background: #FAFAFA; border: 1px solid var(--fog-dark); border-radius: 4px;">
-          <div style="font-size: 13px; line-height: 1.5; white-space: pre-wrap;"><%= root_xpost.text %></div>
-          <div style="margin-top: 8px; font-size: 11px; color: var(--hills);">
-            <%= root_xpost.tweeted_at.strftime("%b %d, %Y at %l:%M %p") %>
+  <%# Tab Navigation %>
+  <%
+    current_tab = params[:tab].presence || "content"
+    tabs = [
+      { id: "content", label: "Post Content", active: current_tab == "content" },
+      { id: "ai-logs", label: "AI Logs", active: current_tab == "ai-logs" },
+      { id: "debug", label: "Content Debug", active: current_tab == "debug" }
+    ]
+  %>
+  <%= render "shared/tabs", tabs: tabs %>
+
+  <%# Tab Panes %>
+  <div class="tab-content">
+    <%# ════════════════════════════════════════════════════════════════════
+        TAB 1: Post Content
+        Form, media gallery, source tweet summary
+        ════════════════════════════════════════════════════════════════════ %>
+    <div class="tab-pane <%= 'active' if current_tab == 'content' %>">
+      <% if (root_xpost = @post.root_xpost) %>
+        <div class="admin-card mb-4">
+          <div class="admin-card-body">
+            <div class="font-medium mb-2 flex items-center gap-2">
+              <svg class="w-4 h-4" viewBox="0 0 24 24" fill="currentColor"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>
+              Source Tweet
+              <span class="font-normal text-xs admin-text-muted">by @<%= root_xpost.author_username %></span>
+            </div>
+            <div class="flex gap-3">
+              <div class="flex-1 p-3 bg-gray-50 rounded border border-fog-dark">
+                <div class="text-sm leading-relaxed whitespace-pre-wrap"><%= root_xpost.text %></div>
+                <div class="mt-2 text-xs admin-text-muted">
+                  <%= root_xpost.tweeted_at.strftime("%b %d, %Y at %l:%M %p") %>
+                </div>
+              </div>
+              <div class="flex flex-col gap-2 min-w-[120px]">
+                <%= link_to root_xpost.tweet_url, target: "_blank", class: "admin-btn admin-btn--secondary text-xs" do %>
+                  <svg class="w-3 h-3 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/></svg>
+                  View on X
+                <% end %>
+                <% if @post.content_bundle %>
+                  <%= link_to admin_content_bundle_path(@post.content_bundle), class: "text-xs admin-link p-1" do %>
+                    Bundle #<%= @post.content_bundle.id %><br>
+                    <span class="admin-text-muted"><%= @post.content_bundle.bundle_type.humanize %></span><br>
+                    <span class="admin-text-muted"><%= @post.content_bundle.content_bundle_items.count %> items</span>
+                  <% end %>
+                <% end %>
+              </div>
+            </div>
           </div>
         </div>
-        <div style="display: flex; flex-direction: column; gap: 6px; min-width: 120px;">
-          <%= link_to root_xpost.tweet_url, target: "_blank", style: "display: inline-flex; align-items: center; gap: 4px; padding: 6px 10px; font-size: 11px; background: var(--fog); border: 1px solid var(--fog-dark); border-radius: 4px; text-decoration: none; color: var(--earth-mid);" do %>
-            <svg style="width: 12px; height: 12px;" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/></svg>
-            View on X
-          <% end %>
-          <% if @post.content_bundle %>
-            <%= link_to admin_content_bundle_path(@post.content_bundle), style: "display: block; font-size: 10px; color: var(--bridge); padding: 4px; text-decoration: none;" do %>
-              Bundle #<%= @post.content_bundle.id %><br>
-              <span style="color: var(--hills);"><%= @post.content_bundle.bundle_type.humanize %></span><br>
-              <span style="color: var(--hills);"><%= @post.content_bundle.content_bundle_items.count %> items</span>
+      <% end %>
+
+      <%# Associated Bundles Section %>
+      <% all_bundles = [@post.content_bundle, *(@post.respond_to?(:associated_bundles) ? @post.associated_bundles : [])].compact.uniq %>
+      <% if all_bundles.any? && all_bundles.size > 1 %>
+        <div class="admin-card mb-4">
+          <div class="admin-card-body">
+            <div class="font-medium mb-2">Associated Bundles (<%= all_bundles.count %>)</div>
+            <div class="flex flex-wrap gap-2">
+              <% all_bundles.each do |bundle| %>
+                <% is_primary = bundle == @post.content_bundle %>
+                <%= link_to admin_content_bundle_path(bundle), class: "block p-2 rounded border text-xs min-w-[120px] #{is_primary ? 'bg-green-50 border-green-600' : 'bg-gray-50 border-fog-dark'}" do %>
+                  <div class="font-semibold <%= is_primary ? 'text-green-700' : '' %>">
+                    Bundle #<%= bundle.id %>
+                    <% if is_primary %><span class="text-[9px] ml-1">PRIMARY</span><% end %>
+                  </div>
+                  <div class="admin-text-muted mt-0.5"><%= bundle.bundle_type.humanize %></div>
+                  <div class="admin-text-light mt-0.5"><%= bundle.content_bundle_items.count %> items</div>
+                <% end %>
+              <% end %>
+            </div>
+          </div>
+        </div>
+      <% end %>
+
+      <%# Media Gallery %>
+      <% all_media = @post.content_bundle.present? ? ContentBundleFormatter.new(@post.content_bundle).all_bundle_media : [] %>
+      <div class="admin-card mb-4"
+           data-controller="image-upload"
+           data-image-upload-url-value="<%= upload_image_admin_post_path(@post) %>"
+           data-image-upload-status-url-value="<%= media_status_admin_post_path(@post, media_id: "MEDIA_ID") %>"
+           data-image-upload-post-id-value="<%= @post.id %>">
+
+        <div class="admin-card-body">
+          <div class="font-medium mb-2 flex justify-between items-center">
+            <span>Source Media (<%= all_media.count %>) <span class="font-normal text-xs admin-text-muted">- click to set as featured</span></span>
+            <label class="admin-btn admin-btn--secondary text-xs cursor-pointer">
+              <svg class="w-3 h-3 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+              Upload
+              <input type="file" accept="image/jpeg,image/png,image/gif,image/webp" multiple class="hidden" data-image-upload-target="input" data-action="change->image-upload#selectFiles">
+            </label>
+          </div>
+
+          <div data-image-upload-target="dropzone"
+               class="border-2 border-dashed border-fog-dark rounded p-3 mb-3 text-center cursor-pointer hover:border-bridge transition-colors"
+               data-action="click->image-upload#clickDropzone">
+            <div class="text-xs admin-text-muted">Drop images here or click Upload</div>
+          </div>
+
+          <style>
+            [data-image-upload-target="dropzone"].drag-over {
+              border-color: var(--color-bridge) !important;
+              background: rgba(176, 74, 50, 0.05);
+            }
+          </style>
+
+          <div data-image-upload-target="grid" class="flex flex-wrap gap-3">
+            <% current_featured_id = @post.featured_content_media_id || @post.structured_content&.dig("featured_media_id") %>
+            <% all_media.each do |media| %>
+              <% is_featured = current_featured_id == media.id %>
+              <%= render "admin/posts/source_media", media: media, post: @post, is_featured: is_featured %>
             <% end %>
-          <% end %>
+          </div>
         </div>
       </div>
-    </div>
-  <% end %>
 
-  <%# Associated Bundles Section %>
-  <% all_bundles = [@post.content_bundle, *(@post.respond_to?(:associated_bundles) ? @post.associated_bundles : [])].compact.uniq %>
-  <% if all_bundles.any? %>
-    <div style="margin-bottom: 16px; padding: 12px; background: white; border: 1px solid var(--fog-dark); border-radius: 6px;">
-      <div class="font-medium mb-2" style="color: var(--earth-dark);">Associated Bundles (<%= all_bundles.count %>)</div>
-      <div style="display: flex; flex-wrap: wrap; gap: 8px;">
-        <% all_bundles.each do |bundle| %>
-          <% is_primary = bundle == @post.content_bundle %>
-          <%= link_to admin_content_bundle_path(bundle), style: "display: block; padding: 8px 12px; background: #{is_primary ? '#E8F5E9' : '#FAFAFA'}; border: 1px solid #{is_primary ? '#2E7D32' : 'var(--fog-dark)'}; border-radius: 4px; text-decoration: none; font-size: 11px; min-width: 120px;" do %>
-            <div style="font-weight: 600; color: #{is_primary ? '#2E7D32' : 'var(--earth-dark)'};">
-              Bundle #<%= bundle.id %>
-              <% if is_primary %><span style="font-size: 9px; margin-left: 4px;">PRIMARY</span><% end %>
-            </div>
-            <div style="color: var(--hills); margin-top: 2px;"><%= bundle.bundle_type.humanize %></div>
-            <div style="color: var(--water); margin-top: 2px;"><%= bundle.content_bundle_items.count %> items</div>
-            <% if bundle.root_content_source %>
-              <div style="color: var(--water); margin-top: 2px; font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 150px;" title="<%= bundle.root_content_source.title %>">
-                <%= bundle.root_content_source.source_type.titleize %>
-              </div>
-            <% end %>
-          <% end %>
-        <% end %>
+      <%= render "admin/posts/permaslug_list", post: @post %>
+
+      <div class="admin-card">
+        <%= render "form", post: @post %>
       </div>
     </div>
-  <% end %>
 
-  <% all_media = @post.content_bundle.present? ? ContentBundleFormatter.new(@post.content_bundle).all_bundle_media : [] %>
-
-  <div style="margin-bottom: 16px; padding: 12px; background: #FAFAFA; border: 1px solid var(--fog-dark); border-radius: 6px;"
-       data-controller="image-upload"
-       data-image-upload-url-value="<%= upload_image_admin_post_path(@post) %>"
-       data-image-upload-status-url-value="<%= media_status_admin_post_path(@post, media_id: "MEDIA_ID") %>"
-       data-image-upload-post-id-value="<%= @post.id %>">
-
-    <div class="font-medium mb-2" style="color: var(--earth-dark); display: flex; justify-content: space-between; align-items: center;">
-      <span>Source Media (<%= all_media.count %>) <span style="font-weight: normal; font-size: 11px; color: var(--hills);">— click to set as featured</span></span>
-      <label style="display: inline-flex; align-items: center; gap: 4px; padding: 6px 10px; font-size: 11px; background: var(--fog); border: 1px solid var(--fog-dark); border-radius: 4px; cursor: pointer; transition: background 0.15s;" onmouseover="this.style.background='var(--fog-dark)'" onmouseout="this.style.background='var(--fog)'">
-        <svg style="width: 12px; height: 12px;" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
-        Upload
-        <input type="file" accept="image/jpeg,image/png,image/gif,image/webp" multiple style="display: none;" data-image-upload-target="input" data-action="change->image-upload#selectFiles">
-      </label>
-    </div>
-
-    <div data-image-upload-target="dropzone"
-         style="border: 2px dashed var(--fog-dark); border-radius: 4px; padding: 12px; margin-bottom: 12px; text-align: center; transition: all 0.2s; cursor: pointer;"
-         data-action="click->image-upload#clickDropzone">
-      <div style="font-size: 11px; color: var(--hills);">Drop images here or click Upload</div>
-    </div>
-
-    <style>
-      [data-image-upload-target="dropzone"].drag-over {
-        border-color: var(--bridge) !important;
-        background: rgba(176, 74, 50, 0.05);
-      }
-    </style>
-
-    <div data-image-upload-target="grid" style="display: flex; flex-wrap: wrap; gap: 12px;">
-      <% current_featured_id = @post.featured_content_media_id || @post.structured_content&.dig("featured_media_id") %>
-      <% all_media.each do |media| %>
-        <% is_featured = current_featured_id == media.id %>
-        <%= render "admin/posts/source_media", media: media, post: @post, is_featured: is_featured %>
+    <%# ════════════════════════════════════════════════════════════════════
+        TAB 2: AI Logs
+        Phase 1/2 prompts & responses, tool logs
+        ════════════════════════════════════════════════════════════════════ %>
+    <div class="tab-pane <%= 'active' if current_tab == 'ai-logs' %>">
+      <% if @post.content_bundle.present? %>
+        <%= render "admin/posts/generation_phases", post: @post %>
+      <% else %>
+        <div class="admin-card">
+          <div class="admin-card-body text-center admin-text-muted py-8">
+            No AI generation data available. This post was created manually.
+          </div>
+        </div>
       <% end %>
     </div>
-  </div>
 
-  <% if @post.content_bundle.present? %>
-    <%= render "admin/posts/generation_phases", post: @post %>
-  <% end %>
-
-  <%= render "admin/posts/permaslug_list", post: @post %>
-
-  <div class="card">
-    <%= render "form", post: @post %>
+    <%# ════════════════════════════════════════════════════════════════════
+        TAB 3: Content Debug
+        Bundle tree, all sources/media, ProcessingRuns
+        ════════════════════════════════════════════════════════════════════ %>
+    <div class="tab-pane <%= 'active' if current_tab == 'debug' %>">
+      <%= render "admin/posts/content_debug" %>
+    </div>
   </div>
 </div>

@@ -96,14 +96,17 @@ class PagesController < ApplicationController
     used_ids += @preview_posts.pluck(:id)
 
     # Right column: most recent (excluding hero + preview cards)
-    @latest_posts = base.except_ids(used_ids).newest_first.includes(:channels).limit(18)
+    @latest_posts = base.except_ids(used_ids).newest_first.includes(:channels).limit(30)
     used_ids += @latest_posts.pluck(:id)
 
     # Featured row below hero: 1 full-width headline + 2 side-by-side cards + all remaining
     remaining = base.except_ids(used_ids).newest_first.includes(:channels)
     @featured_headline = remaining.first
     @featured_pair = remaining.drop(1).take(2)
-    @center_extra = remaining.drop(3)
+    @center_extra = remaining.drop(3).take(8)
+
+    # Balance columns: trim right column to match left/center height
+    @latest_posts = balance_latest_column
 
     # Channel sub-nav: sorted by number of published posts
     @nav_channels = Channel.issues.active
@@ -111,5 +114,42 @@ class PagesController < ApplicationController
       .group(:id)
       .order("COUNT(posts.id) DESC")
       .limit(6)
+  end
+
+  # Estimate pixel heights to balance the 3-column desktop layout.
+  # The right column (220px wide) renders taller per item than the left (280px)
+  # because text wraps more on the narrow column.
+  def balance_latest_column
+    return @latest_posts if @latest_posts.size <= 2
+
+    # Left column: header + preview items (each ~72px: 64px image + 8px padding)
+    left_h = 24 + @preview_posts.size * 72
+
+    # Center column "above the fold" only (hero + featured row, NOT More Stories)
+    center_h = 0
+    center_h += 440 if @hero_post        # hero card
+    center_h += 15                         # gap
+    center_h += 90 if @featured_headline   # headline row
+    center_h += 200 if @featured_pair.any? # 2 featured cards
+
+    target = [ left_h, center_h ].max
+
+    # Right column heights (220px wide — text wraps more than left column):
+    #   Lead card: image(147) + headline(48) + TLDR(60) + spacing(24) ≈ 280px
+    #   Compact card: h-16(64) + mb-4(16) = 80px
+    #   Headline bullet: 2-3 lines on narrow col + space-y-3(12) ≈ 44px
+    height = 24 + 280  # header + lead card
+    count = 1
+
+    @latest_posts.drop(1).each_with_index do |_post, i|
+      pos_in_group = i % 6
+      item_h = pos_in_group == 0 ? 96 : 44  # compact card vs headline bullet
+      break if height + item_h > target
+      height += item_h
+      count += 1
+    end
+
+    # Minimum: 1 lead + 1 compact card + 5 bullets = 7 items
+    @latest_posts.take([ count, 7 ].max)
   end
 end

@@ -519,8 +519,6 @@ module ApplicationHelper
   def post_featured_image_url(post, variant: :card)
     if post.featured_content_media&.display_image_url.present?
       post.featured_content_media.display_image_url
-    elsif post.featured_image.attached?
-      post.featured_image_url(variant)
     end
   end
 end
