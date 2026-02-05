@@ -10,7 +10,7 @@
     <div class="relative aspect-video z-20">
       <iframe
         class="absolute inset-0 w-full h-full"
-        src="https://www.youtube.com/embed/<%= post.hero_youtube_video_id %>?autoplay=1&mute=1"
+        src="https://www.youtube.com/embed/<%= post.hero_youtube_video_id %>?autoplay=1&mute=1&loop=1&playlist=<%= post.hero_youtube_video_id %>"
         title="<%= post.title %>"
         frameborder="0"
         allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
@@ -20,7 +20,7 @@
     </div>
   <% elsif post.hero_video? %>
     <div class="relative z-20 overflow-hidden">
-      <video controls autoplay muted playsinline preload="metadata"
+      <video controls autoplay muted loop playsinline preload="metadata"
         class="w-full aspect-video object-cover"
         <% if post.hero_media.thumbnail&.public_url %>poster="<%= post.hero_media.thumbnail.public_url %>"<% end %>>
         <source src="<%= post.hero_media.public_url %>" type="video/mp4">
