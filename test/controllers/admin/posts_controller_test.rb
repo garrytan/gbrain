@@ -99,6 +99,17 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
   end
 
+  # View rendering smoke test - ensures all partials render without errors
+  test "edit renders content debug partial with bundle" do
+    post_with_bundle = create_post_with_bundle("Content Debug Test")
+
+    get edit_admin_post_path(post_with_bundle)
+
+    assert_response :success
+    # The partial should render without error (tests _copyable_textarea.html.erb)
+    assert_match "Content Debug Test", response.body
+  end
+
   test "update changes post content" do
     patch admin_post_path(@new_post), params: {
       post: { title: "Updated Title" }
