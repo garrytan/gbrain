@@ -1,4 +1,4 @@
-<div class="admin-panel min-h-screen p-6">
+<div class="admin-panel min-h-screen p-4 md:p-6">
   <h1 class="text-xl font-semibold mb-4">Edit Post</h1>
   <%= render "admin/posts/admin_bar", post: @post, context: :edit %>
 
@@ -43,9 +43,19 @@
         </div>
       <% end %>
 
-      <div style="display: grid; grid-template-columns: 3fr 1fr; gap: 20px; align-items: start;">
-        <%# ═══ LEFT COLUMN: Media Gallery → Form ═══ %>
-        <div style="display: flex; flex-direction: column; gap: 16px;">
+      <style>
+        .edit-layout { display: flex; flex-direction: column; gap: 20px; }
+        .edit-layout .edit-left { order: 2; display: flex; flex-direction: column; gap: 16px; }
+        .edit-layout .edit-right { order: 1; display: flex; flex-direction: column; gap: 16px; }
+        @media (min-width: 768px) {
+          .edit-layout { display: grid; grid-template-columns: 3fr 1fr; align-items: start; }
+          .edit-layout .edit-left { order: 1; }
+          .edit-layout .edit-right { order: 2; position: sticky; top: 20px; }
+        }
+      </style>
+      <div class="edit-layout">
+        <%# ═══ LEFT COLUMN: Media Gallery → Form (appears second on mobile) ═══ %>
+        <div class="edit-left">
           <%# Media Gallery %>
           <% all_media = @post.content_bundle.present? ? ContentBundleFormatter.new(@post.content_bundle).all_bundle_media : [] %>
           <div class="admin-card"
@@ -93,8 +103,8 @@
           </div>
         </div>
 
-        <%# ═══ RIGHT COLUMN: Sticky sidebar ═══ %>
-        <div style="position: sticky; top: 20px; display: flex; flex-direction: column; gap: 16px;">
+        <%# ═══ RIGHT COLUMN: Sticky sidebar (appears first on mobile) ═══ %>
+        <div class="edit-right">
           <div class="admin-card" style="padding: 16px;">
             <div class="font-medium mb-3" style="font-size: 13px;">Featured Image</div>
             <div style="margin-bottom: 12px;">

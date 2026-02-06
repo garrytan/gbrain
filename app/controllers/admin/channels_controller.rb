@@ -1,6 +1,6 @@
 module Admin
   class ChannelsController < Admin::BaseController
-    before_action :set_channel, only: [:show, :edit, :update, :destroy, :regenerate_summary]
+    before_action :set_channel, only: [:show, :edit, :update, :regenerate_summary]
 
     def index
       @channels = Channel.real

@@ -1,122 +1,6 @@
-<style>
-  @import url('https://fonts.googleapis.com/css2?family=Fraunces:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600&display=swap');
-
-  .admin-panel {
-    --bridge: #B04A32;
-    --bridge-dark: #8A3A28;
-    --fog: #E2DFDA;
-    --fog-dark: #C9C5C0;
-    --water: #9E9A94;
-    --earth-dark: #2F2C27;
-    --earth-mid: #4A4840;
-    --hills: #7A7570;
-    background: var(--fog);
-    font-family: 'Source Sans 3', -apple-system, sans-serif;
-    font-size: 13px;
-    line-height: 1.5;
-    color: var(--earth-mid);
-  }
-  .admin-panel h1, .admin-panel h2, .admin-panel h3 {
-    font-family: 'Fraunces', Georgia, serif;
-    color: var(--earth-dark);
-  }
-  .admin-panel .card {
-    background: white;
-    border: 1px solid var(--fog-dark);
-    border-radius: 6px;
-    overflow: hidden;
-  }
-  .admin-panel .stat-card {
-    background: white;
-    border: 1px solid var(--fog-dark);
-    border-radius: 6px;
-    padding: 12px;
-  }
-  .admin-panel .text-primary { color: var(--earth-dark); }
-  .admin-panel .text-muted { color: var(--hills); }
-  .admin-panel .text-light { color: var(--water); }
-  .admin-panel .btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    padding: 6px 12px;
-    font-size: 12px;
-    font-weight: 500;
-    border-radius: 4px;
-    border: 1px solid transparent;
-    cursor: pointer;
-    transition: all 0.15s;
-  }
-  .admin-panel .btn-primary { background: var(--bridge); color: white; border-color: var(--bridge); }
-  .admin-panel .btn-primary:hover { background: var(--bridge-dark); border-color: var(--bridge-dark); }
-  .admin-panel .btn-tab { background: transparent; color: var(--hills); border-bottom: 2px solid transparent; border-radius: 0; padding: 8px 4px; }
-  .admin-panel .btn-tab:hover { color: var(--earth-mid); }
-  .admin-panel .btn-tab-active { color: var(--bridge); border-bottom-color: var(--bridge); }
-  .admin-panel .badge {
-    display: inline-block;
-    padding: 3px 8px;
-    font-size: 11px;
-    font-weight: 500;
-    border-radius: 3px;
-  }
-  .admin-panel .badge-success { background: #E8F5E9; color: #2E7D32; }
-  .admin-panel .badge-warning { background: #FFF3E0; color: #E65100; }
-  .admin-panel .badge-blue { background: #E3F2FD; color: #1565C0; }
-  .admin-panel .badge-sky { background: #E0F7FA; color: #00838F; }
-  .admin-panel .badge-orange { background: #FFF3E0; color: #E65100; }
-  .admin-panel .badge-green { background: #E8F5E9; color: #2E7D32; }
-  .admin-panel .badge-purple { background: #F3E5F5; color: #7B1FA2; }
-  .admin-panel .badge-neutral { background: var(--fog); color: var(--earth-mid); }
-  .admin-panel .stat-value {
-    font-size: 20px;
-    font-weight: 600;
-    color: var(--earth-dark);
-    font-family: 'Fraunces', Georgia, serif;
-  }
-  .admin-panel .stat-value-green { color: #2E7D32; }
-  .admin-panel .stat-value-yellow { color: #E65100; }
-  .admin-panel table { width: 100%; border-collapse: collapse; }
-  .admin-panel th {
-    padding: 8px 12px;
-    text-align: left;
-    font-size: 11px;
-    font-weight: 500;
-    color: var(--hills);
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
-    background: var(--fog);
-    border-bottom: 1px solid var(--fog-dark);
-  }
-  .admin-panel td {
-    padding: 10px 12px;
-    border-bottom: 1px solid var(--fog);
-  }
-  .admin-panel tr:last-child td { border-bottom: none; }
-  .admin-panel tr:hover { background: rgba(0,0,0,0.01); }
-  .admin-panel a.link { color: var(--bridge); }
-  .admin-panel a.link:hover { color: var(--bridge-dark); }
-  .admin-panel a.link-danger { color: #C62828; }
-  .admin-panel a.link-danger:hover { color: #B71C1C; }
-  .admin-panel .pagination {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    margin-top: 16px;
-  }
-  .admin-panel .pagination a {
-    padding: 6px 12px;
-    font-size: 12px;
-    background: white;
-    border: 1px solid var(--fog-dark);
-    border-radius: 4px;
-    color: var(--earth-mid);
-  }
-  .admin-panel .pagination a:hover { background: var(--fog); }
-</style>
-
-<div class="admin-panel min-h-screen p-6">
+<div class="admin-panel min-h-screen p-4 md:p-6">
   <%# Header %>
-  <div class="flex justify-between items-center mb-4">
+  <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
     <h1 class="text-xl font-semibold">Content Sources</h1>
     <%= button_to "Sync Blog Posts", sync_blog_posts_admin_content_sources_path, method: :post, class: "btn btn-primary" %>
   </div>
@@ -142,7 +26,7 @@
   </div>
 
   <%# Type filter tabs %>
-  <div class="mb-4 flex gap-4" style="border-bottom: 1px solid var(--fog-dark);">
+  <div class="mb-4 flex flex-wrap gap-4" style="border-bottom: 1px solid var(--fog-dark);">
     <%= link_to "All", admin_content_sources_path, class: "btn btn-tab #{@source_type.blank? ? 'btn-tab-active' : ''}" %>
     <% @stats[:by_type].each do |type, count| %>
       <% next if type.blank? %>

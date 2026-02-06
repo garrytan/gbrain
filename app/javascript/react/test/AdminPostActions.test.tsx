@@ -24,79 +24,52 @@ describe('AdminPostActions', () => {
     vi.mocked(fetch).mockReset();
   });
 
+  // Helper: render AdminPostTable in a plain div (not table/tbody)
+  // since it now renders both desktop table and mobile cards
+  async function renderTable(posts: any[], context: string = 'published') {
+    const { AdminPostTable } = await import('../AdminPostActions');
+    return render(
+      <AdminPostTable
+        initialPosts={posts}
+        context={context as any}
+        csrfToken={mockCsrfToken}
+      />
+    );
+  }
+
   describe('Action buttons', () => {
     it('shows Hide and Archive buttons for published posts', async () => {
-      // Import the component dynamically to avoid module caching issues
-      const { AdminPostTable } = await import('../AdminPostActions');
+      await renderTable([mockPost], 'published');
 
-      render(
-        <table>
-          <tbody>
-            <AdminPostTable
-              initialPosts={[mockPost]}
-              context="published"
-              csrfToken={mockCsrfToken}
-            />
-          </tbody>
-        </table>
-      );
-
-      // Wait for render - the table renders rows directly
       await waitFor(() => {
-        expect(screen.getByText('Hide')).toBeInTheDocument();
-        expect(screen.getByText('Archive')).toBeInTheDocument();
+        expect(screen.getAllByText('Hide').length).toBeGreaterThanOrEqual(1);
+        expect(screen.getAllByText('Archive').length).toBeGreaterThanOrEqual(1);
       });
     });
 
     it('shows Unhide and Archive buttons for hidden posts', async () => {
       const hiddenPost = { ...mockPost, status: 'hidden' as const };
-      const { AdminPostTable } = await import('../AdminPostActions');
-
-      render(
-        <table>
-          <tbody>
-            <AdminPostTable
-              initialPosts={[hiddenPost]}
-              context="published"
-              csrfToken={mockCsrfToken}
-            />
-          </tbody>
-        </table>
-      );
+      await renderTable([hiddenPost], 'published');
 
       await waitFor(() => {
-        expect(screen.getByText('Unhide')).toBeInTheDocument();
-        expect(screen.getByText('Archive')).toBeInTheDocument();
+        expect(screen.getAllByText('Unhide').length).toBeGreaterThanOrEqual(1);
+        expect(screen.getAllByText('Archive').length).toBeGreaterThanOrEqual(1);
       });
     });
 
     it('shows Approve and Reject buttons for draft posts', async () => {
       const draftPost = { ...mockPost, status: 'draft' as const };
-      const { AdminPostTable } = await import('../AdminPostActions');
-
-      render(
-        <table>
-          <tbody>
-            <AdminPostTable
-              initialPosts={[draftPost]}
-              context="pending"
-              csrfToken={mockCsrfToken}
-            />
-          </tbody>
-        </table>
-      );
+      await renderTable([draftPost], 'pending');
 
       await waitFor(() => {
-        expect(screen.getByText('Approve')).toBeInTheDocument();
-        expect(screen.getByText('Reject')).toBeInTheDocument();
+        expect(screen.getAllByText('Approve').length).toBeGreaterThanOrEqual(1);
+        expect(screen.getAllByText('Reject').length).toBeGreaterThanOrEqual(1);
       });
     });
   });
 
   describe('API interactions', () => {
     it('calls hide API and updates post status', async () => {
-      const { AdminPostTable } = await import('../AdminPostActions');
-
       vi.mocked(fetch).mockResolvedValueOnce({
         ok: true,
         json: async () => ({
@@ -104,20 +77,11 @@ describe('AdminPostActions', () => {
         }),
       } as Response);
 
-      render(
-        <table>
-          <tbody>
-            <AdminPostTable
-              initialPosts={[mockPost]}
-              context="published"
-              csrfToken={mockCsrfToken}
-            />
-          </tbody>
-        </table>
-      );
+      await renderTable([mockPost], 'published');
 
-      const hideButton = await screen.findByText('Hide');
-      fireEvent.click(hideButton);
+      // Click the first Hide button (desktop row)
+      const hideButtons = await screen.findAllByText('Hide');
+      fireEvent.click(hideButtons[0]);
 
       await waitFor(() => {
         expect(fetch).toHaveBeenCalledWith(
@@ -133,13 +97,11 @@ describe('AdminPostActions', () => {
 
       // After successful hide, should show Unhide button
       await waitFor(() => {
-        expect(screen.getByText('Unhide')).toBeInTheDocument();
+        expect(screen.getAllByText('Unhide').length).toBeGreaterThanOrEqual(1);
       });
     });
 
     it('shows loading state during API call', async () => {
-      const { AdminPostTable } = await import('../AdminPostActions');
-
       // Create a promise that we can resolve manually
       let resolvePromise: (value: Response) => void;
       const pendingPromise = new Promise<Response>((resolve) => {
@@ -148,24 +110,14 @@ describe('AdminPostActions', () => {
 
       vi.mocked(fetch).mockReturnValueOnce(pendingPromise);
 
-      render(
-        <table>
-          <tbody>
-            <AdminPostTable
-              initialPosts={[mockPost]}
-              context="published"
-              csrfToken={mockCsrfToken}
-            />
-          </tbody>
-        </table>
-      );
+      await renderTable([mockPost], 'published');
 
-      const hideButton = await screen.findByText('Hide');
-      fireEvent.click(hideButton);
+      const hideButtons = await screen.findAllByText('Hide');
+      fireEvent.click(hideButtons[0]);
 
       // Should show loading state
       await waitFor(() => {
-        expect(screen.getByText('Hiding...')).toBeInTheDocument();
+        expect(screen.getAllByText('Hiding...').length).toBeGreaterThanOrEqual(1);
       });
 
       // Resolve the promise
@@ -176,13 +128,11 @@ describe('AdminPostActions', () => {
 
       // Should go back to showing Unhide
       await waitFor(() => {
-        expect(screen.getByText('Unhide')).toBeInTheDocument();
+        expect(screen.getAllByText('Unhide').length).toBeGreaterThanOrEqual(1);
       });
     });
 
     it('removes post from list when archived', async () => {
-      const { AdminPostTable } = await import('../AdminPostActions');
-
       vi.mocked(fetch).mockResolvedValueOnce({
         ok: true,
         json: async () => ({ removed: true }),
@@ -190,25 +140,15 @@ describe('AdminPostActions', () => {
 
       vi.mocked(confirm).mockReturnValueOnce(true);
 
-      render(
-        <table>
-          <tbody>
-            <AdminPostTable
-              initialPosts={[mockPost]}
-              context="published"
-              csrfToken={mockCsrfToken}
-            />
-          </tbody>
-        </table>
-      );
+      await renderTable([mockPost], 'published');
 
-      const archiveButton = await screen.findByText('Archive');
-      fireEvent.click(archiveButton);
+      const archiveButtons = await screen.findAllByText('Archive');
+      fireEvent.click(archiveButtons[0]);
 
-      // Post should be removed from the list
+      // Post should be removed from the list (1.5s success message + 0.3s fade)
       await waitFor(() => {
         expect(screen.queryByText(mockPost.title)).not.toBeInTheDocument();
-      });
+      }, { timeout: 3000 });
     });
 
     it('shows Reingest button for failed posts and updates correctly', async () => {
@@ -217,7 +157,6 @@ describe('AdminPostActions', () => {
         status: 'draft' as const,
         generation_status: 'failed' as const,
       };
-      const { AdminPostTable } = await import('../AdminPostActions');
 
       // Mock the reingest API response - must include all fields React component needs
       vi.mocked(fetch).mockResolvedValueOnce({
@@ -226,7 +165,6 @@ describe('AdminPostActions', () => {
           post: {
             ...failedPost,
             generation_status: 'reingesting',
-            // These fields must be present to avoid crash
             tldr: failedPost.tldr,
             published_at: failedPost.published_at,
             channels: failedPost.channels,
@@ -238,23 +176,13 @@ describe('AdminPostActions', () => {
 
       vi.mocked(confirm).mockReturnValueOnce(true);
 
-      render(
-        <table>
-          <tbody>
-            <AdminPostTable
-              initialPosts={[failedPost]}
-              context="all"
-              csrfToken={mockCsrfToken}
-            />
-          </tbody>
-        </table>
-      );
+      await renderTable([failedPost], 'all');
 
       // Should show Reingest button for failed posts
-      const reingestButton = await screen.findByText('Reingest');
-      expect(reingestButton).toBeInTheDocument();
+      const reingestButtons = await screen.findAllByText('Reingest');
+      expect(reingestButtons.length).toBeGreaterThanOrEqual(1);
 
-      fireEvent.click(reingestButton);
+      fireEvent.click(reingestButtons[0]);
 
       // Should call the reingest API with POST method
       await waitFor(() => {
@@ -272,21 +200,18 @@ describe('AdminPostActions', () => {
       // After successful reingest, should show reingesting status and NOT crash
       await waitFor(() => {
         // The post should still be visible (not removed from list)
-        expect(screen.getByText(failedPost.title)).toBeInTheDocument();
+        expect(screen.getAllByText(failedPost.title).length).toBeGreaterThanOrEqual(1);
         // Should show the reingesting status
-        expect(screen.getByText('🔄 Reingesting...')).toBeInTheDocument();
+        expect(screen.getAllByText('🔄 Reingesting...').length).toBeGreaterThanOrEqual(1);
       });
     });
 
     it('handles reingest response missing fields gracefully', async () => {
-      // This test verifies the bug fix: if API returns incomplete data,
-      // component should not crash
       const failedPost = {
         ...mockPost,
         status: 'draft' as const,
         generation_status: 'failed' as const,
       };
-      const { AdminPostTable } = await import('../AdminPostActions');
 
       // API response with all required fields (the fix ensures server sends these)
       vi.mocked(fetch).mockResolvedValueOnce({
@@ -308,24 +233,14 @@ describe('AdminPostActions', () => {
 
       vi.mocked(confirm).mockReturnValueOnce(true);
 
-      render(
-        <table>
-          <tbody>
-            <AdminPostTable
-              initialPosts={[failedPost]}
-              context="all"
-              csrfToken={mockCsrfToken}
-            />
-          </tbody>
-        </table>
-      );
+      await renderTable([failedPost], 'all');
 
-      const reingestButton = await screen.findByText('Reingest');
-      fireEvent.click(reingestButton);
+      const reingestButtons = await screen.findAllByText('Reingest');
+      fireEvent.click(reingestButtons[0]);
 
       // Should update with new channel data without crashing
       await waitFor(() => {
-        expect(screen.getByText('Housing')).toBeInTheDocument();
+        expect(screen.getAllByText('Housing').length).toBeGreaterThanOrEqual(1);
       });
     });
   });

@@ -1,26 +1,3 @@
-<style>
-  @import url('https://fonts.googleapis.com/css2?family=Fraunces:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600&display=swap');
-  .admin-panel {
-    --bridge: #B04A32; --bridge-dark: #8A3A28; --fog: #E2DFDA; --fog-dark: #C9C5C0;
-    --water: #9E9A94; --earth-dark: #2F2C27; --earth-mid: #4A4840; --hills: #7A7570;
-    background: var(--fog);
-    font-family: 'Source Sans 3', -apple-system, sans-serif;
-    font-size: 13px; line-height: 1.5; color: var(--earth-mid);
-  }
-  .admin-panel h1, .admin-panel h2, .admin-panel h3 { font-family: 'Fraunces', Georgia, serif; color: var(--earth-dark); }
-  .admin-panel .card { background: white; border: 1px solid var(--fog-dark); border-radius: 6px; overflow: hidden; }
-  .admin-panel .btn { display: inline-flex; align-items: center; padding: 6px 14px; font-size: 12px; font-weight: 500; border-radius: 4px; border: 1px solid transparent; cursor: pointer; }
-  .admin-panel .btn-success { background: #2E7D32; color: white; }
-  .admin-panel .btn-success:hover { background: #1B5E20; }
-  .admin-panel .btn-danger { background: #C62828; color: white; }
-  .admin-panel .btn-danger:hover { background: #B71C1C; }
-  .admin-panel .btn-gold { background: #F59E0B; color: white; }
-  .admin-panel .btn-gold:hover { background: #D97706; }
-  .admin-panel .btn-secondary { background: var(--fog); color: var(--earth-mid); border-color: var(--fog-dark); }
-  .admin-panel a.link { color: var(--bridge); }
-  .admin-panel .text-muted { color: var(--hills); }
-</style>
-
 <div class="admin-panel min-h-screen p-4 md:p-6">
   <div class="mb-4">
     <%= link_to "&larr; Back to Applications".html_safe, admin_memberships_path, class: "link text-sm" %>
@@ -73,27 +50,27 @@
     <h2 class="text-lg font-semibold mb-4">Application</h2>
 
     <div class="mb-5">
-      <h3 class="text-xs font-medium text-muted uppercase mb-1">Location</h3>
+      <h3 class="text-sm font-semibold mb-1">Location</h3>
       <p><%= @membership.location %></p>
     </div>
 
     <div class="mb-5">
-      <h3 class="text-xs font-medium text-muted uppercase mb-1">Civic Issues</h3>
+      <h3 class="text-sm font-semibold mb-1">Civic Issues</h3>
       <p style="white-space: pre-wrap;"><%= @membership.civic_issues %></p>
     </div>
 
     <div class="mb-5">
-      <h3 class="text-xs font-medium text-muted uppercase mb-1">Civic Engagement</h3>
+      <h3 class="text-sm font-semibold mb-1">Civic Engagement</h3>
       <p style="white-space: pre-wrap;"><%= @membership.civic_engagement %></p>
     </div>
 
     <div class="mb-5">
-      <h3 class="text-xs font-medium text-muted uppercase mb-1">Why Join Garry's List</h3>
+      <h3 class="text-sm font-semibold mb-1">Why Join Garry's List</h3>
       <p style="white-space: pre-wrap;"><%= @membership.why_join %></p>
     </div>
 
     <div>
-      <h3 class="text-xs font-medium text-muted uppercase mb-1">Referral Source</h3>
+      <h3 class="text-sm font-semibold mb-1">Referral Source</h3>
       <p><%= @membership.referral_source.presence || "Not provided" %></p>
     </div>
   </div>

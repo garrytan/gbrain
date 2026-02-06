@@ -4,6 +4,50 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.15.0.1] - 2026-02-06
+
+### Changed
+- **Admin CSS consolidation** - Moved ~50 duplicate `<style>` blocks from individual views into single shared stylesheet in admin layout (-3300 lines)
+- **Admin tables** - Global top-align and left-align for all table cells
+- **Mobile post cards** - Dual layout: desktop table + mobile card view with stats (7d views, total views, avg time), action buttons, and status badges
+- **Post data consistency** - All post status views (published, pending, rejected, archived) now pass full field set including stats, generation_status, and pin/unpin URLs
+- **Card padding** - Explicit `p-4` on all admin content cards after consolidating shared `.card` class
+- **Membership show** - Label fonts changed from all-caps serif to bold body font
+- **Email subscribers** - Full source URLs displayed instead of truncated
+- **iOS viewport** - Fixed horizontal overflow caused by `min-width: 600px` on React components
+
+## [0.15.0.0] - 2026-02-06
+
+### Added
+- **Membership application system** - Multi-step TurboTax-style application form (location, civic issues, civic engagement, why join, referral)
+  - `Membership` model with state machine: draft → applied → approved → active (also: rejected, expired, lifetime)
+  - Server-side draft persistence with debounced PATCH (1s) + localStorage fallback
+  - Haiku-powered quality gate with inline step evaluation
+  - Google Maps Places Autocomplete for location
+  - Stimulus controller for step navigation and progress persistence
+- **Stripe checkout** - $500/year membership payment after admin approval
+  - `StripePayment` model, `StripeWebhooksController` for payment confirmation
+  - Checkout flow in `MembershipsController#checkout`
+- **Admin membership management** - Full admin panel for reviewing applications
+  - Index with Applied/Approved/Active/Rejected tabs, pagination
+  - Show page with full application details
+  - Approve, reject, and grant lifetime actions
+  - Sidebar nav item with pending applications badge
+- **MembershipApplicationEvaluator** - AI quality gate service for application responses
+
+### Changed
+- **User model** - `verified?` now delegates to `membership&.active?`, `pending_review?` to `membership&.applied?`
+  - Removed `verification_status` column entirely
+  - Scopes (`.verified`, `.pending_review`) now join through memberships table
+- **Admin views** - All status badges now membership-based (Active/Applied/Approved/Draft/None)
+- **Admin sidebar** - Fixed flexbox layout (no more absolute footer overlap), tighter 6px nav-item padding
+
+### Removed
+- `DonationReceipt` model, controller, views, and routes (can recreate later)
+- `verification_status` column from users table
+- Verify/unverify admin actions on users
+- Receipt upload from membership page
+
 ## [0.14.2.23] - 2026-02-06
 
 ### Added
@@ -64,38 +108,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - All test mocks now use `https://garryslist.org/posts/#{slug}` format
 - **Rake task crash**: `Integer#to_s(:delimited)` is not valid Ruby
   - Replaced with `ActiveSupport::NumberHelper.number_to_delimited`
-
-## [0.15.0.0] - 2026-02-06
-
-### Added
-- **Membership application system** - Multi-step TurboTax-style application form (location, civic issues, civic engagement, why join, referral)
-  - `Membership` model with state machine: draft → applied → approved → active (also: rejected, expired, lifetime)
-  - Server-side draft persistence with debounced PATCH (1s) + localStorage fallback
-  - Haiku-powered quality gate with inline step evaluation
-  - Google Maps Places Autocomplete for location
-  - Stimulus controller for step navigation and progress persistence
-- **Stripe checkout** - $500/year membership payment after admin approval
-  - `StripePayment` model, `StripeWebhooksController` for payment confirmation
-  - Checkout flow in `MembershipsController#checkout`
-- **Admin membership management** - Full admin panel for reviewing applications
-  - Index with Applied/Approved/Active/Rejected tabs, pagination
-  - Show page with full application details
-  - Approve, reject, and grant lifetime actions
-  - Sidebar nav item with pending applications badge
-- **MembershipApplicationEvaluator** - AI quality gate service for application responses
-
-### Changed
-- **User model** - `verified?` now delegates to `membership&.active?`, `pending_review?` to `membership&.applied?`
-  - Removed `verification_status` column entirely
-  - Scopes (`.verified`, `.pending_review`) now join through memberships table
-- **Admin views** - All status badges now membership-based (Active/Applied/Approved/Draft/None)
-- **Admin sidebar** - Fixed flexbox layout (no more absolute footer overlap), tighter 6px nav-item padding
-
-### Removed
-- `DonationReceipt` model, controller, views, and routes (can recreate later)
-- `verification_status` column from users table
-- Verify/unverify admin actions on users
-- Receipt upload from membership page
 
 ---
 

@@ -1,81 +1,21 @@
-<style>
-  @import url('https://fonts.googleapis.com/css2?family=Fraunces:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600&display=swap');
-
-  .admin-panel {
-    --bridge: #B04A32;
-    --bridge-dark: #8A3A28;
-    --fog: #E2DFDA;
-    --fog-dark: #C9C5C0;
-    --water: #9E9A94;
-    --earth-dark: #2F2C27;
-    --earth-mid: #4A4840;
-    --hills: #7A7570;
-    background: var(--fog);
-    font-family: 'Source Sans 3', -apple-system, sans-serif;
-    font-size: 13px;
-    line-height: 1.5;
-    color: var(--earth-mid);
-  }
-  .admin-panel h1, .admin-panel h2, .admin-panel h3 {
-    font-family: 'Fraunces', Georgia, serif;
-    color: var(--earth-dark);
-  }
-  .admin-panel .card {
-    background: white;
-    border: 1px solid var(--fog-dark);
-    border-radius: 6px;
-    padding: 16px;
-  }
-  .admin-panel .text-primary { color: var(--earth-dark); }
-  .admin-panel .text-muted { color: var(--hills); }
-  .admin-panel .text-light { color: var(--water); }
-  .admin-panel .badge {
-    display: inline-block;
-    padding: 3px 8px;
-    font-size: 11px;
-    font-weight: 500;
-    border-radius: 3px;
-  }
-  .admin-panel .badge-success { background: #E8F5E9; color: #2E7D32; }
-  .admin-panel .badge-warning { background: #FFF3E0; color: #E65100; }
-  .admin-panel .badge-neutral { background: var(--fog); color: var(--earth-mid); }
-  .admin-panel .stat-value {
-    font-size: 28px;
-    font-weight: 600;
-    color: var(--earth-dark);
-    font-family: 'Fraunces', Georgia, serif;
-  }
-  .admin-panel .stat-value-green { color: #2E7D32; }
-  .admin-panel .stat-value-yellow { color: #E65100; }
-  .admin-panel .stat-value-blue { color: #1565C0; }
-  .admin-panel .admin-list-row {
-    padding: 10px 0;
-  }
-  .admin-panel .admin-list-row + .admin-list-row {
-    border-top: 1px solid var(--fog);
-  }
-  .admin-panel a.link { color: var(--bridge); }
-  .admin-panel a.link:hover { color: var(--bridge-dark); }
-</style>
-
 <div class="admin-panel min-h-screen p-4 md:p-6">
   <h1 class="text-xl font-semibold mb-4">Dashboard</h1>
 
   <%# Stats Cards %>
   <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-6">
-    <div class="card">
+    <div class="stat-card">
       <div class="text-muted text-xs mb-1">Total Users</div>
       <div class="stat-value"><%= @total_users %></div>
     </div>
-    <div class="card">
+    <div class="stat-card">
       <div class="text-muted text-xs mb-1">Active Members</div>
       <div class="stat-value stat-value-green"><%= @active_members %></div>
     </div>
-    <div class="card">
+    <div class="stat-card">
       <div class="text-muted text-xs mb-1">Pending Applications</div>
       <div class="stat-value stat-value-yellow"><%= @pending_applications %></div>
     </div>
-    <div class="card">
+    <div class="stat-card">
       <div class="text-muted text-xs mb-1">Published Posts</div>
       <div class="stat-value stat-value-blue"><%= @published_posts %></div>
     </div>
@@ -83,7 +23,7 @@
 
   <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
     <%# Recent Users %>
-    <div class="card">
+    <div class="card p-4">
       <div class="flex justify-between items-center mb-3">
         <h2 class="text-sm font-semibold">Recent Users</h2>
       </div>
