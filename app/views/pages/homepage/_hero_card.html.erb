@@ -3,7 +3,7 @@
   .hero-headline { font-size: 20px; }
   @media (min-width: 1024px) { .hero-headline { font-size: 28px; } }
 </style>
-<article class="hero-card relative bg-white rounded-xl border border-fog-dark overflow-hidden group">
+<article class="hero-card relative bg-white lg:rounded-xl lg:border lg:border-fog-dark overflow-hidden group -mx-4 sm:-mx-6 lg:mx-0">
   <%= render "pages/homepage/admin_pin_button", post: post %>
   <%# Featured Media: YouTube / MP4 video / Image %>
   <% if post.hero_youtube? %>

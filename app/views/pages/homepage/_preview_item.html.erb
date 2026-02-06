@@ -1,7 +1,7 @@
 <%# Preview Item: Non-card layout with image, category, headline - separated by border %>
 <article class="preview-item group relative py-2 first-of-type:pt-0 border-b border-fog-dark last:border-b-0">
   <%= render "pages/homepage/admin_pin_button", post: post %>
-  <div class="flex gap-2">
+  <div class="flex gap-2 items-start">
     <%# Thumbnail on left %>
     <% image_url = post_featured_image_url(post, variant: :thumb) %>
     <% if image_url %>
@@ -18,13 +18,13 @@
     <div class="flex-1 min-w-0">
       <%# Category %>
       <% if post.channels.any? %>
-        <div class="mb-0.5 relative z-20" style="line-height: 1.05;">
-          <%= post_category_link(post, class_name: "text-[10px] font-medium text-bridge hover:text-bridge-dark") %>
+        <div class="mb-0.5 relative z-20 -mt-0.5">
+          <%= post_category_link(post, class_name: "text-[10px] font-medium text-bridge hover:text-bridge-dark leading-none") %>
         </div>
       <% end %>
 
       <%# Headline — overlay link makes entire item clickable %>
-      <h3 class="font-display text-sm font-normal text-earth-dark leading-tight line-clamp-2 group-hover:text-earth transition-colors">
+      <h3 class="font-display text-sm font-normal text-earth-dark leading-tight group-hover:text-earth transition-colors">
         <%= link_to post.title, post_path(post), class: "after:absolute after:inset-0 after:z-10", data: { turbo_frame: "_top" } %>
       </h3>
     </div>

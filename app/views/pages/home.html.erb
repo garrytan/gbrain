@@ -37,7 +37,7 @@
   <% end %>
 
   <%# Main Content Grid %>
-  <div class="max-w-7xl mx-auto px-4 sm:px-6 py-4 lg:py-5">
+  <div class="max-w-7xl mx-auto px-4 sm:px-6 pt-0 pb-4 lg:py-5">
     <% if @hero_post.nil? && @preview_posts.empty? && @latest_posts.empty? %>
       <%# Empty State %>
       <div class="text-center py-16">
@@ -95,11 +95,16 @@
 
         <%# 5. More Stories %>
         <% if @center_extra.any? %>
-          <div>
-            <h3 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-1">More Stories</h3>
-            <% @center_extra.each do |post| %>
-              <%= render "pages/homepage/featured_headline", post: post %>
-            <% end %>
+          <div class="border-t-[3px] border-hills/30 pt-2">
+            <h3 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4">More Stories</h3>
+            <div class="space-y-0">
+              <% @center_extra.each_with_index do |post, i| %>
+                <%= render "pages/homepage/featured_headline", post: post %>
+                <% if i < @center_extra.size - 1 %>
+                  <hr class="border-fog-dark">
+                <% end %>
+              <% end %>
+            </div>
           </div>
         <% end %>
       </div>
@@ -131,7 +136,7 @@
               <% end %>
 
               <% if @featured_pair.any? %>
-                <div class="grid grid-cols-2 gap-6">
+                <div class="grid grid-cols-2 gap-6 mt-4">
                   <% @featured_pair.each do |post| %>
                     <%= render "pages/homepage/featured_card", post: post %>
                   <% end %>
@@ -140,10 +145,17 @@
 
               <%# Extra featured headlines to balance column height %>
               <% if @center_extra.any? %>
-                <h3 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mt-6 mb-1">More Stories</h3>
-                <% @center_extra.each do |post| %>
-                  <%= render "pages/homepage/featured_headline", post: post %>
-                <% end %>
+                <div class="border-t-[3px] border-hills/30 mt-6 pt-2">
+                  <h3 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4">More Stories</h3>
+                  <div class="space-y-0">
+                    <% @center_extra.each_with_index do |post, i| %>
+                      <%= render "pages/homepage/featured_headline", post: post %>
+                      <% if i < @center_extra.size - 1 %>
+                        <hr class="border-fog-dark">
+                      <% end %>
+                    <% end %>
+                  </div>
+                </div>
               <% end %>
             </div>
           <% end %>

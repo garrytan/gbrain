@@ -14,14 +14,14 @@
   <% end %>
 
   <%# Headline — overlay link makes entire card clickable %>
-  <h3 class="font-display text-base font-normal text-earth-dark leading-snug mb-1 group-hover:text-earth transition-colors">
+  <h3 class="font-display text-xl font-normal text-earth-dark leading-snug mb-2 group-hover:text-earth transition-colors">
     <%= link_to post.title, post_path(post), class: "after:absolute after:inset-0 after:z-10", data: { turbo_frame: "_top" } %>
   </h3>
 
   <%# Subtitle %>
   <% if post.subtitle.present? %>
-    <p class="text-xs text-hills leading-snug line-clamp-2"><%= post.subtitle %></p>
+    <p class="text-sm text-hills leading-snug line-clamp-3"><%= post.subtitle %></p>
   <% elsif post.tldr.present? %>
-    <p class="text-xs text-hills leading-snug line-clamp-2"><%= post.tldr %></p>
+    <p class="text-sm text-hills leading-snug line-clamp-3"><%= post.tldr %></p>
   <% end %>
 </article>
