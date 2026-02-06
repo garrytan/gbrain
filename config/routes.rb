@@ -99,6 +99,7 @@ Rails.application.routes.draw do
         patch :unhide
         patch :pin
         patch :unpin
+        get :pinned_positions
         post :regenerate
         post :reingest
         get :generation_status

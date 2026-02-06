@@ -48,30 +48,42 @@
     <% else %>
       <%# Mobile: Stack layout %>
       <div class="lg:hidden space-y-6">
-        <%# Hero first on mobile %>
+        <%# 1. Hero %>
         <% if @hero_post %>
           <%= render "pages/homepage/hero_card", post: @hero_post %>
         <% end %>
 
-        <%# Featured Row on mobile %>
-        <% if @featured_headline || @featured_pair.any? %>
-          <div class="space-y-4">
-            <% if @featured_headline %>
-              <%= render "pages/homepage/featured_headline", post: @featured_headline %>
-            <% end %>
-            <% @featured_pair.each do |post| %>
-              <%= render "pages/homepage/featured_card", post: post %>
-            <% end %>
-            <% if @center_extra.any? %>
-              <h3 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mt-6 mb-1">More Stories</h3>
-              <% @center_extra.each do |post| %>
-                <%= render "pages/homepage/featured_headline", post: post %>
+        <%# 2. Featured posts 2-5 (all as headlines on mobile) %>
+        <% if @featured_headlines.any? || @featured_pair.any? %>
+          <div class="space-y-2">
+            <% all_featured = @featured_headlines + @featured_pair %>
+            <% all_featured.each_with_index do |post, i| %>
+              <%= render "pages/homepage/featured_headline", post: post %>
+              <% if i < all_featured.size - 1 %>
+                <hr class="border-fog-dark">
               <% end %>
             <% end %>
           </div>
         <% end %>
 
-        <%# Preview posts: non-card items %>
+        <%# 3. Latest %>
+        <% if @latest_lead || @latest_posts.any? %>
+          <div>
+            <h3 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-1">Latest</h3>
+            <% if @latest_lead %>
+              <div class="mb-3">
+                <%= render "pages/homepage/featured_card", post: @latest_lead %>
+              </div>
+            <% end %>
+            <div class="space-y-3">
+              <% @latest_posts.each do |post| %>
+                <%= render "pages/homepage/headline_item", post: post %>
+              <% end %>
+            </div>
+          </div>
+        <% end %>
+
+        <%# 4. Most Read %>
         <% if @preview_posts.any? %>
           <div>
             <h3 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-1">Most Read</h3>
@@ -81,15 +93,13 @@
           </div>
         <% end %>
 
-        <%# Latest news %>
-        <% if @latest_posts.any? %>
-          <div class="pt-4">
-            <h3 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-1">Latest</h3>
-            <div class="space-y-3">
-              <% @latest_posts.each do |post| %>
-                <%= render "pages/homepage/headline_item", post: post %>
-              <% end %>
-            </div>
+        <%# 5. More Stories %>
+        <% if @center_extra.any? %>
+          <div>
+            <h3 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-1">More Stories</h3>
+            <% @center_extra.each do |post| %>
+              <%= render "pages/homepage/featured_headline", post: post %>
+            <% end %>
           </div>
         <% end %>
       </div>
@@ -110,15 +120,18 @@
             <%= render "pages/homepage/hero_card", post: @hero_post %>
           <% end %>
 
-          <%# Featured Row: Full-width headline + two-column cards %>
-          <% if @featured_headline || @featured_pair.any? %>
+          <%# Featured Row: Full-width headlines (2 rows) + two-column cards %>
+          <% if @featured_headlines.any? || @featured_pair.any? %>
             <div style="margin-top: 15px;">
-              <% if @featured_headline %>
-                <%= render "pages/homepage/featured_headline", post: @featured_headline %>
+              <% @featured_headlines.each_with_index do |post, i| %>
+                <%= render "pages/homepage/featured_headline", post: post %>
+                <% if i == 0 && @featured_headlines.size > 1 %>
+                  <hr class="border-fog-dark">
+                <% end %>
               <% end %>
 
               <% if @featured_pair.any? %>
-                <div class="grid grid-cols-2 gap-6 mt-4">
+                <div class="grid grid-cols-2 gap-6">
                   <% @featured_pair.each do |post| %>
                     <%= render "pages/homepage/featured_card", post: post %>
                   <% end %>
@@ -140,13 +153,16 @@
         <div>
           <h3 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-1">Latest</h3>
 
-          <%# First post: large card with image + TLDR, then compact cards + bullets %>
-          <% if @latest_posts.any? %>
+          <%# Lead post: Latest #1 in prominent position %>
+          <% if @latest_lead %>
             <div class="mb-4">
-              <%= render "pages/homepage/latest_lead_card", post: @latest_posts.first %>
+              <%= render "pages/homepage/latest_lead_card", post: @latest_lead %>
             </div>
-            <% remaining = @latest_posts.drop(1) %>
-            <% remaining.each_slice(6).each do |group| %>
+          <% end %>
+
+          <%# Rest of latest: Latest #6+ (after featured positions) %>
+          <% if @latest_posts.any? %>
+            <% @latest_posts.each_slice(6).each do |group| %>
               <div class="mb-4">
                 <%= render "pages/homepage/preview_card", post: group.first, compact: true %>
               </div>

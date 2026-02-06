@@ -64,7 +64,7 @@ class Post < ApplicationRecord
 
   # Homepage scopes
   scope :for_homepage, -> { published }
-  scope :pinned, -> { where(pinned: true).order(pinned_at: :desc) }
+  scope :pinned, -> { where.not(pinned_position: nil).order(:pinned_position) }
   scope :most_viewed_7d, -> { order(view_count_7d: :desc) }
   scope :except_ids, ->(ids) { ids.present? ? where.not(id: ids) : all }
   scope :with_featured_image, -> {
@@ -242,21 +242,54 @@ class Post < ApplicationRecord
     update!(status: "published")
   end
 
-  # Pin this post as the hero (unpins any other pinned post)
-  # Transaction + unique index guarantees only one hero
-  def pin!
+  # Pinned position constants
+  PINNED_POSITIONS = {
+    1 => "Hero",
+    2 => "Headline 1",
+    3 => "Headline 2",
+    4 => "Card Left",
+    5 => "Card Right"
+  }.freeze
+
+  # Pin this post to a specific position (1-5)
+  # Removes any existing post from that position
+  def pin_to_position!(position)
+    position = position.to_i
+    raise ArgumentError, "Invalid position: #{position}" unless PINNED_POSITIONS.key?(position)
+
     transaction do
-      Post.where(pinned: true).update_all(pinned: false, pinned_at: nil)
-      update!(pinned: true, pinned_at: Time.current)
+      # Clear this position from any other post
+      Post.where(pinned_position: position).update_all(pinned_position: nil, pinned_at: nil)
+      # Pin this post
+      update!(pinned_position: position, pinned_at: Time.current)
     end
   end
 
+  # Legacy method - pins to position 1 (hero)
+  def pin!
+    pin_to_position!(1)
+  end
+
   def unpin!
-    update!(pinned: false, pinned_at: nil)
+    update!(pinned_position: nil, pinned_at: nil)
   end
 
   def pinned?
-    pinned
+    pinned_position.present?
+  end
+
+  def pinned_position_name
+    PINNED_POSITIONS[pinned_position]
+  end
+
+  # Class method to get post at a specific position
+  def self.at_position(position)
+    find_by(pinned_position: position)
+  end
+
+  # Get all pinned posts as a hash by position
+  def self.pinned_by_position
+    where.not(pinned_position: nil).index_by(&:pinned_position)
   end
 
   # ─────────────────────────────────────────────────────────

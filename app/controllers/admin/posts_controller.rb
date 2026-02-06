@@ -1,5 +1,5 @@
 class Admin::PostsController < Admin::BaseController
-  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :hide, :unhide, :pin, :unpin, :regenerate, :reingest, :generation_status, :set_featured_media, :clear_featured_media, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision, :upload_image, :media_status]
+  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :hide, :unhide, :pin, :unpin, :pinned_positions, :regenerate, :reingest, :generation_status, :set_featured_media, :clear_featured_media, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision, :upload_image, :media_status]
 
   def index
     posts = Post.newest_first.includes(:author)
@@ -184,21 +184,42 @@ class Admin::PostsController < Admin::BaseController
   end
 
   def pin
-    @post.pin!
+    position = params[:position].to_i
+    position = 1 if position < 1 || position > 5
+
+    @post.pin_to_position!(position)
     respond_to do |format|
-      format.json { render json: { post: post_json(@post).merge(pinned: true) } }
+      format.json { render json: { post: post_json(@post), pinned_position: @post.pinned_position, position_name: @post.pinned_position_name } }
       format.turbo_stream
-      format.html { redirect_back fallback_location: admin_posts_path, notice: "Post pinned as hero" }
+      format.html { redirect_back fallback_location: admin_posts_path, notice: "Post pinned to #{@post.pinned_position_name}" }
     end
   end
 
   def unpin
     @post.unpin!
     respond_to do |format|
-      format.json { render json: { post: post_json(@post).merge(pinned: false) } }
+      format.json { render json: { post: post_json(@post), pinned_position: nil } }
       format.turbo_stream
       format.html { redirect_back fallback_location: root_path, notice: "Post unpinned" }
     end
+  end
+
+  # Returns current pinned positions for the flyout UI
+  def pinned_positions
+    positions_data = Post::PINNED_POSITIONS.map do |pos, name|
+      post_at_pos = Post.at_position(pos)
+      {
+        position: pos,
+        name: name,
+        post: post_at_pos ? { id: post_at_pos.id, title: post_at_pos.title.truncate(40) } : nil,
+        is_current: post_at_pos&.id == @post.id
+      }
+    end
+
+    render json: {
+      positions: positions_data,
+      post_pinned_position: @post.pinned_position
+    }
   end
 
   def regenerate
@@ -535,6 +556,8 @@ class Admin::PostsController < Admin::BaseController
       published_at: post.published_at&.iso8601,
       channels: post.channels.map { |c| { id: c.id, name: c.name } },
       pinned: post.pinned?,
+      pinned_position: post.pinned_position,
+      pinned_position_name: post.pinned_position_name,
       view_count: post.view_count,
       view_count_7d: post.view_count_7d,
       edit_url: edit_admin_post_path(post),

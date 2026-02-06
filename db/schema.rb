@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_02_06_084900) do
+ActiveRecord::Schema[8.1].define(version: 2026_02_06_195222) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -615,6 +615,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_06_084900) do
     t.jsonb "pending_content_urls", default: []
     t.boolean "pinned", default: false, null: false
     t.datetime "pinned_at"
+    t.integer "pinned_position"
     t.datetime "published_at"
     t.jsonb "research_context"
     t.string "status", default: "draft", null: false
@@ -634,6 +635,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_06_084900) do
     t.index ["featured_content_media_id"], name: "index_posts_on_featured_content_media_id"
     t.index ["generation_status"], name: "index_posts_on_generation_status"
     t.index ["pinned"], name: "index_posts_on_pinned_unique", unique: true, where: "(pinned = true)"
+    t.index ["pinned_position"], name: "index_posts_on_pinned_position", unique: true, where: "(pinned_position IS NOT NULL)"
     t.index ["status", "display_date"], name: "index_posts_on_status_and_display_date"
     t.index ["status", "published_at"], name: "index_posts_on_status_and_published_at"
     t.index ["status"], name: "index_posts_on_status"

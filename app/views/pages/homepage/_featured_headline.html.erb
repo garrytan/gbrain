@@ -1,5 +1,5 @@
 <%# Featured Headline: Image on left, headline + TLDR on right %>
-<article class="featured-headline group relative py-4 first-of-type:pt-0 border-b border-fog-dark last:border-b-0">
+<article class="featured-headline group relative py-1 lg:py-4 first-of-type:pt-0">
   <%= render "pages/homepage/admin_pin_button", post: post %>
   <div class="flex gap-4">
     <%# Image on left %>
@@ -16,15 +16,15 @@
 
     <div class="flex-1 min-w-0">
       <%# Headline — overlay link makes entire card clickable %>
-      <h3 class="font-display text-lg font-normal text-earth-dark leading-snug mb-1 group-hover:text-earth transition-colors">
+      <h3 class="font-display text-sm lg:text-lg font-normal text-earth-dark leading-snug mb-1 group-hover:text-earth transition-colors">
         <%= link_to post.title, post_path(post), class: "after:absolute after:inset-0 after:z-10", data: { turbo_frame: "_top" } %>
       </h3>
 
       <%# TLDR %>
       <% if post.subtitle.present? %>
-        <p class="text-sm text-hills leading-snug line-clamp-2"><%= post.subtitle %></p>
+        <p class="text-xs lg:text-sm text-hills leading-snug line-clamp-3 lg:line-clamp-2"><%= post.subtitle %></p>
       <% elsif post.tldr.present? %>
-        <p class="text-sm text-hills leading-snug line-clamp-2"><%= post.tldr %></p>
+        <p class="text-xs lg:text-sm text-hills leading-snug line-clamp-3 lg:line-clamp-2"><%= post.tldr %></p>
       <% end %>
     </div>
   </div>

@@ -1,29 +1,36 @@
-<%# Admin pin/unpin button: appears on hover at top-right of card
+<%# Admin pin flyout: appears on hover at top-right of card
     Requires: post (Post object)
     Parent must have: relative, group classes
 %>
 <% if current_user&.admin? %>
-  <div class="absolute top-1.5 right-1.5 z-20 opacity-0 group-hover:opacity-100 transition-opacity">
-    <% if post.pinned? %>
-      <%= button_to unpin_admin_post_path(post),
-          method: :patch,
-          class: "flex items-center justify-center w-7 h-7 rounded-full bg-bridge text-white hover:bg-bridge-dark shadow-sm transition-colors cursor-pointer",
-          title: "Unpin from hero",
-          data: { turbo: false, controller: "pin-button", action: "submit->pin-button#submit", pin_button_label_value: "Unpinned" } do %>
-        <svg class="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 16 16">
-          <path d="M9.828.722a.5.5 0 0 1 .354.146l4.95 4.95a.5.5 0 0 1-.707.707l-.71-.71-3.18 3.18a5 5 0 0 1-1.413 1.005l-.764.382a.5.5 0 0 1-.223.053H7.382L5.17 12.646a.5.5 0 0 1-.707-.707l2.211-2.212V8.19a.5.5 0 0 1 .053-.223l.382-.764a5 5 0 0 1 1.005-1.413l3.18-3.18-.71-.71a.5.5 0 0 1 .354-.854z"/>
-        </svg>
-      <% end %>
-    <% else %>
-      <%= button_to pin_admin_post_path(post),
-          method: :patch,
-          class: "flex items-center justify-center w-7 h-7 rounded-full bg-white/80 text-hills hover:bg-bridge hover:text-white shadow-sm backdrop-blur-sm transition-colors cursor-pointer",
-          title: "Pin as hero",
-          data: { turbo: false, controller: "pin-button", action: "submit->pin-button#submit", pin_button_label_value: "Pinned as hero" } do %>
-        <svg class="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 16 16">
-          <path d="M9.828.722a.5.5 0 0 1 .354.146l4.95 4.95a.5.5 0 0 1-.707.707l-.71-.71-3.18 3.18a5 5 0 0 1-1.413 1.005l-.764.382a.5.5 0 0 1-.223.053H7.382L5.17 12.646a.5.5 0 0 1-.707-.707l2.211-2.212V8.19a.5.5 0 0 1 .053-.223l.382-.764a5 5 0 0 1 1.005-1.413l3.18-3.18-.71-.71a.5.5 0 0 1 .354-.854z"/>
-        </svg>
-      <% end %>
-    <% end %>
+  <div class="absolute top-1.5 right-1.5 z-20 opacity-0 group-hover:opacity-100 transition-opacity"
+       data-controller="pin-flyout"
+       data-pin-flyout-post-id-value="<%= post.id %>"
+       data-pin-flyout-pinned-position-value="<%= post.pinned_position || 0 %>"
+       data-pin-flyout-positions-url-value="<%= pinned_positions_admin_post_path(post) %>"
+       data-pin-flyout-pin-url-value="<%= pin_admin_post_path(post) %>"
+       data-pin-flyout-unpin-url-value="<%= unpin_admin_post_path(post) %>">
+
+    <%# Pin button %>
+    <button type="button"
+            data-pin-flyout-target="button"
+            data-action="pin-flyout#toggle"
+            class="flex items-center justify-center w-7 h-7 rounded-full shadow-sm backdrop-blur-sm transition-colors cursor-pointer <%= post.pinned? ? 'bg-bridge text-white hover:bg-bridge-dark' : 'bg-white/80 text-hills hover:bg-bridge hover:text-white' %>"
+            title="<%= post.pinned? ? "Pinned: #{post.pinned_position_name}" : 'Pin Post' %>">
+      <svg class="w-3.5 h-3.5" fill="<%= post.pinned? ? 'currentColor' : 'none' %>" stroke="currentColor" stroke-width="1.5" viewBox="0 0 16 16">
+        <path d="M9.828.722a.5.5 0 0 1 .354.146l4.95 4.95a.5.5 0 0 1-.707.707l-.71-.71-3.18 3.18a5 5 0 0 1-1.413 1.005l-.764.382a.5.5 0 0 1-.223.053H7.382L5.17 12.646a.5.5 0 0 1-.707-.707l2.211-2.212V8.19a.5.5 0 0 1 .053-.223l.382-.764a5 5 0 0 1 1.005-1.413l3.18-3.18-.71-.71a.5.5 0 0 1 .354-.854z"/>
+      </svg>
+    </button>
+
+    <%# Flyout menu %>
+    <div data-pin-flyout-target="flyout"
+         class="hidden absolute right-0 top-8 w-56 z-50 bg-white rounded-lg shadow-xl border border-fog-dark overflow-hidden">
+      <div class="px-3 py-2 bg-fog border-b border-fog-dark">
+        <span class="text-xs font-semibold text-earth-dark uppercase tracking-wide">Pin to Position</span>
+      </div>
+      <div class="py-1 bg-white" data-positions-list>
+        <%# Positions loaded dynamically via JS %>
+      </div>
+    </div>
   </div>
 <% end %>

@@ -1,6 +1,6 @@
 <%# Hero Card: Large featured post with 16:9 image, category, headline, excerpt, byline %>
 <style>
-  .hero-headline { font-size: 22px; }
+  .hero-headline { font-size: 20px; }
   @media (min-width: 1024px) { .hero-headline { font-size: 28px; } }
 </style>
 <article class="hero-card relative bg-white rounded-xl border border-fog-dark overflow-hidden group">
@@ -54,9 +54,9 @@
 
     <%# TLDR (preferred) or Subtitle %>
     <% if post.tldr.present? %>
-      <div class="text-earth text-base lg:text-lg leading-relaxed mb-4 line-clamp-3"><%= markdown(post.tldr) %></div>
+      <div class="text-earth text-sm lg:text-lg leading-relaxed mb-4 line-clamp-4 lg:line-clamp-3"><%= markdown(post.tldr) %></div>
     <% elsif post.subtitle.present? %>
-      <p class="text-earth text-base lg:text-lg leading-relaxed mb-4"><%= post.subtitle %></p>
+      <p class="text-earth text-sm lg:text-lg leading-relaxed mb-4 line-clamp-4 lg:line-clamp-3"><%= post.subtitle %></p>
     <% end %>
 
     <%# Metadata %>

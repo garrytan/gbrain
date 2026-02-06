@@ -81,29 +81,80 @@ class PagesController < ApplicationController
     base = Post.for_homepage
     used_ids = []
 
-    # Hero: pinned post with image, or fallback to most recent with image
-    @hero_post = base.with_featured_image.pinned.first || base.with_featured_image.newest_first.first
+    # Load pinned posts by position
+    pinned = Post.pinned_by_position
+
+    # Check if we have view data for most_viewed fallback
+    has_view_data = Post.where("view_count_7d > 0").exists?
+
+    # Get all latest posts upfront (we'll pull from this pool)
+    all_latest = base.newest_first.includes(:channels).limit(50).to_a
+
+    # Position 1 (Hero): pinned OR top most read
+    @hero_post = pinned[1]
+    unless @hero_post
+      @hero_post = if has_view_data
+        base.with_featured_image.most_viewed_7d.first || base.most_viewed_7d.first
+      else
+        all_latest.first
+      end
+    end
     used_ids << @hero_post.id if @hero_post
 
-    # Left column: most viewed last 7 days with images (excluding hero)
-    # Fallback: if all view_count_7d = 0 (cold start), use newest_first
-    has_view_data = Post.where("view_count_7d > 0").exists?
+    # Filter out hero from latest pool
+    latest_pool = all_latest.reject { |p| used_ids.include?(p.id) }
+
+    # Right column lead: Latest #1 (top right prominent position)
+    @latest_lead = latest_pool.shift
+    used_ids << @latest_lead.id if @latest_lead
+
+    # Positions 2-3: Featured headlines (pinned OR Latest #2, #3)
+    @featured_headlines = []
+    [2, 3].each do |pos|
+      if pinned[pos]
+        @featured_headlines << pinned[pos]
+        used_ids << pinned[pos].id
+        # Remove from pool if it was there
+        latest_pool.reject! { |p| p.id == pinned[pos].id }
+      elsif latest_pool.any?
+        post = latest_pool.shift
+        @featured_headlines << post
+        used_ids << post.id
+      end
+    end
+
+    # Positions 4-5: Featured cards (pinned OR Latest #4, #5)
+    @featured_pair = []
+    [4, 5].each do |pos|
+      if pinned[pos]
+        @featured_pair << pinned[pos]
+        used_ids << pinned[pos].id
+        latest_pool.reject! { |p| p.id == pinned[pos].id }
+      elsif latest_pool.any?
+        post = latest_pool.shift
+        @featured_pair << post
+        used_ids << post.id
+      end
+    end
+
+    # Right column rest: Latest #6+ (continues from pool)
+    @latest_posts = latest_pool.take(25)
+    used_ids += @latest_posts.map(&:id)
+
+    # Left column: most viewed last 7 days with images (excluding all used)
     @preview_posts = if has_view_data
-      base.with_featured_image.except_ids(used_ids).most_viewed_7d.includes(:channels).limit(13)
+      base.with_featured_image.except_ids(used_ids).most_viewed_7d.includes(:channels).limit(14)
     else
-      base.with_featured_image.except_ids(used_ids).newest_first.includes(:channels).limit(13)
+      base.with_featured_image.except_ids(used_ids).newest_first.includes(:channels).limit(14)
     end
     used_ids += @preview_posts.pluck(:id)
 
-    # Right column: most recent (excluding hero + preview cards)
-    @latest_posts = base.except_ids(used_ids).newest_first.includes(:channels).limit(30)
-    used_ids += @latest_posts.pluck(:id)
-
-    # Featured row below hero: 1 full-width headline + 2 side-by-side cards + all remaining
+    # Extra center content: fill remaining space with more stories
     remaining = base.except_ids(used_ids).newest_first.includes(:channels)
-    @featured_headline = remaining.first
-    @featured_pair = remaining.drop(1).take(2)
-    @center_extra = remaining.drop(3).take(8)
+    @center_extra = remaining.take(8)
+
+    # Legacy: for backwards compatibility with existing views
+    @featured_headline = @featured_headlines.first
 
     # Balance columns: trim right column to match left/center height
     @latest_posts = balance_latest_column
