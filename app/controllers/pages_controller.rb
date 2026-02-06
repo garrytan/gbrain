@@ -83,18 +83,21 @@ class PagesController < ApplicationController
 
     # Load pinned posts by position
     pinned = Post.pinned_by_position
+    pinned_ids = pinned.values.map(&:id)
 
     # Check if we have view data for most_viewed fallback
     has_view_data = Post.where("view_count_7d > 0").exists?
 
-    # Get all latest posts upfront (we'll pull from this pool)
-    all_latest = base.newest_first.includes(:channels).limit(50).to_a
+    # Get all latest posts upfront, EXCLUDING all pinned posts
+    # (pinned posts will be placed in their designated positions)
+    all_latest = base.except_ids(pinned_ids).newest_first.includes(:channels).limit(50).to_a
 
-    # Position 1 (Hero): pinned OR top most read
+    # Position 1 (Hero): pinned OR top most read (excluding other pinned posts)
     @hero_post = pinned[1]
     unless @hero_post
       @hero_post = if has_view_data
-        base.with_featured_image.most_viewed_7d.first || base.most_viewed_7d.first
+        base.except_ids(pinned_ids).with_featured_image.most_viewed_7d.first ||
+          base.except_ids(pinned_ids).most_viewed_7d.first
       else
         all_latest.first
       end
@@ -114,8 +117,6 @@ class PagesController < ApplicationController
       if pinned[pos]
         @featured_headlines << pinned[pos]
         used_ids << pinned[pos].id
-        # Remove from pool if it was there
-        latest_pool.reject! { |p| p.id == pinned[pos].id }
       elsif latest_pool.any?
         post = latest_pool.shift
         @featured_headlines << post
@@ -129,7 +130,6 @@ class PagesController < ApplicationController
       if pinned[pos]
         @featured_pair << pinned[pos]
         used_ids << pinned[pos].id
-        latest_pool.reject! { |p| p.id == pinned[pos].id }
       elsif latest_pool.any?
         post = latest_pool.shift
         @featured_pair << post

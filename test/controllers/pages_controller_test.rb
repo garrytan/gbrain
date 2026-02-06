@@ -183,6 +183,74 @@ class PagesControllerTest < ActionDispatch::IntegrationTest
   end
 
   # ─────────────────────────────────────────────────────────
+  # Pinned Position Tests
+  # ─────────────────────────────────────────────────────────
+
+  test "pinned post to position 2 does not appear twice when it would be hero fallback" do
+    Post.destroy_all
+
+    source = ContentSource.create!(source_type: "article", source_url: "https://example.com/test-#{SecureRandom.hex(4)}", title: "Test")
+    media = ContentMedia.create!(media_type: "photo", original_url: "https://example.com/img.jpg", content_source: source)
+
+    # Create posts with view data - top viewed would normally be hero
+    top_viewed = Post.create!(
+      title: "Top Viewed Post",
+      status: "published", visibility: "public",
+      display_date: 2.days.ago, author: @admin,
+      featured_content_media: media,
+      view_count_7d: 1000
+    )
+    second_viewed = Post.create!(
+      title: "Second Viewed Post",
+      status: "published", visibility: "public",
+      display_date: 1.day.ago, author: @admin,
+      featured_content_media: media,
+      view_count_7d: 500
+    )
+
+    # Pin the top viewed post to position 2 (not hero)
+    top_viewed.pin_to_position!(2)
+
+    get root_path
+    assert_response :success
+
+    # Each post renders in both mobile AND desktop sections (CSS hidden), so max 2 occurrences per position
+    # Top viewed should appear at most 2 times (once mobile, once desktop) - NOT 3+ (which would indicate duplicate)
+    occurrences = response.body.scan(/Top Viewed Post/).count
+    assert occurrences <= 2, "Pinned post should appear at most twice (mobile+desktop), not #{occurrences} times"
+
+    # Second viewed should be hero (fallback since top viewed is pinned elsewhere)
+    assert_includes response.body, "Second Viewed Post"
+  end
+
+  test "pinned posts are excluded from latest pool" do
+    Post.destroy_all
+
+    # Create 10 posts
+    posts = 10.times.map do |i|
+      Post.create!(
+        title: "Post Number #{i}",
+        status: "published", visibility: "public",
+        display_date: i.hours.ago, author: @admin
+      )
+    end
+
+    # Pin posts 0 and 1 to positions 2 and 3
+    posts[0].pin_to_position!(2)
+    posts[1].pin_to_position!(3)
+
+    get root_path
+    assert_response :success
+
+    # Each post renders in both mobile AND desktop sections, so max 2 occurrences per position
+    # If a post appears 3+ times, it's a duplicate bug
+    posts.each do |post|
+      occurrences = response.body.scan(/#{Regexp.escape(post.title)}/).count
+      assert occurrences <= 2, "#{post.title} should appear at most twice (mobile+desktop), not #{occurrences} times"
+    end
+  end
+
+  # ─────────────────────────────────────────────────────────
   # Column Height Balancing Tests
   # ─────────────────────────────────────────────────────────
 

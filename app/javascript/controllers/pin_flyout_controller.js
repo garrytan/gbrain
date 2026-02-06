@@ -70,14 +70,14 @@ export default class extends Controller {
           data-position="${pos.position}"
           class="w-full flex items-center justify-between px-3 py-2 text-sm bg-white hover:bg-fog transition-colors ${isCurrent ? 'bg-fog-dark' : ''}"
         >
-          <span class="flex items-center gap-2">
-            <span class="w-5 h-5 flex items-center justify-center rounded-full border ${isCurrent ? 'bg-bridge border-bridge text-white' : 'bg-white border-hills text-hills'} text-xs font-medium">
+          <span class="flex items-center gap-2 flex-shrink-0">
+            <span class="w-5 h-5 flex-shrink-0 flex items-center justify-center rounded-full border ${isCurrent ? 'bg-bridge border-bridge text-white' : 'bg-white border-hills text-hills'} text-xs font-medium">
               ${pos.position}
             </span>
-            <span class="text-earth-dark">${pos.name}</span>
+            <span class="text-earth-dark whitespace-nowrap">${pos.name}</span>
           </span>
-          ${isCurrent ? '<span class="text-xs text-bridge font-medium">Current</span>' : ''}
-          ${otherPostTitle ? `<span class="text-xs text-hills truncate max-w-[120px]">${otherPostTitle}</span>` : ''}
+          ${isCurrent ? '<span class="text-xs text-bridge font-medium flex-shrink-0 ml-2">Current</span>' : ''}
+          ${otherPostTitle ? `<span class="text-xs text-hills truncate ml-2">${otherPostTitle}</span>` : ''}
         </button>
       `
     }).join("")
@@ -104,9 +104,11 @@ export default class extends Controller {
 
       if (response.ok) {
         const data = await response.json()
-        this.pinnedPositionValue = data.pinned_position
-        this.updateButtonState(data.pinned_position, data.position_name)
-        this.flyoutTarget.classList.add("hidden")
+        // Store flash message and reload to see changes
+        if (data.notice) {
+          sessionStorage.setItem("flash_notice", data.notice)
+        }
+        window.location.reload()
       }
     } catch (error) {
       console.error("Failed to update pin:", error)

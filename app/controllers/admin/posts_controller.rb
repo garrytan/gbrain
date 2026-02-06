@@ -188,19 +188,21 @@ class Admin::PostsController < Admin::BaseController
     position = 1 if position < 1 || position > 5
 
     @post.pin_to_position!(position)
+    notice = "Pinned \"#{@post.title.truncate(30)}\" to #{@post.pinned_position_name}"
     respond_to do |format|
-      format.json { render json: { post: post_json(@post), pinned_position: @post.pinned_position, position_name: @post.pinned_position_name } }
+      format.json { render json: { post: post_json(@post), pinned_position: @post.pinned_position, position_name: @post.pinned_position_name, notice: notice } }
       format.turbo_stream
-      format.html { redirect_back fallback_location: admin_posts_path, notice: "Post pinned to #{@post.pinned_position_name}" }
+      format.html { redirect_back fallback_location: admin_posts_path, notice: notice }
     end
   end
 
   def unpin
     @post.unpin!
+    notice = "Unpinned \"#{@post.title.truncate(30)}\""
     respond_to do |format|
-      format.json { render json: { post: post_json(@post), pinned_position: nil } }
+      format.json { render json: { post: post_json(@post), pinned_position: nil, notice: notice } }
       format.turbo_stream
-      format.html { redirect_back fallback_location: root_path, notice: "Post unpinned" }
+      format.html { redirect_back fallback_location: root_path, notice: notice }
     end
   end
 
