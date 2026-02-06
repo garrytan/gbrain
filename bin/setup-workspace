@@ -24,6 +24,12 @@ if [ ! -f config/credentials/development.key ]; then
   fi
 fi
 
+# Create test.key symlink if it doesn't exist (so test env uses dev credentials)
+if [ ! -L config/credentials/test.key ] && [ -f config/credentials/development.key ]; then
+  ln -sf development.key config/credentials/test.key
+  echo "Created test.key symlink -> development.key"
+fi
+
 # Create/update .env with INSTANCE
 if [ -f .env ]; then
   if grep -q "^INSTANCE=" .env; then

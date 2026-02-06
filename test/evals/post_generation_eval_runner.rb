@@ -414,8 +414,8 @@ class PostGenerationEvalRunner
       title: post.title,
       subtitle: post.subtitle,
       structured_content: post.structured_content,
-      featured_image_attached: post.featured_image.attached?,
-      featured_image_index: post.structured_content&.dig("featured_image_index")
+      featured_content_media_id: post.featured_content_media_id,
+      featured_media_id: post.structured_content&.dig("featured_media_id")
     }
   end
 

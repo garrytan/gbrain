@@ -31,7 +31,7 @@ class PostGenerationJudge
       weight: 0.10
     },
     no_ai_tells: {
-      description: "Avoids AI writing patterns: no chatbot artifacts, no sycophancy, no filler phrases, no excessive hedging, no AI vocabulary (delve, pivotal, testament, etc), no copula avoidance (serves as → is).",
+      description: "Avoids AI writing patterns: no chatbot artifacts, no sycophancy, no filler phrases, no excessive hedging, no AI vocabulary (delve, pivotal, testament, etc), no copula avoidance (serves as → is). Dramatic setups (here's the kicker, the twist?) only when genuinely surprising.",
       weight: 0.15
     },
     sounds_like_garry_usage: {
@@ -237,6 +237,7 @@ class PostGenerationJudge
       - AI vocabulary: delve, pivotal, testament, underscore, landscape (abstract), tapestry, interplay, foster, crucial, vibrant, showcase, intricate, garner, highlight (verb)
       - Copula avoidance: "serves as" instead of "is", "stands as", "marks [a]", "represents [a]"
       - Excessive hedging: "could potentially", "might possibly", "it appears that"
+      - Overused dramatic setups: "Here's the kicker:", "Here's the thing:", "The twist?", "Enter [noun].", "Spoiler alert:", "Plot twist:" - these are OK only when the following info is genuinely surprising; penalize if used as routine connective tissue
       - Score 1.0 if: None of these patterns appear
       - Score 0.7 if: 1-2 minor instances (filler phrases or hedging)
       - Score 0.4 if: Multiple AI vocabulary words or copula avoidance patterns

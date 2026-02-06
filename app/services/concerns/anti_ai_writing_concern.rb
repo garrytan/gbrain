@@ -77,6 +77,9 @@ module AntiAiWritingConcern
 
       INSTEAD: Just start the next paragraph. Or use "And" / "But" / "So".
 
+      **Dramatic Setups (use sparingly):**
+      You may only use rhetorical flourishes like "Here's the kicker," "Here's the thing," "The twist?", "Spoiler alert," "Plot twist," or "Enter [noun]" when the information that follows is genuinely surprising or meaningfully reframes the story for a skeptical, well-informed reader. Treat them as rare rhetorical bombs, not connective tissue.
+
       **Copula Avoidance (just say "is"):**
       - BAD: "serves as", "stands as", "marks", "represents [a]", "boasts", "features", "offers"
       - GOOD: "is", "are", "has"
