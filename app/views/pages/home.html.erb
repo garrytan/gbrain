@@ -68,8 +68,8 @@
 
         <%# 3. Latest %>
         <% if @latest_lead || @latest_posts.any? %>
-          <div>
-            <h3 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-1">Latest</h3>
+          <div class="border-t-[3px] border-hills/30 pt-2">
+            <h3 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4">Latest</h3>
             <% if @latest_lead %>
               <div class="mb-3">
                 <%= render "pages/homepage/featured_card", post: @latest_lead %>
@@ -85,8 +85,8 @@
 
         <%# 4. Most Read %>
         <% if @preview_posts.any? %>
-          <div>
-            <h3 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-1">Most Read</h3>
+          <div class="border-t-[3px] border-hills/30 pt-2">
+            <h3 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4">Most Read</h3>
             <% @preview_posts.each do |post| %>
               <%= render "pages/homepage/preview_item", post: post %>
             <% end %>
@@ -136,7 +136,7 @@
               <% end %>
 
               <% if @featured_pair.any? %>
-                <div class="grid grid-cols-2 gap-6 mt-4">
+                <div class="grid grid-cols-2 gap-6 mt-2">
                   <% @featured_pair.each do |post| %>
                     <%= render "pages/homepage/featured_card", post: post %>
                   <% end %>
