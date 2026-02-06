@@ -309,6 +309,152 @@ namespace :queue do
     end
   end
 
+  desc "Show recurring task (cron) status and history"
+  task cron: :environment do
+    require "fugit"
+
+    puts ""
+    puts "=== Recurring Tasks Status === #{Time.current.strftime('%Y-%m-%d %H:%M:%S')}"
+    puts ""
+
+    # Check scheduler process
+    scheduler = SolidQueue::Process.where(kind: "Scheduler").order(last_heartbeat_at: :desc).first
+    if scheduler
+      ago = (Time.current - scheduler.last_heartbeat_at).round
+      if ago < 60
+        puts "Scheduler: ALIVE (pid #{scheduler.pid}, last heartbeat #{ago}s ago)"
+      else
+        puts "Scheduler: STALE (pid #{scheduler.pid}, last heartbeat #{ago}s ago) ⚠"
+      end
+    else
+      puts "Scheduler: NOT FOUND ❌"
+      puts "  Recurring tasks will NOT fire without a scheduler process."
+      puts "  Check: bin/rails solid_queue:start"
+    end
+
+    # Check dispatcher process (handles recurring task scheduling in Solid Queue)
+    dispatcher = SolidQueue::Process.where(kind: "Dispatcher").order(last_heartbeat_at: :desc).first
+    if dispatcher
+      ago = (Time.current - dispatcher.last_heartbeat_at).round
+      if ago < 60
+        puts "Dispatcher: ALIVE (pid #{dispatcher.pid}, last heartbeat #{ago}s ago)"
+      else
+        puts "Dispatcher: STALE (pid #{dispatcher.pid}, last heartbeat #{ago}s ago) ⚠"
+      end
+    else
+      puts "Dispatcher: NOT FOUND ❌"
+    end
+    puts ""
+
+    # Get all recurring tasks
+    tasks = SolidQueue::RecurringTask.order(:key).to_a
+
+    if tasks.empty?
+      puts "No recurring tasks configured."
+      puts "  (Recurring tasks are only loaded in production. Check config/recurring.yml)"
+      puts ""
+
+      # Fall back to showing what's in recurring.yml
+      config_path = Rails.root.join("config", "recurring.yml")
+      if File.exist?(config_path)
+        config = YAML.load_file(config_path)
+        env_config = config[Rails.env] || config["production"] || {}
+        puts "Tasks defined in recurring.yml (#{Rails.env} / production fallback):"
+        env_config.each do |key, cfg|
+          schedule = cfg["schedule"]
+          cls = cfg["class"] || "(command)"
+          puts "  #{key.ljust(38)} #{schedule.to_s.ljust(24)} #{cls}"
+        end
+      end
+      next
+    end
+
+    # Header
+    puts "%-38s %-24s %-18s %-8s %-18s" % ["Task", "Schedule", "Last Run", "Status", "Next Run"]
+    puts "─" * 110
+
+    tasks.each do |task|
+      # Parse schedule for next run time
+      parsed = Fugit.parse(task.schedule) rescue nil
+      next_time = parsed&.next_time&.to_t rescue nil
+      next_str = if next_time
+        if next_time.to_date == Date.current
+          next_time.strftime("%H:%M")
+        elsif next_time.to_date == Date.tomorrow
+          "tomorrow #{next_time.strftime('%H:%M')}"
+        else
+          next_time.strftime("%b %d %H:%M")
+        end
+      else
+        "?"
+      end
+
+      # Get last CronLog entry
+      last_log = CronLog.last_run(task.key)
+
+      # Also check solid_queue_recurring_executions as fallback
+      last_sq = SolidQueue::RecurringExecution
+        .where(task_key: task.key)
+        .order(run_at: :desc)
+        .first rescue nil
+
+      if last_log
+        ago = time_ago_in_words_short(last_log.started_at)
+        last_str = "#{last_log.started_at.strftime('%H:%M')} (#{ago})"
+        status_str = last_log.status
+        if last_log.status == "error"
+          status_str = "error ❌"
+        elsif last_log.status == "running"
+          status_str = "running ⋯"
+        end
+      elsif last_sq
+        ago = time_ago_in_words_short(last_sq.run_at)
+        last_str = "#{last_sq.run_at.strftime('%H:%M')} (#{ago})"
+        status_str = "ok (sq)"
+      else
+        last_str = "never"
+        status_str = "—"
+      end
+
+      # Check if overdue
+      overdue = ""
+      if next_time && next_time < Time.current
+        overdue_min = ((Time.current - next_time) / 60).round
+        overdue = " ⚠ OVERDUE #{overdue_min}m" if overdue_min > 5
+      end
+
+      puts "%-38s %-24s %-18s %-8s %-18s%s" % [task.key, task.schedule, last_str, status_str, next_str, overdue]
+    end
+
+    # Show recent CronLog history
+    puts ""
+    puts "=== Recent Cron History (last 24h) ==="
+    puts ""
+
+    recent_logs = CronLog.where("started_at >= ?", 24.hours.ago).order(started_at: :desc).limit(30)
+
+    if recent_logs.empty?
+      puts "  No CronLog entries in last 24h."
+      puts "  (CronLog tracking requires CronRunnable concern in jobs)"
+    else
+      puts "  %-20s %-38s %-8s %10s  %s" % ["Time", "Task", "Status", "Duration", "Error"]
+      puts "  " + "─" * 100
+      recent_logs.each do |log|
+        time = log.started_at.strftime("%H:%M:%S")
+        duration = log.duration_ms ? "#{(log.duration_ms / 1000.0).round(1)}s" : "—"
+        error = log.error_message.to_s.truncate(40)
+        status_icon = case log.status
+          when "success" then "✓"
+          when "error" then "✗"
+          when "running" then "⋯"
+          else "?"
+        end
+        puts "  %-20s %-38s %s %-6s %10s  %s" % [time, log.task_key, status_icon, log.status, duration, error]
+      end
+    end
+    puts ""
+  end
+
   desc "Show detailed failure info"
   task failures: :environment do
     SolidQueue::FailedExecution.includes(:job).order(created_at: :desc).limit(20).each do |f|
@@ -639,5 +785,21 @@ namespace :queue do
     total = completed.count + running.count + failed.count
     puts "    Progress: #{completed.count} done, #{running.count} running, #{failed.count} failed = #{total} total"
     puts "    Time: #{elapsed_min}m elapsed, #{remaining_min}m remaining (#{timeout_min}m timeout)"
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # HELPER: Short time ago string
+  # ═══════════════════════════════════════════════════════════════════════════
+  def time_ago_in_words_short(time)
+    seconds = (Time.current - time).to_i
+    if seconds < 60
+      "#{seconds}s ago"
+    elsif seconds < 3600
+      "#{(seconds / 60)}m ago"
+    elsif seconds < 86400
+      "#{(seconds / 3600)}h ago"
+    else
+      "#{(seconds / 86400)}d ago"
+    end
   end
 end

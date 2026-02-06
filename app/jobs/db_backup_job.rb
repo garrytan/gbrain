@@ -1,7 +1,16 @@
 class DbBackupJob < ApplicationJob
+  include CronRunnable
+
   queue_as :low
 
+  CRON_KEY = "db-backup-daily"
+  CRON_MONITOR_INTERVAL = 1440 # 24 hours
+
   def perform
+    perform_with_cron_tracking
+  end
+
+  def perform_cron
     require "aws-sdk-s3"
 
     Rails.logger.info "[DbBackupJob] Starting database backup..."

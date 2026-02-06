@@ -11,7 +11,7 @@
 
 production:
   clear_solid_queue_finished_jobs:
-    command: "SolidQueue::Job.clear_finished_in_batches(sleep_between_batches: 0.3)"
+    command: "SolidQueue::Job.clear_finished_in_batches(sleep_between_batches: 0.3); CronLog.where('created_at < ?', 30.days.ago).delete_all"
     schedule: every hour at minute 12
 
   # X account sync - sync all tracked X accounts every hour
@@ -28,7 +28,8 @@ production:
 
   # Channel summaries - regenerate daily at 6am
   channel_summaries_daily:
-    command: "Channel.real.active.find_each { |c| ChannelSummaryJob.perform_later(c.id) if c.posts.published.exists? }"
+    class: ChannelSummariesDispatchJob
+    queue: low
     schedule: at 6am every day
 
   # Database backup - daily at 3am with rotation (7 daily, 3 weekly, 12 monthly)
@@ -39,7 +40,8 @@ production:
 
   # PostHog view counts - sync every 15 minutes
   posthog_view_sync:
-    command: "PosthogViewSyncService.new.sync_all"
+    class: PosthogViewSyncJob
+    queue: low
     schedule: every 15 minutes
 
   # RAG sync - daily maintenance at 4am (after db backup)
