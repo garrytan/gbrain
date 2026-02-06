@@ -85,12 +85,21 @@
     color: var(--earth-mid);
   }
   .admin-panel .pagination a:hover { background: var(--fog); }
+  .admin-panel .badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 10px;
+    font-size: 11px;
+    font-weight: 500;
+  }
+  .admin-panel .badge-gold { background: #FEF3C7; color: #92400E; }
+  .admin-panel .badge-neutral { background: var(--fog); color: var(--hills); }
 </style>
 
-<div class="admin-panel min-h-screen p-6">
-  <div class="flex justify-between items-center mb-4">
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
     <h1 class="text-xl font-semibold">Membership Applications</h1>
-    <div class="flex gap-1">
+    <div class="flex gap-1 flex-wrap">
       <%= link_to "Applied", admin_memberships_path, class: "btn #{params[:status].blank? ? 'btn-tab-active' : 'btn-tab'}" %>
       <%= link_to "Approved", admin_memberships_path(status: "approved"), class: "btn #{params[:status] == 'approved' ? 'btn-tab-active' : 'btn-tab'}" %>
       <%= link_to "Active", admin_memberships_path(status: "active"), class: "btn #{params[:status] == 'active' ? 'btn-tab-active' : 'btn-tab'}" %>
@@ -103,7 +112,8 @@
       <p class="text-light">No <%= params[:status].presence || "pending" %> applications</p>
     </div>
   <% else %>
-    <div class="card">
+    <%# Desktop Table %>
+    <div class="hidden md:block card">
       <table>
         <thead>
           <tr>
@@ -129,9 +139,9 @@
               <td class="text-muted"><%= membership.applied_at&.strftime("%d %b %Y") %></td>
               <td>
                 <% if membership.lifetime? %>
-                  <span style="background: #FEF3C7; color: #92400E; padding: 2px 8px; border-radius: 10px; font-size: 11px; font-weight: 500;">Lifetime</span>
+                  <span class="badge badge-gold">Lifetime</span>
                 <% else %>
-                  <span style="background: var(--fog); color: var(--hills); padding: 2px 8px; border-radius: 10px; font-size: 11px; font-weight: 500;">Standard</span>
+                  <span class="badge badge-neutral">Standard</span>
                 <% end %>
               </td>
               <td style="text-align: right;">
@@ -147,6 +157,35 @@
           <% end %>
         </tbody>
       </table>
+    </div>
+
+    <%# Mobile Cards %>
+    <div class="md:hidden card">
+      <% @memberships.each do |membership| %>
+        <div style="padding: 10px 12px; border-bottom: 1px solid var(--fog);">
+          <div class="flex items-center justify-between gap-3">
+            <div class="flex-1 min-w-0">
+              <%= link_to admin_membership_path(membership), class: "link", style: "text-decoration: none;" do %>
+                <div class="font-medium text-primary"><%= membership.user.name || membership.user.email_address %></div>
+              <% end %>
+              <div class="text-xs text-muted truncate"><%= membership.user.email_address %></div>
+            </div>
+            <div class="flex gap-1 flex-shrink-0 items-center">
+              <% if membership.applied? %>
+                <%= button_to "Approve", approve_admin_membership_path(membership), method: :post, class: "btn btn-success", style: "font-size: 11px; padding: 3px 8px;" %>
+                <%= button_to "Reject", reject_admin_membership_path(membership), method: :post, class: "btn btn-danger", style: "font-size: 11px; padding: 3px 8px;" %>
+              <% end %>
+              <% if membership.lifetime? %>
+                <span class="badge badge-gold">Lifetime</span>
+              <% end %>
+            </div>
+          </div>
+          <% if membership.location.present? %>
+            <div class="text-xs text-muted mt-1"><%= membership.location %></div>
+          <% end %>
+          <div class="mt-1 text-xs text-muted"><%= membership.applied_at&.strftime("%d %b %Y") %></div>
+        </div>
+      <% end %>
     </div>
 
     <% if @total_pages > 1 %>

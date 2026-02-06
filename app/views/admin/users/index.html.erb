@@ -123,12 +123,22 @@
               <div class="text-xs text-muted"><%= user.email_address %></div>
             </td>
             <td>
-              <% if user.membership&.active? %>
-                <span class="badge badge-success">Member</span>
-              <% elsif user.membership&.applied? %>
-                <span class="badge badge-warning">Applied</span>
-              <% elsif user.membership&.approved? %>
-                <span class="badge badge-info">Approved</span>
+              <% if user.membership %>
+                <%= link_to admin_membership_path(user.membership), class: "link", style: "text-decoration: none;" do %>
+                  <% if user.membership.active? %>
+                    <span class="badge badge-success">Member</span>
+                  <% elsif user.membership.applied? %>
+                    <span class="badge badge-warning">Applied</span>
+                  <% elsif user.membership.approved? %>
+                    <span class="badge badge-info">Approved</span>
+                  <% elsif user.membership.draft? %>
+                    <span class="badge badge-neutral">Draft</span>
+                  <% elsif user.membership.rejected? %>
+                    <span class="badge badge-neutral">Rejected</span>
+                  <% else %>
+                    <span class="badge badge-neutral"><%= user.membership.status.capitalize %></span>
+                  <% end %>
+                <% end %>
               <% else %>
                 <span class="badge badge-neutral">—</span>
               <% end %>
@@ -147,21 +157,33 @@
   </div>
 
   <%# Mobile Cards %>
-  <div class="md:hidden space-y-0">
+  <div class="md:hidden card">
     <% @users.each do |user| %>
-      <div class="bg-white border-b border-fog-dark py-4 first:border-t">
-        <div class="flex items-start justify-between gap-3">
+      <div style="padding: 10px 12px; border-bottom: 1px solid var(--fog);">
+        <div class="flex items-center justify-between gap-3">
           <div class="flex-1 min-w-0">
-            <div class="font-medium text-primary"><%= user.name || "No name" %></div>
+            <%= link_to admin_user_path(user), class: "link", style: "text-decoration: none;" do %>
+              <div class="font-medium text-primary"><%= user.name || "No name" %></div>
+            <% end %>
             <div class="text-xs text-muted truncate"><%= user.email_address %></div>
           </div>
-          <div class="flex gap-1 flex-shrink-0">
-            <% if user.membership&.active? %>
-              <span class="badge badge-success">Member</span>
-            <% elsif user.membership&.applied? %>
-              <span class="badge badge-warning">Applied</span>
-            <% elsif user.membership&.approved? %>
-              <span class="badge badge-info">Approved</span>
+          <div class="flex gap-1 flex-shrink-0 items-center">
+            <% if user.membership %>
+              <%= link_to admin_membership_path(user.membership), style: "text-decoration: none;" do %>
+                <% if user.membership.active? %>
+                  <span class="badge badge-success">Member</span>
+                <% elsif user.membership.applied? %>
+                  <span class="badge badge-warning">Applied</span>
+                <% elsif user.membership.approved? %>
+                  <span class="badge badge-info">Approved</span>
+                <% elsif user.membership.draft? %>
+                  <span class="badge badge-neutral">Draft</span>
+                <% elsif user.membership.rejected? %>
+                  <span class="badge badge-neutral">Rejected</span>
+                <% else %>
+                  <span class="badge badge-neutral"><%= user.membership.status.capitalize %></span>
+                <% end %>
+              <% end %>
             <% else %>
               <span class="badge badge-neutral">—</span>
             <% end %>
@@ -170,9 +192,8 @@
             <% end %>
           </div>
         </div>
-        <div class="mt-2 flex items-center justify-between">
-          <span class="text-sm text-muted">Joined <%= user.created_at.strftime("%d %b %Y") %></span>
-          <%= link_to "View →", admin_user_path(user), class: "link text-sm" %>
+        <div class="mt-1 flex items-center justify-between">
+          <span class="text-xs text-muted">Joined <%= user.created_at.strftime("%d %b %Y") %></span>
         </div>
       </div>
     <% end %>

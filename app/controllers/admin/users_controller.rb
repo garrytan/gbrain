@@ -17,7 +17,7 @@ class Admin::UsersController < Admin::BaseController
     @per_page = 20
     @total_count = users.count
     @total_pages = (@total_count / @per_page.to_f).ceil
-    @users = users.offset((@page - 1) * @per_page).limit(@per_page)
+    @users = users.includes(:membership).offset((@page - 1) * @per_page).limit(@per_page)
   end
 
   def show

@@ -127,6 +127,13 @@
       @media (max-width: 767px) {
         .admin-flash::before, .admin-flash::after { display: none; }
       }
+      /* Mobile: scrollable tables for all admin views.
+         !important overrides per-view .admin-panel .card { overflow: hidden } */
+      @media (max-width: 767px) {
+        .admin-panel .card { overflow-x: auto !important; -webkit-overflow-scrolling: touch; }
+        .admin-panel .card table { min-width: 600px; }
+        .admin-panel .card [data-react-component] { min-width: 600px; }
+      }
     </style>
   </head>
 

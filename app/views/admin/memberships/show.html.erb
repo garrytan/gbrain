@@ -18,19 +18,20 @@
   .admin-panel .btn-gold:hover { background: #D97706; }
   .admin-panel .btn-secondary { background: var(--fog); color: var(--earth-mid); border-color: var(--fog-dark); }
   .admin-panel a.link { color: var(--bridge); }
+  .admin-panel .text-muted { color: var(--hills); }
 </style>
 
-<div class="admin-panel min-h-screen p-6">
+<div class="admin-panel min-h-screen p-4 md:p-6">
   <div class="mb-4">
     <%= link_to "&larr; Back to Applications".html_safe, admin_memberships_path, class: "link text-sm" %>
   </div>
 
-  <div class="flex items-start justify-between mb-6">
+  <div class="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 mb-6">
     <div>
       <h1 class="text-xl font-semibold"><%= @membership.user.name || @membership.user.email_address %></h1>
       <p class="text-muted"><%= @membership.user.email_address %></p>
     </div>
-    <div class="flex gap-2">
+    <div class="flex gap-2 flex-wrap">
       <% if @membership.applied? %>
         <%= button_to "Approve", approve_admin_membership_path(@membership), method: :post, class: "btn btn-success" %>
         <%= button_to "Reject", reject_admin_membership_path(@membership), method: :post, class: "btn btn-danger" %>
@@ -43,7 +44,7 @@
 
   <%# Status banner %>
   <div class="card mb-4" style="padding: 12px 16px;">
-    <div class="flex items-center gap-8 text-sm">
+    <div class="flex flex-wrap items-center gap-x-8 gap-y-2 text-sm">
       <div>
         <span class="text-muted">Status:</span>
         <span class="font-medium" style="text-transform: capitalize;"><%= @membership.status %></span>
@@ -68,7 +69,7 @@
   </div>
 
   <%# Application answers %>
-  <div class="card" style="padding: 20px;">
+  <div class="card" style="padding: 16px 16px 20px;">
     <h2 class="text-lg font-semibold mb-4">Application</h2>
 
     <div class="mb-5">

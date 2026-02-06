@@ -47,14 +47,14 @@
   .admin-panel .btn-secondary:hover { background: var(--fog-dark); }
 </style>
 
-<div class="admin-panel min-h-screen p-6">
+<div class="admin-panel min-h-screen p-4 md:p-6">
   <%# Header %>
-  <div class="flex justify-between items-center mb-4">
+  <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
     <div>
       <h1 class="text-xl font-semibold">Published Posts</h1>
       <p class="text-muted text-sm"><%= @total_count %> posts published or hidden</p>
     </div>
-    <div class="flex items-center gap-3">
+    <div class="flex items-center gap-2 flex-wrap">
       <%= link_to "All Posts", admin_posts_path, class: "btn btn-secondary" %>
     </div>
   </div>
