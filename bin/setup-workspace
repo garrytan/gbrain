@@ -1,0 +1,75 @@
+#!/bin/bash
+set -e
+
+# Conductor workspace setup script
+# Creates isolated database for this workspace
+
+WORKSPACE_NAME="${1:-$(basename $(pwd))}"
+
+echo "Setting up workspace: $WORKSPACE_NAME"
+
+# Copy development.key from sibling workspace if we don't have it
+if [ ! -f config/credentials/development.key ]; then
+  echo "Looking for development.key in sibling workspaces..."
+  for dir in ../*/; do
+    if [ -f "${dir}config/credentials/development.key" ]; then
+      cp "${dir}config/credentials/development.key" config/credentials/
+      echo "Copied development.key from ${dir}"
+      break
+    fi
+  done
+
+  if [ ! -f config/credentials/development.key ]; then
+    echo "WARNING: No development.key found. You'll need to copy it manually."
+  fi
+fi
+
+# Create/update .env with INSTANCE
+if [ -f .env ]; then
+  if grep -q "^INSTANCE=" .env; then
+    sed -i '' "s/^INSTANCE=.*/INSTANCE=$WORKSPACE_NAME/" .env
+    echo "Updated INSTANCE in .env"
+  else
+    echo "INSTANCE=$WORKSPACE_NAME" >> .env
+    echo "Added INSTANCE to .env"
+  fi
+else
+  echo "INSTANCE=$WORKSPACE_NAME" > .env
+  echo "Created .env with INSTANCE=$WORKSPACE_NAME"
+fi
+
+# Auto-assign PORT if not already set in .env
+# Hash workspace name to a port in range 3001-3999
+if ! grep -q "^PORT=" .env; then
+  PORT_HASH=$(echo -n "$WORKSPACE_NAME" | cksum | awk '{print $1}')
+  PORT=$(( (PORT_HASH % 999) + 3001 ))
+  echo "PORT=$PORT" >> .env
+  echo "Assigned port: $PORT"
+else
+  PORT=$(grep "^PORT=" .env | cut -d= -f2)
+  echo "Using existing port: $PORT"
+fi
+
+# Source the env
+export INSTANCE=$WORKSPACE_NAME
+
+# Install dependencies
+echo "Installing node dependencies..."
+npm install --silent
+
+# Create databases
+echo "Creating databases: garryslist_development_$WORKSPACE_NAME"
+createdb "garryslist_development_$WORKSPACE_NAME" 2>/dev/null || echo "Database already exists"
+createdb "garryslist_development_${WORKSPACE_NAME}_queue" 2>/dev/null || echo "Queue database already exists"
+createdb "garryslist_test_$WORKSPACE_NAME" 2>/dev/null || echo "Test database already exists"
+createdb "garryslist_test_${WORKSPACE_NAME}_queue" 2>/dev/null || echo "Test queue database already exists"
+
+# Run migrations
+echo "Running migrations..."
+bin/rails db:migrate
+
+echo ""
+echo "✓ Workspace '$WORKSPACE_NAME' ready!"
+echo ""
+echo "To load production data:"
+echo "  bin/rails \"db:backup:restore[latest,prod]\""

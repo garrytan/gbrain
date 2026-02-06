@@ -31,7 +31,12 @@
 <div class="admin-panel min-h-screen p-6">
   <h1 class="text-xl font-semibold mb-4">New Post</h1>
 
-  <div class="card">
-    <%= render "form", post: @post %>
+  <div style="display: grid; grid-template-columns: 3fr 1fr; gap: 20px; align-items: start;">
+    <div class="card">
+      <%= render "form", post: @post %>
+    </div>
+    <div class="card">
+      <%= render "admin/posts/channels_sidebar", post: @post %>
+    </div>
   </div>
 </div>

@@ -4,6 +4,24 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.14.2.22] - 2026-02-05
+
+### Changed
+- **Admin post edit page redesign**: Single 2-column layout with sticky sidebar
+  - Media gallery and form flow naturally in left column
+  - Featured image caption, URL slugs, channels, embeds reference in right sidebar
+  - Moved source tweet card to Content Debug tab
+  - AI Logs tab: all sections expanded by default, no collapsing, auto-sized textareas
+  - Removed duplicative featured image preview and published_at field
+- **Autoresize controller**: Fixed viewport jumping on Enter key (save/restore scrollY)
+- **Rack::Attack**: Disabled rate limiting in development
+
+### Added
+- **Channels sidebar partial**: Channel assignments on edit page sidebar
+- **Embeds reference partial**: Quick-copy embed syntax for media, tweets, YouTube
+- **Conductor workspace setup**: `bin/setup-workspace` script for isolated dev databases
+- **Database backup restore**: Support `latest` keyword in `db:backup:restore`
+
 ## [0.14.2.21] - 2026-02-05
 
 ### Added

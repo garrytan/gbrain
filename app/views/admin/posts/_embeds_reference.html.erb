@@ -1,0 +1,148 @@
+<style>
+  .embeds-ref { font-size: 11px; color: var(--earth-mid, #4A4840); }
+  .embeds-ref-title { font-size: 13px; font-weight: 600; margin-bottom: 10px; color: var(--earth-dark, #2F2C27); }
+  .embeds-ref-section { margin-bottom: 14px; }
+  .embeds-ref-label { font-size: 10px; font-weight: 500; color: var(--hills, #7A7570); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 6px; }
+
+  .embed-card {
+    border: 1px solid var(--fog-dark, #C9C5C0);
+    border-radius: 4px;
+    padding: 8px;
+    margin-bottom: 6px;
+    background: white;
+    position: relative;
+  }
+  .embed-card:hover { border-color: var(--bridge, #B04A32); }
+
+  .embed-card-copy {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    background: var(--fog, #E2DFDA);
+    border: none;
+    border-radius: 3px;
+    padding: 3px 5px;
+    cursor: pointer;
+    color: var(--hills, #7A7570);
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 9px;
+    transition: all 0.15s;
+  }
+  .embed-card-copy:hover { background: var(--bridge, #B04A32); color: white; }
+  .embed-card-copy svg { width: 12px; height: 12px; }
+  .embed-card-copy.copied { background: #16a34a; color: white; }
+
+  .embed-card-meta { font-size: 10px; color: var(--hills, #7A7570); }
+  .embed-card-text { font-size: 11px; line-height: 1.4; color: var(--earth-dark, #2F2C27); margin-top: 4px; }
+
+  .embed-media-thumb {
+    width: 100%;
+    max-height: 80px;
+    object-fit: cover;
+    border-radius: 3px;
+    margin-bottom: 4px;
+  }
+
+  .embed-tweet-author { font-weight: 600; font-size: 11px; }
+  .embed-tweet-handle { color: var(--hills, #7A7570); font-size: 10px; }
+</style>
+
+<div class="embeds-ref">
+  <div class="embeds-ref-title">Embeds</div>
+
+  <%# ═══ MEDIA ═══ %>
+  <% all_media = ContentBundleFormatter.new(post.content_bundle).all_bundle_media %>
+  <% if all_media.any? %>
+    <div class="embeds-ref-section">
+      <div class="embeds-ref-label">Media (<%= all_media.count %>)</div>
+      <% all_media.each do |media| %>
+        <% embed_code = media.respond_to?(:virtual_youtube?) && media.virtual_youtube? ? "{{youtube:#{media.source_url}}}" : "{{media:#{media.id}}}" %>
+        <div class="embed-card">
+          <button class="embed-card-copy" onclick="copyEmbed(this, '<%= j embed_code %>')" title="Copy embed code">
+            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
+          </button>
+          <% if media.media_type.in?(%w[photo pdf_page pdf_chart uploaded_image]) %>
+            <%= image_tag media.display_image_url, class: "embed-media-thumb", loading: "lazy" rescue nil %>
+          <% elsif media.media_type == "video" %>
+            <div style="background: var(--fog); border-radius: 3px; padding: 8px; text-align: center; margin-bottom: 4px;">
+              <svg style="width: 20px; height: 20px; color: var(--hills);" fill="currentColor" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+            </div>
+          <% end %>
+          <div class="embed-card-meta">
+            #<%= media.id %> &middot; <%= media.media_type %>
+            <% if media.visual_description.present? %>
+              <div class="embed-card-text"><%= media.visual_description.truncate(80) %></div>
+            <% elsif media.extracted_text.present? %>
+              <div class="embed-card-text"><%= media.extracted_text.truncate(80) %></div>
+            <% end %>
+          </div>
+        </div>
+      <% end %>
+    </div>
+  <% end %>
+
+  <%# ═══ TWEETS ═══ %>
+  <% tweet_sources = post.content_bundle.content_sources.where(source_type: "tweet") %>
+  <% if tweet_sources.any? %>
+    <div class="embeds-ref-section">
+      <div class="embeds-ref-label">Tweets (<%= tweet_sources.count %>)</div>
+      <% tweet_sources.each do |source| %>
+        <% tweet_url = source.source_url %>
+        <% next unless tweet_url.present? %>
+        <div class="embed-card">
+          <button class="embed-card-copy" onclick="copyEmbed(this, '{{tweet:<%= j tweet_url %> }}')" title="Copy embed code">
+            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
+          </button>
+          <div>
+            <span class="embed-tweet-author"><%= source.author || source.metadata&.dig("author_name") || "Unknown" %></span>
+            <span class="embed-tweet-handle">@<%= source.metadata&.dig("author_username") || "?" %></span>
+          </div>
+          <div class="embed-card-text"><%= source.raw_content&.truncate(120) %></div>
+          <% if source.published_at.present? || source.created_at.present? %>
+            <div class="embed-card-meta" style="margin-top: 3px;"><%= (source.published_at || source.created_at).strftime("%b %d, %Y") %></div>
+          <% end %>
+        </div>
+      <% end %>
+    </div>
+  <% end %>
+
+  <%# ═══ ARTICLES - disabled for now, revisit later ═══ %>
+
+  <%# ═══ YOUTUBE ═══ %>
+  <% yt_sources = post.content_bundle.content_sources.where(source_type: "article").select { |s| s.source_url&.match?(/youtube\.com|youtu\.be/) } %>
+  <% if yt_sources.any? %>
+    <div class="embeds-ref-section">
+      <div class="embeds-ref-label">YouTube (<%= yt_sources.count %>)</div>
+      <% yt_sources.each do |source| %>
+        <div class="embed-card">
+          <button class="embed-card-copy" onclick="copyEmbed(this, '{{youtube:<%= j source.source_url %> }}')" title="Copy YouTube embed">
+            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
+          </button>
+          <div style="background: #dc2626; border-radius: 3px; padding: 6px; text-align: center; margin-bottom: 4px;">
+            <svg style="width: 16px; height: 16px; color: white;" fill="currentColor" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+          </div>
+          <div style="font-weight: 500; font-size: 11px; line-height: 1.3;"><%= source.title&.truncate(50) || "YouTube Video" %></div>
+        </div>
+      <% end %>
+    </div>
+  <% end %>
+</div>
+
+<script>
+  function copyEmbed(btn, text) {
+    navigator.clipboard.writeText(text.trim());
+    showCopied(btn);
+  }
+
+function showCopied(btn) {
+    btn.classList.add('copied');
+    var orig = btn.innerHTML;
+    btn.innerHTML = '<svg fill="none" stroke="currentColor" viewBox="0 0 24 24" style="width:12px;height:12px"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg> Copied';
+    setTimeout(() => {
+      btn.classList.remove('copied');
+      btn.innerHTML = orig;
+    }, 1500);
+  }
+</script>
