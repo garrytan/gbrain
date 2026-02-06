@@ -65,6 +65,38 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Rake task crash**: `Integer#to_s(:delimited)` is not valid Ruby
   - Replaced with `ActiveSupport::NumberHelper.number_to_delimited`
 
+## [0.15.0.0] - 2026-02-06
+
+### Added
+- **Membership application system** - Multi-step TurboTax-style application form (location, civic issues, civic engagement, why join, referral)
+  - `Membership` model with state machine: draft → applied → approved → active (also: rejected, expired, lifetime)
+  - Server-side draft persistence with debounced PATCH (1s) + localStorage fallback
+  - Haiku-powered quality gate with inline step evaluation
+  - Google Maps Places Autocomplete for location
+  - Stimulus controller for step navigation and progress persistence
+- **Stripe checkout** - $500/year membership payment after admin approval
+  - `StripePayment` model, `StripeWebhooksController` for payment confirmation
+  - Checkout flow in `MembershipsController#checkout`
+- **Admin membership management** - Full admin panel for reviewing applications
+  - Index with Applied/Approved/Active/Rejected tabs, pagination
+  - Show page with full application details
+  - Approve, reject, and grant lifetime actions
+  - Sidebar nav item with pending applications badge
+- **MembershipApplicationEvaluator** - AI quality gate service for application responses
+
+### Changed
+- **User model** - `verified?` now delegates to `membership&.active?`, `pending_review?` to `membership&.applied?`
+  - Removed `verification_status` column entirely
+  - Scopes (`.verified`, `.pending_review`) now join through memberships table
+- **Admin views** - All status badges now membership-based (Active/Applied/Approved/Draft/None)
+- **Admin sidebar** - Fixed flexbox layout (no more absolute footer overlap), tighter 6px nav-item padding
+
+### Removed
+- `DonationReceipt` model, controller, views, and routes (can recreate later)
+- `verification_status` column from users table
+- Verify/unverify admin actions on users
+- Receipt upload from membership page
+
 ---
 
 ## [0.14.2.20] - 2026-02-04

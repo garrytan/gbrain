@@ -84,8 +84,7 @@ class ChatTools::UpdateProfileToolTest < ActiveSupport::TestCase
     # Use a user without a profile fixture
     new_user = User.create!(
       email_address: "newuser_#{SecureRandom.hex(4)}@example.com",
-      password: "password123",
-      verification_status: "unverified"
+      password: "password123"
     )
     tool = ChatTools::UpdateProfileTool.new(user: new_user)
 

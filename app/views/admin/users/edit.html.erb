@@ -114,11 +114,6 @@
         <%= form.text_field :name, class: "form-input" %>
       </div>
 
-      <div style="margin-bottom: 16px;">
-        <%= form.label :verification_status, "Verification Status", class: "form-label" %>
-        <%= form.select :verification_status, User::VERIFICATION_STATUSES.map { |s| [s.titleize, s] }, {}, class: "form-select" %>
-      </div>
-
       <div style="margin-bottom: 20px;">
         <label class="flex items-center gap-2 cursor-pointer">
           <%= form.check_box :admin, class: "form-checkbox" %>

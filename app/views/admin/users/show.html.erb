@@ -91,11 +91,6 @@
         <%= button_to "Impersonate", impersonate_admin_user_path(@user), method: :post, class: "btn btn-primary" %>
       <% end %>
       <%= link_to "Edit", edit_admin_user_path(@user), class: "btn btn-secondary" %>
-      <% if @user.verified? %>
-        <%= button_to "Revoke", unverify_admin_user_path(@user), method: :post, class: "btn btn-danger-outline", data: { turbo_confirm: "Revoke verification?" } %>
-      <% else %>
-        <%= button_to "Verify", verify_admin_user_path(@user), method: :post, class: "btn btn-success" %>
-      <% end %>
     </div>
   </div>
 
@@ -124,14 +119,18 @@
               <span class="row-value" style="word-break: break-all;"><%= @user.email_address %></span>
             </div>
             <div class="row">
-              <span class="row-label">Status</span>
+              <span class="row-label">Membership</span>
               <span class="row-value">
-                <% if @user.verification_status == "verified" %>
-                  <span class="badge badge-success">Verified</span>
-                <% elsif @user.verification_status == "pending_review" %>
-                  <span class="badge badge-warning">Pending</span>
+                <% if @user.membership&.active? %>
+                  <span class="badge badge-success">Active<%= " (Lifetime)" if @user.membership.lifetime? %></span>
+                <% elsif @user.membership&.approved? %>
+                  <span class="badge badge-info">Approved</span>
+                <% elsif @user.membership&.applied? %>
+                  <span class="badge badge-warning">Applied</span>
+                <% elsif @user.membership&.draft? %>
+                  <span class="badge badge-neutral">Draft</span>
                 <% else %>
-                  <span class="badge badge-neutral">Unverified</span>
+                  <span class="badge badge-neutral">None</span>
                 <% end %>
               </span>
             </div>
@@ -333,31 +332,6 @@
         <% end %>
       </div>
 
-      <%# Receipts %>
-      <div class="card">
-        <h2 class="text-sm font-semibold mb-3">Donation Receipts</h2>
-        <% if @donation_receipts.empty? %>
-          <p class="text-light">No receipts uploaded</p>
-        <% else %>
-          <div>
-            <% @donation_receipts.each do |receipt| %>
-              <div class="chiclet flex justify-between items-center">
-                <div>
-                  <span class="font-medium"><%= receipt.organization_name %></span>
-                  <span class="text-light text-xs ml-2">$<%= number_with_delimiter(receipt.amount_cents / 100.0) %> · <%= receipt.donation_date.strftime("%d %b %Y") %></span>
-                </div>
-                <% if receipt.status == "pending" %>
-                  <span class="badge badge-warning">Pending</span>
-                <% elsif receipt.status == "approved" %>
-                  <span class="badge badge-success">Approved</span>
-                <% elsif receipt.status == "rejected" %>
-                  <span class="badge badge-danger">Rejected</span>
-                <% end %>
-              </div>
-            <% end %>
-          </div>
-        <% end %>
-      </div>
     </div>
 
     <%# Sidebar %>

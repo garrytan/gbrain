@@ -25,6 +25,8 @@ export default class extends Controller {
 
   open() {
     this.menuTarget.classList.remove("hidden")
+    // Ensure flex layout on mobile
+    this.menuTarget.classList.add("flex", "flex-col")
     if (this.hasOverlayTarget) {
       this.overlayTarget.classList.remove("hidden")
     }
@@ -34,6 +36,8 @@ export default class extends Controller {
 
   close() {
     this.menuTarget.classList.add("hidden")
+    // Remove flex classes on mobile close (md:flex md:flex-col handles desktop)
+    this.menuTarget.classList.remove("flex", "flex-col")
     if (this.hasOverlayTarget) {
       this.overlayTarget.classList.add("hidden")
     }

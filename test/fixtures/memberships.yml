@@ -1,0 +1,39 @@
+verified_user_membership:
+  user: verified_user
+  status: active
+  membership_type: standard
+  location: "San Francisco, CA"
+  civic_issues: "Housing, Public Safety"
+  civic_engagement: "Voted in local elections, Donated to candidates"
+  why_join: "I want to be part of a community that cares about making the Bay Area a better place to live. I believe in practical solutions to housing, safety, and transit challenges."
+  applied_at: <%= 30.days.ago.to_fs(:db) %>
+  approved_at: <%= 25.days.ago.to_fs(:db) %>
+  activated_at: <%= 25.days.ago.to_fs(:db) %>
+  activation_source: receipt
+  expires_at: <%= 1.year.from_now.to_fs(:db) %>
+
+admin_user_membership:
+  user: admin_user
+  status: active
+  membership_type: lifetime
+  location: "San Francisco, CA"
+  civic_issues: "Housing, Education, Transit"
+  civic_engagement: "Voted in local elections, Ran for office"
+  why_join: "Building and leading the community for a better Bay Area. Committed to pragmatic civic engagement and bringing people together around common-sense solutions."
+  applied_at: <%= 60.days.ago.to_fs(:db) %>
+  approved_at: <%= 60.days.ago.to_fs(:db) %>
+  activated_at: <%= 60.days.ago.to_fs(:db) %>
+  activation_source: admin
+
+garry_tan_membership:
+  user: garry_tan
+  status: active
+  membership_type: lifetime
+  location: "San Francisco, CA"
+  civic_issues: "Housing, Public Safety, Small Business"
+  civic_engagement: "Organized community events, Contacted elected officials"
+  why_join: "Founded Garry's List to bring together civic-minded Californians who believe in practical solutions and building a better Bay Area for everyone."
+  applied_at: <%= 90.days.ago.to_fs(:db) %>
+  approved_at: <%= 90.days.ago.to_fs(:db) %>
+  activated_at: <%= 90.days.ago.to_fs(:db) %>
+  activation_source: admin

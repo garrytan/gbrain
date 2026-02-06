@@ -46,6 +46,11 @@ module ActiveSupport
         # Stub embedding service (OpenAI)
         EmbeddingService.stubs(:embed).returns([0.1] * 1536)
         EmbeddingService.stubs(:embed_batch).returns([[0.1] * 1536])
+
+        # Stub Stripe
+        Stripe::Checkout::Session.stubs(:create).returns(
+          OpenStruct.new(id: "cs_test_stub", url: "https://checkout.stripe.com/stub")
+        )
       end
     end
   end

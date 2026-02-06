@@ -112,6 +112,8 @@
                   title: "Generated Summary (#{source.generated_summary.length} chars)",
                   content: source.generated_summary,
                   height: "200px" %>
+            <% else %>
+              <div class="text-xs admin-text-muted py-1">No summary generated</div>
             <% end %>
           </div>
 
@@ -128,8 +130,8 @@
                         <div class="w-16 h-12 bg-red-100 rounded flex items-center justify-center">
                           <span class="text-xs text-red-600">YT</span>
                         </div>
-                      <% elsif media.displayable_as_image? && media.public_url.present? %>
-                        <%= image_tag media.public_url, class: "h-12 w-auto rounded border border-fog-dark object-cover" %>
+                      <% elsif media.displayable_as_image? && media.display_image_url.present? %>
+                        <%= image_tag media.display_image_url, class: "h-12 w-auto rounded border border-fog-dark object-cover" %>
                       <% else %>
                         <div class="w-16 h-12 bg-gray-200 rounded flex items-center justify-center">
                           <span class="text-xs text-gray-500"><%= media.media_type %></span>
@@ -149,11 +151,31 @@
                         </span>
                       </div>
 
+                      <% if media.visual_description.present? %>
+                        <%= render "admin/posts/copyable_textarea",
+                            title: "OCR Description (#{media.visual_description.length} chars)",
+                            content: media.visual_description,
+                            height: "100px" %>
+                      <% else %>
+                        <div class="text-xs admin-text-muted py-1">No OCR description</div>
+                      <% end %>
+
                       <% if media.extracted_text.present? %>
                         <%= render "admin/posts/copyable_textarea",
                             title: "#{media.youtube? ? 'Transcript' : 'Extracted Text'} (#{media.extracted_text.length} chars)",
                             content: media.extracted_text,
                             height: "150px" %>
+                      <% elsif media.video? || media.youtube? %>
+                        <div class="text-xs admin-text-muted py-1">No transcript</div>
+                      <% end %>
+
+                      <% if media.generated_summary.present? %>
+                        <%= render "admin/posts/copyable_textarea",
+                            title: "Transcript Summary (#{media.generated_summary.length} chars)",
+                            content: media.generated_summary,
+                            height: "150px" %>
+                      <% elsif (media.video? || media.youtube?) && media.extracted_text.present? %>
+                        <div class="text-xs admin-text-muted py-1">No transcript summary</div>
                       <% end %>
                     </div>
                   </div>

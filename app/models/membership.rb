@@ -1,14 +1,15 @@
 class Membership < ApplicationRecord
   belongs_to :user
 
-  STATUSES = %w[applied approved active expired rejected].freeze
+  STATUSES = %w[draft applied approved active expired rejected].freeze
   TYPES = %w[standard lifetime].freeze
 
   validates :status, inclusion: { in: STATUSES }
   validates :membership_type, inclusion: { in: TYPES }
-  validates :why_join, length: { minimum: 200 }, on: :create
-  validates :location, :civic_issues, :civic_engagement, :why_join, presence: true, on: :create
+  validates :why_join, length: { minimum: 200 }, unless: :draft?
+  validates :location, :civic_issues, :civic_engagement, :why_join, presence: true, unless: :draft?
 
+  scope :draft, -> { where(status: "draft") }
   scope :applied, -> { where(status: "applied") }
   scope :approved, -> { where(status: "approved") }
   scope :active, -> { where(status: "active") }
@@ -16,6 +17,7 @@ class Membership < ApplicationRecord
   scope :expired, -> { where(status: "expired") }
   scope :lifetime, -> { where(membership_type: "lifetime") }
 
+  def draft?() = status == "draft"
   def active?() = status == "active"
   def lifetime?() = membership_type == "lifetime"
   def approved?() = status == "approved"
@@ -38,7 +40,6 @@ class Membership < ApplicationRecord
       activated_at: Time.current,
       expires_at: 1.year.from_now
     )
-    user.update!(verification_status: "verified")
   end
 
   def grant_lifetime!
@@ -50,6 +51,5 @@ class Membership < ApplicationRecord
       approved_at: approved_at || Time.current,
       expires_at: nil
     )
-    user.update!(verification_status: "verified")
   end
 end

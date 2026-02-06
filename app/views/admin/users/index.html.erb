@@ -98,9 +98,9 @@
     <h1 class="text-xl font-semibold">Users</h1>
     <div class="flex gap-1 flex-wrap">
       <%= link_to "All", admin_users_path, class: "btn #{params[:status].blank? ? 'btn-tab-active' : 'btn-tab'}" %>
-      <%= link_to "Verified", admin_users_path(status: "verified"), class: "btn #{params[:status] == 'verified' ? 'btn-tab-active' : 'btn-tab'}" %>
-      <%= link_to "Pending", admin_users_path(status: "pending_review"), class: "btn #{params[:status] == 'pending_review' ? 'btn-tab-active' : 'btn-tab'}" %>
-      <%= link_to "Unverified", admin_users_path(status: "unverified"), class: "btn #{params[:status] == 'unverified' ? 'btn-tab-active' : 'btn-tab'}" %>
+      <%= link_to "Active Members", admin_users_path(status: "active"), class: "btn #{params[:status] == 'active' ? 'btn-tab-active' : 'btn-tab'}" %>
+      <%= link_to "Applied", admin_users_path(status: "applied"), class: "btn #{params[:status] == 'applied' ? 'btn-tab-active' : 'btn-tab'}" %>
+      <%= link_to "No Membership", admin_users_path(status: "no_membership"), class: "btn #{params[:status] == 'no_membership' ? 'btn-tab-active' : 'btn-tab'}" %>
     </div>
   </div>
 
@@ -123,13 +123,14 @@
               <div class="text-xs text-muted"><%= user.email_address %></div>
             </td>
             <td>
-              <% case user.verification_status %>
-              <% when "verified" %>
-                <span class="badge badge-success">Verified</span>
-              <% when "pending_review" %>
-                <span class="badge badge-warning">Pending</span>
+              <% if user.membership&.active? %>
+                <span class="badge badge-success">Member</span>
+              <% elsif user.membership&.applied? %>
+                <span class="badge badge-warning">Applied</span>
+              <% elsif user.membership&.approved? %>
+                <span class="badge badge-info">Approved</span>
               <% else %>
-                <span class="badge badge-neutral">Unverified</span>
+                <span class="badge badge-neutral">—</span>
               <% end %>
               <% if user.admin? %>
                 <span class="badge badge-purple ml-1">Admin</span>
@@ -155,13 +156,14 @@
             <div class="text-xs text-muted truncate"><%= user.email_address %></div>
           </div>
           <div class="flex gap-1 flex-shrink-0">
-            <% case user.verification_status %>
-            <% when "verified" %>
-              <span class="badge badge-success">Verified</span>
-            <% when "pending_review" %>
-              <span class="badge badge-warning">Pending</span>
+            <% if user.membership&.active? %>
+              <span class="badge badge-success">Member</span>
+            <% elsif user.membership&.applied? %>
+              <span class="badge badge-warning">Applied</span>
+            <% elsif user.membership&.approved? %>
+              <span class="badge badge-info">Approved</span>
             <% else %>
-              <span class="badge badge-neutral">Unverified</span>
+              <span class="badge badge-neutral">—</span>
             <% end %>
             <% if user.admin? %>
               <span class="badge badge-purple">Admin</span>

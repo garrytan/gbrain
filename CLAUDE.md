@@ -3,15 +3,16 @@
 > **Deep Details:** See [docs/meta/CLAUDE-EVOLUTION.md](docs/meta/CLAUDE-EVOLUTION.md) for full code patterns, verbose explanations, and historical context.
 
 ## Project Overview
-Garry's List is a 501(c)(4) civic engagement platform for the Bay Area and California. Users sign up, get verified by uploading donation receipts ($1,000+ threshold), and access members-only content.
+Garry's List is a 501(c)(4) civic engagement platform for the Bay Area and California. Users sign up, apply for membership (multi-step application), get approved by admins, pay via Stripe, and access members-only content.
 
 ## Architecture
 
 ### Core Models
-- `User` - Auth, verification status (unverified/pending_review/verified), admin flag
+- `User` - Auth, admin flag. `verified?` delegates to `membership&.active?`
+- `Membership` - Application & membership lifecycle (draft/applied/approved/active/expired/rejected). Belongs to User.
+- `StripePayment` - Payment records for membership activation (pending/completed/failed)
 - `Post` - Blog posts with ActionText, visibility (public/members_only), status (draft/published/archived)
-- `Comment` - Threaded comments (verified members only)
-- `DonationReceipt` - Receipts for verification (pending/approved/rejected)
+- `Comment` - Threaded comments (active members only)
 - `Session` - Rails 8 authentication
 
 ### RAG & Content Models

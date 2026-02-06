@@ -478,6 +478,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_06_084900) do
     t.text "civic_engagement"
     t.text "civic_issues"
     t.datetime "created_at", null: false
+    t.integer "current_step", default: 0
     t.datetime "expires_at"
     t.string "location"
     t.string "membership_type", default: "standard", null: false
@@ -915,7 +916,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_06_084900) do
     t.string "threads_handle"
     t.string "uid"
     t.datetime "updated_at", null: false
-    t.string "verification_status", default: "unverified", null: false
     t.string "x_handle"
     t.string "zip_code"
     t.index ["email_address"], name: "index_users_on_email_address", unique: true

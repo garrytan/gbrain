@@ -45,7 +45,7 @@
       .admin-sidebar .nav-item {
         display: flex;
         align-items: center;
-        padding: 10px 16px;
+        padding: 6px 16px;
         color: var(--fog-dark);
         font-size: 13px;
         font-weight: 500;
@@ -150,7 +150,7 @@
       <div data-sidebar-target="overlay" data-action="click->sidebar#close" class="hidden fixed inset-0 bg-black/50 z-40 md:hidden"></div>
 
       <!-- Sidebar -->
-      <aside data-sidebar-target="menu" class="admin-sidebar w-64 h-screen fixed hidden md:block z-50 flex flex-col">
+      <aside data-sidebar-target="menu" class="admin-sidebar w-64 h-screen fixed hidden md:flex md:flex-col z-50">
         <!-- Close button for mobile -->
         <div class="md:hidden flex justify-end p-2">
           <button type="button" data-action="click->sidebar#close" class="p-2 text-fog-dark hover:text-white">
@@ -159,13 +159,13 @@
             </svg>
           </button>
         </div>
-        <div class="p-4 pt-0 md:pt-4">
+        <div class="p-4 pt-0 md:pt-4 shrink-0">
           <%= link_to root_path do %>
             <span class="brand">Garry's List</span>
             <span class="brand-sub">Admin</span>
           <% end %>
         </div>
-        <nav class="mt-2 flex-1 overflow-y-auto pb-20">
+        <nav class="mt-2 flex-1 overflow-y-auto">
           <%= link_to admin_root_path, class: "nav-item #{controller_name == 'dashboard' ? 'active' : ''}" do %>
             <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
@@ -177,6 +177,15 @@
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z" />
             </svg>
             Users
+          <% end %>
+          <%= link_to admin_memberships_path, class: "nav-item #{controller_name == 'memberships' ? 'active' : ''}" do %>
+            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V8a2 2 0 00-2-2h-5m-4 0V5a2 2 0 114 0v1m-4 0a2 2 0 104 0m-5 8a2 2 0 100-4 2 2 0 000 4zm0 0c1.306 0 2.417.835 2.83 2M9 14a3.001 3.001 0 00-2.83 2M15 11h3m-3 4h2" />
+            </svg>
+            Memberships
+            <% if @pending_memberships_count&.positive? %>
+              <span style="background: var(--bridge); color: white; padding: 2px 6px; border-radius: 10px; font-size: 11px; margin-left: auto;"><%= @pending_memberships_count %></span>
+            <% end %>
           <% end %>
           <%= link_to admin_posts_path, class: "nav-item #{controller_name == 'posts' && action_name != 'pending' ? 'active' : ''}" do %>
             <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -204,12 +213,6 @@
               <span style="background: var(--sunset, #E65100); color: white; padding: 2px 6px; border-radius: 10px; font-size: 11px; margin-right: 6px;"><%= @generating_failed_count %></span>
             <% end %>
             Generating & Failed
-          <% end %>
-          <%= link_to admin_donation_receipts_path, class: "nav-item #{controller_name == 'donation_receipts' ? 'active' : ''}" do %>
-            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-            </svg>
-            Receipts
           <% end %>
           <%= link_to admin_team_members_path, class: "nav-item #{controller_name == 'team_members' ? 'active' : ''}" do %>
             <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -272,7 +275,7 @@
             Subscribers
           <% end %>
         </nav>
-        <div class="absolute bottom-0 w-64 p-4" style="border-top: 1px solid var(--earth-mid);">
+        <div class="shrink-0 p-4" style="border-top: 1px solid var(--earth-mid);">
           <div class="user-info mb-2"><%= current_user.email_address %></div>
           <%= link_to "← Back to Site", root_path, class: "back-link" %>
         </div>

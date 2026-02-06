@@ -1,6 +1,6 @@
 <div class="max-w-2xl mx-auto px-4 sm:px-6 py-8">
 
-  <% if @membership.nil? || @membership.new_record? %>
+  <% if @membership.nil? || @membership.new_record? || @membership.draft? %>
     <%# ═══ APPLICATION FORM ═══ %>
     <h2 class="font-display text-3xl text-earth-dark mb-2">Apply to Join Garry's List</h2>
     <p class="text-earth mb-8">
@@ -8,7 +8,7 @@
       Tell us about yourself and why you want to be part of it.
     </p>
 
-    <%= form_with model: @membership, url: membership_path, class: "space-y-6", data: { controller: "membership-form" } do |form| %>
+    <%= form_with model: @membership, url: membership_path, class: "space-y-6", data: { controller: "membership-form", action: "submit->membership-form#clearStorage", server_step: @membership.persisted? ? @membership.current_step : nil } do |form| %>
       <% if @membership.errors.any? %>
         <div class="bg-bridge/10 border border-bridge/20 text-bridge-dark px-4 py-3 rounded-md text-sm">
           <ul class="list-disc list-inside">
@@ -26,28 +26,45 @@
 
       <%# ── Step 1: Location ── %>
       <div data-membership-form-target="step">
-        <h3 class="font-display text-xl text-earth-dark mb-1">Where are you based?</h3>
-        <p class="text-sm text-hills mb-4">City, neighborhood, or region</p>
-        <%= form.text_field :location, required: true, placeholder: "e.g., San Francisco, Mission District", class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge" %>
+        <h3 class="font-display text-xl text-earth-dark mb-1">What's your address or nearest cross street?</h3>
+        <p class="text-sm text-hills mb-4">Start typing your address — we'll help you find it</p>
+        <%= form.text_field :location, required: true, placeholder: "e.g., 123 Main St, San Francisco", autocomplete: "off", data: { membership_form_target: "locationInput", action: "input->membership-form#saveToStorage" }, class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge" %>
       </div>
 
       <%# ── Step 2: Civic Issues ── %>
-      <div data-membership-form-target="step" class="hidden">
+      <div data-membership-form-target="step" data-evaluatable-step="civic_issues" class="hidden">
         <h3 class="font-display text-xl text-earth-dark mb-1">What civic issues matter most to you?</h3>
         <p class="text-sm text-hills mb-4">Select all that apply, and feel free to add your own</p>
-        <div class="space-y-2 mb-4">
-          <% %w[Housing Public\ Safety Education Transit Homelessness Small\ Business Environment Healthcare Criminal\ Justice\ Reform].each do |issue| %>
-            <label class="flex items-center gap-2 cursor-pointer">
-              <input type="checkbox" name="membership[civic_issues_list][]" value="<%= issue %>" class="w-4 h-4 text-bridge border-fog-dark rounded focus:ring-bridge">
-              <span class="text-sm text-earth-dark"><%= issue %></span>
+        <%
+          civic_issues = {
+            "Housing" => "Build more, zone smarter, stop pricing families out",
+            "Public Safety" => "Safe streets for everyone, accountability for crime",
+            "Education" => "Merit, excellence, and opportunity for every kid",
+            "Transit" => "Reliable, safe public transit that actually works",
+            "Homelessness" => "Real treatment and recovery, not managed decline",
+            "Small Business" => "Cut red tape, support local storefronts",
+            "Environment" => "Practical climate action, not performative obstruction",
+            "Healthcare" => "Accessible, affordable care that reaches everyone",
+            "Criminal Justice Reform" => "Fair prosecution, real consequences, second chances"
+          }
+        %>
+        <div class="space-y-3 mb-4">
+          <% civic_issues.each do |issue, description| %>
+            <label class="flex items-start gap-2 cursor-pointer">
+              <input type="checkbox" name="membership[civic_issues_list][]" value="<%= issue %>" class="w-4 h-4 text-bridge border-fog-dark rounded focus:ring-bridge mt-0.5">
+              <div>
+                <span class="text-sm font-medium text-earth-dark"><%= issue %></span>
+                <span class="text-xs text-hills block"><%= description %></span>
+              </div>
             </label>
           <% end %>
         </div>
-        <%= form.text_area :civic_issues, rows: 3, required: true, placeholder: "Tell us more about what matters to you and why...", class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-sm" %>
+        <%= form.text_area :civic_issues, rows: 3, required: true, placeholder: "Tell us more about what matters to you and why...", data: { action: "input->membership-form#onEvaluatableInput" }, class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-sm" %>
+        <div class="step-feedback hidden text-sm text-bridge mt-2"></div>
       </div>
 
       <%# ── Step 3: Civic Engagement ── %>
-      <div data-membership-form-target="step" class="hidden">
+      <div data-membership-form-target="step" data-evaluatable-step="civic_engagement" class="hidden">
         <h3 class="font-display text-xl text-earth-dark mb-1">How have you been civically engaged?</h3>
         <p class="text-sm text-hills mb-4">Select all that apply</p>
         <div class="space-y-2 mb-4">
@@ -58,22 +75,24 @@
             </label>
           <% end %>
         </div>
-        <%= form.text_area :civic_engagement, rows: 3, required: true, placeholder: "Tell us more about your civic involvement...", class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-sm" %>
+        <%= form.text_area :civic_engagement, rows: 3, required: true, placeholder: "Tell us more about your civic involvement...", data: { action: "input->membership-form#onEvaluatableInput" }, class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-sm" %>
+        <div class="step-feedback hidden text-sm text-bridge mt-2"></div>
       </div>
 
       <%# ── Step 4: Why Join ── %>
-      <div data-membership-form-target="step" class="hidden">
+      <div data-membership-form-target="step" data-evaluatable-step="why_join" class="hidden">
         <h3 class="font-display text-xl text-earth-dark mb-1">Why do you want to join Garry's List?</h3>
         <p class="text-sm text-hills mb-4">Tell us what draws you to this community (200 characters minimum)</p>
-        <%= form.text_area :why_join, rows: 6, required: true, data: { membership_form_target: "whyJoin", action: "input->membership-form#updateCharCount" }, placeholder: "What draws you to Garry's List? What do you hope to contribute or gain from being part of this community?", class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-sm" %>
+        <%= form.text_area :why_join, rows: 6, required: true, data: { membership_form_target: "whyJoin", action: "input->membership-form#updateCharCount input->membership-form#onEvaluatableInput" }, placeholder: "What draws you to Garry's List? What do you hope to contribute or gain from being part of this community?", class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-sm" %>
         <p class="text-xs mt-1" data-membership-form-target="charCount">0/200 characters</p>
+        <div class="step-feedback hidden text-sm text-bridge mt-2"></div>
       </div>
 
       <%# ── Step 5: Referral ── %>
       <div data-membership-form-target="step" class="hidden">
         <h3 class="font-display text-xl text-earth-dark mb-1">How did you hear about Garry's List?</h3>
         <p class="text-sm text-hills mb-4">This helps us understand how our community grows</p>
-        <%= form.select :referral_source, [["Select one...", ""], ["Friend or referral", "friend"], ["X / Twitter", "twitter"], ["News article", "news"], ["Podcast", "podcast"], ["Search engine", "search"], ["Event", "event"], ["Other", "other"]], {}, class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge" %>
+        <%= form.select :referral_source, [["Select one...", ""], ["Friend or referral", "friend"], ["X / Twitter", "twitter"], ["News article", "news"], ["Podcast", "podcast"], ["Search engine", "search"], ["Event", "event"], ["Other", "other"]], {}, data: { action: "change->membership-form#saveToStorage" }, class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge" %>
       </div>
 
       <%# ── Step 6: Review ── %>
@@ -121,16 +140,25 @@
       </div>
 
       <%# Navigation buttons %>
-      <div class="flex items-center justify-between pt-4">
-        <button type="button" data-membership-form-target="prevButton" data-action="click->membership-form#prev" class="hidden text-earth hover:text-earth-dark text-sm font-medium">
-          &larr; Back
-        </button>
-        <div></div>
-        <button type="button" data-membership-form-target="nextButton" data-action="click->membership-form#next" class="bg-bridge hover:bg-bridge-dark text-white px-6 py-2.5 rounded-md font-medium cursor-pointer transition-colors">
-          Continue &rarr;
-        </button>
-        <%= form.submit "Submit Application", data: { membership_form_target: "submitButton" }, class: "hidden bg-bridge hover:bg-bridge-dark text-white px-6 py-2.5 rounded-md font-medium cursor-pointer transition-colors" %>
+      <div class="pt-4">
+        <div data-membership-form-target="continueFlash" class="hidden text-sm text-bridge font-medium text-right mb-2">
+          We could use a little more detail!
+        </div>
+        <div class="flex items-center justify-between">
+          <button type="button" data-membership-form-target="prevButton" data-action="click->membership-form#prev" class="hidden text-earth hover:text-earth-dark text-sm font-medium">
+            &larr; Back
+          </button>
+          <div></div>
+          <button type="button" data-membership-form-target="nextButton" data-action="click->membership-form#next" class="bg-bridge hover:bg-bridge-dark text-white px-6 py-2.5 rounded-md font-medium cursor-pointer transition-colors">
+            Continue &rarr;
+          </button>
+          <%= form.submit "Submit Application", data: { membership_form_target: "submitButton" }, class: "hidden bg-bridge hover:bg-bridge-dark text-white px-6 py-2.5 rounded-md font-medium cursor-pointer transition-colors" %>
+        </div>
       </div>
+    <% end %>
+
+      <% if @google_maps_api_key.present? %>
+      <script async defer src="https://maps.googleapis.com/maps/api/js?key=<%= @google_maps_api_key %>&libraries=places&callback=initPlacesAutocomplete"></script>
     <% end %>
 
   <% elsif @membership.applied? %>
@@ -161,95 +189,13 @@
       </div>
     </div>
 
-    <div class="flex flex-col md:flex-row md:gap-12">
-      <%# Option 1: Pay directly %>
-      <div class="md:w-1/2 mb-8 md:mb-0">
-        <h3 class="font-display text-lg text-earth-dark mb-3">Pay $500/year</h3>
-        <p class="text-sm text-earth mb-4">
-          Support Garry's List directly with an annual membership payment.
-        </p>
-        <%# Stripe checkout button will go here in Phase 2 %>
-        <div class="bg-fog rounded-md px-4 py-6 text-center">
-          <p class="text-sm text-hills">Stripe payment coming soon</p>
-        </div>
-      </div>
-
-      <%# Option 2: Upload donation receipts %>
-      <div class="md:w-1/2 md:border-l md:border-fog-dark md:pl-12">
-        <h3 class="font-display text-lg text-earth-dark mb-3">Already donate to candidates?</h3>
-        <p class="text-sm text-earth mb-4">
-          Upload receipts showing $500+ in political donations this year.
-        </p>
-
-        <% if @amount_needed && @amount_needed > 0 %>
-          <div class="flex items-center justify-between text-sm mb-4">
-            <span class="text-earth">Still needed:</span>
-            <span class="font-semibold text-earth-dark"><%= number_to_currency(@amount_needed / 100.0) %></span>
-          </div>
-        <% end %>
-
-        <%= form_with model: @donation_receipt, url: upload_receipt_membership_path, class: "space-y-4" do |form| %>
-          <% if @donation_receipt&.errors&.any? %>
-            <div class="bg-bridge/10 border border-bridge/20 text-bridge-dark px-4 py-3 rounded-md text-sm">
-              <ul class="list-disc list-inside">
-                <% @donation_receipt.errors.full_messages.each do |message| %>
-                  <li><%= message %></li>
-                <% end %>
-              </ul>
-            </div>
-          <% end %>
-
-          <div>
-            <%= form.label :organization_name, "Organization Name", class: "block text-sm font-medium text-earth mb-1" %>
-            <%= form.text_field :organization_name, class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-sm", placeholder: "e.g., GrowSF" %>
-          </div>
-
-          <div class="grid grid-cols-2 gap-3">
-            <div>
-              <%= form.label :amount_dollars, "Amount ($)", class: "block text-sm font-medium text-earth mb-1" %>
-              <%= form.number_field :amount_dollars, step: 0.01, min: 0, class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-sm", placeholder: "100.00" %>
-            </div>
-            <div>
-              <%= form.label :donation_date, "Date", class: "block text-sm font-medium text-earth mb-1" %>
-              <%= form.date_field :donation_date, class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-sm" %>
-            </div>
-          </div>
-
-          <div>
-            <%= form.label :receipt_file, "Receipt File", class: "block text-sm font-medium text-earth mb-1" %>
-            <%= form.file_field :receipt_file, accept: "image/*,.pdf", class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-sm text-earth file:mr-4 file:py-1 file:px-3 file:rounded file:border-0 file:text-sm file:font-medium file:bg-fog file:text-earth-dark hover:file:bg-fog-dark" %>
-            <p class="text-xs text-hills mt-1">PNG, JPEG, GIF, or PDF</p>
-          </div>
-
-          <%= form.submit "Upload Receipt", class: "w-full bg-bridge hover:bg-bridge-dark text-white px-4 py-2 rounded-md font-medium cursor-pointer transition-colors text-sm" %>
-        <% end %>
-
-        <% if @donation_receipts&.any? %>
-          <div class="mt-6 pt-6 border-t border-fog-dark">
-            <h4 class="text-sm font-medium text-earth-dark mb-3">Your Receipts</h4>
-            <div class="space-y-2">
-              <% @donation_receipts.each do |receipt| %>
-                <div class="flex items-center justify-between py-2 border-b border-fog last:border-0">
-                  <div>
-                    <p class="font-medium text-earth-dark text-sm"><%= receipt.organization_name %></p>
-                    <p class="text-xs text-hills">
-                      <%= number_to_currency(receipt.amount_cents / 100.0) %> &middot; <%= receipt.donation_date.strftime("%b %d, %Y") %>
-                    </p>
-                  </div>
-                  <% case receipt.status %>
-                  <% when "pending" %>
-                    <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-fog text-hills">Pending</span>
-                  <% when "approved" %>
-                    <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-bridge/10 text-bridge">Approved</span>
-                  <% when "rejected" %>
-                    <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-bridge/20 text-bridge-dark">Rejected</span>
-                  <% end %>
-                </div>
-              <% end %>
-            </div>
-          </div>
-        <% end %>
-      </div>
+    <div class="max-w-md">
+      <h3 class="font-display text-lg text-earth-dark mb-3">Pay $500/year</h3>
+      <p class="text-sm text-earth mb-4">
+        Support Garry's List directly with an annual membership payment.
+      </p>
+      <%= button_to "Pay $500 Now", checkout_membership_path, method: :post, class: "w-full bg-earth-dark hover:bg-earth text-white px-4 py-3 rounded-md font-medium cursor-pointer transition-colors text-center" %>
+      <p class="text-xs text-hills mt-2 text-center">Secure payment via Stripe. You'll be redirected to complete payment.</p>
     </div>
 
   <% elsif @membership.active? %>
