@@ -373,11 +373,12 @@ class Post < ApplicationRecord
   def should_sync_to_rag?
     return false if self.class.skip_callbacks_for_import
 
-    # Sync if:
-    # 1. Status changed (publishing/unpublishing)
-    # 2. Post is published and title changed
-    # 3. Post is published (content hash check in service will skip if unchanged)
-    saved_change_to_status? || (published? && saved_change_to_title?) || published?
+    # Sync if status or content changed (not just analytics fields like view counts)
+    # Skip if only view_count, view_count_7d, median_time_on_page, median_time_on_page_7d, view_count_synced_at changed
+    analytics_only_fields = %w[view_count view_count_7d median_time_on_page median_time_on_page_7d view_count_synced_at]
+    content_changed = (saved_changes.keys - analytics_only_fields - ["updated_at"]).any?
+
+    saved_change_to_status? || (published? && content_changed)
   end
 
   def queue_rag_sync
