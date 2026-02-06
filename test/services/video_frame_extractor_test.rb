@@ -18,6 +18,9 @@ class VideoFrameExtractorTest < ActiveSupport::TestCase
       original_url: "https://pbs.twimg.com/media/photo.jpg",
       processing_status: :complete
     )
+
+    # Clean up any stale temp files from previous runs
+    Dir.glob(Rails.root.join("tmp", "video_*")).each { |f| FileUtils.rm_f(f) }
   end
 
   test "extract validates video media type" do

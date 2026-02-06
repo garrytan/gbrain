@@ -1069,6 +1069,110 @@ class PostTest < ActiveSupport::TestCase
     assert_not post.send(:should_invalidate_homepage_cache?)
   end
 
+  # ─────────────────────────────────────────────────────────
+  # RAG Sync Skipping for Analytics-Only Updates
+  # ─────────────────────────────────────────────────────────
+
+  test "should_sync_to_rag skips when only view_count changes" do
+    post = Post.create!(title: "Test", author: @author, status: "published", visibility: "public")
+
+    post.update!(view_count: 100)
+
+    assert_not post.send(:should_sync_to_rag?)
+  end
+
+  test "should_sync_to_rag skips when only view_count_7d changes" do
+    post = Post.create!(title: "Test", author: @author, status: "published", visibility: "public")
+
+    post.update!(view_count_7d: 50)
+
+    assert_not post.send(:should_sync_to_rag?)
+  end
+
+  test "should_sync_to_rag skips when only median_time_on_page changes" do
+    post = Post.create!(title: "Test", author: @author, status: "published", visibility: "public")
+
+    post.update!(median_time_on_page: 120.5)
+
+    assert_not post.send(:should_sync_to_rag?)
+  end
+
+  test "should_sync_to_rag skips when only median_time_on_page_7d changes" do
+    post = Post.create!(title: "Test", author: @author, status: "published", visibility: "public")
+
+    post.update!(median_time_on_page_7d: 90.3)
+
+    assert_not post.send(:should_sync_to_rag?)
+  end
+
+  test "should_sync_to_rag skips when only view_count_synced_at changes" do
+    post = Post.create!(title: "Test", author: @author, status: "published", visibility: "public")
+
+    post.update!(view_count_synced_at: Time.current)
+
+    assert_not post.send(:should_sync_to_rag?)
+  end
+
+  test "should_sync_to_rag skips when multiple analytics fields change together" do
+    post = Post.create!(title: "Test", author: @author, status: "published", visibility: "public")
+
+    post.update!(
+      view_count: 100,
+      view_count_7d: 50,
+      median_time_on_page: 120.5,
+      median_time_on_page_7d: 90.3,
+      view_count_synced_at: Time.current
+    )
+
+    assert_not post.send(:should_sync_to_rag?)
+  end
+
+  test "should_sync_to_rag returns true when content changes" do
+    post = Post.create!(title: "Test", author: @author, status: "published", visibility: "public")
+
+    post.update!(title: "New Title")
+
+    assert post.send(:should_sync_to_rag?)
+  end
+
+  test "should_sync_to_rag returns true when status changes" do
+    post = Post.create!(title: "Test", author: @author, status: "draft", visibility: "public")
+
+    post.update!(status: "published")
+
+    assert post.send(:should_sync_to_rag?)
+  end
+
+  test "should_sync_to_rag returns true when content changes alongside analytics" do
+    post = Post.create!(title: "Test", author: @author, status: "published", visibility: "public")
+
+    post.update!(title: "New Title", view_count: 100)
+
+    assert post.send(:should_sync_to_rag?)
+  end
+
+  test "analytics update does not enqueue SyncPostToRagJob" do
+    post = Post.create!(title: "Test", author: @author, status: "published", visibility: "public")
+
+    assert_no_enqueued_jobs(only: SyncPostToRagJob) do
+      post.update!(
+        view_count: 100,
+        view_count_7d: 50,
+        median_time_on_page: 120.5,
+        median_time_on_page_7d: 90.3,
+        view_count_synced_at: Time.current
+      )
+    end
+  end
+
+  test "content update enqueues SyncPostToRagJob for published post" do
+    post = Post.create!(title: "Test", author: @author, status: "published", visibility: "public")
+
+    assert_enqueued_with(job: SyncPostToRagJob, args: [post.id]) do
+      post.update!(title: "New Title")
+    end
+  end
+
   test "invalidate_homepage_cache deletes the cache key" do
     # Use a unique cache key for this test to avoid parallel test interference
     cache_key = "homepage_fragment_test_#{SecureRandom.hex(8)}"
