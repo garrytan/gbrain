@@ -143,35 +143,17 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
     assert_match draft.title, response.body
   end
 
-  test "show redirects unverified user from members_only post" do
-    unverified = users(:regular_user)  # regular_user has verification_status: unverified
-    sign_in_as(unverified)
-
-    members_post = Post.create!(
-      title: "Members Only Post",
+  test "show allows any user to view all published posts" do
+    published_post = Post.create!(
+      title: "Public Post For Everyone",
       status: "published",
-      visibility: "members_only",
+      visibility: "public",
       author: @admin
     )
 
-    get post_path(members_post.slug)
-    assert_redirected_to verification_path
-  end
-
-  test "show allows verified user to view members_only post" do
-    verified = users(:verified_user)
-    sign_in_as(verified)
-
-    members_post = Post.create!(
-      title: "Members Only For Verified",
-      status: "published",
-      visibility: "members_only",
-      author: @admin
-    )
-
-    get post_path(members_post.slug)
+    get post_path(published_post.slug)
     assert_response :success
-    assert_match members_post.title, response.body
+    assert_match published_post.title, response.body
   end
 
   private

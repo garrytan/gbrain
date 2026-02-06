@@ -1,78 +1,11 @@
 <style>
-  .admin-panel {
-    --bridge: #B04A32;
-    --bridge-dark: #8A3A28;
-    --fog: #E2DFDA;
-    --fog-dark: #C9C5C0;
-    --water: #9E9A94;
-    --earth-dark: #2F2C27;
-    --earth-mid: #4A4840;
-    --hills: #7A7570;
-    background: var(--fog);
-    font-family: 'Source Sans 3', -apple-system, sans-serif;
-    font-size: 13px;
-    line-height: 1.5;
-    color: var(--earth-mid);
-  }
-  .admin-panel h1, .admin-panel h2, .admin-panel h3 {
-    font-family: 'Fraunces', Georgia, serif;
-    color: var(--earth-dark);
-  }
-  .admin-panel .card {
-    background: white;
-    border: 1px solid var(--fog-dark);
-    border-radius: 6px;
-    padding: 20px;
-  }
-  .admin-panel .text-primary { color: var(--earth-dark); }
-  .admin-panel .text-muted { color: var(--hills); }
-  .admin-panel a.link { color: var(--bridge); }
-  .admin-panel a.link:hover { color: var(--bridge-dark); }
-  .admin-panel .btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    padding: 8px 16px;
-    font-size: 13px;
-    font-weight: 500;
-    border-radius: 4px;
-    border: 1px solid transparent;
-    cursor: pointer;
-    transition: all 0.15s;
-  }
-  .admin-panel .btn-primary { background: var(--bridge); color: white; border-color: var(--bridge); }
-  .admin-panel .btn-primary:hover { background: var(--bridge-dark); border-color: var(--bridge-dark); }
-  .admin-panel .btn-secondary { background: white; color: var(--earth-mid); border-color: var(--fog-dark); }
-  .admin-panel .btn-secondary:hover { background: var(--fog); }
   .admin-panel input[type="text"],
-  .admin-panel textarea {
-    width: 100%;
-    padding: 8px 12px;
-    border: 1px solid var(--fog-dark);
-    border-radius: 4px;
-    font-size: 13px;
-    font-family: inherit;
-  }
+  .admin-panel textarea { width: 100%; padding: 8px 12px; border: 1px solid var(--fog-dark); border-radius: 4px; font-size: 13px; font-family: inherit; }
   .admin-panel input[type="text"]:focus,
-  .admin-panel textarea:focus {
-    outline: none;
-    border-color: var(--bridge);
-    box-shadow: 0 0 0 2px rgba(176, 74, 50, 0.1);
-  }
-  .admin-panel label {
-    display: block;
-    font-weight: 500;
-    color: var(--earth-dark);
-    margin-bottom: 4px;
-  }
-  .admin-panel .form-group {
-    margin-bottom: 16px;
-  }
-  .admin-panel .form-hint {
-    font-size: 11px;
-    color: var(--hills);
-    margin-top: 4px;
-  }
+  .admin-panel textarea:focus { outline: none; border-color: var(--bridge); box-shadow: 0 0 0 2px rgba(176, 74, 50, 0.1); }
+  .admin-panel label { display: block; font-weight: 500; color: var(--earth-dark); margin-bottom: 4px; }
+  .admin-panel .form-group { margin-bottom: 16px; }
+  .admin-panel .form-hint { font-size: 11px; color: var(--hills); margin-top: 4px; }
 </style>
 
 <div class="admin-panel min-h-screen p-4 md:p-6">
@@ -82,7 +15,7 @@
   </div>
 
   <div class="max-w-2xl">
-    <div class="card">
+    <div class="card p-4">
       <%= form_with model: [:admin, @channel], local: true do |f| %>
         <div class="form-group">
           <%= f.label :display_name %>

@@ -1,65 +1,5 @@
-<style>
-  .admin-panel {
-    --bridge: #B04A32;
-    --bridge-dark: #8A3A28;
-    --fog: #E2DFDA;
-    --fog-dark: #C9C5C0;
-    --water: #9E9A94;
-    --earth-dark: #2F2C27;
-    --earth-mid: #4A4840;
-    --hills: #7A7570;
-    background: var(--fog);
-    font-family: 'Source Sans 3', -apple-system, sans-serif;
-    font-size: 13px;
-    line-height: 1.5;
-    color: var(--earth-mid);
-  }
-  .admin-panel h1, .admin-panel h2, .admin-panel h3 {
-    font-family: 'Fraunces', Georgia, serif;
-    color: var(--earth-dark);
-  }
-  .admin-panel .card {
-    background: white;
-    border: 1px solid var(--fog-dark);
-    border-radius: 6px;
-    overflow: hidden;
-  }
-  .admin-panel .text-primary { color: var(--earth-dark); }
-  .admin-panel .text-muted { color: var(--hills); }
-  .admin-panel .text-light { color: var(--water); }
-  .admin-panel .badge {
-    display: inline-block;
-    padding: 3px 8px;
-    font-size: 11px;
-    font-weight: 500;
-    border-radius: 3px;
-  }
-  .admin-panel .badge-success { background: #E8F5E9; color: #2E7D32; }
-  .admin-panel .badge-neutral { background: var(--fog); color: var(--earth-mid); }
-  .admin-panel .badge-info { background: #E3F2FD; color: #1565C0; }
-  .admin-panel table { width: 100%; border-collapse: collapse; }
-  .admin-panel th {
-    padding: 8px 12px;
-    text-align: left;
-    font-size: 11px;
-    font-weight: 500;
-    color: var(--hills);
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
-    background: var(--fog);
-    border-bottom: 1px solid var(--fog-dark);
-  }
-  .admin-panel td {
-    padding: 10px 12px;
-    border-bottom: 1px solid var(--fog);
-  }
-  .admin-panel tr:last-child td { border-bottom: none; }
-  .admin-panel a.link { color: var(--bridge); }
-  .admin-panel a.link:hover { color: var(--bridge-dark); }
-</style>
-
 <div class="admin-panel min-h-screen p-4 md:p-6">
-  <div class="flex justify-between items-center mb-4">
+  <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
     <h1 class="text-xl font-semibold">Channels</h1>
     <%= link_to "View Public Page", channels_path, target: "_blank", class: "text-sm link" %>
   </div>
@@ -103,7 +43,7 @@
               <% end %>
             </td>
             <td style="text-align: right;">
-              <%= link_to "Edit", edit_admin_channel_path(channel), class: "link" %>
+              <%= link_to "Edit", edit_admin_channel_path(channel), class: "btn btn-tab", style: "font-size: 11px; padding: 3px 10px;" %>
             </td>
           </tr>
         <% end %>
@@ -112,9 +52,9 @@
   </div>
 
   <%# Mobile Cards %>
-  <div class="md:hidden space-y-0">
+  <div class="md:hidden card">
     <% @channels.each do |channel| %>
-      <div class="bg-white border-b border-fog-dark py-4 first:border-t">
+      <div style="padding: 10px 12px; border-bottom: 1px solid var(--fog);">
         <div class="flex items-start justify-between gap-3">
           <div class="flex-1 min-w-0">
             <div class="font-medium text-primary"><%= channel.display_name %></div>
@@ -127,12 +67,12 @@
             <% end %>
           </div>
         </div>
-        <div class="mt-2 flex items-center justify-between">
-          <span class="text-sm text-muted"><%= channel.posts_count %> posts</span>
-          <%= link_to "Edit →", edit_admin_channel_path(channel), class: "link text-sm" %>
+        <div class="mt-1 flex items-center justify-between">
+          <span class="text-xs text-muted"><%= channel.posts_count %> posts</span>
+          <%= link_to "Edit", edit_admin_channel_path(channel), class: "link text-xs" %>
         </div>
         <% if channel.summary.present? %>
-          <p class="mt-2 text-xs text-muted line-clamp-2"><%= channel.summary %></p>
+          <p class="mt-1 text-xs text-muted line-clamp-2"><%= channel.summary %></p>
         <% end %>
       </div>
     <% end %>

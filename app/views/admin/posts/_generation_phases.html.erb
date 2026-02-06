@@ -34,10 +34,15 @@
       </div>
     </div>
 
-    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
-      <div>
-        <div class="ai-log-label">Research Tool Calls <button class="ai-log-copy" onclick="copyTextarea(this)">Copy</button></div>
-        <textarea readonly class="ai-log-textarea js-autosize"><% (@post.research_context["tool_log"] || []).each do |call| %>
+    <%# Collapsible debug section with tool log and formatted output %>
+    <details open style="margin-top: 12px;">
+      <summary style="cursor: pointer; font-size: 11px; color: var(--hills); user-select: none;">
+        Show debug info (tool log + formatted research)
+      </summary>
+      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 8px;">
+        <div>
+          <div style="font-size: 11px; font-weight: 500; color: var(--hills); margin-bottom: 4px;">Research Tool Calls</div>
+          <textarea readonly style="width: 100%; height: 300px; font-size: 11px; font-family: monospace; border: 1px solid var(--fog-dark); border-radius: 4px; padding: 8px; resize: vertical; background: #FAFAFA;"><% (@post.research_context["tool_log"] || []).each do |call| %>
 [<%= call["tool"] %>] <%= call.dig("input", "query") || call.dig("input") %>
 <%= call["output"]&.truncate(1000) %>
 ---

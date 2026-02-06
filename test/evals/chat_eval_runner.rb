@@ -155,7 +155,6 @@ class ChatEvalRunner
       {
         email_address: "eval_verified_#{timestamp}@example.com",
         name: "Verified Eval User",
-        verification_status: "verified",
         supervisor_district: "8",
         address_1: "123 Main St",
         city: "San Francisco",
@@ -167,14 +166,12 @@ class ChatEvalRunner
         email_address: "eval_admin_#{timestamp}@example.com",
         name: "Admin Eval User",
         admin: true,
-        verification_status: "verified",
         password: "password123"
       }
     when "regular_user"
       {
         email_address: "eval_regular_#{timestamp}@example.com",
         name: "Regular Eval User",
-        verification_status: "unverified",
         password: "password123"
       }
     else
@@ -185,7 +182,22 @@ class ChatEvalRunner
       }
     end
 
-    User.create!(attrs)
+    user = User.create!(attrs)
+
+    # Create active membership for verified/admin users
+    if %w[verified_user admin_user].include?(fixture_name.to_s)
+      user.create_membership!(
+        status: "active",
+        membership_type: fixture_name.to_s == "admin_user" ? "lifetime" : "standard",
+        activation_source: "admin",
+        location: "San Francisco, CA",
+        civic_issues: "Housing",
+        civic_engagement: "Voted",
+        why_join: "Eval test user" + ("x" * 200)
+      )
+    end
+
+    user
   end
 
   def get_response(user, conversation)

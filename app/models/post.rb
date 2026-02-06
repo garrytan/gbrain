@@ -34,7 +34,7 @@ class Post < ApplicationRecord
     "https://#{cloudfront_host}/#{key}"
   end
 
-  VISIBILITIES = %w[public members_only].freeze
+  VISIBILITIES = %w[public].freeze
   STATUSES = %w[draft published archived rejected hidden].freeze
   GENERATION_STATUSES = %w[manual generating reingesting step_1_urls step_2_discovery step_3_parallel_io step_4_generation phase_1_research phase_2_write generated edited failed].freeze
 
@@ -63,7 +63,7 @@ class Post < ApplicationRecord
   scope :feed_eligible, -> { publicly_listed }
 
   # Homepage scopes
-  scope :for_homepage, -> { published.public_posts }
+  scope :for_homepage, -> { published }
   scope :pinned, -> { where(pinned: true).order(pinned_at: :desc) }
   scope :most_viewed_7d, -> { order(view_count_7d: :desc) }
   scope :except_ids, ->(ids) { ids.present? ? where.not(id: ids) : all }
@@ -108,7 +108,7 @@ class Post < ApplicationRecord
   end
 
   def members_only?
-    visibility == "members_only"
+    false
   end
 
   # ─────────────────────────────────────────────────────────
@@ -299,11 +299,8 @@ class Post < ApplicationRecord
     XPost.find_by(tweet_id: tweet_id)
   end
 
-  def visible_to?(user)
-    return true if visibility == "public"
-    return false unless user
-
-    user.verified? || user.admin?
+  def visible_to?(_user)
+    true
   end
 
   # ─────────────────────────────────────────────────────────

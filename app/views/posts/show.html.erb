@@ -68,9 +68,7 @@
       <span class="inline-block text-sm font-semibold text-bridge mb-2"><%= @post.category %></span>
     <% end %>
 
-    <% if @post.members_only? %>
-      <span class="inline-flex items-center px-3 py-1 rounded text-sm font-medium bg-bridge/10 text-bridge mb-3 ml-2">Members Only</span>
-    <% end %>
+    <%# Members Only badge removed — all content is now public %>
 
     <h1 class="font-display text-4xl sm:text-5xl text-earth-dark mb-3" style="line-height: 1.05;"><%= smart_quotes(@post.title) %></h1>
 
@@ -237,7 +235,7 @@
     <% elsif current_user %>
       <div class="bg-fog border-l-4 border-bridge p-4 mb-8">
         <p class="text-earth">
-          Only verified members can comment. <%= link_to "Get verified", verification_path, class: "font-medium text-bridge hover:underline" %> to join the conversation.
+          Only members can comment. <%= link_to "Apply for membership", membership_path, class: "font-medium text-bridge hover:underline" %> to join the conversation.
         </p>
       </div>
     <% else %>

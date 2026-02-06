@@ -1,27 +1,3 @@
-<style>
-  @import url('https://fonts.googleapis.com/css2?family=Fraunces:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600&display=swap');
-
-  .admin-panel {
-    --bridge: #B04A32;
-    --bridge-dark: #8A3A28;
-    --fog: #E2DFDA;
-    --fog-dark: #C9C5C0;
-    --water: #9E9A94;
-    --earth-dark: #2F2C27;
-    --earth-mid: #4A4840;
-    --hills: #7A7570;
-    background: var(--fog);
-    font-family: 'Source Sans 3', -apple-system, sans-serif;
-    font-size: 13px;
-    line-height: 1.5;
-    color: var(--earth-mid);
-  }
-  .admin-panel h1, .admin-panel h2, .admin-panel h3 {
-    font-family: 'Fraunces', Georgia, serif;
-    color: var(--earth-dark);
-  }
-</style>
-
 <div class="admin-panel min-h-screen p-6">
   <h1 class="text-xl font-semibold mb-4">Edit Organization: <%= @organization.name %></h1>
 

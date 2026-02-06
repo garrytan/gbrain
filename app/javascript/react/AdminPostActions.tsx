@@ -234,7 +234,7 @@ function AdminPostRow({ post, context, csrfToken, onRemove, onUpdate }: AdminPos
 
   return (
     <tr id={`post_row_${currentPost.id}`} style={rowStyle}>
-      <td className="px-3 py-2.5 border-b border-fog">
+      <td className="px-3 py-2.5 border-b border-fog align-top">
         <div className="font-medium text-earth-dark">
           <a href={currentPost.view_url} target="_blank" rel="noopener noreferrer" className="text-bridge hover:underline">
             {currentPost.title}
@@ -246,7 +246,7 @@ function AdminPostRow({ post, context, csrfToken, onRemove, onUpdate }: AdminPos
           </div>
         )}
       </td>
-      <td className="px-3 py-2.5 border-b border-fog">
+      <td className="px-3 py-2.5 border-b border-fog align-top">
         {currentPost.channels.length > 0 ? (
           currentPost.channels.map((channel) => (
             <span key={channel.id} className="inline-block px-2 py-0.5 text-xs font-medium bg-blue-50 text-blue-700 rounded mr-1">
@@ -257,10 +257,10 @@ function AdminPostRow({ post, context, csrfToken, onRemove, onUpdate }: AdminPos
           <span className="text-hills">-</span>
         )}
       </td>
-      <td className="px-3 py-2.5 border-b border-fog text-hills text-xs">
+      <td className="px-3 py-2.5 border-b border-fog align-top text-hills text-xs">
         {currentPost.published_at ? new Date(currentPost.published_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '-'}
       </td>
-      <td className="px-3 py-2.5 border-b border-fog">
+      <td className="px-3 py-2.5 border-b border-fog align-top">
         {/* Show generation status when actively processing */}
         {currentPost.generation_status && !['generated', 'pending', null].includes(currentPost.generation_status) ? (
           <div className="flex flex-col gap-1">
@@ -295,35 +295,35 @@ function AdminPostRow({ post, context, csrfToken, onRemove, onUpdate }: AdminPos
           </>
         )}
       </td>
-      <td className="px-3 py-2.5 border-b border-fog text-hills text-xs">
+      <td className="px-3 py-2.5 border-b border-fog align-top text-hills text-xs">
         {currentPost.view_count_7d !== undefined && currentPost.view_count_7d > 0 ? (
           currentPost.view_count_7d.toLocaleString()
         ) : (
           <span className="text-water">-</span>
         )}
       </td>
-      <td className="px-3 py-2.5 border-b border-fog text-hills text-xs">
+      <td className="px-3 py-2.5 border-b border-fog align-top text-hills text-xs">
         {currentPost.view_count !== undefined && currentPost.view_count > 0 ? (
           currentPost.view_count.toLocaleString()
         ) : (
           <span className="text-water">-</span>
         )}
       </td>
-      <td className="px-3 py-2.5 border-b border-fog text-hills text-xs">
+      <td className="hidden xl:table-cell px-3 py-2.5 border-b border-fog align-top text-hills text-xs">
         {currentPost.median_time_on_page_7d != null && currentPost.median_time_on_page_7d > 0 ? (
           formatDuration(currentPost.median_time_on_page_7d)
         ) : (
           <span className="text-water">-</span>
         )}
       </td>
-      <td className="px-3 py-2.5 border-b border-fog text-hills text-xs">
+      <td className="hidden xl:table-cell px-3 py-2.5 border-b border-fog align-top text-hills text-xs">
         {currentPost.median_time_on_page != null && currentPost.median_time_on_page > 0 ? (
           formatDuration(currentPost.median_time_on_page)
         ) : (
           <span className="text-water">-</span>
         )}
       </td>
-      <td className="px-3 py-2.5 border-b border-fog text-right">
+      <td className="px-3 py-2.5 border-b border-fog align-top text-right">
         {error && (
           <span className="text-xs text-red-600 mr-2">{error}</span>
         )}
@@ -468,6 +468,151 @@ function AdminPostRow({ post, context, csrfToken, onRemove, onUpdate }: AdminPos
   );
 }
 
+function StatusBadge({ post }: { post: Post }) {
+  if (post.generation_status && !['generated', 'pending', null].includes(post.generation_status)) {
+    return (
+      <div className="flex items-center gap-1">
+        <span className="inline-block px-2 py-0.5 text-xs font-medium bg-blue-100 text-blue-700 rounded animate-pulse">
+          {getGenerationLabel(post.generation_status)}
+        </span>
+        <span className="text-xs text-hills">{post.status}</span>
+      </div>
+    );
+  }
+  return (
+    <span className="flex items-center gap-1 flex-wrap">
+      {post.status === 'hidden' && <span className="inline-block px-2 py-0.5 text-xs font-medium bg-orange-100 text-orange-700 rounded">Hidden</span>}
+      {post.status === 'published' && <span className="inline-block px-2 py-0.5 text-xs font-medium bg-emerald-100 text-emerald-700 rounded">Published</span>}
+      {post.status === 'draft' && <span className="inline-block px-2 py-0.5 text-xs font-medium bg-amber-100 text-amber-700 rounded">Draft</span>}
+      {post.status === 'rejected' && <span className="inline-block px-2 py-0.5 text-xs font-medium bg-red-100 text-red-700 rounded">Rejected</span>}
+      {post.status === 'archived' && <span className="inline-block px-2 py-0.5 text-xs font-medium bg-gray-100 text-gray-700 rounded">Archived</span>}
+      {post.generation_status === 'failed' && <span className="inline-block px-2 py-0.5 text-xs font-medium bg-red-100 text-red-700 rounded">Gen Failed</span>}
+      {post.pinned && <span className="inline-block px-2 py-0.5 text-xs font-medium bg-bridge text-white rounded">HERO</span>}
+    </span>
+  );
+}
+
+function AdminPostCard({ post, context, csrfToken, onRemove, onUpdate }: AdminPostRowProps) {
+  const [currentPost, setCurrentPost] = useState(post);
+  const [loading, setLoading] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [removing, setRemoving] = useState(false);
+  const [successMessage, setSuccessMessage] = useState<string | null>(null);
+
+  const performAction = useCallback(async (action: string, method: string = 'PATCH') => {
+    setLoading(action);
+    setError(null);
+    try {
+      const response = await fetch(`/admin/posts/${currentPost.id}/${action}`, {
+        method,
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, 'Accept': 'application/json' },
+      });
+      if (!response.ok) throw new Error(`Action failed: ${response.statusText}`);
+      const data = await response.json();
+      if (data.removed || (data.post && shouldRemoveFromView(context, data.post.status as PostStatus))) {
+        setSuccessMessage(getSuccessMessage(action, currentPost.title));
+        setTimeout(() => { setRemoving(true); setTimeout(() => { onRemove?.(); }, 300); }, 1500);
+      } else if (data.post) {
+        setCurrentPost(data.post);
+        onUpdate?.(data.post);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Action failed');
+    } finally {
+      setLoading(null);
+    }
+  }, [currentPost.id, csrfToken, onRemove, onUpdate]);
+
+  const btnSm = "inline-flex items-center justify-center px-2.5 py-1 text-xs font-medium rounded transition-colors";
+  const btnSecondary = `${btnSm} bg-fog text-earth-mid border border-fog-dark hover:bg-fog-dark`;
+  const btnSuccess = `${btnSm} bg-emerald-600 text-white hover:bg-emerald-700`;
+  const btnDanger = `${btnSm} bg-red-600 text-white hover:bg-red-700`;
+  const btnWarning = `${btnSm} bg-orange-500 text-white hover:bg-orange-600`;
+
+  const cardStyle = removing ? { opacity: 0, transform: 'translateX(-20px)', transition: 'opacity 0.3s ease-out, transform 0.3s ease-out' } : {};
+
+  if (successMessage) {
+    return (
+      <div style={{ ...cardStyle, padding: '12px 16px', borderBottom: '1px solid var(--fog)' }}>
+        <div className="flex items-center gap-2 text-emerald-700">
+          <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+          </svg>
+          <span className="font-medium">{successMessage}</span>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ ...cardStyle, padding: '10px 14px', borderBottom: '1px solid var(--fog)' }}>
+      {/* Row 1: Title + status */}
+      <div className="flex items-start justify-between gap-2">
+        <a href={currentPost.edit_url} className="text-bridge hover:underline font-medium text-sm leading-snug" style={{ flex: 1, minWidth: 0 }}>
+          {currentPost.title}
+        </a>
+        <div className="flex-shrink-0"><StatusBadge post={currentPost} /></div>
+      </div>
+
+      {/* Row 2: Meta line — date · channels */}
+      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 mt-1 text-xs text-hills">
+        {currentPost.published_at && (
+          <span>{new Date(currentPost.published_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</span>
+        )}
+        {currentPost.channels.length > 0 && currentPost.channels.map((ch) => (
+          <span key={ch.id} className="px-1.5 py-px bg-blue-50 text-blue-700 rounded text-xs">{ch.name}</span>
+        ))}
+      </div>
+
+      {/* Row 3: Stats */}
+      <div className="flex flex-wrap gap-x-3 mt-1 text-xs text-hills">
+        <span>7d: {currentPost.view_count_7d != null && currentPost.view_count_7d > 0 ? currentPost.view_count_7d.toLocaleString() : '-'}</span>
+        <span>Total: {currentPost.view_count != null && currentPost.view_count > 0 ? currentPost.view_count.toLocaleString() : '-'}</span>
+        <span>Avg: {currentPost.median_time_on_page != null && currentPost.median_time_on_page > 0 ? formatDuration(currentPost.median_time_on_page) : '-'}</span>
+      </div>
+
+      {/* Row 3: Action buttons */}
+      {error && <div className="text-xs text-red-600 mt-1">{error}</div>}
+      <div className="flex items-center gap-1.5 mt-2 flex-wrap">
+        <a href={currentPost.view_url} target="_blank" rel="noopener noreferrer" className={btnSecondary}>View</a>
+        <a href={currentPost.edit_url} className={btnSecondary}>Edit</a>
+        {currentPost.status === 'draft' && (
+          <>
+            <ActionButton onClick={() => performAction('approve')} loading={loading === 'approve'} loadingText="..." className={btnSuccess}>Approve</ActionButton>
+            <ActionButton onClick={() => performAction('reject')} loading={loading === 'reject'} loadingText="..." className={btnDanger} confirm="Reject this post?">Reject</ActionButton>
+          </>
+        )}
+        {currentPost.status === 'published' && (
+          <>
+            {currentPost.pinned ? (
+              <ActionButton onClick={() => performAction('unpin')} loading={loading === 'unpin'} loadingText="..." className={btnSecondary} confirm="Unpin this post as hero?">Unpin</ActionButton>
+            ) : (
+              <ActionButton onClick={() => performAction('pin')} loading={loading === 'pin'} loadingText="..." className={btnSecondary} confirm="Pin this post as hero?">Pin</ActionButton>
+            )}
+            <ActionButton onClick={() => performAction('hide')} loading={loading === 'hide'} loadingText="..." className={btnWarning}>Hide</ActionButton>
+            <ActionButton onClick={() => performAction('archive')} loading={loading === 'archive'} loadingText="..." className={btnDanger} confirm="Archive this post?">Archive</ActionButton>
+          </>
+        )}
+        {currentPost.status === 'hidden' && (
+          <>
+            <ActionButton onClick={() => performAction('unhide')} loading={loading === 'unhide'} loadingText="..." className={btnSuccess}>Unhide</ActionButton>
+            <ActionButton onClick={() => performAction('archive')} loading={loading === 'archive'} loadingText="..." className={btnDanger} confirm="Archive this post?">Archive</ActionButton>
+          </>
+        )}
+        {currentPost.status === 'rejected' && (
+          <ActionButton onClick={() => performAction('unreject')} loading={loading === 'unreject'} loadingText="..." className={btnWarning}>Unreject</ActionButton>
+        )}
+        {currentPost.status === 'archived' && (
+          <ActionButton onClick={() => performAction('approve')} loading={loading === 'approve'} loadingText="..." className={btnSuccess} confirm="Republish this post?">Republish</ActionButton>
+        )}
+        {currentPost.generation_status === 'failed' && (
+          <ActionButton onClick={() => performAction('reingest', 'POST')} loading={loading === 'reingest'} loadingText="..." className={btnWarning} confirm="Reingest this post?">Reingest</ActionButton>
+        )}
+      </div>
+    </div>
+  );
+}
+
 interface AdminPostTableProps {
   initialPosts: Post[];
   context: 'all' | 'published' | 'pending' | 'rejected' | 'archived';
@@ -495,24 +640,45 @@ function AdminPostTable({ initialPosts, context, csrfToken }: AdminPostTableProp
     );
   }
 
+  const thBase = "px-3 py-2 text-xs font-medium text-hills uppercase tracking-wide border-b border-fog-dark";
+
   return (
-    <table className="w-full">
-      <thead>
-        <tr className="bg-fog">
-          <th className="px-3 py-2 text-left text-xs font-medium text-hills uppercase tracking-wide border-b border-fog-dark">Title</th>
-          <th className="px-3 py-2 text-left text-xs font-medium text-hills uppercase tracking-wide border-b border-fog-dark">Channels</th>
-          <th className="px-3 py-2 text-left text-xs font-medium text-hills uppercase tracking-wide border-b border-fog-dark">Published</th>
-          <th className="px-3 py-2 text-left text-xs font-medium text-hills uppercase tracking-wide border-b border-fog-dark">Status</th>
-          <th className="px-3 py-2 text-left text-xs font-medium text-hills uppercase tracking-wide border-b border-fog-dark">7d Views</th>
-          <th className="px-3 py-2 text-left text-xs font-medium text-hills uppercase tracking-wide border-b border-fog-dark">Total Views</th>
-          <th className="px-3 py-2 text-left text-xs font-medium text-hills uppercase tracking-wide border-b border-fog-dark">7d Time</th>
-          <th className="px-3 py-2 text-left text-xs font-medium text-hills uppercase tracking-wide border-b border-fog-dark">Time on Page</th>
-          <th className="px-3 py-2 text-right text-xs font-medium text-hills uppercase tracking-wide border-b border-fog-dark">Actions</th>
-        </tr>
-      </thead>
-      <tbody>
+    <>
+      {/* Desktop table */}
+      <div className="hidden md:block">
+        <table className="w-full">
+          <thead>
+            <tr className="bg-fog">
+              <th className={`${thBase} text-left`}>Title</th>
+              <th className={`${thBase} text-left`}>Channels</th>
+              <th className={`${thBase} text-left`}>Published</th>
+              <th className={`${thBase} text-left`}>Status</th>
+              <th className={`${thBase} text-left`}>7d Views</th>
+              <th className={`${thBase} text-left`}>Total Views</th>
+              <th className={`${thBase} text-left hidden xl:table-cell`}>7d Time</th>
+              <th className={`${thBase} text-left hidden xl:table-cell`}>Time on Page</th>
+              <th className={`${thBase} text-right`}>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {posts.map((post) => (
+              <AdminPostRow
+                key={post.id}
+                post={post}
+                context={context}
+                csrfToken={csrfToken}
+                onRemove={() => handleRemove(post.id)}
+                onUpdate={handleUpdate}
+              />
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Mobile card layout */}
+      <div className="md:hidden">
         {posts.map((post) => (
-          <AdminPostRow
+          <AdminPostCard
             key={post.id}
             post={post}
             context={context}
@@ -521,8 +687,8 @@ function AdminPostTable({ initialPosts, context, csrfToken }: AdminPostTableProp
             onUpdate={handleUpdate}
           />
         ))}
-      </tbody>
-    </table>
+      </div>
+    </>
   );
 }
 

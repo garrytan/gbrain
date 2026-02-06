@@ -1,54 +1,8 @@
 <style>
-  .x-show {
-    --bridge: #B04A32;
-    --fog: #E2DFDA;
-    --fog-dark: #C9C5C0;
-    --water: #9E9A94;
-    --earth-dark: #2F2C27;
-    --earth-mid: #4A4840;
-    --hills: #7A7570;
-  }
-  .x-show .card {
-    background: white;
-    border: 1px solid var(--fog-dark);
-    border-radius: 6px;
-    padding: 16px;
-    margin-bottom: 12px;
-  }
-  .x-show .row {
-    display: flex;
-    padding: 8px 0;
-    border-bottom: 1px solid var(--fog);
-  }
-  .x-show .row:last-child { border-bottom: none; }
-  .x-show .row-label { color: var(--hills); width: 120px; flex-shrink: 0; font-size: 12px; }
-  .x-show .row-value { color: var(--earth-dark); font-size: 13px; }
-  .x-show .btn {
-    display: inline-flex;
-    align-items: center;
-    padding: 6px 12px;
-    font-size: 12px;
-    font-weight: 500;
-    border-radius: 4px;
-    border: 1px solid transparent;
-    cursor: pointer;
-  }
-  .x-show .btn-primary { background: var(--bridge); color: white; }
-  .x-show .btn-secondary { background: var(--fog); color: var(--earth-mid); border-color: var(--fog-dark); }
-  .x-show .btn-danger { background: #C62828; color: white; }
-  .x-show .badge {
-    display: inline-block;
-    padding: 3px 8px;
-    font-size: 11px;
-    font-weight: 500;
-    border-radius: 3px;
-  }
-  .x-show .badge-success { background: #E8F5E9; color: #2E7D32; }
-  .x-show .badge-neutral { background: var(--fog); color: var(--earth-mid); }
-  .x-show .badge-gold { background: #FFF8E1; color: #FF8F00; }
+  .admin-panel .row-label { width: 120px; font-size: 12px; }
 </style>
 
-<div class="x-show p-6" style="background: var(--fog); min-height: 100vh;">
+<div class="admin-panel min-h-screen p-4 md:p-6">
   <div class="flex justify-between items-center mb-6">
     <div class="flex items-center gap-3">
       <% if @x_account.is_garry? %>
@@ -71,7 +25,7 @@
   </div>
 
   <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-    <div class="card">
+    <div class="card p-4">
       <h2 class="text-sm font-semibold mb-3" style="font-family: 'Fraunces', Georgia, serif; color: var(--earth-dark);">Account Details</h2>
 
       <div class="row">
@@ -104,7 +58,7 @@
       </div>
     </div>
 
-    <div class="card">
+    <div class="card p-4">
       <h2 class="text-sm font-semibold mb-3" style="font-family: 'Fraunces', Georgia, serif; color: var(--earth-dark);">Affinity & Organization</h2>
 
       <div class="row">
@@ -131,7 +85,7 @@
       </div>
     </div>
 
-    <div class="card">
+    <div class="card p-4">
       <h2 class="text-sm font-semibold mb-3" style="font-family: 'Fraunces', Georgia, serif; color: var(--earth-dark);">Sync Status</h2>
 
       <div class="row">
@@ -148,7 +102,7 @@
       </div>
     </div>
 
-    <div class="card">
+    <div class="card p-4">
       <h2 class="text-sm font-semibold mb-3" style="font-family: 'Fraunces', Georgia, serif; color: var(--earth-dark);">Quick Actions</h2>
 
       <div class="flex flex-col gap-2">

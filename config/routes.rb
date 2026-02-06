@@ -35,8 +35,16 @@ Rails.application.routes.draw do
   post "start-chat", to: "home_chat#start", as: :home_chat_start
   post "complete-signup", to: "home_chat#complete_signup", as: :complete_signup
 
-  # Verification
-  resource :verification, only: %i[show create]
+  # Membership
+  resource :membership, only: %i[show create update], controller: "memberships" do
+    post :checkout, on: :member
+    post :evaluate_step, on: :member
+  end
+  get "verification", to: redirect("/membership")
+  post "verification", to: redirect("/membership")
+
+  # Stripe webhooks
+  post "webhooks/stripe", to: "stripe_webhooks#create"
 
   # Blog
   resources :posts, only: %i[index show] do
@@ -76,8 +84,6 @@ Rails.application.routes.draw do
     resources :organizations
     resources :users, only: %i[index show edit update] do
       member do
-        post :verify
-        post :unverify
         post :impersonate
         get :summary
       end
@@ -117,10 +123,11 @@ Rails.application.routes.draw do
         post :reingest_all_failed
       end
     end
-    resources :donation_receipts, only: %i[index show] do
+    resources :memberships, only: %i[index show] do
       member do
         post :approve
         post :reject
+        post :grant_lifetime
       end
     end
     resources :team_members

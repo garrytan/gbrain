@@ -1,0 +1,77 @@
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <div class="mb-4">
+    <%= link_to "&larr; Back to Applications".html_safe, admin_memberships_path, class: "link text-sm" %>
+  </div>
+
+  <div class="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 mb-6">
+    <div>
+      <h1 class="text-xl font-semibold"><%= @membership.user.name || @membership.user.email_address %></h1>
+      <p class="text-muted"><%= @membership.user.email_address %></p>
+    </div>
+    <div class="flex gap-2 flex-wrap">
+      <% if @membership.applied? %>
+        <%= button_to "Approve", approve_admin_membership_path(@membership), method: :post, class: "btn btn-success" %>
+        <%= button_to "Reject", reject_admin_membership_path(@membership), method: :post, class: "btn btn-danger" %>
+      <% end %>
+      <% unless @membership.lifetime? %>
+        <%= button_to "Grant Lifetime", grant_lifetime_admin_membership_path(@membership), method: :post, class: "btn btn-gold" %>
+      <% end %>
+    </div>
+  </div>
+
+  <%# Status banner %>
+  <div class="card mb-4" style="padding: 12px 16px;">
+    <div class="flex flex-wrap items-center gap-x-8 gap-y-2 text-sm">
+      <div>
+        <span class="text-muted">Status:</span>
+        <span class="font-medium" style="text-transform: capitalize;"><%= @membership.status %></span>
+      </div>
+      <div>
+        <span class="text-muted">Type:</span>
+        <span class="font-medium" style="text-transform: capitalize;"><%= @membership.membership_type %></span>
+      </div>
+      <% if @membership.applied_at %>
+        <div><span class="text-muted">Applied:</span> <%= @membership.applied_at.strftime("%b %d, %Y") %></div>
+      <% end %>
+      <% if @membership.approved_at %>
+        <div><span class="text-muted">Approved:</span> <%= @membership.approved_at.strftime("%b %d, %Y") %></div>
+      <% end %>
+      <% if @membership.activated_at %>
+        <div><span class="text-muted">Activated:</span> <%= @membership.activated_at.strftime("%b %d, %Y") %></div>
+      <% end %>
+      <% if @membership.expires_at %>
+        <div><span class="text-muted">Expires:</span> <%= @membership.expires_at.strftime("%b %d, %Y") %></div>
+      <% end %>
+    </div>
+  </div>
+
+  <%# Application answers %>
+  <div class="card" style="padding: 16px 16px 20px;">
+    <h2 class="text-lg font-semibold mb-4">Application</h2>
+
+    <div class="mb-5">
+      <h3 class="text-sm font-semibold mb-1">Location</h3>
+      <p><%= @membership.location %></p>
+    </div>
+
+    <div class="mb-5">
+      <h3 class="text-sm font-semibold mb-1">Civic Issues</h3>
+      <p style="white-space: pre-wrap;"><%= @membership.civic_issues %></p>
+    </div>
+
+    <div class="mb-5">
+      <h3 class="text-sm font-semibold mb-1">Civic Engagement</h3>
+      <p style="white-space: pre-wrap;"><%= @membership.civic_engagement %></p>
+    </div>
+
+    <div class="mb-5">
+      <h3 class="text-sm font-semibold mb-1">Why Join Garry's List</h3>
+      <p style="white-space: pre-wrap;"><%= @membership.why_join %></p>
+    </div>
+
+    <div>
+      <h3 class="text-sm font-semibold mb-1">Referral Source</h3>
+      <p><%= @membership.referral_source.presence || "Not provided" %></p>
+    </div>
+  </div>
+</div>

@@ -8,8 +8,9 @@ class User < ApplicationRecord
   has_many :sessions, dependent: :destroy
   has_many :posts, foreign_key: :author_id, dependent: :destroy
   has_many :comments, dependent: :destroy
-  has_many :donation_receipts, dependent: :destroy
   has_many :chat_conversations, dependent: :destroy
+  has_one :membership, dependent: :destroy
+  has_many :stripe_payments, dependent: :destroy
 
   # Political profile and memory system
   has_one :political_profile, class_name: "UserPoliticalProfile", dependent: :destroy
@@ -22,15 +23,13 @@ class User < ApplicationRecord
 
   validates :email_address, presence: true, uniqueness: true, format: { with: URI::MailTo::EMAIL_REGEXP }
   validates :password, presence: true, length: { minimum: 8 }, if: :password_required?
-  validates :name, presence: true, on: :update, if: -> { name.present? || verification_status != "unverified" }
+  validates :name, presence: true, on: :update, if: -> { name.present? || membership&.active? }
 
-  VERIFICATION_STATUSES = %w[unverified pending_review verified].freeze
-  validates :verification_status, inclusion: { in: VERIFICATION_STATUSES }
   validates :email_frequency, inclusion: { in: EMAIL_FREQUENCIES }, allow_nil: true
 
   scope :admins, -> { where(admin: true) }
-  scope :verified, -> { where(verification_status: "verified") }
-  scope :pending_review, -> { where(verification_status: "pending_review") }
+  scope :verified, -> { joins(:membership).where(memberships: { status: "active" }) }
+  scope :pending_review, -> { joins(:membership).where(memberships: { status: "applied" }) }
 
   def self.garry_tan
     find_by(email_address: GARRY_TAN_EMAIL)
@@ -41,15 +40,27 @@ class User < ApplicationRecord
   end
 
   def verified?
-    verification_status == "verified"
+    membership&.active?
   end
 
   def pending_review?
-    verification_status == "pending_review"
+    membership&.applied?
   end
 
   def admin?
     admin
+  end
+
+  def member?
+    verified?
+  end
+
+  def membership_expired?
+    membership&.expires_at.present? && membership.expires_at < Time.current
+  end
+
+  def lifetime_member?
+    membership&.lifetime?
   end
 
   def self.find_or_create_from_oauth(auth_hash)

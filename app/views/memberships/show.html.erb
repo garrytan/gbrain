@@ -1,0 +1,252 @@
+<div class="max-w-2xl mx-auto px-4 sm:px-6 py-8">
+
+  <% if @membership.nil? || @membership.new_record? || @membership.draft? %>
+    <%# ═══ APPLICATION FORM ═══ %>
+    <h2 class="font-display text-3xl text-earth-dark mb-2">Apply to Join Garry's List</h2>
+    <p class="text-earth mb-8">
+      Garry's List is a community of civic-minded Californians who believe in building a better Bay Area.
+      Tell us about yourself and why you want to be part of it.
+    </p>
+
+    <%= form_with model: @membership, url: membership_path, class: "space-y-6", data: { controller: "membership-form", action: "submit->membership-form#clearStorage", server_step: @membership.persisted? ? @membership.current_step : nil } do |form| %>
+      <% if @membership.errors.any? %>
+        <div class="bg-bridge/10 border border-bridge/20 text-bridge-dark px-4 py-3 rounded-md text-sm">
+          <ul class="list-disc list-inside">
+            <% @membership.errors.full_messages.each do |message| %>
+              <li><%= message %></li>
+            <% end %>
+          </ul>
+        </div>
+      <% end %>
+
+      <%# Progress bar %>
+      <div class="w-full bg-fog rounded-full h-1.5 mb-2">
+        <div class="bg-bridge h-1.5 rounded-full transition-all duration-300" data-membership-form-target="progress" style="width: 16.6%"></div>
+      </div>
+
+      <%# ── Step 1: Location ── %>
+      <div data-membership-form-target="step">
+        <h3 class="font-display text-xl text-earth-dark mb-1">What's your address or nearest cross street?</h3>
+        <p class="text-sm text-hills mb-4">Start typing your address — we'll help you find it</p>
+        <%= form.text_field :location, required: true, placeholder: "e.g., 123 Main St, San Francisco", autocomplete: "off", data: { membership_form_target: "locationInput", action: "input->membership-form#saveToStorage" }, class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge" %>
+      </div>
+
+      <%# ── Step 2: Civic Issues ── %>
+      <div data-membership-form-target="step" data-evaluatable-step="civic_issues" class="hidden">
+        <h3 class="font-display text-xl text-earth-dark mb-1">What civic issues matter most to you?</h3>
+        <p class="text-sm text-hills mb-4">Select all that apply, and feel free to add your own</p>
+        <%
+          civic_issues = {
+            "Housing" => "Build more, zone smarter, stop pricing families out",
+            "Public Safety" => "Safe streets for everyone, accountability for crime",
+            "Education" => "Merit, excellence, and opportunity for every kid",
+            "Transit" => "Reliable, safe public transit that actually works",
+            "Homelessness" => "Real treatment and recovery, not managed decline",
+            "Small Business" => "Cut red tape, support local storefronts",
+            "Environment" => "Practical climate action, not performative obstruction",
+            "Healthcare" => "Accessible, affordable care that reaches everyone",
+            "Criminal Justice Reform" => "Fair prosecution, real consequences, second chances"
+          }
+        %>
+        <div class="space-y-3 mb-4">
+          <% civic_issues.each do |issue, description| %>
+            <label class="flex items-start gap-2 cursor-pointer">
+              <input type="checkbox" name="membership[civic_issues_list][]" value="<%= issue %>" class="w-4 h-4 text-bridge border-fog-dark rounded focus:ring-bridge mt-0.5">
+              <div>
+                <span class="text-sm font-medium text-earth-dark"><%= issue %></span>
+                <span class="text-xs text-hills block"><%= description %></span>
+              </div>
+            </label>
+          <% end %>
+        </div>
+        <%= form.text_area :civic_issues, rows: 3, required: true, placeholder: "Tell us more about what matters to you and why...", data: { action: "input->membership-form#onEvaluatableInput" }, class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-sm" %>
+        <div class="step-feedback hidden text-sm text-bridge mt-2"></div>
+      </div>
+
+      <%# ── Step 3: Civic Engagement ── %>
+      <div data-membership-form-target="step" data-evaluatable-step="civic_engagement" class="hidden">
+        <h3 class="font-display text-xl text-earth-dark mb-1">How have you been civically engaged?</h3>
+        <p class="text-sm text-hills mb-4">Select all that apply</p>
+        <div class="space-y-2 mb-4">
+          <% ["Voted in local elections", "Donated to candidates or orgs", "Volunteered on campaigns", "Attended city/county meetings", "Contacted elected officials", "Ran for office", "Organized community events", "Served on a board or commission"].each do |activity| %>
+            <label class="flex items-center gap-2 cursor-pointer">
+              <input type="checkbox" name="membership[civic_engagement_list][]" value="<%= activity %>" class="w-4 h-4 text-bridge border-fog-dark rounded focus:ring-bridge">
+              <span class="text-sm text-earth-dark"><%= activity %></span>
+            </label>
+          <% end %>
+        </div>
+        <%= form.text_area :civic_engagement, rows: 3, required: true, placeholder: "Tell us more about your civic involvement...", data: { action: "input->membership-form#onEvaluatableInput" }, class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-sm" %>
+        <div class="step-feedback hidden text-sm text-bridge mt-2"></div>
+      </div>
+
+      <%# ── Step 4: Why Join ── %>
+      <div data-membership-form-target="step" data-evaluatable-step="why_join" class="hidden">
+        <h3 class="font-display text-xl text-earth-dark mb-1">Why do you want to join Garry's List?</h3>
+        <p class="text-sm text-hills mb-4">Tell us what draws you to this community (200 characters minimum)</p>
+        <%= form.text_area :why_join, rows: 6, required: true, data: { membership_form_target: "whyJoin", action: "input->membership-form#updateCharCount input->membership-form#onEvaluatableInput" }, placeholder: "What draws you to Garry's List? What do you hope to contribute or gain from being part of this community?", class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-sm" %>
+        <p class="text-xs mt-1" data-membership-form-target="charCount">0/200 characters</p>
+        <div class="step-feedback hidden text-sm text-bridge mt-2"></div>
+      </div>
+
+      <%# ── Step 5: Referral ── %>
+      <div data-membership-form-target="step" class="hidden">
+        <h3 class="font-display text-xl text-earth-dark mb-1">How did you hear about Garry's List?</h3>
+        <p class="text-sm text-hills mb-4">This helps us understand how our community grows</p>
+        <%= form.select :referral_source, [["Select one...", ""], ["Friend or referral", "friend"], ["X / Twitter", "twitter"], ["News article", "news"], ["Podcast", "podcast"], ["Search engine", "search"], ["Event", "event"], ["Other", "other"]], {}, data: { action: "change->membership-form#saveToStorage" }, class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge" %>
+      </div>
+
+      <%# ── Step 6: Review ── %>
+      <div data-membership-form-target="step" class="hidden">
+        <h3 class="font-display text-xl text-earth-dark mb-4">Review your application</h3>
+        <p class="text-sm text-hills mb-6">Look over your answers before submitting. You can go back to edit any step.</p>
+
+        <div class="space-y-4 text-sm">
+          <div class="pb-3 border-b border-fog-dark">
+            <div class="flex items-center justify-between mb-1">
+              <span class="font-medium text-earth-dark">Location</span>
+              <button type="button" data-action="click->membership-form#goToStep" data-step="0" class="text-bridge text-xs hover:text-bridge-dark">Edit</button>
+            </div>
+            <p class="text-earth" data-membership-form-target="reviewLocation"></p>
+          </div>
+          <div class="pb-3 border-b border-fog-dark">
+            <div class="flex items-center justify-between mb-1">
+              <span class="font-medium text-earth-dark">Civic Issues</span>
+              <button type="button" data-action="click->membership-form#goToStep" data-step="1" class="text-bridge text-xs hover:text-bridge-dark">Edit</button>
+            </div>
+            <p class="text-earth" data-membership-form-target="reviewCivicIssues"></p>
+          </div>
+          <div class="pb-3 border-b border-fog-dark">
+            <div class="flex items-center justify-between mb-1">
+              <span class="font-medium text-earth-dark">Civic Engagement</span>
+              <button type="button" data-action="click->membership-form#goToStep" data-step="2" class="text-bridge text-xs hover:text-bridge-dark">Edit</button>
+            </div>
+            <p class="text-earth" data-membership-form-target="reviewCivicEngagement"></p>
+          </div>
+          <div class="pb-3 border-b border-fog-dark">
+            <div class="flex items-center justify-between mb-1">
+              <span class="font-medium text-earth-dark">Why Join</span>
+              <button type="button" data-action="click->membership-form#goToStep" data-step="3" class="text-bridge text-xs hover:text-bridge-dark">Edit</button>
+            </div>
+            <p class="text-earth" data-membership-form-target="reviewWhyJoin"></p>
+          </div>
+          <div class="pb-3 border-b border-fog-dark">
+            <div class="flex items-center justify-between mb-1">
+              <span class="font-medium text-earth-dark">Referral</span>
+              <button type="button" data-action="click->membership-form#goToStep" data-step="4" class="text-bridge text-xs hover:text-bridge-dark">Edit</button>
+            </div>
+            <p class="text-earth" data-membership-form-target="reviewReferral"></p>
+          </div>
+        </div>
+      </div>
+
+      <%# Navigation buttons %>
+      <div class="pt-4">
+        <div data-membership-form-target="continueFlash" class="hidden text-sm text-bridge font-medium text-right mb-2">
+          We could use a little more detail!
+        </div>
+        <div class="flex items-center justify-between">
+          <button type="button" data-membership-form-target="prevButton" data-action="click->membership-form#prev" class="hidden text-earth hover:text-earth-dark text-sm font-medium">
+            &larr; Back
+          </button>
+          <div></div>
+          <button type="button" data-membership-form-target="nextButton" data-action="click->membership-form#next" class="bg-bridge hover:bg-bridge-dark text-white px-6 py-2.5 rounded-md font-medium cursor-pointer transition-colors">
+            Continue &rarr;
+          </button>
+          <%= form.submit "Submit Application", data: { membership_form_target: "submitButton" }, class: "hidden bg-bridge hover:bg-bridge-dark text-white px-6 py-2.5 rounded-md font-medium cursor-pointer transition-colors" %>
+        </div>
+      </div>
+    <% end %>
+
+      <% if @google_maps_api_key.present? %>
+      <script async defer src="https://maps.googleapis.com/maps/api/js?key=<%= @google_maps_api_key %>&libraries=places&callback=initPlacesAutocomplete"></script>
+    <% end %>
+
+  <% elsif @membership.applied? %>
+    <%# ═══ PENDING REVIEW ═══ %>
+    <div class="text-center py-12">
+      <svg class="h-16 w-16 text-hills mx-auto mb-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+      </svg>
+      <h2 class="font-display text-3xl text-earth-dark mb-3">Application Under Review</h2>
+      <p class="text-earth max-w-md mx-auto">
+        Thanks for applying to Garry's List. Our team is reviewing your application
+        and we'll get back to you soon.
+      </p>
+      <p class="text-sm text-hills mt-4">Applied on <%= @membership.applied_at&.strftime("%B %d, %Y") %></p>
+    </div>
+
+  <% elsif @membership.approved? %>
+    <%# ═══ APPROVED — PAYMENT OPTIONS ═══ %>
+    <div class="mb-8">
+      <div class="flex items-start gap-3 mb-6">
+        <svg class="h-6 w-6 text-bridge flex-shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+        </svg>
+        <div>
+          <h2 class="font-display text-2xl text-earth-dark">You've Been Approved!</h2>
+          <p class="text-earth mt-1">Welcome to Garry's List. Complete your membership by choosing one of the options below.</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="max-w-md">
+      <h3 class="font-display text-lg text-earth-dark mb-3">Pay $500/year</h3>
+      <p class="text-sm text-earth mb-4">
+        Support Garry's List directly with an annual membership payment.
+      </p>
+      <%= button_to "Pay $500 Now", checkout_membership_path, method: :post, class: "w-full bg-earth-dark hover:bg-earth text-white px-4 py-3 rounded-md font-medium cursor-pointer transition-colors text-center" %>
+      <p class="text-xs text-hills mt-2 text-center">Secure payment via Stripe. You'll be redirected to complete payment.</p>
+    </div>
+
+  <% elsif @membership.active? %>
+    <%# ═══ ACTIVE MEMBER ═══ %>
+    <div class="text-center py-8">
+      <svg class="h-16 w-16 text-bridge mx-auto mb-4" fill="currentColor" viewBox="0 0 20 20">
+        <path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd"/>
+      </svg>
+      <h2 class="font-display text-3xl text-earth-dark mb-3">
+        <% if @membership.lifetime? %>
+          Lifetime Member
+        <% else %>
+          You're a Member!
+        <% end %>
+      </h2>
+      <p class="text-earth max-w-md mx-auto mb-6">
+        You have full access to the Garry's List community and can participate in discussions.
+      </p>
+
+      <div class="inline-block text-left bg-fog rounded-lg px-6 py-4">
+        <div class="flex items-center justify-between text-sm mb-2">
+          <span class="text-earth">Member since:</span>
+          <span class="font-medium text-earth-dark ml-4"><%= @membership.activated_at&.strftime("%B %d, %Y") %></span>
+        </div>
+        <% if @membership.lifetime? %>
+          <div class="flex items-center justify-between text-sm">
+            <span class="text-earth">Type:</span>
+            <span class="font-medium text-bridge ml-4">Lifetime</span>
+          </div>
+        <% elsif @membership.expires_at %>
+          <div class="flex items-center justify-between text-sm">
+            <span class="text-earth">Renews:</span>
+            <span class="font-medium text-earth-dark ml-4"><%= @membership.expires_at.strftime("%B %d, %Y") %></span>
+          </div>
+        <% end %>
+      </div>
+    </div>
+
+  <% elsif @membership.rejected? %>
+    <%# ═══ REJECTED ═══ %>
+    <div class="text-center py-12">
+      <svg class="h-16 w-16 text-hills mx-auto mb-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M10 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2m7-2a9 9 0 11-18 0 9 9 0 0118 0z" />
+      </svg>
+      <h2 class="font-display text-3xl text-earth-dark mb-3">Application Not Approved</h2>
+      <p class="text-earth max-w-md mx-auto">
+        We weren't able to approve your application at this time. If you'd like to discuss this,
+        please reach out to us at <a href="mailto:hello@garryslist.org" class="text-bridge hover:text-bridge-dark">hello@garryslist.org</a>.
+      </p>
+    </div>
+
+  <% end %>
+
+</div>

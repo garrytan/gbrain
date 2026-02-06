@@ -8,5 +8,6 @@ class Admin::BaseController < ApplicationController
   def set_nav_counts
     @pending_count = Post.pending_review.count
     @generating_failed_count = Post.generating_or_failed.count
+    @pending_memberships_count = Membership.applied.count
   end
 end

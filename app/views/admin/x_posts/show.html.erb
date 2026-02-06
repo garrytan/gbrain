@@ -1,129 +1,3 @@
-<style>
-  @import url('https://fonts.googleapis.com/css2?family=Fraunces:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600&display=swap');
-
-  .admin-panel {
-    --bridge: #B04A32;
-    --bridge-dark: #8A3A28;
-    --fog: #E2DFDA;
-    --fog-dark: #C9C5C0;
-    --water: #9E9A94;
-    --earth-dark: #2F2C27;
-    --earth-mid: #4A4840;
-    --hills: #7A7570;
-    background: var(--fog);
-    font-family: 'Source Sans 3', -apple-system, sans-serif;
-    font-size: 13px;
-    line-height: 1.5;
-    color: var(--earth-mid);
-  }
-  .admin-panel h1, .admin-panel h2, .admin-panel h3 {
-    font-family: 'Fraunces', Georgia, serif;
-    color: var(--earth-dark);
-  }
-  .admin-panel .card {
-    background: white;
-    border: 1px solid var(--fog-dark);
-    border-radius: 6px;
-    padding: 16px;
-    margin-bottom: 16px;
-  }
-  .admin-panel .text-primary { color: var(--earth-dark); }
-  .admin-panel .text-muted { color: var(--hills); }
-  .admin-panel .text-light { color: var(--water); }
-  .admin-panel .btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    padding: 6px 12px;
-    font-size: 12px;
-    font-weight: 500;
-    border-radius: 4px;
-    border: 1px solid transparent;
-    cursor: pointer;
-    transition: all 0.15s;
-  }
-  .admin-panel .btn-primary { background: var(--bridge); color: white; }
-  .admin-panel .btn-primary:hover { background: var(--bridge-dark); }
-  .admin-panel .btn-secondary { background: var(--fog); color: var(--earth-mid); border-color: var(--fog-dark); }
-  .admin-panel .btn-secondary:hover { background: var(--fog-dark); }
-  .admin-panel .badge {
-    display: inline-block;
-    padding: 3px 8px;
-    font-size: 11px;
-    font-weight: 500;
-    border-radius: 3px;
-  }
-  .admin-panel .badge-success { background: #E8F5E9; color: #2E7D32; }
-  .admin-panel .badge-warning { background: #FFF3E0; color: #E65100; }
-  .admin-panel .badge-danger { background: #FFEBEE; color: #C62828; }
-  .admin-panel .badge-info { background: #E3F2FD; color: #1565C0; }
-  .admin-panel .badge-neutral { background: var(--fog); color: var(--earth-mid); }
-  .admin-panel a.link { color: var(--bridge); }
-  .admin-panel a.link:hover { color: var(--bridge-dark); }
-  .admin-panel .field-label {
-    font-size: 11px;
-    font-weight: 500;
-    color: var(--hills);
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
-    margin-bottom: 4px;
-  }
-  .admin-panel .field-value {
-    font-size: 13px;
-    color: var(--earth-dark);
-  }
-  .admin-panel .log-entry {
-    padding: 2px 0;
-    font-size: 11px;
-    font-family: 'SF Mono', 'Monaco', monospace;
-    line-height: 1.4;
-    display: flex;
-    gap: 8px;
-    align-items: baseline;
-  }
-  .admin-panel .log-entry.log-warn { color: #E65100; }
-  .admin-panel .log-entry.log-error { color: #C62828; }
-  .admin-panel .log-time { color: var(--hills); min-width: 55px; }
-  .admin-panel .log-step {
-    display: inline-block;
-    padding: 1px 5px;
-    font-size: 9px;
-    font-weight: 500;
-    border-radius: 2px;
-    background: #E3F2FD;
-    color: #1565C0;
-    min-width: 60px;
-    text-align: center;
-  }
-  .admin-panel .log-step.step-ingest { background: #E8F5E9; color: #2E7D32; }
-  .admin-panel .log-step.step-parallel_io { background: #F3E5F5; color: #7B1FA2; }
-  .admin-panel .log-step.step-evaluate { background: #FFF3E0; color: #E65100; }
-  .admin-panel .log-step.step-generate { background: #E3F2FD; color: #1565C0; }
-  .admin-panel .log-step.step-error { background: #FFEBEE; color: #C62828; }
-  .admin-panel .log-msg { flex: 1; word-break: break-word; }
-  .admin-panel .log-duration { color: var(--hills); min-width: 60px; text-align: right; }
-  .admin-panel .media-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
-    gap: 12px;
-  }
-  .admin-panel .media-item {
-    border: 1px solid var(--fog-dark);
-    border-radius: 4px;
-    overflow: hidden;
-    background: white;
-  }
-  .admin-panel .media-item img {
-    width: 100%;
-    height: 80px;
-    object-fit: cover;
-  }
-  .admin-panel .media-item .media-info {
-    padding: 6px;
-    font-size: 11px;
-  }
-</style>
-
 <div class="admin-panel min-h-screen p-6">
   <%# Header %>
   <div class="flex justify-between items-center mb-4">
@@ -146,7 +20,7 @@
     <%# Left column %>
     <div>
       <%# Tweet content %>
-      <div class="card">
+      <div class="card p-4">
         <h2 class="text-lg font-semibold mb-3">Tweet Content</h2>
         <div class="mb-3">
           <div class="field-label">Author</div>
@@ -169,7 +43,7 @@
       </div>
 
       <%# Processing status %>
-      <div class="card">
+      <div class="card p-4">
         <h2 class="text-lg font-semibold mb-3">Processing Status</h2>
         <div class="grid grid-cols-2 gap-4 mb-4">
           <div>
@@ -212,7 +86,7 @@
       </div>
 
       <%# Related records %>
-      <div class="card">
+      <div class="card p-4">
         <h2 class="text-lg font-semibold mb-3">Related Records</h2>
         <div class="grid grid-cols-2 gap-4">
           <div>
@@ -250,7 +124,7 @@
       </div>
 
       <%# Processing Log - dense single-line format %>
-      <div class="card">
+      <div class="card p-4">
         <h2 class="text-lg font-semibold mb-2">Processing Log (<%= @logs.size %>)</h2>
         <% if @logs.any? %>
           <% @logs.each do |log| %>
@@ -273,7 +147,7 @@
     <div>
       <%# Media %>
       <% if @media.any? %>
-        <div class="card">
+        <div class="card p-4">
           <h2 class="text-lg font-semibold mb-3">Media (<%= @media.size %>)</h2>
           <div class="media-grid">
             <% @media.each do |media| %>

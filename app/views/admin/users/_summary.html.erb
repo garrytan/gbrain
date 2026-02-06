@@ -1,13 +1,13 @@
 <%= turbo_frame_tag "user_summary" do %>
   <% if summary.present? %>
-    <div class="card">
+    <div class="card p-4">
       <h2 class="text-sm font-semibold mb-2">AI Summary</h2>
       <div class="[&_p]:mb-2 [&_p:last-child]:mb-0 [&_strong]:font-semibold [&_ul]:ml-4 [&_ul]:list-disc [&_li]:mb-1">
         <%= markdown(summary) %>
       </div>
     </div>
   <% else %>
-    <div class="card">
+    <div class="card p-4">
       <h2 class="text-sm font-semibold mb-2">AI Summary</h2>
       <p class="text-light">No data available</p>
     </div>

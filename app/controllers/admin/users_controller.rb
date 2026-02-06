@@ -3,19 +3,25 @@ class Admin::UsersController < Admin::BaseController
     users = User.order(created_at: :desc)
 
     if params[:status].present?
-      users = users.where(verification_status: params[:status])
+      case params[:status]
+      when "active"
+        users = users.joins(:membership).where(memberships: { status: "active" })
+      when "applied"
+        users = users.joins(:membership).where(memberships: { status: "applied" })
+      when "no_membership"
+        users = users.left_joins(:membership).where(memberships: { id: nil })
+      end
     end
 
     @page = (params[:page] || 1).to_i
     @per_page = 20
     @total_count = users.count
     @total_pages = (@total_count / @per_page.to_f).ceil
-    @users = users.offset((@page - 1) * @per_page).limit(@per_page)
+    @users = users.includes(:membership).offset((@page - 1) * @per_page).limit(@per_page)
   end
 
   def show
     @user = User.find(params[:id])
-    @donation_receipts = @user.donation_receipts.order(created_at: :desc)
     @recent_comments = @user.comments.includes(:post).order(created_at: :desc).limit(10)
 
     # Load chat conversations
@@ -57,18 +63,6 @@ class Admin::UsersController < Admin::BaseController
     end
   end
 
-  def verify
-    @user = User.find(params[:id])
-    @user.update!(verification_status: "verified")
-    redirect_to admin_user_path(@user), notice: "User has been verified."
-  end
-
-  def unverify
-    @user = User.find(params[:id])
-    @user.update!(verification_status: "unverified")
-    redirect_to admin_user_path(@user), notice: "User verification has been revoked."
-  end
-
   def impersonate
     @user = User.find(params[:id])
 
@@ -91,7 +85,7 @@ class Admin::UsersController < Admin::BaseController
 
   def user_params
     # Note: :admin is handled separately in #update to avoid mass assignment vulnerability
-    params.require(:user).permit(:name, :verification_status)
+    params.require(:user).permit(:name)
   end
 
   def generate_user_summary
@@ -103,7 +97,7 @@ class Admin::UsersController < Admin::BaseController
     # Basic info
     context_parts << "User: #{@user.name || 'No name'} (#{@user.email_address})"
     context_parts << "District: #{@user.supervisor_district || 'Unknown'}"
-    context_parts << "Verified: #{@user.verified? ? 'Yes' : 'No'}"
+    context_parts << "Member: #{@user.membership&.status || 'none'}"
     context_parts << "Joined: #{@user.created_at.strftime('%B %Y')}"
 
     # Political profile

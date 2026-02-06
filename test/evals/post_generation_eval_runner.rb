@@ -242,12 +242,13 @@ class PostGenerationEvalRunner
   end
 
   def ensure_garry_tan_exists
-    User.find_or_create_by!(email_address: User::GARRY_TAN_EMAIL) do |u|
+    user = User.find_or_create_by!(email_address: User::GARRY_TAN_EMAIL) do |u|
       u.name = "Garry Tan"
       u.password = SecureRandom.hex(16)
-      u.verification_status = "verified"
       u.admin = true
     end
+    user.create_membership!(status: "active", membership_type: "lifetime", activation_source: "admin") unless user.membership
+    user
   end
 
   def generate_post(bundle)

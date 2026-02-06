@@ -1,106 +1,12 @@
-<style>
-  @import url('https://fonts.googleapis.com/css2?family=Fraunces:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600&display=swap');
-
-  .admin-panel {
-    --bridge: #B04A32;
-    --bridge-dark: #8A3A28;
-    --fog: #E2DFDA;
-    --fog-dark: #C9C5C0;
-    --water: #9E9A94;
-    --earth-dark: #2F2C27;
-    --earth-mid: #4A4840;
-    --hills: #7A7570;
-    background: var(--fog);
-    font-family: 'Source Sans 3', -apple-system, sans-serif;
-    font-size: 13px;
-    line-height: 1.5;
-    color: var(--earth-mid);
-  }
-  .admin-panel h1, .admin-panel h2, .admin-panel h3 {
-    font-family: 'Fraunces', Georgia, serif;
-    color: var(--earth-dark);
-  }
-  .admin-panel .card {
-    background: white;
-    border: 1px solid var(--fog-dark);
-    border-radius: 6px;
-    overflow: hidden;
-  }
-  .admin-panel .text-primary { color: var(--earth-dark); }
-  .admin-panel .text-muted { color: var(--hills); }
-  .admin-panel .text-light { color: var(--water); }
-  .admin-panel .btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    padding: 4px 10px;
-    font-size: 12px;
-    font-weight: 500;
-    border-radius: 4px;
-    border: 1px solid transparent;
-    cursor: pointer;
-    transition: all 0.15s;
-  }
-  .admin-panel .btn-tab { background: var(--fog); color: var(--earth-mid); border-color: var(--fog-dark); }
-  .admin-panel .btn-tab:hover { background: var(--fog-dark); }
-  .admin-panel .btn-tab-active { background: var(--earth-dark); color: white; border-color: var(--earth-dark); }
-  .admin-panel .badge {
-    display: inline-block;
-    padding: 3px 8px;
-    font-size: 11px;
-    font-weight: 500;
-    border-radius: 3px;
-  }
-  .admin-panel .badge-success { background: #E8F5E9; color: #2E7D32; }
-  .admin-panel .badge-warning { background: #FFF3E0; color: #E65100; }
-  .admin-panel .badge-neutral { background: var(--fog); color: var(--earth-mid); }
-  .admin-panel .badge-purple { background: #F3E5F5; color: #7B1FA2; }
-  .admin-panel table { width: 100%; border-collapse: collapse; }
-  .admin-panel th {
-    padding: 8px 12px;
-    text-align: left;
-    font-size: 11px;
-    font-weight: 500;
-    color: var(--hills);
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
-    background: var(--fog);
-    border-bottom: 1px solid var(--fog-dark);
-  }
-  .admin-panel td {
-    padding: 10px 12px;
-    border-bottom: 1px solid var(--fog);
-  }
-  .admin-panel tr:last-child td { border-bottom: none; }
-  .admin-panel a.link { color: var(--bridge); }
-  .admin-panel a.link:hover { color: var(--bridge-dark); }
-  .admin-panel .pagination {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-    margin-top: 16px;
-  }
-  .admin-panel .pagination a {
-    padding: 6px 12px;
-    font-size: 12px;
-    background: white;
-    border: 1px solid var(--fog-dark);
-    border-radius: 4px;
-    color: var(--earth-mid);
-  }
-  .admin-panel .pagination a:hover { background: var(--fog); }
-</style>
-
 <div class="admin-panel min-h-screen p-4 md:p-6">
   <%# Header %>
   <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
     <h1 class="text-xl font-semibold">Users</h1>
     <div class="flex gap-1 flex-wrap">
       <%= link_to "All", admin_users_path, class: "btn #{params[:status].blank? ? 'btn-tab-active' : 'btn-tab'}" %>
-      <%= link_to "Verified", admin_users_path(status: "verified"), class: "btn #{params[:status] == 'verified' ? 'btn-tab-active' : 'btn-tab'}" %>
-      <%= link_to "Pending", admin_users_path(status: "pending_review"), class: "btn #{params[:status] == 'pending_review' ? 'btn-tab-active' : 'btn-tab'}" %>
-      <%= link_to "Unverified", admin_users_path(status: "unverified"), class: "btn #{params[:status] == 'unverified' ? 'btn-tab-active' : 'btn-tab'}" %>
+      <%= link_to "Active Members", admin_users_path(status: "active"), class: "btn #{params[:status] == 'active' ? 'btn-tab-active' : 'btn-tab'}" %>
+      <%= link_to "Applied", admin_users_path(status: "applied"), class: "btn #{params[:status] == 'applied' ? 'btn-tab-active' : 'btn-tab'}" %>
+      <%= link_to "No Membership", admin_users_path(status: "no_membership"), class: "btn #{params[:status] == 'no_membership' ? 'btn-tab-active' : 'btn-tab'}" %>
     </div>
   </div>
 
@@ -123,13 +29,24 @@
               <div class="text-xs text-muted"><%= user.email_address %></div>
             </td>
             <td>
-              <% case user.verification_status %>
-              <% when "verified" %>
-                <span class="badge badge-success">Verified</span>
-              <% when "pending_review" %>
-                <span class="badge badge-warning">Pending</span>
+              <% if user.membership %>
+                <%= link_to admin_membership_path(user.membership), class: "link", style: "text-decoration: none;" do %>
+                  <% if user.membership.active? %>
+                    <span class="badge badge-success">Member</span>
+                  <% elsif user.membership.applied? %>
+                    <span class="badge badge-warning">Applied</span>
+                  <% elsif user.membership.approved? %>
+                    <span class="badge badge-info">Approved</span>
+                  <% elsif user.membership.draft? %>
+                    <span class="badge badge-neutral">Draft</span>
+                  <% elsif user.membership.rejected? %>
+                    <span class="badge badge-neutral">Rejected</span>
+                  <% else %>
+                    <span class="badge badge-neutral"><%= user.membership.status.capitalize %></span>
+                  <% end %>
+                <% end %>
               <% else %>
-                <span class="badge badge-neutral">Unverified</span>
+                <span class="badge badge-neutral">—</span>
               <% end %>
               <% if user.admin? %>
                 <span class="badge badge-purple ml-1">Admin</span>
@@ -146,31 +63,43 @@
   </div>
 
   <%# Mobile Cards %>
-  <div class="md:hidden space-y-0">
+  <div class="md:hidden card">
     <% @users.each do |user| %>
-      <div class="bg-white border-b border-fog-dark py-4 first:border-t">
-        <div class="flex items-start justify-between gap-3">
+      <div style="padding: 10px 12px; border-bottom: 1px solid var(--fog);">
+        <div class="flex items-center justify-between gap-3">
           <div class="flex-1 min-w-0">
-            <div class="font-medium text-primary"><%= user.name || "No name" %></div>
+            <%= link_to admin_user_path(user), class: "link", style: "text-decoration: none;" do %>
+              <div class="font-medium text-primary"><%= user.name || "No name" %></div>
+            <% end %>
             <div class="text-xs text-muted truncate"><%= user.email_address %></div>
           </div>
-          <div class="flex gap-1 flex-shrink-0">
-            <% case user.verification_status %>
-            <% when "verified" %>
-              <span class="badge badge-success">Verified</span>
-            <% when "pending_review" %>
-              <span class="badge badge-warning">Pending</span>
+          <div class="flex gap-1 flex-shrink-0 items-center">
+            <% if user.membership %>
+              <%= link_to admin_membership_path(user.membership), style: "text-decoration: none;" do %>
+                <% if user.membership.active? %>
+                  <span class="badge badge-success">Member</span>
+                <% elsif user.membership.applied? %>
+                  <span class="badge badge-warning">Applied</span>
+                <% elsif user.membership.approved? %>
+                  <span class="badge badge-info">Approved</span>
+                <% elsif user.membership.draft? %>
+                  <span class="badge badge-neutral">Draft</span>
+                <% elsif user.membership.rejected? %>
+                  <span class="badge badge-neutral">Rejected</span>
+                <% else %>
+                  <span class="badge badge-neutral"><%= user.membership.status.capitalize %></span>
+                <% end %>
+              <% end %>
             <% else %>
-              <span class="badge badge-neutral">Unverified</span>
+              <span class="badge badge-neutral">—</span>
             <% end %>
             <% if user.admin? %>
               <span class="badge badge-purple">Admin</span>
             <% end %>
           </div>
         </div>
-        <div class="mt-2 flex items-center justify-between">
-          <span class="text-sm text-muted">Joined <%= user.created_at.strftime("%d %b %Y") %></span>
-          <%= link_to "View →", admin_user_path(user), class: "link text-sm" %>
+        <div class="mt-1 flex items-center justify-between">
+          <span class="text-xs text-muted">Joined <%= user.created_at.strftime("%d %b %Y") %></span>
         </div>
       </div>
     <% end %>

@@ -1,60 +1,11 @@
-<style>
-  @import url('https://fonts.googleapis.com/css2?family=Fraunces:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600&display=swap');
-
-  .admin-panel {
-    --bridge: #B04A32;
-    --bridge-dark: #8A3A28;
-    --fog: #E2DFDA;
-    --fog-dark: #C9C5C0;
-    --water: #9E9A94;
-    --earth-dark: #2F2C27;
-    --earth-mid: #4A4840;
-    --hills: #7A7570;
-    background: var(--fog);
-    font-family: 'Source Sans 3', -apple-system, sans-serif;
-    font-size: 13px;
-    line-height: 1.5;
-    color: var(--earth-mid);
-  }
-  .admin-panel h1, .admin-panel h2, .admin-panel h3 {
-    font-family: 'Fraunces', Georgia, serif;
-    color: var(--earth-dark);
-  }
-  .admin-panel .card {
-    background: white;
-    border: 1px solid var(--fog-dark);
-    border-radius: 6px;
-    overflow: hidden;
-  }
-  .admin-panel .text-primary { color: var(--earth-dark); }
-  .admin-panel .text-muted { color: var(--hills); }
-  .admin-panel .text-light { color: var(--water); }
-  .admin-panel .btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    padding: 6px 12px;
-    font-size: 12px;
-    font-weight: 500;
-    border-radius: 4px;
-    border: 1px solid transparent;
-    cursor: pointer;
-    transition: all 0.15s;
-  }
-  .admin-panel .btn-primary { background: var(--bridge); color: white; border-color: var(--bridge); }
-  .admin-panel .btn-primary:hover { background: var(--bridge-dark); border-color: var(--bridge-dark); }
-  .admin-panel .btn-secondary { background: var(--fog); color: var(--earth-mid); border-color: var(--fog-dark); }
-  .admin-panel .btn-secondary:hover { background: var(--fog-dark); }
-</style>
-
-<div class="admin-panel min-h-screen p-6">
+<div class="admin-panel min-h-screen p-4 md:p-6">
   <%# Header %>
-  <div class="flex justify-between items-center mb-4">
+  <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
     <div>
       <h1 class="text-xl font-semibold">Published Posts</h1>
       <p class="text-muted text-sm"><%= @total_count %> posts published or hidden</p>
     </div>
-    <div class="flex items-center gap-3">
+    <div class="flex items-center gap-2 flex-wrap">
       <%= link_to "All Posts", admin_posts_path, class: "btn btn-secondary" %>
     </div>
   </div>
@@ -66,7 +17,7 @@
         id="admin-posts-table"
         data-react-component="AdminPostTable"
         data-context="published"
-        data-posts="<%= @posts.map { |p| { id: p.id, title: p.title, status: p.status, tldr: p.tldr, published_at: p.published_at&.iso8601, channels: p.channels.map { |c| { id: c.id, name: c.name } }, view_count: p.view_count, view_count_7d: p.view_count_7d, median_time_on_page: p.median_time_on_page, median_time_on_page_7d: p.median_time_on_page_7d, edit_url: edit_admin_post_path(p), view_url: post_path(p) } }.to_json %>"
+        data-posts="<%= @posts.map { |p| { id: p.id, title: p.title, status: p.status, generation_status: p.generation_status, tldr: p.tldr, published_at: (p.display_date || p.published_at)&.iso8601, channels: p.channels.map { |c| { id: c.id, name: c.name } }, pinned: p.pinned?, view_count: p.view_count, view_count_7d: p.view_count_7d, median_time_on_page: p.median_time_on_page, median_time_on_page_7d: p.median_time_on_page_7d, edit_url: edit_admin_post_path(p), view_url: post_path(p), pin_url: pin_admin_post_path(p), unpin_url: unpin_admin_post_path(p) } }.to_json %>"
       ></div>
     </div>
 
@@ -83,7 +34,7 @@
       </div>
     <% end %>
   <% else %>
-    <div class="card">
+    <div class="card p-4">
       <div class="text-center py-12 text-hills">
         <p class="text-lg mb-2">No published posts yet</p>
         <p class="text-sm">Approve posts from the Pending Review queue to publish them.</p>

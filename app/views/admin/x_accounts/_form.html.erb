@@ -1,72 +1,13 @@
 <style>
-  .x-form {
-    --bridge: #B04A32;
-    --bridge-dark: #8A3A28;
-    --fog: #E2DFDA;
-    --fog-dark: #C9C5C0;
-    --water: #9E9A94;
-    --earth-dark: #2F2C27;
-    --earth-mid: #4A4840;
-    --hills: #7A7570;
-  }
-  .x-form .card {
-    background: white;
-    border: 1px solid var(--fog-dark);
-    border-radius: 6px;
-    padding: 16px;
-    margin-bottom: 16px;
-  }
-  .x-form label {
-    display: block;
-    font-size: 12px;
-    font-weight: 500;
-    color: var(--hills);
-    margin-bottom: 4px;
-  }
-  .x-form input[type="text"],
-  .x-form select {
-    width: 100%;
-    padding: 8px 10px;
-    font-size: 13px;
-    border: 1px solid var(--fog-dark);
-    border-radius: 4px;
-    background: white;
-    color: var(--earth-mid);
-  }
-  .x-form input:focus,
-  .x-form select:focus {
-    outline: none;
-    border-color: var(--bridge);
-  }
-  .x-form .hint {
-    font-size: 11px;
-    color: var(--water);
-    margin-top: 4px;
-  }
-  .x-form .btn {
-    display: inline-flex;
-    align-items: center;
-    padding: 8px 16px;
-    font-size: 13px;
-    font-weight: 500;
-    border-radius: 4px;
-    border: 1px solid transparent;
-    cursor: pointer;
-  }
-  .x-form .btn-primary { background: var(--bridge); color: white; }
-  .x-form .btn-primary:hover { background: var(--bridge-dark); }
-  .x-form .btn-secondary { background: var(--fog); color: var(--earth-mid); border-color: var(--fog-dark); }
-  .x-form .error-box {
-    background: #FFEBEE;
-    border: 1px solid #FFCDD2;
-    border-radius: 6px;
-    padding: 12px;
-    color: #C62828;
-    margin-bottom: 16px;
-  }
+  .admin-panel label { display: block; font-size: 12px; font-weight: 500; color: var(--hills); margin-bottom: 4px; }
+  .admin-panel input[type="text"],
+  .admin-panel select { width: 100%; padding: 8px 10px; font-size: 13px; border: 1px solid var(--fog-dark); border-radius: 4px; background: white; color: var(--earth-mid); }
+  .admin-panel input:focus, .admin-panel select:focus { outline: none; border-color: var(--bridge); }
+  .admin-panel .hint { font-size: 11px; color: var(--water); margin-top: 4px; }
+  .admin-panel .error-box { background: #FFEBEE; border: 1px solid #FFCDD2; border-radius: 6px; padding: 12px; color: #C62828; margin-bottom: 16px; }
 </style>
 
-<div class="x-form">
+<div class="admin-panel">
   <%= form_with model: [:admin, x_account] do |f| %>
     <% if x_account.errors.any? %>
       <div class="error-box">
@@ -78,7 +19,7 @@
       </div>
     <% end %>
 
-    <div class="card">
+    <div class="card p-4">
       <h2 class="text-sm font-semibold mb-4" style="font-family: 'Fraunces', Georgia, serif; color: var(--earth-dark);">Account Details</h2>
 
       <div class="grid grid-cols-2 gap-4">

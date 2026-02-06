@@ -66,11 +66,12 @@ class BundleFixtureLoader
   private
 
   def ensure_garry_tan_user
-    User.find_or_create_by!(email_address: User::GARRY_TAN_EMAIL) do |user|
-      user.password = SecureRandom.hex(16)
-      user.verification_status = :verified
-      user.admin = true
+    user = User.find_or_create_by!(email_address: User::GARRY_TAN_EMAIL) do |u|
+      u.password = SecureRandom.hex(16)
+      u.admin = true
     end
+    user.create_membership!(status: "active", membership_type: "lifetime", activation_source: "admin") unless user.membership
+    user
   end
 
   def create_content_sources
