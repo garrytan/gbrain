@@ -1,11 +1,18 @@
 <%# Display generation debug info - supports both old (1-phase) and new (2-phase) posts %>
 <%# Note: Revision instructions UI is now in _admin_bar.html.erb %>
 
+<style>
+  .ai-log-label { font-size: 11px; font-weight: 500; color: var(--hills, #7A7570); margin-bottom: 4px; display: flex; justify-content: space-between; align-items: center; }
+  .ai-log-textarea { width: 100%; font-size: 11px; font-family: monospace; border: 1px solid var(--fog-dark, #C9C5C0); border-radius: 4px; padding: 8px; background: #FAFAFA; overflow: hidden; min-height: 80px; resize: none; }
+  .ai-log-copy { font-size: 10px; padding: 2px 8px; border-radius: 3px; border: 1px solid var(--fog-dark, #C9C5C0); background: var(--fog, #E2DFDA); color: var(--earth-mid, #4A4840); cursor: pointer; }
+  .ai-log-copy:hover { background: var(--bridge, #B04A32); color: white; border-color: var(--bridge, #B04A32); }
+</style>
+
 <% if @post.research_context.present? %>
   <%# NEW 2-PHASE POSTS: Show Research + Write phases %>
 
   <%# Phase 1: Research + Planning %>
-  <div style="margin-bottom: 16px;">
+  <div style="margin-bottom: 24px;">
     <div class="font-medium mb-2" style="color: var(--earth-dark); display: flex; align-items: center; gap: 6px;">
       <span style="background: var(--bridge); color: white; padding: 2px 6px; border-radius: 3px; font-size: 10px;">PHASE 1</span>
       Research + Planning
@@ -15,36 +22,30 @@
         <span style="background: #FEF3C7; color: #92400E; padding: 2px 6px; border-radius: 3px; font-size: 10px;">NO OUTLINE</span>
       <% end %>
     </div>
-    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
+
+    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 12px;">
       <div>
-        <%= render "admin/posts/copyable_textarea",
-            title: "Research Prompt (System + User)",
-            content: @post.research_context["research_prompt"] || "No prompt stored" %>
+        <div class="ai-log-label">Research Prompt (System + User) <button class="ai-log-copy" onclick="copyTextarea(this)">Copy</button></div>
+        <textarea readonly class="ai-log-textarea js-autosize"><%= @post.research_context["research_prompt"] || "No prompt stored" %></textarea>
       </div>
       <div>
-        <%= render "admin/posts/copyable_textarea",
-            title: "LLM Response (complete_research JSON)",
-            content: @post.research_context["research_response"] || "No response stored" %>
+        <div class="ai-log-label">LLM Response (complete_research JSON) <button class="ai-log-copy" onclick="copyTextarea(this)">Copy</button></div>
+        <textarea readonly class="ai-log-textarea js-autosize"><%= @post.research_context["research_response"] || "No response stored" %></textarea>
       </div>
     </div>
 
-    <%# Collapsible debug section with tool log and formatted output %>
-    <details style="margin-top: 12px;">
-      <summary style="cursor: pointer; font-size: 11px; color: var(--hills); user-select: none;">
-        Show debug info (tool log + formatted research)
-      </summary>
-      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 8px;">
-        <div>
-          <div style="font-size: 11px; font-weight: 500; color: var(--hills); margin-bottom: 4px;">Research Tool Calls</div>
-          <textarea readonly style="width: 100%; height: 300px; font-size: 11px; font-family: monospace; border: 1px solid var(--fog-dark); border-radius: 4px; padding: 8px; resize: vertical; background: #FAFAFA;"><% (@post.research_context["tool_log"] || []).each do |call| %>
+    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
+      <div>
+        <div class="ai-log-label">Research Tool Calls <button class="ai-log-copy" onclick="copyTextarea(this)">Copy</button></div>
+        <textarea readonly class="ai-log-textarea js-autosize"><% (@post.research_context["tool_log"] || []).each do |call| %>
 [<%= call["tool"] %>] <%= call.dig("input", "query") || call.dig("input") %>
 <%= call["output"]&.truncate(1000) %>
 ---
 <% end %></textarea>
-        </div>
-        <div>
-          <div style="font-size: 11px; font-weight: 500; color: var(--hills); margin-bottom: 4px;">Formatted Research Output</div>
-          <textarea readonly style="width: 100%; height: 300px; font-size: 11px; font-family: monospace; border: 1px solid var(--fog-dark); border-radius: 4px; padding: 8px; resize: vertical; background: #FAFAFA;">## Prior Takes (<%= (@post.research_context["prior_takes"] || []).length %>)
+      </div>
+      <div>
+        <div class="ai-log-label">Formatted Research Output <button class="ai-log-copy" onclick="copyTextarea(this)">Copy</button></div>
+        <textarea readonly class="ai-log-textarea js-autosize">## Prior Takes (<%= (@post.research_context["prior_takes"] || []).length %>)
 <% (@post.research_context["prior_takes"] || []).each do |take| %>
 - <%= take["topic"] %>: <%= take["position"] %>
 <% end %>
@@ -76,13 +77,12 @@ CTA: <%= @post.outline["cta_recommendation"] %>
 ## OUTLINE SKIPPED
 Reason: <%= @post.research_context["skip_outline_reason"] || "Simple content" %>
 <% end %></textarea>
-        </div>
       </div>
-    </details>
+    </div>
   </div>
 
   <%# Phase 2: Write %>
-  <div style="margin-bottom: 16px;">
+  <div style="margin-bottom: 24px;">
     <div class="font-medium mb-2" style="color: var(--earth-dark); display: flex; align-items: center; gap: 6px;">
       <span style="background: #7C3AED; color: white; padding: 2px 6px; border-radius: 3px; font-size: 10px;">PHASE 2</span>
       Write
@@ -102,32 +102,26 @@ Reason: <%= @post.research_context["skip_outline_reason"] || "Simple content" %>
     </div>
     <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
       <div>
-        <%= render "admin/posts/copyable_textarea",
-            title: "Generation Prompt",
-            content: @post.generation_prompt || "No prompt stored" %>
+        <div class="ai-log-label">Generation Prompt <button class="ai-log-copy" onclick="copyTextarea(this)">Copy</button></div>
+        <textarea readonly class="ai-log-textarea js-autosize"><%= @post.generation_prompt || "No prompt stored" %></textarea>
       </div>
       <div>
-        <%= render "admin/posts/copyable_textarea",
-            title: "LLM Response (JSON)",
-            content: @post.generation_response || "No response stored" %>
+        <div class="ai-log-label">LLM Response (JSON) <button class="ai-log-copy" onclick="copyTextarea(this)">Copy</button></div>
+        <textarea readonly class="ai-log-textarea js-autosize"><%= @post.generation_response || "No response stored" %></textarea>
       </div>
     </div>
   </div>
 
 <% elsif @post.generation_prompt.present? || @post.generation_response.present? %>
-  <%# OLD 1-PHASE POSTS: Just show prompt/response side by side %>
+  <%# OLD 1-PHASE POSTS %>
   <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px;">
-    <div style="background: #FAFAFA; border: 1px solid var(--fog-dark); border-radius: 6px; padding: 16px;">
-      <%= render "admin/posts/copyable_textarea",
-          title: "Generation Prompt",
-          content: @post.generation_prompt,
-          height: "800px" %>
+    <div>
+      <div class="ai-log-label">Generation Prompt <button class="ai-log-copy" onclick="copyTextarea(this)">Copy</button></div>
+      <textarea readonly class="ai-log-textarea js-autosize"><%= @post.generation_prompt %></textarea>
     </div>
-    <div style="background: #FAFAFA; border: 1px solid var(--fog-dark); border-radius: 6px; padding: 16px;">
-      <%= render "admin/posts/copyable_textarea",
-          title: "LLM Response (JSON)",
-          content: @post.generation_response,
-          height: "800px" %>
+    <div>
+      <div class="ai-log-label">LLM Response (JSON) <button class="ai-log-copy" onclick="copyTextarea(this)">Copy</button></div>
+      <textarea readonly class="ai-log-textarea js-autosize"><%= @post.generation_response %></textarea>
     </div>
   </div>
 
@@ -141,7 +135,6 @@ Reason: <%= @post.research_context["skip_outline_reason"] || "Simple content" %>
   %>
 
   <% if all_runs.any? %>
-    <%# Sub-nav for ProcessingRuns %>
     <div style="margin-bottom: 16px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
       <span style="font-size: 11px; color: var(--hills);">ProcessingRuns:</span>
       <% all_runs.each_with_index do |run, idx| %>
@@ -168,7 +161,6 @@ Reason: <%= @post.research_context["skip_outline_reason"] || "Simple content" %>
   <% end %>
 
   <% if processing_run&.research_prompt.present? || processing_run&.research_response.present? %>
-    <%# Show debug data from ProcessingRun %>
     <%
       run_status_style = case processing_run.status
         when "failed" then "background: #FEF2F2; border: 1px solid #FECACA;"
@@ -194,52 +186,81 @@ Reason: <%= @post.research_context["skip_outline_reason"] || "Simple content" %>
       <% end %>
     </div>
 
-    <%# Phase 1: Research (from ProcessingRun) %>
-    <div style="margin-bottom: 16px;">
+    <div style="margin-bottom: 24px;">
       <div class="font-medium mb-2" style="color: var(--earth-dark); display: flex; align-items: center; gap: 6px;">
         <span style="background: var(--bridge); color: white; padding: 2px 6px; border-radius: 3px; font-size: 10px;">PHASE 1</span>
         Research + Planning (from ProcessingRun)
       </div>
       <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
         <div>
-          <%= render "admin/posts/copyable_textarea",
-              title: "Research Prompt",
-              content: processing_run.research_prompt || "No prompt stored" %>
+          <div class="ai-log-label">Research Prompt <button class="ai-log-copy" onclick="copyTextarea(this)">Copy</button></div>
+          <textarea readonly class="ai-log-textarea js-autosize"><%= processing_run.research_prompt || "No prompt stored" %></textarea>
         </div>
         <div>
-          <%= render "admin/posts/copyable_textarea",
-              title: "Research Response",
-              content: processing_run.research_response || "No response stored" %>
+          <div class="ai-log-label">Research Response <button class="ai-log-copy" onclick="copyTextarea(this)">Copy</button></div>
+          <textarea readonly class="ai-log-textarea js-autosize"><%= processing_run.research_response || "No response stored" %></textarea>
         </div>
       </div>
     </div>
 
     <% if processing_run.generation_prompt.present? || processing_run.generation_response.present? %>
-      <%# Phase 2: Generation (from ProcessingRun) %>
-      <div style="margin-bottom: 16px;">
+      <div style="margin-bottom: 24px;">
         <div class="font-medium mb-2" style="color: var(--earth-dark); display: flex; align-items: center; gap: 6px;">
           <span style="background: #7C3AED; color: white; padding: 2px 6px; border-radius: 3px; font-size: 10px;">PHASE 2</span>
           Write (from ProcessingRun)
         </div>
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
           <div>
-            <%= render "admin/posts/copyable_textarea",
-                title: "Generation Prompt",
-                content: processing_run.generation_prompt || "No prompt stored" %>
+            <div class="ai-log-label">Generation Prompt <button class="ai-log-copy" onclick="copyTextarea(this)">Copy</button></div>
+            <textarea readonly class="ai-log-textarea js-autosize"><%= processing_run.generation_prompt || "No prompt stored" %></textarea>
           </div>
           <div>
-            <%= render "admin/posts/copyable_textarea",
-                title: "Generation Response",
-                content: processing_run.generation_response || "No response stored" %>
+            <div class="ai-log-label">Generation Response <button class="ai-log-copy" onclick="copyTextarea(this)">Copy</button></div>
+            <textarea readonly class="ai-log-textarea js-autosize"><%= processing_run.generation_response || "No response stored" %></textarea>
           </div>
         </div>
       </div>
     <% end %>
   <% else %>
-    <%# FALLBACK: No stored generation data, just show source content %>
     <div class="source-bundle">
       <div class="font-medium mb-2" style="color: var(--earth-dark);">Source Content</div>
       <pre><%= @post.content_bundle.formatted_context_for_ai %></pre>
     </div>
   <% end %>
 <% end %>
+
+<script>
+  // Auto-size all readonly textareas
+  (function() {
+    function autosize() {
+      document.querySelectorAll(".js-autosize").forEach(function(ta) {
+        ta.style.height = "1px";
+        ta.style.height = ta.scrollHeight + "px";
+      });
+    }
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", autosize);
+    } else {
+      autosize();
+    }
+    // Also run after a short delay for layout settling
+    setTimeout(autosize, 100);
+  })();
+
+  function copyTextarea(btn) {
+    var ta = btn.closest("div").nextElementSibling;
+    if (ta && ta.tagName === "TEXTAREA") {
+      navigator.clipboard.writeText(ta.value);
+      btn.textContent = "Copied!";
+      btn.style.background = "#16a34a";
+      btn.style.color = "white";
+      btn.style.borderColor = "#16a34a";
+      setTimeout(function() {
+        btn.textContent = "Copy";
+        btn.style.background = "";
+        btn.style.color = "";
+        btn.style.borderColor = "";
+      }, 1500);
+    }
+  }
+</script>

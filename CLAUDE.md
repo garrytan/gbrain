@@ -415,6 +415,42 @@ PROMPT_EVAL=1 EVAL_VERBOSE=1 bin/rails test test/evals/summarization_eval_test.r
 - Read-only queries OK (SELECT, .count), no UPDATE/DELETE
 - Tests over console experiments
 
+### Conductor Workspaces (Isolated Dev Databases)
+
+Each Conductor workspace uses its own database via the `INSTANCE` env var.
+
+**Setup new workspace:**
+```bash
+bin/setup-workspace           # Uses current directory name
+bin/setup-workspace kolkata   # Or specify a name
+```
+
+This creates `.env` with `INSTANCE=<name>` and databases like `garryslist_development_kolkata`.
+
+**Load production data:**
+```bash
+bin/rails "db:backup:restore[latest,prod]"
+```
+
+### Database Backups
+
+**Restore from production:**
+```bash
+bin/rails "db:backup:restore[latest,prod]"   # Latest backup
+bin/rails "db:backup:list[prod]"             # List available
+bin/rails "db:backup:restore[FILENAME,prod]" # Specific backup
+```
+
+**Create backup (runs on prod via cron):**
+```bash
+bin/rails db:backup:create   # Manual backup
+bin/rails db:backup:cron     # Backup + rotation
+```
+
+**Retention:** 7 daily, 3 weekly, 12 monthly.
+
+**Requires:** `config/credentials/development.key` (auto-copied by `bin/setup-workspace` from sibling workspaces).
+
 ### Production Database Access
 
 **Proxy management:**

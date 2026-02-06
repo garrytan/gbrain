@@ -66,7 +66,7 @@
 </style>
 
 <div class="post-form">
-  <%= form_with model: [:admin, post] do |form| %>
+  <%= form_with model: [:admin, post], html: { id: "post-form" } do |form| %>
     <% if post.errors.any? %>
       <div class="error-box">
         <ul>
@@ -76,98 +76,6 @@
         </ul>
       </div>
     <% end %>
-
-    <div style="margin-bottom: 16px;" data-controller="channel-select">
-      <label class="form-label">Channels</label>
-      <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/choices.js@11.1.0/public/assets/styles/choices.min.css">
-      <style>
-        .choices { margin-bottom: 8px; }
-        /* Choices.js styling for channel selects */
-        .choices__inner {
-          font-size: 13px;
-          border-color: var(--fog-dark, #C9C5C0);
-          border-radius: 4px;
-          min-height: 44px;
-          padding: 6px 8px !important;
-          display: flex !important;
-          align-items: center !important;
-          flex-wrap: wrap;
-          gap: 6px;
-        }
-        .choices__list--multiple {
-          display: inline-flex !important;
-          align-items: center;
-          flex-wrap: wrap;
-          gap: 6px;
-          margin: 0;
-          padding: 0;
-        }
-        .choices__list--multiple .choices__item {
-          background-color: var(--bridge, #B04A32);
-          border: none;
-          border-radius: 3px;
-          color: white;
-          font-size: 12px;
-          margin: 0 !important;
-          padding: 4px 8px;
-        }
-        .choices__input {
-          font-size: 13px;
-          margin: 0 !important;
-          padding: 0 !important;
-          min-width: 100px;
-          background: transparent !important;
-        }
-        .choices__list--dropdown { font-size: 13px; }
-        .choices__item--selectable { padding: 8px 10px; }
-        .choices__item--choice.is-highlighted { background-color: var(--fog, #E2DFDA); }
-        .choices[data-type*=select-multiple] .choices__item.is-highlighted,
-        .choices__item.choices__item--selectable.is-highlighted { background-color: var(--fog, #E2DFDA); }
-        .choices__button { border-left-color: rgba(255,255,255,0.3); }
-        .channel-group { margin-bottom: 12px; }
-        .channel-group-label { font-size: 11px; font-weight: 500; color: var(--hills, #7A7570); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 4px; }
-      </style>
-
-      <div class="channel-group">
-        <div class="channel-group-label">Issues</div>
-        <%= select_tag "post[channel_ids][]",
-            options_from_collection_for_select(Channel.issues.active.ordered, :id, :display_name, post.channel_ids),
-            multiple: true,
-            data: { channel_select_target: "select" },
-            style: "width: 100%;" %>
-      </div>
-
-      <div class="channel-group">
-        <div class="channel-group-label">Races</div>
-        <%= select_tag "post[channel_ids][]",
-            options_from_collection_for_select(Channel.races.active.ordered, :id, :display_name, post.channel_ids),
-            multiple: true,
-            data: { channel_select_target: "select" },
-            style: "width: 100%;" %>
-      </div>
-
-      <div class="channel-group">
-        <div class="channel-group-label">Propositions</div>
-        <%= select_tag "post[channel_ids][]",
-            options_from_collection_for_select(Channel.propositions.active.ordered, :id, :display_name, post.channel_ids),
-            multiple: true,
-            data: { channel_select_target: "select" },
-            style: "width: 100%;" %>
-      </div>
-
-      <% if Channel.politicians.active.any? %>
-        <div class="channel-group">
-          <div class="channel-group-label">Politicians</div>
-          <%= select_tag "post[channel_ids][]",
-              options_from_collection_for_select(Channel.politicians.active.ordered, :id, :display_name, post.channel_ids),
-              multiple: true,
-              data: { channel_select_target: "select" },
-              style: "width: 100%;" %>
-        </div>
-      <% end %>
-
-      <p class="form-hint">Select relevant channels for this post</p>
-    </div>
 
     <div style="margin-bottom: 16px;">
       <%= form.label :title, class: "form-label" %>
@@ -187,10 +95,53 @@
         <p class="form-hint">1-2 sentence summary shown at the top of the post</p>
       </div>
 
-      <div style="margin-bottom: 16px;">
-        <%= form.label :body, "Body (Markdown)", class: "form-label" %>
-        <%= form.text_area :body, value: post.body, rows: 12, class: "form-input", style: "font-family: monospace;", name: "post[structured_content][body]" %>
+      <div style="margin-bottom: 16px; position: relative;">
+        <div style="display: flex; justify-content: space-between; align-items: center;">
+          <%= form.label :body, "Body (Markdown)", class: "form-label" %>
+          <div style="position: relative; display: inline-block;">
+            <span class="embed-syntax-help" style="font-size: 11px; color: var(--hills, #7A7570); cursor: help; border-bottom: 1px dotted var(--hills, #7A7570);">Embed Syntax</span>
+            <div class="embed-syntax-tooltip">
+              <div style="font-weight: 600; margin-bottom: 6px; font-size: 12px;">Embed Notations</div>
+              <div style="font-size: 11px; line-height: 1.6;">
+                <code>{{media:ID}}</code> &mdash; inline image/video<br>
+                <code>{{media:ID|caption text}}</code> &mdash; with caption<br>
+                <code>{{tweet:URL}}</code> &mdash; expanded tweet embed<br>
+                <code>{{tweet:URL|compact}}</code> &mdash; compact tweet (no image)<br>
+                <code>{{youtube:URL}}</code> &mdash; YouTube embed<br>
+                <code>{{pdf:URL}}</code> &mdash; PDF card<br>
+                <code>{{card:URL}}</code> &mdash; link preview card<br>
+                <code>{{excerpt:ID|text}}</code> &mdash; styled pullquote
+              </div>
+            </div>
+          </div>
+        </div>
+        <%= form.text_area :body, value: post.body, rows: 12, class: "form-input", style: "font-family: monospace; min-height: 200px; overflow: hidden;", name: "post[structured_content][body]", data: { controller: "autoresize" } %>
         <p class="form-hint">Full post content in markdown format</p>
+        <style>
+          .embed-syntax-tooltip {
+            display: none;
+            position: absolute;
+            right: 0;
+            top: 100%;
+            margin-top: 6px;
+            background: var(--earth-dark, #2F2C27);
+            color: #f0efed;
+            padding: 10px 12px;
+            border-radius: 6px;
+            width: 280px;
+            z-index: 10;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.2);
+          }
+          .embed-syntax-tooltip code {
+            background: rgba(255,255,255,0.12);
+            padding: 1px 4px;
+            border-radius: 3px;
+            font-size: 10.5px;
+          }
+          .embed-syntax-help:hover + .embed-syntax-tooltip {
+            display: block;
+          }
+        </style>
       </div>
 
       <div style="margin-bottom: 16px; padding: 12px; background: var(--fog); border-radius: 4px;">
@@ -222,29 +173,6 @@
       </div>
     <% end %>
 
-    <div style="margin-bottom: 16px;">
-      <label class="form-label">Featured Image</label>
-      <% if post.featured_content_media.present? %>
-        <div style="margin-bottom: 8px;">
-          <%= image_tag post.featured_content_media.display_image_url, style: "max-width: 200px; border-radius: 4px;" %>
-          <p class="form-hint">ContentMedia#<%= post.featured_content_media.id %></p>
-        </div>
-      <% else %>
-        <p class="form-hint">No featured image. Select from bundle media gallery or upload an image.</p>
-      <% end %>
-    </div>
-
-    <div style="margin-bottom: 16px;">
-      <%= form.label :image_caption, class: "form-label" %>
-      <%= form.text_area :image_caption, rows: 2, placeholder: "Caption that appears next to the featured image. Include photo credit.", class: "form-input" %>
-    </div>
-
-    <div style="margin-bottom: 16px;">
-      <%= form.label :featured_image_source_url, "Featured Image Source URL", class: "form-label" %>
-      <%= form.text_field :featured_image_source_url, placeholder: "https://... (leave blank to hide source attribution)", class: "form-input" %>
-      <p class="form-hint">URL linked under "Source:" below the featured image. Leave blank to hide.</p>
-    </div>
-
     <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px;">
       <div>
         <%= form.label :status, class: "form-label" %>
@@ -256,17 +184,10 @@
       </div>
     </div>
 
-    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 20px;">
-      <div>
-        <%= form.label :display_date, class: "form-label" %>
-        <%= form.datetime_local_field :display_date, class: "form-input" %>
-        <p class="form-hint">Date shown to readers (defaults to source tweet date)</p>
-      </div>
-      <div>
-        <%= form.label :published_at, class: "form-label" %>
-        <%= form.datetime_local_field :published_at, class: "form-input" %>
-        <p class="form-hint">When this post goes live</p>
-      </div>
+    <div style="margin-bottom: 20px;">
+      <%= form.label :display_date, class: "form-label" %>
+      <%= form.datetime_local_field :display_date, class: "form-input" %>
+      <p class="form-hint">Date shown to readers (defaults to source tweet date)</p>
     </div>
 
     <div class="flex gap-3">

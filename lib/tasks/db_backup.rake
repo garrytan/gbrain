@@ -183,10 +183,30 @@ namespace :db do
       prefix = "db_backups/#{source_env}"
 
       unless filename
-        puts "Usage: bin/rails 'db:backup:restore[filename]'       # restore from current env"
-        puts "       bin/rails 'db:backup:restore[filename,prod]'  # restore from prod"
+        puts "Usage: bin/rails 'db:backup:restore[latest,prod]'    # restore latest prod backup"
+        puts "       bin/rails 'db:backup:restore[filename,prod]'  # restore specific prod backup"
         puts "Run 'bin/rails db:backup:list' or 'bin/rails \"db:backup:list[prod]\"' to see available backups"
         exit 1
+      end
+
+      # Resolve "latest" to actual filename
+      if filename.downcase == "latest"
+        s3 = Aws::S3::Client.new(
+          region: Rails.application.credentials.dig(:aws, :region) || "us-east-1",
+          access_key_id: Rails.application.credentials.dig(:aws, :access_key_id),
+          secret_access_key: Rails.application.credentials.dig(:aws, :secret_access_key)
+        )
+        bucket = Rails.application.credentials.dig(:aws, :bucket)
+        response = s3.list_objects_v2(bucket: bucket, prefix: "#{prefix}/")
+
+        if response.contents.empty?
+          puts "ERROR: No backups found in #{prefix}/"
+          exit 1
+        end
+
+        latest = response.contents.max_by(&:last_modified)
+        filename = latest.key.sub("#{prefix}/", "")
+        puts "[#{Time.current.strftime('%H:%M:%S')}] Resolved 'latest' to: #{filename}"
       end
 
       # Safety check: don't restore prod backup to prod DB from dev machine
