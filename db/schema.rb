@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_02_05_052749) do
+ActiveRecord::Schema[8.1].define(version: 2026_02_06_084900) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -348,6 +348,19 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_05_052749) do
     t.index ["created_at"], name: "index_crawl_runs_on_created_at"
     t.index ["publication_id", "status"], name: "index_crawl_runs_on_publication_id_and_status"
     t.index ["publication_id"], name: "index_crawl_runs_on_publication_id"
+  end
+
+  create_table "cron_logs", force: :cascade do |t|
+    t.datetime "completed_at"
+    t.datetime "created_at", null: false
+    t.integer "duration_ms"
+    t.text "error_message"
+    t.datetime "started_at", null: false
+    t.string "status", default: "running", null: false
+    t.string "task_key", null: false
+    t.datetime "updated_at", null: false
+    t.index ["task_key", "started_at"], name: "index_cron_logs_on_task_key_and_started_at"
+    t.index ["task_key"], name: "index_cron_logs_on_task_key"
   end
 
   create_table "districts", force: :cascade do |t|

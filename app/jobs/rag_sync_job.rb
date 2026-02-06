@@ -1,7 +1,16 @@
 class RagSyncJob < ApplicationJob
+  include CronRunnable
+
   queue_as :low
 
+  CRON_KEY = "rag-sync-daily"
+  CRON_MONITOR_INTERVAL = 1440 # 24 hours
+
   def perform
+    perform_with_cron_tracking
+  end
+
+  def perform_cron
     Rails.logger.info "[RagSyncJob] Starting daily RAG sync..."
 
     # Load rake tasks if not already loaded

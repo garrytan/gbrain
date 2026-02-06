@@ -4,6 +4,22 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.14.2.23] - 2026-02-06
+
+### Added
+- **Cron job monitoring**: Persistent `CronLog` model tracks every recurring task execution (survives Solid Queue's hourly cleanup)
+- **`CronRunnable` concern**: Standardized cron tracking + Sentry check-ins for all recurring jobs
+- **`rake queue:cron`**: Diagnostic dashboard showing scheduler status, recurring task schedules, last/next run times, overdue detection, and 24h execution history
+- **Sentry cron monitors**: All recurring jobs now report check-ins — alerts on missed runs for `posthog-view-sync`, `db-backup-daily`, `rag-sync-daily`, `channel-summaries-daily`, `x-sync-hourly`
+- **`PosthogViewSyncJob`**: Wrapper job replacing inline command in recurring.yml
+- **`ChannelSummariesDispatchJob`**: Wrapper job replacing inline command in recurring.yml
+
+### Changed
+- **`XSyncAllJob`**: Refactored to use `CronRunnable` (replaces manual Sentry check-in code)
+- **`DbBackupJob`**: Added `CronRunnable` for tracking + Sentry monitoring
+- **`RagSyncJob`**: Added `CronRunnable` for tracking + Sentry monitoring
+- **`recurring.yml`**: All tasks now use Job classes (no inline commands except cleanup); CronLog auto-cleanup added to hourly task
+
 ## [0.14.2.22] - 2026-02-05
 
 ### Changed
