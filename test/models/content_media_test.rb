@@ -703,7 +703,7 @@ class ContentMediaTest < ActiveSupport::TestCase
     og_variant = named_variants[:og]
     assert_not_nil og_variant, "Should have :og variant defined"
     assert_equal true, og_variant.instance_variable_get(:@preprocessed), ":og variant should have preprocessed: true"
-    assert_equal({ resize_to_fill: [1200, 630] }, og_variant.transformations, ":og variant should be 1200x630")
+    assert_equal({ resize_to_fill: [1200, 630], format: :jpeg }, og_variant.transformations, ":og variant should be 1200x630 JPEG")
   end
 
   test "process_variant! returns nil for non-photos" do

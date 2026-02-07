@@ -920,8 +920,8 @@ class PostTest < ActiveSupport::TestCase
   end
 
   test "pinned scope returns only pinned posts" do
-    pinned_post = Post.create!(title: "Pinned", author: @author, status: "published", visibility: "public", pinned: true, pinned_at: Time.current)
-    regular_post = Post.create!(title: "Regular", author: @author, status: "published", visibility: "public", pinned: false)
+    pinned_post = Post.create!(title: "Pinned", author: @author, status: "published", visibility: "public", pinned_position: 1, pinned_at: Time.current)
+    regular_post = Post.create!(title: "Regular", author: @author, status: "published", visibility: "public")
 
     pinned_posts = Post.pinned.where(id: [pinned_post.id, regular_post.id])
 
@@ -982,7 +982,7 @@ class PostTest < ActiveSupport::TestCase
   end
 
   test "pin! unpins other pinned posts" do
-    first_pinned = Post.create!(title: "First Pinned", author: @author, status: "published", visibility: "public", pinned: true, pinned_at: 1.day.ago)
+    first_pinned = Post.create!(title: "First Pinned", author: @author, status: "published", visibility: "public", pinned_position: 1, pinned_at: 1.day.ago)
     second_post = Post.create!(title: "Second Post", author: @author, status: "published", visibility: "public")
 
     second_post.pin!
@@ -994,7 +994,7 @@ class PostTest < ActiveSupport::TestCase
   end
 
   test "unpin! clears pinned and pinned_at" do
-    pinned_post = Post.create!(title: "Pinned", author: @author, status: "published", visibility: "public", pinned: true, pinned_at: Time.current)
+    pinned_post = Post.create!(title: "Pinned", author: @author, status: "published", visibility: "public", pinned_position: 1, pinned_at: Time.current)
 
     pinned_post.unpin!
     pinned_post.reload
@@ -1004,20 +1004,74 @@ class PostTest < ActiveSupport::TestCase
   end
 
   test "pinned? returns correct value" do
-    pinned = Post.create!(title: "Pinned", author: @author, status: "published", visibility: "public", pinned: true)
-    unpinned = Post.create!(title: "Unpinned", author: @author, status: "published", visibility: "public", pinned: false)
+    pinned = Post.create!(title: "Pinned", author: @author, status: "published", visibility: "public", pinned_position: 1, pinned_at: Time.current)
+    unpinned = Post.create!(title: "Unpinned", author: @author, status: "published", visibility: "public")
 
     assert pinned.pinned?
     assert_not unpinned.pinned?
   end
 
-  test "database rejects two pinned posts via unique partial index" do
-    Post.create!(title: "First Pinned", author: @author, status: "published", visibility: "public", pinned: true, pinned_at: Time.current)
+  test "database rejects two posts with same pinned_position via unique index" do
+    Post.create!(title: "First Pinned", author: @author, status: "published", visibility: "public", pinned_position: 1, pinned_at: Time.current)
 
-    # Attempting to insert another pinned post should fail at DB level
+    # Attempting to insert another post at same position should fail at DB level
     # (bypassing the pin! method which handles this)
     assert_raises ActiveRecord::RecordNotUnique do
-      Post.create!(title: "Second Pinned", author: @author, status: "published", visibility: "public", pinned: true, pinned_at: Time.current)
+      Post.create!(title: "Second Pinned", author: @author, status: "published", visibility: "public", pinned_position: 1, pinned_at: Time.current)
+    end
+  end
+
+  test "pin_to_position! supports all 5 positions" do
+    posts = (1..5).map do |n|
+      Post.create!(title: "Post #{n}", author: @author, status: "published", visibility: "public")
+    end
+
+    # Pin each post to a different position
+    posts.each_with_index do |post, idx|
+      position = idx + 1
+      post.pin_to_position!(position)
+      post.reload
+
+      assert_equal position, post.pinned_position
+      assert post.pinned?
+      assert_equal Post::PINNED_POSITIONS[position], post.pinned_position_name
+    end
+
+    # Verify all 5 are pinned to different positions
+    pinned = Post.pinned.where(id: posts.map(&:id))
+    assert_equal 5, pinned.count
+    assert_equal [1, 2, 3, 4, 5], pinned.pluck(:pinned_position).sort
+  end
+
+  test "pin_to_position! displaces existing post at same position" do
+    post1 = Post.create!(title: "Post 1", author: @author, status: "published", visibility: "public")
+    post2 = Post.create!(title: "Post 2", author: @author, status: "published", visibility: "public")
+
+    post1.pin_to_position!(3)  # Pin to Headline 2
+    post2.pin_to_position!(3)  # Should displace post1
+
+    post1.reload
+    post2.reload
+
+    assert_nil post1.pinned_position
+    assert_not post1.pinned?
+    assert_equal 3, post2.pinned_position
+    assert post2.pinned?
+  end
+
+  test "pin_to_position! rejects invalid positions" do
+    post = Post.create!(title: "Test", author: @author, status: "published", visibility: "public")
+
+    assert_raises ArgumentError do
+      post.pin_to_position!(0)
+    end
+
+    assert_raises ArgumentError do
+      post.pin_to_position!(6)
+    end
+
+    assert_raises ArgumentError do
+      post.pin_to_position!(-1)
     end
   end
 
@@ -1038,12 +1092,12 @@ class PostTest < ActiveSupport::TestCase
     assert post.send(:should_invalidate_homepage_cache?)
   end
 
-  test "should_invalidate_homepage_cache returns true when pinned changes" do
+  test "should_invalidate_homepage_cache returns true when pinned_position changes" do
     post = Post.create!(title: "Test", author: @author, status: "published", visibility: "public")
 
-    post.update!(pinned: true, pinned_at: Time.current)
+    post.update!(pinned_position: 1, pinned_at: Time.current)
 
-    assert post.send(:saved_change_to_pinned?)
+    assert post.send(:saved_change_to_pinned_position?)
     assert post.send(:should_invalidate_homepage_cache?)
   end
 

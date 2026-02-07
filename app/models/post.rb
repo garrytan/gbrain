@@ -406,9 +406,12 @@ class Post < ApplicationRecord
     # Sync if status or content changed (not just analytics fields like view counts)
     # Skip if only view_count, view_count_7d, median_time_on_page, median_time_on_page_7d, view_count_synced_at changed
     analytics_only_fields = %w[view_count view_count_7d median_time_on_page median_time_on_page_7d view_count_synced_at]
-    content_changed = (saved_changes.keys - analytics_only_fields - ["updated_at"]).any?
+    column_changed = (saved_changes.keys - analytics_only_fields - ["updated_at"]).any?
 
-    saved_change_to_status? || (published? && content_changed)
+    # ActionText content is stored in a separate table, check its saved_changes separately
+    action_text_changed = content.saved_changes.include?("body")
+
+    saved_change_to_status? || (published? && (column_changed || action_text_changed))
   end
 
   def queue_rag_sync
@@ -457,7 +460,7 @@ class Post < ApplicationRecord
     return true if saved_change_to_status?
 
     # Invalidate if pinned state changed
-    return true if saved_change_to_pinned?
+    return true if saved_change_to_pinned_position?
 
     # Invalidate if view counts changed (for sorting)
     return true if saved_change_to_view_count_7d?

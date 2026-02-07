@@ -285,6 +285,10 @@ bin/rails twitter_archive:verify_article_images    # Check which articles have i
 # Run OCR on images (extracts text using Claude Vision)
 bin/rails twitter_archive:run_ocr           # Extract text from all images
 # Log: log/twitter_archive/media_ocr.log
+
+# Regenerate OG image variants (1200x630 JPEG for social sharing)
+bin/rails media:backfill_og_variants        # Backfill missing OG variants
+FORCE=1 bin/rails media:backfill_og_variants  # Regenerate ALL (delete & recreate)
 ```
 
 **Media Storage:**

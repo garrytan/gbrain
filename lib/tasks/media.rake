@@ -213,8 +213,10 @@ namespace :media do
     puts "Videos with thumbnails: #{ContentMedia.videos.where.not(thumbnail_id: nil).count}"
   end
 
-  desc "Backfill OG (1200x630) variants for all featured images via queued jobs"
+  desc "Backfill OG (1200x630 JPEG) variants for all featured images. Use FORCE=1 to regenerate all."
   task backfill_og_variants: :environment do
+    force = ENV["FORCE"] == "1"
+
     # Find all ContentMedia used as featured images
     featured_media_ids = Post.where.not(featured_content_media_id: nil)
                              .pluck(:featured_content_media_id)
@@ -231,14 +233,16 @@ namespace :media do
 
     total = media.count
     puts "Found #{total} featured photos to process"
+    puts "Mode: #{force ? 'FORCE (regenerate all)' : 'incremental (skip existing)'}"
 
-    # OG variant config
-    og_config = { resize_to_fill: [1200, 630] }
+    # OG variant config (JPEG for smaller size, better crawler compatibility)
+    og_config = { resize_to_fill: [1200, 630], format: :jpeg }
     og_digest = ActiveStorage::Variation.new(og_config).digest
 
     queued = 0
     already_done = 0
     skipped = 0
+    deleted = 0
 
     media.find_each.with_index do |m, idx|
       unless m.file.attached?
@@ -246,23 +250,35 @@ namespace :media do
         next
       end
 
-      # Check if variant already exists
-      if m.file.blob.variant_records.exists?(variation_digest: og_digest)
-        already_done += 1
+      existing_variant = m.file.blob.variant_records.find_by(variation_digest: og_digest)
+
+      if existing_variant
+        if force
+          # Delete existing variant record and S3 file
+          existing_variant.image.purge if existing_variant.image.attached?
+          existing_variant.destroy
+          deleted += 1
+          # Queue regeneration
+          ActiveStorage::TransformJob.perform_later(m.file.blob, og_config)
+          queued += 1
+        else
+          already_done += 1
+        end
       else
         # Queue the transform job (same as preprocessed: true uses)
-        ActiveStorage::TransformJob.perform_later(m.file.blob, { resize_to_fill: [1200, 630] })
+        ActiveStorage::TransformJob.perform_later(m.file.blob, og_config)
         queued += 1
       end
 
       if (idx + 1) % 100 == 0
-        puts "[#{idx + 1}/#{total}] queued: #{queued}, exists: #{already_done}, skip: #{skipped}"
+        puts "[#{idx + 1}/#{total}] queued: #{queued}, exists: #{already_done}, deleted: #{deleted}, skip: #{skipped}"
       end
     end
 
     puts "\nDone!"
     puts "  Queued: #{queued}"
-    puts "  Already processed: #{already_done}"
+    puts "  Deleted & requeued: #{deleted}" if force
+    puts "  Already processed: #{already_done}" unless force
     puts "  Skipped (no attachment): #{skipped}"
     puts "\nJobs will process in background. Check queue with: rake queue:status"
   end

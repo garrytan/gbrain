@@ -33,7 +33,7 @@ class ContentMedia < ApplicationRecord
     attachable.variant :medium, resize_to_limit: [800, 800]
     attachable.variant :thumb, resize_to_limit: [300, 300]
     attachable.variant :ocr, resize_to_limit: [1500, 1500]  # Ensures <5MB for Claude API
-    attachable.variant :og, resize_to_fill: [1200, 630], preprocessed: true  # Auto-generate on attach
+    attachable.variant :og, resize_to_fill: [1200, 630], format: :jpeg, preprocessed: true
   end
 
   # Size threshold for resizing before OCR (Claude API limit)

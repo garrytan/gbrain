@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.15.0.2] - 2026-02-06
+
+### Changed
+- **OG images now JPEG** - Social sharing images (1200x630) converted from PNG to JPEG for smaller file sizes (~100-200KB vs 1MB+), better crawler compatibility
+- **media:backfill_og_variants** - Added `FORCE=1` flag to regenerate all OG variants (deletes existing and recreates as JPEG)
+
 ## [0.15.0.1] - 2026-02-06
 
 ### Changed
