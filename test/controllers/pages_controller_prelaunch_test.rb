@@ -98,6 +98,38 @@ class PagesControllerPrelaunchTest < ActionDispatch::IntegrationTest
     assert_select "a[href='#{privacy_path}']", text: "Privacy"
   end
 
+  # Subscribe form on prelaunch page
+  test "subscribe form works on prelaunch page" do
+    with_prelaunch_mode do
+      assert_difference "EmailSubscriber.count", 1 do
+        post subscribe_path, params: { email: "prelaunch@example.com" }
+      end
+
+      assert_redirected_to root_path
+      assert_equal "Thanks for subscribing!", flash[:notice]
+    end
+  end
+
+  test "subscribe form shows error for invalid email on prelaunch page" do
+    with_prelaunch_mode do
+      assert_no_difference "EmailSubscriber.count" do
+        post subscribe_path, params: { email: "not-valid" }
+      end
+
+      assert_redirected_to root_path
+      assert_match /doesn't look like a valid email/, flash[:alert]
+    end
+  end
+
+  test "prelaunch page has turbo disabled on subscribe form" do
+    with_prelaunch_mode do
+      get root_path
+      assert_response :success
+      # The form should have data-turbo="false" to prevent Turbo from handling it
+      assert_select "form[action='#{subscribe_path}'][data-turbo='false']"
+    end
+  end
+
   private
 
   def sign_in_as(user)
