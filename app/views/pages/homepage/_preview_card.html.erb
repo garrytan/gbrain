@@ -3,7 +3,7 @@
     - compact: boolean - hides category, uses smaller font (default: false)
 %>
 <% compact ||= false %>
-<article class="preview-card group relative bg-white rounded-lg border border-fog-dark overflow-hidden hover:shadow-md transition-shadow <%= 'h-16' if compact %>">
+<article class="preview-card group relative bg-white rounded-lg border border-fog-dark hover:shadow-md transition-shadow <%= 'h-16' if compact %>">
   <%= render "pages/homepage/admin_pin_button", post: post %>
   <div class="flex h-full">
     <%# Text content on left %>
@@ -26,7 +26,7 @@
     <%# Thumbnail on right - stretches to full card height %>
     <% image_url = post_featured_image_url(post, variant: :thumb) %>
     <% if image_url %>
-      <div class="flex-shrink-0 w-24 self-stretch overflow-hidden">
+      <div class="flex-shrink-0 w-24 self-stretch overflow-hidden rounded-r-lg">
         <%= image_tag image_url,
             class: "w-full h-full object-cover group-hover:scale-105 transition-transform duration-300",
             alt: "" %>
