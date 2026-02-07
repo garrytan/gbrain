@@ -1,5 +1,6 @@
 class OgImagesController < ApplicationController
-  # Skip invite check - crawlers need access
+  # Skip auth checks - crawlers need access
+  skip_before_action :require_authentication
   skip_before_action :require_invite_or_login
 
   def show
