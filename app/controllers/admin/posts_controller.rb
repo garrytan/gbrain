@@ -536,7 +536,10 @@ class Admin::PostsController < Admin::BaseController
   end
 
   def set_post
-    @post = Post.find_by(id: params[:id]) || Post.find_by_slug_or_permaslug(params[:id])
+    # Prefer slug/permaslug lookup, fall back to numeric ID only if purely numeric
+    # This prevents "30-000-kids..." from matching Post #30 via to_i conversion
+    @post = Post.find_by_slug_or_permaslug(params[:id])
+    @post ||= Post.find_by(id: params[:id]) if params[:id].match?(/\A\d+\z/)
     raise ActiveRecord::RecordNotFound, "Post not found" unless @post
   end
 

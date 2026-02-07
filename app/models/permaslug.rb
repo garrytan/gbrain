@@ -4,6 +4,13 @@ class Permaslug < ApplicationRecord
   validates :slug, presence: true, uniqueness: true,
             format: { with: /\A[a-z0-9-]+\z/, message: "can only contain lowercase letters, numbers, and hyphens" }
   validates :post_id, presence: true
+  validate :slug_not_purely_numeric
+
+  private def slug_not_purely_numeric
+    if slug.present? && slug.match?(/\A\d+\z/)
+      errors.add(:slug, "cannot be purely numeric (would conflict with post IDs)")
+    end
+  end
 
   scope :primary, -> { where(primary: true) }
 
@@ -25,6 +32,9 @@ class Permaslug < ApplicationRecord
     # Fall back to UUID if slug is empty or invalid
     if base_slug.empty? || !base_slug.match?(/\A[a-z0-9-]+\z/)
       base_slug = "post-#{SecureRandom.uuid}"
+    # Prefix purely numeric slugs to avoid conflict with post IDs
+    elsif base_slug.match?(/\A\d+\z/)
+      base_slug = "post-#{base_slug}"
     end
 
     # For drafts, always add random suffix to avoid race conditions
