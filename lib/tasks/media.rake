@@ -212,4 +212,58 @@ namespace :media do
     puts "\nDone!"
     puts "Videos with thumbnails: #{ContentMedia.videos.where.not(thumbnail_id: nil).count}"
   end
+
+  desc "Backfill OG (1200x630) variants for all featured images via queued jobs"
+  task backfill_og_variants: :environment do
+    # Find all ContentMedia used as featured images
+    featured_media_ids = Post.where.not(featured_content_media_id: nil)
+                             .pluck(:featured_content_media_id)
+                             .uniq
+
+    # Also include video thumbnails that are featured
+    video_thumbnail_ids = ContentMedia.where(id: featured_media_ids)
+                                       .videos
+                                       .where.not(thumbnail_id: nil)
+                                       .pluck(:thumbnail_id)
+
+    all_ids = (featured_media_ids + video_thumbnail_ids).uniq
+    media = ContentMedia.photos.where(id: all_ids).where.not(s3_key: nil)
+
+    total = media.count
+    puts "Found #{total} featured photos to process"
+
+    # OG variant config
+    og_config = { resize_to_fill: [1200, 630] }
+    og_digest = ActiveStorage::Variation.new(og_config).digest
+
+    queued = 0
+    already_done = 0
+    skipped = 0
+
+    media.find_each.with_index do |m, idx|
+      unless m.file.attached?
+        skipped += 1
+        next
+      end
+
+      # Check if variant already exists
+      if m.file.blob.variant_records.exists?(variation_digest: og_digest)
+        already_done += 1
+      else
+        # Queue the transform job (same as preprocessed: true uses)
+        ActiveStorage::TransformJob.perform_later(m.file.blob, { resize_to_fill: [1200, 630] })
+        queued += 1
+      end
+
+      if (idx + 1) % 100 == 0
+        puts "[#{idx + 1}/#{total}] queued: #{queued}, exists: #{already_done}, skip: #{skipped}"
+      end
+    end
+
+    puts "\nDone!"
+    puts "  Queued: #{queued}"
+    puts "  Already processed: #{already_done}"
+    puts "  Skipped (no attachment): #{skipped}"
+    puts "\nJobs will process in background. Check queue with: rake queue:status"
+  end
 end
