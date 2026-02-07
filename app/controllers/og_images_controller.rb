@@ -1,7 +1,9 @@
 class OgImagesController < ApplicationController
-  # Skip auth checks - crawlers need access
+  # Skip all checks - crawlers need unrestricted access
   skip_before_action :require_authentication
   skip_before_action :require_invite_or_login
+  skip_before_action :set_current_session
+  allow_browser versions: :all
 
   def show
     post = Post.find(params[:id])
