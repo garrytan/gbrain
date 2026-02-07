@@ -3,7 +3,7 @@
     - compact: boolean - hides category, uses smaller font (default: false)
 %>
 <% compact ||= false %>
-<article class="preview-card group relative bg-white rounded-lg border border-fog-dark hover:shadow-md transition-shadow <%= 'h-16' if compact %>">
+<article class="preview-card group relative bg-white rounded-lg border border-fog-dark hover:shadow-md transition-shadow">
   <%= render "pages/homepage/admin_pin_button", post: post %>
   <div class="flex h-full">
     <%# Text content on left %>
@@ -16,7 +16,7 @@
       <% end %>
 
       <%# Headline %>
-      <h3 class="font-display font-normal text-earth-dark leading-tight line-clamp-3" style="font-size: <%= compact ? '12px' : '14px' %>;">
+      <h3 class="font-display font-normal text-earth-dark leading-tight" style="font-size: <%= compact ? '12px' : '14px' %>;">
         <%= link_to post.title, post_path(post),
             class: "hover:text-earth after:absolute after:inset-0 after:z-10",
             data: { turbo_frame: "_top" } %>
