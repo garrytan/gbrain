@@ -46,6 +46,9 @@ Rails.application.routes.draw do
   # Stripe webhooks
   post "webhooks/stripe", to: "stripe_webhooks#create"
 
+  # OG image redirect (for social crawlers that need .jpg extension)
+  get "og/:id.jpg", to: "og_images#show", as: :og_image, constraints: { id: /\d+/ }
+
   # Blog
   resources :posts, only: %i[index show] do
     collection do

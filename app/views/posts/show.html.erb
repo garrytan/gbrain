@@ -12,8 +12,8 @@
   <% elsif @post.tldr.present? %>
     <meta property="og:description" content="<%= @post.tldr.truncate(200) %>">
   <% end %>
-  <% if @post.og_image_url.present? %>
-    <meta property="og:image" content="<%= @post.og_image_url %>">
+  <% if @post.featured_content_media.present? %>
+    <meta property="og:image" content="<%= og_image_url(@post) %>">
   <% else %>
     <meta property="og:image" content="<%= image_url('og-default.png') %>">
   <% end %>
@@ -31,8 +31,8 @@
   <% elsif @post.tldr.present? %>
     <meta name="twitter:description" content="<%= @post.tldr.truncate(200) %>">
   <% end %>
-  <% if @post.og_image_url.present? %>
-    <meta name="twitter:image" content="<%= @post.og_image_url %>">
+  <% if @post.featured_content_media.present? %>
+    <meta name="twitter:image" content="<%= og_image_url(@post) %>">
   <% else %>
     <meta name="twitter:image" content="<%= image_url('og-default.png') %>">
   <% end %>
