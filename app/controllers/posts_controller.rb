@@ -35,6 +35,14 @@ class PostsController < ApplicationController
     # Find by slug or permaslug (supports old URLs after regeneration)
     @post = Post.find_by_slug_or_permaslug(params[:id])
 
+    # Eager load associations to avoid N+1 queries in view
+    if @post
+      ActiveRecord::Associations::Preloader.new(
+        records: [@post],
+        associations: { featured_content_media: :content_source }
+      ).call
+    end
+
     # 404 if not found or unauthorized
     # published and hidden posts are publicly accessible by URL
     # draft, archived, rejected only accessible by admins
