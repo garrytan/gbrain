@@ -691,6 +691,21 @@ class ContentMediaTest < ActiveSupport::TestCase
     end
   end
 
+  test "og variant is configured with preprocessed true for auto-generation" do
+    # Verify the :og variant has preprocessed: true so it auto-generates on attach
+    attachment_reflection = ContentMedia.reflect_on_attachment(:file)
+    assert_not_nil attachment_reflection
+
+    # Get the named variants from the attachment reflection
+    named_variants = attachment_reflection.instance_variable_get(:@named_variants)
+    assert_not_nil named_variants, "Should have named variants"
+
+    og_variant = named_variants[:og]
+    assert_not_nil og_variant, "Should have :og variant defined"
+    assert_equal true, og_variant.instance_variable_get(:@preprocessed), ":og variant should have preprocessed: true"
+    assert_equal({ resize_to_fill: [1200, 630] }, og_variant.transformations, ":og variant should be 1200x630")
+  end
+
   test "process_variant! returns nil for non-photos" do
     media = ContentMedia.new(media_type: :video)
     assert_nil media.process_variant!(:large)
