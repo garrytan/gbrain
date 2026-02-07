@@ -3,6 +3,11 @@ class XIngestionJob < ApplicationJob
 
   queue_as :low
 
+  def proctitle_description
+    x_account_id = arguments.first
+    "XIngestionJob(XAccount##{x_account_id})"
+  end
+
   # Parameters:
   #   x_account_id   - Required: the XAccount to sync
   #   since_date     - Optional: start date for backfill (Date)

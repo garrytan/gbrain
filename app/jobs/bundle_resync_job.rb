@@ -17,6 +17,11 @@ class BundleResyncJob < ApplicationJob
   queue_as :high
   limits_concurrency to: 1, key: ->(bundle_id, _opts = {}) { "bundle_resync_#{bundle_id}" }
 
+  def proctitle_description
+    bundle_id = arguments.first
+    "BundleResyncJob(Bundle##{bundle_id})"
+  end
+
   def perform(bundle_id, options = {})
     bundle = ContentBundle.find(bundle_id)
     @verbose = options.fetch(:verbose, false)

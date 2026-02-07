@@ -46,6 +46,11 @@ class ProcessJob < ApplicationJob
     "process_job"
   end
 
+  def proctitle_description
+    xpost_id = arguments.first
+    "ProcessJob(XPost##{xpost_id})"
+  end
+
   def perform(xpost_id, concurrency_key = nil, options = {})
     @xpost = XPost.find(xpost_id)
     @job_id = job_id  # Solid Queue provides this

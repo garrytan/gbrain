@@ -44,13 +44,19 @@ class ApplicationJob < ActiveJob::Base
   # Show current job in process title (visible in `ps aux | grep ruby`)
   around_perform do |job, block|
     thread_id = Thread.current.object_id
-    args_preview = job.arguments.first(2).map { |a| a.is_a?(Integer) ? "##{a}" : a.to_s.truncate(20) }.join(", ")
-    description = "#{job.class.name}(#{args_preview})"
+    description = job.proctitle_description
 
     ApplicationJob.register_active_job(thread_id, description)
     block.call
   ensure
     ApplicationJob.unregister_active_job(thread_id)
+  end
+
+  # Override in subclasses to provide model-specific proctitle
+  # Format: "JobClass(ModelName#id)" e.g. "ProcessJob(XPost#1234)"
+  def proctitle_description
+    args_preview = arguments.first(2).map { |a| a.is_a?(Integer) ? "##{a}" : a.to_s.truncate(20) }.join(", ")
+    "#{self.class.name}(#{args_preview})"
   end
 
   # Set Sentry context before each job so errors include useful metadata

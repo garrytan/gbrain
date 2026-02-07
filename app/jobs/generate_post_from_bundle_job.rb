@@ -11,6 +11,11 @@ class GeneratePostFromBundleJob < ApplicationJob
   # Stability delay: wait for bundle to settle before generating
   STABILITY_DELAY = 2.minutes
 
+  def proctitle_description
+    bundle_id = arguments.first
+    "GeneratePostFromBundleJob(Bundle##{bundle_id})"
+  end
+
   def perform(content_bundle_id)
     bundle = ContentBundle.find(content_bundle_id)
 

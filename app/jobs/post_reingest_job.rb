@@ -30,6 +30,11 @@ class PostReingestJob < ApplicationJob
     "post_reingest"
   end
 
+  def proctitle_description
+    post_id = arguments.first
+    "PostReingestJob(Post##{post_id})"
+  end
+
   def perform(post_id)
     @post = Post.find(post_id)
     @bundle = @post.content_bundle

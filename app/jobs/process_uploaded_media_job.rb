@@ -1,6 +1,11 @@
 class ProcessUploadedMediaJob < ApplicationJob
   queue_as :high  # Fast feedback for user
 
+  def proctitle_description
+    media_id = arguments.first
+    "ProcessUploadedMediaJob(ContentMedia##{media_id})"
+  end
+
   def perform(media_id)
     media = ContentMedia.find_by(id: media_id)
     return unless media&.photo? && media.file.attached?

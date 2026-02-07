@@ -3,6 +3,11 @@ class PublicationSyncJob < ApplicationJob
 
   queue_as :low
 
+  def proctitle_description
+    publication_id = arguments.first
+    "PublicationSyncJob(Publication##{publication_id})"
+  end
+
   def perform(publication_id)
     publication = Publication.find(publication_id)
     return unless publication.ready_to_crawl?

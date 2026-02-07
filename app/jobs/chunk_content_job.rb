@@ -11,6 +11,11 @@
 class ChunkContentJob < ApplicationJob
   queue_as :low
 
+  def proctitle_description
+    model_class, record_id = arguments
+    "ChunkContentJob(#{model_class}##{record_id})"
+  end
+
   def perform(model_class, record_id)
     source = model_class.constantize.find_by(id: record_id)
 

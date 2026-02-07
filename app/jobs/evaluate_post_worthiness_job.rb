@@ -5,6 +5,11 @@ class EvaluatePostWorthinessJob < ApplicationJob
 
   retry_on StandardError, wait: :polynomially_longer, attempts: 3
 
+  def proctitle_description
+    bundle_id = arguments.first
+    "EvaluatePostWorthinessJob(Bundle##{bundle_id})"
+  end
+
   def perform(content_bundle_id)
     bundle = ContentBundle.find(content_bundle_id)
 

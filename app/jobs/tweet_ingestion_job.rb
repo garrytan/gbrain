@@ -15,6 +15,11 @@ class TweetIngestionJob < ApplicationJob
 
   retry_on StandardError, wait: :polynomially_longer, attempts: 3
 
+  def proctitle_description
+    x_account_id, conversation_id, tweet_ids = arguments
+    "TweetIngestionJob(XAccount##{x_account_id},conv:#{conversation_id.to_s.last(8)},#{tweet_ids.size}tweets)"
+  end
+
   def perform(x_account_id, conversation_id, tweet_ids)
     @x_account = XAccount.find(x_account_id)
     @conversation_id = conversation_id

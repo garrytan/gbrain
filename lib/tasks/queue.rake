@@ -90,14 +90,27 @@ namespace :queue do
             jobs = jobs_str.split(" | ")
             puts "  Process #{process_count}: #{jobs.count} job(s) active"
             jobs.each_with_index do |job_info, i|
-              # Parse new format: "ProcessJob(#14007) GENERATE"
-            # Or old format: "ProcessJob(#14016, 2018060685482287257)"
-              if job_info =~ /(\w+)\(#?(\d+)(?:,\s*[^)]+)?\)\s*(\w*)/
+              # Parse formats:
+              #   New: "ProcessJob(XPost#1234)" or "PostReingestJob(Post#567)"
+              #   Old: "ProcessJob(#14007)" or "ProcessJob(#14016, conv_id)"
+              if job_info =~ /(\w+)\(([^)]+)\)/
                 job_class = $1
-                id = $2.to_i
-                step = $3.presence || "working"
-                puts "    [#{i+1}] #{job_class}(##{id}) - #{step}"
-                show_job_context(job_class, id)
+                args_str = $2
+
+                # Extract model and ID from args
+                # Handles: "XPost#1234", "#1234", "XAccount#1,conv:abc,5tweets"
+                if args_str =~ /(\w+)#(\d+)/
+                  model_name = $1
+                  id = $2.to_i
+                  puts "    [#{i+1}] #{job_class}(#{model_name}##{id})"
+                  show_job_context(job_class, id, model_name)
+                elsif args_str =~ /#?(\d+)/
+                  id = $1.to_i
+                  puts "    [#{i+1}] #{job_class}(##{id})"
+                  show_job_context(job_class, id)
+                else
+                  puts "    [#{i+1}] #{job_info}"
+                end
               else
                 puts "    [#{i+1}] #{job_info}"
               end
@@ -469,39 +482,60 @@ namespace :queue do
 
   # ═══════════════════════════════════════════════════════════════════════════
   # HELPER: Show context for a job from worker process output
+  # model_name is optional - extracted from new proctitle format like "ProcessJob(XPost#123)"
   # ═══════════════════════════════════════════════════════════════════════════
-  def show_job_context(job_class, id)
-    case job_class
-    when "ProcessJob"
+  def show_job_context(job_class, id, model_name = nil)
+    # Use model_name from proctitle if available, otherwise infer from job_class
+    case model_name || infer_model_from_job(job_class)
+    when "XPost"
       xpost = XPost.find_by(id: id)
       if xpost
-        puts "    XPost: #{xpost.text.to_s.truncate(60)}"
-        puts "    Step: #{xpost.processing_step}"
+        puts "      #{xpost.text.to_s.truncate(60)}"
+        puts "      Step: #{xpost.processing_step}"
         run = ProcessingRun.where(x_post: xpost).order(:created_at).last
         if run
-          puts "    Run ##{run.id}: #{run.status} (#{run.outcomes.count} outcomes)"
+          puts "      Run ##{run.id}: #{run.status} (#{run.outcomes.count} outcomes)"
         end
       end
-    when "PostReingestJob", "PostRegenerationJob"
+    when "Post"
       post = Post.find_by(id: id)
-      puts "    Post: #{post&.title.to_s.truncate(60)}" if post
-    when "ChunkContentJob"
-      puts "    Chunking content for embedding"
-    when "EvaluatePostWorthinessJob", "GeneratePostFromBundleJob"
+      puts "      #{post&.title.to_s.truncate(60)}" if post
+    when "ContentMedia"
+      media = ContentMedia.find_by(id: id)
+      puts "      #{media&.media_type} - #{media&.original_url.to_s.truncate(50)}" if media
+    when "ContentSource"
+      source = ContentSource.find_by(id: id)
+      puts "      #{source&.source_type} - #{source&.title.to_s.truncate(50)}" if source
+    when "Bundle", "ContentBundle"
       bundle = ContentBundle.find_by(id: id)
       if bundle
         root_text = bundle.root_content_source&.raw_content.to_s.truncate(50)
-        puts "    Bundle ##{id}: #{root_text}"
-        run = ProcessingRun.where(content_bundle: bundle, job_type: job_class).order(:created_at).last
+        puts "      #{root_text}"
+        run = ProcessingRun.where(content_bundle: bundle).order(:created_at).last
         if run
-          puts "    Run ##{run.id}: #{run.status}"
+          puts "      Run ##{run.id}: #{run.status}"
         end
       end
-    when "BundleResyncJob"
-      bundle = ContentBundle.find_by(id: id)
-      if bundle
-        puts "    Bundle ##{id} (#{bundle.content_sources.count} sources)"
-      end
+    when "XAccount"
+      account = XAccount.find_by(id: id)
+      puts "      @#{account&.username}" if account
+    when "Publication"
+      pub = Publication.find_by(id: id)
+      puts "      #{pub&.name}" if pub
+    end
+  end
+
+  # Infer model name from job class when not in proctitle
+  def infer_model_from_job(job_class)
+    case job_class
+    when "ProcessJob" then "XPost"
+    when "PostReingestJob", "PostRegenerationJob", "SyncPostToRagJob" then "Post"
+    when "ProcessUploadedMediaJob" then "ContentMedia"
+    when "ChunkContentJob", "ClassifyContentJob" then "ContentSource"
+    when "BundleResyncJob", "EvaluatePostWorthinessJob", "GeneratePostFromBundleJob" then "Bundle"
+    when "XIngestionJob", "TweetIngestionJob" then "XAccount"
+    when "PublicationSyncJob" then "Publication"
+    else nil
     end
   end
 
