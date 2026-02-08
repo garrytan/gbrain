@@ -214,6 +214,97 @@ class ContentBundleFormatterTest < ActiveSupport::TestCase
     assert_equal "Second in the thread", parsed["thread_items"][0]["content"]
   end
 
+  # ─────────────────────────────────────────────────────────
+  # RAG discovered section
+  # ─────────────────────────────────────────────────────────
+
+  test "format includes rag_discovered tweets" do
+    rag_tweet = ContentSource.create!(
+      source_url: "https://x.com/someone/status/#{SecureRandom.hex(8)}",
+      source_type: :tweet,
+      raw_content: "Discovered tweet about housing policy",
+      metadata: {
+        tweet_id: SecureRandom.hex(8),
+        author_username: "someone",
+        public_metrics: { "like_count" => 42 }
+      }
+    )
+
+    bundle = ContentBundle.create!(root_content_source: @garry_tweet, bundle_type: :single)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: @garry_tweet, position: 0, role: :root)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: rag_tweet, position: 1, role: :rag_discovered)
+
+    formatter = ContentBundleFormatter.new(bundle)
+    output = formatter.format
+    parsed = JSON.parse(output)
+
+    assert parsed.key?("rag_discovered")
+    assert_equal 1, parsed["rag_discovered"].length
+    assert_equal "someone", parsed["rag_discovered"][0]["username"]
+  end
+
+  test "format includes rag_discovered articles" do
+    rag_article = ContentSource.create!(
+      source_url: "https://example.com/rag-article-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      title: "Discovered Article",
+      raw_content: "Article discovered via RAG search"
+    )
+
+    bundle = ContentBundle.create!(root_content_source: @garry_tweet, bundle_type: :single)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: @garry_tweet, position: 0, role: :root)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: rag_article, position: 1, role: :rag_discovered)
+
+    formatter = ContentBundleFormatter.new(bundle)
+    output = formatter.format
+    parsed = JSON.parse(output)
+
+    assert parsed.key?("rag_discovered")
+    assert_equal 1, parsed["rag_discovered"].length
+    assert_equal "Discovered Article", parsed["rag_discovered"][0]["title"]
+  end
+
+  test "format omits rag_discovered key when no items" do
+    bundle = ContentBundle.create!(root_content_source: @garry_tweet, bundle_type: :single)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: @garry_tweet, position: 0, role: :root)
+
+    formatter = ContentBundleFormatter.new(bundle)
+    output = formatter.format
+    parsed = JSON.parse(output)
+
+    refute parsed.key?("rag_discovered")
+  end
+
+  test "format handles mixed rag_discovered tweets and articles" do
+    rag_tweet = ContentSource.create!(
+      source_url: "https://x.com/person/status/#{SecureRandom.hex(8)}",
+      source_type: :tweet,
+      raw_content: "A discovered tweet",
+      metadata: { tweet_id: SecureRandom.hex(8), author_username: "person" }
+    )
+    rag_article = ContentSource.create!(
+      source_url: "https://example.com/mixed-rag-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      title: "Mixed RAG Article",
+      raw_content: "Article content"
+    )
+
+    bundle = ContentBundle.create!(root_content_source: @garry_tweet, bundle_type: :single)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: @garry_tweet, position: 0, role: :root)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: rag_tweet, position: 1, role: :rag_discovered)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: rag_article, position: 2, role: :rag_discovered)
+
+    formatter = ContentBundleFormatter.new(bundle)
+    output = formatter.format
+    parsed = JSON.parse(output)
+
+    assert_equal 2, parsed["rag_discovered"].length
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Existing tests
+  # ─────────────────────────────────────────────────────────
+
   test "does not include linked_articles in output" do
     # Linked articles are now handled by PostPromptBuilder with richer metadata
     # (author, publication_type, verbatim tags, etc.) to avoid duplication
@@ -237,5 +328,70 @@ class ContentBundleFormatterTest < ActiveSupport::TestCase
 
     # linked_articles should NOT be in the output - PostPromptBuilder handles them
     assert_nil parsed["linked_articles"]
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # all_bundle_images excludes rag_discovered media
+  # ─────────────────────────────────────────────────────────
+
+  test "all_bundle_images excludes media from rag_discovered sources" do
+    rag_pdf = ContentSource.create!(
+      source_url: "https://example.com/rag-pdf-img-#{SecureRandom.hex(4)}",
+      source_type: :pdf_document,
+      title: "RAG PDF",
+      raw_content: "PDF text",
+      generated_summary: "PDF summary"
+    )
+    ContentMedia.create!(
+      content_source: rag_pdf, media_type: :pdf_chart, position: 0,
+      original_url: "https://example.com/rag-chart.png", processing_status: :complete,
+      source_id: SecureRandom.uuid
+    )
+
+    bundle = ContentBundle.create!(root_content_source: @garry_tweet, bundle_type: :single)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: @garry_tweet, position: 0, role: :root)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: rag_pdf, position: 1, role: :rag_discovered)
+
+    formatter = ContentBundleFormatter.new(bundle)
+    images = formatter.all_bundle_images
+
+    rag_media_ids = rag_pdf.content_media.pluck(:id).to_set
+    image_ids = images.map(&:id).to_set
+    assert_empty rag_media_ids & image_ids, "rag_discovered media should not be in all_bundle_images"
+  end
+
+  test "all_bundle_images includes media from root and linked_article sources" do
+    root_source = ContentSource.create!(
+      source_url: "https://x.com/test/status/#{SecureRandom.hex(8)}",
+      source_type: :tweet
+    )
+    root_media = ContentMedia.create!(
+      content_source: root_source, media_type: :photo, position: 0,
+      original_url: "https://example.com/root-photo.jpg", processing_status: :complete,
+      source_id: SecureRandom.uuid
+    )
+
+    linked = ContentSource.create!(
+      source_url: "https://example.com/linked-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      title: "Linked Article",
+      raw_content: "Content"
+    )
+    linked_media = ContentMedia.create!(
+      content_source: linked, media_type: :photo, position: 0,
+      original_url: "https://example.com/linked-photo.jpg", processing_status: :complete,
+      source_id: SecureRandom.uuid
+    )
+
+    bundle = ContentBundle.create!(root_content_source: root_source, bundle_type: :single)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: root_source, position: 0, role: :root)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: linked, position: 1, role: :linked_article)
+
+    formatter = ContentBundleFormatter.new(bundle)
+    images = formatter.all_bundle_images
+    image_ids = images.map(&:id).to_set
+
+    assert_includes image_ids, root_media.id, "root media should be in all_bundle_images"
+    assert_includes image_ids, linked_media.id, "linked_article media should be in all_bundle_images"
   end
 end

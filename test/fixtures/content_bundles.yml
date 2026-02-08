@@ -34,6 +34,15 @@ associated_test_bundle:
   feed_eligible: true
   published_at: <%= 2.days.ago %>
 
+# Bundle for testing rag_discovered items in ExcerptRenderer
+rag_discovery_test_bundle:
+  root_content_source: garry_tweet
+  bundle_type: single
+  completeness_status: complete
+  post_worthy: true
+  feed_eligible: true
+  published_at: <%= 1.day.ago %>
+
 # ─────────────────────────────────────────────────────────
 # user_prompt_factual Eval Test Fixtures
 # ─────────────────────────────────────────────────────────

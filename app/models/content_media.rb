@@ -132,10 +132,17 @@ class ContentMedia < ApplicationRecord
   end
 
   def mark_error!(error_message, metadata: nil)
+    # HTTP 4xx errors are permanent — resource doesn't exist or is forbidden, retrying won't help
+    new_count = if error_message.to_s.match?(/HTTP 4\d{2}/)
+      AppConstants.max_retry_count
+    else
+      error_count + 1
+    end
+
     update!(
       processing_status: :error,
       last_error: error_message.to_s.truncate(5000),
-      error_count: error_count + 1,
+      error_count: new_count,
       last_attempted_at: Time.current,
       error_metadata: metadata || {}
     )

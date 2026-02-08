@@ -119,12 +119,26 @@ class PostGenerationEvalRunner
     duration = Time.current - start_time
 
     # Clean up ephemeral data
-    post.destroy if post.persisted? && @test_case["cleanup_post"] != false
     if @was_ephemeral && bundle.persisted?
-      # Collect content sources before destroying bundle (FK constraint)
-      content_sources = bundle.content_bundle_items.map(&:content_source)
-      bundle.destroy  # This cascades to content_bundle_items
-      content_sources.each(&:destroy)
+      # Collect ONLY the ephemeral content sources we created (not RAG-discovered ones
+      # which are pre-existing DB records from fixtures/seeds)
+      ephemeral_sources = bundle.content_bundle_items.reload
+        .where.not(role: :rag_discovered)
+        .includes(:content_source)
+        .map(&:content_source).compact
+
+      # Destroy post first (has FK to content_bundle)
+      post.destroy if post.persisted? && @test_case["cleanup_post"] != false
+
+      # Explicitly destroy all bundle items first (including rag_discovered),
+      # then destroy the bundle record itself
+      bundle.content_bundle_items.destroy_all
+      bundle.reload.destroy!
+
+      # Only destroy the ephemeral content sources we created
+      ephemeral_sources.each { |s| s.destroy if s.persisted? }
+    elsif post.persisted? && @test_case["cleanup_post"] != false
+      post.destroy
     end
 
     result = EvalResult.new(
@@ -228,9 +242,9 @@ class PostGenerationEvalRunner
     builder = PostPromptBuilder.new(bundle)
     prompt = builder.build
 
-    # Get linked articles for skip_if_no_articles logic
+    # Get linked articles for skip_if_no_articles logic (includes rag_discovered)
     linked_articles = bundle.content_bundle_items
-      .where(role: :linked_article)
+      .where(role: PostPromptBuilder::ARTICLE_ROLES)
       .includes(:content_source)
       .map(&:content_source)
       .compact
@@ -510,6 +524,8 @@ class PostGenerationEvalRunner
       evaluate_has_subtitle(expectation, post)
     when "outline_elements_in_body"
       evaluate_outline_elements_in_body(expectation, post)
+    when "outline_sources_cited"
+      evaluate_outline_sources_cited(expectation, post)
     else
       { type: :unknown, error: "Unknown expectation type: #{expectation['type']}" }
     end
@@ -549,8 +565,8 @@ class PostGenerationEvalRunner
   end
 
   def evaluate_has_featured_image(expectation, post)
-    unless post.featured_image.attached?
-      return { type: :has_featured_image, error: "No featured image attached" }
+    unless post.featured_content_media.present?
+      return { type: :has_featured_image, error: "No featured image (featured_content_media is nil)" }
     end
 
     # Get the selected media ID and compute its index in the available media list
@@ -1376,5 +1392,79 @@ class PostGenerationEvalRunner
     end
 
     nil  # pass
+  end
+
+  # Check that source URLs listed in the outline's sections actually appear as
+  # links in the generated body. Catches the case where Phase 1 research finds a
+  # source, the outline says "cite this", and Phase 2 generation drops the ball.
+  #
+  # Options:
+  #   min_ratio: 0.75 (default) - fraction of outline sources that must appear in body
+  #   exclude_author_tweets: false - if true, skip x.com/<post_author> URLs
+  def evaluate_outline_sources_cited(expectation, post)
+    outline = post.outline
+    return { type: :outline_sources_cited, error: "No outline present" } unless outline.present?
+
+    sections = outline["sections"]
+    return nil unless sections.is_a?(Array) && sections.any?
+
+    body = post.structured_content&.dig("body") || ""
+    min_ratio = (expectation["min_ratio"] || 0.75).to_f
+
+    # Collect all source URLs from outline sections
+    all_sources = sections.flat_map { |s| s["sources"] || [] }.compact.uniq
+    return nil if all_sources.empty?
+
+    # Optionally exclude the post author's own tweets (they don't need citation)
+    if expectation["exclude_author_tweets"]
+      author_handle = post.content_bundle&.content_bundle_items
+        &.find_by(role: "root")&.content_source
+        &.metadata&.dig("username")
+      if author_handle.present?
+        all_sources = all_sources.reject { |url| url.match?(%r{x\.com/#{Regexp.escape(author_handle)}/}i) }
+      end
+    end
+    return nil if all_sources.empty?
+
+    # Check which sources appear in the body
+    cited = all_sources.select { |url| source_cited_in_body?(url, body) }
+    uncited = all_sources - cited
+
+    ratio = cited.length.to_f / all_sources.length
+
+    if ratio >= min_ratio
+      nil # pass
+    else
+      {
+        type: :outline_sources_cited,
+        error: "Only #{cited.length}/#{all_sources.length} outline sources cited in body " \
+               "(#{(ratio * 100).round}%, need #{(min_ratio * 100).round}%). " \
+               "Missing: #{uncited.join(', ')}"
+      }
+    end
+  end
+
+  # Check if a source URL appears in the post body as a markdown link,
+  # tweet embed, or plain URL reference
+  def source_cited_in_body?(url, body)
+    # Direct inclusion (markdown link, plain URL, etc.)
+    return true if body.include?(url)
+
+    # For tweet URLs, check {{tweet:...}} embeds by tweet ID
+    if (match = url.match(%r{x\.com/\w+/status/(\d+)}))
+      tweet_id = match[1]
+      return true if body.include?(tweet_id)
+    end
+
+    # Partial URL match (domain + path, handles minor URL variations)
+    begin
+      uri = URI.parse(url)
+      path_part = "#{uri.host}#{uri.path}"
+      return true if body.include?(path_part)
+    rescue URI::InvalidURIError
+      # fall through
+    end
+
+    false
   end
 end

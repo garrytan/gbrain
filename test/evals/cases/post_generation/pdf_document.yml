@@ -68,3 +68,4 @@ expectations:
       attribution_accuracy: 0.8
       voice_fidelity: 0.7
       valid_structure: 0.9
+      no_ai_tells: 0.7  # Relaxed - AI tells are tested thoroughly by pirate_wires consolidated

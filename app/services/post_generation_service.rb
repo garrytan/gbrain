@@ -16,19 +16,28 @@ class PostGenerationService
       return nil
     end
 
-    # Create draft post
+    # Create or reuse draft post (race safety: another job may have created one)
     draft_title = "Draft: #{@bundle.display_headline || @bundle.root_content_source.raw_content.to_s.truncate(50)}"
-    post = Post.create!(
-      content_bundle: @bundle,
-      author: User.garry_tan,
-      title: draft_title,
-      status: :draft,
-      generation_status: :generating,
-      visibility: :public,
-      display_date: @bundle.root_content_source&.published_at
-    )
-
-    # Store post reference for the pipeline
+    post = nil
+    begin
+      Post.transaction(requires_new: true) do
+        post = Post.create!(
+          content_bundle: @bundle,
+          author: User.garry_tan,
+          title: draft_title,
+          status: :draft,
+          generation_status: :generating,
+          visibility: :public,
+          display_date: @bundle.root_content_source&.published_at
+        )
+      end
+    rescue ActiveRecord::RecordNotUnique
+      # Another job already created a post for this bundle — reuse it
+      # Reload bundle to clear stale association cache (the failed create! may have dirtied it)
+      @bundle.reload
+      post = Post.find_by!(content_bundle_id: @bundle.id)
+      post.update!(generation_status: :generating) unless post.generation_status_generated? || post.generation_status_edited?
+    end
     @post = post
 
     begin

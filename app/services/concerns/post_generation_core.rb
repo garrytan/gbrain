@@ -65,6 +65,13 @@ module PostGenerationCore
     end
 
     # ─────────────────────────────────────────────────────────────
+    # MATERIALIZE RAG DISCOVERIES (between Phase 1 and Phase 2)
+    # ─────────────────────────────────────────────────────────────
+    if research[:discovered_source_ids].present?
+      materialize_rag_discoveries(research[:discovered_source_ids])
+    end
+
+    # ─────────────────────────────────────────────────────────────
     # PHASE 2: WRITE (Single call with structured tool)
     # ─────────────────────────────────────────────────────────────
     log_info "Phase 2: Write for bundle #{bundle_id}"
@@ -94,6 +101,11 @@ module PostGenerationCore
       structured[:body] = apply_tweet_embed_modes(structured[:body], outline[:tweet_embeds])
     end
 
+    # Post-process: remove {{media:ID}} embeds that duplicate expanded tweet media
+    if structured[:body].present?
+      structured[:body] = strip_duplicate_media_embeds(structured[:body])
+    end
+
     # Log generation results
     log_info "Generated: \"#{structured[:title]}\" (#{structured[:body]&.length || 0} chars body)"
     if structured[:meta]&.dig(:confidence)
@@ -107,6 +119,79 @@ module PostGenerationCore
       raw_response: raw_response,
       generation_prompt: generation_prompt
     }
+  end
+
+  # Materialize RAG-discovered sources as ContentBundleItems
+  # discovered_source_ids: pre-ranked array (frequency descending, first-seen tiebreak)
+  def materialize_rag_discoveries(discovered_source_ids)
+    max_items = AppConstants.max_rag_sources_per_bundle
+    existing_ids = @bundle.content_bundle_items.pluck(:content_source_id).to_set
+    max_pos = @bundle.content_bundle_items.maximum(:position) || 0
+
+    # Filter out sources already in bundle and the current post's own blog_post source
+    own_blog_post_source_ids = if @post
+      ContentSource.where(source_type: :blog_post)
+                   .where("metadata->>'post_id' = ?", @post.id.to_s)
+                   .pluck(:id).to_set
+    else
+      Set.new
+    end
+
+    # Exclude sources already in bundle and self-references
+    candidates = discovered_source_ids.reject do |source_id|
+      next true if existing_ids.include?(source_id) || own_blog_post_source_ids.include?(source_id)
+      next true unless ContentSource.exists?(source_id)
+      false
+    end
+
+    # Always invalidate formatted_context cache when rag discoveries exist —
+    # even if no NEW items are created (retry scenario), formatting rules may have changed
+    @bundle.update!(context_generated_at: nil)
+
+    return if candidates.empty?
+
+    # Create new rag_discovered items
+    created_count = 0
+    candidates.each do |source_id|
+      max_pos += 1
+      ContentBundleItem.find_or_create_by!(
+        content_bundle: @bundle,
+        content_source_id: source_id
+      ) do |item|
+        item.role = :rag_discovered
+        item.position = max_pos
+      end
+      created_count += 1
+    rescue ActiveRecord::RecordNotUnique
+      # Race safety — item already exists, continue
+    end
+
+    # Trim to max if needed (existing rag_discovered + newly created)
+    rag_items = @bundle.content_bundle_items.where(role: :rag_discovered).to_a
+    if rag_items.length > max_items
+      # Keep items from current run (higher priority), trim stale items first
+      current_run_ids = discovered_source_ids.to_set
+      # Sort: current-run items first (keep), then by frequency rank; stale items last (cut)
+      items_by_priority = rag_items.sort_by do |item|
+        in_current = current_run_ids.include?(item.content_source_id) ? 0 : 1
+        rank = discovered_source_ids.index(item.content_source_id) || 999
+        [in_current, rank]
+      end
+      items_to_delete = items_by_priority[max_items..]
+      items_to_delete.each(&:destroy!)
+      log_info "Trimmed #{items_to_delete.length} rag_discovered items (kept #{max_items})"
+    end
+
+    # Summarize long sources (articles, YouTube transcripts, PDFs — not tweets)
+    rag_items = @bundle.content_bundle_items.where(role: :rag_discovered).includes(:content_source)
+    rag_items.each do |item|
+      source = item.content_source
+      source.summarize_if_needed! unless source.source_type == "tweet"
+    rescue => e
+      log_warn "Failed to summarize rag_discovered source #{source.id}: #{e.message}"
+    end
+
+    log_info "Materialized #{created_count} rag_discovered items (#{rag_items.count} total)"
   end
 
   def log_info(message)
@@ -127,6 +212,7 @@ module PostGenerationCore
       "prior_takes" => research[:prior_takes],
       "related_context" => research[:related_context],
       "key_facts" => research[:key_facts],
+      "discovered_source_ids" => research[:discovered_source_ids],
       "tool_log" => research[:tool_log],
       "research_prompt" => research[:research_prompt],
       "research_response" => research[:research_response]
@@ -317,6 +403,31 @@ module PostGenerationCore
     end
 
     processed
+  end
+
+  # Remove {{media:ID}} embeds when the same media is already visible in an expanded tweet embed.
+  # LLMs sometimes violate the "NO DOUBLE MEDIA" prompt instruction — this catches it mechanically.
+  def strip_duplicate_media_embeds(body)
+    # Find all expanded tweet embeds (no |compact suffix)
+    expanded_urls = body.scan(/\{\{tweet:(https?:\/\/[^\}|]+)\}\}/).flatten
+    return body if expanded_urls.empty?
+
+    # Collect media IDs belonging to expanded tweets
+    duplicate_media_ids = Set.new
+    expanded_urls.each do |url|
+      source = @bundle.content_sources.find { |s| s.source_url == url }
+      next unless source
+      source.content_media.pluck(:id).each { |id| duplicate_media_ids << id }
+    end
+    return body if duplicate_media_ids.empty?
+
+    # Strip {{media:ID}} or {{media:ID|caption}} for duplicate IDs
+    cleaned = body.gsub(/\{\{media:(#{duplicate_media_ids.to_a.join('|')})(?:\|[^}]*)?\}\}\n?/) { "" }
+    if cleaned != body
+      removed = duplicate_media_ids.count { |id| body.include?("{{media:#{id}") }
+      log_info "Stripped #{removed} duplicate media embed(s) already visible in expanded tweets"
+    end
+    cleaned
   end
 
   def attach_featured_image(post, media_id)

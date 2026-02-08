@@ -105,17 +105,26 @@ class ContentBundle < ApplicationRecord
   def check_completeness!
     issues = []
 
-    # Check all content sources in bundle
-    content_sources.each do |source|
+    # Roles where media errors are supplementary (don't block pipeline)
+    supplementary_roles = %w[linked_article rag_discovered].to_set
+
+    content_bundle_items.includes(content_source: :content_media).each do |item|
+      source = item.content_source
+      is_supplementary = supplementary_roles.include?(item.role)
+
       # Check for errored crawls (articles)
       if source.crawl_crawl_error?
-        issues << "ContentSource ##{source.id}: crawl error - #{source.last_error&.truncate(100)}"
+        label = source.crawl_failed_permanently? ? "permanently failed" : "crawl error"
+        issues << "ContentSource ##{source.id}: #{label} - #{source.last_error&.truncate(100)}"
       end
 
-      # Check for errored media
+      # Check for errored media (skip supplementary items — their text content matters, not images)
+      next if is_supplementary
+
       source.content_media.each do |media|
         if media.status_error?
-          issues << "ContentMedia ##{media.id}: #{media.processing_status} - #{media.last_error&.truncate(100)}"
+          label = media.failed_permanently? ? "permanently failed" : "error"
+          issues << "ContentMedia ##{media.id}: #{label} - #{media.last_error&.truncate(100)}"
         elsif media.status_pending? || media.status_downloading?
           issues << "ContentMedia ##{media.id}: still #{media.processing_status}"
         end

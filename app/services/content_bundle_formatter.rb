@@ -15,6 +15,8 @@ class ContentBundleFormatter
     quoted_items = bundle.content_bundle_items.where(role: :quoted)
     thread_items = bundle.content_bundle_items.where(role: [:thread_item, :thread_context])
 
+    rag_items = bundle.content_bundle_items.where(role: :rag_discovered)
+
     result = {
       root_tweets: [],
       quoted_content: [],
@@ -38,6 +40,17 @@ class ContentBundleFormatter
     end
 
     # NOTE: linked_articles excluded - PostPromptBuilder handles them with richer metadata
+
+    # 4. Format rag_discovered sources (tweets and articles found via RAG search)
+    if rag_items.any?
+      rag_tweets = rag_items.select { |item| item.content_source.source_type == "tweet" }
+      rag_articles = rag_items.reject { |item| item.content_source.source_type == "tweet" }
+
+      rag_data = []
+      rag_tweets.each { |item| rag_data << format_tweet_json(item.content_source) }
+      rag_articles.each { |item| rag_data.concat(format_articles_json([item])) }
+      result[:rag_discovered] = rag_data
+    end
 
     JSON.pretty_generate(result)
   end
@@ -113,8 +126,13 @@ class ContentBundleFormatter
   def all_bundle_images
     images = []
 
+    # rag_discovered sources contribute text/summary only, not media
+    rag_source_ids = bundle.content_bundle_items
+      .where(role: :rag_discovered).pluck(:content_source_id).to_set
+
     # Images from tweets in the bundle
     bundle.content_sources.each do |source|
+      next if rag_source_ids.include?(source.id)
       # Photos (excluding video thumbnails - they're added via videos below)
       # Use COALESCE to handle NULL metadata properly
       source.content_media.photos.where("COALESCE(metadata->>'source', '') != ?", "video_thumbnail").each do |img|

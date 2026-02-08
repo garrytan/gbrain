@@ -38,8 +38,9 @@ class ExcerptRenderer
       parts = []
 
       # Author name (regular weight, not linked)
-      if source_info[:author].present?
-        parts << ERB::Util.html_escape(source_info[:author])
+      author = normalize_author(source_info[:author])
+      if author.present?
+        parts << ERB::Util.html_escape(author)
       end
 
       # Article title (linked to URL if available)
@@ -83,11 +84,16 @@ class ExcerptRenderer
 
       # Find the article by index across all bundles (1-indexed in prompt)
       # Must match the iteration order in PostPromptBuilder.format_linked_articles_json
+      # which includes both linked_article and rag_discovered roles
       idx = 0
       seen_urls = Set.new
 
       all_bundles.each do |b|
-        b.content_bundle_items.where(role: "linked_article").includes(:content_source).each do |item|
+        b.content_bundle_items
+          .where(role: %w[linked_article rag_discovered])
+          .includes(:content_source)
+          .order(Arel.sql("CASE role WHEN 'linked_article' THEN 0 ELSE 1 END, position ASC"))
+          .each do |item|
           article = item.content_source
           next unless article
           next if seen_urls.include?(article.source_url)
@@ -111,6 +117,18 @@ class ExcerptRenderer
       end
 
       nil
+    end
+
+    # Some crawled authors are stored as JSON arrays like '["Susan Dyer Reynolds", "adminnewspack"]'
+    # Extract the first meaningful name
+    def normalize_author(author)
+      return nil if author.blank?
+      return author unless author.start_with?("[")
+
+      names = JSON.parse(author)
+      names.find { |n| n.present? && !n.match?(/\A(admin|Substack)\w*\z/i) } || names.first.presence
+    rescue JSON::ParserError
+      author
     end
   end
 end

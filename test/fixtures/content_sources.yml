@@ -175,6 +175,15 @@ article_minimal:
   published_at: <%= 1.week.ago %>
   metadata: <%= {}.to_json %>
 
+rag_discovered_pdf:
+  source_url: "https://storage.courtlistener.com/recap/test-case.pdf"
+  source_type: pdf_document
+  title: null
+  author: null
+  raw_content: "This is a RAG-discovered PDF document used in testing."
+  published_at: <%= 1.week.ago %>
+  metadata: <%= {}.to_json %>
+
 # ─────────────────────────────────────────────────────────
 # All ContentSource Types - for integration testing
 # ─────────────────────────────────────────────────────────

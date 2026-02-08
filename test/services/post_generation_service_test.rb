@@ -397,6 +397,197 @@ class PostGenerationServiceTest < ActiveSupport::TestCase
   end
 
   # ─────────────────────────────────────────────────────────
+  # RAG discovery integration test
+  # ─────────────────────────────────────────────────────────
+
+  test "generate! materializes rag_discovered sources from search_knowledge" do
+    tweet = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/rag_int_123",
+      source_type: :tweet,
+      raw_content: "We need to build more housing in San Francisco",
+      published_at: DateTime.new(2026, 1, 15),
+      metadata: { tweet_id: "rag_int_123", author_username: "garrytan" }
+    )
+
+    bundle = ContentBundle.create!(
+      root_content_source: tweet,
+      bundle_type: :single,
+      feed_eligible: true
+    )
+    bundle.content_bundle_items.create!(content_source: tweet, role: :root, position: 0)
+
+    # Create a discoverable source that RAG should find
+    discoverable_article = ContentSource.create!(
+      source_url: "https://sfchronicle.com/housing-crisis-report",
+      source_type: :article,
+      title: "SF Housing Crisis Report",
+      raw_content: "The housing crisis in San Francisco continues to worsen."
+    )
+
+    # Stub ContentChunk.search to return a chunk pointing to our discoverable source
+    mock_chunk = stub(
+      content_source_id: discoverable_article.id,
+      content_source: discoverable_article,
+      chunk_text: "The housing crisis in San Francisco continues to worsen."
+    )
+    ContentChunk.stubs(:search).returns([mock_chunk])
+
+    # Mock LLM: first call search_knowledge, then complete_research, then create_post
+    call_count = 0
+    mock_llm = Object.new
+    mock_llm.define_singleton_method(:chat) do |**kwargs|
+      tools = kwargs[:tools] || []
+      tool_names = tools.map { |t| t[:name] }
+      call_count += 1
+
+      if tool_names.include?("search_knowledge") && call_count == 1
+        # First research call: search for related content
+        {
+          content: "",
+          tool_use: [{
+            id: "search_1",
+            name: "search_knowledge",
+            input: { query: "housing San Francisco", limit: 5 }
+          }]
+        }
+      elsif tool_names.include?("complete_research")
+        # Second research call: complete with findings
+        {
+          content: "",
+          tool_use: [{
+            id: "complete_1",
+            name: "complete_research",
+            input: {
+              prior_takes: [],
+              related_context: [{ topic: "Housing", summary: "SF Chronicle housing report" }],
+              key_facts: ["Housing crisis worsening"],
+              skip_outline: true,
+              skip_outline_reason: "Simple test"
+            }
+          }]
+        }
+      elsif tool_names.include?("create_post")
+        # Write phase
+        {
+          content: "",
+          tool_use: [{
+            name: "create_post",
+            input: {
+              title: "SF Housing Crisis Deepens",
+              subtitle: "A look at the housing crisis",
+              tldr: "Housing crisis worsening.",
+              body: "The housing crisis continues. {{card:https://sfchronicle.com/housing-crisis-report}}",
+              featured_image_index: nil,
+              call_to_action: { type: "share", text: "Share" },
+              related_links: [],
+              channels: ["San Francisco"]
+            }
+          }]
+        }
+      end
+    end
+
+    service = PostGenerationService.new(bundle, llm: mock_llm)
+    post = service.generate!
+
+    assert_not_nil post, "Should create a post"
+
+    # Verify rag_discovered item was materialized
+    bundle.reload
+    rag_items = bundle.content_bundle_items.where(role: :rag_discovered)
+    assert_equal 1, rag_items.count, "Should have 1 rag_discovered item"
+    assert_equal discoverable_article.id, rag_items.first.content_source_id
+
+    # Verify the Phase 2 prompt includes the discovered article
+    assert_includes post.generation_prompt, "SF Housing Crisis Report",
+      "Phase 2 prompt should include rag_discovered article"
+
+    # Verify discovered_source_ids saved in research_context
+    assert_not_nil post.research_context["discovered_source_ids"],
+      "research_context should include discovered_source_ids"
+    assert_includes post.research_context["discovered_source_ids"], discoverable_article.id
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Duplicate bundle race safety
+  # ─────────────────────────────────────────────────────────
+
+  test "generate! reuses existing post when bundle already has one (race condition)" do
+    tweet = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/race_test_#{SecureRandom.hex(4)}",
+      source_type: :tweet,
+      raw_content: "Test tweet for race condition",
+      published_at: DateTime.new(2026, 1, 20),
+      metadata: { tweet_id: "race_test", author_username: "garrytan" }
+    )
+
+    bundle = ContentBundle.create!(
+      root_content_source: tweet,
+      bundle_type: :single,
+      feed_eligible: true
+    )
+    bundle.content_bundle_items.create!(content_source: tweet, role: :root, position: 0)
+
+    # Simulate: another ProcessJob already created a post for this bundle
+    existing_post = Post.create!(
+      content_bundle: bundle,
+      author: users(:admin_user),
+      title: "Already Generated Post",
+      status: :draft,
+      generation_status: :generating
+    )
+
+    # Mock LLM that returns a valid post
+    mock_llm = Object.new
+    mock_llm.define_singleton_method(:chat) do |**kwargs|
+      tools = kwargs[:tools] || []
+      tool_names = tools.map { |t| t[:name] }
+
+      if tool_names.include?("complete_research")
+        {
+          content: "",
+          tool_use: [{
+            name: "complete_research",
+            input: {
+              prior_takes: [],
+              related_context: [],
+              key_facts: [],
+              skip_outline: true,
+              skip_outline_reason: "Simple test"
+            }
+          }]
+        }
+      elsif tool_names.include?("create_post")
+        {
+          content: "",
+          tool_use: [{
+            name: "create_post",
+            input: {
+              title: "Race Condition Post",
+              subtitle: "Testing",
+              tldr: "Test.",
+              body: "Body content.",
+              featured_image_index: nil,
+              call_to_action: { type: "share", text: "Share" },
+              related_links: [],
+              channels: ["Test"]
+            }
+          }]
+        }
+      end
+    end
+
+    service = PostGenerationService.new(bundle, llm: mock_llm)
+
+    # Should NOT raise PG::UniqueViolation, should reuse existing post
+    assert_no_difference "Post.count" do
+      post = service.generate!
+      assert_not_nil post
+      assert_equal existing_post.id, post.id, "Should reuse existing post, not create new one"
+    end
+  end
+
+  # ─────────────────────────────────────────────────────────
   # apply_tweet_embed_modes tests
   # ─────────────────────────────────────────────────────────
 

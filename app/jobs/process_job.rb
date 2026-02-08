@@ -176,14 +176,14 @@ class ProcessJob < ApplicationJob
       @xpost.update!(processing_step: :bundle_ready)
       ilog "Bundle complete"
     else
-      has_retriable = result[:issues].any? { |i| !i.include?("permanently") }
-      if has_retriable
-        raise "Bundle incomplete: #{result[:issues].first(2).join('; ')}"
-      else
+      all_permanent = result[:issues].all? { |i| i.include?("permanently failed") }
+      if all_permanent
         # All failures permanent - proceed anyway (best effort)
         @xpost.update!(processing_step: :bundle_ready)
         ilog "Bundle has permanent failures, proceeding anyway", level: :warn,
              metadata: { issues: result[:issues] }
+      else
+        raise "Bundle incomplete: #{result[:issues].first(2).join('; ')}"
       end
     end
   end

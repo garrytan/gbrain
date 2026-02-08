@@ -4,6 +4,7 @@ class PostPromptBuilder
   include GarryVoiceConcern
 
   TWEET_TRUNCATION_THRESHOLD = 280 # Twitter embeds truncate around this length
+  ARTICLE_ROLES = %w[linked_article rag_discovered].freeze
 
   def initialize(bundle, research: nil, outline: nil, user_prompt: nil, associated_bundles: [], processing_run: nil)
     @bundle = bundle
@@ -266,6 +267,12 @@ class PostPromptBuilder
       - You MUST include at least 2 inline citations if article content was provided
       - NEVER cite sources whose content is NOT in "Linked Article Content"
 
+      **OUTLINE SOURCES (MANDATORY):**
+      Each outline section has "Sources to cite" URLs. Every one of those URLs MUST appear as a
+      markdown link `[text](url)` in that section's body. If a section says to cite a tweet URL,
+      link to it: `[reported by @username](https://x.com/...)`. Do NOT state facts from these
+      sources without linking to them. An unlinked factual claim is an unsourced claim.
+
       **CITING RELATED CONTEXT (MANDATORY):**
       When you use statistics, quotes, or claims from the "Related Context" section in Research Context:
       - You MUST include an inline link to the source URL provided
@@ -480,7 +487,7 @@ class PostPromptBuilder
     articles = []
 
     all_bundles.each do |bundle|
-      bundle.content_bundle_items.where(role: "linked_article").includes(:content_source).each do |item|
+      bundle.content_bundle_items.where(role: ARTICLE_ROLES).includes(:content_source).each do |item|
         article = item.content_source
         next unless article
         next unless article.raw_content.present?
@@ -509,8 +516,13 @@ class PostPromptBuilder
     seen_urls = Set.new
 
     all_bundles.each do |bundle|
-      # Get linked articles from bundle items (the new way)
-      bundle.content_bundle_items.where(role: "linked_article").includes(:content_source).each do |item|
+      # Get linked articles and rag_discovered articles from bundle items
+      # Order: linked_article first, then rag_discovered (budget enforcer trims from end)
+      items = bundle.content_bundle_items
+                    .where(role: ARTICLE_ROLES)
+                    .includes(:content_source)
+                    .order(Arel.sql("CASE role WHEN 'linked_article' THEN 0 ELSE 1 END, position ASC"))
+      items.each do |item|
         article = item.content_source
         next unless article
         next if seen_urls.include?(article.source_url)
@@ -701,8 +713,8 @@ class PostPromptBuilder
   end
 
   def format_available_links
-    # Get linked articles from the bundle
-    linked_items = @bundle.content_bundle_items.where(role: :linked_article)
+    # Get linked articles and rag_discovered articles from the bundle
+    linked_items = @bundle.content_bundle_items.where(role: ARTICLE_ROLES)
     links = []
 
     linked_items.each do |item|
@@ -919,8 +931,14 @@ class PostPromptBuilder
     media = []
     pdf_charts = []
 
+    # rag_discovered sources contribute text/summary only, not media
+    rag_source_ids = all_bundles.flat_map { |b|
+      b.content_bundle_items.where(role: :rag_discovered).pluck(:content_source_id)
+    }.to_set
+
     all_bundles.each do |bundle|
       bundle.content_sources.each do |source|
+        next if rag_source_ids.include?(source.id)
         # Photos (excluding video thumbnails)
         source.content_media.photos.where("COALESCE(metadata->>'source', '') != ?", "video_thumbnail").each do |m|
           media << m
@@ -1191,7 +1209,7 @@ class PostPromptBuilder
       parts << "**Key points to expand (100-150 words per section):**"
       section[:key_points]&.each { |point| parts << "- #{point}" }
       if section[:sources].present?
-        parts << "**Sources to cite:** #{section[:sources].join(', ')}"
+        parts << "**Sources to cite (MUST appear as markdown links in this section):** #{section[:sources].join(', ')}"
       end
       if section[:suggested_media_id].present?
         if section[:suggested_media_caption].present?

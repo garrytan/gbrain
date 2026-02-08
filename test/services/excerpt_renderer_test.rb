@@ -153,6 +153,17 @@ class ExcerptRendererTest < ActiveSupport::TestCase
     assert_includes result, "Paul Graham"
   end
 
+  test "render with article_id finds rag_discovered source from bundle" do
+    # Use the dedicated rag_discovery_test_bundle which has:
+    # linked_article items at positions 1 and 2, rag_discovered at position 3
+    rag_bundle = content_bundles(:rag_discovery_test_bundle)
+    result = ExcerptRenderer.render("Test text", article_id: 3, bundle: rag_bundle)
+
+    # Should find the rag_discovered PDF and show domain as attribution
+    assert_includes result, "storage.courtlistener.com"
+    assert_includes result, 'href="https://storage.courtlistener.com/recap/test-case.pdf"'
+  end
+
   test "render with invalid article_id has no attribution" do
     result = ExcerptRenderer.render("Test text", article_id: 999, bundle: @bundle)
 
@@ -166,6 +177,25 @@ class ExcerptRendererTest < ActiveSupport::TestCase
 
     assert_includes result, "Just the quote"
     refute_includes result, "—"
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Author normalization
+  # ─────────────────────────────────────────────────────────
+
+  test "build_attribution normalizes JSON array author to first real name" do
+    source_info = {
+      author: '["Susan Dyer Reynolds", "adminnewspack"]',
+      title: "Test Article",
+      url: "https://example.com",
+      domain: "example.com"
+    }
+
+    result = ExcerptRenderer.build_attribution(source_info)
+
+    assert_includes result, "Susan Dyer Reynolds"
+    refute_includes result, "adminnewspack"
+    refute_includes result, "["
   end
 
   # ─────────────────────────────────────────────────────────

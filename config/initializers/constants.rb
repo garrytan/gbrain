@@ -35,6 +35,15 @@ module AppConstants
     CONFIG[:post_generation]
   end
 
+  # RAG discovery
+  def self.rag_discovery
+    CONFIG[:rag_discovery]
+  end
+
+  def self.max_rag_sources_per_bundle
+    rag_discovery[:max_sources_per_bundle]
+  end
+
   # Convenience accessors
   def self.chunk_size
     chunking[:chunk_size]

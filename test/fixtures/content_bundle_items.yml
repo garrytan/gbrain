@@ -32,6 +32,26 @@ assoc_bundle_article:
   role: linked_article
   position: 1
 
+# RAG-discovered bundle items (separate bundle to avoid interfering with multi-bundle tests)
+# No root item needed — we only need linked_article and rag_discovered for ExcerptRenderer tests
+rag_bundle_article_1:
+  content_bundle: rag_discovery_test_bundle
+  content_source: paul_graham_great_work
+  role: linked_article
+  position: 1
+
+rag_bundle_article_2:
+  content_bundle: rag_discovery_test_bundle
+  content_source: article_without_author
+  role: linked_article
+  position: 2
+
+rag_bundle_rag_discovered:
+  content_bundle: rag_discovery_test_bundle
+  content_source: rag_discovered_pdf
+  role: rag_discovered
+  position: 3
+
 # ─────────────────────────────────────────────────────────
 # user_prompt_factual Eval Test Bundle Items
 # ─────────────────────────────────────────────────────────
