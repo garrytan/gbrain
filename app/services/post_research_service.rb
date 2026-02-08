@@ -635,7 +635,7 @@ class PostResearchService
     articles = []
 
     all_bundles.each do |bundle|
-      bundle.content_bundle_items.where(role: "linked_article").includes(:content_source).each do |item|
+      bundle.content_bundle_items.where(role: PostPromptBuilder::ARTICLE_ROLES).includes(:content_source).each do |item|
         article = item.content_source
         next unless article
         next unless article.raw_content.present?

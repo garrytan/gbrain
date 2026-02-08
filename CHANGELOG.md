@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.15.0.5] - 2026-02-07
+
+### Fixed
+- **RAG discovery token budget explosion** - PDF documents (583K chars, 147 media) and sources with excessive media (>20 items) are now filtered out during materialization. Previously caused hard API limit failures (192K > 190K tokens).
+- **PostResearchService budget enforcement** - `collect_linked_articles_for_budget` now includes `rag_discovered` items so budget enforcer can trim them
+
 ## [0.15.0.4] - 2026-02-07
 
 ### Fixed

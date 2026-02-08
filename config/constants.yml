@@ -149,6 +149,7 @@ default: &default
   #
   rag_discovery:
     max_sources_per_bundle: 5
+    max_source_media_count: 20
 
   post_generation:
     word_threshold_for_summary: 10000

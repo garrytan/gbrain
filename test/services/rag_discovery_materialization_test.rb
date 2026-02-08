@@ -269,7 +269,7 @@ class RagDiscoveryMaterializationTest < ActiveSupport::TestCase
     assert_equal "tweet", item.content_source.source_type
   end
 
-  test "materializes pdf_document sources" do
+  test "skips pdf_document sources (too heavy for embeds)" do
     pdf = ContentSource.create!(
       source_url: "https://example.com/report.pdf",
       source_type: :pdf_document,
@@ -277,12 +277,9 @@ class RagDiscoveryMaterializationTest < ActiveSupport::TestCase
       raw_content: "Extracted PDF text about housing policy"
     )
 
-    assert_difference "ContentBundleItem.count", 1 do
+    assert_no_difference "ContentBundleItem.count" do
       @harness.send(:materialize_rag_discoveries, [pdf.id])
     end
-
-    item = @bundle.content_bundle_items.where(role: :rag_discovered).first
-    assert_equal "pdf_document", item.content_source.source_type
   end
 
   test "materializes youtube_video sources" do
@@ -302,7 +299,7 @@ class RagDiscoveryMaterializationTest < ActiveSupport::TestCase
     assert_equal "youtube_video", item.content_source.source_type
   end
 
-  test "materializes mixed source types together" do
+  test "materializes mixed source types together (skips PDFs)" do
     tweet = ContentSource.create!(
       source_url: "https://x.com/someone/status/#{SecureRandom.hex(8)}",
       source_type: :tweet,
@@ -316,12 +313,74 @@ class RagDiscoveryMaterializationTest < ActiveSupport::TestCase
       raw_content: "Study findings"
     )
 
-    assert_difference "ContentBundleItem.count", 3 do
+    # pdf should be filtered out, only tweet + article created
+    assert_difference "ContentBundleItem.count", 2 do
       @harness.send(:materialize_rag_discoveries, [tweet.id, @article_1.id, pdf.id])
     end
 
     items = @bundle.content_bundle_items.where(role: :rag_discovered)
     types = items.map { |i| i.content_source.source_type }.sort
-    assert_equal %w[article pdf_document tweet], types
+    assert_equal %w[article tweet], types
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Source filtering (token budget protection)
+  # ─────────────────────────────────────────────────────────
+
+  test "skips sources with too many media items" do
+    heavy_source = ContentSource.create!(
+      source_url: "https://example.com/media-heavy-article",
+      source_type: :article,
+      title: "Article with tons of images",
+      raw_content: "Content"
+    )
+    # Create media items exceeding the limit
+    (AppConstants.max_rag_source_media_count + 1).times do |i|
+      ContentMedia.create!(
+        content_source: heavy_source,
+        media_type: :photo,
+        position: i,
+        original_url: "https://example.com/img-#{i}.jpg",
+        processing_status: :complete
+      )
+    end
+
+    assert_no_difference "ContentBundleItem.count" do
+      @harness.send(:materialize_rag_discoveries, [heavy_source.id])
+    end
+  end
+
+  test "allows sources with media under the limit" do
+    light_source = ContentSource.create!(
+      source_url: "https://example.com/light-article",
+      source_type: :article,
+      title: "Article with a few images",
+      raw_content: "Content"
+    )
+    3.times do |i|
+      ContentMedia.create!(
+        content_source: light_source,
+        media_type: :photo,
+        position: i,
+        original_url: "https://example.com/light-img-#{i}.jpg",
+        processing_status: :complete
+      )
+    end
+
+    assert_difference "ContentBundleItem.count", 1 do
+      @harness.send(:materialize_rag_discoveries, [light_source.id])
+    end
+  end
+
+  test "skips nonexistent source IDs gracefully" do
+    fake_id = 999_999_999
+    # Only article_1 should be created (fake_id filtered out)
+    assert_difference "ContentBundleItem.count", 1 do
+      @harness.send(:materialize_rag_discoveries, [fake_id, @article_1.id])
+    end
+
+    items = @bundle.content_bundle_items.where(role: :rag_discovered)
+    assert_equal 1, items.count
+    assert_equal @article_1.id, items.first.content_source_id
   end
 end

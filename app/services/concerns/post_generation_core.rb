@@ -132,8 +132,21 @@ module PostGenerationCore
       Set.new
     end
 
+    # Exclude sources already in bundle, self-references, and oversized sources (e.g., PDFs with 100+ media)
+    max_media = AppConstants.max_rag_source_media_count
     candidates = discovered_source_ids.reject do |source_id|
-      existing_ids.include?(source_id) || own_blog_post_source_ids.include?(source_id)
+      next true if existing_ids.include?(source_id) || own_blog_post_source_ids.include?(source_id)
+
+      source = ContentSource.find_by(id: source_id)
+      next true unless source
+
+      # Skip pdf_documents — they have 100+ media items and 500K+ text, too heavy for embeds
+      next true if source.source_type == "pdf_document"
+
+      # Skip sources with excessive media (safety net)
+      next true if source.content_media.count > max_media
+
+      false
     end
 
     return if candidates.empty?
