@@ -65,6 +65,13 @@ module PostGenerationCore
     end
 
     # ─────────────────────────────────────────────────────────────
+    # MATERIALIZE RAG DISCOVERIES (between Phase 1 and Phase 2)
+    # ─────────────────────────────────────────────────────────────
+    if research[:discovered_source_ids].present?
+      materialize_rag_discoveries(research[:discovered_source_ids])
+    end
+
+    # ─────────────────────────────────────────────────────────────
     # PHASE 2: WRITE (Single call with structured tool)
     # ─────────────────────────────────────────────────────────────
     log_info "Phase 2: Write for bundle #{bundle_id}"
@@ -107,6 +114,75 @@ module PostGenerationCore
       raw_response: raw_response,
       generation_prompt: generation_prompt
     }
+  end
+
+  # Materialize RAG-discovered sources as ContentBundleItems
+  # discovered_source_ids: pre-ranked array (frequency descending, first-seen tiebreak)
+  def materialize_rag_discoveries(discovered_source_ids)
+    max_items = AppConstants.max_rag_sources_per_bundle
+    existing_ids = @bundle.content_bundle_items.pluck(:content_source_id).to_set
+    max_pos = @bundle.content_bundle_items.maximum(:position) || 0
+
+    # Filter out sources already in bundle and the current post's own blog_post source
+    own_blog_post_source_ids = if @post
+      ContentSource.where(source_type: :blog_post)
+                   .where("metadata->>'post_id' = ?", @post.id.to_s)
+                   .pluck(:id).to_set
+    else
+      Set.new
+    end
+
+    candidates = discovered_source_ids.reject do |source_id|
+      existing_ids.include?(source_id) || own_blog_post_source_ids.include?(source_id)
+    end
+
+    return if candidates.empty?
+
+    # Create new rag_discovered items
+    created_count = 0
+    candidates.each do |source_id|
+      max_pos += 1
+      ContentBundleItem.find_or_create_by!(
+        content_bundle: @bundle,
+        content_source_id: source_id
+      ) do |item|
+        item.role = :rag_discovered
+        item.position = max_pos
+      end
+      created_count += 1
+    rescue ActiveRecord::RecordNotUnique
+      # Race safety — item already exists, continue
+    end
+
+    # Trim to max if needed (existing rag_discovered + newly created)
+    rag_items = @bundle.content_bundle_items.where(role: :rag_discovered).to_a
+    if rag_items.length > max_items
+      # Keep items from current run (higher priority), trim stale items first
+      current_run_ids = discovered_source_ids.to_set
+      # Sort: current-run items first (keep), then by frequency rank; stale items last (cut)
+      items_by_priority = rag_items.sort_by do |item|
+        in_current = current_run_ids.include?(item.content_source_id) ? 0 : 1
+        rank = discovered_source_ids.index(item.content_source_id) || 999
+        [in_current, rank]
+      end
+      items_to_delete = items_by_priority[max_items..]
+      items_to_delete.each(&:destroy!)
+      log_info "Trimmed #{items_to_delete.length} rag_discovered items (kept #{max_items})"
+    end
+
+    # Summarize long article sources (no-op for already-summarized or tweets)
+    rag_items = @bundle.content_bundle_items.where(role: :rag_discovered).includes(:content_source)
+    rag_items.each do |item|
+      source = item.content_source
+      source.summarize_if_needed! if source.source_type == "article"
+    rescue => e
+      log_warn "Failed to summarize rag_discovered source #{source.id}: #{e.message}"
+    end
+
+    # Invalidate bundle's formatted_context cache
+    @bundle.update!(context_generated_at: nil)
+
+    log_info "Materialized #{created_count} rag_discovered items (#{rag_items.count} total)"
   end
 
   def log_info(message)

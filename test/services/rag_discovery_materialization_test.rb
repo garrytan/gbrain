@@ -1,0 +1,250 @@
+require "test_helper"
+
+class RagDiscoveryMaterializationTest < ActiveSupport::TestCase
+  # Test harness class that includes the concern
+  class TestHarness
+    include PostGenerationCore
+
+    attr_accessor :bundle, :post, :llm, :processing_run
+
+    def initialize(bundle:, post: nil)
+      @bundle = bundle
+      @post = post
+      @processing_run = nil
+    end
+  end
+
+  setup do
+    @bundle = ContentBundle.create!(
+      root_content_source: content_sources(:garry_tweet),
+      bundle_type: :single,
+      completeness_status: :bundle_complete
+    )
+    ContentBundleItem.create!(
+      content_bundle: @bundle,
+      content_source: content_sources(:garry_tweet),
+      role: :root,
+      position: 0
+    )
+
+    # Create discoverable article sources
+    @article_1 = ContentSource.create!(
+      source_url: "https://example.com/rag-article-1",
+      source_type: :article,
+      title: "RAG Article 1",
+      raw_content: "Short article content"
+    )
+    @article_2 = ContentSource.create!(
+      source_url: "https://example.com/rag-article-2",
+      source_type: :article,
+      title: "RAG Article 2",
+      raw_content: "Another short article"
+    )
+    @article_3 = ContentSource.create!(
+      source_url: "https://example.com/rag-article-3",
+      source_type: :article,
+      title: "RAG Article 3",
+      raw_content: "Third article content"
+    )
+
+    @post = Post.create!(title: "Test RAG Post", author: users(:admin_user), status: :draft)
+    @harness = TestHarness.new(bundle: @bundle, post: @post)
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Basic materialization
+  # ─────────────────────────────────────────────────────────
+
+  test "empty discoveries is a no-op" do
+    assert_no_difference "ContentBundleItem.count" do
+      @harness.send(:materialize_rag_discoveries, [])
+    end
+  end
+
+  test "creates rag_discovered items for new sources" do
+    assert_difference "ContentBundleItem.count", 3 do
+      @harness.send(:materialize_rag_discoveries, [@article_1.id, @article_2.id, @article_3.id])
+    end
+
+    items = @bundle.content_bundle_items.where(role: :rag_discovered)
+    assert_equal 3, items.count
+    assert_equal Set.new([@article_1.id, @article_2.id, @article_3.id]),
+                 items.pluck(:content_source_id).to_set
+  end
+
+  test "skips sources already in bundle" do
+    # garry_tweet is already root in the bundle
+    existing_source = content_sources(:garry_tweet)
+
+    assert_difference "ContentBundleItem.count", 1 do
+      @harness.send(:materialize_rag_discoveries, [existing_source.id, @article_1.id])
+    end
+
+    items = @bundle.content_bundle_items.where(role: :rag_discovered)
+    assert_equal 1, items.count
+    assert_equal @article_1.id, items.first.content_source_id
+  end
+
+  test "skips current post's own blog_post source" do
+    blog_source = ContentSource.create!(
+      source_url: "https://garryslist.com/posts/test",
+      source_type: :blog_post,
+      title: "Self-referencing post",
+      raw_content: "Post content",
+      metadata: { "post_id" => @post.id }
+    )
+
+    assert_difference "ContentBundleItem.count", 1 do
+      @harness.send(:materialize_rag_discoveries, [blog_source.id, @article_1.id])
+    end
+
+    items = @bundle.content_bundle_items.where(role: :rag_discovered)
+    assert_equal 1, items.count
+    assert_equal @article_1.id, items.first.content_source_id
+  end
+
+  test "includes a different post's blog_post source" do
+    other_post = Post.create!(title: "Other Post", author: users(:admin_user), status: :published)
+    blog_source = ContentSource.create!(
+      source_url: "https://garryslist.com/posts/other",
+      source_type: :blog_post,
+      title: "Prior coverage post",
+      raw_content: "Earlier post content",
+      metadata: { "post_id" => other_post.id }
+    )
+
+    assert_difference "ContentBundleItem.count", 1 do
+      @harness.send(:materialize_rag_discoveries, [blog_source.id])
+    end
+
+    items = @bundle.content_bundle_items.where(role: :rag_discovered)
+    assert_equal blog_source.id, items.first.content_source_id
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Trimming
+  # ─────────────────────────────────────────────────────────
+
+  test "trims to max_sources_per_bundle when too many discovered" do
+    sources = (1..8).map do |i|
+      ContentSource.create!(
+        source_url: "https://example.com/trim-test-#{i}",
+        source_type: :article,
+        title: "Trim Test #{i}",
+        raw_content: "Content #{i}"
+      )
+    end
+
+    @harness.send(:materialize_rag_discoveries, sources.map(&:id))
+
+    items = @bundle.content_bundle_items.where(role: :rag_discovered)
+    assert_equal AppConstants.max_rag_sources_per_bundle, items.count
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Reingest merge + trim
+  # ─────────────────────────────────────────────────────────
+
+  test "reingest: keeps existing rag_discovered items and adds new ones" do
+    # Pre-existing rag_discovered items
+    ContentBundleItem.create!(content_bundle: @bundle, content_source: @article_1, role: :rag_discovered, position: 10)
+    ContentBundleItem.create!(content_bundle: @bundle, content_source: @article_2, role: :rag_discovered, position: 11)
+
+    # New discoveries include article_1 (re-found) and article_3 (new)
+    @harness.send(:materialize_rag_discoveries, [@article_1.id, @article_3.id])
+
+    items = @bundle.content_bundle_items.where(role: :rag_discovered)
+    source_ids = items.pluck(:content_source_id).to_set
+    # article_1 (re-found via find_or_create_by), article_2 (existing, kept), article_3 (new)
+    assert_equal Set.new([@article_1.id, @article_2.id, @article_3.id]), source_ids
+  end
+
+  test "reingest: trims stale items first when over limit" do
+    max = AppConstants.max_rag_sources_per_bundle
+    # Create max existing rag_discovered items
+    existing_sources = (1..max).map do |i|
+      src = ContentSource.create!(
+        source_url: "https://example.com/existing-#{i}",
+        source_type: :article,
+        title: "Existing #{i}",
+        raw_content: "Content #{i}"
+      )
+      ContentBundleItem.create!(content_bundle: @bundle, content_source: src, role: :rag_discovered, position: 10 + i)
+      src
+    end
+
+    # New run discovers 3 new sources, doesn't re-find any existing
+    new_sources = (1..3).map do |i|
+      ContentSource.create!(
+        source_url: "https://example.com/new-reingest-#{i}",
+        source_type: :article,
+        title: "New #{i}",
+        raw_content: "New content #{i}"
+      )
+    end
+
+    @harness.send(:materialize_rag_discoveries, new_sources.map(&:id))
+
+    items = @bundle.content_bundle_items.where(role: :rag_discovered)
+    assert_equal max, items.count
+
+    # New sources should be kept (they're in current run)
+    item_source_ids = items.pluck(:content_source_id).to_set
+    new_sources.each do |src|
+      assert_includes item_source_ids, src.id
+    end
+  end
+
+  test "reingest: all re-found results in no item count change" do
+    # Create existing rag_discovered items
+    ContentBundleItem.create!(content_bundle: @bundle, content_source: @article_1, role: :rag_discovered, position: 10)
+    ContentBundleItem.create!(content_bundle: @bundle, content_source: @article_2, role: :rag_discovered, position: 11)
+
+    assert_no_difference "ContentBundleItem.count" do
+      @harness.send(:materialize_rag_discoveries, [@article_1.id, @article_2.id])
+    end
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Race safety
+  # ─────────────────────────────────────────────────────────
+
+  test "handles RecordNotUnique gracefully" do
+    # Pre-create the item to simulate existing item
+    ContentBundleItem.create!(content_bundle: @bundle, content_source: @article_1, role: :rag_discovered, position: 10)
+
+    # Should not raise, just use find_or_create_by
+    assert_nothing_raised do
+      @harness.send(:materialize_rag_discoveries, [@article_1.id, @article_2.id])
+    end
+
+    items = @bundle.content_bundle_items.where(role: :rag_discovered)
+    assert_includes items.pluck(:content_source_id), @article_2.id
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Cache invalidation
+  # ─────────────────────────────────────────────────────────
+
+  test "invalidates bundle context cache" do
+    @bundle.update!(context_generated_at: Time.current)
+
+    @harness.send(:materialize_rag_discoveries, [@article_1.id])
+
+    @bundle.reload
+    assert_nil @bundle.context_generated_at
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Position assignment
+  # ─────────────────────────────────────────────────────────
+
+  test "assigns positions after existing items" do
+    @harness.send(:materialize_rag_discoveries, [@article_1.id, @article_2.id])
+
+    items = @bundle.content_bundle_items.where(role: :rag_discovered).order(:position)
+    # Root is at position 0, so rag_discovered should start at 1+
+    assert items.first.position > 0
+    assert items.last.position > items.first.position
+  end
+end

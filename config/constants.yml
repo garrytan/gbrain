@@ -139,6 +139,17 @@ default: &default
   # min_publish_date: Only generate posts for content published after this date.
   #                   Used to avoid generating stale content during backfills.
   #
+  # ===========================================================================
+  # RAG DISCOVERY - Sources found via search during post research
+  # ===========================================================================
+  # Used by: PostGenerationCore#materialize_rag_discoveries
+  #
+  # max_sources_per_bundle: Maximum rag_discovered ContentBundleItems per bundle.
+  #                          Prevents token explosion from too many discovered sources.
+  #
+  rag_discovery:
+    max_sources_per_bundle: 5
+
   post_generation:
     word_threshold_for_summary: 10000
     summarization_token_threshold: 2000

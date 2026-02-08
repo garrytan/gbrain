@@ -25,6 +25,10 @@ class PostResearchService
     @tool_log_mutex = Mutex.new  # Thread-safe access for parallel execution
     @source_stats = nil
     @excluded_raw_content_ids = Set.new  # Sources whose raw_content was removed for budget
+    @discovered_source_counts = Hash.new(0)  # Frequency counter for RAG-discovered sources
+    @discovered_source_order = []  # Track first-seen order for tie-breaking
+    @discovered_source_mutex = Mutex.new  # Thread-safe access for parallel tool calls
+    @bundle_source_ids = Set.new  # Pre-loaded source IDs already in bundle
   end
 
   # Returns all bundles (primary + associated) for content gathering
@@ -52,6 +56,9 @@ class PostResearchService
   # }
   def research!
     Rails.logger.info "[PostResearchService] Starting research for bundle #{@bundle.id}"
+
+    # Pre-load source IDs already in bundle to exclude from discoveries
+    @bundle_source_ids = @bundle.content_bundle_items.pluck(:content_source_id).to_set
 
     user_prompt = build_research_prompt
     sys_prompt = system_prompt
@@ -191,6 +198,10 @@ class PostResearchService
     end
 
     research_result[:tool_log] = @tool_log
+
+    # Pre-ranked array of discovered source IDs, sorted by frequency descending,
+    # ties broken by first-seen order. Consumer just iterates.
+    research_result[:discovered_source_ids] = ranked_discovered_source_ids
 
     # Store the full prompt (system + user) and raw response for debugging UI
     research_result[:research_prompt] = "#{sys_prompt}\n\n---\n\n#{user_prompt}"
@@ -1091,6 +1102,9 @@ class PostResearchService
       return "No results found for: \"#{query}\""
     end
 
+    # Track discovered sources (exclude those already in bundle)
+    track_discovered_sources(chunks)
+
     # Format results
     results = chunks.map do |chunk|
       source = chunk.content_source
@@ -1136,6 +1150,9 @@ class PostResearchService
       return "No prior Garry takes found for: \"#{query}\""
     end
 
+    # Track discovered sources (exclude those already in bundle)
+    track_discovered_sources(garry_chunks)
+
     results = garry_chunks.map do |chunk|
       source = chunk.content_source
       <<~RESULT
@@ -1146,6 +1163,30 @@ class PostResearchService
     end
 
     "Found #{garry_chunks.length} prior Garry takes for \"#{query}\":\n\n#{results.join("\n---\n")}"
+  end
+
+  # ============================================================
+  # RAG Discovery Tracking
+  # ============================================================
+
+  # Track content sources found during search, excluding those already in bundle
+  def track_discovered_sources(chunks)
+    @discovered_source_mutex.synchronize do
+      chunks.each do |chunk|
+        source_id = chunk.content_source_id
+        next if @bundle_source_ids.include?(source_id)
+
+        @discovered_source_order << source_id unless @discovered_source_order.include?(source_id)
+        @discovered_source_counts[source_id] += 1
+      end
+    end
+  end
+
+  # Return source IDs ranked by frequency descending, ties broken by first-seen order
+  def ranked_discovered_source_ids
+    @discovered_source_counts
+      .sort_by { |source_id, count| [-count, @discovered_source_order.index(source_id) || 0] }
+      .map(&:first)
   end
 
   # ============================================================

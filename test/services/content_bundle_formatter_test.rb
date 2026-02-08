@@ -214,6 +214,97 @@ class ContentBundleFormatterTest < ActiveSupport::TestCase
     assert_equal "Second in the thread", parsed["thread_items"][0]["content"]
   end
 
+  # ─────────────────────────────────────────────────────────
+  # RAG discovered section
+  # ─────────────────────────────────────────────────────────
+
+  test "format includes rag_discovered tweets" do
+    rag_tweet = ContentSource.create!(
+      source_url: "https://x.com/someone/status/#{SecureRandom.hex(8)}",
+      source_type: :tweet,
+      raw_content: "Discovered tweet about housing policy",
+      metadata: {
+        tweet_id: SecureRandom.hex(8),
+        author_username: "someone",
+        public_metrics: { "like_count" => 42 }
+      }
+    )
+
+    bundle = ContentBundle.create!(root_content_source: @garry_tweet, bundle_type: :single)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: @garry_tweet, position: 0, role: :root)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: rag_tweet, position: 1, role: :rag_discovered)
+
+    formatter = ContentBundleFormatter.new(bundle)
+    output = formatter.format
+    parsed = JSON.parse(output)
+
+    assert parsed.key?("rag_discovered")
+    assert_equal 1, parsed["rag_discovered"].length
+    assert_equal "someone", parsed["rag_discovered"][0]["username"]
+  end
+
+  test "format includes rag_discovered articles" do
+    rag_article = ContentSource.create!(
+      source_url: "https://example.com/rag-article-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      title: "Discovered Article",
+      raw_content: "Article discovered via RAG search"
+    )
+
+    bundle = ContentBundle.create!(root_content_source: @garry_tweet, bundle_type: :single)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: @garry_tweet, position: 0, role: :root)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: rag_article, position: 1, role: :rag_discovered)
+
+    formatter = ContentBundleFormatter.new(bundle)
+    output = formatter.format
+    parsed = JSON.parse(output)
+
+    assert parsed.key?("rag_discovered")
+    assert_equal 1, parsed["rag_discovered"].length
+    assert_equal "Discovered Article", parsed["rag_discovered"][0]["title"]
+  end
+
+  test "format omits rag_discovered key when no items" do
+    bundle = ContentBundle.create!(root_content_source: @garry_tweet, bundle_type: :single)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: @garry_tweet, position: 0, role: :root)
+
+    formatter = ContentBundleFormatter.new(bundle)
+    output = formatter.format
+    parsed = JSON.parse(output)
+
+    refute parsed.key?("rag_discovered")
+  end
+
+  test "format handles mixed rag_discovered tweets and articles" do
+    rag_tweet = ContentSource.create!(
+      source_url: "https://x.com/person/status/#{SecureRandom.hex(8)}",
+      source_type: :tweet,
+      raw_content: "A discovered tweet",
+      metadata: { tweet_id: SecureRandom.hex(8), author_username: "person" }
+    )
+    rag_article = ContentSource.create!(
+      source_url: "https://example.com/mixed-rag-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      title: "Mixed RAG Article",
+      raw_content: "Article content"
+    )
+
+    bundle = ContentBundle.create!(root_content_source: @garry_tweet, bundle_type: :single)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: @garry_tweet, position: 0, role: :root)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: rag_tweet, position: 1, role: :rag_discovered)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: rag_article, position: 2, role: :rag_discovered)
+
+    formatter = ContentBundleFormatter.new(bundle)
+    output = formatter.format
+    parsed = JSON.parse(output)
+
+    assert_equal 2, parsed["rag_discovered"].length
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Existing tests
+  # ─────────────────────────────────────────────────────────
+
   test "does not include linked_articles in output" do
     # Linked articles are now handled by PostPromptBuilder with richer metadata
     # (author, publication_type, verbatim tags, etc.) to avoid duplication

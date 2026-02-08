@@ -4,6 +4,7 @@ class PostPromptBuilder
   include GarryVoiceConcern
 
   TWEET_TRUNCATION_THRESHOLD = 280 # Twitter embeds truncate around this length
+  ARTICLE_ROLES = %w[linked_article rag_discovered].freeze
 
   def initialize(bundle, research: nil, outline: nil, user_prompt: nil, associated_bundles: [], processing_run: nil)
     @bundle = bundle
@@ -480,7 +481,7 @@ class PostPromptBuilder
     articles = []
 
     all_bundles.each do |bundle|
-      bundle.content_bundle_items.where(role: "linked_article").includes(:content_source).each do |item|
+      bundle.content_bundle_items.where(role: ARTICLE_ROLES).includes(:content_source).each do |item|
         article = item.content_source
         next unless article
         next unless article.raw_content.present?
@@ -509,8 +510,13 @@ class PostPromptBuilder
     seen_urls = Set.new
 
     all_bundles.each do |bundle|
-      # Get linked articles from bundle items (the new way)
-      bundle.content_bundle_items.where(role: "linked_article").includes(:content_source).each do |item|
+      # Get linked articles and rag_discovered articles from bundle items
+      # Order: linked_article first, then rag_discovered (budget enforcer trims from end)
+      items = bundle.content_bundle_items
+                    .where(role: ARTICLE_ROLES)
+                    .includes(:content_source)
+                    .order(Arel.sql("CASE role WHEN 'linked_article' THEN 0 ELSE 1 END, position ASC"))
+      items.each do |item|
         article = item.content_source
         next unless article
         next if seen_urls.include?(article.source_url)
@@ -701,8 +707,8 @@ class PostPromptBuilder
   end
 
   def format_available_links
-    # Get linked articles from the bundle
-    linked_items = @bundle.content_bundle_items.where(role: :linked_article)
+    # Get linked articles and rag_discovered articles from the bundle
+    linked_items = @bundle.content_bundle_items.where(role: ARTICLE_ROLES)
     links = []
 
     linked_items.each do |item|

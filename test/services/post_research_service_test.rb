@@ -181,7 +181,7 @@ class PostResearchServiceTest < ActiveSupport::TestCase
   test "limits search results" do
     source = content_sources(:garry_tweet)
     chunks = Array.new(15) do |i|
-      stub(content_source: source, chunk_text: "Test chunk #{i}")
+      stub(content_source: source, content_source_id: source.id, chunk_text: "Test chunk #{i}")
     end
 
     ContentChunk.stubs(:search).returns(chunks)
@@ -337,6 +337,122 @@ class PostResearchServiceTest < ActiveSupport::TestCase
   test "handles nil source in format_tweet_json" do
     result = @service.send(:format_tweet_json, nil)
     assert_nil result
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # RAG discovery tracking
+  # ─────────────────────────────────────────────────────────
+
+  test "tracks discovered source IDs from search_knowledge" do
+    article = content_sources(:growsf_article)
+    chunk = stub(content_source: article, content_source_id: article.id, chunk_text: "Housing wins content")
+
+    ContentChunk.stubs(:search).returns([chunk])
+
+    # Pre-load bundle source IDs (simulating what research! does)
+    @service.instance_variable_set(:@bundle_source_ids, Set.new)
+
+    @service.send(:execute_search_knowledge, { "query" => "housing" })
+
+    counts = @service.instance_variable_get(:@discovered_source_counts)
+    assert_equal 1, counts[article.id]
+  end
+
+  test "tracks discovered source IDs from search_garry_takes" do
+    garry_source = content_sources(:garry_tweet)
+    chunk = stub(
+      content_source: garry_source,
+      content_source_id: garry_source.id,
+      chunk_text: "YIMBY forever"
+    )
+
+    ContentChunk.stubs(:search).returns([chunk])
+
+    # Pre-load bundle source IDs (simulating what research! does)
+    @service.instance_variable_set(:@bundle_source_ids, Set.new)
+
+    @service.send(:execute_search_garry_takes, { "query" => "YIMBY" })
+
+    counts = @service.instance_variable_get(:@discovered_source_counts)
+    assert_equal 1, counts[garry_source.id]
+  end
+
+  test "excludes bundle sources from discoveries" do
+    bundle_source = content_sources(:garry_tweet)  # root tweet in thread_bundle
+    other_source = content_sources(:growsf_article)
+
+    bundle_chunk = stub(content_source: bundle_source, content_source_id: bundle_source.id, chunk_text: "Bundle content")
+    other_chunk = stub(content_source: other_source, content_source_id: other_source.id, chunk_text: "Other content")
+
+    ContentChunk.stubs(:search).returns([bundle_chunk, other_chunk])
+
+    # Mark bundle_source as already in the bundle
+    @service.instance_variable_set(:@bundle_source_ids, Set.new([bundle_source.id]))
+
+    @service.send(:execute_search_knowledge, { "query" => "test" })
+
+    counts = @service.instance_variable_get(:@discovered_source_counts)
+    assert_equal 0, counts[bundle_source.id]  # Excluded
+    assert_equal 1, counts[other_source.id]   # Included
+  end
+
+  test "ranked_discovered_source_ids sorts by frequency descending" do
+    @service.instance_variable_set(:@bundle_source_ids, Set.new)
+
+    # Simulate multiple discoveries with different frequencies
+    counts = @service.instance_variable_get(:@discovered_source_counts)
+    order = @service.instance_variable_get(:@discovered_source_order)
+
+    counts[100] = 3  # Found 3 times
+    counts[200] = 1  # Found 1 time
+    counts[300] = 5  # Found 5 times
+    order.concat([100, 200, 300])
+
+    ranked = @service.send(:ranked_discovered_source_ids)
+    assert_equal [300, 100, 200], ranked
+  end
+
+  test "ranked_discovered_source_ids breaks ties by first-seen order" do
+    @service.instance_variable_set(:@bundle_source_ids, Set.new)
+
+    counts = @service.instance_variable_get(:@discovered_source_counts)
+    order = @service.instance_variable_get(:@discovered_source_order)
+
+    counts[100] = 2
+    counts[200] = 2  # Same frequency as 100
+    counts[300] = 2  # Same frequency
+    order.concat([200, 100, 300])  # 200 was seen first
+
+    ranked = @service.send(:ranked_discovered_source_ids)
+    assert_equal [200, 100, 300], ranked
+  end
+
+  test "research! includes discovered_source_ids in result" do
+    mock_response = {
+      content: "",
+      tool_use: [{
+        id: "tool_1",
+        name: "complete_research",
+        input: {
+          prior_takes: [],
+          related_context: [],
+          key_facts: [],
+          outline: {
+            hook: "Hook",
+            sections: [{ header: "Main", theme: "Theme", key_points: ["Point"] }],
+            closing: "Closing",
+            cta_recommendation: "read"
+          }
+        }
+      }]
+    }
+
+    @service.instance_variable_get(:@llm).stubs(:chat).returns(mock_response)
+
+    result = @service.research!
+
+    assert result.key?(:discovered_source_ids)
+    assert_kind_of Array, result[:discovered_source_ids]
   end
 
   # ─────────────────────────────────────────────────────────
