@@ -809,7 +809,9 @@ class ContentMediaTest < ActiveSupport::TestCase
     assert_equal "HTTP 403", media.last_error
     assert_equal 403, media.error_metadata["http_status"]
     assert_equal "cloudflare_block", media.error_metadata["error_type"]
-    assert_equal 1, media.error_count
+    # HTTP 4xx errors are immediately permanent (no point retrying)
+    assert_equal AppConstants.max_retry_count, media.error_count
+    assert media.failed_permanently?
     assert_not_nil media.last_attempted_at
   end
 
@@ -1072,5 +1074,70 @@ class ContentMediaTest < ActiveSupport::TestCase
 
     assert media.status_processing_summary?
     assert_not_nil media.last_attempted_at
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # HTTP 4xx errors are immediately permanent
+  # ─────────────────────────────────────────────────────────
+
+  test "mark_error! makes HTTP 404 immediately permanent" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://pbs.twimg.com/media/expired_image",
+      processing_status: :downloading
+    )
+
+    media.mark_error!("HTTP 404")
+
+    assert media.failed_permanently?
+    refute media.retriable?
+    assert_equal AppConstants.max_retry_count, media.error_count
+  end
+
+  test "mark_error! makes HTTP 410 immediately permanent" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/gone.jpg",
+      processing_status: :downloading
+    )
+
+    media.mark_error!("HTTP 410")
+
+    assert media.failed_permanently?
+  end
+
+  test "mark_error! keeps HTTP 500 retriable" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/img.jpg",
+      processing_status: :downloading
+    )
+
+    media.mark_error!("HTTP 500")
+
+    assert_equal 1, media.error_count
+    assert media.retriable?
+    refute media.failed_permanently?
+  end
+
+  test "mark_error! keeps non-HTTP errors retriable" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/img.jpg",
+      processing_status: :downloading
+    )
+
+    media.mark_error!("Connection timeout")
+
+    assert_equal 1, media.error_count
+    assert media.retriable?
   end
 end

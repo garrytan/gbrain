@@ -4,6 +4,14 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.15.0.4] - 2026-02-07
+
+### Fixed
+- **Supplementary media errors no longer block post generation** - HTTP 404/403 errors on images within linked articles and rag_discovered items no longer prevent bundle completeness. Only root tweet media errors block the pipeline.
+- **HTTP 4xx errors are immediately permanent** - `mark_error!` now sets error_count to max for HTTP 4xx responses (404, 403, 410, etc.) since retrying won't help
+- **Fixed `check_completeness!` method name** - `failed_permanently?` → `crawl_failed_permanently?` for ContentSource
+- **Fixed `step_3_check_complete` string matching** - Properly matches "permanently failed" label instead of partial "permanently" substring
+
 ## [0.15.0.3] - 2026-02-07
 
 ### Added

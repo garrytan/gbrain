@@ -241,4 +241,146 @@ class ContentBundleTest < ActiveSupport::TestCase
 
     assert article.reload.garrylist_worthy?, "Article should now be worthy after root became worthy"
   end
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # check_completeness! Tests
+  # ─────────────────────────────────────────────────────────────────────────────
+
+  test "check_completeness! marks complete when all media is processed" do
+    root_source = ContentSource.create!(
+      source_url: "https://x.com/test/status/#{SecureRandom.hex(8)}",
+      source_type: :tweet
+    )
+    ContentMedia.create!(
+      content_source: root_source, media_type: :photo, position: 0,
+      original_url: "https://example.com/img.jpg", processing_status: :complete
+    )
+
+    bundle = ContentBundle.create!(root_content_source: root_source, bundle_type: :single)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: root_source, role: :root, position: 0)
+
+    result = bundle.check_completeness!
+    assert result[:complete], "Bundle should be complete"
+    assert_empty result[:issues]
+    assert bundle.reload.completeness_bundle_complete?
+  end
+
+  test "check_completeness! marks incomplete when root media has error" do
+    root_source = ContentSource.create!(
+      source_url: "https://x.com/test/status/#{SecureRandom.hex(8)}",
+      source_type: :tweet
+    )
+    ContentMedia.create!(
+      content_source: root_source, media_type: :photo, position: 0,
+      original_url: "https://example.com/img.jpg",
+      processing_status: :error, last_error: "HTTP 500", error_count: 1
+    )
+
+    bundle = ContentBundle.create!(root_content_source: root_source, bundle_type: :single)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: root_source, role: :root, position: 0)
+
+    result = bundle.check_completeness!
+    assert_not result[:complete], "Bundle should be incomplete"
+    assert_equal 1, result[:issues].size
+    assert_match(/ContentMedia.*error/, result[:issues].first)
+  end
+
+  test "check_completeness! ignores media errors on linked_article items" do
+    root_source = ContentSource.create!(
+      source_url: "https://x.com/test/status/#{SecureRandom.hex(8)}",
+      source_type: :tweet
+    )
+    ContentMedia.create!(
+      content_source: root_source, media_type: :photo, position: 0,
+      original_url: "https://example.com/root.jpg", processing_status: :complete
+    )
+
+    article_source = ContentSource.create!(
+      source_url: "https://example.com/article-#{SecureRandom.hex(4)}",
+      source_type: :article
+    )
+    # Article has errored media — should NOT block completeness
+    ContentMedia.create!(
+      content_source: article_source, media_type: :photo, position: 0,
+      original_url: "https://example.com/article-img.jpg",
+      processing_status: :error, last_error: "HTTP 404", error_count: 3
+    )
+
+    bundle = ContentBundle.create!(root_content_source: root_source, bundle_type: :single)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: root_source, role: :root, position: 0)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: article_source, role: :linked_article, position: 1)
+
+    result = bundle.check_completeness!
+    assert result[:complete], "Bundle should be complete despite linked_article media error"
+    assert_empty result[:issues]
+  end
+
+  test "check_completeness! ignores media errors on rag_discovered items" do
+    root_source = ContentSource.create!(
+      source_url: "https://x.com/test/status/#{SecureRandom.hex(8)}",
+      source_type: :tweet
+    )
+    ContentMedia.create!(
+      content_source: root_source, media_type: :photo, position: 0,
+      original_url: "https://example.com/root.jpg", processing_status: :complete
+    )
+
+    rag_source = ContentSource.create!(
+      source_url: "https://example.com/rag-#{SecureRandom.hex(4)}",
+      source_type: :article
+    )
+    ContentMedia.create!(
+      content_source: rag_source, media_type: :photo, position: 0,
+      original_url: "https://example.com/rag-img.jpg",
+      processing_status: :error, last_error: "HTTP 404", error_count: 3
+    )
+
+    bundle = ContentBundle.create!(root_content_source: root_source, bundle_type: :single)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: root_source, role: :root, position: 0)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: rag_source, role: :rag_discovered, position: 1)
+
+    result = bundle.check_completeness!
+    assert result[:complete], "Bundle should be complete despite rag_discovered media error"
+    assert_empty result[:issues]
+  end
+
+  test "check_completeness! still reports crawl errors on supplementary items" do
+    root_source = ContentSource.create!(
+      source_url: "https://x.com/test/status/#{SecureRandom.hex(8)}",
+      source_type: :tweet
+    )
+
+    article_source = ContentSource.create!(
+      source_url: "https://example.com/article-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      crawl_status: :crawl_error,
+      last_error: "Connection refused"
+    )
+
+    bundle = ContentBundle.create!(root_content_source: root_source, bundle_type: :single)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: root_source, role: :root, position: 0)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: article_source, role: :linked_article, position: 1)
+
+    result = bundle.check_completeness!
+    assert_not result[:complete], "Bundle should be incomplete due to crawl error"
+    assert_match(/crawl error/, result[:issues].first)
+  end
+
+  test "check_completeness! reports pending media on root items" do
+    root_source = ContentSource.create!(
+      source_url: "https://x.com/test/status/#{SecureRandom.hex(8)}",
+      source_type: :tweet
+    )
+    ContentMedia.create!(
+      content_source: root_source, media_type: :photo, position: 0,
+      original_url: "https://example.com/img.jpg", processing_status: :pending
+    )
+
+    bundle = ContentBundle.create!(root_content_source: root_source, bundle_type: :single)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: root_source, role: :root, position: 0)
+
+    result = bundle.check_completeness!
+    assert_not result[:complete]
+    assert_match(/still pending/, result[:issues].first)
+  end
 end
