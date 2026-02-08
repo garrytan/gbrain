@@ -1,6 +1,7 @@
-<p>
-  You can reset your password on
-  <%= link_to "this password reset page", edit_password_url(@user.password_reset_token) %>.
+<p>Hi<%= @user.display_name.present? ? " #{@user.display_name}" : "" %>,</p>
 
-  This link will expire in <%= distance_of_time_in_words(0, @user.password_reset_token_expires_in) %>.
-</p>
+<p>We received a request to reset your password. Click the link below to choose a new one:</p>
+
+<p><a href="<%= edit_password_url(@user.password_reset_token) %>">Reset your password</a></p>
+
+<p>This link will expire in <%= distance_of_time_in_words(0, @user.password_reset_token_expires_in) %>. If you didn't request this, you can safely ignore this email.</p>

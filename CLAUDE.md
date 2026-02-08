@@ -243,6 +243,19 @@ Replaces binary worthiness with channel assignment:
 - `{{card:URL}}` → link preview card with og:image
 - Plain Twitter URLs auto-converted to embeds
 
+### Email (Resend SMTP)
+Transactional email via Resend's SMTP endpoint. No gem — just ActionMailer SMTP config.
+
+- **Production:** `smtp.resend.com:465` (SSL), credentials at `resend.api_key` in production credentials
+- **Development:** `:test` delivery method (emails logged, not sent)
+- **From:** `Garry's List <hello@garryslist.com>`
+- **Mailers:** `PasswordsMailer#reset` (password reset)
+
+### Error Pages
+Branded static HTML in `public/` (400, 404, 422, 500). Uses Fraunces + Source Sans 3 fonts, Golden Gate Bridge palette, dark mode support.
+
+**To preview in development:** `ERROR_PAGES=1 bin/dev` then visit a bad URL.
+
 ### Prelaunch Mode (v0.12)
 Invite-code gated access for pre-launch. Configured via `INVITE_CODE` env var.
 
