@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.15.0.7] - 2026-02-07
+
+### Fixed
+- **Post creation race condition** - `PostGenerationService#generate!` now handles `PG::UniqueViolation` when two ProcessJobs create a post for the same bundle concurrently. Uses savepoint + rescue to find and reuse the existing post instead of crashing. Reloads bundle to clear stale AR association cache.
+
 ## [0.15.0.6] - 2026-02-07
 
 ### Fixed

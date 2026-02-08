@@ -509,6 +509,85 @@ class PostGenerationServiceTest < ActiveSupport::TestCase
   end
 
   # ─────────────────────────────────────────────────────────
+  # Duplicate bundle race safety
+  # ─────────────────────────────────────────────────────────
+
+  test "generate! reuses existing post when bundle already has one (race condition)" do
+    tweet = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/race_test_#{SecureRandom.hex(4)}",
+      source_type: :tweet,
+      raw_content: "Test tweet for race condition",
+      published_at: DateTime.new(2026, 1, 20),
+      metadata: { tweet_id: "race_test", author_username: "garrytan" }
+    )
+
+    bundle = ContentBundle.create!(
+      root_content_source: tweet,
+      bundle_type: :single,
+      feed_eligible: true
+    )
+    bundle.content_bundle_items.create!(content_source: tweet, role: :root, position: 0)
+
+    # Simulate: another ProcessJob already created a post for this bundle
+    existing_post = Post.create!(
+      content_bundle: bundle,
+      author: users(:admin_user),
+      title: "Already Generated Post",
+      status: :draft,
+      generation_status: :generating
+    )
+
+    # Mock LLM that returns a valid post
+    mock_llm = Object.new
+    mock_llm.define_singleton_method(:chat) do |**kwargs|
+      tools = kwargs[:tools] || []
+      tool_names = tools.map { |t| t[:name] }
+
+      if tool_names.include?("complete_research")
+        {
+          content: "",
+          tool_use: [{
+            name: "complete_research",
+            input: {
+              prior_takes: [],
+              related_context: [],
+              key_facts: [],
+              skip_outline: true,
+              skip_outline_reason: "Simple test"
+            }
+          }]
+        }
+      elsif tool_names.include?("create_post")
+        {
+          content: "",
+          tool_use: [{
+            name: "create_post",
+            input: {
+              title: "Race Condition Post",
+              subtitle: "Testing",
+              tldr: "Test.",
+              body: "Body content.",
+              featured_image_index: nil,
+              call_to_action: { type: "share", text: "Share" },
+              related_links: [],
+              channels: ["Test"]
+            }
+          }]
+        }
+      end
+    end
+
+    service = PostGenerationService.new(bundle, llm: mock_llm)
+
+    # Should NOT raise PG::UniqueViolation, should reuse existing post
+    assert_no_difference "Post.count" do
+      post = service.generate!
+      assert_not_nil post
+      assert_equal existing_post.id, post.id, "Should reuse existing post, not create new one"
+    end
+  end
+
+  # ─────────────────────────────────────────────────────────
   # apply_tweet_embed_modes tests
   # ─────────────────────────────────────────────────────────
 
