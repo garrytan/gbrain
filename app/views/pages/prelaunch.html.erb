@@ -31,7 +31,7 @@
   <% end %>
 
   <div class="mt-10 border border-fog-dark rounded-lg p-5">
-    <p class="text-hills text-sm mb-3">Want to be notified when we launch?</p>
+    <p class="text-hills text-sm mb-3 text-left">Want to get notified at launch and get our weekly news and commentary? Garry's List is the stories that matter for builders who want to fix California.</p>
     <%= form_with url: subscribe_path, method: :post, class: "flex gap-2", data: { turbo: false } do |form| %>
       <input type="email" name="email" id="subscribe_email" class="flex-1 text-sm px-3 py-1.5 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-fog-dark/50 focus:border-fog-dark" placeholder="your@email.com">
       <button type="submit" class="bg-fog hover:bg-fog-dark text-earth px-3 py-1.5 rounded-md text-sm cursor-pointer transition-colors">
