@@ -224,6 +224,13 @@ expectations:
       - "/according to \\[/i"
       - "/\\]\\(https:\\/\\//i"
 
+  # == outline_sources_cited expectations ==
+  # Outline section sources should appear as links in the generated body.
+  # Catches Phase 1 finding a source, outline saying "cite this", Phase 2 dropping it.
+  - type: outline_sources_cited
+    min_ratio: 0.75
+    exclude_author_tweets: true
+
   # == quality_check (combined) ==
   - type: quality_check
     criteria:

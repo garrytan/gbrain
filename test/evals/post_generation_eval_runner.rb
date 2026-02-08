@@ -510,6 +510,8 @@ class PostGenerationEvalRunner
       evaluate_has_subtitle(expectation, post)
     when "outline_elements_in_body"
       evaluate_outline_elements_in_body(expectation, post)
+    when "outline_sources_cited"
+      evaluate_outline_sources_cited(expectation, post)
     else
       { type: :unknown, error: "Unknown expectation type: #{expectation['type']}" }
     end
@@ -1376,5 +1378,79 @@ class PostGenerationEvalRunner
     end
 
     nil  # pass
+  end
+
+  # Check that source URLs listed in the outline's sections actually appear as
+  # links in the generated body. Catches the case where Phase 1 research finds a
+  # source, the outline says "cite this", and Phase 2 generation drops the ball.
+  #
+  # Options:
+  #   min_ratio: 0.75 (default) - fraction of outline sources that must appear in body
+  #   exclude_author_tweets: false - if true, skip x.com/<post_author> URLs
+  def evaluate_outline_sources_cited(expectation, post)
+    outline = post.outline
+    return { type: :outline_sources_cited, error: "No outline present" } unless outline.present?
+
+    sections = outline["sections"]
+    return nil unless sections.is_a?(Array) && sections.any?
+
+    body = post.structured_content&.dig("body") || ""
+    min_ratio = (expectation["min_ratio"] || 0.75).to_f
+
+    # Collect all source URLs from outline sections
+    all_sources = sections.flat_map { |s| s["sources"] || [] }.compact.uniq
+    return nil if all_sources.empty?
+
+    # Optionally exclude the post author's own tweets (they don't need citation)
+    if expectation["exclude_author_tweets"]
+      author_handle = post.content_bundle&.content_bundle_items
+        &.find_by(role: "root")&.content_source
+        &.metadata&.dig("username")
+      if author_handle.present?
+        all_sources = all_sources.reject { |url| url.match?(%r{x\.com/#{Regexp.escape(author_handle)}/}i) }
+      end
+    end
+    return nil if all_sources.empty?
+
+    # Check which sources appear in the body
+    cited = all_sources.select { |url| source_cited_in_body?(url, body) }
+    uncited = all_sources - cited
+
+    ratio = cited.length.to_f / all_sources.length
+
+    if ratio >= min_ratio
+      nil # pass
+    else
+      {
+        type: :outline_sources_cited,
+        error: "Only #{cited.length}/#{all_sources.length} outline sources cited in body " \
+               "(#{(ratio * 100).round}%, need #{(min_ratio * 100).round}%). " \
+               "Missing: #{uncited.join(', ')}"
+      }
+    end
+  end
+
+  # Check if a source URL appears in the post body as a markdown link,
+  # tweet embed, or plain URL reference
+  def source_cited_in_body?(url, body)
+    # Direct inclusion (markdown link, plain URL, etc.)
+    return true if body.include?(url)
+
+    # For tweet URLs, check {{tweet:...}} embeds by tweet ID
+    if (match = url.match(%r{x\.com/\w+/status/(\d+)}))
+      tweet_id = match[1]
+      return true if body.include?(tweet_id)
+    end
+
+    # Partial URL match (domain + path, handles minor URL variations)
+    begin
+      uri = URI.parse(url)
+      path_part = "#{uri.host}#{uri.path}"
+      return true if body.include?(path_part)
+    rescue URI::InvalidURIError
+      # fall through
+    end
+
+    false
   end
 end

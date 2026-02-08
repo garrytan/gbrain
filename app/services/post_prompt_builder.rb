@@ -267,6 +267,12 @@ class PostPromptBuilder
       - You MUST include at least 2 inline citations if article content was provided
       - NEVER cite sources whose content is NOT in "Linked Article Content"
 
+      **OUTLINE SOURCES (MANDATORY):**
+      Each outline section has "Sources to cite" URLs. Every one of those URLs MUST appear as a
+      markdown link `[text](url)` in that section's body. If a section says to cite a tweet URL,
+      link to it: `[reported by @username](https://x.com/...)`. Do NOT state facts from these
+      sources without linking to them. An unlinked factual claim is an unsourced claim.
+
       **CITING RELATED CONTEXT (MANDATORY):**
       When you use statistics, quotes, or claims from the "Related Context" section in Research Context:
       - You MUST include an inline link to the source URL provided
@@ -1203,7 +1209,7 @@ class PostPromptBuilder
       parts << "**Key points to expand (100-150 words per section):**"
       section[:key_points]&.each { |point| parts << "- #{point}" }
       if section[:sources].present?
-        parts << "**Sources to cite:** #{section[:sources].join(', ')}"
+        parts << "**Sources to cite (MUST appear as markdown links in this section):** #{section[:sources].join(', ')}"
       end
       if section[:suggested_media_id].present?
         if section[:suggested_media_caption].present?

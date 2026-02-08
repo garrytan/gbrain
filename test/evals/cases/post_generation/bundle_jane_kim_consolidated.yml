@@ -65,6 +65,11 @@ expectations:
       - "/health/i"
       - "/California/i"
 
+  # == outline_sources_cited expectations ==
+  - type: outline_sources_cited
+    min_ratio: 0.75
+    exclude_author_tweets: true
+
   # == quality_check (combined) ==
   - type: quality_check
     criteria:

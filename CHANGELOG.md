@@ -4,6 +4,14 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.15.0.10] - 2026-02-08
+
+### Improved
+- **Outline sources must be cited in generated posts** - Added `OUTLINE SOURCES (MANDATORY)` instruction to generation prompt requiring every "Sources to cite" URL to appear as a markdown link in the body. Per-section label now reads "MUST appear as markdown links in this section." Prevents unsourced factual claims from RAG-discovered content.
+
+### Added
+- **`outline_sources_cited` eval expectation** - New mechanical check that verifies outline section source URLs appear as links in the generated body. Catches Phase 1 finding a source, outline saying "cite this," and Phase 2 dropping the citation. Added to pirate_wires and jane_kim consolidated evals.
+
 ## [0.15.0.9] - 2026-02-07
 
 ### Fixed
