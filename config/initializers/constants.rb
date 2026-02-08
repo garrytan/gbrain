@@ -44,10 +44,6 @@ module AppConstants
     rag_discovery[:max_sources_per_bundle]
   end
 
-  def self.max_rag_source_media_count
-    rag_discovery[:max_source_media_count]
-  end
-
   # Convenience accessors
   def self.chunk_size
     chunking[:chunk_size]

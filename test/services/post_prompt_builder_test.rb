@@ -486,4 +486,106 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
     assert_includes result, "sfchronicle.com"
     assert_includes result, "Chronicle RAG Article"
   end
+
+  # ─────────────────────────────────────────────────────────
+  # RAG discovery: media exclusion (text/summary only)
+  # ─────────────────────────────────────────────────────────
+
+  test "rag_discovered source media excluded from collect_all_bundle_media" do
+    rag_pdf = ContentSource.create!(
+      source_url: "https://example.com/rag-pdf-#{SecureRandom.hex(4)}",
+      source_type: :pdf_document,
+      title: "RAG PDF with charts",
+      raw_content: "PDF text content",
+      generated_summary: "Summary of the PDF"
+    )
+    # Create pdf_chart media on the rag_discovered source
+    ContentMedia.create!(
+      content_source: rag_pdf, media_type: :pdf_chart, position: 0,
+      original_url: "https://example.com/chart1.png", processing_status: :complete,
+      source_id: SecureRandom.uuid
+    )
+    ContentMedia.create!(
+      content_source: rag_pdf, media_type: :pdf_chart, position: 1,
+      original_url: "https://example.com/chart2.png", processing_status: :complete,
+      source_id: SecureRandom.uuid
+    )
+
+    @bundle.content_bundle_items.create!(content_source: rag_pdf, role: :rag_discovered, position: 5)
+
+    media = @builder.send(:collect_all_bundle_media)
+    rag_media_ids = rag_pdf.content_media.pluck(:id).to_set
+    collected_ids = media.map(&:id).to_set
+
+    assert_empty rag_media_ids & collected_ids, "rag_discovered media should not be in collected media"
+  end
+
+  test "rag_discovered source media excluded from format_available_images" do
+    rag_article = ContentSource.create!(
+      source_url: "https://example.com/rag-img-article-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      title: "RAG Article with photos",
+      raw_content: "Article text"
+    )
+    ContentMedia.create!(
+      content_source: rag_article, media_type: :photo, position: 0,
+      original_url: "https://example.com/rag-photo.jpg", processing_status: :complete,
+      source_id: SecureRandom.uuid
+    )
+
+    @bundle.content_bundle_items.create!(content_source: rag_article, role: :rag_discovered, position: 5)
+
+    result = @builder.format_available_images
+    refute_includes result, "rag-photo.jpg", "rag_discovered photo should not appear in available images"
+  end
+
+  test "linked_article media still included in collect_all_bundle_media" do
+    linked_article = ContentSource.create!(
+      source_url: "https://example.com/linked-media-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      title: "Linked Article with image",
+      raw_content: "Article content"
+    )
+    linked_media = ContentMedia.create!(
+      content_source: linked_article, media_type: :photo, position: 0,
+      original_url: "https://example.com/linked-photo.jpg", processing_status: :complete,
+      source_id: SecureRandom.uuid
+    )
+
+    @bundle.content_bundle_items.create!(content_source: linked_article, role: :linked_article, position: 5)
+
+    media = @builder.send(:collect_all_bundle_media)
+    assert_includes media.map(&:id), linked_media.id, "linked_article media should still be included"
+  end
+
+  test "rag_discovered PDF text still included in format_linked_articles" do
+    rag_pdf = ContentSource.create!(
+      source_url: "https://example.com/rag-pdf-text-#{SecureRandom.hex(4)}",
+      source_type: :pdf_document,
+      title: "RAG PDF Document",
+      raw_content: "Full PDF text about housing policy reform",
+      generated_summary: "Summary: housing policy reform recommendations"
+    )
+    # Add charts that should NOT appear in media
+    3.times do |i|
+      ContentMedia.create!(
+        content_source: rag_pdf, media_type: :pdf_chart, position: i,
+        original_url: "https://example.com/chart-#{i}.png", processing_status: :complete,
+        source_id: SecureRandom.uuid
+      )
+    end
+
+    @bundle.content_bundle_items.create!(content_source: rag_pdf, role: :rag_discovered, position: 5)
+    @builder.instance_variable_set(:@excluded_raw_content_ids, Set.new)
+
+    # Text/summary should appear in linked articles
+    articles_json = @builder.format_linked_articles
+    assert_includes articles_json, "housing policy reform", "PDF text/summary should appear in linked articles"
+
+    # Media should NOT appear
+    media = @builder.send(:collect_all_bundle_media)
+    rag_media_ids = rag_pdf.content_media.pluck(:id).to_set
+    collected_ids = media.map(&:id).to_set
+    assert_empty rag_media_ids & collected_ids, "PDF charts should not be in media when source is rag_discovered"
+  end
 end

@@ -329,4 +329,69 @@ class ContentBundleFormatterTest < ActiveSupport::TestCase
     # linked_articles should NOT be in the output - PostPromptBuilder handles them
     assert_nil parsed["linked_articles"]
   end
+
+  # ─────────────────────────────────────────────────────────
+  # all_bundle_images excludes rag_discovered media
+  # ─────────────────────────────────────────────────────────
+
+  test "all_bundle_images excludes media from rag_discovered sources" do
+    rag_pdf = ContentSource.create!(
+      source_url: "https://example.com/rag-pdf-img-#{SecureRandom.hex(4)}",
+      source_type: :pdf_document,
+      title: "RAG PDF",
+      raw_content: "PDF text",
+      generated_summary: "PDF summary"
+    )
+    ContentMedia.create!(
+      content_source: rag_pdf, media_type: :pdf_chart, position: 0,
+      original_url: "https://example.com/rag-chart.png", processing_status: :complete,
+      source_id: SecureRandom.uuid
+    )
+
+    bundle = ContentBundle.create!(root_content_source: @garry_tweet, bundle_type: :single)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: @garry_tweet, position: 0, role: :root)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: rag_pdf, position: 1, role: :rag_discovered)
+
+    formatter = ContentBundleFormatter.new(bundle)
+    images = formatter.all_bundle_images
+
+    rag_media_ids = rag_pdf.content_media.pluck(:id).to_set
+    image_ids = images.map(&:id).to_set
+    assert_empty rag_media_ids & image_ids, "rag_discovered media should not be in all_bundle_images"
+  end
+
+  test "all_bundle_images includes media from root and linked_article sources" do
+    root_source = ContentSource.create!(
+      source_url: "https://x.com/test/status/#{SecureRandom.hex(8)}",
+      source_type: :tweet
+    )
+    root_media = ContentMedia.create!(
+      content_source: root_source, media_type: :photo, position: 0,
+      original_url: "https://example.com/root-photo.jpg", processing_status: :complete,
+      source_id: SecureRandom.uuid
+    )
+
+    linked = ContentSource.create!(
+      source_url: "https://example.com/linked-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      title: "Linked Article",
+      raw_content: "Content"
+    )
+    linked_media = ContentMedia.create!(
+      content_source: linked, media_type: :photo, position: 0,
+      original_url: "https://example.com/linked-photo.jpg", processing_status: :complete,
+      source_id: SecureRandom.uuid
+    )
+
+    bundle = ContentBundle.create!(root_content_source: root_source, bundle_type: :single)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: root_source, position: 0, role: :root)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: linked, position: 1, role: :linked_article)
+
+    formatter = ContentBundleFormatter.new(bundle)
+    images = formatter.all_bundle_images
+    image_ids = images.map(&:id).to_set
+
+    assert_includes image_ids, root_media.id, "root media should be in all_bundle_images"
+    assert_includes image_ids, linked_media.id, "linked_article media should be in all_bundle_images"
+  end
 end

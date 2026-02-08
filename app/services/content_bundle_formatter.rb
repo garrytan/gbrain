@@ -126,8 +126,13 @@ class ContentBundleFormatter
   def all_bundle_images
     images = []
 
+    # rag_discovered sources contribute text/summary only, not media
+    rag_source_ids = bundle.content_bundle_items
+      .where(role: :rag_discovered).pluck(:content_source_id).to_set
+
     # Images from tweets in the bundle
     bundle.content_sources.each do |source|
+      next if rag_source_ids.include?(source.id)
       # Photos (excluding video thumbnails - they're added via videos below)
       # Use COALESCE to handle NULL metadata properly
       source.content_media.photos.where("COALESCE(metadata->>'source', '') != ?", "video_thumbnail").each do |img|

@@ -925,8 +925,14 @@ class PostPromptBuilder
     media = []
     pdf_charts = []
 
+    # rag_discovered sources contribute text/summary only, not media
+    rag_source_ids = all_bundles.flat_map { |b|
+      b.content_bundle_items.where(role: :rag_discovered).pluck(:content_source_id)
+    }.to_set
+
     all_bundles.each do |bundle|
       bundle.content_sources.each do |source|
+        next if rag_source_ids.include?(source.id)
         # Photos (excluding video thumbnails)
         source.content_media.photos.where("COALESCE(metadata->>'source', '') != ?", "video_thumbnail").each do |m|
           media << m

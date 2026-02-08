@@ -269,17 +269,21 @@ class RagDiscoveryMaterializationTest < ActiveSupport::TestCase
     assert_equal "tweet", item.content_source.source_type
   end
 
-  test "skips pdf_document sources (too heavy for embeds)" do
+  test "materializes pdf_document sources (text/summary used, media excluded by prompt builder)" do
     pdf = ContentSource.create!(
       source_url: "https://example.com/report.pdf",
       source_type: :pdf_document,
       title: "Policy Report PDF",
-      raw_content: "Extracted PDF text about housing policy"
+      raw_content: "Extracted PDF text about housing policy",
+      generated_summary: "Summary of housing policy report"
     )
 
-    assert_no_difference "ContentBundleItem.count" do
+    assert_difference "ContentBundleItem.count", 1 do
       @harness.send(:materialize_rag_discoveries, [pdf.id])
     end
+
+    item = @bundle.content_bundle_items.where(role: :rag_discovered).first
+    assert_equal "pdf_document", item.content_source.source_type
   end
 
   test "materializes youtube_video sources" do
@@ -299,7 +303,7 @@ class RagDiscoveryMaterializationTest < ActiveSupport::TestCase
     assert_equal "youtube_video", item.content_source.source_type
   end
 
-  test "materializes mixed source types together (skips PDFs)" do
+  test "materializes mixed source types together" do
     tweet = ContentSource.create!(
       source_url: "https://x.com/someone/status/#{SecureRandom.hex(8)}",
       source_type: :tweet,
@@ -313,62 +317,37 @@ class RagDiscoveryMaterializationTest < ActiveSupport::TestCase
       raw_content: "Study findings"
     )
 
-    # pdf should be filtered out, only tweet + article created
-    assert_difference "ContentBundleItem.count", 2 do
+    assert_difference "ContentBundleItem.count", 3 do
       @harness.send(:materialize_rag_discoveries, [tweet.id, @article_1.id, pdf.id])
     end
 
     items = @bundle.content_bundle_items.where(role: :rag_discovered)
     types = items.map { |i| i.content_source.source_type }.sort
-    assert_equal %w[article tweet], types
+    assert_equal %w[article pdf_document tweet], types
   end
 
   # ─────────────────────────────────────────────────────────
   # Source filtering (token budget protection)
   # ─────────────────────────────────────────────────────────
 
-  test "skips sources with too many media items" do
+  test "materializes sources with many media items (media excluded by prompt builder)" do
     heavy_source = ContentSource.create!(
       source_url: "https://example.com/media-heavy-article",
       source_type: :article,
       title: "Article with tons of images",
       raw_content: "Content"
     )
-    # Create media items exceeding the limit
-    (AppConstants.max_rag_source_media_count + 1).times do |i|
+    25.times do |i|
       ContentMedia.create!(
-        content_source: heavy_source,
-        media_type: :photo,
-        position: i,
-        original_url: "https://example.com/img-#{i}.jpg",
-        processing_status: :complete
+        content_source: heavy_source, media_type: :photo, position: i,
+        original_url: "https://example.com/img-#{i}.jpg", processing_status: :complete
       )
     end
 
-    assert_no_difference "ContentBundleItem.count" do
-      @harness.send(:materialize_rag_discoveries, [heavy_source.id])
-    end
-  end
-
-  test "allows sources with media under the limit" do
-    light_source = ContentSource.create!(
-      source_url: "https://example.com/light-article",
-      source_type: :article,
-      title: "Article with a few images",
-      raw_content: "Content"
-    )
-    3.times do |i|
-      ContentMedia.create!(
-        content_source: light_source,
-        media_type: :photo,
-        position: i,
-        original_url: "https://example.com/light-img-#{i}.jpg",
-        processing_status: :complete
-      )
-    end
-
+    # Source IS materialized (text/summary is valuable), but its media
+    # will be excluded by PostPromptBuilder and ContentBundleFormatter
     assert_difference "ContentBundleItem.count", 1 do
-      @harness.send(:materialize_rag_discoveries, [light_source.id])
+      @harness.send(:materialize_rag_discoveries, [heavy_source.id])
     end
   end
 
