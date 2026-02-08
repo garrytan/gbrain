@@ -935,10 +935,19 @@ class PostGenerationEvalRunner
 
     # Handle skip_if_no_articles - set skipped criteria to threshold 0.0 so they always pass
     # (We can't just remove them because the judge merges with DEFAULT_THRESHOLDS)
+    # Check ORIGINAL test case content, not post-generation bundle — RAG discoveries during
+    # Phase 1 can add rag_discovered items to ephemeral bundles, making linked_articles non-empty
+    # even when the test case itself has no articles.
     skip_if_no_articles = expectation["skip_if_no_articles"] || []
     if skip_if_no_articles.any?
-      has_articles = linked_articles.present? && linked_articles.any?
-      unless has_articles
+      has_original_articles = if @test_case["content"]
+        # Ephemeral test: only has articles if explicitly defined in content config
+        (@test_case["content"]["articles"] || []).any?
+      else
+        # Fixture/bundle test: check actual bundle content
+        linked_articles.present? && linked_articles.any?
+      end
+      unless has_original_articles
         skip_if_no_articles.each do |criterion_name|
           criteria[criterion_name] = 0.0  # Set to 0.0 so any score passes
         end

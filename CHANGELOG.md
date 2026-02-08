@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.15.0.12] - 2026-02-08
+
+### Fixed
+- **Eval: `skip_if_no_articles` broken for ephemeral tests** - RAG discoveries during Phase 1 add `rag_discovered` articles to ephemeral bundles, making `linked_articles` non-empty even when the test case has no articles. Fixed to check the original YAML `content:` config instead of post-generation bundle state.
+
 ## [0.15.0.11] - 2026-02-08
 
 ### Fixed
