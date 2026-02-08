@@ -34,8 +34,8 @@ primary_region = 'sjc'
 
   [services.concurrency]
     type = 'connections'
-    hard_limit = 25
-    soft_limit = 20
+    hard_limit = 50
+    soft_limit = 40
 
   [[services.http_checks]]
     interval = '10s'
