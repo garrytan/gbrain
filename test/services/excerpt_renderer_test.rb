@@ -178,6 +178,25 @@ class ExcerptRendererTest < ActiveSupport::TestCase
   end
 
   # ─────────────────────────────────────────────────────────
+  # Author normalization
+  # ─────────────────────────────────────────────────────────
+
+  test "build_attribution normalizes JSON array author to first real name" do
+    source_info = {
+      author: '["Susan Dyer Reynolds", "adminnewspack"]',
+      title: "Test Article",
+      url: "https://example.com",
+      domain: "example.com"
+    }
+
+    result = ExcerptRenderer.build_attribution(source_info)
+
+    assert_includes result, "Susan Dyer Reynolds"
+    refute_includes result, "adminnewspack"
+    refute_includes result, "["
+  end
+
+  # ─────────────────────────────────────────────────────────
   # Edge cases
   # ─────────────────────────────────────────────────────────
 

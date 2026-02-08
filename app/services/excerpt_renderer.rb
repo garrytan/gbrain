@@ -38,8 +38,9 @@ class ExcerptRenderer
       parts = []
 
       # Author name (regular weight, not linked)
-      if source_info[:author].present?
-        parts << ERB::Util.html_escape(source_info[:author])
+      author = normalize_author(source_info[:author])
+      if author.present?
+        parts << ERB::Util.html_escape(author)
       end
 
       # Article title (linked to URL if available)
@@ -116,6 +117,18 @@ class ExcerptRenderer
       end
 
       nil
+    end
+
+    # Some crawled authors are stored as JSON arrays like '["Susan Dyer Reynolds", "adminnewspack"]'
+    # Extract the first meaningful name
+    def normalize_author(author)
+      return nil if author.blank?
+      return author unless author.start_with?("[")
+
+      names = JSON.parse(author)
+      names.find { |n| n.present? && !n.match?(/\A(admin|Substack)\w*\z/i) } || names.first.presence
+    rescue JSON::ParserError
+      author
     end
   end
 end
