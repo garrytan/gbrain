@@ -83,11 +83,16 @@ class ExcerptRenderer
 
       # Find the article by index across all bundles (1-indexed in prompt)
       # Must match the iteration order in PostPromptBuilder.format_linked_articles_json
+      # which includes both linked_article and rag_discovered roles
       idx = 0
       seen_urls = Set.new
 
       all_bundles.each do |b|
-        b.content_bundle_items.where(role: "linked_article").includes(:content_source).each do |item|
+        b.content_bundle_items
+          .where(role: %w[linked_article rag_discovered])
+          .includes(:content_source)
+          .order(Arel.sql("CASE role WHEN 'linked_article' THEN 0 ELSE 1 END, position ASC"))
+          .each do |item|
           article = item.content_source
           next unless article
           next if seen_urls.include?(article.source_url)

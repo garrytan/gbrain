@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.15.0.9] - 2026-02-07
+
+### Fixed
+- **Excerpt blockquotes missing attribution for RAG-discovered sources** - `ExcerptRenderer` only searched `linked_article` bundle items when resolving `{{excerpt:N|text}}` citations, but `PostPromptBuilder` numbers articles across both `linked_article` and `rag_discovered` roles. Now matches the same roles and ordering so RAG-discovered PDFs/articles get proper attribution links.
+
 ## [0.15.0.8] - 2026-02-07
 
 ### Fixed

@@ -153,6 +153,15 @@ class ExcerptRendererTest < ActiveSupport::TestCase
     assert_includes result, "Paul Graham"
   end
 
+  test "render with article_id finds rag_discovered source from bundle" do
+    # linked_article items are IDs 1 and 2, rag_discovered is ID 3
+    result = ExcerptRenderer.render("Test text", article_id: 3, bundle: @bundle)
+
+    # Should find the rag_discovered PDF and show domain as attribution
+    assert_includes result, "storage.courtlistener.com"
+    assert_includes result, 'href="https://storage.courtlistener.com/recap/test-case.pdf"'
+  end
+
   test "render with invalid article_id has no attribution" do
     result = ExcerptRenderer.render("Test text", article_id: 999, bundle: @bundle)
 

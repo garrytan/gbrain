@@ -32,6 +32,13 @@ assoc_bundle_article:
   role: linked_article
   position: 1
 
+# RAG-discovered item in main bundle (for ExcerptRenderer test)
+main_bundle_rag_discovered:
+  content_bundle: main_test_bundle
+  content_source: rag_discovered_pdf
+  role: rag_discovered
+  position: 3
+
 # ─────────────────────────────────────────────────────────
 # user_prompt_factual Eval Test Bundle Items
 # ─────────────────────────────────────────────────────────
