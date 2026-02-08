@@ -1,17 +1,25 @@
-<div class="mx-auto md:w-2/3 w-full">
-  <% if alert = flash[:alert] %>
-    <p class="py-2 px-3 bg-red-50 mb-5 text-red-500 font-medium rounded-lg inline-block" id="alert"><%= alert %></p>
-  <% end %>
+<div class="max-w-6xl mx-auto px-4 sm:px-6 py-8">
+  <div class="max-w-sm mx-auto md:mx-0">
+    <% if flash[:alert] %>
+      <div class="relative bg-white border border-fog-dark rounded-lg px-4 py-3 shadow-sm mb-6">
+        <p class="text-sm text-earth-dark"><%= flash[:alert] %></p>
+      </div>
+    <% end %>
 
-  <h1 class="font-bold text-4xl">Forgot your password?</h1>
+    <h1 class="font-display text-2xl font-medium text-earth-dark mb-2">Forgot your password?</h1>
+    <p class="text-earth text-sm mb-6">Enter your email and we'll send you a link to reset it.</p>
 
-  <%= form_with url: passwords_path, class: "contents" do |form| %>
-    <div class="my-5">
-      <%= form.email_field :email_address, required: true, autofocus: true, autocomplete: "username", placeholder: "Enter your email address", value: params[:email_address], class: "block shadow-sm rounded-md border border-gray-400 focus:outline-solid focus:outline-blue-600 px-3 py-2 mt-2 w-full" %>
-    </div>
+    <%= form_with url: passwords_path do |form| %>
+      <div class="mb-4">
+        <%= form.label :email_address, "Email", class: "block text-sm font-medium text-earth mb-1" %>
+        <%= form.email_field :email_address, required: true, autofocus: true, autocomplete: "username", value: params[:email_address], class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-base", placeholder: "you@example.com" %>
+      </div>
 
-    <div class="inline">
-      <%= form.submit "Email reset instructions", class: "w-full sm:w-auto text-center rounded-lg px-3.5 py-2.5 bg-blue-600 hover:bg-blue-500 text-white inline-block font-medium cursor-pointer" %>
-    </div>
-  <% end %>
+      <%= form.submit "Email reset instructions", class: "w-full bg-bridge hover:bg-bridge-dark text-white px-4 py-2.5 rounded-md font-medium cursor-pointer transition-colors" %>
+    <% end %>
+
+    <p class="mt-6 text-sm text-hills">
+      Remember your password? <%= link_to "Sign in", new_session_path, class: "text-bridge hover:text-bridge-dark font-medium" %>
+    </p>
+  </div>
 </div>

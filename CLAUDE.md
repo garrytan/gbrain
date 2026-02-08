@@ -243,6 +243,17 @@ Replaces binary worthiness with channel assignment:
 - `{{card:URL}}` → link preview card with og:image
 - Plain Twitter URLs auto-converted to embeds
 
+### Flash Messages
+All flash messages use the navbar speech bubble (`_navbar.html.erb` lines 26-41). It's a bridge-colored bubble that drops down from the bear logo with a dismiss button. **Do NOT suppress this with `content_for :suppress_flash`** — let the navbar handle it consistently everywhere.
+
+### Email (Development)
+`letter_opener` gem opens emails in browser during development. Mailer jobs run inline via `:async` adapter so `deliver_later` works with letter_opener.
+
+### Error Pages
+Branded static HTML in `public/` (400, 404, 422, 500). Uses Fraunces + Source Sans 3 fonts, Golden Gate Bridge palette, dark mode support.
+
+**To preview in development:** `ERROR_PAGES=1 bin/dev` then visit a bad URL.
+
 ### Prelaunch Mode (v0.12)
 Invite-code gated access for pre-launch. Configured via `INVITE_CODE` env var.
 

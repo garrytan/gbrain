@@ -16,8 +16,8 @@ Rails.application.configure do
   # Run with: INVITE_CODE=commonsense bin/dev
   config.prelaunch_mode = ENV["INVITE_CODE"].present?
 
-  # Show full error reports.
-  config.consider_all_requests_local = true
+  # Show full error reports (set ERROR_PAGES=1 to preview production error pages)
+  config.consider_all_requests_local = ENV["ERROR_PAGES"] != "1"
 
   # Enable server timing.
   config.server_timing = true
@@ -38,8 +38,14 @@ Rails.application.configure do
   # Store uploaded files on S3 (same as production for consistency).
   config.active_storage.service = :amazon
 
-  # Don't care if the mailer can't send.
-  config.action_mailer.raise_delivery_errors = false
+  # Open emails in browser instead of sending (letter_opener gem)
+  # deliver_later runs inline so letter_opener can open the browser
+  config.action_mailer.delivery_method = :letter_opener
+  config.action_mailer.raise_delivery_errors = true
+  config.action_mailer.deliver_later_queue_name = :default
+  Rails.application.config.after_initialize do
+    ActionMailer::MailDeliveryJob.queue_adapter = :async
+  end
 
   # Make template changes take effect immediately.
   config.action_mailer.perform_caching = false

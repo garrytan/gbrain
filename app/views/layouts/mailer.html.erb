@@ -2,12 +2,63 @@
 <html>
   <head>
     <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <style>
-      /* Email styles need to be inline */
+      body {
+        margin: 0;
+        padding: 0;
+        background-color: #F5F3F0;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        font-size: 16px;
+        line-height: 1.5;
+        color: #2F2C27;
+      }
+      .email-wrapper {
+        max-width: 560px;
+        margin: 0 auto;
+        padding: 40px 20px;
+      }
+      .email-header {
+        text-align: center;
+        padding-bottom: 24px;
+        border-bottom: 1px solid #E2DFDA;
+        margin-bottom: 32px;
+      }
+      .email-header img {
+        height: 40px;
+        width: auto;
+      }
+      .email-body {
+        padding: 0;
+      }
+      .email-body p {
+        margin: 0 0 16px;
+      }
+      .email-body a {
+        color: #B04A32;
+        text-decoration: underline;
+      }
+      .email-footer {
+        margin-top: 40px;
+        padding-top: 24px;
+        border-top: 1px solid #E2DFDA;
+        font-size: 13px;
+        color: #7A7570;
+        text-align: center;
+      }
     </style>
   </head>
-
   <body>
-    <%= yield %>
+    <div class="email-wrapper">
+      <div class="email-header">
+        <img src="<%= image_url('logo.png') %>" alt="Garry's List" height="40">
+      </div>
+      <div class="email-body">
+        <%= yield %>
+      </div>
+      <div class="email-footer">
+        <p>Garry's List &mdash; A 501(c)(4) civic engagement organization for the Bay Area and California.</p>
+      </div>
+    </div>
   </body>
 </html>
