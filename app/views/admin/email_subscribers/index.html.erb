@@ -25,7 +25,8 @@
             <td class="text-primary font-medium"><%= subscriber.email %></td>
             <td class="text-muted">
               <% if subscriber.source_url.present? %>
-                <%= subscriber.source_url.gsub(/^https?:\/\//, '') %>
+                <% path = subscriber.source_url.gsub(/^https?:\/\/[^\/]+/, '') %>
+                <%= link_to truncate(path.presence || "/", length: 30), subscriber.source_url, target: "_blank", class: "hover:underline" %>
               <% else %>
                 <span class="italic">Homepage</span>
               <% end %>
@@ -50,7 +51,8 @@
             <div class="text-primary font-medium"><%= subscriber.email %></div>
             <div class="text-xs text-muted mt-1">
               <% if subscriber.source_url.present? %>
-                <%= subscriber.source_url.gsub(/^https?:\/\//, '') %>
+                <% path = subscriber.source_url.gsub(/^https?:\/\/[^\/]+/, '') %>
+                <%= link_to truncate(path.presence || "/", length: 25), subscriber.source_url, target: "_blank", class: "hover:underline" %>
               <% else %>
                 Homepage
               <% end %>
