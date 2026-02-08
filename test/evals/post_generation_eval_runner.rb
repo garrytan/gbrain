@@ -119,12 +119,26 @@ class PostGenerationEvalRunner
     duration = Time.current - start_time
 
     # Clean up ephemeral data
-    post.destroy if post.persisted? && @test_case["cleanup_post"] != false
     if @was_ephemeral && bundle.persisted?
-      # Collect content sources before destroying bundle (FK constraint)
-      content_sources = bundle.content_bundle_items.map(&:content_source)
-      bundle.destroy  # This cascades to content_bundle_items
-      content_sources.each(&:destroy)
+      # Collect ONLY the ephemeral content sources we created (not RAG-discovered ones
+      # which are pre-existing DB records from fixtures/seeds)
+      ephemeral_sources = bundle.content_bundle_items.reload
+        .where.not(role: :rag_discovered)
+        .includes(:content_source)
+        .map(&:content_source).compact
+
+      # Destroy post first (has FK to content_bundle)
+      post.destroy if post.persisted? && @test_case["cleanup_post"] != false
+
+      # Explicitly destroy all bundle items first (including rag_discovered),
+      # then destroy the bundle record itself
+      bundle.content_bundle_items.destroy_all
+      bundle.reload.destroy!
+
+      # Only destroy the ephemeral content sources we created
+      ephemeral_sources.each { |s| s.destroy if s.persisted? }
+    elsif post.persisted? && @test_case["cleanup_post"] != false
+      post.destroy
     end
 
     result = EvalResult.new(
@@ -551,8 +565,8 @@ class PostGenerationEvalRunner
   end
 
   def evaluate_has_featured_image(expectation, post)
-    unless post.featured_image.attached?
-      return { type: :has_featured_image, error: "No featured image attached" }
+    unless post.featured_content_media.present?
+      return { type: :has_featured_image, error: "No featured image (featured_content_media is nil)" }
     end
 
     # Get the selected media ID and compute its index in the available media list

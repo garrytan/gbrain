@@ -101,6 +101,11 @@ module PostGenerationCore
       structured[:body] = apply_tweet_embed_modes(structured[:body], outline[:tweet_embeds])
     end
 
+    # Post-process: remove {{media:ID}} embeds that duplicate expanded tweet media
+    if structured[:body].present?
+      structured[:body] = strip_duplicate_media_embeds(structured[:body])
+    end
+
     # Log generation results
     log_info "Generated: \"#{structured[:title]}\" (#{structured[:body]&.length || 0} chars body)"
     if structured[:meta]&.dig(:confidence)
@@ -398,6 +403,31 @@ module PostGenerationCore
     end
 
     processed
+  end
+
+  # Remove {{media:ID}} embeds when the same media is already visible in an expanded tweet embed.
+  # LLMs sometimes violate the "NO DOUBLE MEDIA" prompt instruction — this catches it mechanically.
+  def strip_duplicate_media_embeds(body)
+    # Find all expanded tweet embeds (no |compact suffix)
+    expanded_urls = body.scan(/\{\{tweet:(https?:\/\/[^\}|]+)\}\}/).flatten
+    return body if expanded_urls.empty?
+
+    # Collect media IDs belonging to expanded tweets
+    duplicate_media_ids = Set.new
+    expanded_urls.each do |url|
+      source = @bundle.content_sources.find { |s| s.source_url == url }
+      next unless source
+      source.content_media.pluck(:id).each { |id| duplicate_media_ids << id }
+    end
+    return body if duplicate_media_ids.empty?
+
+    # Strip {{media:ID}} or {{media:ID|caption}} for duplicate IDs
+    cleaned = body.gsub(/\{\{media:(#{duplicate_media_ids.to_a.join('|')})(?:\|[^}]*)?\}\}\n?/) { "" }
+    if cleaned != body
+      removed = duplicate_media_ids.count { |id| body.include?("{{media:#{id}") }
+      log_info "Stripped #{removed} duplicate media embed(s) already visible in expanded tweets"
+    end
+    cleaned
   end
 
   def attach_featured_image(post, media_id)

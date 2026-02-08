@@ -19,8 +19,12 @@ class VideoFrameExtractorTest < ActiveSupport::TestCase
       processing_status: :complete
     )
 
-    # Clean up any stale temp files from previous runs
-    Dir.glob(Rails.root.join("tmp", "video_*")).each { |f| FileUtils.rm_f(f) }
+    @frame_jpg_data = File.read(Rails.root.join("test/fixtures/files/test_image.jpg"))
+    @test_hex = SecureRandom.hex(4)
+  end
+
+  teardown do
+    Dir.glob(Rails.root.join("tmp", "video_#{@video&.id}_#{@test_hex}*")).each { |f| FileUtils.rm_f(f) }
   end
 
   test "extract validates video media type" do
@@ -42,25 +46,8 @@ class VideoFrameExtractorTest < ActiveSupport::TestCase
   end
 
   test "extract creates ContentMedia with correct attributes" do
-    # Stub HTTP download to return fake video data
-    fake_video_data = "fake video content"
-    URI.stubs(:open).yields(StringIO.new(fake_video_data))
-
-    # Stub public_url
     @video.stubs(:public_url).returns("https://cdn.example.com/video.mp4")
-
-    # Stub FFmpeg to create a fake JPEG
-    frame_jpg_data = File.read(Rails.root.join("test/fixtures/files/test_image.jpg"))
-    VideoFrameExtractor.any_instance.stubs(:system).with do |*args|
-      # Create the output file when ffmpeg is "called"
-      if args.first == "ffmpeg"
-        output_path = args.find { |a| a.to_s.end_with?("_frame.jpg") }
-        if output_path
-          File.write(output_path, frame_jpg_data)
-        end
-      end
-      true
-    end.returns(true)
+    stub_download_and_ffmpeg
 
     frame = VideoFrameExtractor.extract(@video, 10.5)
 
@@ -76,46 +63,31 @@ class VideoFrameExtractorTest < ActiveSupport::TestCase
   end
 
   test "extract cleans up temp files on success" do
-    URI.stubs(:open).yields(StringIO.new("fake video"))
     @video.stubs(:public_url).returns("https://cdn.example.com/video.mp4")
-
-    frame_jpg_data = File.read(Rails.root.join("test/fixtures/files/test_image.jpg"))
-    VideoFrameExtractor.any_instance.stubs(:system).with do |*args|
-      if args.first == "ffmpeg"
-        output_path = args.find { |a| a.to_s.end_with?("_frame.jpg") }
-        File.write(output_path, frame_jpg_data) if output_path
-      end
-      true
-    end.returns(true)
+    stub_download_and_ffmpeg
 
     VideoFrameExtractor.extract(@video, 5.0)
 
-    # Verify no temp files remain in tmp/
     tmp_files = Dir.glob(Rails.root.join("tmp", "video_#{@video.id}_*"))
     assert_empty tmp_files, "Temp files should be cleaned up"
   end
 
   test "extract cleans up temp files on failure" do
-    URI.stubs(:open).yields(StringIO.new("fake video"))
     @video.stubs(:public_url).returns("https://cdn.example.com/video.mp4")
-
-    # FFmpeg fails (doesn't create output file)
+    stub_download_only
     VideoFrameExtractor.any_instance.stubs(:system).returns(false)
 
     assert_raises(VideoFrameExtractor::ExtractionError) do
       VideoFrameExtractor.extract(@video, 5.0)
     end
 
-    # Verify temp files are cleaned up even on failure
     tmp_files = Dir.glob(Rails.root.join("tmp", "video_#{@video.id}_*"))
     assert_empty tmp_files, "Temp files should be cleaned up on failure"
   end
 
   test "extract handles FFmpeg failure" do
-    URI.stubs(:open).yields(StringIO.new("fake video"))
     @video.stubs(:public_url).returns("https://cdn.example.com/video.mp4")
-
-    # FFmpeg returns false (no output file created)
+    stub_download_only
     VideoFrameExtractor.any_instance.stubs(:system).returns(false)
 
     error = assert_raises(VideoFrameExtractor::ExtractionError) do
@@ -126,17 +98,15 @@ class VideoFrameExtractorTest < ActiveSupport::TestCase
   end
 
   test "extract uses correct FFmpeg arguments" do
-    URI.stubs(:open).yields(StringIO.new("fake video"))
     @video.stubs(:public_url).returns("https://cdn.example.com/video.mp4")
+    stub_download_only
 
     captured_args = nil
-    frame_jpg_data = File.read(Rails.root.join("test/fixtures/files/test_image.jpg"))
-
     VideoFrameExtractor.any_instance.stubs(:system).with do |*args|
       captured_args = args.dup
       if args.first == "ffmpeg"
         output_path = args.find { |a| a.to_s.end_with?("_frame.jpg") }
-        File.write(output_path, frame_jpg_data) if output_path
+        File.write(output_path, @frame_jpg_data) if output_path
       end
       true
     end.returns(true)
@@ -151,5 +121,33 @@ class VideoFrameExtractorTest < ActiveSupport::TestCase
     assert_includes captured_args, "1"
     assert_includes captured_args, "-q:v"
     assert_includes captured_args, "2"
+  end
+
+  private
+
+  # Create a real temp video file and stub download_video to return its path.
+  # Avoids fragile class-level URI.stubs(:open) that fails in parallel tests.
+  def create_temp_video_file
+    path = Rails.root.join("tmp", "video_#{@video.id}_#{@test_hex}.mp4").to_s
+    File.write(path, "fake video data")
+    path
+  end
+
+  def stub_download_and_ffmpeg
+    video_path = create_temp_video_file
+    VideoFrameExtractor.any_instance.stubs(:download_video).returns(video_path)
+
+    VideoFrameExtractor.any_instance.stubs(:system).with do |*args|
+      if args.first == "ffmpeg"
+        output_path = args.find { |a| a.to_s.end_with?("_frame.jpg") }
+        File.write(output_path, @frame_jpg_data) if output_path
+      end
+      true
+    end.returns(true)
+  end
+
+  def stub_download_only
+    video_path = create_temp_video_file
+    VideoFrameExtractor.any_instance.stubs(:download_video).returns(video_path)
   end
 end

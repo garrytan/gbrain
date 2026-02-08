@@ -154,8 +154,10 @@ class ExcerptRendererTest < ActiveSupport::TestCase
   end
 
   test "render with article_id finds rag_discovered source from bundle" do
-    # linked_article items are IDs 1 and 2, rag_discovered is ID 3
-    result = ExcerptRenderer.render("Test text", article_id: 3, bundle: @bundle)
+    # Use the dedicated rag_discovery_test_bundle which has:
+    # linked_article items at positions 1 and 2, rag_discovered at position 3
+    rag_bundle = content_bundles(:rag_discovery_test_bundle)
+    result = ExcerptRenderer.render("Test text", article_id: 3, bundle: rag_bundle)
 
     # Should find the rag_discovered PDF and show domain as attribution
     assert_includes result, "storage.courtlistener.com"
