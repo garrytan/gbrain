@@ -38,9 +38,14 @@ Rails.application.configure do
   # Store uploaded files on S3 (same as production for consistency).
   config.active_storage.service = :amazon
 
-  # Use :test delivery in development (emails logged, not sent)
-  config.action_mailer.delivery_method = :test
+  # Open emails in browser instead of sending (letter_opener gem)
+  # deliver_later runs inline so letter_opener can open the browser
+  config.action_mailer.delivery_method = :letter_opener
   config.action_mailer.raise_delivery_errors = true
+  config.action_mailer.deliver_later_queue_name = :default
+  Rails.application.config.after_initialize do
+    ActionMailer::MailDeliveryJob.queue_adapter = :async
+  end
 
   # Make template changes take effect immediately.
   config.action_mailer.perform_caching = false

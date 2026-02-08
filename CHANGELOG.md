@@ -7,7 +7,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [0.15.0.13] - 2026-02-08
 
 ### Added
-- **Email delivery via Resend SMTP** - Configured ActionMailer with Resend (`smtp.resend.com:465`, SSL) so password resets actually send. From address: `hello@garryslist.com`. Development uses `:test` delivery.
 - **Branded error pages** - Restyled 400/404/422/500 static HTML pages with Golden Gate Bridge palette, Fraunces + Source Sans 3 fonts, dark mode, and "Back to Garry's List" link.
 - **Bear favicon** - Replaced placeholder red circle with the Garry's List bear logo at 512x512.
 - **`ERROR_PAGES=1` dev flag** - Preview production error pages in development mode.

@@ -243,13 +243,11 @@ Replaces binary worthiness with channel assignment:
 - `{{card:URL}}` → link preview card with og:image
 - Plain Twitter URLs auto-converted to embeds
 
-### Email (Resend SMTP)
-Transactional email via Resend's SMTP endpoint. No gem — just ActionMailer SMTP config.
+### Flash Messages
+All flash messages use the navbar speech bubble (`_navbar.html.erb` lines 26-41). It's a bridge-colored bubble that drops down from the bear logo with a dismiss button. **Do NOT suppress this with `content_for :suppress_flash`** — let the navbar handle it consistently everywhere.
 
-- **Production:** `smtp.resend.com:465` (SSL), credentials at `resend.api_key` in production credentials
-- **Development:** `:test` delivery method (emails logged, not sent)
-- **From:** `Garry's List <hello@garryslist.com>`
-- **Mailers:** `PasswordsMailer#reset` (password reset)
+### Email (Development)
+`letter_opener` gem opens emails in browser during development. Mailer jobs run inline via `:async` adapter so `deliver_later` works with letter_opener.
 
 ### Error Pages
 Branded static HTML in `public/` (400, 404, 422, 500). Uses Fraunces + Source Sans 3 fonts, Golden Gate Bridge palette, dark mode support.
