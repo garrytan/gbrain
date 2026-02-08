@@ -228,9 +228,9 @@ class PostGenerationEvalRunner
     builder = PostPromptBuilder.new(bundle)
     prompt = builder.build
 
-    # Get linked articles for skip_if_no_articles logic
+    # Get linked articles for skip_if_no_articles logic (includes rag_discovered)
     linked_articles = bundle.content_bundle_items
-      .where(role: :linked_article)
+      .where(role: PostPromptBuilder::ARTICLE_ROLES)
       .includes(:content_source)
       .map(&:content_source)
       .compact

@@ -170,11 +170,11 @@ module PostGenerationCore
       log_info "Trimmed #{items_to_delete.length} rag_discovered items (kept #{max_items})"
     end
 
-    # Summarize long article sources (no-op for already-summarized or tweets)
+    # Summarize long sources (articles, YouTube transcripts, PDFs — not tweets)
     rag_items = @bundle.content_bundle_items.where(role: :rag_discovered).includes(:content_source)
     rag_items.each do |item|
       source = item.content_source
-      source.summarize_if_needed! if source.source_type == "article"
+      source.summarize_if_needed! unless source.source_type == "tweet"
     rescue => e
       log_warn "Failed to summarize rag_discovered source #{source.id}: #{e.message}"
     end

@@ -4,6 +4,18 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.15.0.3] - 2026-02-07
+
+### Added
+- **RAG discovery for post generation** - Phase 1 research searches now capture discovered ContentSource IDs, materialize them as `rag_discovered` ContentBundleItems between Phase 1 and Phase 2, enabling Phase 2 to embed them with `{{tweet:URL}}`, `{{card:URL}}`, or `{{media:ID}}`
+  - Frequency-based ranking: sources found by multiple queries rank higher
+  - Merge+trim on reingest: keeps existing items, adds new, caps at 5 per bundle
+  - Works for all source types: tweets, articles, YouTube videos, PDFs, blog posts
+  - Summarizer runs on all discovered sources (not just articles) for long content
+  - Budget priority: rag_discovered items appear after linked_articles (trimmed first)
+  - Integration test with stubbed RAG search verifying end-to-end materialization
+  - Eval runner updated to include rag_discovered in article quality checks
+
 ## [0.15.0.2] - 2026-02-06
 
 ### Changed

@@ -372,4 +372,118 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
     article_entry = parsed.find { |a| a["title"] == "Empty Article" }
     assert_nil article_entry
   end
+
+  # ─────────────────────────────────────────────────────────
+  # RAG discovery: rag_discovered items in prompt output
+  # ─────────────────────────────────────────────────────────
+
+  test "rag_discovered tweets appear in format_available_tweets" do
+    rag_tweet = ContentSource.create!(
+      source_url: "https://x.com/someone/status/#{SecureRandom.hex(8)}",
+      source_type: :tweet,
+      raw_content: "A related tweet discovered via RAG search",
+      metadata: { "author_username" => "someone", "tweet_id" => SecureRandom.hex(8) }
+    )
+    @bundle.content_bundle_items.create!(
+      content_source: rag_tweet,
+      role: :rag_discovered,
+      position: 5
+    )
+
+    result = @builder.format_available_tweets
+    parsed = JSON.parse(result)
+
+    rag_entry = parsed.find { |t| t["username"] == "someone" }
+    assert_not_nil rag_entry, "rag_discovered tweet should appear in available tweets"
+    assert_includes rag_entry["text"], "discovered via RAG"
+  end
+
+  test "rag_discovered articles appear in format_linked_articles_json" do
+    rag_article = ContentSource.create!(
+      source_url: "https://example.com/rag-prompt-test-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      title: "RAG Discovered Article",
+      raw_content: "Article content found through vector search"
+    )
+    @bundle.content_bundle_items.create!(
+      content_source: rag_article,
+      role: :rag_discovered,
+      position: 5
+    )
+
+    @builder.instance_variable_set(:@excluded_raw_content_ids, Set.new)
+    result = @builder.send(:format_linked_articles_json)
+    parsed = JSON.parse(result)
+
+    rag_entry = parsed.find { |a| a["title"] == "RAG Discovered Article" }
+    assert_not_nil rag_entry, "rag_discovered article should appear in linked articles"
+    assert_includes rag_entry["content"], "vector search"
+  end
+
+  test "rag_discovered articles appear after linked_articles for budget priority" do
+    linked = ContentSource.create!(
+      source_url: "https://example.com/linked-priority-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      title: "Linked First",
+      raw_content: "Directly linked article"
+    )
+    rag = ContentSource.create!(
+      source_url: "https://example.com/rag-priority-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      title: "RAG Second",
+      raw_content: "Discovered via RAG"
+    )
+    @bundle.content_bundle_items.create!(content_source: linked, role: :linked_article, position: 1)
+    @bundle.content_bundle_items.create!(content_source: rag, role: :rag_discovered, position: 2)
+
+    @builder.instance_variable_set(:@excluded_raw_content_ids, Set.new)
+    result = @builder.send(:format_linked_articles_json)
+    parsed = JSON.parse(result)
+
+    titles = parsed.map { |a| a["title"] }
+    linked_idx = titles.index("Linked First")
+    rag_idx = titles.index("RAG Second")
+    assert linked_idx < rag_idx, "linked_article should come before rag_discovered for budget priority"
+  end
+
+  test "rag_discovered youtube_video appears in format_linked_articles_json" do
+    youtube = ContentSource.create!(
+      source_url: "https://www.youtube.com/watch?v=rag_yt_#{SecureRandom.hex(4)}",
+      source_type: :youtube_video,
+      title: "Housing Policy Discussion",
+      raw_content: "Transcript: we need to build more housing in the Bay Area",
+      metadata: { "video_id" => "rag_yt_test" }
+    )
+    @bundle.content_bundle_items.create!(
+      content_source: youtube,
+      role: :rag_discovered,
+      position: 5
+    )
+
+    @builder.instance_variable_set(:@excluded_raw_content_ids, Set.new)
+    result = @builder.send(:format_linked_articles_json)
+    parsed = JSON.parse(result)
+
+    yt_entry = parsed.find { |a| a["title"] == "Housing Policy Discussion" }
+    assert_not_nil yt_entry, "rag_discovered YouTube source should appear in linked articles"
+    assert_includes yt_entry["content"], "build more housing"
+  end
+
+  test "rag_discovered articles appear in format_available_links" do
+    rag_article = ContentSource.create!(
+      source_url: "https://sfchronicle.com/rag-link-test-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      title: "Chronicle RAG Article",
+      raw_content: "Some content"
+    )
+    @bundle.content_bundle_items.create!(
+      content_source: rag_article,
+      role: :rag_discovered,
+      position: 5
+    )
+
+    result = @builder.format_available_links
+    assert_includes result, "sfchronicle.com"
+    assert_includes result, "Chronicle RAG Article"
+  end
 end

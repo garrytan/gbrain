@@ -247,4 +247,81 @@ class RagDiscoveryMaterializationTest < ActiveSupport::TestCase
     assert items.first.position > 0
     assert items.last.position > items.first.position
   end
+
+  # ─────────────────────────────────────────────────────────
+  # Source type coverage (tweets, PDFs, mixed)
+  # ─────────────────────────────────────────────────────────
+
+  test "materializes tweet sources" do
+    tweet = ContentSource.create!(
+      source_url: "https://x.com/someone/status/#{SecureRandom.hex(8)}",
+      source_type: :tweet,
+      raw_content: "An important policy tweet from the past",
+      metadata: { "author_username" => "someone", "tweet_id" => SecureRandom.hex(8) }
+    )
+
+    assert_difference "ContentBundleItem.count", 1 do
+      @harness.send(:materialize_rag_discoveries, [tweet.id])
+    end
+
+    item = @bundle.content_bundle_items.where(role: :rag_discovered).first
+    assert_equal tweet.id, item.content_source_id
+    assert_equal "tweet", item.content_source.source_type
+  end
+
+  test "materializes pdf_document sources" do
+    pdf = ContentSource.create!(
+      source_url: "https://example.com/report.pdf",
+      source_type: :pdf_document,
+      title: "Policy Report PDF",
+      raw_content: "Extracted PDF text about housing policy"
+    )
+
+    assert_difference "ContentBundleItem.count", 1 do
+      @harness.send(:materialize_rag_discoveries, [pdf.id])
+    end
+
+    item = @bundle.content_bundle_items.where(role: :rag_discovered).first
+    assert_equal "pdf_document", item.content_source.source_type
+  end
+
+  test "materializes youtube_video sources" do
+    youtube = ContentSource.create!(
+      source_url: "https://www.youtube.com/watch?v=abc123",
+      source_type: :youtube_video,
+      title: "Policy Discussion Video",
+      raw_content: "Transcript of the video discussion about housing",
+      metadata: { "video_id" => "abc123" }
+    )
+
+    assert_difference "ContentBundleItem.count", 1 do
+      @harness.send(:materialize_rag_discoveries, [youtube.id])
+    end
+
+    item = @bundle.content_bundle_items.where(role: :rag_discovered).first
+    assert_equal "youtube_video", item.content_source.source_type
+  end
+
+  test "materializes mixed source types together" do
+    tweet = ContentSource.create!(
+      source_url: "https://x.com/someone/status/#{SecureRandom.hex(8)}",
+      source_type: :tweet,
+      raw_content: "Related tweet found via RAG",
+      metadata: { "author_username" => "someone", "tweet_id" => SecureRandom.hex(8) }
+    )
+    pdf = ContentSource.create!(
+      source_url: "https://example.com/study.pdf",
+      source_type: :pdf_document,
+      title: "Research Study",
+      raw_content: "Study findings"
+    )
+
+    assert_difference "ContentBundleItem.count", 3 do
+      @harness.send(:materialize_rag_discoveries, [tweet.id, @article_1.id, pdf.id])
+    end
+
+    items = @bundle.content_bundle_items.where(role: :rag_discovered)
+    types = items.map { |i| i.content_source.source_type }.sort
+    assert_equal %w[article pdf_document tweet], types
+  end
 end
