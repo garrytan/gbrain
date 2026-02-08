@@ -203,6 +203,7 @@ module PostGenerationCore
       "prior_takes" => research[:prior_takes],
       "related_context" => research[:related_context],
       "key_facts" => research[:key_facts],
+      "discovered_source_ids" => research[:discovered_source_ids],
       "tool_log" => research[:tool_log],
       "research_prompt" => research[:research_prompt],
       "research_response" => research[:research_response]

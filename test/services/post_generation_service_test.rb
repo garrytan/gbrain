@@ -501,6 +501,11 @@ class PostGenerationServiceTest < ActiveSupport::TestCase
     # Verify the Phase 2 prompt includes the discovered article
     assert_includes post.generation_prompt, "SF Housing Crisis Report",
       "Phase 2 prompt should include rag_discovered article"
+
+    # Verify discovered_source_ids saved in research_context
+    assert_not_nil post.research_context["discovered_source_ids"],
+      "research_context should include discovered_source_ids"
+    assert_includes post.research_context["discovered_source_ids"], discoverable_article.id
   end
 
   # ─────────────────────────────────────────────────────────
