@@ -139,6 +139,10 @@ module PostGenerationCore
       false
     end
 
+    # Always invalidate formatted_context cache when rag discoveries exist —
+    # even if no NEW items are created (retry scenario), formatting rules may have changed
+    @bundle.update!(context_generated_at: nil)
+
     return if candidates.empty?
 
     # Create new rag_discovered items
@@ -181,9 +185,6 @@ module PostGenerationCore
     rescue => e
       log_warn "Failed to summarize rag_discovered source #{source.id}: #{e.message}"
     end
-
-    # Invalidate bundle's formatted_context cache
-    @bundle.update!(context_generated_at: nil)
 
     log_info "Materialized #{created_count} rag_discovered items (#{rag_items.count} total)"
   end

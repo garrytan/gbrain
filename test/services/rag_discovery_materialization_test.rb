@@ -235,6 +235,23 @@ class RagDiscoveryMaterializationTest < ActiveSupport::TestCase
     assert_nil @bundle.context_generated_at
   end
 
+  test "invalidates cache on retry when all discoveries already exist" do
+    # Simulate first run: items already materialized
+    ContentBundleItem.create!(content_bundle: @bundle, content_source: @article_1, role: :rag_discovered, position: 10)
+    ContentBundleItem.create!(content_bundle: @bundle, content_source: @article_2, role: :rag_discovered, position: 11)
+
+    # Stale cache from first run (e.g., generated with old formatting rules)
+    @bundle.update!(context_generated_at: 30.minutes.ago, formatted_context: "stale cached content")
+
+    # Retry: same discoveries, no new items — but cache must still be invalidated
+    assert_no_difference "ContentBundleItem.count" do
+      @harness.send(:materialize_rag_discoveries, [@article_1.id, @article_2.id])
+    end
+
+    @bundle.reload
+    assert_nil @bundle.context_generated_at, "Cache should be invalidated even when no new items are created"
+  end
+
   # ─────────────────────────────────────────────────────────
   # Position assignment
   # ─────────────────────────────────────────────────────────

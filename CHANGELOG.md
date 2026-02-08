@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.15.0.8] - 2026-02-07
+
+### Fixed
+- **Stale formatted_context cache on retry** - `materialize_rag_discoveries` now invalidates the bundle's `formatted_context` cache even when all discoveries already exist (retry scenario). Previously the cache invalidation was after the early return, so retries used stale cached content with old formatting rules, causing TokenBudgetExceededError.
+
 ## [0.15.0.7] - 2026-02-07
 
 ### Fixed
