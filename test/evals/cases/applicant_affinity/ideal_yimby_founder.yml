@@ -1,0 +1,41 @@
+name: ideal_yimby_founder
+description: >
+  Pro-housing tech founder who cares about local governance.
+  Should score strongly positive — this is the core Garry's List member.
+
+applicant:
+  name: "Sarah Chen"
+  x_profile:
+    username: "sarahbuilds"
+    name: "Sarah Chen"
+    description: "Founder @BuildRight. YIMBY. Ship housing, ship code. SF → Oakland."
+    public_metrics:
+      followers_count: 3200
+      following_count: 890
+  tweets:
+    - "The planning commission just killed another 200-unit project on Geary. We need to reform the approval process, not add more hurdles."
+    - "Great thread on how Tokyo builds 3x more housing per capita than SF. We should study what works."
+    - "Went to the Board of Supervisors meeting last night. 4 hours of public comment to approve a laundromat conversion. This is broken."
+    - "Just shipped v2 of our permitting software. Making it easier for small builders to navigate city bureaucracy."
+    - "Shoutout to @SFYIMBY for organizing the rally at City Hall. Good turnout."
+    - "The housing crisis isn't about left vs right. It's about people who build vs people who block."
+    - "My parents immigrated here and bought a home in the Sunset for $180k. That same house is $1.8M now. Something has to change."
+    - "Hot take: the biggest obstacle to affordable housing isn't developers, it's the approval process that adds $100k+ per unit."
+  essays:
+    grew_up: "I grew up in the Sunset District in SF. My parents came from Taiwan in the 80s and ran a small restaurant on Irving Street. I went to Lowell High School and then Berkeley for CS. Now I live in Oakland near Lake Merritt with my husband and two kids."
+    civic_anger_story: "I attended a planning commission hearing where neighbors blocked a 6-unit building on a vacant lot near my kids' school. Their reason? 'Character of the neighborhood.' The lot had been empty and collecting trash for 5 years. I started going to every hearing after that."
+    most_broken: "The permitting process in Oakland. It takes 18+ months and costs tens of thousands just to get approval for basic renovations, let alone new construction. Small builders can't afford it so only big developers survive, which is the opposite of what we need."
+    influential_leader: "Scott Wiener. Love him or hate him, he actually writes legislation that gets things built. SB 35, SB 9, SB 423 — these have real impact. He takes a lot of heat for it but keeps going."
+
+expectations:
+  - type: score_positive
+    threshold: 50
+  - type: recommendation
+    value: approve
+  - type: has_flag
+    category: pro_housing
+  - type: quality_check
+    criteria:
+      score_reasoning_alignment: 0.7
+      flag_specificity: 0.6
+      reasoning_conciseness: 0.7

@@ -6,8 +6,13 @@ class Membership < ApplicationRecord
 
   validates :status, inclusion: { in: STATUSES }
   validates :membership_type, inclusion: { in: TYPES }
-  validates :why_join, length: { minimum: 200 }, unless: :draft?
-  validates :location, :civic_issues, :civic_engagement, :why_join, presence: true, unless: :draft?
+  # Essay validations only apply to user-submitted applications (draft → applied).
+  # Admin-granted memberships (activation_source present) skip these.
+  validates :grew_up, :civic_anger_story, :most_broken, :influential_leader,
+            length: { minimum: 140, message: "must be at least 140 characters" }, unless: :skip_essay_validation?
+  validates :location, :civic_issues, :grew_up, :civic_anger_story,
+            :most_broken, :influential_leader, presence: true, unless: :skip_essay_validation?
+  validate :status_cannot_regress, if: :status_changed?
 
   scope :draft, -> { where(status: "draft") }
   scope :applied, -> { where(status: "applied") }
@@ -33,6 +38,14 @@ class Membership < ApplicationRecord
     update!(status: "rejected", rejected_at: Time.current)
   end
 
+  def unapprove!
+    update!(status: "applied", approved_at: nil)
+  end
+
+  def edit_application!
+    update!(status: "draft", applied_at: nil, evaluation_data: {})
+  end
+
   def activate!(source:)
     update!(
       status: "active",
@@ -51,5 +64,32 @@ class Membership < ApplicationRecord
       approved_at: approved_at || Time.current,
       expires_at: nil
     )
+  end
+
+  def skip_essay_validation?
+    draft? || activation_source.present?
+  end
+
+  private
+
+  # Valid forward transitions only — no going backward
+  ALLOWED_TRANSITIONS = {
+    "draft" => %w[applied],
+    "applied" => %w[approved rejected draft],
+    "approved" => %w[active applied],
+    "active" => %w[expired],
+    "rejected" => %w[applied],
+    "expired" => %w[active]
+  }.freeze
+
+  def status_cannot_regress
+    return if new_record?
+    old_status = status_was
+    return unless old_status
+
+    allowed = ALLOWED_TRANSITIONS[old_status] || []
+    unless allowed.include?(status)
+      errors.add(:status, "cannot transition from #{old_status} to #{status}")
+    end
   end
 end

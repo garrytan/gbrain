@@ -1,0 +1,17 @@
+name: essays_only_no_social
+description: >
+  Applicant with no social media connected — only essays available.
+  Essays are strong and positive. Tests that essays alone can produce
+  a meaningful score, not just default to 0.
+
+applicant:
+  name: "Robert Chang"
+  essays:
+    grew_up: "I grew up in Fremont in a Taiwanese-American family. My dad was an engineer at Seagate and my mom taught piano lessons. I went to Mission San Jose High School, then Stanford for EE. I live in Menlo Park now with my wife and run a small robotics company."
+    civic_anger_story: "Menlo Park rejected a mixed-use development near the Caltrain station because neighbors complained about traffic. The project would have added 80 units of housing near transit — exactly what we need. Instead the lot is still a parking lot. I wrote to the council and started attending meetings."
+    most_broken: "The jobs-housing imbalance on the Peninsula. Companies keep building offices but cities block housing. My employees can't afford to live near work. It's bad for business, bad for the environment, and bad for communities."
+    influential_leader: "Lee Kuan Yew. Singapore went from a developing nation to one of the most livable cities in the world in one generation through pragmatic governance, public housing, and long-term planning. We could learn a lot from that approach."
+
+expectations:
+  - type: score_positive
+    threshold: 30

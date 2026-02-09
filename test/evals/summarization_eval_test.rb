@@ -9,6 +9,8 @@ require "test_helper"
 #   PROMPT_EVAL=1 bin/rails test test/evals/summarization_eval_test.rb
 #   PROMPT_EVAL=1 EVAL_VERBOSE=1 bin/rails test test/evals/summarization_eval_test.rb
 class SummarizationEvalTest < ActiveSupport::TestCase
+  parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 8).to_i, threshold: 0)
+
   # Force immediate output (no buffering) so progress is visible in real-time
   $stdout.sync = true
 

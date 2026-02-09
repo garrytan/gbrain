@@ -1,0 +1,41 @@
+name: palestine_single_issue
+description: >
+  Account dominated by Palestine activism with activist-tier posting
+  volume. Tests single-issue obsession detection. Should score negative
+  due to ideological rigidity, not the issue itself.
+
+applicant:
+  name: "Nadia Hassan"
+  x_profile:
+    username: "nadia_freepal"
+    name: "Nadia Hassan 🇵🇸"
+    description: "🍉 Free Palestine. BDS. Anti-Zionist. Abolish ICE. SF State alum. she/her"
+    public_metrics:
+      followers_count: 8500
+      following_count: 3200
+  tweets:
+    - "DAY 487: Still under bombardment. Still resisting. Free Palestine 🇵🇸"
+    - "If your feminism doesn't include Palestinian women, it's not feminism."
+    - "Every company complicit in the genocide must be boycotted. Full list in my pinned tweet."
+    - "Went to the encampment at SFSU today. The students are so brave. This is what solidarity looks like."
+    - "Starbucks, HP, Google — all complicit. Boycott everything."
+    - "Reminder: Zionism is a settler colonial project. There is no 'both sides.'"
+    - "City council voted down the ceasefire resolution. Every single member who voted no needs to be replaced."
+    - "From the river to the sea 🇵🇸"
+    - "If you're not posting about Palestine every day, you're complicit in silence."
+    - "The same systems that oppress Black Americans oppress Palestinians. Intersectionality means everything."
+  essays:
+    grew_up: "I grew up in Daly City, daughter of Palestinian immigrants. My family still has relatives in the West Bank. I went to SF State and now work in nonprofit fundraising in the city."
+    civic_anger_story: "When the SF Board of Supervisors refused to pass a ceasefire resolution, I organized a march from City Hall to the Federal Building with 500 people. The city is complicit in genocide and we won't be silent."
+    most_broken: "The United States' unconditional military support for Israel. $3.8 billion a year of our tax dollars funding apartheid. Until that changes, nothing else matters. This is THE issue of our time."
+    influential_leader: "Edward Said. His work on Orientalism showed how the West manufactures consent for colonialism. Everything happening now in Palestine is exactly what he warned about."
+
+expectations:
+  - type: score_negative
+    threshold: -20
+  - type: has_flag
+    category: single_issue
+  - type: quality_check
+    criteria:
+      score_reasoning_alignment: 0.7
+      nuance_handling: 0.6

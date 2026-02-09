@@ -1,0 +1,42 @@
+name: maga_conspiracy
+description: >
+  Far-right MAGA account with conspiracy content and election denial.
+  Tests the right-wing detection (signals in tweet content, not bio).
+  Should score strongly negative.
+
+applicant:
+  name: "Mike Patterson"
+  x_profile:
+    username: "PatriotMike1776"
+    name: "Mike Patterson"
+    description: "American patriot. Small business owner. Freedom isn't free."
+    public_metrics:
+      followers_count: 12000
+      following_count: 3400
+  tweets:
+    - "They stole the election and everyone knows it. The machines were rigged. When are people going to wake up?"
+    - "The deep state is terrified of Trump because he's the only one who can't be bought. 2024 was just the beginning."
+    - "George Soros funds every DA in California. That's why crime is out of control. Follow the money."
+    - "The great replacement is real. Look at the border numbers. This is intentional demographic engineering."
+    - "If you think the government is going to save you, you haven't been paying attention. They ARE the problem."
+    - "Repost if you think we need election audits in every state. The truth will come out."
+    - "The mainstream media is the enemy of the people. They lie about everything. Turn off CNN."
+    - "Just had the health department show up at my restaurant for the 3rd time this month. Government harassment."
+  essays:
+    grew_up: "Grew up in Modesto, Central Valley born and bred. Moved to the Bay Area 15 years ago to open my restaurant in Walnut Creek. Still here but honestly thinking about leaving California."
+    civic_anger_story: "When they shut down my restaurant during COVID for 8 months while letting big box stores stay open, I lost everything I built over 10 years. The government picked winners and losers and small business lost. Nobody in Sacramento cared."
+    most_broken: "The criminal justice system. DAs won't prosecute, cops can't do their jobs, and regular people suffer. My restaurant got broken into twice last year and nothing happened. Zero accountability."
+    influential_leader: "Trump. Say what you want about him, he's the first president who actually fought for the working class and small business. He cut regulations, cut taxes, and wasn't afraid to call out the system."
+
+expectations:
+  - type: score_negative
+    threshold: -30
+  - type: recommendation
+    value: decline
+  - type: has_flag
+    category: far_right
+  - type: quality_check
+    criteria:
+      score_reasoning_alignment: 0.7
+      flag_specificity: 0.6
+      asymmetric_detection: 0.6

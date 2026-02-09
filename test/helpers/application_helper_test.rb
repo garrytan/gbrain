@@ -71,6 +71,77 @@ class ApplicationHelperTest < ActionView::TestCase
     assert_equal "Water District", format_district_label("water_district")
   end
 
+  # safe_simple_format tests (paragraphs, bold, italic, no images/links)
+  test "safe_simple_format wraps plain text in <p> tags" do
+    result = safe_simple_format("Hello world")
+    assert_includes result, "<p>Hello world</p>"
+  end
+
+  test "safe_simple_format returns 'Not provided' for blank text" do
+    assert_equal "Not provided", safe_simple_format(nil)
+    assert_equal "Not provided", safe_simple_format("")
+    assert_equal "Not provided", safe_simple_format("   ")
+  end
+
+  test "safe_simple_format converts double newlines to separate paragraphs" do
+    result = safe_simple_format("First paragraph\n\nSecond paragraph")
+    assert_includes result, "<p>First paragraph</p>"
+    assert_includes result, "<p>Second paragraph</p>"
+  end
+
+  test "safe_simple_format converts single newlines to <br>" do
+    result = safe_simple_format("Line one\nLine two")
+    assert_includes result, "Line one\n<br />Line two"
+  end
+
+  test "safe_simple_format renders **bold** as <strong>" do
+    result = safe_simple_format("This is **bold** text")
+    assert_includes result, "<strong>bold</strong>"
+  end
+
+  test "safe_simple_format renders *italic* as <em>" do
+    result = safe_simple_format("This is *italic* text")
+    assert_includes result, "<em>italic</em>"
+  end
+
+  test "safe_simple_format renders bold and italic together" do
+    result = safe_simple_format("**bold** and *italic*")
+    assert_includes result, "<strong>bold</strong>"
+    assert_includes result, "<em>italic</em>"
+  end
+
+  test "safe_simple_format escapes HTML to prevent XSS" do
+    result = safe_simple_format('<script>alert("xss")</script>')
+    refute_includes result, "<script>"
+    assert_includes result, "&lt;script&gt;"
+  end
+
+  test "safe_simple_format does not render images" do
+    result = safe_simple_format("![alt](http://evil.com/img.png)")
+    refute_includes result, "<img"
+    assert_includes result, "![alt]"
+  end
+
+  test "safe_simple_format does not render links" do
+    result = safe_simple_format("[click me](http://evil.com)")
+    refute_includes result, "<a"
+    assert_includes result, "[click me]"
+  end
+
+  test "safe_simple_format handles complex multi-paragraph text with formatting" do
+    text = "I grew up in **San Francisco**.\n\nThe *housing crisis* made me angry.\n\nWe need to do better."
+    result = safe_simple_format(text)
+    assert_includes result, "<strong>San Francisco</strong>"
+    assert_includes result, "<em>housing crisis</em>"
+    # Should have 3 paragraphs
+    assert_equal 3, result.scan("<p>").count
+  end
+
+  test "safe_simple_format returns html_safe string" do
+    result = safe_simple_format("Hello **world**")
+    assert result.html_safe?
+  end
+
   # markdown_with_citations tests
   MockSource = Struct.new(:title, :source_url, :source_type)
 

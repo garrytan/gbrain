@@ -354,6 +354,41 @@ class PagesControllerTest < ActionDispatch::IntegrationTest
     assert right_count < 25, "Right column should still be trimmed (got #{right_count})"
   end
 
+  # ─────────────────────────────────────────────────────────
+  # capture_email Tests
+  # ─────────────────────────────────────────────────────────
+
+  test "capture_email with existing user redirects to login" do
+    user = users(:regular_user)
+    post capture_email_path, params: { email: user.email_address }
+    assert_redirected_to new_session_path
+    assert_match(/already have an account/, flash[:notice])
+  end
+
+  test "capture_email with new email redirects to apply" do
+    post capture_email_path, params: { email: "newuser@example.com" }
+    assert_redirected_to apply_path
+  end
+
+  test "capture_email with blank email redirects with alert" do
+    post capture_email_path, params: { email: "" }
+    assert_redirected_to root_path
+    assert_match(/valid email/, flash[:alert])
+  end
+
+  test "capture_email with invalid email format redirects with alert" do
+    post capture_email_path, params: { email: "not-an-email" }
+    assert_redirected_to root_path
+    assert_match(/valid email/, flash[:alert])
+  end
+
+  test "capture_email is case insensitive" do
+    user = users(:regular_user)
+    post capture_email_path, params: { email: user.email_address.upcase }
+    assert_redirected_to new_session_path
+    assert_match(/already have an account/, flash[:notice])
+  end
+
   private
 
   def sign_in_as(user)

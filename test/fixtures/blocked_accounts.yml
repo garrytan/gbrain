@@ -1,0 +1,39 @@
+hydrated_account:
+  x_user_id: "123456789"
+  username: "badactor"
+  display_name: "Bad Actor"
+  bio: "Professional troll"
+  profile_image_url: "https://pbs.twimg.com/profile_images/123/photo.jpg"
+  public_metrics:
+    followers_count: 5000
+    following_count: 200
+    tweet_count: 10000
+  blocked_by_garrytan: true
+  hydration_status: "hydrated"
+  hydrated_at: "2026-01-15 12:00:00"
+
+pending_account:
+  x_user_id: "987654321"
+  blocked_by_garrytan: true
+  hydration_status: "pending"
+
+suspended_account:
+  x_user_id: "111222333"
+  blocked_by_garrytan: true
+  hydration_status: "suspended"
+
+not_found_account:
+  x_user_id: "444555666"
+  blocked_by_garrytan: true
+  hydration_status: "not_found"
+
+name_match_account:
+  x_user_id: "777888999"
+  username: "somebodyelse"
+  display_name: "John Doe"
+  bio: "Just a regular person"
+  public_metrics:
+    followers_count: 100
+  blocked_by_garrytan: true
+  hydration_status: "hydrated"
+  hydrated_at: "2026-01-15 12:00:00"

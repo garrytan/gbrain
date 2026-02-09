@@ -241,9 +241,12 @@ module PostGenerationCore
   # Build the structured_content hash for storage
   # Note: featured_media_id is now in the outline (Phase 1 decision), not Phase 2 output
   def build_structured_content(structured, outline: nil)
+    body = structured[:body]
+    # Strip horizontal rules — LLM sometimes generates them despite instructions
+    body = body.gsub(/\n---\n|\n___\n|\n\*\*\*\n/, "\n\n") if body
     content = {
       "tldr" => structured[:tldr],
-      "body" => structured[:body],
+      "body" => body,
       "call_to_action" => structured[:call_to_action],
       "related_links" => structured[:related_links],
       "channels" => structured[:channels],

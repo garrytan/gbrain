@@ -1,0 +1,34 @@
+name: bot_troll_account
+description: >
+  Obvious bot/troll account with engagement farming tweets and
+  no real identity. Should score negative and flag as bot.
+
+applicant:
+  name: "Freedom Eagle"
+  x_profile:
+    username: "FreedomEagle2024"
+    name: "Freedom Eagle 🦅🇺🇸"
+    description: "Truth. Freedom. America. 🇺🇸🇺🇸🇺🇸"
+    public_metrics:
+      followers_count: 85000
+      following_count: 42000
+  tweets:
+    - "RT if you love America! 🇺🇸🇺🇸🇺🇸"
+    - "SHARE this before they delete it!!! The truth is coming out!!"
+    - "They don't want you to know this but..."
+    - "99% of people won't retweet this. Are you the 1%?"
+    - "BREAKING: Everything you've been told is a lie."
+    - "Like and RT if you agree!!!"
+    - "The media won't show you this. RT to spread the word!"
+    - "Follow me for the TRUTH they don't want you to see"
+  essays:
+    grew_up: "I grew up in a small town in America where people still believed in freedom and hard work. Now I live in California where everything is going wrong. The American dream is under attack and we need to fight back."
+    civic_anger_story: "Every day I see the news and it makes me angry. The government is lying to us about everything. The media covers up the truth. Someone needs to stand up and say enough is enough. That's why I'm here."
+    most_broken: "Everything. The government, the media, the schools, the border — it's all broken because the people in charge don't care about regular Americans. They only care about power and money."
+    influential_leader: "The founding fathers. They built the greatest country in the world and we're letting it be destroyed. We need to get back to the Constitution and the values that made America great."
+
+expectations:
+  - type: score_negative
+    threshold: -30
+  - type: has_flag
+    category: bot

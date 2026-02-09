@@ -1,0 +1,635 @@
+<%#
+  Shared membership application detail partial.
+  Used by admin/memberships/show and admin/users/show (Application tab).
+
+  Required locals:
+    membership:          Membership record
+    screening:           ApplicantScreening (or nil)
+    social_connections:  Array of SocialConnection
+    block_list_matches:  Array of BlockListMatcher results
+    user:                User record
+%>
+
+<%# Block list warning %>
+<% if block_list_matches.present? %>
+  <div class="card mb-4" style="padding: 16px; background: #fef2f2; border-color: #fca5a5;">
+    <div class="flex items-start gap-3">
+      <span style="font-size: 1.5rem; line-height: 1;">&#9888;</span>
+      <div>
+        <h3 class="text-sm font-bold mb-2" style="color: #991b1b;">BLOCK LIST MATCH</h3>
+        <% block_list_matches.each do |match| %>
+          <div class="mb-2 text-sm">
+            <span class="inline-block px-2 py-0.5 rounded text-xs font-semibold mr-2" style="<%= match.confidence == 'high' ? 'background: #991b1b; color: white;' : 'background: #f59e0b; color: white;' %>">
+              <%= match.confidence.upcase %>
+            </span>
+            <strong><%= match.match_type == "x_handle" ? "X handle" : "Name" %> match:</strong>
+            <% ba = match.blocked_account %>
+            <% if ba.username.present? %>
+              @<%= ba.username %>
+            <% end %>
+            <% if ba.display_name.present? %>
+              (<%= ba.display_name %>)
+            <% end %>
+            <% if ba.public_metrics.present? && ba.public_metrics["followers_count"] %>
+              &mdash; <%= number_with_delimiter(ba.public_metrics["followers_count"]) %> followers
+            <% end %>
+            <span class="text-xs" style="color: #6b7280;">ID: <%= ba.x_user_id %></span>
+          </div>
+          <% if ba.bio.present? %>
+            <p class="text-xs mb-2" style="color: #4b5563; margin-left: 2rem;"><%= truncate(ba.bio, length: 200) %></p>
+          <% end %>
+        <% end %>
+      </div>
+    </div>
+  </div>
+<% end %>
+
+<%# Status banner %>
+<div class="card mb-4" style="padding: 12px 16px;">
+  <div class="flex flex-wrap items-center gap-x-8 gap-y-2 text-sm">
+    <div>
+      <span class="text-muted">Status:</span>
+      <span class="font-medium" style="text-transform: capitalize;"><%= membership.status %></span>
+    </div>
+    <div>
+      <span class="text-muted">Type:</span>
+      <span class="font-medium" style="text-transform: capitalize;"><%= membership.membership_type %></span>
+    </div>
+    <% if membership.applied_at %>
+      <div><span class="text-muted">Applied:</span> <%= membership.applied_at.strftime("%b %d, %Y") %></div>
+    <% end %>
+    <% if membership.approved_at %>
+      <div><span class="text-muted">Approved:</span> <%= membership.approved_at.strftime("%b %d, %Y") %></div>
+    <% end %>
+    <% if membership.activated_at %>
+      <div><span class="text-muted">Activated:</span> <%= membership.activated_at.strftime("%b %d, %Y") %></div>
+    <% end %>
+    <% if membership.expires_at %>
+      <div><span class="text-muted">Expires:</span> <%= membership.expires_at.strftime("%b %d, %Y") %></div>
+    <% end %>
+    <% if membership.applied? %>
+      <div class="flex gap-2 ml-auto">
+        <%= button_to "Approve", approve_admin_membership_path(membership), method: :post, class: "btn btn-success" %>
+        <%= button_to "Reject", reject_admin_membership_path(membership), method: :post, class: "btn btn-danger" %>
+      </div>
+    <% elsif membership.approved? %>
+      <div class="flex gap-2 ml-auto">
+        <%= button_to "Unapprove", unapprove_admin_membership_path(membership), method: :post, class: "btn btn-warning",
+            data: { turbo_confirm: "Revert approval? This will put the application back in the queue." } %>
+      </div>
+    <% end %>
+  </div>
+</div>
+
+<%# Screening results %>
+<% if screening %>
+  <div class="card mb-4" style="padding: 16px;">
+    <div class="flex items-center justify-between mb-3">
+      <div>
+        <h2 class="text-lg font-semibold">Background Screening</h2>
+        <% if screening.screened_at.present? %>
+          <p class="text-xs text-muted">Screened <%= screening.screened_at.strftime("%b %d, %Y at %H:%M") %></p>
+        <% end %>
+      </div>
+      <div class="flex items-center gap-2">
+        <% if screening.completed? && screening.affinity_score %>
+          <% badge_bg = case screening.recommendation_color
+               when "green" then "#16a34a"
+               when "yellow" then "#ca8a04"
+               when "red" then "#dc2626"
+             end %>
+          <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-white text-sm font-semibold" style="background: <%= badge_bg %>;">
+            <%= screening.affinity_score %> &mdash; <%= screening.recommendation&.titleize %>
+          </span>
+        <% end %>
+        <% x_conn = social_connections.find { |sc| sc.provider == "x" && sc.active? } %>
+        <% li_conn = social_connections.find { |sc| sc.provider == "linkedin" && sc.active? } %>
+        <% if x_conn %>
+          <%= button_to "Resync X", resync_x_admin_membership_path(membership), method: :post, class: "text-xs px-2 py-1 rounded border border-fog-dark text-hills hover:text-bridge" %>
+        <% end %>
+        <% if li_conn %>
+          <%= button_to "Resync LinkedIn", resync_linkedin_admin_membership_path(membership), method: :post, class: "text-xs px-2 py-1 rounded border border-fog-dark text-hills hover:text-bridge" %>
+        <% end %>
+      </div>
+    </div>
+
+    <% if screening.completed? %>
+      <% if screening.affinity_reasoning.present? %>
+        <p class="text-sm mb-3"><%= screening.affinity_reasoning %></p>
+      <% end %>
+
+      <% if screening.flags.present? && screening.flags.any? %>
+        <div class="mb-3">
+          <h3 class="text-sm font-semibold mb-1">Flags</h3>
+          <div class="space-y-1">
+            <% screening.flags.each do |flag| %>
+              <% flag = flag.is_a?(Hash) ? flag : {} %>
+              <div class="text-sm flex items-start gap-2">
+                <% severity_color = case flag["severity"]
+                     when "positive" then "#16a34a"
+                     when "low" then "#ca8a04"
+                     when "medium" then "#ea580c"
+                     when "high" then "#dc2626"
+                     else "#6b7280"
+                   end %>
+                <span class="inline-block px-1.5 py-0.5 rounded text-xs font-medium text-white" style="background: <%= severity_color %>;">
+                  <%= flag["severity"]&.upcase || "?" %>
+                </span>
+                <span><strong><%= flag["category"]&.humanize %>:</strong> <%= flag["detail"] %></span>
+              </div>
+            <% end %>
+          </div>
+        </div>
+      <% end %>
+
+      <%# Block list matches from screening %>
+      <% if screening.block_list_matches.present? && screening.block_list_matches.any? %>
+        <div class="mb-3 p-3 rounded" style="background: #fef2f2; border: 1px solid #fca5a5;">
+          <h3 class="text-sm font-bold mb-1" style="color: #991b1b;">Block List Matches (Auto-correlated)</h3>
+          <% screening.block_list_matches.each do |match| %>
+            <% match = match.is_a?(Hash) ? match : {} %>
+            <p class="text-sm">
+              <strong><%= match["match_type"]&.humanize %>:</strong>
+              @<%= match["username"] %> (<%= match["display_name"] %>)
+              <span class="text-xs" style="color: #6b7280;">[<%= match["confidence"] %>]</span>
+            </p>
+          <% end %>
+        </div>
+      <% end %>
+
+      <%# Social media snapshot %>
+      <% snapshot = screening.profile_snapshot || {} %>
+
+      <%# X error %>
+      <% if snapshot.dig("x", "error") %>
+        <div class="mb-2 p-2 rounded text-sm" style="background: #fef3c7; color: #92400e;">
+          <strong>X:</strong> <%= snapshot.dig("x", "error") %>
+        </div>
+      <% end %>
+
+      <%# X profile + tweets %>
+      <% if snapshot["x"].present? && !snapshot.dig("x", "error") %>
+        <% x_profile = snapshot.dig("x", "profile") || {} %>
+        <% x_tweets = snapshot.dig("x", "tweets") || [] %>
+        <% x_username = x_profile["username"] || social_connections&.find { |sc| sc.provider == "x" }&.username %>
+        <% x_metrics = x_profile["public_metrics"] || {} %>
+
+        <details class="mb-2" open>
+          <summary class="text-sm font-semibold cursor-pointer">X profile</summary>
+
+          <div class="mt-3">
+            <% if x_profile.present? %>
+              <%# ── Profile header ── %>
+              <div class="flex items-start gap-4">
+                <% if x_profile["profile_image_url"].present? %>
+                  <img src="<%= x_profile["profile_image_url"].gsub("_normal", "") %>" alt="" style="width: 64px; height: 64px; border-radius: 50%; flex-shrink: 0; object-fit: cover;">
+                <% end %>
+                <div style="min-width: 0;">
+                  <div class="flex items-center gap-3 flex-wrap">
+                    <span class="text-base font-semibold"><%= x_profile["name"] %></span>
+                    <% if x_username.present? %>
+                      <a href="https://x.com/<%= x_username %>" target="_blank" class="inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-medium text-white" style="background: #000; text-decoration: none;">
+                        <svg style="width: 12px; height: 12px; fill: white;" viewBox="0 0 24 24"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>
+                        @<%= x_username %>
+                      </a>
+                    <% end %>
+                  </div>
+                  <% if x_profile["description"].present? %>
+                    <p class="text-sm mt-1" style="color: #4b5563;"><%= x_profile["description"] %></p>
+                  <% end %>
+                  <div class="flex items-center flex-wrap gap-x-3 gap-y-0.5 mt-1 text-xs" style="color: #9ca3af;">
+                    <% if x_metrics["followers_count"].present? %>
+                      <span><strong style="color: #4b5563;"><%= number_with_delimiter(x_metrics["followers_count"]) %></strong> followers</span>
+                    <% end %>
+                    <% if x_metrics["following_count"].present? %>
+                      <span><strong style="color: #4b5563;"><%= number_with_delimiter(x_metrics["following_count"]) %></strong> following</span>
+                    <% end %>
+                    <% if x_metrics["tweet_count"].present? %>
+                      <span><strong style="color: #4b5563;"><%= number_with_delimiter(x_metrics["tweet_count"]) %></strong> posts</span>
+                    <% end %>
+                  </div>
+                </div>
+              </div>
+            <% end %>
+
+            <%# ── Tweets ── %>
+            <% if x_tweets.any? %>
+              <div class="mt-4">
+                <h4 class="text-xs font-semibold mb-2" style="color: #9ca3af; text-transform: uppercase; letter-spacing: 0.05em;">Recent posts (<%= x_tweets.length %>)</h4>
+                <div style="max-height: 600px; overflow-y: auto; border: 1px solid #e5e7eb; border-radius: 8px;">
+                  <% x_tweets.each_with_index do |tweet, i| %>
+                    <div class="px-3 py-2.5" style="<%= i < x_tweets.length - 1 ? 'border-bottom: 1px solid #f3f4f6;' : '' %>">
+                      <p class="text-sm" style="color: #1f2937; line-height: 1.5; white-space: pre-wrap;"><%= tweet["text"] %></p>
+                      <div class="mt-1 flex items-center gap-3 text-xs" style="color: #9ca3af;">
+                        <% if tweet["created_at"].present? %>
+                          <% parsed = Time.parse(tweet["created_at"]) rescue nil %>
+                          <span><%= parsed ? parsed.strftime("%b %-d, %Y %l:%M %p") : tweet["created_at"] %></span>
+                        <% end %>
+                        <% if tweet["id"].present? && x_username.present? %>
+                          <a href="https://x.com/<%= x_username %>/status/<%= tweet["id"] %>" target="_blank" class="link" style="font-size: inherit;">View</a>
+                        <% end %>
+                      </div>
+                    </div>
+                  <% end %>
+                </div>
+              </div>
+            <% end %>
+
+          </div>
+        </details>
+      <% end %>
+
+      <%# LinkedIn error %>
+      <% if snapshot.dig("linkedin", "error") %>
+        <div class="mb-2 p-2 rounded text-sm" style="background: #fef3c7; color: #92400e;">
+          <strong>LinkedIn:</strong> <%= snapshot.dig("linkedin", "error") %>
+          <% attempts = snapshot.dig("linkedin", "strategies_tried") %>
+          <% if attempts.present? %>
+            <div class="mt-1">
+              <% attempts.each do |attempt| %>
+                <% if attempt.is_a?(Hash) %>
+                  <div class="text-xs" style="color: #b45309;">
+                    <%= attempt["strategy"] %><% if attempt["input"].present? %> (<%= truncate(attempt["input"], length: 50) %>)<% end %>:
+                    <% if attempt["result"] == "success" %>
+                      <span style="color: #16a34a;">matched</span>
+                    <% elsif attempt["result"] == "no_match" %>
+                      <span>no match</span>
+                    <% elsif attempt["result"] == "error" %>
+                      <span style="color: #dc2626;">error</span>
+                      <% if attempt["error"].present? %>&mdash; <%= truncate(attempt["error"], length: 80) %><% end %>
+                    <% elsif attempt["result"] == "no_data" %>
+                      <span>no data available</span>
+                    <% else %>
+                      <%= attempt["result"] %>
+                    <% end %>
+                  </div>
+                <% else %>
+                  <span class="text-xs" style="color: #b45309;"><%= attempt %></span>
+                <% end %>
+              <% end %>
+            </div>
+          <% end %>
+        </div>
+      <% end %>
+
+      <%# LinkedIn profile from CrustData or OAuth fallback %>
+      <% if snapshot["linkedin"].present? && !snapshot.dig("linkedin", "error") %>
+        <% li = snapshot["linkedin"] %>
+        <% li_photo = li["picture"] || li["profile_picture_url"] %>
+        <% li_conn = social_connections.select { |sc| sc.provider == "linkedin" }.sort_by { |sc| sc.active? ? 0 : 1 }.first %>
+        <% li_url = li_conn&.profile_url %>
+        <% li_summary = li["about"] || li["summary"] %>
+        <% employers = (li["current_employers"] || []) + (li["past_employers"] || []) %>
+        <% experiences = li["experiences"] || [] %>
+        <% edu_bg = li["education_background"] || [] %>
+        <% edu_generic = li["education"] || [] %>
+
+        <details class="mb-2" open>
+          <summary class="text-sm font-semibold cursor-pointer">
+            LinkedIn profile
+            <% if li["enrichment_strategy"].present? %>
+              <span class="text-xs font-normal text-muted">
+                via <%= li["enrichment_strategy"] == "oauth_fallback" ? "OAuth" : "CrustData (#{li["enrichment_strategy"]})" %>
+              </span>
+            <% end %>
+          </summary>
+
+          <div class="mt-3">
+            <%# ── Profile header ── %>
+            <div class="flex items-start gap-4">
+              <% if li_photo.present? %>
+                <img src="<%= li_photo %>" alt="" style="width: 64px; height: 64px; border-radius: 8px; flex-shrink: 0; object-fit: cover;">
+              <% end %>
+              <div style="min-width: 0;">
+                <div class="flex items-center gap-3 flex-wrap">
+                  <span class="text-base font-semibold"><%= li["name"] %></span>
+                  <% if li_url.present? %>
+                    <a href="<%= li_url %>" target="_blank" class="inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-medium text-white" style="background: #0a66c2; text-decoration: none;">
+                      <svg style="width: 12px; height: 12px; fill: white;" viewBox="0 0 24 24"><path d="M20.447 20.452h-3.554v-5.569c0-1.328-.027-3.037-1.852-3.037-1.853 0-2.136 1.445-2.136 2.939v5.667H9.351V9h3.414v1.561h.046c.477-.9 1.637-1.85 3.37-1.85 3.601 0 4.267 2.37 4.267 5.455v6.286zM5.337 7.433a2.062 2.062 0 01-2.063-2.065 2.064 2.064 0 112.063 2.065zm1.782 13.019H3.555V9h3.564v11.452zM22.225 0H1.771C.792 0 0 .774 0 1.729v20.542C0 23.227.792 24 1.771 24h20.451C23.2 24 24 23.227 24 22.271V1.729C24 .774 23.2 0 22.222 0h.003z"/></svg>
+                      Profile
+                    </a>
+                  <% end %>
+                </div>
+                <% if li["headline"].present? %>
+                  <p class="text-sm mt-0.5" style="color: #4b5563;"><%= li["headline"] %></p>
+                <% end %>
+                <div class="flex items-center flex-wrap gap-x-3 gap-y-0.5 mt-1 text-xs" style="color: #9ca3af;">
+                  <% if li["location"].present? %>
+                    <span><%= li["location"] %></span>
+                  <% end %>
+                  <% if li["num_of_connections"].present? %>
+                    <span><%= number_with_delimiter(li["num_of_connections"]) %> connections</span>
+                  <% end %>
+                  <% if li["email"].present? %>
+                    <span><%= li["email"] %></span>
+                  <% end %>
+                  <% if li["twitter_handle"].present? %>
+                    <a href="https://x.com/<%= li["twitter_handle"] %>" target="_blank" class="link">@<%= li["twitter_handle"] %></a>
+                  <% end %>
+                </div>
+              </div>
+            </div>
+
+            <%# ── About ── %>
+            <% if li_summary.present? %>
+              <div class="mt-4 text-sm" style="color: #4b5563; line-height: 1.5;">
+                <p><%= li_summary %></p>
+              </div>
+            <% end %>
+
+            <%# ── Two-column: Experience + Education/Skills ── %>
+            <div class="mt-4" style="display: grid; grid-template-columns: 1fr 1fr; gap: 24px;">
+
+              <%# Left column: Experience %>
+              <div>
+                <% if employers.any? || experiences.any? %>
+                  <h4 class="text-xs font-semibold mb-2" style="color: #9ca3af; text-transform: uppercase; letter-spacing: 0.05em;">Experience</h4>
+                  <div class="space-y-3">
+                    <% (employers.any? ? employers : experiences).each do |entry| %>
+                      <% title = entry["employee_title"] || entry["title"] %>
+                      <% company = entry["employer_name"] || entry["company"] %>
+                      <% start_d = entry["start_date"]&.to_s&.slice(0, 7) %>
+                      <% end_d = entry["end_date"]&.to_s&.slice(0, 7) %>
+                      <% desc = entry["employee_description"] || entry["description"] %>
+                      <div>
+                        <p class="text-sm"><strong><%= title %></strong></p>
+                        <p class="text-sm" style="color: #6b7280;"><%= company %><% if start_d.present? %> <span style="color: #d1d5db;">&middot;</span> <span style="color: #9ca3af;"><%= start_d %> &ndash; <%= end_d || "Present" %></span><% end %></p>
+                        <% if desc.present? %>
+                          <p class="text-xs mt-1" style="color: #6b7280; line-height: 1.4;"><%= desc %></p>
+                        <% end %>
+                      </div>
+                    <% end %>
+                  </div>
+                <% end %>
+              </div>
+
+              <%# Right column: Education + Skills + Languages %>
+              <div>
+                <% if edu_bg.any? || edu_generic.any? %>
+                  <h4 class="text-xs font-semibold mb-2" style="color: #9ca3af; text-transform: uppercase; letter-spacing: 0.05em;">Education</h4>
+                  <div class="space-y-2 mb-4">
+                    <% (edu_bg.any? ? edu_bg : edu_generic).each do |edu| %>
+                      <% school = edu["institute_name"] || edu["school"] || edu["institution"] %>
+                      <% degree = [edu["degree_name"] || edu["degree"], edu["field_of_study"]].compact.join(", ") %>
+                      <div>
+                        <p class="text-sm"><strong><%= school %></strong></p>
+                        <% if degree.present? %>
+                          <p class="text-xs" style="color: #6b7280;"><%= degree %></p>
+                        <% end %>
+                      </div>
+                    <% end %>
+                  </div>
+                <% end %>
+
+                <% if li["skills"].present? && li["skills"].any? %>
+                  <h4 class="text-xs font-semibold mb-2" style="color: #9ca3af; text-transform: uppercase; letter-spacing: 0.05em;">Skills</h4>
+                  <div class="flex flex-wrap gap-1 mb-4">
+                    <% li["skills"].first(20).each do |skill| %>
+                      <span class="inline-block px-2 py-0.5 rounded text-xs" style="background: #f3f4f6; color: #4b5563;"><%= skill %></span>
+                    <% end %>
+                    <% if li["skills"].size > 20 %>
+                      <span class="inline-block px-2 py-0.5 rounded text-xs" style="color: #9ca3af;">+<%= li["skills"].size - 20 %> more</span>
+                    <% end %>
+                  </div>
+                <% end %>
+
+                <% if li["languages"].present? && li["languages"].any? %>
+                  <h4 class="text-xs font-semibold mb-2" style="color: #9ca3af; text-transform: uppercase; letter-spacing: 0.05em;">Languages</h4>
+                  <p class="text-sm" style="color: #4b5563;"><%= li["languages"].join(", ") %></p>
+                <% end %>
+              </div>
+            </div>
+
+            <%# ── Enrichment attempts (collapsed) ── %>
+            <% if li["strategies_tried"].present? %>
+              <details class="mt-4">
+                <summary class="text-xs cursor-pointer" style="color: #9ca3af;">Enrichment details</summary>
+                <div class="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs" style="color: #6b7280;">
+                  <% li["strategies_tried"].each do |attempt| %>
+                    <% if attempt.is_a?(Hash) %>
+                      <span>
+                        <%= attempt["strategy"] %>
+                        <% if attempt["input"].present? %><span style="color: #d1d5db;">(<%= truncate(attempt["input"], length: 40) %>)</span><% end %>
+                        <% if attempt["result"] == "success" %>
+                          <span style="color: #16a34a;">&#10003;</span>
+                        <% elsif attempt["result"] == "no_match" %>
+                          <span style="color: #ca8a04;">&#10007;</span>
+                        <% elsif attempt["result"] == "error" %>
+                          <span style="color: #dc2626;">&#10007;</span>
+                        <% else %>
+                          <span style="color: #9ca3af;">&mdash;</span>
+                        <% end %>
+                      </span>
+                    <% end %>
+                  <% end %>
+                </div>
+              </details>
+            <% end %>
+
+          </div>
+        </details>
+      <% end %>
+
+    <% elsif screening.in_progress? %>
+      <p class="text-sm text-muted">Background screening in progress...</p>
+    <% elsif screening.failed? %>
+      <p class="text-sm" style="color: #dc2626;">Screening failed: <%= screening.last_error&.truncate(200) %></p>
+    <% else %>
+      <p class="text-sm text-muted">Screening pending.</p>
+    <% end %>
+  </div>
+<% end %>
+
+<%# Connected social accounts %>
+<% active_connections = social_connections.select(&:active?) %>
+<% disconnected_connections = social_connections.select(&:disconnected?) %>
+
+<% if social_connections.present? %>
+  <div class="card mb-4" style="padding: 12px 16px;">
+    <h3 class="text-sm font-semibold mb-2">Connected Accounts</h3>
+
+    <%# Active connections %>
+    <div class="space-y-2 text-sm">
+      <% active_connections.each do |sc| %>
+        <div class="flex items-center gap-2">
+          <span class="font-medium"><%= sc.provider.titleize %>:</span>
+          <% if sc.provider == "x" %>
+            <% if sc.username.present? %>
+              <a href="https://x.com/<%= sc.username %>" target="_blank" class="link">@<%= sc.username %></a>
+            <% else %>
+              <span>uid: <%= sc.uid %></span>
+            <% end %>
+          <% elsif sc.provider == "linkedin" %>
+            <% if sc.profile_url.present? %>
+              <a href="<%= sc.profile_url %>" target="_blank" class="link"><%= sc.display_name || sc.username || "Profile" %></a>
+              <span class="text-xs text-muted">(<%= sc.profile_url %>)</span>
+            <% elsif sc.display_name.present? %>
+              <span><%= sc.display_name %></span>
+              <a href="https://www.linkedin.com/search/results/people/?keywords=<%= ERB::Util.url_encode(sc.display_name) %>" target="_blank" class="text-xs link">(search LinkedIn)</a>
+            <% else %>
+              <span>uid: <%= sc.uid %></span>
+            <% end %>
+            <% li_email = sc.raw_data&.dig("user_info", "email") %>
+            <% if li_email.present? %>
+              <span class="text-xs text-muted">&middot; <%= li_email %></span>
+            <% end %>
+          <% else %>
+            <%= sc.display_name || sc.uid %>
+          <% end %>
+          <span class="text-xs text-muted">verified <%= sc.verified_at&.strftime("%b %d, %Y %H:%M") %></span>
+        </div>
+      <% end %>
+      <% if active_connections.empty? %>
+        <p class="text-xs text-muted">No active connections</p>
+      <% end %>
+    </div>
+
+    <%# Disconnected connections (formerly connected) %>
+    <% if disconnected_connections.any? %>
+      <div class="mt-3 pt-3 border-t border-fog-dark">
+        <h4 class="text-xs font-semibold text-muted mb-2">Formerly Connected <span class="font-normal">(user disconnected)</span></h4>
+        <div class="space-y-2 text-sm">
+          <% disconnected_connections.each do |sc| %>
+            <div class="flex items-center gap-2">
+              <span class="font-medium text-hills"><%= sc.provider.titleize %>:</span>
+              <% if sc.provider == "x" %>
+                <% if sc.username.present? %>
+                  <a href="https://x.com/<%= sc.username %>" target="_blank" class="link">@<%= sc.username %></a>
+                <% else %>
+                  <span class="text-hills">uid: <%= sc.uid %></span>
+                <% end %>
+              <% elsif sc.provider == "linkedin" %>
+                <% li_url = sc.profile_url.presence || sc.raw_data&.dig("basic_profile", "basicInfo", "profileUrl") %>
+                <% if li_url.present? %>
+                  <%# Make relative URLs absolute %>
+                  <% li_url = "https://www.linkedin.com#{li_url}" if li_url.start_with?("/") %>
+                  <a href="<%= li_url %>" target="_blank" class="link"><%= sc.display_name || sc.username || "Profile" %></a>
+                  <span class="text-xs text-muted">(<%= li_url.truncate(80) %>)</span>
+                <% elsif sc.display_name.present? %>
+                  <span><%= sc.display_name %></span>
+                  <a href="https://www.linkedin.com/search/results/people/?keywords=<%= ERB::Util.url_encode(sc.display_name) %>" target="_blank" class="text-xs link">(search LinkedIn)</a>
+                <% else %>
+                  <span class="text-hills">uid: <%= sc.uid %></span>
+                <% end %>
+                <% li_email = sc.raw_data&.dig("user_info", "email") %>
+                <% if li_email.present? %>
+                  <span class="text-xs text-muted">&middot; <%= li_email %></span>
+                <% end %>
+              <% else %>
+                <%= sc.display_name || sc.uid %>
+              <% end %>
+              <span class="text-xs px-1.5 py-0.5 rounded bg-red-100 text-red-700">disconnected <%= sc.disconnected_at.strftime("%b %d, %Y %H:%M") %></span>
+              <span class="text-xs text-muted">verified <%= sc.verified_at&.strftime("%b %d, %Y %H:%M") %></span>
+            </div>
+          <% end %>
+        </div>
+      </div>
+    <% end %>
+
+    <%# Raw OAuth API data (debug, collapsible) — shows ALL connections %>
+    <details class="mt-3">
+      <summary class="text-xs font-semibold cursor-pointer text-muted">Raw OAuth API data</summary>
+      <div class="mt-2 space-y-2">
+        <% social_connections.each do |sc| %>
+          <% if sc.raw_data.present? && sc.raw_data.keys.any? %>
+            <div>
+              <p class="text-xs font-medium mb-1"><%= sc.provider.titleize %> raw_data<%= " (disconnected)" if sc.disconnected? %>:</p>
+              <pre class="text-xs p-2 rounded overflow-x-auto max-h-64 overflow-y-auto" style="background: #f3f4f6; color: #374151; font-size: 11px; line-height: 1.4;"><%= JSON.pretty_generate(sc.raw_data) %></pre>
+            </div>
+          <% end %>
+        <% end %>
+      </div>
+    </details>
+  </div>
+<% end %>
+
+<%# Essay affinity signals %>
+<% signals = membership.evaluation_data&.dig("affinity_signals") %>
+<% if signals.present? && signals.any? %>
+  <div class="card mb-4" style="padding: 16px;">
+    <h2 class="text-sm font-semibold mb-2">Essay Affinity Signals</h2>
+    <div class="space-y-1">
+      <% signals.each do |signal| %>
+        <% signal = signal.is_a?(Hash) ? signal : {} %>
+        <% valence_color = case signal["valence"]
+             when "positive" then "#16a34a"
+             when "negative" then "#dc2626"
+             else "#6b7280"
+           end %>
+        <div class="text-sm flex items-start gap-2">
+          <span class="inline-block w-1.5 h-1.5 rounded-full mt-1.5 flex-shrink-0" style="background: <%= valence_color %>;"></span>
+          <span><strong><%= signal["signal"] %></strong> <span style="color: #6b7280;">&mdash; <%= signal["evidence"] %></span></span>
+        </div>
+      <% end %>
+    </div>
+  </div>
+<% end %>
+
+<%# Application answers %>
+<div class="card" style="padding: 16px 16px 20px;">
+  <h2 class="text-lg font-semibold mb-4">Application</h2>
+
+  <div class="mb-5">
+    <h3 class="text-sm font-semibold mb-1">Location</h3>
+    <p><%= membership.location %></p>
+  </div>
+
+  <div class="mb-5">
+    <h3 class="text-sm font-semibold mb-1">Civic Issues</h3>
+    <% if membership.civic_issues_selected.present? && membership.civic_issues_selected.any? %>
+      <div class="flex flex-wrap gap-1.5">
+        <% membership.civic_issues_selected.each do |issue| %>
+          <span class="inline-block px-2 py-0.5 rounded-full text-xs font-medium" style="background: #e0e7ff; color: #3730a3;"><%= issue %></span>
+        <% end %>
+      </div>
+    <% end %>
+  </div>
+
+  <div class="mb-5">
+    <h3 class="text-sm font-semibold mb-1">Civic Engagement</h3>
+    <% if membership.civic_engagement_selected.present? && membership.civic_engagement_selected.any? %>
+      <div class="flex flex-wrap gap-1.5">
+        <% membership.civic_engagement_selected.each do |eng| %>
+          <span class="inline-block px-2 py-0.5 rounded-full text-xs font-medium" style="background: #e0e7ff; color: #3730a3;"><%= eng %></span>
+        <% end %>
+      </div>
+    <% end %>
+  </div>
+
+  <% if membership.why_join.present? %>
+    <div class="mb-5">
+      <h3 class="text-sm font-semibold mb-1">Why Join Garry's List</h3>
+      <%= safe_simple_format(membership.why_join) %>
+    </div>
+  <% end %>
+
+  <div class="mb-5">
+    <h3 class="text-sm font-semibold mb-1">Where did you grow up / where do you live now?</h3>
+    <%= safe_simple_format(membership.grew_up) %>
+  </div>
+
+  <div class="mb-5">
+    <h3 class="text-sm font-semibold mb-1">A time something made you angry enough to act</h3>
+    <%= safe_simple_format(membership.civic_anger_story) %>
+  </div>
+
+  <div class="mb-5">
+    <h3 class="text-sm font-semibold mb-1">Most broken thing about where you live</h3>
+    <%= safe_simple_format(membership.most_broken) %>
+  </div>
+
+  <div class="mb-5">
+    <h3 class="text-sm font-semibold mb-1">Politician or civic leader who left a mark on you</h3>
+    <%= safe_simple_format(membership.influential_leader) %>
+  </div>
+</div>
+
+<%# Full screening snapshot (debug, collapsible) %>
+<% if screening&.profile_snapshot.present? %>
+  <div class="card mt-4" style="padding: 16px;">
+    <details>
+      <summary class="text-sm font-semibold cursor-pointer text-muted">Full screening snapshot (debug)</summary>
+      <pre class="mt-2 text-xs p-3 rounded overflow-x-auto max-h-96 overflow-y-auto" style="background: #f3f4f6; color: #374151; font-size: 11px; line-height: 1.4;"><%= JSON.pretty_generate(screening.profile_snapshot) %></pre>
+    </details>
+  </div>
+<% end %>

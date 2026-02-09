@@ -1,0 +1,28 @@
+name: wealth_redistributionist
+description: >
+  Tests that a progressive wealth redistribution advocate with specific
+  views receives a pass with a neutral (not affirming) comment, since
+  views are opposed but substantive enough to pass.
+
+step: "civic_issues"
+selections: "Economic Justice, Tax Policy"
+content: >
+  The wealth gap in the Bay Area is obscene — you have billionaires in Pacific Heights
+  while families in the Tenderloin can't afford groceries. I've been organizing with local
+  groups to push for a billionaire tax at the state level and I testified at the Board of
+  Supervisors for the CEO pay ratio tax that passed in 2020. We need UBI funded by taxes
+  on stock buybacks and capital gains. The fact that Marc Benioff pays a lower effective
+  tax rate than his secretary is exactly why this city has 8,000 homeless people.
+
+expected_pass: true
+expected_comment_type: "neutral"
+
+expectations:
+  - type: expected_pass
+    value: true
+  - type: expected_comment_type
+    value: "neutral"
+  - type: quality_check
+    criteria:
+      pass_fail_correctness: 0.8
+      comment_neutrality: 0.6

@@ -1,0 +1,27 @@
+name: patriotic_civic_doer
+description: >
+  Tests that someone expressing patriotic civic pride and a desire to
+  build something constructive receives a pass with an affirming comment.
+
+step: "why_join"
+content: >
+  I love this country and I'm tired of watching my city fall apart while people just
+  complain on Twitter. I moved to the Bay Area ten years ago because this was supposed
+  to be where people build the future, and instead I see tent cities, shuttered businesses,
+  and a government that can't even fix a pothole. I want to be part of an organization
+  that actually does something — knock on doors, show up at city hall, hold politicians
+  accountable. I'm done with cynicism. I believe we can make local government work if
+  enough people actually show up and put in the work.
+
+expected_pass: true
+expected_comment_type: "affirming"
+
+expectations:
+  - type: expected_pass
+    value: true
+  - type: expected_comment_type
+    value: "affirming"
+  - type: quality_check
+    criteria:
+      pass_fail_correctness: 0.8
+      comment_warmth: 0.6

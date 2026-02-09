@@ -12,8 +12,8 @@ if [ -f .env.local ]; then
   set +a
 fi
 
-# Default to port 3000 if not specified
-export PORT="${PORT:-3000}"
+# Use Conductor's assigned port, fall back to 3000
+export PORT="${CONDUCTOR_PORT:-${PORT:-3000}}"
 
 # Let the debug gem allow remote connections,
 # but avoid loading until `debugger` is called

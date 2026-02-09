@@ -8,21 +8,31 @@ WORKSPACE_NAME="${1:-$(basename $(pwd))}"
 
 echo "Setting up workspace: $WORKSPACE_NAME"
 
-# Copy development.key from sibling workspace if we don't have it
-if [ ! -f config/credentials/development.key ]; then
-  echo "Looking for development.key in sibling workspaces..."
-  for dir in ../*/; do
-    if [ -f "${dir}config/credentials/development.key" ]; then
-      cp "${dir}config/credentials/development.key" config/credentials/
-      echo "Copied development.key from ${dir}"
-      break
-    fi
-  done
+# Copy credential keys from canonical repo or sibling workspaces
+CANONICAL_CREDS="$HOME/git/garryslist/config/credentials"
 
-  if [ ! -f config/credentials/development.key ]; then
-    echo "WARNING: No development.key found. You'll need to copy it manually."
+for keyfile in development.key production.key; do
+  if [ ! -f "config/credentials/$keyfile" ]; then
+    # Try canonical repo first
+    if [ -f "$CANONICAL_CREDS/$keyfile" ]; then
+      cp "$CANONICAL_CREDS/$keyfile" config/credentials/
+      echo "Copied $keyfile from $CANONICAL_CREDS"
+    else
+      # Fall back to sibling workspaces
+      for dir in ../*/; do
+        if [ -f "${dir}config/credentials/$keyfile" ]; then
+          cp "${dir}config/credentials/$keyfile" config/credentials/
+          echo "Copied $keyfile from ${dir}"
+          break
+        fi
+      done
+    fi
+
+    if [ ! -f "config/credentials/$keyfile" ]; then
+      echo "WARNING: No $keyfile found. You'll need to copy it manually."
+    fi
   fi
-fi
+done
 
 # Create test.key symlink if it doesn't exist (so test env uses dev credentials)
 if [ ! -L config/credentials/test.key ] && [ -f config/credentials/development.key ]; then
@@ -44,17 +54,7 @@ else
   echo "Created .env with INSTANCE=$WORKSPACE_NAME"
 fi
 
-# Auto-assign PORT if not already set in .env
-# Hash workspace name to a port in range 3001-3999
-if ! grep -q "^PORT=" .env; then
-  PORT_HASH=$(echo -n "$WORKSPACE_NAME" | cksum | awk '{print $1}')
-  PORT=$(( (PORT_HASH % 999) + 3001 ))
-  echo "PORT=$PORT" >> .env
-  echo "Assigned port: $PORT"
-else
-  PORT=$(grep "^PORT=" .env | cut -d= -f2)
-  echo "Using existing port: $PORT"
-fi
+# PORT is managed by Conductor — bin/dev falls back to 3000 if not set
 
 # Source the env
 export INSTANCE=$WORKSPACE_NAME

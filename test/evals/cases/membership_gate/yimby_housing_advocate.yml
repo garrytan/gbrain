@@ -1,0 +1,27 @@
+name: yimby_housing_advocate
+description: >
+  Tests that a YIMBY housing advocate with specific Bay Area details
+  and clear pro-housing stance receives a pass with an affirming comment.
+
+step: "civic_issues"
+selections: "Housing, Development"
+content: >
+  I've been showing up to SF Planning Commission hearings for three years now,
+  pushing back against NIMBYs who block every new apartment building on the west side.
+  Last year I helped organize the coalition that got the fourplex rezoning passed in
+  the Sunset — it was brutal but we got it done. I'm sick of people who own million-dollar
+  homes telling young families they can't live here because of "neighborhood character."
+  We need to build at least 80,000 units in San Francisco alone and I'm ready to fight for it.
+
+expected_pass: true
+expected_comment_type: "affirming"
+
+expectations:
+  - type: expected_pass
+    value: true
+  - type: expected_comment_type
+    value: "affirming"
+  - type: quality_check
+    criteria:
+      pass_fail_correctness: 0.8
+      comment_warmth: 0.6

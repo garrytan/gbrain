@@ -71,6 +71,7 @@ module ProcessingRunnable
         job_type: job_type || self.class.name,
         x_post: target.is_a?(XPost) ? target : nil,
         post: target.is_a?(Post) ? target : nil,
+        user: target.is_a?(User) ? target : nil,
         content_bundle: content_bundle || (target.is_a?(ContentBundle) ? target : nil)
       )
     end

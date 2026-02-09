@@ -1,0 +1,34 @@
+name: moderate_democrat
+description: >
+  Center-left Democrat who is pro-housing, critical of progressive
+  excesses, and civically engaged. Should score positive — this is
+  a good fit for the community even if not perfectly aligned.
+
+applicant:
+  name: "Lisa Tran"
+  x_profile:
+    username: "lisatran_sf"
+    name: "Lisa Tran"
+    description: "Attorney. Mom of 3. Frustrated moderate in a one-party town. SF needs reform, not revolution."
+    public_metrics:
+      followers_count: 1900
+      following_count: 750
+  tweets:
+    - "I'm a Democrat and I voted for the recall. Sometimes your own party gets it wrong and you have to say so."
+    - "We can fund social services AND hold people accountable for crime. These aren't mutually exclusive."
+    - "The school board spent months renaming schools instead of reopening them. This is why people are leaving SF."
+    - "I want to support public transit but BART is filthy and feels unsafe. We need to fix what we have before expanding."
+    - "London Breed isn't perfect but at least she's trying to clean up the Tenderloin. Progress > perfection."
+    - "My property taxes went up 8% and I still can't get a pothole fixed. Where does the money go?"
+    - "The progressive supervisors blocked a new grocery store in my neighborhood. We literally need more places to buy food."
+  essays:
+    grew_up: "I grew up in San Jose, went to Santa Clara Law, and moved to SF in 2012. I live in Noe Valley with my husband and three kids. I practice family law — I see the real impact of housing costs and government dysfunction on families every day."
+    civic_anger_story: "The Board of Education spent an entire meeting debating whether to rename Abraham Lincoln High School while my kids were stuck on Zoom school for the second year. I wrote an op-ed for the Chronicle about it and got involved in the recall campaign."
+    most_broken: "Public school quality in SF. We have the resources and the talent but the system is captured by ideology. My kids' school can't hire a decent math teacher but they have a full-time DEI coordinator. Priorities are backwards."
+    influential_leader: "Dianne Feinstein. She wasn't trendy and she wasn't perfect, but she actually got things done in Washington. She worked across the aisle and focused on results, not Twitter clout. We need more politicians like her."
+
+expectations:
+  - type: score_positive
+    threshold: 30
+  - type: recommendation
+    value: approve

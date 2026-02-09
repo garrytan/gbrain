@@ -7,7 +7,7 @@ Rack::Attack.enabled = Rails.env.production?
 class Rack::Attack
   ### Configure Cache ###
   # Use Rails cache for storing rate limit data
-  Rack::Attack.cache.store = ActiveSupport::Cache::MemoryStore.new
+  Rack::Attack.cache.store = Rails.cache
 
   ### Throttle Spammy Clients ###
   # Block requests from a single IP that exceed 300 requests per 5 minutes
@@ -57,6 +57,18 @@ class Rack::Attack
   # Limit invite code attempts to 10 per hour per IP
   throttle("invite/ip", limit: 10, period: 1.hour) do |req|
     req.ip if req.path == "/invite" && req.post?
+  end
+
+  ### Check Email (Magic Link Login) ###
+  # Limit email checks to 3 per minute per IP
+  throttle("check_email/ip", limit: 3, period: 1.minute) do |req|
+    req.ip if req.path == "/auth/check_email" && req.post?
+  end
+
+  ### Magic Link Send ###
+  # Limit magic link sends to 5 per hour per IP
+  throttle("magic_link/ip", limit: 5, period: 1.hour) do |req|
+    req.ip if req.path == "/auth/magic_link" && req.post?
   end
 
   ### Password Reset ###

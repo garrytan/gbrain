@@ -2,11 +2,30 @@ Rails.application.routes.draw do
   # Authentication
   resource :session
   resources :passwords, param: :token
-  resource :registration, only: %i[new create]
+  # Apply flow (single entry point for new users)
+  get "apply", to: "applications#new", as: :apply
+  post "apply", to: "applications#create"
+
+  # Legacy registration route — redirect to /apply
+  get "registration/new", to: redirect("/apply")
+  get "registration", to: redirect("/apply")
 
   # OAuth
   get "auth/google", to: "oauth#google", as: :oauth_google
   get "auth/google/callback", to: "oauth#google_callback", as: :oauth_google_callback
+
+  # Social verification OAuth
+  get "auth/x", to: "social_auth#x", as: :social_auth_x
+  get "auth/x/callback", to: "social_auth#x_callback", as: :social_auth_x_callback
+  get "auth/linkedin", to: "social_auth#linkedin", as: :social_auth_linkedin
+  get "auth/linkedin/callback", to: "social_auth#linkedin_callback", as: :social_auth_linkedin_callback
+  delete "auth/:provider/disconnect", to: "social_auth#disconnect", as: :social_auth_disconnect
+
+  # Magic link auth
+  post "auth/magic_link", to: "magic_links#create", as: :magic_link
+  get "auth/magic_link/sent", to: "magic_links#sent", as: :magic_link_sent
+  get "auth/magic_link/:token", to: "magic_links#show", as: :magic_link_token
+  post "auth/check_email", to: "magic_links#check_email", as: :check_email
 
   # Account settings
   resource :account, only: %i[show update] do
@@ -39,6 +58,7 @@ Rails.application.routes.draw do
   resource :membership, only: %i[show create update], controller: "memberships" do
     post :checkout, on: :member
     post :evaluate_step, on: :member
+    post :edit_application, on: :member
   end
   get "verification", to: redirect("/membership")
   post "verification", to: redirect("/membership")
@@ -131,7 +151,10 @@ Rails.application.routes.draw do
       member do
         post :approve
         post :reject
+        post :unapprove
         post :grant_lifetime
+        post :resync_x
+        post :resync_linkedin
       end
     end
     resources :team_members

@@ -129,6 +129,51 @@
             </div>
           </div>
 
+          <%# Connected Accounts (OAuth verification) %>
+          <div class="pt-4 border-t border-fog-dark">
+            <h4 class="text-sm font-semibold text-earth-dark mb-3">Connected Accounts</h4>
+            <p class="text-xs text-hills mb-3">Social accounts linked for identity verification.</p>
+            <div class="space-y-2">
+              <%# X (Twitter) %>
+              <% x_conn = @user.social_connections.active.find_by(provider: "x") %>
+              <div class="flex items-center justify-between p-2.5 rounded-md border border-fog-dark" style="<%= x_conn ? 'background: #f0fdf4;' : '' %>">
+                <div class="flex items-center gap-2.5">
+                  <svg class="w-4 h-4" viewBox="0 0 24 24" fill="currentColor"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>
+                  <span class="text-sm"><%= x_conn ? "@#{x_conn.username}" : "X (Twitter)" %></span>
+                </div>
+                <% if x_conn %>
+                  <div class="flex items-center gap-2">
+                    <span class="text-xs font-medium" style="color: #16a34a;">Connected</span>
+                    <%= link_to "Disconnect", social_auth_disconnect_path(provider: "x"),
+                        data: { turbo_method: :delete, turbo_confirm: "Disconnect your X account?" },
+                        class: "text-xs text-hills hover:text-bridge" %>
+                  </div>
+                <% else %>
+                  <%= link_to "Connect", social_auth_x_path, class: "text-xs font-medium text-bridge hover:text-bridge-dark" %>
+                <% end %>
+              </div>
+
+              <%# LinkedIn %>
+              <% li_conn = @user.social_connections.active.find_by(provider: "linkedin") %>
+              <div class="flex items-center justify-between p-2.5 rounded-md border border-fog-dark" style="<%= li_conn ? 'background: #f0fdf4;' : '' %>">
+                <div class="flex items-center gap-2.5">
+                  <svg class="w-4 h-4" viewBox="0 0 24 24" fill="#0A66C2"><path d="M20.447 20.452h-3.554v-5.569c0-1.328-.027-3.037-1.852-3.037-1.853 0-2.136 1.445-2.136 2.939v5.667H9.351V9h3.414v1.561h.046c.477-.9 1.637-1.85 3.37-1.85 3.601 0 4.267 2.37 4.267 5.455v6.286zM5.337 7.433a2.062 2.062 0 01-2.063-2.065 2.064 2.064 0 112.063 2.065zm1.782 13.019H3.555V9h3.564v11.452zM22.225 0H1.771C.792 0 0 .774 0 1.729v20.542C0 23.227.792 24 1.771 24h20.451C23.2 24 24 23.227 24 22.271V1.729C24 .774 23.2 0 22.222 0h.003z"/></svg>
+                  <span class="text-sm"><%= li_conn ? li_conn.display_name : "LinkedIn" %></span>
+                </div>
+                <% if li_conn %>
+                  <div class="flex items-center gap-2">
+                    <span class="text-xs font-medium" style="color: #16a34a;">Connected</span>
+                    <%= link_to "Disconnect", social_auth_disconnect_path(provider: "linkedin"),
+                        data: { turbo_method: :delete, turbo_confirm: "Disconnect your LinkedIn account?" },
+                        class: "text-xs text-hills hover:text-bridge" %>
+                  </div>
+                <% else %>
+                  <%= link_to "Connect", social_auth_linkedin_path, class: "text-xs font-medium text-bridge hover:text-bridge-dark" %>
+                <% end %>
+              </div>
+            </div>
+          </div>
+
           <div class="pt-4 border-t border-fog-dark">
             <h4 class="text-sm font-semibold text-earth-dark mb-3">Preferences</h4>
 

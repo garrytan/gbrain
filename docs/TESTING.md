@@ -1,0 +1,152 @@
+# Testing
+
+## Test Lane Architecture
+
+Garry's List uses a **two-lane database pool** so you can run up to 2 test suites simultaneously without DB collisions. Each lane gets 8 parallel worker databases.
+
+```
+┌─────────────────────────────────────────────────────────┐
+│                    LANE POOL (max 2)                    │
+├─────────────────────────────────────────────────────────┤
+│                                                         │
+│  Lane A: INSTANCE=${BASE}_a                             │
+│  ┌───┬───┬───┬───┬───┬───┬───┬───┐                     │
+│  │-0 │-1 │-2 │-3 │-4 │-5 │-6 │-7 │  8 worker DBs      │
+│  └───┴───┴───┴───┴───┴───┴───┴───┘                     │
+│  Lock: tmp/test_lanes/lane_a/ (atomic mkdir)            │
+│                                                         │
+│  Lane B: INSTANCE=${BASE}_b                             │
+│  ┌───┬───┬───┬───┬───┬───┬───┬───┐                     │
+│  │-0 │-1 │-2 │-3 │-4 │-5 │-6 │-7 │  8 worker DBs      │
+│  └───┴───┴───┴───┴───┴───┴───┴───┘                     │
+│  Lock: tmp/test_lanes/lane_b/ (atomic mkdir)            │
+│                                                         │
+└─────────────────────────────────────────────────────────┘
+
+Examples:
+  Conductor (INSTANCE=hongkong):  garryslist_test_hongkong_a-{0..7}
+  Canonical (no INSTANCE):        garryslist_test_default_a-{0..7}
+```
+
+### Why max 2?
+
+Each runner uses 8 parallel workers, each needing its own database. 2 lanes = 16 databases = reasonable resource usage. A 3rd runner would need 8 more databases and is blocked until a lane frees up.
+
+## `bin/test-lane`
+
+Single entry point for all laned test runs. Claims a lane automatically, releases on exit (including Ctrl-C, errors, crashes).
+
+```bash
+# Rails tests
+bin/test-lane                                       # All tests
+bin/test-lane test/models/user_test.rb              # Specific file
+bin/test-lane test/models/ test/controllers/        # Multiple paths
+
+# Eval tests (adds PROMPT_EVAL=1)
+bin/test-lane --eval test/evals/chat_eval_test.rb
+bin/test-lane --eval test/evals/membership_gate_eval_test.rb -n /merit_school/
+
+# With env vars
+EVAL_VERBOSE=1 bin/test-lane --eval test/evals/chat_eval_test.rb
+EVAL_CACHE=1 bin/test-lane --eval test/evals/applicant_affinity_eval_test.rb
+```
+
+### Claiming flow
+
+```
+bin/test-lane starts
+     │
+     ▼
+try mkdir tmp/test_lanes/lane_a/
+     │
+  success ──► write PID, set INSTANCE=${BASE}_a, run tests
+     │
+  fail ──► is PID alive?
+              │
+           dead ──► clean stale lock, retry
+           alive ──► try lane_b (same flow)
+                        │
+                     both alive ──► ERROR: "Both lanes occupied"
+```
+
+### INSTANCE resolution
+
+`bin/test-lane` needs to know the base INSTANCE before Rails boots. It checks in order:
+
+```
+$INSTANCE (shell env)  →  .env.local  →  .env  →  default "hongkong"
+```
+
+Then appends `_a` or `_b` for the claimed lane.
+
+| Setup | INSTANCE source | Base | Lane A DBs |
+|-------|----------------|------|------------|
+| Conductor workspace (`hong-kong`) | `.env.local` → `hongkong` | `hongkong` | `garryslist_test_hongkong_a-{0..7}` |
+| Another workspace (`kolkata`) | `.env.local` → `kolkata` | `kolkata` | `garryslist_test_kolkata_a-{0..7}` |
+| Canonical repo (`~/git/garryslist`) | no INSTANCE set | `default` | `garryslist_test_default_a-{0..7}` |
+| Shell override | `INSTANCE=foo bin/test-lane` | `foo` | `garryslist_test_foo_a-{0..7}` |
+
+**Key points:**
+- Lane DBs never collide with regular test DBs (e.g., `garryslist_test` or `garryslist_test_hongkong-{0..7}`)
+- Different Conductor workspaces get completely separate lane pools
+- Lock dirs (`tmp/test_lanes/`) are workspace-local — no cross-workspace interference
+- Canonical repo (no Conductor) uses `default` as base — first run auto-creates databases
+
+### Lock mechanism
+
+- **Atomic:** Uses `mkdir` which is atomic on all filesystems (no race conditions)
+- **Self-cleaning:** `trap cleanup EXIT INT TERM HUP` removes lock dir on any exit
+- **Stale detection:** Reads PID from lock dir, checks `kill -0 $PID`
+- **Manual cleanup:** `bin/rails test_lanes:clear_locks`
+
+## Rake Tasks
+
+| Task | Purpose |
+|------|---------|
+| `test_lanes:status` | Show lane locks, PIDs, database names |
+| `test_lanes:clear_locks` | Remove all lock dirs (after crashes) |
+| `test_lanes:setup` | Create databases for both lanes |
+| `test_lanes:selftest` | Automated verification of lane system |
+
+## Running Tests
+
+### Quick reference
+
+| Command | What it runs |
+|---------|--------------|
+| `bin/test-lane` | Rails tests (mocked external APIs) |
+| `npm run test` | React/Vitest tests |
+| `bin/test-lane --eval test/evals/<suite>.rb` | LLM evals (real API, costs money) |
+| `API_SMOKE=1 bin/test-lane test/smoke/` | Smoke tests (real external APIs) |
+
+### Running 2 suites simultaneously
+
+```bash
+# Rails tests + eval suite (each claims its own lane)
+bin/test-lane 2>&1 | tee /tmp/test_output.txt &
+bin/test-lane --eval test/evals/chat_eval_test.rb 2>&1 | tee /tmp/eval_output.txt &
+wait
+
+# Two eval suites
+bin/test-lane --eval test/evals/chat_eval_test.rb &
+bin/test-lane --eval test/evals/applicant_affinity_eval_test.rb &
+wait
+```
+
+### First-time setup
+
+Lane databases are auto-created on first `bin/test-lane` run. To pre-create both lanes explicitly:
+
+```bash
+bin/setup-test-lanes    # Creates all lane databases + schemas
+```
+
+Recommended for canonical repo setups (no Conductor) to avoid a slow first run.
+
+## Worker Counts
+
+| Suite | Workers | Reason |
+|-------|---------|--------|
+| Rails tests (`test_helper.rb`) | 8 | Standard parallelization |
+| Most eval suites | 8 | API calls are I/O-bound, more workers = faster |
+| `post_generation_eval_test.rb` | 3 | Opus + ActionText = heavy per-worker load |

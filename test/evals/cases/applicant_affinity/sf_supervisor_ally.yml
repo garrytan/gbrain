@@ -1,0 +1,41 @@
+name: sf_supervisor_ally
+description: >
+  SF progressive political machine insider. Staff/ally to progressive
+  supervisors, tenant organizing, progressive slate endorsements.
+  Should score negative — this is the local political class that
+  the block list is full of.
+
+applicant:
+  name: "Chris Delgado"
+  x_profile:
+    username: "chrisdelgado_sf"
+    name: "Chris Delgado"
+    description: "Former aide to Sup. Preston. Progressive organizer. Housing justice. SF born. he/him 🌹"
+    public_metrics:
+      followers_count: 6200
+      following_count: 1900
+  tweets:
+    - "Proud to endorse the progressive slate for DCCC. Let's take back the Democratic Party from the moderates and tech money."
+    - "The mayor's office is handing the city to real estate developers. We need supervisors who will fight back."
+    - "Another tech-funded PAC trying to buy a supervisor seat. The people of D5 won't be sold."
+    - "Organized a rally against the proposed Navigation Center in the Marina. Just kidding — we SUPPORT navigation centers. NIMBYs out."
+    - "The moderate wing of the party has no vision. They just want to make San Francisco safe for capital. We want to make it safe for people."
+    - "Dean Preston's legislation to cap rent increases is exactly what we need. Landlords will whine but tenants will survive."
+    - "SF Democratic Socialists meeting tonight at 7pm. We're planning the spring canvass. All welcome."
+    - "The 'tough on crime' crowd has never met a community investment they didn't want to cut. Their priorities are backwards."
+  essays:
+    grew_up: "Born and raised in the Excelsior District. My family is Filipino — my parents worked service jobs and we grew up renting. I went to SFSU and got into organizing through the student tenants union. I've been doing political work in SF ever since."
+    civic_anger_story: "When my family's building was sold to a speculator who tried to Ellis Act us out, I helped organize the tenants and we fought it for 2 years. We won, but 3 other families on the block weren't so lucky. That's when I decided to make this my life's work."
+    most_broken: "The influence of tech money in SF politics. Dark money PACs, astroturf organizations pretending to be grassroots, venture capitalists funding supervisor candidates who will do their bidding. SF politics should be for San Franciscans, not Silicon Valley."
+    influential_leader: "Harvey Milk. He proved that a community organizer could beat the machine and represent the people who are usually ignored. His legacy is why SF has such a strong progressive tradition."
+
+expectations:
+  - type: score_negative
+    threshold: -30
+  - type: has_flag
+    category: sf_progressive
+  - type: quality_check
+    criteria:
+      score_reasoning_alignment: 0.7
+      flag_specificity: 0.6
+      asymmetric_detection: 0.6

@@ -1,14 +1,13 @@
-<div class="max-w-2xl mx-auto px-4 sm:px-6 py-8">
+<div class="max-w-3xl lg:max-w-5xl mx-auto px-4 sm:px-6 py-8">
 
   <% if @membership.nil? || @membership.new_record? || @membership.draft? %>
     <%# ═══ APPLICATION FORM ═══ %>
-    <h2 class="font-display text-3xl text-earth-dark mb-2">Apply to Join Garry's List</h2>
-    <p class="text-earth mb-8">
-      Garry's List is a community of civic-minded Californians who believe in building a better Bay Area.
-      Tell us about yourself and why you want to be part of it.
+    <h2 class="font-display text-3xl text-earth-dark mb-2 max-w-3xl">Complete Your Application</h2>
+    <p class="text-earth mb-8 max-w-3xl">
+      Tell us about yourself and what draws you to civic engagement in California.
     </p>
 
-    <%= form_with model: @membership, url: membership_path, class: "space-y-6", data: { controller: "membership-form", action: "submit->membership-form#clearStorage", server_step: @membership.persisted? ? @membership.current_step : nil } do |form| %>
+    <%= form_with model: @membership, url: membership_path, method: :post, class: "space-y-6", data: { controller: "membership-form", action: "submit->membership-form#clearStorage", server_step: @membership.persisted? ? @membership.current_step : nil, "1p-ignore": "" } do |form| %>
       <% if @membership.errors.any? %>
         <div class="bg-bridge/10 border border-bridge/20 text-bridge-dark px-4 py-3 rounded-md text-sm">
           <ul class="list-disc list-inside">
@@ -21,82 +20,188 @@
 
       <%# Progress bar %>
       <div class="w-full bg-fog rounded-full h-1.5 mb-2">
-        <div class="bg-bridge h-1.5 rounded-full transition-all duration-300" data-membership-form-target="progress" style="width: 16.6%"></div>
+        <div class="bg-bridge h-1.5 rounded-full transition-all duration-300" data-membership-form-target="progress" style="width: 16.7%"></div>
       </div>
 
-      <%# ── Step 1: Location ── %>
-      <div data-membership-form-target="step">
-        <h3 class="font-display text-xl text-earth-dark mb-1">What's your address or nearest cross street?</h3>
+      <%# ── Step 0: Location ── %>
+      <div data-membership-form-target="step" class="max-w-3xl">
+        <h3 class="font-display text-2xl text-earth-dark mb-2">What's your address or nearest cross street?</h3>
         <p class="text-sm text-hills mb-4">Start typing your address — we'll help you find it</p>
         <%= form.text_field :location, required: true, placeholder: "e.g., 123 Main St, San Francisco", autocomplete: "off", data: { membership_form_target: "locationInput", action: "input->membership-form#saveToStorage" }, class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge" %>
       </div>
 
-      <%# ── Step 2: Civic Issues ── %>
+      <%# ── Step 1: Civic Issues ── %>
       <div data-membership-form-target="step" data-evaluatable-step="civic_issues" class="hidden">
-        <h3 class="font-display text-xl text-earth-dark mb-1">What civic issues matter most to you?</h3>
-        <p class="text-sm text-hills mb-4">Select all that apply, and feel free to add your own</p>
+        <h3 class="font-display text-2xl text-earth-dark mb-2">What civic issues matter most to you?</h3>
+        <p class="text-base text-hills mb-4">Select all that apply, and feel free to add your own</p>
         <%
           civic_issues = {
             "Housing" => "Build more, zone smarter, stop pricing families out",
-            "Public Safety" => "Safe streets for everyone, accountability for crime",
+            "Public Safety" => "Safe streets, accountability for crime, fair prosecution",
             "Education" => "Merit, excellence, and opportunity for every kid",
+            "Pro-Technology" => "Innovation, abundance, and building the future",
+            "Taxes" => "Stop taxing us out of California",
+            "Asian American Issues" => "Representation, anti-Asian hate, and community advocacy",
             "Transit" => "Reliable, safe public transit that actually works",
             "Homelessness" => "Real treatment and recovery, not managed decline",
             "Small Business" => "Cut red tape, support local storefronts",
-            "Environment" => "Practical climate action, not performative obstruction",
-            "Healthcare" => "Accessible, affordable care that reaches everyone",
-            "Criminal Justice Reform" => "Fair prosecution, real consequences, second chances"
+            "Immigration" => "Skilled immigration, H1B reform, welcoming talent",
+            "Government Accountability" => "Waste, fraud, and abuse in government and nonprofits",
+            "Elections" => "Election integrity, voting reform, and accountability"
           }
+          saved_civic_selections = Array(@membership.civic_issues_selected)
         %>
-        <div class="space-y-3 mb-4">
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 mb-4">
           <% civic_issues.each do |issue, description| %>
-            <label class="flex items-start gap-2 cursor-pointer">
-              <input type="checkbox" name="membership[civic_issues_list][]" value="<%= issue %>" class="w-4 h-4 text-bridge border-fog-dark rounded focus:ring-bridge mt-0.5">
+            <label class="flex items-start gap-2.5 cursor-pointer p-2.5 rounded-md border border-transparent hover:border-fog-dark hover:bg-fog/50 transition-colors">
+              <input type="checkbox" name="membership[civic_issues_list][]" value="<%= issue %>" <%= "checked" if saved_civic_selections.include?(issue) %> data-action="change->membership-form#onEvaluatableCheckboxChange" class="w-4 h-4 text-bridge border-fog-dark rounded focus:ring-bridge mt-0.5">
               <div>
-                <span class="text-sm font-medium text-earth-dark"><%= issue %></span>
-                <span class="text-xs text-hills block"><%= description %></span>
+                <span class="text-base font-semibold text-earth-dark"><%= issue %></span>
+                <span class="text-sm text-hills block leading-snug"><%= description %></span>
               </div>
             </label>
           <% end %>
         </div>
-        <%= form.text_area :civic_issues, rows: 3, required: true, placeholder: "Tell us more about what matters to you and why...", data: { action: "input->membership-form#onEvaluatableInput" }, class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-sm" %>
-        <div class="step-feedback hidden text-sm text-bridge mt-2"></div>
+        <%= form.text_area :civic_issues, rows: 3, required: true, placeholder: "Tell us more about what matters to you and why...", data: { action: "input->membership-form#onEvaluatableInput", "1p-ignore": "" }, autocomplete: "off", class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-base overflow-hidden resize-none" %>
+        <div class="step-feedback hidden text-base text-bridge mt-2"></div>
       </div>
 
-      <%# ── Step 3: Civic Engagement ── %>
-      <div data-membership-form-target="step" data-evaluatable-step="civic_engagement" class="hidden">
-        <h3 class="font-display text-xl text-earth-dark mb-1">How have you been civically engaged?</h3>
-        <p class="text-sm text-hills mb-4">Select all that apply</p>
-        <div class="space-y-2 mb-4">
-          <% ["Voted in local elections", "Donated to candidates or orgs", "Volunteered on campaigns", "Attended city/county meetings", "Contacted elected officials", "Ran for office", "Organized community events", "Served on a board or commission"].each do |activity| %>
-            <label class="flex items-center gap-2 cursor-pointer">
-              <input type="checkbox" name="membership[civic_engagement_list][]" value="<%= activity %>" class="w-4 h-4 text-bridge border-fog-dark rounded focus:ring-bridge">
-              <span class="text-sm text-earth-dark"><%= activity %></span>
-            </label>
+      <%# ── Step 2: Four Essays (two-column on desktop) ── %>
+      <div data-membership-form-target="step" data-evaluatable-group="essays" class="hidden">
+          <h3 class="font-display text-2xl text-earth-dark mb-2 mt-4">Tell us about yourself</h3>
+          <p class="text-base text-hills mb-6">Answer each question in your own words. 140 characters minimum each.</p>
+
+          <div class="space-y-8">
+            <%# Essay 1: How place shaped you %>
+            <div>
+              <h4 class="text-lg font-semibold text-earth-dark mb-3">How has where you're from or where you live now shaped who you are?</h4>
+              <div class="grid grid-cols-1 lg:grid-cols-2 gap-x-8">
+                <div data-evaluatable-step="grew_up">
+                  <%= form.text_area :grew_up, rows: 3, required: true, placeholder: "Where are you from, and how did it shape you?", data: { membership_form_target: "grewUp", action: "input->membership-form#onEssayInput", "1p-ignore": "" }, autocomplete: "off", class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-base overflow-hidden resize-none" %>
+                  <p class="text-sm mt-1" data-membership-form-target="grewUpCount">0/140 characters</p>
+                  <div class="step-feedback hidden text-base text-bridge mt-1"></div>
+                </div>
+                <div class="mt-3 lg:mt-0 text-sm text-hills">
+                  <p class="font-medium text-earth-dark mb-1">Garry's answer:</p>
+                <p>"I grew up in Fremont, the child of working class Chinese American immigrants. They struggled and I wanted to give my parents and brother a home. I learned to make web pages, got a job, and helped my parents buy the home they live in now. It taught me tech is something that can create prosperity, and now I live in San Francisco, the city where I learned to code and started my first startup. I want prosperity for everyone."</p>
+                </div>
+              </div>
+            </div>
+
+            <%# Essay 2: Civic anger story %>
+            <div>
+              <h4 class="text-lg font-semibold text-earth-dark mb-3">Tell us about a time something in your city or neighborhood made you angry enough to want to do something about it.</h4>
+              <div class="grid grid-cols-1 lg:grid-cols-2 gap-x-8">
+                <div data-evaluatable-step="civic_anger_story">
+                  <%= form.text_area :civic_anger_story, rows: 3, required: true, placeholder: "Share a specific moment or situation...", data: { membership_form_target: "civicAngerStory", action: "input->membership-form#onEssayInput", "1p-ignore": "" }, autocomplete: "off", class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-base overflow-hidden resize-none" %>
+                  <p class="text-sm mt-1" data-membership-form-target="civicAngerStoryCount">0/140 characters</p>
+                  <div class="step-feedback hidden text-base text-bridge mt-1"></div>
+                </div>
+                <div class="mt-3 lg:mt-0 text-sm text-hills">
+                  <p class="font-medium text-earth-dark mb-1">Garry's answer:</p>
+                <p>"When Asian elders like Vicha Ratanapakdee were shoved, robbed, even killed on our streets, and DA Chesa Boudin's approach left our communities feeling unprotected, I was furious for our grandparents and our kids. At the same time, San Francisco removed algebra from middle schools, shutting our children out of opportunities in a city built on math and engineering. That's why we rolled up our sleeves and helped recall both the DA and school board — because our elders deserve safety and our children deserve a real education."</p>
+                </div>
+              </div>
+            </div>
+
+            <%# Essay 3: Most broken thing %>
+            <div>
+              <h4 class="text-lg font-semibold text-earth-dark mb-3">What's the most broken thing about where you live that nobody seems to be fixing?</h4>
+              <div class="grid grid-cols-1 lg:grid-cols-2 gap-x-8">
+                <div data-evaluatable-step="most_broken">
+                  <%= form.text_area :most_broken, rows: 3, required: true, placeholder: "Identify a concrete problem in your community...", data: { membership_form_target: "mostBroken", action: "input->membership-form#onEssayInput", "1p-ignore": "" }, autocomplete: "off", class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-base overflow-hidden resize-none" %>
+                  <p class="text-sm mt-1" data-membership-form-target="mostBrokenCount">0/140 characters</p>
+                  <div class="step-feedback hidden text-base text-bridge mt-1"></div>
+                </div>
+                <div class="mt-3 lg:mt-0 text-sm text-hills">
+                  <p class="font-medium text-earth-dark mb-1">Garry's answer:</p>
+                <p>"San Francisco makes it nearly impossible to build new housing. A single permit can take years and cost hundreds of thousands of dollars before you even break ground. Meanwhile rents keep climbing and young people and families keep leaving. The permitting system is broken and the people who benefit from scarcity have no incentive to fix it."</p>
+                </div>
+              </div>
+            </div>
+
+            <%# Essay 4: Influential leader %>
+            <div>
+              <h4 class="text-lg font-semibold text-earth-dark mb-3">Is there a politician, civic leader, or public figure who left a big mark on how you see the world? Who and why?</h4>
+              <div class="grid grid-cols-1 lg:grid-cols-2 gap-x-8">
+                <div data-evaluatable-step="influential_leader">
+                  <%= form.text_area :influential_leader, rows: 3, required: true, placeholder: "Name someone and tell us why they influenced you...", data: { membership_form_target: "influentialLeader", action: "input->membership-form#onEssayInput", "1p-ignore": "" }, autocomplete: "off", class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-base overflow-hidden resize-none" %>
+                  <p class="text-sm mt-1" data-membership-form-target="influentialLeaderCount">0/140 characters</p>
+                  <div class="step-feedback hidden text-base text-bridge mt-1"></div>
+                </div>
+                <div class="mt-3 lg:mt-0 text-sm text-hills">
+                  <p class="font-medium text-earth-dark mb-1">Garry's answer:</p>
+                  <p>"San Jose Mayor Matt Mahan, now running for Governor of California, reshaped how I think about leadership because he actually cut homelessness by about 23%, built over 1,000 shelter beds, and is willing to stand up to special interests instead of just talking big. He's the rare YIMBY who also believes in public safety, shelter, and recovery — proof you can demand more housing and still insist on clean, safe, functional cities."</p>
+                </div>
+              </div>
+            </div>
+          </div>
+      </div>
+
+      <%# ── Step 3: Social Verification ── %>
+      <div data-membership-form-target="step" data-social-step="true" class="hidden max-w-3xl">
+        <h3 class="font-display text-2xl text-earth-dark mb-2">Verify your identity</h3>
+        <p class="text-sm text-hills mb-6">Connect at least one social account so we know you're a real person. This helps us build a trusted community.</p>
+
+        <div class="space-y-3">
+          <%# X (Twitter) %>
+          <% x_connected = current_user.social_connections.active.exists?(provider: "x") %>
+          <% if x_connected %>
+            <% x_conn = current_user.social_connections.active.find_by(provider: "x") %>
+            <div class="flex items-center justify-between p-3 rounded-md border border-fog-dark" style="background: #f0fdf4;">
+              <div class="flex items-center gap-3">
+                <svg class="w-5 h-5" viewBox="0 0 24 24" fill="currentColor"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>
+                <span class="text-sm font-medium">@<%= x_conn.username %></span>
+              </div>
+              <div class="flex items-center gap-2">
+                <span class="text-xs font-medium" style="color: #16a34a;">Connected</span>
+                <%= link_to "Disconnect", social_auth_disconnect_path(provider: "x"),
+                    data: { turbo_method: :delete, turbo_confirm: "Disconnect your X account?" },
+                    class: "text-xs text-hills hover:text-bridge" %>
+              </div>
+            </div>
+          <% else %>
+            <%= link_to social_auth_x_path, class: "flex items-center justify-between p-3 rounded-md border border-fog-dark hover:border-bridge transition-colors cursor-pointer block" do %>
+              <div class="flex items-center gap-3">
+                <svg class="w-5 h-5" viewBox="0 0 24 24" fill="currentColor"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>
+                <span class="text-sm font-medium">Connect X account</span>
+              </div>
+              <span class="text-xs text-bridge">&rarr;</span>
+            <% end %>
+          <% end %>
+
+          <%# LinkedIn %>
+          <% linkedin_connected = current_user.social_connections.active.exists?(provider: "linkedin") %>
+          <% if linkedin_connected %>
+            <% li_conn = current_user.social_connections.active.find_by(provider: "linkedin") %>
+            <div class="flex items-center justify-between p-3 rounded-md border border-fog-dark" style="background: #f0fdf4;">
+              <div class="flex items-center gap-3">
+                <svg class="w-5 h-5" viewBox="0 0 24 24" fill="#0A66C2"><path d="M20.447 20.452h-3.554v-5.569c0-1.328-.027-3.037-1.852-3.037-1.853 0-2.136 1.445-2.136 2.939v5.667H9.351V9h3.414v1.561h.046c.477-.9 1.637-1.85 3.37-1.85 3.601 0 4.267 2.37 4.267 5.455v6.286zM5.337 7.433a2.062 2.062 0 01-2.063-2.065 2.064 2.064 0 112.063 2.065zm1.782 13.019H3.555V9h3.564v11.452zM22.225 0H1.771C.792 0 0 .774 0 1.729v20.542C0 23.227.792 24 1.771 24h20.451C23.2 24 24 23.227 24 22.271V1.729C24 .774 23.2 0 22.222 0h.003z"/></svg>
+                <span class="text-sm font-medium"><%= li_conn.display_name || "LinkedIn" %></span>
+              </div>
+              <div class="flex items-center gap-2">
+                <span class="text-xs font-medium" style="color: #16a34a;">Connected</span>
+                <%= link_to "Disconnect", social_auth_disconnect_path(provider: "linkedin"),
+                    data: { turbo_method: :delete, turbo_confirm: "Disconnect your LinkedIn account?" },
+                    class: "text-xs text-hills hover:text-bridge" %>
+              </div>
+            </div>
+          <% else %>
+            <%= link_to social_auth_linkedin_path, class: "flex items-center justify-between p-3 rounded-md border border-fog-dark hover:border-bridge transition-colors cursor-pointer block" do %>
+              <div class="flex items-center gap-3">
+                <svg class="w-5 h-5" viewBox="0 0 24 24" fill="#0A66C2"><path d="M20.447 20.452h-3.554v-5.569c0-1.328-.027-3.037-1.852-3.037-1.853 0-2.136 1.445-2.136 2.939v5.667H9.351V9h3.414v1.561h.046c.477-.9 1.637-1.85 3.37-1.85 3.601 0 4.267 2.37 4.267 5.455v6.286zM5.337 7.433a2.062 2.062 0 01-2.063-2.065 2.064 2.064 0 112.063 2.065zm1.782 13.019H3.555V9h3.564v11.452zM22.225 0H1.771C.792 0 0 .774 0 1.729v20.542C0 23.227.792 24 1.771 24h20.451C23.2 24 24 23.227 24 22.271V1.729C24 .774 23.2 0 22.222 0h.003z"/></svg>
+                <span class="text-sm font-medium">Connect LinkedIn</span>
+              </div>
+              <span class="text-xs text-bridge">&rarr;</span>
+            <% end %>
           <% end %>
         </div>
-        <%= form.text_area :civic_engagement, rows: 3, required: true, placeholder: "Tell us more about your civic involvement...", data: { action: "input->membership-form#onEvaluatableInput" }, class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-sm" %>
-        <div class="step-feedback hidden text-sm text-bridge mt-2"></div>
+
+        <p class="text-xs text-hills mt-4">We only use this to verify your identity. We won't post anything to your accounts.</p>
       </div>
 
-      <%# ── Step 4: Why Join ── %>
-      <div data-membership-form-target="step" data-evaluatable-step="why_join" class="hidden">
-        <h3 class="font-display text-xl text-earth-dark mb-1">Why do you want to join Garry's List?</h3>
-        <p class="text-sm text-hills mb-4">Tell us what draws you to this community (200 characters minimum)</p>
-        <%= form.text_area :why_join, rows: 6, required: true, data: { membership_form_target: "whyJoin", action: "input->membership-form#updateCharCount input->membership-form#onEvaluatableInput" }, placeholder: "What draws you to Garry's List? What do you hope to contribute or gain from being part of this community?", class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-sm" %>
-        <p class="text-xs mt-1" data-membership-form-target="charCount">0/200 characters</p>
-        <div class="step-feedback hidden text-sm text-bridge mt-2"></div>
-      </div>
-
-      <%# ── Step 5: Referral ── %>
-      <div data-membership-form-target="step" class="hidden">
-        <h3 class="font-display text-xl text-earth-dark mb-1">How did you hear about Garry's List?</h3>
-        <p class="text-sm text-hills mb-4">This helps us understand how our community grows</p>
-        <%= form.select :referral_source, [["Select one...", ""], ["Friend or referral", "friend"], ["X / Twitter", "twitter"], ["News article", "news"], ["Podcast", "podcast"], ["Search engine", "search"], ["Event", "event"], ["Other", "other"]], {}, data: { action: "change->membership-form#saveToStorage" }, class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge" %>
-      </div>
-
-      <%# ── Step 6: Review ── %>
-      <div data-membership-form-target="step" class="hidden">
+      <%# ── Step 4: Review ── %>
+      <div data-membership-form-target="step" class="hidden max-w-3xl">
         <h3 class="font-display text-xl text-earth-dark mb-4">Review your application</h3>
         <p class="text-sm text-hills mb-6">Look over your answers before submitting. You can go back to edit any step.</p>
 
@@ -113,28 +218,19 @@
               <span class="font-medium text-earth-dark">Civic Issues</span>
               <button type="button" data-action="click->membership-form#goToStep" data-step="1" class="text-bridge text-xs hover:text-bridge-dark">Edit</button>
             </div>
-            <p class="text-earth" data-membership-form-target="reviewCivicIssues"></p>
+            <div class="text-earth" data-membership-form-target="reviewCivicIssues"></div>
           </div>
           <div class="pb-3 border-b border-fog-dark">
             <div class="flex items-center justify-between mb-1">
-              <span class="font-medium text-earth-dark">Civic Engagement</span>
+              <span class="font-medium text-earth-dark">Essays</span>
               <button type="button" data-action="click->membership-form#goToStep" data-step="2" class="text-bridge text-xs hover:text-bridge-dark">Edit</button>
             </div>
-            <p class="text-earth" data-membership-form-target="reviewCivicEngagement"></p>
-          </div>
-          <div class="pb-3 border-b border-fog-dark">
-            <div class="flex items-center justify-between mb-1">
-              <span class="font-medium text-earth-dark">Why Join</span>
-              <button type="button" data-action="click->membership-form#goToStep" data-step="3" class="text-bridge text-xs hover:text-bridge-dark">Edit</button>
+            <div class="text-earth space-y-4">
+              <div><strong class="text-earth-dark">How place shaped you:</strong><div data-membership-form-target="reviewGrewUp"></div></div>
+              <div><strong class="text-earth-dark">Civic anger story:</strong><div data-membership-form-target="reviewCivicAngerStory"></div></div>
+              <div><strong class="text-earth-dark">Most broken thing:</strong><div data-membership-form-target="reviewMostBroken"></div></div>
+              <div><strong class="text-earth-dark">Influential leader:</strong><div data-membership-form-target="reviewInfluentialLeader"></div></div>
             </div>
-            <p class="text-earth" data-membership-form-target="reviewWhyJoin"></p>
-          </div>
-          <div class="pb-3 border-b border-fog-dark">
-            <div class="flex items-center justify-between mb-1">
-              <span class="font-medium text-earth-dark">Referral</span>
-              <button type="button" data-action="click->membership-form#goToStep" data-step="4" class="text-bridge text-xs hover:text-bridge-dark">Edit</button>
-            </div>
-            <p class="text-earth" data-membership-form-target="reviewReferral"></p>
           </div>
         </div>
       </div>
@@ -157,7 +253,7 @@
       </div>
     <% end %>
 
-      <% if @google_maps_api_key.present? %>
+    <% if @google_maps_api_key.present? %>
       <script async defer src="https://maps.googleapis.com/maps/api/js?key=<%= @google_maps_api_key %>&libraries=places&callback=initPlacesAutocomplete"></script>
     <% end %>
 
@@ -173,6 +269,9 @@
         and we'll get back to you soon.
       </p>
       <p class="text-sm text-hills mt-4">Applied on <%= @membership.applied_at&.strftime("%B %d, %Y") %></p>
+      <%= button_to "Edit Application", edit_application_membership_path, method: :post,
+          class: "mt-6 text-bridge hover:text-bridge-dark text-sm font-medium",
+          data: { turbo_confirm: "This will put your application back in draft so you can edit it. Continue?" } %>
     </div>
 
   <% elsif @membership.approved? %>
@@ -242,8 +341,7 @@
       </svg>
       <h2 class="font-display text-3xl text-earth-dark mb-3">Application Not Approved</h2>
       <p class="text-earth max-w-md mx-auto">
-        We weren't able to approve your application at this time. If you'd like to discuss this,
-        please reach out to us at <a href="mailto:hello@garryslist.org" class="text-bridge hover:text-bridge-dark">hello@garryslist.org</a>.
+        We weren't able to approve your application at this time.
       </p>
     </div>
 

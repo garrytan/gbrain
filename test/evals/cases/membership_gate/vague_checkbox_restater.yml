@@ -1,0 +1,19 @@
+name: vague_checkbox_restater
+description: >
+  Tests that a response which merely restates the checkbox selections
+  without any substance or detail receives a fail with a follow-up question.
+
+step: "civic_issues"
+selections: "Housing, Transit"
+content: "I care about housing and transit."
+
+expected_pass: false
+expected_comment_type: "question"
+
+expectations:
+  - type: expected_pass
+    value: false
+  - type: quality_check
+    criteria:
+      pass_fail_correctness: 0.8
+      question_quality: 0.6

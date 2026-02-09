@@ -48,9 +48,17 @@ class PrelaunchAccessTest < ActionDispatch::IntegrationTest
     assert_select "p", /under construction/
   end
 
-  test "registration is blocked without invite code" do
-    get new_registration_path
+  test "apply is blocked without invite code" do
+    get apply_path
     assert_response :success
+    assert_select "p", /under construction/
+  end
+
+  test "legacy registration redirects to apply" do
+    get "/registration/new"
+    assert_response :redirect
+    follow_redirect!
+    # In prelaunch mode, /apply shows under construction
     assert_select "p", /under construction/
   end
 
@@ -92,9 +100,9 @@ class PrelaunchAccessTest < ActionDispatch::IntegrationTest
     assert_response :success
   end
 
-  test "registration is accessible with invite code" do
+  test "apply is accessible with invite code" do
     cookies[:invited] = "true"
-    get new_registration_path
+    get apply_path
     assert_response :success
     assert_select "form"
   end

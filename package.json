@@ -10,12 +10,14 @@
     "test:run": "vitest run"
   },
   "dependencies": {
+    "autosize": "^6.0.1",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },
   "devDependencies": {
-    "@testing-library/react": "^16.1.0",
+    "@hotwired/stimulus": "^3.2.2",
     "@testing-library/jest-dom": "^6.6.3",
+    "@testing-library/react": "^16.1.0",
     "@types/react": "^18.3.18",
     "@types/react-dom": "^18.3.5",
     "@vitejs/plugin-react": "^4.3.4",

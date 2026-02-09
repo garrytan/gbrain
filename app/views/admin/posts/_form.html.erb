@@ -84,14 +84,14 @@
 
     <div style="margin-bottom: 16px;">
       <%= form.label :subtitle, class: "form-label" %>
-      <%= form.text_area :subtitle, rows: 2, placeholder: "A brief summary or deck that appears below the headline", class: "form-input" %>
+      <%= form.text_area :subtitle, rows: 2, placeholder: "A brief summary or deck that appears below the headline", class: "form-input", data: { controller: "autoresize" } %>
     </div>
 
     <% if post.content_bundle.present? || post.structured_content.present? %>
       <%# Structured content fields for generated posts %>
       <div style="margin-bottom: 16px;">
         <%= form.label :tldr, "TLDR", class: "form-label" %>
-        <%= form.text_area :tldr, value: post.tldr, rows: 2, class: "form-input", name: "post[structured_content][tldr]" %>
+        <%= form.text_area :tldr, value: post.tldr, rows: 2, class: "form-input", name: "post[structured_content][tldr]", data: { controller: "autoresize" } %>
         <p class="form-hint">1-2 sentence summary shown at the top of the post</p>
       </div>
 

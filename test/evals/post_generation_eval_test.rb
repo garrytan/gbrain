@@ -15,8 +15,10 @@ class PostGenerationEvalTest < ActiveSupport::TestCase
   # Force immediate output (no buffering) so progress is visible in real-time
   $stdout.sync = true
 
-  # LLM evals are I/O bound (waiting on API), so parallelize aggressively
-  parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 8).to_i, threshold: 0)
+  # Post generation uses Opus (slow calls) and writes ActionText rich_texts on save.
+  # Too many parallel workers cause PG deadlocks on action_text_rich_texts inserts.
+  # 3 workers keeps API saturated without DB contention.
+  parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 3).to_i, threshold: 0)
 
   # Map bundle IDs to fixture names for legacy bundle_id references
   # All tests should preferably use fixture_name directly

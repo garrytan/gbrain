@@ -44,14 +44,13 @@ class ChatEvalTest < ActiveSupport::TestCase
     end
 
     # Dynamically define tests from YAML files
-    # Exclude categories that have their own dedicated test files or use different runners
-    EXCLUDED_CATEGORIES = %w[scoring post_generation media_selection].freeze
-
+    # Only include cases that have a user_message (chat cases).
+    # Other categories (scoring, post_generation, classification, worthiness,
+    # membership_gate, applicant_affinity, etc.) use their own dedicated runners.
     cases_path = Rails.root.join("test/evals/cases")
     if Dir.exist?(cases_path)
       ChatEvalRunner.load_all_cases(cases_path).each do |test_case|
-        # Skip categories that have their own dedicated test files
-        next if EXCLUDED_CATEGORIES.include?(test_case["category"])
+        next unless test_case["user_message"].present?
 
         test_name = "test_#{test_case['category']}_#{test_case['name']}"
 

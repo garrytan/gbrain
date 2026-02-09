@@ -14,15 +14,18 @@ require "test_helper"
 class ThreadIngestionRaceTest < ActiveSupport::TestCase
   include ActiveJob::TestHelper
   self.use_transactional_tests = false
+  fixtures []
 
   setup do
-    @garry = x_accounts(:garrytan)
-    @admin = users(:admin_user)
+    @garry = XAccount.create!(username: "race_test_#{SecureRandom.hex(4)}")
+    @admin = User.create!(email_address: "race_test_#{SecureRandom.hex(4)}@example.com", password: "password123", admin: true)
     @test_urls = []
   end
 
   teardown do
     cleanup_test_data
+    @garry&.destroy
+    @admin&.destroy
   end
 
   # ═══════════════════════════════════════════════════════════════════════════

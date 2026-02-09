@@ -78,7 +78,7 @@ end
 group :development do
   # Use console on exceptions pages [https://github.com/rails/web-console]
   gem "web-console"
-  # Preview emails in browser instead of sending
+  # Opens emails in the browser instead of sending them
   gem "letter_opener"
 end
 
@@ -94,6 +94,7 @@ gem "redcarpet"
 gem "csv"
 gem 'aws-sdk-s3'
 gem "stripe"
+gem "resend"
 
 # Error tracking
 gem "sentry-ruby"

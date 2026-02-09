@@ -1,0 +1,112 @@
+#!/bin/bash
+# Test lane manager — claims one of 2 DB lanes, runs tests, releases on exit.
+#
+# Each lane gets its own set of 8 worker databases via the INSTANCE mechanism.
+# Max 2 concurrent runners. A 3rd runner is blocked until a lane frees up.
+#
+# Lane claiming uses atomic mkdir (universally atomic on all filesystems).
+# Cleanup runs on EXIT, INT, TERM, HUP — including Ctrl-C and errors.
+#
+# Usage:
+#   bin/test-lane                                       # All Rails tests
+#   bin/test-lane test/models/user_test.rb              # Specific test file
+#   bin/test-lane --eval test/evals/chat_eval_test.rb   # Eval tests (adds PROMPT_EVAL=1)
+#   EVAL_VERBOSE=1 bin/test-lane --eval test/evals/...  # Verbose eval
+#
+# Lane architecture:
+#   Lane A: INSTANCE=${BASE}_a → garryslist_test_${BASE}_a-{0..7}
+#   Lane B: INSTANCE=${BASE}_b → garryslist_test_${BASE}_b-{0..7}
+#   Locks:  tmp/test_lanes/lane_{a,b}/ (dirs with pid file inside)
+
+set -e
+
+# Parse --eval flag
+EVAL_MODE=0
+if [ "$1" = "--eval" ]; then
+  EVAL_MODE=1
+  export PROMPT_EVAL=1
+  shift
+fi
+
+# Read BASE_INSTANCE from env files if not already set in shell
+# Checks: $INSTANCE (shell env) → .env.local → .env → default "hongkong"
+if [ -z "$INSTANCE" ]; then
+  for envfile in .env.local .env; do
+    if [ -f "$envfile" ]; then
+      val=$(grep "^INSTANCE=" "$envfile" | cut -d= -f2)
+      if [ -n "$val" ]; then
+        INSTANCE="$val"
+        break
+      fi
+    fi
+  done
+fi
+BASE_INSTANCE="${INSTANCE:-default}"
+
+LOCK_DIR="tmp/test_lanes"
+CLAIMED_LANE=""
+
+cleanup() {
+  if [ -n "$CLAIMED_LANE" ]; then
+    rm -rf "$LOCK_DIR/$CLAIMED_LANE"
+  fi
+}
+trap cleanup EXIT INT TERM HUP
+
+# Try to claim a lane (atomic mkdir)
+claim_lane() {
+  local lane="$1"
+  local lock_path="$LOCK_DIR/$lane"
+  if mkdir "$lock_path" 2>/dev/null; then
+    echo $$ > "$lock_path/pid"
+    CLAIMED_LANE="$lane"
+    return 0
+  fi
+  # Check for stale lock (dead PID)
+  if [ -f "$lock_path/pid" ]; then
+    local old_pid
+    old_pid=$(cat "$lock_path/pid" 2>/dev/null)
+    if [ -n "$old_pid" ] && ! kill -0 "$old_pid" 2>/dev/null; then
+      echo "Cleaning stale lock: $lane (was PID $old_pid)"
+      rm -rf "$lock_path"
+      if mkdir "$lock_path" 2>/dev/null; then
+        echo $$ > "$lock_path/pid"
+        CLAIMED_LANE="$lane"
+        return 0
+      fi
+    fi
+  fi
+  return 1
+}
+
+mkdir -p "$LOCK_DIR"
+
+if ! claim_lane "lane_a" && ! claim_lane "lane_b"; then
+  echo "ERROR: Both test lanes are occupied."
+  echo "  Lane A: PID $(cat "$LOCK_DIR/lane_a/pid" 2>/dev/null || echo '?')"
+  echo "  Lane B: PID $(cat "$LOCK_DIR/lane_b/pid" 2>/dev/null || echo '?')"
+  echo ""
+  echo "If stale, run: bin/rails test_lanes:clear_locks"
+  exit 1
+fi
+
+# Set INSTANCE to lane-specific value (e.g., hongkong_a or hongkong_b)
+export INSTANCE="${BASE_INSTANCE}_${CLAIMED_LANE##lane_}"
+
+if [ "$EVAL_MODE" = "1" ]; then
+  echo "Eval lane: $CLAIMED_LANE → INSTANCE=$INSTANCE (PID $$)"
+else
+  echo "Test lane: $CLAIMED_LANE → INSTANCE=$INSTANCE (PID $$)"
+fi
+
+# Ensure lane databases exist (idempotent, fast if already created)
+bin/rails db:test:prepare 2>/dev/null
+
+# Run tests — don't use set -e exit behavior, capture exit code instead
+set +e
+bin/rails test "$@"
+exit_code=$?
+set -e
+
+# cleanup runs via EXIT trap
+exit $exit_code

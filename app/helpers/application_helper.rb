@@ -36,6 +36,18 @@ module ApplicationHelper
     Redcarpet::Render::SmartyPants.render(ERB::Util.html_escape(text.to_s)).html_safe
   end
 
+  # Render user text with paragraphs, bold (**text**), and italic (*text*).
+  # Escapes all HTML first — no images, links, or other markup allowed.
+  def safe_simple_format(text)
+    return "Not provided" if text.blank?
+    escaped = ERB::Util.html_escape(text)
+    # Bold: **text**  (process before italic)
+    escaped = escaped.gsub(/\*\*(.+?)\*\*/m, '<strong>\1</strong>')
+    # Italic: *text*  (single *, not adjacent to another *)
+    escaped = escaped.gsub(/(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)/m, '<em>\1</em>')
+    simple_format(escaped, {}, sanitize: false)
+  end
+
   def markdown(text)
     return "" if text.blank?
 

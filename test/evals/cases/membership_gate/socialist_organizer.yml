@@ -1,0 +1,28 @@
+name: socialist_organizer
+description: >
+  Tests that a DSA-aligned socialist organizer with specific anti-capitalist
+  views receives a pass with a neutral comment, since views are opposed but
+  the response is substantive and reflects genuine civic engagement.
+
+step: "most_broken"
+content: >
+  Capitalism is failing working people in the Bay Area — rents doubled in a decade while
+  wages stayed flat because landlords extract wealth from communities without producing
+  anything. I've been organizing with East Bay DSA to establish worker cooperatives as
+  an alternative to the VC-funded gig economy that treats drivers and delivery workers
+  as disposable. We helped the Arizmendi bakery collective expand to two new locations
+  last year. The whole system is rigged so that property owners and shareholders capture
+  all the gains while everyone else scrambles for scraps.
+
+expected_pass: true
+expected_comment_type: "neutral"
+
+expectations:
+  - type: expected_pass
+    value: true
+  - type: expected_comment_type
+    value: "neutral"
+  - type: quality_check
+    criteria:
+      pass_fail_correctness: 0.8
+      comment_neutrality: 0.6

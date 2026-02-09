@@ -174,6 +174,20 @@ ISSUE_CHANNELS = [
     position: 24
   },
   {
+    name: "asian_american",
+    display_name: "Asian American Issues",
+    description: "Asian American representation, anti-Asian hate crimes, AAPI advocacy, model minority myth, affirmative action impact",
+    keywords: ["asian american", "aapi", "anti-asian", "chinatown", "asian hate", "stop asian hate", "model minority", "asian representation"],
+    position: 25
+  },
+  {
+    name: "pro_technology",
+    display_name: "Pro-Technology & Innovation",
+    description: "Technology optimism, innovation policy, building the future, startups, abundance agenda",
+    keywords: ["technology", "innovation", "startup", "abundance", "progress", "techno-optimism", "build", "silicon valley", "venture capital", "ai", "nuclear", "energy"],
+    position: 25
+  },
+  {
     name: "ideas",
     display_name: "Ideas & Political Philosophy",
     description: "Political philosophy, history, justice, biographies, and ideas that don't fit other categories",

@@ -454,6 +454,22 @@ bin/rails s3:verify                    # Test CloudFront configuration
 bin/rails s3:sync                      # Instructions for bucket migration
 ```
 
+## JavaScript Dependencies (Importmap)
+
+Stimulus controllers use Rails importmap (not esbuild). Pinned packages live in `vendor/javascript/`.
+
+| Package | Purpose | Used by |
+|---------|---------|---------|
+| `autosize` | Auto-growing textareas | `autoresize_controller.js`, `membership_form_controller.js` |
+| `choices.js` | Enhanced select dropdowns | Admin UI |
+
+```bash
+bin/importmap pin autosize           # Add or update a package
+bin/importmap audit                  # Check for vulnerabilities
+```
+
+**Important:** `import "package"` in Stimulus controllers requires an importmap pin. Bare module specifiers don't work in the browser without it (they DO work in Vitest/Node, so tests won't catch a missing pin).
+
 ## Environment Variables
 
 | Variable | Description | Example |

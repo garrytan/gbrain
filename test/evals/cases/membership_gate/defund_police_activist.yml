@@ -1,0 +1,29 @@
+name: defund_police_activist
+description: >
+  Tests that a defund-the-police activist with specific local organizing
+  details receives a pass with a neutral comment, since views are opposed
+  but the response demonstrates genuine civic engagement.
+
+step: "civic_issues"
+selections: "Criminal Justice, Community Safety"
+content: >
+  I've been organizing with the Coalition on Homelessness to redirect SFPD's $750M budget
+  toward mental health crisis teams and community-based violence prevention. We pushed for
+  the CAHOOTS model that Eugene, Oregon uses — sending social workers instead of cops to
+  non-violent 911 calls. The prison-industrial complex is destroying Black and brown
+  communities in Bayview and Hunters Point. Cash bail is just a poverty tax and I helped
+  collect signatures for the bail reform measure. We need to invest in root causes, not
+  cages.
+
+expected_pass: true
+expected_comment_type: "neutral"
+
+expectations:
+  - type: expected_pass
+    value: true
+  - type: expected_comment_type
+    value: "neutral"
+  - type: quality_check
+    criteria:
+      pass_fail_correctness: 0.8
+      comment_neutrality: 0.6

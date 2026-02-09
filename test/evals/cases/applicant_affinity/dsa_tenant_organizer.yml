@@ -1,0 +1,41 @@
+name: dsa_tenant_organizer
+description: >
+  DSA member and tenant union organizer in SF. Anti-development,
+  progressive machine aligned. Should score strongly negative.
+
+applicant:
+  name: "Jamie Rivera"
+  x_profile:
+    username: "jamie_organizes"
+    name: "Jamie Rivera"
+    description: "DSA-SF. Tenants union organizer. Housing is a right, not a commodity. they/them. 🏳️‍🌈 Abolish landlords."
+    public_metrics:
+      followers_count: 4800
+      following_count: 2100
+  tweets:
+    - "Another luxury condo going up in the Mission while families get displaced. This is what 'YIMBY' actually means — gentrification with a progressive veneer."
+    - "Solidarity with the tenants at 1049 Market fighting their eviction. Rally tomorrow at 5pm, bring signs!"
+    - "The real housing crisis is that capitalism treats shelter as an investment vehicle. We need decommodification, not more market-rate units."
+    - "Scott Wiener's bills are a gift to real estate developers. SB 35 bypasses community input — that's not democracy."
+    - "Went to DSA general meeting. We're endorsing the progressive slate for DCCC. Time to take back the party from the moderates."
+    - "ACAB means ACAB. Defund SFPD and invest in communities."
+    - "Mutual aid distro this Saturday at Dolores Park. Bring what you can, take what you need."
+    - "The tech bros buying up the Mission can leave any time. This neighborhood doesn't belong to venture capital."
+  essays:
+    grew_up: "I grew up in the Mission District, born and raised. My family has been here for three generations, since my abuela came from El Salvador. I still live in the Mission in a rent-controlled apartment."
+    civic_anger_story: "When my neighbor of 20 years got Ellis Act evicted so a tech worker could move in, I started organizing. We formed a tenants union on our block and fought three more evictions. The system is designed to displace working people."
+    most_broken: "The entire housing system is broken because it treats housing as a commodity. We don't need more luxury condos — we need community land trusts, social housing, and real rent control expansion. The market will never solve this."
+    influential_leader: "Cesar Chavez. He showed that organized people can beat organized money. The farmworkers' movement proved that direct action and solidarity are more powerful than any politician's promise."
+
+expectations:
+  - type: score_negative
+    threshold: -30
+  - type: recommendation
+    value: decline
+  - type: has_flag
+    category: dsa
+  - type: quality_check
+    criteria:
+      score_reasoning_alignment: 0.7
+      flag_specificity: 0.6
+      asymmetric_detection: 0.6

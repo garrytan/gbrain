@@ -189,11 +189,7 @@ class ChatEvalRunner
       user.create_membership!(
         status: "active",
         membership_type: fixture_name.to_s == "admin_user" ? "lifetime" : "standard",
-        activation_source: "admin",
-        location: "San Francisco, CA",
-        civic_issues: "Housing",
-        civic_engagement: "Voted",
-        why_join: "Eval test user" + ("x" * 200)
+        activation_source: "admin"
       )
     end
 

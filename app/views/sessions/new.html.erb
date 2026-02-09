@@ -25,29 +25,77 @@
 
     <%# Right column: Sign in form %>
     <div class="md:w-5/12 md:border-l md:border-fog-dark md:pl-24 pb-12">
-      <div class="max-w-sm">
+      <div class="max-w-sm" data-controller="login-form">
+        <% if flash[:alert] || flash[:notice] %>
+          <div class="relative bg-white border border-fog-dark rounded-lg px-4 py-3 shadow-sm mb-6">
+            <div class="absolute -top-2 left-6 w-0 h-0 border-l-8 border-r-8 border-b-8 border-transparent border-b-fog-dark"></div>
+            <div class="absolute -top-[6px] left-6 w-0 h-0 border-l-8 border-r-8 border-b-8 border-transparent border-b-white"></div>
+            <p class="text-sm text-earth-dark"><%= flash[:alert] || flash[:notice] %></p>
+          </div>
+        <% end %>
+
         <%# Mobile-only tagline %>
         <p class="md:hidden text-earth text-sm mb-4">Your personalized guide to California politics.</p>
 
         <h1 class="font-display text-2xl font-medium text-earth-dark mb-6">Sign in</h1>
 
-        <%= form_with url: session_url do |form| %>
+        <%# Step 1: Email entry %>
+        <div data-login-form-target="emailStep">
           <div class="mb-4">
-            <%= form.label :email_address, "Email", class: "block text-sm font-medium text-earth mb-1" %>
-            <%= form.email_field :email_address, required: true, autofocus: true, autocomplete: "username", value: params[:email_address], class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-base", placeholder: "you@example.com" %>
+            <label for="login_email" class="block text-sm font-medium text-earth mb-1">Email</label>
+            <input type="email" id="login_email" required autofocus autocomplete="username"
+                   data-login-form-target="emailField"
+                   data-action="keydown.enter->login-form#checkEmail"
+                   class="w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-base"
+                   placeholder="you@example.com">
           </div>
 
-          <div class="mb-4">
-            <%= form.label :password, class: "block text-sm font-medium text-earth mb-1" %>
-            <%= form.password_field :password, required: true, autocomplete: "current-password", maxlength: 72, class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-base", placeholder: "Your password" %>
-          </div>
+          <button type="button"
+                  data-action="click->login-form#checkEmail"
+                  data-login-form-target="continueBtn"
+                  class="w-full bg-bridge hover:bg-bridge-dark text-white px-4 py-2.5 rounded-md font-medium cursor-pointer transition-colors mb-1">
+            Continue
+          </button>
 
-          <div class="mb-5">
-            <%= link_to "Forgot password?", new_password_path, class: "text-sm text-bridge hover:text-bridge-dark" %>
-          </div>
+          <p data-login-form-target="emailError" class="text-sm text-red-600 mt-1 hidden"></p>
+        </div>
 
-          <%= form.submit "Sign in", class: "w-full bg-bridge hover:bg-bridge-dark text-white px-4 py-2.5 rounded-md font-medium cursor-pointer transition-colors" %>
-        <% end %>
+        <%# Step 2: Password entry (shown for users with passwords) %>
+        <div data-login-form-target="passwordStep" class="hidden">
+          <%= form_with url: session_url, data: { login_form_target: "passwordForm" } do |form| %>
+            <input type="hidden" name="email_address" data-login-form-target="hiddenEmail">
+
+            <div class="mb-1">
+              <p class="text-sm text-earth">
+                Signing in as <strong data-login-form-target="displayEmail"></strong>
+                <button type="button" data-action="click->login-form#backToEmail" class="text-bridge hover:text-bridge-dark ml-1">Change</button>
+              </p>
+            </div>
+
+            <div class="mb-4 mt-3">
+              <%= form.label :password, class: "block text-sm font-medium text-earth mb-1" %>
+              <%= form.password_field :password, required: true, autocomplete: "current-password", maxlength: 72, data: { login_form_target: "passwordField" }, class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-base", placeholder: "Your password" %>
+            </div>
+
+            <div class="flex items-center justify-between mb-5">
+              <%= link_to "Forgot password?", new_password_path, class: "text-sm text-bridge hover:text-bridge-dark" %>
+              <button type="button" data-action="click->login-form#sendMagicLink" class="text-sm text-bridge hover:text-bridge-dark">Send me a link instead</button>
+            </div>
+
+            <%= form.submit "Sign in", class: "w-full bg-bridge hover:bg-bridge-dark text-white px-4 py-2.5 rounded-md font-medium cursor-pointer transition-colors" %>
+          <% end %>
+        </div>
+
+        <%# Step 3: Magic link sent (shown for passwordless users) %>
+        <div data-login-form-target="magicLinkStep" class="hidden">
+          <div class="text-center py-4">
+            <div class="mb-4" style="font-size: 2.5rem;">&#9993;</div>
+            <p class="text-earth mb-2">We sent a sign-in link to</p>
+            <p class="font-medium text-earth-dark mb-4" data-login-form-target="magicLinkEmail"></p>
+            <p class="text-sm text-hills">Check your inbox and click the link to sign in. It expires in 15 minutes.</p>
+            <button type="button" data-action="click->login-form#backToEmail" class="text-sm text-bridge hover:text-bridge-dark mt-4">Use a different email</button>
+          </div>
+        </div>
 
         <div class="relative my-6">
           <div class="absolute inset-0 flex items-center">
@@ -69,7 +117,7 @@
         <% end %>
 
         <p class="mt-6 text-sm text-hills">
-          Don't have an account? <%= link_to "Sign up", new_registration_path, class: "text-bridge hover:text-bridge-dark font-medium" %>
+          Don't have an account? <%= link_to "Apply", apply_path, class: "text-bridge hover:text-bridge-dark font-medium" %>
         </p>
       </div>
     </div>

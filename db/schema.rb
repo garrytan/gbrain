@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_02_09_040640) do
+ActiveRecord::Schema[8.1].define(version: 2026_02_09_190204) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -52,6 +52,22 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_09_040640) do
     t.bigint "blob_id", null: false
     t.string "variation_digest", null: false
     t.index ["blob_id", "variation_digest"], name: "index_active_storage_variant_records_uniqueness", unique: true
+  end
+
+  create_table "applicant_screenings", force: :cascade do |t|
+    t.text "affinity_reasoning"
+    t.integer "affinity_score"
+    t.jsonb "block_list_matches", default: []
+    t.datetime "created_at", null: false
+    t.jsonb "flags", default: []
+    t.text "last_error"
+    t.jsonb "profile_snapshot", default: {}
+    t.datetime "screened_at"
+    t.string "screening_status", default: "pending"
+    t.datetime "updated_at", null: false
+    t.bigint "user_id", null: false
+    t.index ["screening_status"], name: "index_applicant_screenings_on_screening_status"
+    t.index ["user_id"], name: "index_applicant_screenings_on_user_id", unique: true
   end
 
   create_table "article_crawls", force: :cascade do |t|
@@ -97,6 +113,27 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_09_040640) do
     t.integer "yes_votes"
     t.index ["election_id"], name: "index_ballot_measures_on_election_id"
     t.index ["jurisdiction_id"], name: "index_ballot_measures_on_jurisdiction_id"
+  end
+
+  create_table "blocked_accounts", force: :cascade do |t|
+    t.text "bio"
+    t.boolean "blocked_by_garrytan", default: true, null: false
+    t.datetime "created_at", null: false
+    t.string "display_name"
+    t.datetime "hydrated_at"
+    t.string "hydration_status", default: "pending", null: false
+    t.jsonb "metadata", default: {}
+    t.string "profile_image_url"
+    t.jsonb "public_metrics", default: {}
+    t.datetime "updated_at", null: false
+    t.string "username"
+    t.string "x_user_id", null: false
+    t.index "lower((username)::text)", name: "index_blocked_accounts_on_lower_username"
+    t.index "lower(TRIM(BOTH FROM display_name))", name: "index_blocked_accounts_on_lower_display_name"
+    t.index ["display_name"], name: "index_blocked_accounts_on_display_name"
+    t.index ["hydration_status"], name: "index_blocked_accounts_on_hydration_status"
+    t.index ["username"], name: "index_blocked_accounts_on_username"
+    t.index ["x_user_id"], name: "index_blocked_accounts_on_x_user_id", unique: true
   end
 
   create_table "candidacies", force: :cascade do |t|
@@ -475,13 +512,20 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_09_040640) do
     t.string "activation_source"
     t.datetime "applied_at"
     t.datetime "approved_at"
+    t.text "civic_anger_story"
     t.text "civic_engagement"
+    t.jsonb "civic_engagement_selected", default: []
     t.text "civic_issues"
+    t.jsonb "civic_issues_selected", default: []
     t.datetime "created_at", null: false
     t.integer "current_step", default: 0
+    t.jsonb "evaluation_data", default: {}
     t.datetime "expires_at"
+    t.text "grew_up"
+    t.text "influential_leader"
     t.string "location"
     t.string "membership_type", default: "standard", null: false
+    t.text "most_broken"
     t.string "referral_source"
     t.datetime "rejected_at"
     t.string "status", default: "applied", null: false
@@ -704,6 +748,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_09_040640) do
     t.datetime "started_at"
     t.string "status", default: "running"
     t.datetime "updated_at", null: false
+    t.bigint "user_id"
     t.integer "work_items_failed", default: 0
     t.integer "work_items_success", default: 0
     t.integer "work_items_total", default: 0
@@ -715,6 +760,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_09_040640) do
     t.index ["started_at"], name: "index_processing_runs_on_started_at"
     t.index ["status", "started_at"], name: "index_processing_runs_on_status_and_started_at"
     t.index ["status"], name: "index_processing_runs_on_status"
+    t.index ["user_id"], name: "index_processing_runs_on_user_id"
     t.index ["x_post_id"], name: "index_processing_runs_on_x_post_id"
   end
 
@@ -782,6 +828,24 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_09_040640) do
     t.string "user_agent"
     t.bigint "user_id", null: false
     t.index ["user_id"], name: "index_sessions_on_user_id"
+  end
+
+  create_table "social_connections", force: :cascade do |t|
+    t.datetime "created_at", null: false
+    t.datetime "disconnected_at"
+    t.string "display_name"
+    t.string "profile_image_url"
+    t.string "profile_url"
+    t.string "provider", null: false
+    t.jsonb "raw_data", default: {}
+    t.string "uid", null: false
+    t.datetime "updated_at", null: false
+    t.bigint "user_id", null: false
+    t.string "username"
+    t.datetime "verified_at", null: false
+    t.index ["provider", "uid"], name: "idx_social_connections_active_provider_uid", unique: true, where: "(disconnected_at IS NULL)"
+    t.index ["user_id", "provider"], name: "idx_social_connections_active_user_provider", unique: true, where: "(disconnected_at IS NULL)"
+    t.index ["user_id"], name: "index_social_connections_on_user_id"
   end
 
   create_table "stripe_payments", force: :cascade do |t|
@@ -893,6 +957,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_09_040640) do
   end
 
   create_table "users", force: :cascade do |t|
+    t.datetime "accepted_tos_at"
     t.string "address_1"
     t.string "address_2"
     t.boolean "admin", default: false, null: false
@@ -995,6 +1060,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_09_040640) do
 
   add_foreign_key "active_storage_attachments", "active_storage_blobs", column: "blob_id"
   add_foreign_key "active_storage_variant_records", "active_storage_blobs", column: "blob_id"
+  add_foreign_key "applicant_screenings", "users"
   add_foreign_key "article_crawls", "content_sources"
   add_foreign_key "article_crawls", "crawl_runs"
   add_foreign_key "ballot_measures", "elections"
@@ -1032,12 +1098,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_09_040640) do
   add_foreign_key "permaslugs", "posts"
   add_foreign_key "post_bundle_associations", "content_bundles"
   add_foreign_key "post_bundle_associations", "posts"
-  add_foreign_key "post_classifications", "channels"
+  add_foreign_key "post_classifications", "channels", on_delete: :cascade
   add_foreign_key "post_classifications", "posts"
   add_foreign_key "posts", "content_bundles"
   add_foreign_key "posts", "content_media", column: "featured_content_media_id"
   add_foreign_key "posts", "users", column: "author_id"
   add_foreign_key "processing_runs", "posts"
+  add_foreign_key "processing_runs", "users"
   add_foreign_key "publications", "organizations"
   add_foreign_key "races", "candidates", column: "gl_endorsed_candidate_id"
   add_foreign_key "races", "districts"
@@ -1045,19 +1112,20 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_09_040640) do
   add_foreign_key "races", "offices"
   add_foreign_key "races", "races", column: "primary_race_id"
   add_foreign_key "sessions", "users"
+  add_foreign_key "social_connections", "users"
   add_foreign_key "stripe_payments", "users"
   add_foreign_key "tweet_links", "content_sources", column: "linked_content_id"
   add_foreign_key "tweet_links", "content_sources", column: "tweet_id"
   add_foreign_key "tweet_links", "x_accounts"
-  add_foreign_key "user_channel_preferences", "channels"
+  add_foreign_key "user_channel_preferences", "channels", on_delete: :cascade
   add_foreign_key "user_channel_preferences", "users"
-  add_foreign_key "user_memories", "channels"
+  add_foreign_key "user_memories", "channels", on_delete: :nullify
   add_foreign_key "user_memories", "users"
   add_foreign_key "user_organization_matches", "organizations"
   add_foreign_key "user_organization_matches", "users"
   add_foreign_key "user_political_profiles", "users"
   add_foreign_key "x_accounts", "organizations"
-  add_foreign_key "x_posts", "channels"
+  add_foreign_key "x_posts", "channels", on_delete: :nullify
   add_foreign_key "x_posts", "content_bundles"
   add_foreign_key "x_posts", "content_sources"
   add_foreign_key "x_posts", "posts"

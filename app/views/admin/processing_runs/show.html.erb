@@ -59,6 +59,17 @@
           </div>
         <% end %>
 
+        <% if @processing_run.user %>
+          <div class="admin-detail-label">User</div>
+          <div>
+            <%= link_to @processing_run.user.name || @processing_run.user.email_address, admin_user_path(@processing_run.user), class: "admin-link" %>
+            <span class="admin-text-light ml-2">(User #<%= @processing_run.user_id %>)</span>
+            <% if @processing_run.user.applicant_screening&.affinity_score %>
+              <span class="admin-badge admin-badge--info ml-2">Score: <%= @processing_run.user.applicant_screening.affinity_score %></span>
+            <% end %>
+          </div>
+        <% end %>
+
         <% if @processing_run.content_bundle %>
           <div class="admin-detail-label">Bundle</div>
           <div>

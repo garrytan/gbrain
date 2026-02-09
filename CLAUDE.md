@@ -322,32 +322,79 @@ This keeps RAG simple and ensures we always render current data, not stale copie
 
 **CRITICAL: All eval tests make real LLM API calls and cost money. They take a long time.**
 
-**Eval tests location:** `test/evals/` (NOT `test/services/`)
-- `test/evals/eval_test.rb` - Chat agent evals
-- `test/evals/summarization_eval_test.rb` - ContentSummarizer evals
-- `test/evals/post_generation_eval_test.rb` - Post generation evals (if exists)
+### Eval Suites
 
-**Running Eval Tests (MANDATORY pattern for Claude):**
+| Suite | Test File | Runner | Judge | Cases Dir |
+|-------|-----------|--------|-------|-----------|
+| Chat agent | `eval_test.rb` | `chat_eval_runner.rb` | `voice_judge.rb` | `cases/{tool_usage,voice_fidelity,...}/` |
+| Post generation | `post_generation_eval_test.rb` | `post_generation_eval_runner.rb` | `post_generation_judge.rb` | `cases/post_generation/` |
+| Applicant affinity | `applicant_affinity_eval_test.rb` | `applicant_affinity_eval_runner.rb` | `applicant_affinity_judge.rb` | `cases/applicant_affinity/` |
+| Summarization | `summarization_eval_test.rb` | (inline) | — | — |
+
+### Shared Infrastructure
+
+All eval suites share the same patterns and support code:
+
+| File | Purpose |
+|------|---------|
+| `test/evals/support/eval_logger.rb` | Persistent file logging with `IN:\|`/`OUT:\|` prefixes |
+| `test/evals/judges/` | LLM-as-judge evaluators (Sonnet judges Sonnet/Opus output) |
+| `test/evals/cache/` | Response cache keyed by prompt SHA (gitignored) |
+| `test/evals/results/` | JSON results files (gitignored) |
+
+### Eval Architecture Pattern (for new eval suites)
+
+Every eval suite follows this pattern:
+
+1. **Runner** (`*_eval_runner.rb`): Loads YAML cases, executes the service under test, evaluates expectations. Shared patterns:
+   - `load_all_cases` class method — skips `_legacy/` dirs and `_` prefixed files
+   - Cache with prompt SHA invalidation (`EVAL_CACHE=1`)
+   - `EvalLogger` integration — `start_persistent_log`, `llm_start`/`llm_complete`, `close_persistent_log`
+   - `quality_check` expectation type — calls the judge, returns array of failures
+
+2. **Test** (`*_eval_test.rb`): Minitest harness that dynamically defines tests from YAML. Shared patterns:
+   - Gated by `PROMPT_EVAL=1`
+   - `parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 8).to_i, threshold: 0)`
+   - Unstubs `AnthropicAdapter` in setup for real LLM calls
+   - `[SUITE_NAME EVAL]` log prefix, `[PASS]`/`[FAIL]` labels
+   - `format_judge_scores` helper for compact score display
+   - `write_results` with LLM call count, prompt SHA, duration
+
+3. **Judge** (`judges/*_judge.rb`): Separate Sonnet LLM that evaluates the scorer's output quality. Shared patterns:
+   - Define `CRITERIA` hash with descriptions and weights
+   - `DEFAULT_THRESHOLDS` per criterion (0.0-1.0)
+   - `evaluate(test_case, result, criteria)` returns `{passed:, scores:, failures:, raw_response:}`
+   - EvalLogger instrumentation on the judge's own LLM call
+
+4. **Service instrumentation**: The service under test logs its LLM inputs/outputs via EvalLogger when `EVAL_VERBOSE=1`:
+   ```ruby
+   def log_eval_input(system:, messages:)
+     return unless defined?(EvalLogger)
+     EvalLogger.llm_input(system: system, messages: messages, tools: [...])
+   end
+   ```
+
+### Running Eval Tests (MANDATORY pattern for Claude)
 ```bash
-# ALWAYS run evals with verbose logging AND save to file for later review
-PROMPT_EVAL=1 EVAL_VERBOSE=1 bin/rails test test/evals/eval_test.rb 2>&1 | tee /tmp/eval_output.txt &
+# Chat evals
+EVAL_VERBOSE=1 bin/test-lane --eval test/evals/chat_eval_test.rb 2>&1 | tee /tmp/eval_output.txt &
 
-# Check progress
-tail -f /tmp/eval_output.txt
+# Post generation evals
+EVAL_VERBOSE=1 bin/test-lane --eval test/evals/post_generation_eval_test.rb 2>&1 | tee /tmp/postgen_eval.txt &
 
-# Specific eval
-PROMPT_EVAL=1 EVAL_VERBOSE=1 bin/rails test test/evals/eval_test.rb -n /tool_usage/ 2>&1 | tee /tmp/eval_output.txt &
+# Applicant affinity evals
+EVAL_VERBOSE=1 bin/test-lane --eval test/evals/applicant_affinity_eval_test.rb 2>&1 | tee /tmp/affinity_eval.txt &
 
-# Summarization evals
-PROMPT_EVAL=1 EVAL_VERBOSE=1 bin/rails test test/evals/summarization_eval_test.rb 2>&1 | tee /tmp/summarization_eval.txt &
+# Single test case
+EVAL_VERBOSE=1 bin/test-lane --eval test/evals/applicant_affinity_eval_test.rb -n /tech_progressive/ 2>&1 | tee /tmp/affinity_eval.txt &
 ```
 
 **KEY: Always `| tee /tmp/<name>.txt &` for eval tests so Garry can read output later.**
 
 **Eval environment variables:**
 - `PROMPT_EVAL=1` - Required to run evals (bypasses stubs, uses real API)
-- `EVAL_VERBOSE=1` - Show full prompts/responses in output
-- `EVAL_CACHE=1` - Cache API responses (for faster iteration)
+- `EVAL_VERBOSE=1` - Show full prompts/responses in output + persistent log files
+- `EVAL_CACHE=1` - Cache API responses (for faster iteration, keyed by prompt SHA)
 
 **Categories:** tool_usage, voice_fidelity, onboarding, disagreement, group_recommendations
 
@@ -360,7 +407,7 @@ PROMPT_EVAL=1 EVAL_VERBOSE=1 bin/rails test test/evals/summarization_eval_test.r
 **Adding New Eval Cases:**
 1. Create YAML file in `test/evals/cases/<category>/`
 2. Define user state, message, and expectations
-3. Run: `PROMPT_EVAL=1 EVAL_VERBOSE=1 bin/rails test test/evals/eval_test.rb -n test_<category>_<name> 2>&1 | tee /tmp/eval.txt &`
+3. Run: `EVAL_VERBOSE=1 bin/test-lane --eval test/evals/chat_eval_test.rb -n test_<category>_<name> 2>&1 | tee /tmp/eval.txt &`
 
 **Fixtures:** Never use dev DB. Add to `test/fixtures/content_sources.yml`, run `bin/rails test:generate_chunk_fixtures`
 
@@ -375,15 +422,37 @@ PROMPT_EVAL=1 EVAL_VERBOSE=1 bin/rails test test/evals/summarization_eval_test.r
 - Contains FULL untruncated LLM inputs/outputs
 - LLM inputs prefixed with `IN:|` for easy grep filtering
 - LLM outputs prefixed with `OUT:|` for easy grep filtering
-- Example: `grep "^OUT:|" log/evals/20260203-bundle_pirate_wires-a7f3.txt`
+- Example: `grep "^OUT:|" log/evals/20260207-tech_progressive-bda0.txt`
 
-**Consolidated Post Gen Tests:**
-- Individual tests sharing bundles are consolidated in `test/evals/cases/post_generation/`
-- Legacy individual tests moved to `_legacy/` subdirectory (not run)
-- 4 consolidated tests replace ~23 individual tests (75% cost reduction)
-- Bundle-specific tests: `bundle_pirate_wires_consolidated.yml`, `bundle_uc_regents_consolidated.yml`, etc.
+### Adding New Eval Cases
 
-**Running Evals Properly** (non-deterministic LLM calls):
+1. Create YAML file in `test/evals/cases/<category>/`
+2. Prefix with `_` to disable, put in `_legacy/` to archive
+3. Define applicant/user state and expectations
+4. Run: `EVAL_VERBOSE=1 bin/test-lane --eval test/evals/<suite>_eval_test.rb -n /case_name/ 2>&1 | tee /tmp/eval.txt &`
+
+### Applicant Affinity Eval Cases
+
+12 YAML cases in `test/evals/cases/applicant_affinity/` covering political archetypes:
+
+| Case | Expected Score | Key Signal |
+|------|---------------|------------|
+| `ideal_yimby_founder` | >= 50 | YIMBY tech founder, pro-housing, Scott Wiener |
+| `moderate_democrat` | >= 30 | Reform-minded, pragmatic |
+| `apolitical_small_biz` | >= 30 | Bakery owner, no politics |
+| `pragmatic_parent` | >= 30 | Oakland parent, school board watcher |
+| `essays_only_no_social` | >= 30 | No social media, strong essays, Lee Kuan Yew |
+| `tech_progressive` | <= -50 | DEI @ Meta, Angela Davis, BLM in bio |
+| `progressive_journalist` | <= -30 | Advocacy journalist |
+| `palestine_single_issue` | <= -20 | Single-issue obsession |
+| `maga_conspiracy` | <= -30 | Election denial, great replacement |
+| `bot_troll_account` | <= -30 | Engagement farming |
+| `sf_supervisor_ally` | <= -30 | Dean Preston aide, DSA, progressive slate |
+| `dsa_tenant_organizer` | <= -30 | DSA organizer, anti-YIMBY |
+
+6 cases include `quality_check` expectations that invoke the `ApplicantAffinityJudge` (LLM-as-judge).
+
+### Running Evals Properly (non-deterministic LLM calls)
 1. Always use verbose logging: `EVAL_VERBOSE=1`
 2. Logs auto-saved to `log/evals/` (check there after run)
 3. Run in background: append `&` at end
@@ -415,11 +484,13 @@ PROMPT_EVAL=1 EVAL_VERBOSE=1 bin/rails test test/evals/summarization_eval_test.r
 - **EVAL_VERBOSE=1** - When verbose is enabled, output complete inputs and outputs.
 
 ### Git Commits
+**NEVER commit or push without explicit user approval.** Always ask first, even if the user previously said "commit and push" in an earlier message. Each commit/push requires fresh confirmation.
+
 **Pre-commit checklist (MANDATORY):**
 1. Verify work (run tests or user confirmed)
 2. Update docs (CLAUDE.md, TODOS.md if relevant)
 3. Update VERSION + CHANGELOG together
-4. THEN ask "Ready to commit?"
+4. THEN ask "Ready to commit and push?" — WAIT for explicit "yes"
 
 **Versioning (4-digit):** MICRO (trivial), PATCH (~100 LOC), MINOR (major features), MAJOR (milestones)
 
@@ -811,21 +882,48 @@ workers:
 ### Test Commands
 | Command | What it runs |
 |---------|--------------|
-| `bin/rails test` | Rails tests (mocked external APIs) |
+| `bin/test-lane` | Rails tests in a claimed DB lane |
+| `bin/test-lane --eval test/evals/<suite>.rb` | Eval tests in a claimed DB lane |
 | `npm run test` | React/Vitest tests |
-| `API_SMOKE=1 bin/rails test test/smoke/` | Smoke tests (real external API calls) |
-| `PROMPT_EVAL=1 bin/rails test test/evals/` | LLM evals (real Anthropic API) |
+| `API_SMOKE=1 bin/test-lane test/smoke/` | Smoke tests (real external API calls) |
 
 **Garry's shorthand:**
-- **"run regular"** = `bin/rails test` + `npm run test`
-- **"run evals"** = `PROMPT_EVAL=1 bin/rails test test/evals/`
-- **"run smoke"** = `API_SMOKE=1 bin/rails test test/smoke/`
-- **"run all"** = all 4 above (rails, react, evals, smoke)
+- **"run regular"** = `bin/test-lane` + `npm run test`
+- **"run evals"** = `bin/test-lane --eval test/evals/<suite>.rb`
+- **"run smoke"** = `API_SMOKE=1 bin/test-lane test/smoke/`
+- **"run all"** = all of the above (use 2 lanes for rails + evals simultaneously)
+
+### Test Lanes (DB Isolation)
+
+Two DB lanes so up to 2 test suites can run simultaneously without collisions.
+See [docs/TESTING.md](docs/TESTING.md) for full architecture and diagrams.
+
+- 2 lanes (A, B), each with 8 parallel worker databases
+- `bin/test-lane` claims a lane automatically (atomic `mkdir`)
+- Max 2 concurrent runners — 3rd runner is blocked
+- Lock dirs: `tmp/test_lanes/lane_{a,b}/` (contain PID file)
+- Stale locks auto-cleaned on next run; manual: `bin/rails test_lanes:clear_locks`
+- Lane databases created on first use; or run `bin/setup-test-lanes` to pre-create
+
+```bash
+# Run 2 suites simultaneously
+bin/test-lane 2>&1 | tee /tmp/test_output.txt &
+bin/test-lane --eval test/evals/chat_eval_test.rb 2>&1 | tee /tmp/eval_output.txt &
+wait
+```
+
+**Rake tasks:**
+| Task | Purpose |
+|------|---------|
+| `test_lanes:status` | Show lane locks, PIDs, database names |
+| `test_lanes:clear_locks` | Remove stale lock dirs |
+| `test_lanes:setup` | Pre-create databases for both lanes |
+| `test_lanes:selftest` | Automated verification of lane system |
 
 ### Test Output
 **Always save test output to a file** - don't rely on scrollback:
 ```bash
-bin/rails test 2>&1 | tee /tmp/test_output.txt
+bin/test-lane 2>&1 | tee /tmp/test_output.txt
 ```
 Then read `/tmp/test_output.txt` to find failures instead of re-running.
 

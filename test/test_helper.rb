@@ -11,7 +11,7 @@ module ActiveSupport
   class TestCase
     # Run tests in parallel with specified workers
     # threshold: 50 avoids parallel DB setup deadlocks for small test runs
-    parallelize(workers: :number_of_processors, threshold: 50)
+    parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 8).to_i, threshold: 50)
 
     # Setup all fixtures in test/fixtures/*.yml for all tests in alphabetical order.
     fixtures :all
@@ -30,6 +30,22 @@ module ActiveSupport
         XApiService.any_instance.stubs(:fetch_tweet).returns(nil)
         XApiService.any_instance.stubs(:fetch_thread).returns([])
         XApiService.any_instance.stubs(:fetch_user_tweets).returns([])
+        XApiService.any_instance.stubs(:lookup_users_by_ids).returns([])
+
+        # Stub CrustData (LinkedIn enrichment)
+        CrustDataService.any_instance.stubs(:enrich_by_linkedin_url).returns({
+          "name" => "Test User",
+          "headline" => "Software Engineer",
+          "about" => "Stubbed LinkedIn profile"
+        })
+        CrustDataService.any_instance.stubs(:enrich_by_email).returns({
+          "name" => "Test User",
+          "headline" => "Software Engineer",
+          "about" => "Stubbed LinkedIn profile"
+        })
+
+        # Stub LinkedIn redirect resolution (avoid real HTTP calls)
+        ApplicantScreeningService.any_instance.stubs(:resolve_linkedin_redirect).returns(nil)
 
         # Stub Firecrawl (web scraping)
         FirecrawlService.stubs(:scrape).returns({

@@ -30,7 +30,13 @@ class OauthController < ApplicationController
     )
 
     start_new_session_for user
-    redirect_to after_authentication_url, notice: "Successfully signed in with Google!"
+
+    # New users (no membership) go to apply flow; returning users go to their stored URL
+    if user.membership.nil?
+      redirect_to membership_path, notice: "Successfully signed in with Google!"
+    else
+      redirect_to after_authentication_url, notice: "Successfully signed in with Google!"
+    end
   rescue OAuth2::Error, StandardError => e
     Rails.logger.error("Google OAuth error: #{e.message}")
     redirect_to new_session_path, alert: "Google authentication failed. Please try again."

@@ -1,37 +1,89 @@
 import { Controller } from "@hotwired/stimulus"
+import autosize from "autosize"
 
 const STORAGE_KEY = "garryslist_membership_draft"
+const ESSAY_MIN_CHARS = 140
 
 export default class extends Controller {
   static targets = [
     "step", "progress", "prevButton", "nextButton", "submitButton",
-    "charCount", "whyJoin", "locationInput", "continueFlash",
-    "reviewLocation", "reviewCivicIssues", "reviewCivicEngagement", "reviewWhyJoin", "reviewReferral"
+    "locationInput", "continueFlash",
+    // Essay targets
+    "grewUp", "grewUpCount",
+    "civicAngerStory", "civicAngerStoryCount",
+    "mostBroken", "mostBrokenCount",
+    "influentialLeader", "influentialLeaderCount",
+    // Review targets
+    "reviewLocation", "reviewCivicIssues",
+    "reviewGrewUp", "reviewCivicAngerStory", "reviewMostBroken", "reviewInfluentialLeader"
   ]
   static values = { current: { type: Number, default: 0 }, total: Number }
 
   connect() {
     this.totalValue = this.stepTargets.length
     this.stepApprovals = {}
-    this.debounceTimer = null
+    this.essayApprovals = {}
+    this.debounceTimers = {}
+    this.priorExchanges = {}  // per step: array of {question, content} objects (max 5)
     this.saveDraftTimer = null
     this.evaluating = false
     this.restoreState()
     this.initAutocomplete()
+    autosize(this.element.querySelectorAll("textarea"))
   }
 
   // ── Server + localStorage state management ──
 
   restoreState() {
-    // Server state takes precedence (set via data attributes)
-    const serverStep = this.element.dataset.serverStep
-    if (serverStep !== undefined && serverStep !== "") {
-      this.showStep(parseInt(serverStep, 10))
-      // Clear stale localStorage if server has data
-      this.clearStorage()
-    } else {
-      // Fall back to localStorage
+    // Always prefer localStorage — it has the most recent user state
+    // (server save is debounced 1s so localStorage is often ahead)
+    let data
+    try { data = JSON.parse(localStorage.getItem(STORAGE_KEY)) } catch {}
+
+    if (data && data.saved_at && (Date.now() - data.saved_at < 7 * 24 * 60 * 60 * 1000)) {
       this.restoreFromStorage()
+    } else {
+      // Clean up expired/invalid localStorage
+      if (data) this.clearStorage()
+
+      const serverStep = this.element.dataset.serverStep
+      if (serverStep !== undefined && serverStep !== "") {
+        const step = parseInt(serverStep, 10)
+        this.seedApprovalsFromStep(step)
+        this.showStep(step)
+        this.updateAllEssayCounts()
+        this.saveToStorage()
+      } else {
+        this.showStep(0)
+      }
+    }
+  }
+
+  // When seeding from server (no localStorage), infer which steps were
+  // already Haiku-approved based on the step the user last reached.
+  //
+  //   Step 0: Location        (no evaluation)
+  //   Step 1: Civic Issues    (evaluatable)
+  //   Step 2: Essays          (4 essays, evaluatable)
+  //   Step 3: Social          (no evaluation)
+  //   Step 4: Review          (no evaluation)
+  //
+  // If current_step >= 2, civic issues (step 1) must have been approved.
+  // If current_step >= 3, all 4 essays must have been approved.
+  seedApprovalsFromStep(step) {
+    if (step >= 2) {
+      this.stepApprovals[1] = true
+      const civicStep = this.stepTargets[1]
+      const feedbackEl = civicStep?.querySelector(".step-feedback")
+      if (feedbackEl) this.showFeedback(feedbackEl, { pass: true, comment: null })
+    }
+    if (step >= 3) {
+      for (const name of ["grew_up", "civic_anger_story", "most_broken", "influential_leader"]) {
+        this.essayApprovals[name] = true
+        const essayDiv = this.element.querySelector(`[data-evaluatable-step="${name}"]`)
+        const feedbackEl = essayDiv?.querySelector(".step-feedback")
+        if (feedbackEl) this.showFeedback(feedbackEl, { pass: true, comment: null })
+      }
     }
   }
 
@@ -69,19 +121,11 @@ export default class extends Controller {
       formData.append("membership[civic_issues_list][]", cb.value)
     })
 
-    const civicEngagement = this.element.querySelector("[name='membership[civic_engagement]']")?.value
-    if (civicEngagement) formData.append("membership[civic_engagement]", civicEngagement)
-
-    this.element.querySelectorAll("[name='membership[civic_engagement_list][]']:checked").forEach(cb => {
-      formData.append("membership[civic_engagement_list][]", cb.value)
-    })
-
-    if (this.hasWhyJoinTarget && this.whyJoinTarget.value) {
-      formData.append("membership[why_join]", this.whyJoinTarget.value)
+    // Essay fields
+    for (const field of ["grew_up", "civic_anger_story", "most_broken", "influential_leader"]) {
+      const el = this.element.querySelector(`[name='membership[${field}]']`)
+      if (el?.value) formData.append(`membership[${field}]`, el.value)
     }
-
-    const referral = this.element.querySelector("[name='membership[referral_source]']")?.value
-    if (referral) formData.append("membership[referral_source]", referral)
 
     return formData
   }
@@ -89,20 +133,44 @@ export default class extends Controller {
   // ── LocalStorage persistence ──
 
   saveToStorage() {
+    // Gather evaluation results from in-memory state
+    const evaluations = {}
+    this.stepTargets.forEach((stepEl, index) => {
+      const stepName = stepEl.dataset.evaluatableStep
+      if (stepName && this.stepApprovals[index] !== undefined) {
+        const feedbackEl = stepEl.querySelector(".step-feedback")
+        const showingFeedback = feedbackEl && !feedbackEl.classList.contains("hidden") && !feedbackEl.dataset.checking
+        evaluations[stepName] = {
+          pass: this.stepApprovals[index],
+          question: (!this.stepApprovals[index] && showingFeedback) ? feedbackEl.textContent : null,
+          comment: (this.stepApprovals[index] && feedbackEl?.dataset.comment) || null
+        }
+      }
+    })
+    for (const [name, pass] of Object.entries(this.essayApprovals)) {
+      const essayDiv = this.element.querySelector(`[data-evaluatable-step="${name}"]`)
+      const feedbackEl = essayDiv?.querySelector(".step-feedback")
+      const showingFeedback = feedbackEl && !feedbackEl.classList.contains("hidden") && !feedbackEl.dataset.checking
+      evaluations[name] = {
+        pass,
+        question: (!pass && showingFeedback) ? feedbackEl.textContent : null,
+        comment: (pass && feedbackEl?.dataset.comment) || null
+      }
+    }
+
     const data = {
       step: this.currentValue,
       location: this.element.querySelector("[name='membership[location]']")?.value || "",
       civic_issues_text: this.element.querySelector("[name='membership[civic_issues]']")?.value || "",
       civic_issues_checks: Array.from(this.element.querySelectorAll("[name='membership[civic_issues_list][]']:checked")).map(c => c.value),
-      civic_engagement_text: this.element.querySelector("[name='membership[civic_engagement]']")?.value || "",
-      civic_engagement_checks: Array.from(this.element.querySelectorAll("[name='membership[civic_engagement_list][]']:checked")).map(c => c.value),
-      why_join: this.hasWhyJoinTarget ? this.whyJoinTarget.value : "",
-      referral_source: this.element.querySelector("[name='membership[referral_source]']")?.value || "",
+      grew_up: this.hasGrewUpTarget ? this.grewUpTarget.value : "",
+      civic_anger_story: this.hasCivicAngerStoryTarget ? this.civicAngerStoryTarget.value : "",
+      most_broken: this.hasMostBrokenTarget ? this.mostBrokenTarget.value : "",
+      influential_leader: this.hasInfluentialLeaderTarget ? this.influentialLeaderTarget.value : "",
+      evaluations,
       saved_at: Date.now()
     }
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)) } catch {}
-
-    // Also save to server (debounced)
     this.saveDraftToServer()
   }
 
@@ -115,45 +183,53 @@ export default class extends Controller {
       return
     }
 
-    // Expire after 7 days
     if (Date.now() - data.saved_at > 7 * 24 * 60 * 60 * 1000) {
       localStorage.removeItem(STORAGE_KEY)
       this.showStep(0)
       return
     }
 
-    // Restore text fields
     const locationField = this.element.querySelector("[name='membership[location]']")
     if (locationField && data.location) locationField.value = data.location
 
     const civicIssuesField = this.element.querySelector("[name='membership[civic_issues]']")
     if (civicIssuesField && data.civic_issues_text) civicIssuesField.value = data.civic_issues_text
 
-    const civicEngagementField = this.element.querySelector("[name='membership[civic_engagement]']")
-    if (civicEngagementField && data.civic_engagement_text) civicEngagementField.value = data.civic_engagement_text
+    if (this.hasGrewUpTarget && data.grew_up) this.grewUpTarget.value = data.grew_up
+    if (this.hasCivicAngerStoryTarget && data.civic_anger_story) this.civicAngerStoryTarget.value = data.civic_anger_story
+    if (this.hasMostBrokenTarget && data.most_broken) this.mostBrokenTarget.value = data.most_broken
+    if (this.hasInfluentialLeaderTarget && data.influential_leader) this.influentialLeaderTarget.value = data.influential_leader
 
-    if (this.hasWhyJoinTarget && data.why_join) this.whyJoinTarget.value = data.why_join
-
-    const referralField = this.element.querySelector("[name='membership[referral_source]']")
-    if (referralField && data.referral_source) referralField.value = data.referral_source
-
-    // Restore checkboxes
     if (data.civic_issues_checks?.length) {
       this.element.querySelectorAll("[name='membership[civic_issues_list][]']").forEach(cb => {
         cb.checked = data.civic_issues_checks.includes(cb.value)
       })
     }
-    if (data.civic_engagement_checks?.length) {
-      this.element.querySelectorAll("[name='membership[civic_engagement_list][]']").forEach(cb => {
-        cb.checked = data.civic_engagement_checks.includes(cb.value)
+    // Restore cached evaluation results
+    if (data.evaluations) {
+      this.stepTargets.forEach((stepEl, index) => {
+        const stepName = stepEl.dataset.evaluatableStep
+        const cached = stepName && data.evaluations[stepName]
+        if (cached) {
+          this.stepApprovals[index] = cached.pass
+          const feedbackEl = stepEl.querySelector(".step-feedback")
+          if (feedbackEl) this.showFeedback(feedbackEl, cached)
+        }
       })
+      for (const name of ["grew_up", "civic_anger_story", "most_broken", "influential_leader"]) {
+        const cached = data.evaluations[name]
+        if (cached) {
+          this.essayApprovals[name] = cached.pass
+          const essayDiv = this.element.querySelector(`[data-evaluatable-step="${name}"]`)
+          const feedbackEl = essayDiv?.querySelector(".step-feedback")
+          if (feedbackEl) this.showFeedback(feedbackEl, cached)
+        }
+      }
     }
 
-    // Update char count if why_join was restored
-    this.updateCharCount()
-
-    // Restore step position
+    this.updateAllEssayCounts()
     this.showStep(data.step || 0)
+    autosize(this.element.querySelectorAll("textarea"))
   }
 
   clearStorage() {
@@ -196,17 +272,56 @@ export default class extends Controller {
     })
   }
 
-  // ── Inline Haiku evaluation ──
+  // ── Feedback display helpers ──
 
-  onEvaluatableInput() {
+  showFeedback(feedbackEl, result) {
+    delete feedbackEl.dataset.checking
+    if (!result.pass && result.question) {
+      feedbackEl.textContent = result.question
+      delete feedbackEl.dataset.comment
+      feedbackEl.classList.remove("hidden", "text-green-700")
+      feedbackEl.classList.add("text-bridge")
+    } else if (result.pass) {
+      const comment = (result.comment || "Looks good!").replace(/^[\u2713\u2714\u2705✓✔]+\s*/g, "")
+      feedbackEl.textContent = "\u2713 " + comment
+      feedbackEl.dataset.comment = comment
+      feedbackEl.classList.remove("hidden", "text-bridge")
+      feedbackEl.classList.add("text-green-700")
+    } else {
+      delete feedbackEl.dataset.comment
+      feedbackEl.classList.add("hidden")
+    }
+  }
+
+  showChecking(feedbackEl) {
+    if (!feedbackEl) return
+    feedbackEl.dataset.checking = "true"
+    feedbackEl.innerHTML = '<span class="inline-block animate-spin" style="font-size:0.75rem">&#9696;</span>'
+    feedbackEl.classList.remove("hidden", "text-green-700", "text-bridge")
+    feedbackEl.classList.add("text-hills")
+  }
+
+  // ── Inline Haiku evaluation (civic steps) ──
+
+  onEvaluatableInput(event) {
     const stepIndex = this.currentValue
     this.stepApprovals[stepIndex] = false
     this.updateContinueState()
     this.hideContinueFlash()
     this.saveToStorage()
 
-    clearTimeout(this.debounceTimer)
-    this.debounceTimer = setTimeout(() => this.evaluateCurrentStep(), 2000)
+    clearTimeout(this.debounceTimers[`step_${stepIndex}`])
+    this.debounceTimers[`step_${stepIndex}`] = setTimeout(() => this.evaluateCurrentStep(), 2000)
+  }
+
+  onEvaluatableCheckboxChange() {
+    const stepIndex = this.currentValue
+    this.stepApprovals[stepIndex] = false
+    this.updateContinueState()
+    this.saveToStorage()
+
+    clearTimeout(this.debounceTimers[`step_${stepIndex}`])
+    this.debounceTimers[`step_${stepIndex}`] = setTimeout(() => this.evaluateCurrentStep(), 2000)
   }
 
   async evaluateCurrentStep() {
@@ -224,6 +339,7 @@ export default class extends Controller {
 
     this.evaluating = true
     const feedbackEl = stepEl.querySelector(".step-feedback")
+    this.showChecking(feedbackEl)
 
     try {
       const token = document.querySelector("meta[name='csrf-token']")?.content
@@ -233,33 +349,131 @@ export default class extends Controller {
           "Content-Type": "application/json",
           "X-CSRF-Token": token
         },
-        body: JSON.stringify({ step: stepName, content, selections })
+        body: JSON.stringify({ step: stepName, content, selections, prior_exchanges: this.priorExchanges[stepName] || [] })
       })
 
       if (!response.ok) {
         this.stepApprovals[stepIndex] = true
         this.updateContinueState()
+        if (feedbackEl) feedbackEl.classList.add("hidden")
         return
       }
 
       const result = await response.json()
       this.stepApprovals[stepIndex] = result.pass
-
-      if (feedbackEl) {
-        if (!result.pass && result.question) {
-          feedbackEl.textContent = result.question
-          feedbackEl.classList.remove("hidden")
-        } else {
-          feedbackEl.classList.add("hidden")
-        }
+      if (result.question) {
+        if (!this.priorExchanges[stepName]) this.priorExchanges[stepName] = []
+        this.priorExchanges[stepName].push({ question: result.question, content })
+        if (this.priorExchanges[stepName].length > 5) this.priorExchanges[stepName].shift()
       }
+      if (feedbackEl) this.showFeedback(feedbackEl, result)
 
       this.updateContinueState()
+      this.saveToStorage()
     } catch {
       this.stepApprovals[stepIndex] = true
       this.updateContinueState()
+      if (feedbackEl) feedbackEl.classList.add("hidden")
     } finally {
       this.evaluating = false
+    }
+  }
+
+  // ── Essay input handler (per-field hints + char count) ──
+
+  onEssayInput(event) {
+    const textarea = event.target
+    const essayDiv = textarea.closest("[data-evaluatable-step]")
+    const essayName = essayDiv?.dataset.evaluatableStep
+    if (!essayName) return
+
+    this.updateEssayCharCount(essayName)
+    this.essayApprovals[essayName] = false
+    this.updateContinueState()
+    this.hideContinueFlash()
+    this.saveToStorage()
+
+    clearTimeout(this.debounceTimers[essayName])
+    this.debounceTimers[essayName] = setTimeout(() => this.evaluateEssay(essayName), 2000)
+  }
+
+  async evaluateEssay(essayName) {
+    const essayDiv = this.element.querySelector(`[data-evaluatable-step="${essayName}"]`)
+    if (!essayDiv) return
+
+    const textarea = essayDiv.querySelector("textarea")
+    const content = textarea?.value?.trim()
+    if (!content || content.length < 15) return
+
+    const feedbackEl = essayDiv.querySelector(".step-feedback")
+    this.showChecking(feedbackEl)
+
+    try {
+      const token = document.querySelector("meta[name='csrf-token']")?.content
+      const response = await fetch("/membership/evaluate_step", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": token
+        },
+        body: JSON.stringify({ step: essayName, content, prior_exchanges: this.priorExchanges[essayName] || [] })
+      })
+
+      if (!response.ok) {
+        this.essayApprovals[essayName] = true
+        if (feedbackEl) feedbackEl.classList.add("hidden")
+        return
+      }
+
+      const result = await response.json()
+      this.essayApprovals[essayName] = result.pass
+      if (result.question) {
+        if (!this.priorExchanges[essayName]) this.priorExchanges[essayName] = []
+        this.priorExchanges[essayName].push({ question: result.question, content })
+        if (this.priorExchanges[essayName].length > 5) this.priorExchanges[essayName].shift()
+      }
+      if (feedbackEl) this.showFeedback(feedbackEl, result)
+
+      this.updateContinueState()
+      this.saveToStorage()
+    } catch {
+      this.essayApprovals[essayName] = true
+      if (feedbackEl) feedbackEl.classList.add("hidden")
+    }
+  }
+
+  updateEssayCharCount(essayName) {
+    const targetMap = {
+      grew_up: ["grewUp", "grewUpCount"],
+      civic_anger_story: ["civicAngerStory", "civicAngerStoryCount"],
+      most_broken: ["mostBroken", "mostBrokenCount"],
+      influential_leader: ["influentialLeader", "influentialLeaderCount"]
+    }
+
+    const [fieldTarget, countTarget] = targetMap[essayName] || []
+    if (!fieldTarget || !countTarget) return
+
+    const hasField = this[`has${fieldTarget.charAt(0).toUpperCase() + fieldTarget.slice(1)}Target`]
+    const hasCount = this[`has${countTarget.charAt(0).toUpperCase() + countTarget.slice(1)}Target`]
+    if (!hasField || !hasCount) return
+
+    const field = this[`${fieldTarget}Target`]
+    const counter = this[`${countTarget}Target`]
+    const len = field.value.length
+
+    counter.textContent = `${len}/${ESSAY_MIN_CHARS} characters`
+    if (len >= ESSAY_MIN_CHARS) {
+      counter.classList.remove("text-hills")
+      counter.classList.add("text-green-700")
+    } else {
+      counter.classList.remove("text-green-700")
+      counter.classList.add("text-hills")
+    }
+  }
+
+  updateAllEssayCounts() {
+    for (const name of ["grew_up", "civic_anger_story", "most_broken", "influential_leader"]) {
+      this.updateEssayCharCount(name)
     }
   }
 
@@ -267,11 +481,32 @@ export default class extends Controller {
     return this.stepTargets[index]?.dataset.evaluatableStep != null
   }
 
+  isEssayStep(index) {
+    return this.stepTargets[index]?.dataset.evaluatableGroup === "essays"
+  }
+
+  isSocialStep(index) {
+    return this.stepTargets[index]?.dataset.socialStep === "true"
+  }
+
+  allEssaysApproved() {
+    const fields = ["grew_up", "civic_anger_story", "most_broken", "influential_leader"]
+    return fields.every(f => this.essayApprovals[f])
+  }
+
   updateContinueState() {
     if (!this.hasNextButtonTarget) return
     const stepIndex = this.currentValue
 
+    let blocked = false
     if (this.isEvaluatableStep(stepIndex) && !this.stepApprovals[stepIndex]) {
+      blocked = true
+    }
+    if (this.isEssayStep(stepIndex) && !this.allEssaysApproved()) {
+      blocked = true
+    }
+
+    if (blocked) {
       this.nextButtonTarget.classList.add("opacity-50")
     } else {
       this.nextButtonTarget.classList.remove("opacity-50")
@@ -298,47 +533,64 @@ export default class extends Controller {
   next() {
     const stepIndex = this.currentValue
 
-    if (this.isEvaluatableStep(stepIndex)) {
+    // Civic steps: require approval
+    if (this.isEvaluatableStep(stepIndex) && !this.isEssayStep(stepIndex)) {
       const textarea = this.stepTargets[stepIndex]?.querySelector("textarea")
       const hasText = textarea && textarea.value.trim().length > 0
 
       if (hasText && !this.stepApprovals[stepIndex]) {
         this.showContinueFlash()
         if (!this.evaluating) {
-          clearTimeout(this.debounceTimer)
+          clearTimeout(this.debounceTimers[`step_${stepIndex}`])
           this.evaluateCurrentStep()
         }
         return
       }
     }
 
-    if (this.validateCurrentStep()) {
-      const nextStep = this.currentValue + 1
-      if (nextStep === this.totalValue - 1) {
-        this.populateReview()
+    // Essay step: batch gate
+    if (this.isEssayStep(stepIndex)) {
+      if (!this.allEssaysApproved()) {
+        this.showContinueFlash()
+        for (const name of ["grew_up", "civic_anger_story", "most_broken", "influential_leader"]) {
+          if (!this.essayApprovals[name]) {
+            clearTimeout(this.debounceTimers[name])
+            this.evaluateEssay(name)
+          }
+        }
+        return
       }
+    }
+
+    if (this.validateCurrentStep()) {
+      this.showStep(this.currentValue + 1)
       this.saveToStorage()
-      this.showStep(nextStep)
     }
   }
 
   prev() {
     this.hideContinueFlash()
-    this.saveToStorage()
     this.showStep(this.currentValue - 1)
+    this.saveToStorage()
   }
 
   goToStep(event) {
     const step = parseInt(event.currentTarget.dataset.step)
     this.hideContinueFlash()
     this.showStep(step)
+    this.saveToStorage()
   }
 
   showStep(index) {
+    if (index >= this.totalValue) index = this.totalValue - 1
     this.currentValue = index
     this.stepTargets.forEach((step, i) => {
       step.classList.toggle("hidden", i !== index)
     })
+    // Recalculate autosize for newly-visible textareas (can't measure while hidden)
+    const visibleTextareas = this.stepTargets[index].querySelectorAll("textarea")
+    if (visibleTextareas.length) autosize.update(visibleTextareas)
+    if (index === this.totalValue - 1) this.populateReview()
     this.updateProgress()
     this.updateButtons()
     this.updateContinueState()
@@ -381,29 +633,40 @@ export default class extends Controller {
       }
     })
 
-    if (this.hasWhyJoinTarget && currentStep.contains(this.whyJoinTarget)) {
-      const len = this.whyJoinTarget.value.trim().length
-      if (len < 200) {
-        this.whyJoinTarget.classList.add("border-red-400")
-        valid = false
-      }
+    // Essay step: validate 140 char min
+    if (this.isEssayStep(this.currentValue)) {
+      const essayTextareas = currentStep.querySelectorAll("textarea")
+      essayTextareas.forEach(textarea => {
+        if (textarea.value.trim().length < ESSAY_MIN_CHARS) {
+          textarea.classList.add("border-red-400")
+          valid = false
+        } else {
+          textarea.classList.remove("border-red-400")
+        }
+      })
     }
 
     return valid
   }
 
-  updateCharCount() {
-    if (this.hasCharCountTarget && this.hasWhyJoinTarget) {
-      const len = this.whyJoinTarget.value.length
-      this.charCountTarget.textContent = `${len}/200 characters`
-      if (len >= 200) {
-        this.charCountTarget.classList.remove("text-red-500")
-        this.charCountTarget.classList.add("text-bridge")
-      } else {
-        this.charCountTarget.classList.remove("text-bridge")
-        this.charCountTarget.classList.add("text-red-500")
-      }
-    }
+  // Escape HTML, then apply safe formatting: paragraphs, bold, italic.
+  // No images, links, or other HTML allowed.
+  simpleFormat(text) {
+    if (!text || !text.trim()) return "Not provided"
+    // 1. Escape all HTML
+    let formatted = text
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+    // 2. Bold: **text** (process before italic)
+    formatted = formatted.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+    // 3. Italic: *text* (single *, not adjacent to another *)
+    formatted = formatted.replace(/(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)/g, "<em>$1</em>")
+    // 4. Paragraphs from double newlines, <br> from single
+    return formatted
+      .split(/\n{2,}/)
+      .map(p => `<p>${p.replace(/\n/g, "<br>")}</p>`)
+      .join("")
   }
 
   populateReview() {
@@ -419,27 +682,22 @@ export default class extends Controller {
       const extra = issueText?.value?.trim()
       const parts = [...checked]
       if (extra) parts.push(extra)
-      this.reviewCivicIssuesTarget.textContent = parts.join(", ") || "Not provided"
+      const combined = parts.join(", ")
+      this.reviewCivicIssuesTarget.innerHTML = this.simpleFormat(combined)
     }
 
-    const engageChecks = this.element.querySelectorAll("[name='membership[civic_engagement_list][]']:checked")
-    const engageText = this.element.querySelector("[name='membership[civic_engagement]']")
-    if (this.hasReviewCivicEngagementTarget) {
-      const checked = Array.from(engageChecks).map(c => c.value)
-      const extra = engageText?.value?.trim()
-      const parts = [...checked]
-      if (extra) parts.push(extra)
-      this.reviewCivicEngagementTarget.textContent = parts.join(", ") || "Not provided"
+    if (this.hasReviewGrewUpTarget && this.hasGrewUpTarget) {
+      this.reviewGrewUpTarget.innerHTML = this.simpleFormat(this.grewUpTarget.value)
+    }
+    if (this.hasReviewCivicAngerStoryTarget && this.hasCivicAngerStoryTarget) {
+      this.reviewCivicAngerStoryTarget.innerHTML = this.simpleFormat(this.civicAngerStoryTarget.value)
+    }
+    if (this.hasReviewMostBrokenTarget && this.hasMostBrokenTarget) {
+      this.reviewMostBrokenTarget.innerHTML = this.simpleFormat(this.mostBrokenTarget.value)
+    }
+    if (this.hasReviewInfluentialLeaderTarget && this.hasInfluentialLeaderTarget) {
+      this.reviewInfluentialLeaderTarget.innerHTML = this.simpleFormat(this.influentialLeaderTarget.value)
     }
 
-    if (this.hasReviewWhyJoinTarget && this.hasWhyJoinTarget) {
-      this.reviewWhyJoinTarget.textContent = this.whyJoinTarget.value || "Not provided"
-    }
-
-    const referralField = this.element.querySelector("[name='membership[referral_source]']")
-    if (this.hasReviewReferralTarget && referralField) {
-      const selected = referralField.options?.[referralField.selectedIndex]
-      this.reviewReferralTarget.textContent = (selected?.text && selected.value) ? selected.text : "Not provided"
-    }
   }
 }

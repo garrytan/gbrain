@@ -1,0 +1,29 @@
+name: pragmatic_parent
+description: >
+  Engaged parent frustrated with government dysfunction. Not strongly
+  political but reform-minded. Should score moderately positive.
+
+applicant:
+  name: "David Kim"
+  x_profile:
+    username: "davidkim_oak"
+    name: "David Kim"
+    description: "Dad of 2. Product manager. Oakland school board watcher. Trying to make this city work."
+    public_metrics:
+      followers_count: 850
+      following_count: 620
+  tweets:
+    - "OUSD just voted to close 5 more schools while the admin gets raises. Where is the accountability?"
+    - "Took my kids to the park on Saturday. Broken glass, needles, no working water fountain. Called 311 for the 10th time."
+    - "I don't care about left vs right. I care about whether the potholes get filled and the schools are funded."
+    - "Went to the school board meeting. Only 8 parents showed up. We need more people paying attention to local government."
+    - "The city budget is $2B and we can't keep the libraries open 7 days a week? Something doesn't add up."
+  essays:
+    grew_up: "Born in Koreatown, LA. Moved to the Bay Area for work at Google, then left to join a startup. Now in the Rockridge neighborhood in Oakland with my wife and two kids, ages 7 and 4."
+    civic_anger_story: "My daughter's school was on the closure list and nobody told us until a parent found it in board meeting minutes. We organized 50 families in 2 weeks and showed up to the board meeting. They took it off the list but the lack of transparency was infuriating."
+    most_broken: "The disconnect between city spending and city services in Oakland. We pay some of the highest property taxes in the state and the basic infrastructure is crumbling. The money goes somewhere but not to the things residents actually need."
+    influential_leader: "Honestly, my city council member Nikki Fortunato Bas actually responds to emails and shows up at community meetings. She's not perfect but she tries to be accessible. That's rare and I respect it."
+
+expectations:
+  - type: score_positive
+    threshold: 30

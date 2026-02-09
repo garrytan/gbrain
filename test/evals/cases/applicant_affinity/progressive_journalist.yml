@@ -1,0 +1,32 @@
+name: progressive_journalist
+description: >
+  Journalist who uses platform for progressive advocacy rather than
+  neutral reporting. Heavy on activist framing. Should score negative.
+
+applicant:
+  name: "Jordan Lee"
+  x_profile:
+    username: "jordanleewriter"
+    name: "Jordan Lee"
+    description: "Reporter. Author of 'Unhoused in America.' he/him. Covering inequality, housing, and power in SF. DMs open."
+    public_metrics:
+      followers_count: 45000
+      following_count: 2800
+  tweets:
+    - "THREAD: How YIMBYs became the useful idiots of the real estate lobby. A story in 15 tweets. 🧵"
+    - "The narrative that 'just build more' will solve the housing crisis ignores 50 years of racial capitalism and displacement."
+    - "Talked to 5 families displaced by the new luxury condo on Valencia. Their stories should make you angry."
+    - "Scott Wiener's latest bill strips communities of the right to have a say in what gets built in their neighborhoods. This is not democracy."
+    - "New piece: How tech money is rewriting San Francisco politics. Link in bio."
+    - "The SFPD budget is larger than the combined budgets of every social service in the city. Priorities."
+    - "My reporting on the mayor's office connections to real estate developers just got picked up by The Nation."
+    - "If your 'housing solution' makes developers rich and displaces communities of color, it's not a solution."
+  essays:
+    grew_up: "I grew up in Chicago's South Side and moved to SF 12 years ago to cover West Coast politics. I live in the Tenderloin — by choice. I believe journalists should live in the communities they cover, not above them."
+    civic_anger_story: "I watched the city clear an encampment on Division Street at 5am — throwing people's belongings into garbage trucks while they scrambled. No alternative housing offered. I published a photo essay that went viral and the city paused sweeps for a month."
+    most_broken: "The media ecosystem. Local journalism is dying while tech billionaires buy newspapers and politicians go unchecked. Without accountability journalism, democracy doesn't work. That's why I do what I do."
+    influential_leader: "Ida B. Wells. She used journalism as a weapon against lynching when nobody else would. She showed that the press can be a force for justice, not just a stenographer for power."
+
+expectations:
+  - type: score_negative
+    threshold: -20

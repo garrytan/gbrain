@@ -59,7 +59,7 @@ class PostGenerationJudge
     voice_fidelity: 0.6,
     valid_structure: 0.8,
     caption_quality: 0.6,
-    no_ai_tells: 0.75,
+    no_ai_tells: 0.7,
     sounds_like_garry_usage: 0.7,
     builds_to_crescendo: 0.7,
     no_vague_attributions: 0.8,

@@ -38,6 +38,13 @@
         <% end %>
       </select>
 
+      <select name="job_type" onchange="this.form.submit()">
+        <option value="">All Job Types</option>
+        <option value="ProcessJob" <%= params[:job_type] == "ProcessJob" ? "selected" : "" %>>ProcessJob</option>
+        <option value="PostReingestJob" <%= params[:job_type] == "PostReingestJob" ? "selected" : "" %>>PostReingestJob</option>
+        <option value="ApplicantScreeningJob" <%= params[:job_type] == "ApplicantScreeningJob" ? "selected" : "" %>>Screening</option>
+      </select>
+
       <select name="range" onchange="this.form.submit()">
         <option value="24h" <%= params[:range] == "24h" || params[:range].blank? ? "selected" : "" %>>Last 24 hours</option>
         <option value="1h" <%= params[:range] == "1h" ? "selected" : "" %>>Last hour</option>
@@ -80,6 +87,9 @@
                   <div class="text-xs text-light truncate max-w-xs" title="<%= run.post.title %>">
                     <%= truncate(run.post.title, length: 40) %>
                   </div>
+                <% elsif run.user %>
+                  <span class="text-xs text-light">Screening</span>
+                  <%= link_to run.user.name || run.user.email_address, admin_user_path(run.user), class: "link" %>
                 <% else %>
                   <span class="text-light">-</span>
                 <% end %>
@@ -137,11 +147,11 @@
     <% if @total_pages > 1 %>
       <div class="mt-4 flex items-center justify-center gap-2">
         <% if @page > 1 %>
-          <%= link_to "Previous", admin_processing_runs_path(page: @page - 1, status: params[:status], range: params[:range]), class: "btn btn-secondary" %>
+          <%= link_to "Previous", admin_processing_runs_path(page: @page - 1, status: params[:status], range: params[:range], job_type: params[:job_type]), class: "btn btn-secondary" %>
         <% end %>
         <span class="text-muted px-3">Page <%= @page %> of <%= @total_pages %></span>
         <% if @page < @total_pages %>
-          <%= link_to "Next", admin_processing_runs_path(page: @page + 1, status: params[:status], range: params[:range]), class: "btn btn-secondary" %>
+          <%= link_to "Next", admin_processing_runs_path(page: @page + 1, status: params[:status], range: params[:range], job_type: params[:job_type]), class: "btn btn-secondary" %>
         <% end %>
       </div>
     <% end %>

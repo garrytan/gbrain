@@ -1,0 +1,76 @@
+class MagicLinksController < ApplicationController
+  allow_unauthenticated_access
+  rate_limit to: 3, within: 1.minute, only: :check_email, with: -> {
+    render json: { error: "Too many requests. Try again later." }, status: :too_many_requests
+  }
+  rate_limit to: 5, within: 1.minute, only: :create, with: -> {
+    redirect_to new_session_path, alert: "Too many requests. Try again later."
+  }
+
+  # POST /auth/magic_link — send a magic link email
+  def create
+    email = params[:email_address]&.strip&.downcase
+    user = User.find_by(email_address: email) if email.present?
+
+    unless user
+      # Auto-create user for unknown emails
+      new_user = User.new(email_address: email)
+      user = new_user if new_user.save
+    end
+
+    if user
+      token = user.generate_token_for(:magic_link)
+      MagicLinkMailer.login_link(user, token).deliver_later
+    end
+
+    # Always show success to avoid email enumeration
+    redirect_to magic_link_sent_path
+  end
+
+  # GET /auth/magic_link/sent — "check your email" interstitial
+  def sent
+  end
+
+  # GET /auth/magic_link/:token — consume the token and create session
+  def show
+    user = User.find_by_token_for(:magic_link, params[:token])
+
+    if user
+      start_new_session_for(user)
+      redirect_to after_authentication_url
+    else
+      redirect_to new_session_path, alert: "This link has expired or is invalid. Please try again."
+    end
+  end
+
+  # POST /auth/check_email — AJAX: determine login method for email
+  #
+  # Auto-creates users for unknown emails so the login page doubles
+  # as a signup entry point. Returns `created: true` when a new account
+  # was made (used by client-side localStorage rate limiting).
+  def check_email
+    email = params[:email_address]&.strip&.downcase
+    user = User.find_by(email_address: email) if email.present?
+    created = false
+
+    if user && user.password_digest.present?
+      render json: { method: "password" }
+    else
+      unless user
+        # Auto-create user for unknown emails
+        new_user = User.new(email_address: email)
+        if new_user.save
+          user = new_user
+          created = true
+        end
+      end
+
+      if user
+        token = user.generate_token_for(:magic_link)
+        MagicLinkMailer.login_link(user, token).deliver_later
+      end
+
+      render json: { method: "magic_link", created: created }
+    end
+  end
+end

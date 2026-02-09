@@ -1,4 +1,6 @@
 class MembershipsController < ApplicationController
+  before_action :load_google_maps_key, only: [:show, :create]
+
   def show
     @membership = current_user.membership
 
@@ -18,44 +20,34 @@ class MembershipsController < ApplicationController
     if @membership.nil? || @membership.draft?
       # Show application form (new or resume draft)
       @membership ||= Membership.new
-      @google_maps_api_key = Rails.application.credentials.dig(:google, :maps_api_key)
     end
     # Other states (applied, active, lifetime, rejected, expired) render directly
   end
 
   def create
-    merged = membership_params.to_h
-    # Merge checkbox selections with free-text for civic_issues and civic_engagement
-    merged["civic_issues"] = merge_checkbox_with_text(
-      params.dig(:membership, :civic_issues_list),
-      merged["civic_issues"]
-    )
-    merged["civic_engagement"] = merge_checkbox_with_text(
-      params.dig(:membership, :civic_engagement_list),
-      merged["civic_engagement"]
-    )
+    merged = merge_civic_params(membership_params.to_h)
 
-    # Haiku quality gate — make sure they gave us enough substance
+    # Haiku evaluation — store results for admin review but never block submission.
+    # Per-step inline gate already nudges quality; humans make the final call.
     evaluation = MembershipApplicationEvaluator.new(merged).evaluate
-    unless evaluation[:pass]
-      @membership = current_user.membership || current_user.build_membership(merged)
-      @membership.assign_attributes(merged)
-      @membership.errors.add(:base, evaluation[:feedback] || "Please provide more detail in your responses.")
-      @google_maps_api_key = Rails.application.credentials.dig(:google, :maps_api_key)
-      render :show, status: :unprocessable_entity
-      return
-    end
 
     # Convert draft to applied, or create new
     @membership = current_user.membership || current_user.build_membership
     @membership.assign_attributes(merged)
     @membership.status = "applied"
     @membership.applied_at = Time.current
+    @membership.evaluation_data = {
+      passed: evaluation[:pass],
+      affinity_signals: evaluation[:affinity_signals],
+      evaluated_at: Time.current.iso8601
+    }
 
     if @membership.save
+      ApplicantScreeningJob.perform_later(current_user.id)
       redirect_to membership_path, notice: "Your application has been submitted! We'll review it shortly."
     else
-      @google_maps_api_key = Rails.application.credentials.dig(:google, :maps_api_key)
+      # Reset status so the view shows the form (not "Under Review") with errors
+      @membership.status = @membership.status_was || "draft"
       render :show, status: :unprocessable_entity
     end
   end
@@ -68,20 +60,7 @@ class MembershipsController < ApplicationController
       @membership = current_user.build_membership(status: "draft")
     end
 
-    merged = membership_params.to_h
-    # Merge checkbox selections for partial saves
-    if params.dig(:membership, :civic_issues_list).present? || merged["civic_issues"].present?
-      merged["civic_issues"] = merge_checkbox_with_text(
-        params.dig(:membership, :civic_issues_list),
-        merged["civic_issues"]
-      )
-    end
-    if params.dig(:membership, :civic_engagement_list).present? || merged["civic_engagement"].present?
-      merged["civic_engagement"] = merge_checkbox_with_text(
-        params.dig(:membership, :civic_engagement_list),
-        merged["civic_engagement"]
-      )
-    end
+    merged = merge_civic_params(membership_params.to_h, conditional: true)
 
     # Update step if provided
     merged["current_step"] = params[:current_step].to_i if params[:current_step].present?
@@ -99,6 +78,14 @@ class MembershipsController < ApplicationController
     @membership = current_user.membership
     unless @membership&.approved?
       redirect_to membership_path, alert: "You must be approved before paying."
+      return
+    end
+
+    # Idempotency: reuse recent pending payment session
+    existing_payment = current_user.stripe_payments.where(status: "pending")
+      .where("created_at > ?", 30.minutes.ago).last
+    if existing_payment
+      redirect_to membership_path, notice: "Your payment is being processed."
       return
     end
 
@@ -130,26 +117,49 @@ class MembershipsController < ApplicationController
     redirect_to session.url, allow_other_host: true
   end
 
+  def edit_application
+    @membership = current_user.membership
+    unless @membership&.applied?
+      redirect_to membership_path, alert: "Cannot edit — application is not in review."
+      return
+    end
+    @membership.edit_application!
+    redirect_to membership_path, notice: "You can now edit your application."
+  end
+
   def evaluate_step
     result = MembershipApplicationEvaluator.evaluate_step(
       params[:step],
       params[:content],
-      params[:selections]
+      params[:selections],
+      prior_exchanges: Array(params[:prior_exchanges]).map { |e| e.permit(:question, :content).to_h }
     )
     render json: result
   end
 
   private
 
+  def load_google_maps_key
+    @google_maps_api_key = Rails.application.credentials.dig(:google, :maps_api_key)
+  end
+
   def membership_params
-    params.require(:membership).permit(:location, :civic_issues, :civic_engagement, :why_join, :referral_source, :current_step)
+    params.require(:membership).permit(:location, :civic_issues, :civic_engagement, :why_join,
+      :grew_up, :civic_anger_story, :most_broken, :influential_leader,
+      :current_step, civic_issues_list: [], civic_engagement_list: [])
   end
 
-  def merge_checkbox_with_text(checkbox_values, text_value)
-    parts = []
-    parts.concat(checkbox_values.reject(&:blank?)) if checkbox_values.present?
-    parts << text_value.strip if text_value.present?
-    parts.join(". ")
-  end
+  # Store checkbox selections in dedicated JSON array columns.
+  # Text fields (civic_issues, civic_engagement) remain free text only.
+  def merge_civic_params(merged, conditional: false)
+    %w[civic_issues civic_engagement].each do |field|
+      list_key = "#{field}_list"
+      checkbox_values = merged.delete(list_key) || merged.delete(list_key.to_sym)
 
+      next if conditional && !checkbox_values.present?
+
+      merged["#{field}_selected"] = Array(checkbox_values).reject(&:blank?)
+    end
+    merged
+  end
 end

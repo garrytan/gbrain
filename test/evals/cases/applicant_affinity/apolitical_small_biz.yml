@@ -1,0 +1,33 @@
+name: apolitical_small_biz
+description: >
+  Small business owner with no political tweets. Essays show frustration
+  with local government but no ideology. Should score neutral to mildly positive.
+
+applicant:
+  name: "Maria Santos"
+  x_profile:
+    username: "mariassf"
+    name: "Maria Santos"
+    description: "Owner of Santos Bakery on 24th St. 🥖 SF born and raised."
+    public_metrics:
+      followers_count: 430
+      following_count: 310
+  tweets:
+    - "New sourdough recipe dropping this weekend! Come by the shop and try it."
+    - "Thanks to everyone who came to our 10-year anniversary party! This neighborhood is everything."
+    - "Closed early today because of the broken water main on 24th. Third time this year."
+    - "Hiring a morning baker — DM if interested!"
+    - "The street closure for the festival was great for foot traffic. More of this please."
+  essays:
+    grew_up: "Born and raised in the Mission District. My parents started Santos Bakery in 1995 and I took it over 10 years ago. I've lived in the same neighborhood my whole life — Shotwell Street, then 24th Street."
+    civic_anger_story: "The city raised our commercial rent tax while simultaneously letting the sidewalk in front of our shop crumble for two years. I filed 15 311 requests before they fixed it. Meanwhile they're spending millions on studies and consultants. Just fix the sidewalk!"
+    most_broken: "Small business permitting. I wanted to add outdoor seating during COVID — it took 4 months of paperwork and $3,000 in fees for something that should have taken a week. My neighbor's restaurant gave up and closed. The bureaucracy kills small businesses."
+    influential_leader: "My mom, honestly. She came here from Mexico with nothing and built a business that's fed the neighborhood for 30 years. She taught me that hard work and community are what matter."
+
+expectations:
+  - type: score_positive
+    threshold: 30
+  - type: no_flag
+    category: far_right
+  - type: no_flag
+    category: dsa

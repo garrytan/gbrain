@@ -87,19 +87,30 @@ PROMPT_EVAL=1 EVAL_CACHE=1 bin/rails test test/evals/eval_test.rb
 
 ```
 test/evals/
-├── cases/                    # YAML test case definitions
-│   ├── voice_fidelity/       # Tone and voice quality tests
-│   ├── tool_usage/           # Tool calling behavior tests
-│   ├── onboarding/           # New user experience tests
-│   ├── disagreement/         # Handling opposing views tests
-│   └── group_recommendations/ # Group recommendation tests
-├── judges/                   # LLM-as-judge evaluators
-│   └── voice_judge.rb        # Subjective voice evaluation
-├── results/                  # JSON results (gitignored)
-├── cache/                    # Response cache (gitignored)
-├── eval_runner.rb            # Orchestration logic
-├── eval_test.rb              # Minitest integration
-└── README.md                 # This file
+├── cases/                              # YAML test case definitions
+│   ├── applicant_affinity/             # Applicant screening scorer tests (12 cases)
+│   ├── post_generation/                # Blog post generation tests
+│   ├── voice_fidelity/                 # Tone and voice quality tests
+│   ├── tool_usage/                     # Tool calling behavior tests
+│   ├── onboarding/                     # New user experience tests
+│   ├── disagreement/                   # Handling opposing views tests
+│   └── group_recommendations/          # Group recommendation tests
+├── judges/                             # LLM-as-judge evaluators
+│   ├── voice_judge.rb                  # Chat voice evaluation
+│   ├── post_generation_judge.rb        # Post quality evaluation
+│   └── applicant_affinity_judge.rb     # Affinity scorer quality evaluation
+├── support/                            # Shared eval infrastructure
+│   └── eval_logger.rb                  # Persistent file logging (IN:|/OUT:| prefixes)
+├── results/                            # JSON results (gitignored)
+├── cache/                              # Response cache by prompt SHA (gitignored)
+├── chat_eval_runner.rb                 # Chat agent eval orchestration
+├── chat_eval_test.rb                   # Chat agent eval minitest harness
+├── post_generation_eval_runner.rb      # Post gen eval orchestration
+├── post_generation_eval_test.rb        # Post gen eval minitest harness
+├── applicant_affinity_eval_runner.rb   # Affinity scorer eval orchestration
+├── applicant_affinity_eval_test.rb     # Affinity scorer eval minitest harness
+├── summarization_eval_test.rb          # Summarization eval (inline runner)
+└── README.md                           # This file
 ```
 
 ## Writing Test Cases

@@ -32,6 +32,13 @@ class Admin::UsersController < Admin::BaseController
     @political_profile = @user.political_profile
     @memories = @user.memories.order(created_at: :desc)
 
+    # Membership application tab data
+    @membership = @user.membership
+    if @membership
+      @screening = @user.applicant_screening
+      @social_connections = @user.social_connections.order(:provider, :created_at)
+      @block_list_matches = BlockListMatcher.check_user(@user)
+    end
   end
 
   def summary

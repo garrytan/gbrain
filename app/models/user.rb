@@ -11,6 +11,9 @@ class User < ApplicationRecord
   has_many :chat_conversations, dependent: :destroy
   has_one :membership, dependent: :destroy
   has_many :stripe_payments, dependent: :destroy
+  has_many :social_connections, dependent: :destroy
+  has_one :applicant_screening, dependent: :destroy
+  has_many :processing_runs, dependent: :nullify
 
   # Political profile and memory system
   has_one :political_profile, class_name: "UserPoliticalProfile", dependent: :destroy
@@ -18,6 +21,8 @@ class User < ApplicationRecord
   has_many :organization_matches, class_name: "UserOrganizationMatch", dependent: :destroy
   has_many :matched_organizations, through: :organization_matches, source: :organization
   has_many :channel_preferences, class_name: "UserChannelPreference", dependent: :destroy
+
+  generates_token_for :magic_link, expires_in: 15.minutes
 
   normalizes :email_address, with: ->(e) { e.strip.downcase }
 

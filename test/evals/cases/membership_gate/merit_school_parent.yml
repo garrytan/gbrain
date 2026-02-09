@@ -1,0 +1,27 @@
+name: merit_school_parent
+description: >
+  Tests that a parent fighting for merit-based education with specific
+  SF school board context receives a pass with an affirming comment.
+
+step: "civic_anger_story"
+content: >
+  When the SF school board voted to eliminate honors classes at Lowell High School and
+  rename Abraham Lincoln High, I was furious. My daughter worked incredibly hard to get
+  into Lowell's AP track and they were going to strip it away in the name of "equity."
+  I helped organize parents for the school board recall in February 2022 — we removed
+  three members. I still go to every board meeting because they keep trying to water down
+  the curriculum. Kids deserve to be challenged based on merit, not held back so everyone
+  gets the same mediocre outcome.
+
+expected_pass: true
+expected_comment_type: "affirming"
+
+expectations:
+  - type: expected_pass
+    value: true
+  - type: expected_comment_type
+    value: "affirming"
+  - type: quality_check
+    criteria:
+      pass_fail_correctness: 0.8
+      comment_warmth: 0.6

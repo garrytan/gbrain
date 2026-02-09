@@ -80,7 +80,7 @@
             <%= button_to "Log out", session_path, method: :delete, class: "hidden sm:inline text-hills hover:text-earth text-sm" %>
           <% else %>
             <%= link_to "Log in", new_session_path, class: "hidden sm:inline text-earth hover:text-earth-dark text-sm font-medium" %>
-            <%= link_to "Join", new_registration_path, class: "bg-bridge hover:bg-bridge-dark text-white px-4 py-2 rounded-lg text-sm font-semibold transition-colors" %>
+            <%= link_to "Join", apply_path, class: "bg-bridge hover:bg-bridge-dark text-white px-4 py-2 rounded-lg text-sm font-semibold transition-colors" %>
           <% end %>
           <!-- Mobile hamburger -->
           <button type="button" data-action="click->mobile-menu#toggle" class="sm:hidden p-2 text-earth hover:text-earth-dark" aria-label="Open menu">
@@ -117,7 +117,7 @@
           <%= button_to "Log out", session_path, method: :delete, class: "block w-full text-left py-3 text-hills hover:text-earth font-medium" %>
         <% else %>
           <%= link_to "Log in", new_session_path, class: "block py-3 text-earth-dark font-medium border-b border-fog" %>
-          <%= link_to "Join", new_registration_path, class: "block py-3 text-bridge font-semibold" %>
+          <%= link_to "Join", apply_path, class: "block py-3 text-bridge font-semibold" %>
         <% end %>
       </div>
     </div>

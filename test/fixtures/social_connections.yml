@@ -1,0 +1,9 @@
+garry_x:
+  user: garry_tan
+  provider: x
+  uid: "12345678"
+  username: garrytan
+  display_name: Garry Tan
+  profile_url: "https://x.com/garrytan"
+  raw_data: {}
+  verified_at: <%= 10.days.ago.to_fs(:db) %>

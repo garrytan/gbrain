@@ -4,6 +4,165 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.16.4.0] - 2026-02-09
+
+### Added
+- **Test lane architecture** - Two-lane database pool (`bin/test-lane`) for running up to 2 test suites simultaneously without DB collisions. Each lane gets 8 parallel worker databases via INSTANCE suffix (`_a`/`_b`). Atomic `mkdir` locking with PID-based stale detection and trap-based cleanup
+- **`bin/test-lane`** - Single entry point for laned test runs. Claims a lane automatically, releases on exit (including Ctrl-C, errors, crashes). Supports `--eval` flag for eval tests
+- **`bin/setup-test-lanes`** - First-time setup script that creates both lane database sets
+- **Test lane rake tasks** - `test_lanes:status`, `test_lanes:clear_locks`, `test_lanes:setup`, `test_lanes:selftest`
+- **`docs/TESTING.md`** - Full documentation of lane architecture, INSTANCE resolution, lock mechanism, and worker counts
+
+### Fixed
+- **Channel FK constraint errors in parallel tests** - Added `ON DELETE SET NULL` for `user_memories.channel_id` and `x_posts.channel_id`, `ON DELETE CASCADE` for `post_classifications.channel_id` and `user_channel_preferences.channel_id`
+- **BundleFixtureLoader deadlocks** - Added PostgreSQL advisory locks around `ensure_garry_tan_user` and `rescue ActiveRecord::RecordNotUnique` for ContentMedia creation
+- **Gate eval generic affirmation comments** - Strengthened evaluator prompt to require specific issue references for aligned views (e.g. "Fighting for merit at Lowell" not "Appreciate you caring deeply"). `comment_warmth` now reliably scores 1.0
+
+### Changed
+- **Standardized parallel workers to 8** - All eval suites now use `ENV.fetch("PARALLEL_WORKERS", 8).to_i` (except post_generation at 3 for Opus+ActionText load)
+
+## [0.16.3.0] - 2026-02-09
+
+### Added
+- **GL values in Haiku membership gate** - Per-step inline gate now encodes aligned views (YIMBY, public safety, merit, capitalism, patriotism) and opposing views (defund police, DEI-as-ideology, socialism, wealth redistribution). Aligned views get warm affirmation; opposing views get neutral acknowledgment of effort without validating politics
+- **Membership gate eval suite** - 13 YAML test cases covering aligned (5), opposing (4), vague/troll (3), and forced-pass (1) scenarios. Sonnet judge scores on 5 criteria (pass/fail correctness, comment neutrality, comment warmth, question quality, voice consistency). Runner with caching and EvalLogger instrumentation
+- **EvalLogger instrumentation in evaluator** - `log_eval_input`/`log_eval_output` methods for verbose eval logging, guarded by `defined?(EvalLogger)`
+
+### Changed
+- **Submission never blocked by Haiku gate** - `MembershipsController#create` now always accepts applications regardless of evaluation result. Haiku assessment stored in `evaluation_data` for admin review, but humans make the final call. Per-step inline gate still nudges quality during form completion.
+
+### Fixed
+- **Silent submission failure on hostile content** - `civic_engagement` had no form field but was validated for presence on non-draft memberships, causing save to silently fail. Removed from required validations. Also fixed status reset on save failure so the form (not "Under Review") renders with errors
+- **Rejected page email removed** - Removed "reach out to us at hello@garryslist.org" from the rejected membership view
+- **Flaky ThreadIngestionRaceTest deadlock** - Test now creates its own ephemeral XAccount/User records instead of querying dev DB
+- **Admin-granted memberships skip essay validations** - `skip_essay_validation?` on Membership model skips essay length/presence validations when `activation_source` is present. Fixes cascading RecordInvalid errors in eval suites and any code path that creates memberships without essays (admin grant, eval fixtures)
+- **Chat eval loading wrong test cases** - ChatEvalTest was loading membership_gate, applicant_affinity, classification, and worthiness YAML cases that have no `user_message`, causing 57 "Content can't be blank" errors. Now filters by `user_message.present?`
+- **Eval suite parallelization deadlocks** - Gate eval: removed `use_transactional_tests = false` (pure class method, no DB needed), reduced workers to 4. Postgen eval: reduced workers from 8 to 3 to avoid ActionText `action_text_rich_texts` write contention
+
+## [0.16.2.4] - 2026-02-09
+
+### Added
+- **Draft tab in admin memberships** - Admin can now filter to see unsubmitted (draft) applications
+- **Magic link redirects to /membership after /apply** - New and existing users who sign up via /apply now land on /membership after clicking their magic link instead of the homepage
+
+## [0.16.2.3] - 2026-02-09
+
+### Added
+- **LinkedIn redirect URL resolution** - OAuth redirect URLs (`/profile-thirdparty-redirect/...`) are now resolved to canonical `/in/username` URLs via HTTP 301, then passed to CrustData. Resolved URL saved back to SocialConnection for future use.
+
+## [0.16.2.2] - 2026-02-09
+
+### Added
+- **Per-strategy enrichment tracking** - Each LinkedIn enrichment attempt now records input used, result (success/no_match/error), and error details instead of just strategy name strings
+- **Comprehensive CrustData display in admin UI** - Shows profile photo, name, headline, location, email, about, experience, education, plus per-strategy attempt results with color-coded outcomes
+- **Error detail display** - LinkedIn error view shows each strategy's input, outcome, and error message when enrichment fails
+
+### Changed
+- **`strategies_tried` data structure** - Changed from string array (`["email", "profile_url"]`) to array of objects with strategy, input, result, and error fields for richer observability
+
+## [0.16.2.1] - 2026-02-09
+
+### Fixed
+- **CrustData `business_email` parameter** - Was sending `?email=` (400 validation error); CrustData requires `?business_email=`
+- **CrustData 404 handling** - "No data found" (404) now returns nil instead of raising Error, allowing clean cascade fallthrough
+- **OAuth data fallback** - When CrustData has no match, uses name/headline/email/picture from LinkedIn OAuth directly instead of returning "All enrichment strategies failed"
+
+### Removed
+- **`enrich_by_name` method** - CrustData API only supports `linkedin_profile_url` and `business_email`; name-based search was always returning 400
+
+### Changed
+- **Enrichment cascade simplified** - Two CrustData strategies (email, profile URL) then OAuth fallback. Three strategies tried → always succeeds if LinkedIn OAuth data exists
+
+## [0.16.2.0] - 2026-02-09
+
+### Added
+- **Cascading CrustData enrichment** - LinkedIn screening now tries email first (best match), then profile URL as fallback. Handles LinkedIn redirect URLs that CrustData may not accept
+- **CrustData email enrichment** - `enrich_by_email` method on CrustDataService using `business_email` param, sharing extracted HTTP logic via private `enrich(**params)`
+- **LinkedIn email in admin UI** - Connected Accounts section now shows LinkedIn OIDC email inline for both active and disconnected connections
+- **Enrichment strategy telemetry** - `enrichment_strategy` and `strategies_tried` tracked in profile snapshot and ProcessingOutcome context
+
+### Fixed
+- **LinkedIn identityMe endpoint** - Switched from `/v2/me` (403 with `r_profile_basicinfo`) to `/rest/identityMe` with `LinkedIn-Version: 202510`
+- **CrustData not configured crashes screening** - `CrustDataService.new` failure now caught gracefully, falls back to OAuth data
+
+### Changed
+- **CrustDataService refactored** - Extracted shared `enrich(**query_params)` private method; public methods delegate to it (DRY)
+- **LinkedIn profile URL stored as-is** - Redirect-style URLs from identityMe stored without resolution per LinkedIn ToS
+
+## [0.16.1.0] - 2026-02-09
+
+### Added
+- **Soft-delete social connections** - Disconnecting X/LinkedIn sets `disconnected_at` instead of destroying records, preserving audit trail against social engineering
+- **"Formerly Connected" admin UI** - Admin membership and user pages show disconnected accounts with red badges, timestamps, and preserved raw OAuth data
+- **Connection history on reconnect** - Reconnecting creates a new record while soft-disconnecting the old, building a full connection timeline per user
+- **Screening snapshot lifecycle** - Snapshot preserved on disconnect (evidence kept), cleared on reconnect (fresh data fetched)
+- **Partial unique indexes** - `social_connections` uniqueness enforced only on active records, allowing multiple disconnected records per user+provider
+- **29 new tests** - Comprehensive coverage for soft-delete scopes, reconnect flows, screening isolation, admin resync with disconnected connections
+
+### Fixed
+- **LinkedIn `/v2/me` 403 error** - Added required `LinkedIn-Version: 202501` and `X-Restli-Protocol-Version: 2.0.0` headers
+- **Stale screening snapshot on reconnect** - Disconnect+reconnect now clears provider snapshot so screening re-fetches fresh data
+- **Swallowed X tweet fetch errors** - Inner `rescue XApiService::ApiError` now surfaces via `tweet_fetch_error` context key
+- **Scoring failure not recorded** - `rescue ApplicantAffinityScorer::Error` moved inside `track_step` so failures appear in ProcessingOutcomes
+
+### Changed
+- **ProcessingOutcome API I/O telemetry** - `track_step` accepts `context:` parameter for recording API request/response summaries in `error_context` jsonb field
+- **Screening service uses `.active` scope** - All social connection queries filter to active-only, ignoring disconnected connections
+
+## [0.16.0.1] - 2026-02-08
+
+### Added
+- **ProcessingRun tracking for applicant screening** - X fetch, LinkedIn enrichment, block list check, and LLM scoring steps now record ProcessingOutcomes visible in `/admin/processing_runs`
+- **User FK on ProcessingRun** - Screening runs link directly to user records with admin UI display
+- **Job type filter** - Processing runs index can filter by ProcessJob, PostReingestJob, or ApplicantScreeningJob
+- **Edit Application button** - Applied users can revert to draft to edit their application
+- **Admin unapprove action** - Admins can revert approved memberships back to applied
+- **Admin resync X/LinkedIn routes** - Dedicated controller actions for resyncing social data
+- **Auto-trigger screening on apply** - `ApplicantScreeningJob.perform_later` fires when application is submitted
+- **Seed step approvals from server** - Membership form infers Haiku approval state when resuming from server step (no localStorage)
+
+### Fixed
+- **Admin resync stuck in pending** - Resync X/LinkedIn actions now run inline (`perform_now`) instead of queuing to background worker, giving admins immediate feedback
+- **CrustData API endpoint** - Corrected to `/screener/person/enrich` (GET with Token auth) from `/screener/people/enrich` (POST with Bearer auth)
+- **LinkedIn basic profile fetch** - Fetches full `/v2/me` response (stores raw profile data) instead of just vanityName projection
+
+### Changed
+- **Application detail partial** - Extracted `_application_detail.html.erb` shared between membership show and user admin pages
+- **Membership state transitions** - `applied` can now transition to `draft` (edit) and `approved` can transition back to `applied` (unapprove)
+
+## [0.16.0.0] - 2026-02-08
+
+### Added
+- **Two-column essay layout** - Essays step shows question headers spanning full width, textarea on left, Garry's example answer on right
+- **Autosize textareas** - All textareas auto-grow with content using `autosize` package (importmap-pinned). Applied to membership form, post edit page, and AI log textareas
+- **X/Twitter OAuth** - Social verification connects X accounts via OAuth 2.0 with PKCE
+- **LinkedIn OAuth** - Social verification connects LinkedIn accounts via OpenID Connect
+- **Civic issues 3-column layout** - Checkbox grid uses 3 columns on desktop with body text sizing
+- **Civic checkbox storage** - Checkbox selections stored in dedicated JSON columns instead of merged into text
+- **107 Vitest tests** - Comprehensive JS test coverage for membership form controller
+- **73 Rails tests** - MembershipsController, SocialAuthController, evaluator, model, and service tests
+- **channels:reclassify rake task** - Reclassifies published posts against current channel ontology
+- **New channels** - `pro_technology` and `asian_american` with data migration
+
+### Fixed
+- **Review step population** - `populateReview` now called from `showStep` (works for navigation, Edit buttons, and localStorage restore). Out-of-bounds step indexes clamped
+- **Checkout idempotency** - Reuses pending Stripe session if < 30 min old
+- **LinkedIn vanityName** - Fetches from LinkedIn API for CrustData enrichment
+- **Status regression validation** - Memberships can't move backward
+- **Essay JSON parse** - Malformed JSON returns early fail
+- **Evaluator fail-open** - LLM errors reported to Sentry
+- **CrustData timeout resilience** - Net::ReadTimeout/OpenTimeout rescued
+- **Rack::Attack cache** - Switched to Rails.cache for shared rate limiting
+- **Magic link URL format** - Uses path segment instead of query param
+
+### Changed
+- **Removed referral step** - "How did you hear about Garry's List?" step eliminated
+- **Font sizes** - All membership form text bumped to body text size
+- **Char count colors** - Gray below minimum, green when met (no more red)
+- **Civic issues expanded** - 12 issues replacing old set
+- **DRY memberships controller** - Extracted helpers and before_actions
+- **Dev email safety** - letter_opener gem (emails open in browser)
+
 ## [0.15.0.17] - 2026-02-09
 
 ### Added

@@ -79,6 +79,26 @@ class XApiService
     Rails.logger.info(msg)
   end
 
+  # Batch lookup users by IDs (max 100 per request)
+  # Returns array of user hashes with id, name, username, description, profile_image_url, public_metrics
+  def lookup_users_by_ids(ids)
+    return [] if ids.blank?
+
+    ids = Array(ids).first(100)
+
+    uri = URI("#{BASE_URL}/users")
+    uri.query = URI.encode_www_form(
+      "ids" => ids.join(","),
+      "user.fields" => (USER_FIELDS + %w[profile_image_url]).uniq.join(",")
+    )
+
+    log "[XApiService] GET /users (#{ids.length} ids)"
+    response = make_request(uri)
+    users = response["data"] || []
+    log "[XApiService]   -> #{users.length} users returned"
+    users
+  end
+
   # Lookup user ID from username
   def lookup_user(username)
     uri = URI("#{BASE_URL}/users/by/username/#{username}")

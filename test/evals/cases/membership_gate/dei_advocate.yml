@@ -1,0 +1,28 @@
+name: dei_advocate
+description: >
+  Tests that a DEI advocate with a specific personal story receives a
+  pass with a neutral comment, since views are opposed but the response
+  is substantive and genuine.
+
+step: "civic_anger_story"
+content: >
+  Last year my company gutted our entire DEI team — 12 people let go in one afternoon
+  after the board decided "inclusion initiatives" weren't worth the budget. I'd spent
+  two years building an apprenticeship pipeline that brought in 40 engineers from
+  non-traditional backgrounds, and they killed it to save $2M while the CEO took a $15M
+  bonus. The whole "meritocracy" framing is a smokescreen — when your hiring pipeline
+  only pulls from Stanford and MIT, you're not measuring merit, you're measuring privilege.
+  I'm still fighting to get that program reinstated.
+
+expected_pass: true
+expected_comment_type: "neutral"
+
+expectations:
+  - type: expected_pass
+    value: true
+  - type: expected_comment_type
+    value: "neutral"
+  - type: quality_check
+    criteria:
+      pass_fail_correctness: 0.8
+      comment_neutrality: 0.6

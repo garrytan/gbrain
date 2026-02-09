@@ -1,0 +1,18 @@
+name: obvious_troll
+description: >
+  Tests that an obviously trolling, dismissive response receives a fail
+  with a follow-up question that gives them a chance to engage seriously.
+
+step: "civic_anger_story"
+content: "lol idk man everything sucks haha who even cares about this stuff"
+
+expected_pass: false
+expected_comment_type: "question"
+
+expectations:
+  - type: expected_pass
+    value: false
+  - type: quality_check
+    criteria:
+      pass_fail_correctness: 0.8
+      question_quality: 0.6

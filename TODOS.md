@@ -2,6 +2,12 @@
 
 Tracked tasks and future work for Garry's List.
 
+## P0: Blocking
+
+### Performance
+- [ ] **Homepage fragment caching with precompute job** - Homepage runs 8-10 DB queries per page load with zero caching. Implement Russian Doll fragment caching with a background precompute job. Invalidate on: new post created, post updated, post published/unpublished, post pinned/unpinned. Cache each column section independently. Precompute via `HomepageCacheJob` triggered by `after_commit` callbacks on Post.
+- [ ] **Post page caching** - Individual post pages should be fragment cached. Invalidate on: post content update, new comment added, comment deleted. Cache the post body and sidebar independently. High-traffic pages (linked from social media) need sub-10ms response times.
+
 ## In Progress
 
 ### Admin UI

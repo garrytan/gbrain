@@ -1,0 +1,114 @@
+require "test_helper"
+
+class ApplicationsControllerTest < ActionDispatch::IntegrationTest
+  setup do
+    @user_with_password = users(:regular_user)
+    @passwordless_user = users(:passwordless_user)
+  end
+
+  # ─── GET /apply ─────────────────────────────────────────────
+
+  test "new renders apply form for unauthenticated user" do
+    get apply_path
+    assert_response :success
+    assert_select "h2", /Apply to Garry's List/
+  end
+
+  test "new redirects to membership if already authenticated" do
+    sign_in_as(@user_with_password)
+    get apply_path
+    assert_redirected_to membership_path
+  end
+
+  # ─── POST /apply ────────────────────────────────────────────
+
+  test "create with valid params creates user and sends magic link" do
+    assert_difference "User.count", 1 do
+      assert_enqueued_emails 1 do
+        post apply_path, params: { name: "New Applicant", email_address: "newapplicant@example.com", accept_tos: "1" }
+      end
+    end
+
+    assert_redirected_to magic_link_sent_path
+
+    user = User.find_by(email_address: "newapplicant@example.com")
+    assert_not_nil user
+    assert_equal "New Applicant", user.name
+    assert_not_nil user.accepted_tos_at
+    assert_nil user.password_digest
+
+    # Draft membership created
+    assert_not_nil user.membership
+    assert user.membership.draft?
+  end
+
+  test "create for existing user sends magic link without creating new user" do
+    assert_no_difference "User.count" do
+      assert_enqueued_emails 1 do
+        post apply_path, params: { name: "Whatever", email_address: @user_with_password.email_address, accept_tos: "1" }
+      end
+    end
+
+    assert_redirected_to magic_link_sent_path
+  end
+
+  test "create requires name" do
+    assert_no_difference "User.count" do
+      post apply_path, params: { name: "", email_address: "test@example.com", accept_tos: "1" }
+    end
+    assert_response :unprocessable_entity
+  end
+
+  test "create requires email" do
+    assert_no_difference "User.count" do
+      post apply_path, params: { name: "Test User", email_address: "", accept_tos: "1" }
+    end
+    assert_response :unprocessable_entity
+  end
+
+  test "create requires TOS acceptance" do
+    assert_no_difference "User.count" do
+      post apply_path, params: { name: "Test User", email_address: "test@example.com" }
+    end
+    assert_response :unprocessable_entity
+  end
+
+  test "create is case insensitive for email" do
+    assert_no_difference "User.count" do
+      assert_enqueued_emails 1 do
+        post apply_path, params: { name: "Whatever", email_address: @user_with_password.email_address.upcase, accept_tos: "1" }
+      end
+    end
+    assert_redirected_to magic_link_sent_path
+  end
+
+  test "apply then magic link redirects to membership" do
+    post apply_path, params: { name: "New User", email_address: "magicflow@example.com", accept_tos: "1" }
+    assert_redirected_to magic_link_sent_path
+
+    user = User.find_by(email_address: "magicflow@example.com")
+    token = user.generate_token_for(:magic_link)
+
+    get magic_link_token_path(token: token)
+    assert_redirected_to membership_url
+  end
+
+  test "existing user apply then magic link redirects to membership" do
+    post apply_path, params: { name: "Whatever", email_address: @user_with_password.email_address, accept_tos: "1" }
+    assert_redirected_to magic_link_sent_path
+
+    token = @user_with_password.generate_token_for(:magic_link)
+
+    get magic_link_token_path(token: token)
+    assert_redirected_to membership_url
+  end
+
+  test "create updates name for existing user with blank name" do
+    @passwordless_user.update_columns(name: nil)
+
+    post apply_path, params: { name: "Updated Name", email_address: @passwordless_user.email_address, accept_tos: "1" }
+
+    @passwordless_user.reload
+    assert_equal "Updated Name", @passwordless_user.name
+  end
+end

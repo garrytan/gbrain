@@ -309,6 +309,43 @@ class ExternalApisTest < ActiveSupport::TestCase
     puts "  [PASS] Groq client configured correctly"
   end
 
+  # ============================================
+  # CrustData API (LinkedIn Enrichment)
+  # ============================================
+
+  test "crustdata api enriches linkedin profile" do
+    skip "CRUSTDATA_API_KEY not configured" unless Rails.application.credentials.dig(:crustdata, :api_key)
+
+    # Unstub for this test
+    CrustDataService.any_instance.unstub(:enrich_by_linkedin_url)
+
+    service = CrustDataService.new
+    result = service.enrich_by_linkedin_url("https://www.linkedin.com/in/garrytan")
+
+    assert result.present?, "Expected enrichment data"
+    puts "  [DATA] CrustData response keys: #{result.keys.join(', ')}"
+    puts "  [DATA] name: #{result['name']}" if result["name"]
+    puts "  [DATA] headline: #{result['headline']}" if result["headline"]
+    puts "  [DATA] location: #{result['location']}" if result["location"]
+    puts "  [PASS] CrustData: #{result['name'] || 'profile returned'} (#{result.keys.length} fields)"
+  end
+
+  test "crustdata api handles nonexistent profile" do
+    skip "CRUSTDATA_API_KEY not configured" unless Rails.application.credentials.dig(:crustdata, :api_key)
+
+    CrustDataService.any_instance.unstub(:enrich_by_linkedin_url)
+
+    service = CrustDataService.new
+
+    # Nonexistent profile — may return nil, empty, or raise
+    begin
+      result = service.enrich_by_linkedin_url("https://www.linkedin.com/in/this-profile-definitely-does-not-exist-99999")
+      puts "  [PASS] CrustData nonexistent: #{result.nil? ? 'nil returned' : "#{result.keys.length} fields"}"
+    rescue CrustDataService::Error => e
+      puts "  [PASS] CrustData nonexistent: raised #{e.class.name.split('::').last}"
+    end
+  end
+
   # RAG smoke tests moved to test/smoke/rag_test.rb
   # Each test creates its own data, embeds with real OpenAI, and verifies retrieval
 end

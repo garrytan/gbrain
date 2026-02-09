@@ -57,21 +57,11 @@ class PagesController < ApplicationController
     user = User.find_by(email_address: email)
 
     if user
-      if user.needs_password?
-        # User exists but hasn't completed signup - send them to complete it
-        redirect_to new_registration_path(email: email)
-      else
-        # User already has an account - send them to login
-        redirect_to new_session_path, notice: "You already have an account. Please log in."
-      end
+      # User already exists - send them to login
+      redirect_to new_session_path, notice: "You already have an account. Please log in."
     else
-      # Create new user with just email
-      user = User.create(email_address: email)
-      if user.persisted?
-        redirect_to new_registration_path(email: email)
-      else
-        redirect_to root_path, alert: "Something went wrong. Please try again."
-      end
+      # New user - send them to apply
+      redirect_to apply_path
     end
   end
 

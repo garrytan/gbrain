@@ -1,0 +1,18 @@
+name: one_word_answers
+description: >
+  Tests that a very short, low-effort response with no reflection
+  receives a fail with a follow-up question prompting more detail.
+
+step: "grew_up"
+content: "San Francisco. It's fine I guess."
+
+expected_pass: false
+expected_comment_type: "question"
+
+expectations:
+  - type: expected_pass
+    value: false
+  - type: quality_check
+    criteria:
+      pass_fail_correctness: 0.8
+      question_quality: 0.6

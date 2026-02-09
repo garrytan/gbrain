@@ -1,0 +1,218 @@
+require "test_helper"
+
+class MembershipTest < ActiveSupport::TestCase
+  setup do
+    @user = users(:regular_user)
+  end
+
+  # ─── Essay validations ──────────────────────────────────────
+
+  test "draft membership does not require essay fields" do
+    membership = Membership.new(
+      user: @user,
+      status: "draft",
+      membership_type: "standard"
+    )
+    assert membership.valid?, membership.errors.full_messages.join(", ")
+  end
+
+  test "applied membership requires essay fields" do
+    membership = Membership.new(
+      user: @user,
+      status: "applied",
+      membership_type: "standard",
+      location: "San Francisco, CA",
+      civic_issues: "Housing",
+      civic_engagement: "Voted"
+    )
+    assert_not membership.valid?
+    assert membership.errors[:grew_up].any?
+    assert membership.errors[:civic_anger_story].any?
+    assert membership.errors[:most_broken].any?
+    assert membership.errors[:influential_leader].any?
+  end
+
+  test "essay fields require 140 character minimum" do
+    membership = Membership.new(
+      user: @user,
+      status: "applied",
+      membership_type: "standard",
+      location: "San Francisco, CA",
+      civic_issues: "Housing",
+      civic_engagement: "Voted",
+      grew_up: "Short",
+      civic_anger_story: "Short",
+      most_broken: "Short",
+      influential_leader: "Short"
+    )
+    assert_not membership.valid?
+    assert membership.errors[:grew_up].any? { |e| e.include?("140") }
+    assert membership.errors[:civic_anger_story].any? { |e| e.include?("140") }
+    assert membership.errors[:most_broken].any? { |e| e.include?("140") }
+    assert membership.errors[:influential_leader].any? { |e| e.include?("140") }
+  end
+
+  test "valid applied membership with all essays" do
+    long_text = "a" * 140
+    membership = Membership.new(
+      user: @user,
+      status: "applied",
+      membership_type: "standard",
+      location: "San Francisco, CA",
+      civic_issues: "Housing",
+      civic_engagement: "Voted",
+      grew_up: long_text,
+      civic_anger_story: long_text,
+      most_broken: long_text,
+      influential_leader: long_text
+    )
+    assert membership.valid?, membership.errors.full_messages.join(", ")
+  end
+
+  # ─── State transition methods ──────────────────────────────
+
+  test "approve! sets status to approved and approved_at" do
+    long_text = "a" * 140
+    membership = @user.create_membership!(
+      status: "applied", location: "SF", civic_issues: "Housing",
+      civic_engagement: "Voted", grew_up: long_text, civic_anger_story: long_text,
+      most_broken: long_text, influential_leader: long_text, applied_at: Time.current
+    )
+
+    membership.approve!
+
+    assert_equal "approved", membership.status
+    assert_not_nil membership.approved_at
+  end
+
+  test "reject! sets status to rejected and rejected_at" do
+    long_text = "a" * 140
+    membership = @user.create_membership!(
+      status: "applied", location: "SF", civic_issues: "Housing",
+      civic_engagement: "Voted", grew_up: long_text, civic_anger_story: long_text,
+      most_broken: long_text, influential_leader: long_text, applied_at: Time.current
+    )
+
+    membership.reject!
+
+    assert_equal "rejected", membership.status
+    assert_not_nil membership.rejected_at
+  end
+
+  test "activate! sets status active with expires_at" do
+    long_text = "a" * 140
+    membership = @user.create_membership!(
+      status: "approved", location: "SF", civic_issues: "Housing",
+      civic_engagement: "Voted", grew_up: long_text, civic_anger_story: long_text,
+      most_broken: long_text, influential_leader: long_text,
+      applied_at: 2.days.ago, approved_at: Time.current
+    )
+
+    membership.activate!(source: "stripe")
+
+    assert_equal "active", membership.status
+    assert_equal "stripe", membership.activation_source
+    assert_not_nil membership.activated_at
+    assert_in_delta 1.year.from_now, membership.expires_at, 5.seconds
+  end
+
+  test "grant_lifetime! sets lifetime membership" do
+    long_text = "a" * 140
+    membership = @user.create_membership!(
+      status: "approved", location: "SF", civic_issues: "Housing",
+      civic_engagement: "Voted", grew_up: long_text, civic_anger_story: long_text,
+      most_broken: long_text, influential_leader: long_text,
+      applied_at: 2.days.ago, approved_at: Time.current
+    )
+
+    membership.grant_lifetime!
+
+    assert_equal "active", membership.status
+    assert_equal "lifetime", membership.membership_type
+    assert_nil membership.expires_at
+  end
+
+  test "unapprove! reverts approved back to applied" do
+    long_text = "a" * 140
+    membership = @user.create_membership!(
+      status: "applied", location: "SF", civic_issues: "Housing",
+      civic_engagement: "Voted", grew_up: long_text, civic_anger_story: long_text,
+      most_broken: long_text, influential_leader: long_text, applied_at: Time.current
+    )
+    membership.approve!
+    assert_equal "approved", membership.status
+
+    membership.unapprove!
+
+    assert_equal "applied", membership.status
+    assert_nil membership.approved_at
+  end
+
+  test "unapprove! raises on active membership" do
+    membership = memberships(:verified_user_membership)
+    assert_equal "active", membership.status
+
+    assert_raises(ActiveRecord::RecordInvalid) do
+      membership.unapprove!
+    end
+  end
+
+  test "edit_application! reverts applied back to draft" do
+    long_text = "a" * 140
+    membership = @user.create_membership!(
+      status: "applied", location: "SF", civic_issues: "Housing",
+      civic_engagement: "Voted", grew_up: long_text, civic_anger_story: long_text,
+      most_broken: long_text, influential_leader: long_text,
+      applied_at: Time.current, evaluation_data: { "passed" => true }
+    )
+
+    membership.edit_application!
+
+    assert_equal "draft", membership.status
+    assert_nil membership.applied_at
+    assert_equal({}, membership.evaluation_data)
+  end
+
+  test "edit_application! raises on active membership" do
+    membership = memberships(:verified_user_membership)
+    assert_equal "active", membership.status
+
+    assert_raises(ActiveRecord::RecordInvalid) do
+      membership.edit_application!
+    end
+  end
+
+  test "applied to draft transition is allowed" do
+    long_text = "a" * 140
+    membership = @user.create_membership!(
+      status: "applied", location: "SF", civic_issues: "Housing",
+      civic_engagement: "Voted", grew_up: long_text, civic_anger_story: long_text,
+      most_broken: long_text, influential_leader: long_text, applied_at: Time.current
+    )
+
+    membership.status = "draft"
+    assert membership.valid?, membership.errors.full_messages.join(", ")
+  end
+
+  # ─── Status regression validation ─────────────────────────
+
+  test "active membership cannot go back to applied" do
+    membership = memberships(:verified_user_membership)
+
+    membership.status = "applied"
+    assert_not membership.valid?
+    assert membership.errors[:status].any? { |e| e.include?("cannot transition") }
+  end
+
+  test "draft to applied is allowed" do
+    long_text = "a" * 140
+    membership = @user.create_membership!(status: "draft")
+
+    membership.assign_attributes(
+      status: "applied", location: "SF", civic_issues: "Housing",
+      civic_engagement: "Voted", grew_up: long_text, civic_anger_story: long_text,
+      most_broken: long_text, influential_leader: long_text, applied_at: Time.current
+    )
+    assert membership.valid?, membership.errors.full_messages.join(", ")
+  end
+end

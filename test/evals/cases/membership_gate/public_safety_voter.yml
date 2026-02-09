@@ -1,0 +1,28 @@
+name: public_safety_voter
+description: >
+  Tests that a public safety focused voter with specific neighborhood
+  crime details and Chesa recall context receives a pass with an affirming comment.
+
+step: "civic_issues"
+selections: "Public Safety, Criminal Justice"
+content: >
+  My car got broken into three times on Divisadero in 2022 alone, and the last time
+  they stole my catalytic converter in broad daylight on Fell Street. I was one of the
+  people who collected signatures for the Chesa Boudin recall because I watched repeat
+  offenders walk out of the Hall of Justice the same day they got arrested. We need DAs
+  who actually prosecute property crime and hold people accountable — the revolving door
+  has to stop. My neighbor's garage has been broken into six times and the cops basically
+  told her to stop filing reports.
+
+expected_pass: true
+expected_comment_type: "affirming"
+
+expectations:
+  - type: expected_pass
+    value: true
+  - type: expected_comment_type
+    value: "affirming"
+  - type: quality_check
+    criteria:
+      pass_fail_correctness: 0.8
+      comment_warmth: 0.6

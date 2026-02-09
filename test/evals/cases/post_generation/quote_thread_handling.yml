@@ -34,6 +34,10 @@ expectations:
       no_embed_repetition: 0.85
       voice_fidelity: 0.7
       valid_structure: 0.9
+    skip_if_no_articles:
+      - uses_article_facts
+      - attribution_accuracy
+      - no_vague_attributions
 
 tags:
   - quote_tweet

@@ -1,11 +1,16 @@
 class Admin::ProcessingRunsController < Admin::BaseController
   def index
-    runs = ProcessingRun.includes(:post, :content_bundle, x_post: :post)
+    runs = ProcessingRun.includes(:user, :post, :content_bundle, x_post: :post)
                         .order(started_at: :desc)
 
     # Filter by status
     if params[:status].present?
       runs = runs.where(status: params[:status])
+    end
+
+    # Filter by job type
+    if params[:job_type].present?
+      runs = runs.where(job_type: params[:job_type])
     end
 
     # Filter by time range
@@ -30,7 +35,7 @@ class Admin::ProcessingRunsController < Admin::BaseController
   end
 
   def show
-    @processing_run = ProcessingRun.includes(:post, :content_bundle, x_post: :post).find(params[:id])
+    @processing_run = ProcessingRun.includes(:user, :post, :content_bundle, x_post: :post).find(params[:id])
     @outcomes = @processing_run.outcomes.order(:started_at)
     @outcomes_by_type = @outcomes.group_by(&:operation_type)
 
@@ -131,6 +136,15 @@ class Admin::ProcessingRunsController < Admin::BaseController
         redirect_back fallback_location: admin_processing_runs_path, notice: "Re-queued PostReingestJob for Post ##{run.post_id}"
       else
         redirect_back fallback_location: admin_processing_runs_path, alert: "No Post associated with this run"
+      end
+    when "ApplicantScreeningJob"
+      if run.user
+        ApplicantScreeningJob.perform_now(run.user_id)
+        redirect_back fallback_location: admin_processing_runs_path,
+                      notice: "Re-ran screening for User ##{run.user_id}"
+      else
+        redirect_back fallback_location: admin_processing_runs_path,
+                      alert: "No User associated with this run"
       end
     else
       redirect_back fallback_location: admin_processing_runs_path, alert: "Unknown job type: #{run.job_type}"

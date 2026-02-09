@@ -26,11 +26,11 @@
     <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 12px;">
       <div>
         <div class="ai-log-label">Research Prompt (System + User) <button class="ai-log-copy" onclick="copyTextarea(this)">Copy</button></div>
-        <textarea readonly class="ai-log-textarea js-autosize"><%= @post.research_context["research_prompt"] || "No prompt stored" %></textarea>
+        <textarea readonly class="ai-log-textarea" data-controller="autoresize"><%= @post.research_context["research_prompt"] || "No prompt stored" %></textarea>
       </div>
       <div>
         <div class="ai-log-label">LLM Response (complete_research JSON) <button class="ai-log-copy" onclick="copyTextarea(this)">Copy</button></div>
-        <textarea readonly class="ai-log-textarea js-autosize"><%= @post.research_context["research_response"] || "No response stored" %></textarea>
+        <textarea readonly class="ai-log-textarea" data-controller="autoresize"><%= @post.research_context["research_response"] || "No response stored" %></textarea>
       </div>
     </div>
 
@@ -50,7 +50,7 @@
       </div>
       <div>
         <div class="ai-log-label">Formatted Research Output <button class="ai-log-copy" onclick="copyTextarea(this)">Copy</button></div>
-        <textarea readonly class="ai-log-textarea js-autosize">## Prior Takes (<%= (@post.research_context["prior_takes"] || []).length %>)
+        <textarea readonly class="ai-log-textarea" data-controller="autoresize">## Prior Takes (<%= (@post.research_context["prior_takes"] || []).length %>)
 <% (@post.research_context["prior_takes"] || []).each do |take| %>
 - <%= take["topic"] %>: <%= take["position"] %>
 <% end %>
@@ -108,11 +108,11 @@ Reason: <%= @post.research_context["skip_outline_reason"] || "Simple content" %>
     <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
       <div>
         <div class="ai-log-label">Generation Prompt <button class="ai-log-copy" onclick="copyTextarea(this)">Copy</button></div>
-        <textarea readonly class="ai-log-textarea js-autosize"><%= @post.generation_prompt || "No prompt stored" %></textarea>
+        <textarea readonly class="ai-log-textarea" data-controller="autoresize"><%= @post.generation_prompt || "No prompt stored" %></textarea>
       </div>
       <div>
         <div class="ai-log-label">LLM Response (JSON) <button class="ai-log-copy" onclick="copyTextarea(this)">Copy</button></div>
-        <textarea readonly class="ai-log-textarea js-autosize"><%= @post.generation_response || "No response stored" %></textarea>
+        <textarea readonly class="ai-log-textarea" data-controller="autoresize"><%= @post.generation_response || "No response stored" %></textarea>
       </div>
     </div>
   </div>
@@ -122,11 +122,11 @@ Reason: <%= @post.research_context["skip_outline_reason"] || "Simple content" %>
   <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px;">
     <div>
       <div class="ai-log-label">Generation Prompt <button class="ai-log-copy" onclick="copyTextarea(this)">Copy</button></div>
-      <textarea readonly class="ai-log-textarea js-autosize"><%= @post.generation_prompt %></textarea>
+      <textarea readonly class="ai-log-textarea" data-controller="autoresize"><%= @post.generation_prompt %></textarea>
     </div>
     <div>
       <div class="ai-log-label">LLM Response (JSON) <button class="ai-log-copy" onclick="copyTextarea(this)">Copy</button></div>
-      <textarea readonly class="ai-log-textarea js-autosize"><%= @post.generation_response %></textarea>
+      <textarea readonly class="ai-log-textarea" data-controller="autoresize"><%= @post.generation_response %></textarea>
     </div>
   </div>
 
@@ -199,11 +199,11 @@ Reason: <%= @post.research_context["skip_outline_reason"] || "Simple content" %>
       <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
         <div>
           <div class="ai-log-label">Research Prompt <button class="ai-log-copy" onclick="copyTextarea(this)">Copy</button></div>
-          <textarea readonly class="ai-log-textarea js-autosize"><%= processing_run.research_prompt || "No prompt stored" %></textarea>
+          <textarea readonly class="ai-log-textarea" data-controller="autoresize"><%= processing_run.research_prompt || "No prompt stored" %></textarea>
         </div>
         <div>
           <div class="ai-log-label">Research Response <button class="ai-log-copy" onclick="copyTextarea(this)">Copy</button></div>
-          <textarea readonly class="ai-log-textarea js-autosize"><%= processing_run.research_response || "No response stored" %></textarea>
+          <textarea readonly class="ai-log-textarea" data-controller="autoresize"><%= processing_run.research_response || "No response stored" %></textarea>
         </div>
       </div>
     </div>
@@ -217,11 +217,11 @@ Reason: <%= @post.research_context["skip_outline_reason"] || "Simple content" %>
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
           <div>
             <div class="ai-log-label">Generation Prompt <button class="ai-log-copy" onclick="copyTextarea(this)">Copy</button></div>
-            <textarea readonly class="ai-log-textarea js-autosize"><%= processing_run.generation_prompt || "No prompt stored" %></textarea>
+            <textarea readonly class="ai-log-textarea" data-controller="autoresize"><%= processing_run.generation_prompt || "No prompt stored" %></textarea>
           </div>
           <div>
             <div class="ai-log-label">Generation Response <button class="ai-log-copy" onclick="copyTextarea(this)">Copy</button></div>
-            <textarea readonly class="ai-log-textarea js-autosize"><%= processing_run.generation_response || "No response stored" %></textarea>
+            <textarea readonly class="ai-log-textarea" data-controller="autoresize"><%= processing_run.generation_response || "No response stored" %></textarea>
           </div>
         </div>
       </div>
@@ -235,23 +235,6 @@ Reason: <%= @post.research_context["skip_outline_reason"] || "Simple content" %>
 <% end %>
 
 <script>
-  // Auto-size all readonly textareas
-  (function() {
-    function autosize() {
-      document.querySelectorAll(".js-autosize").forEach(function(ta) {
-        ta.style.height = "1px";
-        ta.style.height = ta.scrollHeight + "px";
-      });
-    }
-    if (document.readyState === "loading") {
-      document.addEventListener("DOMContentLoaded", autosize);
-    } else {
-      autosize();
-    }
-    // Also run after a short delay for layout settling
-    setTimeout(autosize, 100);
-  })();
-
   function copyTextarea(btn) {
     var ta = btn.closest("div").nextElementSibling;
     if (ta && ta.tagName === "TEXTAREA") {

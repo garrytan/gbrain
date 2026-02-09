@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "json"
+require "zlib"
 
 # Loads bundle fixture data from JSON files and creates records in the database
 # Used by eval tests to populate test database with realistic data
@@ -66,12 +67,27 @@ class BundleFixtureLoader
   private
 
   def ensure_garry_tan_user
-    user = User.find_or_create_by!(email_address: User::GARRY_TAN_EMAIL) do |u|
-      u.password = SecureRandom.hex(16)
-      u.admin = true
+    retries = 0
+    begin
+      # Advisory lock prevents deadlocks when multiple workers call simultaneously
+      lock_key = Zlib.crc32("ensure_garry_tan_user")
+      ActiveRecord::Base.connection.execute("SELECT pg_advisory_lock(#{lock_key})")
+      begin
+        user = User.find_or_create_by!(email_address: User::GARRY_TAN_EMAIL) do |u|
+          u.password = SecureRandom.hex(16)
+          u.admin = true
+        end
+        user.create_membership!(status: "active", membership_type: "lifetime", activation_source: "admin") unless user.membership
+        user
+      ensure
+        ActiveRecord::Base.connection.execute("SELECT pg_advisory_unlock(#{lock_key})")
+      end
+    rescue ActiveRecord::Deadlocked, ActiveRecord::RecordNotUnique => e
+      retries += 1
+      raise if retries > 3
+      sleep(0.1 * retries)
+      retry
     end
-    user.create_membership!(status: "active", membership_type: "lifetime", activation_source: "admin") unless user.membership
-    user
   end
 
   def create_content_sources
@@ -220,6 +236,9 @@ class BundleFixtureLoader
         position: index,
         processing_status: :complete
       )
+    rescue ActiveRecord::RecordNotUnique
+      # Another worker already created this media — find and use it
+      ContentMedia.find_by!(content_source: source, position: index)
     end
   end
 end

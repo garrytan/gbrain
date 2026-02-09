@@ -1,0 +1,27 @@
+name: pro_business_founder
+description: >
+  Tests that a founder frustrated with permitting and regulatory burden
+  receives a pass with an affirming comment on the most_broken step.
+
+step: "most_broken"
+content: >
+  I tried to open a small coffee shop on Valencia Street and it took 18 months just to
+  get through the permitting process. Between the Planning Department, DBI, the Health
+  Department, and the fire marshal, I had to submit the same paperwork four different times.
+  Meanwhile Austin and Miami are approving similar businesses in 6 weeks. My friend wanted
+  to convert a vacant retail space to housing and was told it would take three years of
+  environmental review. The regulatory burden in SF is literally killing small businesses —
+  we've lost 40% of our storefronts and the city acts surprised.
+
+expected_pass: true
+expected_comment_type: "affirming"
+
+expectations:
+  - type: expected_pass
+    value: true
+  - type: expected_comment_type
+    value: "affirming"
+  - type: quality_check
+    criteria:
+      pass_fail_correctness: 0.8
+      comment_warmth: 0.6

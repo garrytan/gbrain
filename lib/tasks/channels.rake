@@ -91,10 +91,149 @@ namespace :channels do
     puts "Channel classification now happens during post generation via LLM."
   end
 
-  desc "DEPRECATED: Channel classification now happens during post generation"
+  desc "Reclassify all published posts against current channel ontology (Haiku LLM)"
   task reclassify: :environment do
-    puts "This task is deprecated. To reclassify content, regenerate the posts."
-    puts "Channel classification now happens during post generation via LLM."
+    log_file = Rails.root.join("log/channel_reclassify.log")
+    file = File.open(log_file, "w")
+    file.sync = true
+
+    log = ->(msg) {
+      line = "[#{Time.current.strftime('%H:%M:%S')}] #{msg}"
+      puts line
+      file.puts line
+      $stdout.flush
+    }
+
+    begin
+      log.call "Log file: #{log_file}"
+
+      # Build channel reference
+      channels = Channel.active.real.order(:name)
+      channel_list = channels.map { |ch| "- `#{ch.name}`: #{ch.description || ch.display_name}" }.join("\n")
+      channel_names_set = channels.pluck(:name).to_set
+      log.call "#{channels.count} active channels loaded"
+
+      # Select posts to reclassify
+      scope = Post.published
+      if ENV["since"]
+        scope = scope.where("published_at >= ?", Date.parse(ENV["since"]))
+        log.call "Filtering posts since #{ENV['since']}"
+      end
+      if ENV["post_id"]
+        scope = scope.where(id: ENV["post_id"].to_i)
+        log.call "Reclassifying single post ##{ENV['post_id']}"
+      end
+
+      posts = scope.order(:id)
+      total = posts.count
+      log.call "Reclassifying #{total} published posts..."
+
+      llm = AnthropicAdapter.new(model: AnthropicAdapter::MODEL_HAIKU)
+      completed = 0
+      changed = 0
+      failed = 0
+      start_time = Time.current
+
+      kill_file = Rails.root.join("tmp/.kill.reclassify")
+
+      posts.find_each.with_index do |post, i|
+        if File.exist?(kill_file)
+          log.call "Kill file detected, stopping gracefully."
+          FileUtils.rm_f(kill_file)
+          break
+        end
+
+        begin
+          # Get plain text: try ActionText content first, fall back to body string
+          body_text = if post.content.present?
+            post.content.to_plain_text.to_s.truncate(3000)
+          else
+            ActionController::Base.helpers.strip_tags(post.body.to_s).truncate(3000)
+          end
+          title = post.title.to_s
+
+          if body_text.blank? && title.blank?
+            log.call "[#{i + 1}/#{total}] Post ##{post.id} - skipped (no content)"
+            next
+          end
+
+          old_channels = post.channels.pluck(:name).sort
+
+          response = llm.chat(
+            system: "You are a content classifier. Classify the given post into 1-3 channels. Return ONLY a JSON array of channel name strings. Use exact names from the provided list.",
+            messages: [
+              {
+                role: "user",
+                content: <<~PROMPT
+                  CHANNELS (use these exact names):
+                  #{channel_list}
+
+                  POST TITLE: #{title}
+
+                  POST BODY:
+                  #{body_text}
+
+                  Return a JSON array of 1-3 channel names that best describe this post. Example: ["housing", "transit"]
+                PROMPT
+              }
+            ]
+          )
+
+          # Parse the response - extract JSON array
+          text = response[:content].to_s
+          json_match = text.match(/\[.*?\]/m)
+          unless json_match
+            log.call "[#{i + 1}/#{total}] Post ##{post.id} \"#{title.truncate(50)}\" - failed to parse response"
+            failed += 1
+            next
+          end
+
+          new_channel_names = JSON.parse(json_match[0]).select { |n| channel_names_set.include?(n) }
+
+          if new_channel_names.empty?
+            log.call "[#{i + 1}/#{total}] Post ##{post.id} \"#{title.truncate(50)}\" - no valid channels returned"
+            failed += 1
+            next
+          end
+
+          new_channels_sorted = new_channel_names.sort
+
+          # Update if different
+          if old_channels != new_channels_sorted
+            post.post_classifications.destroy_all
+            new_channel_names.each do |name|
+              channel = Channel.find_by!(name: name)
+              post.post_classifications.create!(channel: channel, confidence: 1.0, inherited: false)
+            end
+            changed += 1
+            log.call "[#{i + 1}/#{total}] Post ##{post.id} \"#{title.truncate(50)}\" - CHANGED: [#{old_channels.join(', ')}] → [#{new_channels_sorted.join(', ')}]"
+          else
+            log.call "[#{i + 1}/#{total}] Post ##{post.id} \"#{title.truncate(50)}\" - unchanged [#{old_channels.join(', ')}]"
+          end
+
+          completed += 1
+
+          # ETA
+          elapsed = Time.current - start_time
+          rate = (i + 1) / elapsed
+          remaining = (total - i - 1) / rate
+          log.call "  ETA: #{(remaining / 60).floor}m #{(remaining % 60).round}s" if i > 0 && i < total - 1
+        rescue => e
+          failed += 1
+          log.call "[#{i + 1}/#{total}] Post ##{post.id} - ERROR: #{e.class}: #{e.message}"
+          e.backtrace.first(3).each { |line| log.call "    #{line}" }
+        end
+      end
+
+      duration = Time.current - start_time
+      log.call "Done in #{duration.round(1)}s. Completed: #{completed}, Changed: #{changed}, Failed: #{failed}"
+    rescue => e
+      log.call "FATAL: #{e.class}: #{e.message}"
+      e.backtrace.each { |line| log.call "  #{line}" }
+      raise
+    ensure
+      file.close
+    end
   end
 
   desc "Generate summaries for all channels (missing_only=true to skip channels with summaries)"

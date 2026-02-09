@@ -1,0 +1,49 @@
+#!/bin/bash
+# Create test lane databases for this workspace.
+#
+# Conductor workspaces: reads INSTANCE from .env.local (e.g., hongkong)
+# Canonical repo: uses "default" as base INSTANCE
+#
+# Creates 2 lanes × (primary + queue) = 4 databases, then runs db:test:prepare
+# for each lane so worker databases (-0 through -7) are created automatically.
+#
+# Usage:
+#   bin/setup-test-lanes              # Auto-detect INSTANCE
+#   INSTANCE=foo bin/setup-test-lanes # Override
+
+set -e
+
+# Detect INSTANCE (same logic as bin/test-lane)
+if [ -z "$INSTANCE" ]; then
+  for envfile in .env.local .env; do
+    if [ -f "$envfile" ]; then
+      val=$(grep "^INSTANCE=" "$envfile" | cut -d= -f2)
+      if [ -n "$val" ]; then
+        INSTANCE="$val"
+        break
+      fi
+    fi
+  done
+fi
+BASE="${INSTANCE:-default}"
+
+echo "Setting up test lanes (base: $BASE)"
+echo ""
+
+for suffix in a b; do
+  instance="${BASE}_${suffix}"
+  echo "Lane ${suffix}: INSTANCE=$instance"
+
+  # Create primary + queue databases
+  createdb "garryslist_test_${instance}" 2>/dev/null && echo "  Created garryslist_test_${instance}" || echo "  garryslist_test_${instance} already exists"
+  createdb "garryslist_test_${instance}_queue" 2>/dev/null && echo "  Created garryslist_test_${instance}_queue" || echo "  garryslist_test_${instance}_queue already exists"
+
+  # Run db:test:prepare to create schema + worker databases
+  INSTANCE="$instance" bin/rails db:test:prepare 2>/dev/null
+  echo "  Schema loaded, worker DBs ready."
+  echo ""
+done
+
+echo "Done. You can now run:"
+echo "  bin/test-lane                                      # Rails tests"
+echo "  bin/test-lane --eval test/evals/chat_eval_test.rb  # Eval tests"
