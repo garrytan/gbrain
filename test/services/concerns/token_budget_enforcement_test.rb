@@ -95,10 +95,30 @@ class TokenBudgetEnforcementTest < ActiveSupport::TestCase
     initial_prompt = service.build_prompt_content
     service.enforce_token_budget(initial_prompt)
 
-    # Should stop after MAX_ENFORCE_ITERATIONS
+    # Should stop after MAX_ENFORCE_ITERATIONS (50)
     assert service.excluded_raw_content_ids.size <= TokenCounter::MAX_ENFORCE_ITERATIONS
+    assert_equal 50, TokenCounter::MAX_ENFORCE_ITERATIONS
   end
 
+  test "iterates through all articles when count exceeds old limit of 10" do
+    articles = (1..15).map do |i|
+      OpenStruct.new(id: i, raw_content: "content #{i} " * 500, generated_summary: "s#{i}", has_valid_summary?: true)
+    end
+
+    service = TestService.new(bundle: @bundle, articles: articles)
+
+    # Always over soft limit, never over hard limit
+    TokenCounter.stubs(:over_limit?).returns(true)
+    TokenCounter.stubs(:over_hard_limit?).returns(false)
+    TokenCounter.stubs(:count).returns(200_000)
+
+    initial_prompt = service.build_prompt_content
+    service.enforce_token_budget(initial_prompt)
+
+    # All 15 articles should be excluded (regression: old limit of 10 would stop early)
+    assert_equal 15, service.excluded_raw_content_ids.size,
+      "Should iterate past old limit of 10 and exclude all 15 articles"
+  end
 
   test "raises TokenBudgetExceededError when over hard limit" do
     article = OpenStruct.new(id: 1, raw_content: "x" * 1000, generated_summary: "s", has_valid_summary?: true)

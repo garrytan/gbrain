@@ -41,15 +41,15 @@ class ContentBundleFormatter
 
     # NOTE: linked_articles excluded - PostPromptBuilder handles them with richer metadata
 
-    # 4. Format rag_discovered sources (tweets and articles found via RAG search)
+    # 4. Format rag_discovered tweets only (articles handled by PostPromptBuilder
+    #    with better metadata, summaries, and budget enforcement)
     if rag_items.any?
       rag_tweets = rag_items.select { |item| item.content_source.source_type == "tweet" }
-      rag_articles = rag_items.reject { |item| item.content_source.source_type == "tweet" }
 
-      rag_data = []
-      rag_tweets.each { |item| rag_data << format_tweet_json(item.content_source) }
-      rag_articles.each { |item| rag_data.concat(format_articles_json([item])) }
-      result[:rag_discovered] = rag_data
+      if rag_tweets.any?
+        rag_data = rag_tweets.map { |item| format_tweet_json(item.content_source) }
+        result[:rag_discovered] = rag_data
+      end
     end
 
     JSON.pretty_generate(result)

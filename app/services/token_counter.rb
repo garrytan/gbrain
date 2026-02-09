@@ -30,7 +30,8 @@ class TokenCounter
   SUMMARIZATION_THRESHOLD = 2_000
 
   # Maximum iterations for budget enforcement (prevents infinite loops)
-  MAX_ENFORCE_ITERATIONS = 10
+  # Naturally bounded by article count and `break unless over_limit?`
+  MAX_ENFORCE_ITERATIONS = 50
 
   class << self
     # Count tokens in text with safety multiplier for Claude
