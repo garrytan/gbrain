@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.15.0.14] - 2026-02-08
+
+### Fixed
+- **PostRegenerationJob stuck posts** - Rewrote bare 3-line job with ProcessingRun tracking, 15-minute timeout, and error recovery. Posts no longer get permanently stuck in `generating` status if the worker dies during regeneration.
+
 ## [0.15.0.13] - 2026-02-08
 
 ### Added
