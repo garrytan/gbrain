@@ -75,6 +75,67 @@ class PosthogViewSyncServiceTest < ActiveSupport::TestCase
     assert_equal 0, results[:failed]
   end
 
+  test "sync_all preserves existing view counts when PostHog has no data for slug" do
+    Rails.application.credentials.stubs(:dig).with(:posthog, :api_key).returns("test_api_key")
+
+    # Pre-set view counts on post2
+    @post2.update!(view_count: 500, view_count_7d: 42, median_time_on_page: 120.5)
+
+    # PostHog only returns data for post1, not post2
+    responses = [
+      # all-time views — only post1
+      stub(is_a?: true, body: { results: [["https://garryslist.org/posts/#{@post1.slug}", 200]] }.to_json),
+      # 7d views — only post1
+      stub(is_a?: true, body: { results: [["https://garryslist.org/posts/#{@post1.slug}", 30]] }.to_json),
+      # all-time avg time — only post1
+      stub(is_a?: true, body: { results: [["https://garryslist.org/posts/#{@post1.slug}", 90.0]] }.to_json),
+      # 7d avg time — only post1
+      stub(is_a?: true, body: { results: [["https://garryslist.org/posts/#{@post1.slug}", 60.0]] }.to_json),
+    ]
+    Net::HTTP.any_instance.stubs(:request).returns(*responses)
+
+    service = PosthogViewSyncService.new
+    service.sync_all
+
+    @post1.reload
+    @post2.reload
+
+    # post1 gets updated
+    assert_equal 200, @post1.view_count
+    assert_equal 30, @post1.view_count_7d
+
+    # post2 preserves its existing counts (not zeroed)
+    assert_equal 500, @post2.view_count
+    assert_equal 42, @post2.view_count_7d
+    assert_in_delta 120.5, @post2.median_time_on_page, 0.1
+    # view_count_synced_at still updated (we touched the post)
+    assert_not_nil @post2.view_count_synced_at
+  end
+
+  test "sync_all skips when all API calls return empty" do
+    Rails.application.credentials.stubs(:dig).with(:posthog, :api_key).returns("test_api_key")
+
+    # Pre-set view counts
+    @post1.update!(view_count: 100, view_count_7d: 10)
+
+    # All 4 API calls return empty results
+    empty_response = stub(is_a?: true, body: { results: [] }.to_json)
+    Net::HTTP.any_instance.stubs(:request).returns(empty_response)
+
+    service = PosthogViewSyncService.new
+    results = service.sync_all
+
+    @post1.reload
+
+    # No posts should have been updated
+    assert_equal 0, results[:success]
+    assert_equal 100, @post1.view_count, "Existing view_count should be preserved"
+    assert_equal 10, @post1.view_count_7d, "Existing view_count_7d should be preserved"
+
+    # Should have an error message about empty API calls
+    assert results[:errors].any? { |e| e[:error]&.include?("empty") }
+  end
+
   test "sync_all updates avg time on page from PostHog" do
     Rails.application.credentials.stubs(:dig).with(:posthog, :api_key).returns("test_api_key")
 
@@ -152,7 +213,7 @@ class PosthogViewSyncServiceTest < ActiveSupport::TestCase
 
     mock_response = stub(
       is_a?: true,
-      body: { results: [] }.to_json
+      body: { results: [["https://garryslist.org/posts/#{@post1.slug}", 10]] }.to_json
     )
     Net::HTTP.any_instance.stubs(:request).returns(mock_response)
 

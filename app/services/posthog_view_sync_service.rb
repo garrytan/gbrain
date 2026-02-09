@@ -65,6 +65,13 @@ class PosthogViewSyncService
       avg_time_7d = fetch_median_time_on_page_by_slug(period: :last_7_days)
       log "[PosthogViewSyncService].sync_all - found #{avg_time_7d.size} slugs with 7-day time-on-page data"
 
+      # Bail if all API calls returned empty — likely an API outage
+      if all_time_views.empty? && seven_day_views.empty? && avg_time_all.empty? && avg_time_7d.empty?
+        log "[PosthogViewSyncService].sync_all - WARNING: all 4 API calls returned empty, skipping sync"
+        results[:errors] << { error: "All PostHog API calls returned empty — possible API outage" }
+        return results
+      end
+
       # Update each published post
       Post.published.find_each do |post|
         slug = post.slug
@@ -74,16 +81,13 @@ class PosthogViewSyncService
         end
 
         begin
-          all_time = all_time_views[slug] || 0
-          seven_day = seven_day_views[slug] || 0
+          updates = { view_count_synced_at: Time.current }
+          updates[:view_count] = all_time_views[slug] if all_time_views.key?(slug)
+          updates[:view_count_7d] = seven_day_views[slug] if seven_day_views.key?(slug)
+          updates[:median_time_on_page] = avg_time_all[slug] if avg_time_all.key?(slug)
+          updates[:median_time_on_page_7d] = avg_time_7d[slug] if avg_time_7d.key?(slug)
 
-          post.update!(
-            view_count: all_time,
-            view_count_7d: seven_day,
-            median_time_on_page: avg_time_all[slug],
-            median_time_on_page_7d: avg_time_7d[slug],
-            view_count_synced_at: Time.current
-          )
+          post.update!(updates)
           results[:success] += 1
         rescue => e
           results[:failed] += 1
