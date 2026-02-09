@@ -1,0 +1,11 @@
+name: ignored_fundraise_announcement
+description: Mundane startup fundraising news should be classified as ignored
+
+tweet:
+  author_username: garrytan
+  text: |
+    Congrats to the team at FooBar AI on their $10M Series A! Great founders, great market. Excited to be an investor.
+
+expectations:
+  - type: channel_is
+    channel: ignored

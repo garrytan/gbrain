@@ -1,0 +1,11 @@
+name: ignored_personal_food
+description: Personal food/lifestyle content should be classified as ignored
+
+tweet:
+  author_username: garrytan
+  text: |
+    This ramen in Shibuya is incredible. Best tonkotsu I've ever had. 🍜
+
+expectations:
+  - type: channel_is
+    channel: ignored

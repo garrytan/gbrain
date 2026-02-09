@@ -1,0 +1,10 @@
+name: fundraise_not_worthy
+description: Mundane startup fundraising should not be post-worthy
+
+content: |
+  ## Tweet by @garrytan
+
+  Congrats to the team at FooBar AI on their $10M Series A! Great founders, great market. Excited to be an investor.
+
+expectations:
+  - type: not_worthy

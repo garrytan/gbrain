@@ -1,0 +1,13 @@
+name: techno_optimism_energy_abundance
+description: Energy abundance / nuclear content should be classified into techno_optimism
+
+tweet:
+  author_username: garrytan
+  text: |
+    Nuclear energy is the answer. France gets 70% of its electricity from nuclear and has some of the cheapest, cleanest power in Europe. We need to build more reactors, not fewer. Energy abundance is the foundation of civilization.
+
+expectations:
+  - type: channel_is
+    channel: techno_optimism
+  - type: channel_not
+    channel: ignored

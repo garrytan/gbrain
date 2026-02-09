@@ -1,0 +1,13 @@
+name: housing_policy_zoning
+description: Housing policy content should be classified into housing channel
+
+tweet:
+  author_username: garrytan
+  text: |
+    California just passed a law to eliminate single-family zoning near transit. This is a massive win for housing affordability. More homes near BART stations means less sprawl, less driving, and lower rents.
+
+expectations:
+  - type: channel_is
+    channel: housing
+  - type: channel_not
+    channel: ignored

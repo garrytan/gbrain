@@ -1,0 +1,10 @@
+name: nuclear_energy_worthy
+description: Nuclear energy abundance content should be post-worthy
+
+content: |
+  ## Tweet by @garrytan
+
+  Nuclear energy is the answer. France gets 70% of its electricity from nuclear and has some of the cheapest, cleanest power in Europe. We need to build more reactors, not fewer. Energy abundance is the foundation of civilization.
+
+expectations:
+  - type: worthy

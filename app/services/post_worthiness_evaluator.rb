@@ -85,10 +85,13 @@ class PostWorthinessEvaluator
       - Biographies or commentary on political/historical figures
       - Media criticism
       - Civic engagement, calls to action
+      - Techno-optimism, technological progress, innovation, scientific breakthroughs
+      - Abundance mindset, exponential improvement, civilizational progress
+      - AI progress, energy abundance, space exploration, nuclear power
 
       EXCLUDE (worthy: false):
       - Personal/lifestyle content (food, travel, family photos)
-      - Pure tech/startup content (YC, investing, company news) with no broader angle
+      - Mundane startup/VC content (fundraising announcements, job posts, product launches with no broader angle)
       - Simple retweets without meaningful commentary
       - Minor replies or acknowledgments ("thanks!", "congrats!")
       - Pure jokes or memes without substance

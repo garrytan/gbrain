@@ -1,0 +1,13 @@
+name: techno_optimism_ai_progress
+description: AI progress and abundance content should be classified into techno_optimism channel
+
+tweet:
+  author_username: garrytan
+  text: |
+    AI is going to create an abundance economy. When the cost of intelligence drops to near zero, every person on earth gets access to expert-level knowledge. This is the most important thing happening in our lifetime.
+
+expectations:
+  - type: channel_is
+    channel: techno_optimism
+  - type: channel_not
+    channel: ignored
