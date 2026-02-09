@@ -340,6 +340,28 @@ class ApplicationHelperTest < ActionView::TestCase
     assert_includes result, "bg-amber-50"
   end
 
+  # markdown_with_embeds excerpt with speaker override tests
+  test "markdown_with_embeds parses excerpt with speaker override" do
+    result = markdown_with_embeds("Hello {{excerpt:1|some quote text|Speaker Name}} world")
+
+    assert_includes result, "Hello"
+    assert_includes result, "world"
+    assert_includes result, "some quote text"
+    assert_includes result, "Speaker Name"
+    assert_includes result, "bg-amber-50"
+    refute_includes result, "{{excerpt:"
+  end
+
+  test "markdown_with_embeds parses excerpt without speaker (backward compat)" do
+    result = markdown_with_embeds("Hello {{excerpt:1|some quote text}} world")
+
+    assert_includes result, "Hello"
+    assert_includes result, "world"
+    assert_includes result, "some quote text"
+    assert_includes result, "bg-amber-50"
+    refute_includes result, "{{excerpt:"
+  end
+
   # markdown_with_chat_embeds tweet embed tests
   test "markdown_with_chat_embeds handles standard tweet format" do
     result = markdown_with_chat_embeds("Here's a tweet:\n\n{{tweet:https://x.com/user/status/123456789}}", [])

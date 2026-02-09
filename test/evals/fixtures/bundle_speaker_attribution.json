@@ -1,0 +1,64 @@
+{
+  "bundle": {
+    "id": 10099,
+    "bundle_type": "single",
+    "feed_eligible": true,
+    "post_worthy": true
+  },
+  "content_sources": [
+    {
+      "role": "root",
+      "source_url": "https://x.com/garrytan/status/2099000000000000001",
+      "source_type": "tweet",
+      "raw_content": "SF is building again — but the Board of Supervisors just tried to kill 800 units at Balboa Reservoir. Fortunately, the mayor stepped in.\n\nIncredible reporting from the Chronicle on who said what behind closed doors. https://t.co/fakeurl123",
+      "title": "Tweet by @garrytan",
+      "metadata": {
+        "tweet_id": "2099000000000000001",
+        "author_id": "11768582",
+        "tweet_type": "original",
+        "public_metrics": {
+          "like_count": 850,
+          "quote_count": 12,
+          "reply_count": 45,
+          "retweet_count": 60,
+          "bookmark_count": 30,
+          "impression_count": 120000
+        },
+        "author_username": "garrytan",
+        "referenced_tweets": null,
+        "in_reply_to_user_id": null
+      },
+      "linked_article_url": "https://sfchronicle.com/politics/article/balboa-reservoir-housing-fight-99999.php"
+    },
+    {
+      "role": "linked_article",
+      "source_url": "https://sfchronicle.com/politics/article/balboa-reservoir-housing-fight-99999.php",
+      "source_type": "article",
+      "author": "Heather Knight",
+      "raw_content": "# Balboa Reservoir Housing Fight Exposes Deep Rift on SF Board\n\nBy Heather Knight, San Francisco Chronicle\n\nThe battle over Balboa Reservoir has become the defining housing fight of 2026 in San Francisco. The 17-acre site near City College, slated for 800 units of housing including 250 affordable units, was nearly killed last week when three supervisors moved to block the project at a dramatic public hearing.\n\nThe project, developed by Reservoir Community Partners, would transform a largely empty parking lot into a mixed-use neighborhood with parks, a grocery store, and a new childcare center. It has been in planning since 2018 and has survived multiple rounds of environmental review.\n\nSupervisor Dean Preston led the opposition, calling the project \"a giveaway to luxury developers at the expense of working families.\" He argued that the 31% affordable housing ratio was insufficient and demanded 50% affordability.\n\n\"This is not about being anti-housing,\" Preston told the Chronicle. \"This is about demanding that developers share the wealth they extract from our neighborhoods. Eight hundred units means nothing if working people can't afford any of them.\"\n\nSupervisor Hillary Ronen backed Preston, saying the project needed \"fundamental restructuring.\" She cited concerns from City College faculty about parking displacement.\n\nBut Supervisor Rafael Mandelman broke with his progressive colleagues in a surprise move. \"I am done letting perfect be the enemy of good,\" Mandelman said at the hearing. \"We have been talking about building on this site for nearly a decade. Every year we delay, rents go up and more families leave San Francisco.\"\n\nMandelman's defection proved decisive. With his vote, the project cleared committee 6-5.\n\nMayor Daniel Lurie praised the outcome, calling it \"a victory for every San Franciscan who believes we can build our way out of this crisis.\" Lurie noted that the project would generate $12 million in community benefits fees.\n\nThe developers also pointed to economic impact. Sarah Chen, CEO of Reservoir Community Partners, said the project would create 2,400 construction jobs over five years. \"We have spent eight years listening to this community,\" Chen said. \"The affordable units alone represent a $95 million investment in working-class housing.\"\n\nHousing advocates were relieved but frustrated by how close the vote was. Todd David, executive director of the Housing Action Coalition, called the near-derailment \"unconscionable.\"\n\n\"Every supervisor who voted against this project owes an explanation to the 28,000 families on San Francisco's affordable housing waitlist,\" David said. \"This was 250 affordable homes they nearly killed.\"\n\nThe fight is not over. Preston has indicated he may introduce legislation requiring 50% affordability on all public land dispositions, a move that developers say would make most projects financially infeasible.\n\nCity economist Ted Egan warned that such a mandate could backfire. \"At 50% affordability without additional subsidy, the math simply does not work,\" Egan said in a memo to the board. \"You would see zero housing built on public sites rather than some housing with 30% affordability.\"\n\nThe Balboa Reservoir project is expected to break ground in early 2027, pending final permits.",
+      "title": "Balboa Reservoir Housing Fight Exposes Deep Rift on SF Board",
+      "metadata": {
+        "url": "https://sfchronicle.com/politics/article/balboa-reservoir-housing-fight-99999.php",
+        "source": "firecrawl",
+        "language": "en",
+        "og:image": "https://s.hdnux.com/photos/fake/balboa-reservoir.jpg",
+        "og:title": "Balboa Reservoir Housing Fight Exposes Deep Rift on SF Board"
+      }
+    }
+  ],
+  "images": [
+    {
+      "content_source_index": 1,
+      "media_type": "photo",
+      "original_url": "https://s.hdnux.com/photos/fake/balboa-reservoir.jpg",
+      "visual_description": "Aerial view of the Balboa Reservoir site near City College of San Francisco, showing a large parking lot surrounded by residential neighborhoods, with the college campus visible in the background",
+      "extracted_text": null,
+      "metadata": {
+        "og_image": true,
+        "source": "firecrawl",
+        "width": 1200,
+        "height": 800
+      }
+    }
+  ]
+}

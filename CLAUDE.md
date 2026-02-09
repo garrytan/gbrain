@@ -351,7 +351,8 @@ PROMPT_EVAL=1 EVAL_VERBOSE=1 bin/rails test test/evals/summarization_eval_test.r
 
 **Categories:** tool_usage, voice_fidelity, onboarding, disagreement, group_recommendations
 
-**When to Run Evals:**
+**When to Run Evals (MANDATORY):**
+- **Any change to prompts, eval tests, eval fixtures, or eval judges** — you MUST run the affected evals before considering the task complete
 - Before/after prompt changes - verify you didn't break existing behavior
 - Adding new behavior - write the eval first, then update the prompt
 - Debugging agent issues - add a case that reproduces the bug

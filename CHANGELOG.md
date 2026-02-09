@@ -4,6 +4,14 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.15.0.17] - 2026-02-09
+
+### Added
+- **Excerpt speaker attribution** - New `{{excerpt:ID|text|Speaker Name}}` syntax overrides the default article-author byline on pullquote excerpts. When an LLM quotes a named person within an article (not the writer), the third field attributes the quote correctly.
+- **`excerpt_speaker_attribution` eval criterion** - Judge evaluates whether named-speaker quotes use the speaker field and article-writer passages don't.
+- **Dedicated speaker attribution eval** - New fixture (`bundle_speaker_attribution`) with an SF housing article containing 5+ named speakers, plus eval case with revision instructions mandating one writer excerpt and one named-speaker excerpt.
+- **Mandatory eval rule in CLAUDE.md** - Any change to prompts, eval tests, eval fixtures, or judges requires running the affected evals.
+
 ## [0.15.0.16] - 2026-02-08
 
 ### Fixed
