@@ -82,8 +82,8 @@ class TokenCounterTest < ActiveSupport::TestCase
     assert_equal 1.15, TokenCounter::SAFETY_MULTIPLIER
   end
 
-  test "max enforce iterations is 10" do
-    assert_equal 10, TokenCounter::MAX_ENFORCE_ITERATIONS
+  test "max enforce iterations is 50" do
+    assert_equal 50, TokenCounter::MAX_ENFORCE_ITERATIONS
   end
 
   test "count is deterministic" do

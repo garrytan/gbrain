@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.15.0.15] - 2026-02-08
+
+### Fixed
+- **Token budget exceeded on large rag_discovered articles** - Rag_discovered articles were duplicated in the prompt: once in `ContentBundleFormatter#format` and again in `PostPromptBuilder#format_linked_articles_json`. Budget enforcement could only strip from the latter, leaving a 583k PDF in the cached bundle context. Fixed by removing rag_discovered articles from the formatter (they're already handled by PostPromptBuilder with budget enforcement, summaries, and richer metadata).
+- **Token budget MAX_ENFORCE_ITERATIONS too low** - Raised from 10 to 50. Bundles with 21+ articles would hit the iteration cap before all oversized articles could be excluded. The loop is naturally bounded by article count, so 50 is just a safety ceiling.
+
 ## [0.15.0.14] - 2026-02-08
 
 ### Fixed

@@ -398,6 +398,34 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
     assert_includes rag_entry["text"], "discovered via RAG"
   end
 
+  test "rag_discovered articles included in linked articles JSON (not duplicated in formatter)" do
+    rag_article = ContentSource.create!(
+      source_url: "https://example.com/rag-no-dup-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      title: "RAG Article Not Duplicated",
+      raw_content: "UNIQUE_RAG_CONTENT_PROMPT_BUILDER_TEST"
+    )
+    @bundle.content_bundle_items.create!(
+      content_source: rag_article,
+      role: :rag_discovered,
+      position: 5
+    )
+
+    @builder.instance_variable_set(:@excluded_raw_content_ids, Set.new)
+    result = @builder.send(:format_linked_articles_json)
+    parsed = JSON.parse(result)
+
+    entry = parsed.find { |a| a["title"] == "RAG Article Not Duplicated" }
+    assert_not_nil entry, "rag_discovered article should appear in format_linked_articles_json"
+    assert_includes entry["content"], "UNIQUE_RAG_CONTENT_PROMPT_BUILDER_TEST"
+
+    # Verify it's NOT in the formatter output (no duplication)
+    formatter = ContentBundleFormatter.new(@bundle)
+    formatter_output = formatter.format
+    refute_includes formatter_output, "UNIQUE_RAG_CONTENT_PROMPT_BUILDER_TEST",
+      "rag_discovered article should NOT be in ContentBundleFormatter output"
+  end
+
   test "rag_discovered articles appear in format_linked_articles_json" do
     rag_article = ContentSource.create!(
       source_url: "https://example.com/rag-prompt-test-#{SecureRandom.hex(4)}",

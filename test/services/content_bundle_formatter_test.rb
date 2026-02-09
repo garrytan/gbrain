@@ -243,7 +243,7 @@ class ContentBundleFormatterTest < ActiveSupport::TestCase
     assert_equal "someone", parsed["rag_discovered"][0]["username"]
   end
 
-  test "format includes rag_discovered articles" do
+  test "format delegates rag_discovered articles to PostPromptBuilder" do
     rag_article = ContentSource.create!(
       source_url: "https://example.com/rag-article-#{SecureRandom.hex(4)}",
       source_type: :article,
@@ -259,9 +259,11 @@ class ContentBundleFormatterTest < ActiveSupport::TestCase
     output = formatter.format
     parsed = JSON.parse(output)
 
-    assert parsed.key?("rag_discovered")
-    assert_equal 1, parsed["rag_discovered"].length
-    assert_equal "Discovered Article", parsed["rag_discovered"][0]["title"]
+    # rag_discovered articles are NOT in formatter output — they're handled
+    # by PostPromptBuilder.format_linked_articles_json with budget enforcement
+    refute parsed.key?("rag_discovered"),
+      "rag_discovered articles should not be in formatter output (PostPromptBuilder handles them)"
+    refute_includes output, "Discovered Article"
   end
 
   test "format omits rag_discovered key when no items" do
@@ -298,7 +300,10 @@ class ContentBundleFormatterTest < ActiveSupport::TestCase
     output = formatter.format
     parsed = JSON.parse(output)
 
-    assert_equal 2, parsed["rag_discovered"].length
+    # Only the tweet should be in rag_discovered — article is delegated to PostPromptBuilder
+    assert_equal 1, parsed["rag_discovered"].length
+    assert_equal "person", parsed["rag_discovered"][0]["username"]
+    refute_includes output, "Mixed RAG Article"
   end
 
   # ─────────────────────────────────────────────────────────
@@ -328,6 +333,32 @@ class ContentBundleFormatterTest < ActiveSupport::TestCase
 
     # linked_articles should NOT be in the output - PostPromptBuilder handles them
     assert_nil parsed["linked_articles"]
+  end
+
+  test "rag_discovered article content not duplicated in prompt" do
+    rag_article = ContentSource.create!(
+      source_url: "https://example.com/dedup-test-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      title: "Big Article",
+      raw_content: "UNIQUE_ARTICLE_CONTENT_FOR_DEDUP_TEST " * 100
+    )
+
+    bundle = ContentBundle.create!(root_content_source: @garry_tweet, bundle_type: :single)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: @garry_tweet, position: 0, role: :root)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: rag_article, position: 1, role: :rag_discovered)
+
+    # Formatter should NOT include the article content
+    formatter = ContentBundleFormatter.new(bundle)
+    formatter_output = formatter.format
+    refute_includes formatter_output, "UNIQUE_ARTICLE_CONTENT_FOR_DEDUP_TEST",
+      "rag_discovered article content should not appear in ContentBundleFormatter output"
+
+    # PostPromptBuilder SHOULD include the article content
+    builder = PostPromptBuilder.new(bundle)
+    builder.instance_variable_set(:@excluded_raw_content_ids, Set.new)
+    linked_json = builder.send(:format_linked_articles_json)
+    assert_includes linked_json, "UNIQUE_ARTICLE_CONTENT_FOR_DEDUP_TEST",
+      "rag_discovered article content should appear in PostPromptBuilder output"
   end
 
   # ─────────────────────────────────────────────────────────
