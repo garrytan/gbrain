@@ -108,12 +108,15 @@ class XPostClassifierService
       - History, political history, biographies of political figures
       - Media criticism with political substance
       - Civic engagement, calls to action
+      - Techno-optimism, technological progress, innovation, scientific breakthroughs
+      - Abundance mindset, exponential improvement, civilizational progress
+      - AI progress, energy abundance, space exploration, nuclear power
 
       MARK AS "ignored" ONLY for:
-      - Pure tech/startups/VC content with NO policy angle
       - Personal updates (family, food, travel, workouts)
       - Pure jokes or memes without political substance
       - Product recommendations, business advice
+      - Mundane startup/VC content (fundraising announcements, job posts, product launches with no broader angle)
 
       Use "ideas" channel for political philosophy, history, or content that doesn't fit other channels.
 
@@ -183,7 +186,12 @@ class XPostClassifierService
     "real_estate" => "housing",
     "zoning" => "housing",
     "tech" => "tech_regulation",
-    "antitrust" => "tech_antitrust"
+    "antitrust" => "tech_antitrust",
+    "innovation" => "techno_optimism",
+    "technology" => "techno_optimism",
+    "tech_progress" => "techno_optimism",
+    "progress" => "techno_optimism",
+    "abundance" => "techno_optimism"
   }.freeze
 
   def resolve_channel(channel_name)

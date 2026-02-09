@@ -1,0 +1,10 @@
+name: personal_food_not_worthy
+description: Personal food/lifestyle content should not be post-worthy
+
+content: |
+  ## Tweet by @garrytan
+
+  This ramen in Shibuya is incredible. Best tonkotsu I've ever had.
+
+expectations:
+  - type: not_worthy

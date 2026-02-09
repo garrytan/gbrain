@@ -40,6 +40,16 @@ merit_excellence:
   is_active: true
   position: 4
 
+techno_optimism:
+  channel_type: issue
+  name: techno_optimism
+  display_name: "Techno-Optimism & Innovation"
+  description: "Technological progress, innovation, techno-optimism, scientific breakthroughs, abundance, exponential improvement, AI progress, energy abundance, space exploration"
+  keywords: <%= ["techno-optimism", "innovation", "technological", "progress", "exponential", "abundance", "nuclear", "fusion", "space", "AI", "breakthrough"].to_json %>
+  metadata: <%= {}.to_json %>
+  is_active: true
+  position: 5
+
 uncategorized:
   channel_type: issue
   name: uncategorized

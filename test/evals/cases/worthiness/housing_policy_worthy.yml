@@ -1,0 +1,10 @@
+name: housing_policy_worthy
+description: Housing policy content should be post-worthy
+
+content: |
+  ## Tweet by @garrytan
+
+  California just passed a law to eliminate single-family zoning near transit. This is a massive win for housing affordability. More homes near BART stations means less sprawl, less driving, and lower rents.
+
+expectations:
+  - type: worthy

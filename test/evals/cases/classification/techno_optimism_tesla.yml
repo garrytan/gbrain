@@ -1,0 +1,13 @@
+name: techno_optimism_tesla_warranties
+description: Techno-optimism content about exponential technological improvement should be classified into techno_optimism channel
+
+tweet:
+  author_username: garrytan
+  text: |
+    Tesla's warranties are 12.5 to 20 times better than those of a 1956 Chevy. They've been getting 3.7 percent to 4.4 better every year for the last 70 years, which means they've been doubling every 17 to 20 years.
+
+expectations:
+  - type: channel_is
+    channel: techno_optimism
+  - type: channel_not
+    channel: ignored
