@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.15.0.16] - 2026-02-08
+
+### Fixed
+- **PostHog sync zeroing view counts on API miss** - `sync_all` defaulted missing slugs to 0, so a single failed API call or missing PostHog data would overwrite all posts' view counts with 0. Now only updates fields when PostHog actually returned data for that slug, and bails entirely if all 4 API calls return empty.
+- **Nil `public_url` crash on post show** - `image_tag` blew up with "Nil location provided" when a ContentMedia record existed but had no attached file (e.g. source image returned HTTP 403). Added nil guards in post show and homepage hero card views so posts degrade gracefully without a hero image.
+
 ## [0.15.0.15] - 2026-02-08
 
 ### Fixed

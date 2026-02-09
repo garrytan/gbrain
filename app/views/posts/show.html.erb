@@ -103,7 +103,7 @@
     </div>
   </header>
 
-  <% if @post.hero_media.present? %>
+  <% if @post.hero_media.present? && (@post.hero_youtube? || @post.hero_media.public_url.present?) %>
     <%
       # Use post's featured_image_source_url if set, otherwise fall back to ContentSource
       # Skip uploaded images (upload:// URLs) since they don't have real sources

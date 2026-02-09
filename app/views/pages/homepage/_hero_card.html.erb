@@ -18,7 +18,7 @@
         loading="lazy"
       ></iframe>
     </div>
-  <% elsif post.hero_video? %>
+  <% elsif post.hero_video? && post.hero_media.public_url.present? %>
     <div class="relative z-20 overflow-hidden">
       <video controls autoplay muted loop playsinline preload="metadata"
         class="w-full aspect-video object-cover"
