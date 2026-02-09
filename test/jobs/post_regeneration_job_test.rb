@@ -9,21 +9,36 @@ class PostRegenerationJobTest < ActiveJob::TestCase
       source_type: "tweet",
       title: "Test tweet",
       raw_content: "Test content",
-      metadata: { "tweet_id" => "12345" }
+      crawl_status: "crawl_complete",
+      metadata: { "tweet_id" => "67890", "author_id" => "123456", "author_username" => "garrytan" }
     )
     @bundle = ContentBundle.create!(
       root_content_source: @source,
       bundle_type: :single
     )
+    @bundle.content_bundle_items.create!(
+      content_source: @source,
+      role: :root,
+      position: 0
+    )
     @post = Post.create!(
-      title: "Test Post for Regen",
+      title: "Test Post for Regeneration",
       status: "draft",
       visibility: "public",
       author: @admin,
       content_bundle: @bundle,
-      generation_status: "generating"
+      generation_status: "generated",
+      async_job_type: "regenerating",
+      async_job_started_at: Time.current
     )
+
+    # Stub regeneration service
+    PostRegenerationService.any_instance.stubs(:regenerate!).returns(true)
   end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # QUEUE & ENQUEUE TESTS
+  # ═══════════════════════════════════════════════════════════════════════════
 
   test "is enqueued to high queue" do
     assert_equal "high", PostRegenerationJob.new.queue_name
@@ -33,5 +48,98 @@ class PostRegenerationJobTest < ActiveJob::TestCase
     assert_enqueued_with(job: PostRegenerationJob, args: [@post.id]) do
       PostRegenerationJob.perform_later(@post.id)
     end
+  end
+
+  test "has concurrency limit per post" do
+    job = PostRegenerationJob.new(@post.id)
+    concurrency_key = job.concurrency_key
+    assert_match(/post_regen_\d+/, concurrency_key)
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # HAPPY PATH
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "perform creates ProcessingRun and marks it complete" do
+    assert_difference "ProcessingRun.count", 1 do
+      PostRegenerationJob.perform_now(@post.id)
+    end
+
+    run = ProcessingRun.last
+    assert_equal @post.id, run.post_id
+    assert_equal @bundle.id, run.content_bundle_id
+    assert_equal "PostRegenerationJob", run.job_type
+    assert_equal "complete", run.status
+    assert_equal "complete", run.final_step
+  end
+
+  test "perform passes processing_run to service" do
+    received_run = nil
+    PostRegenerationService.any_instance.unstub(:regenerate!)
+    PostRegenerationService.any_instance.stubs(:regenerate!).with do
+      received_run = ProcessingRun.where(post: @post).last
+      true
+    end
+
+    PostRegenerationJob.perform_now(@post.id)
+
+    assert_not_nil received_run, "ProcessingRun should exist during service execution"
+    assert_equal "running", received_run.status
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # ERROR HANDLING
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "service error marks ProcessingRun as failed and clears async fields" do
+    PostRegenerationService.any_instance.unstub(:regenerate!)
+    PostRegenerationService.any_instance.stubs(:regenerate!).raises(StandardError, "LLM API error")
+
+    assert_raises StandardError do
+      PostRegenerationJob.perform_now(@post.id)
+    end
+
+    @post.reload
+    assert_equal "failed", @post.generation_status
+    assert_nil @post.async_job_type
+    assert_nil @post.async_job_started_at
+
+    run = ProcessingRun.where(post: @post).last
+    assert_equal "failed", run.status
+    assert_equal "StandardError", run.error_class
+    assert_includes run.error_message, "LLM API error"
+  end
+
+  test "missing bundle sets failed without ProcessingRun" do
+    @post.update!(content_bundle: nil)
+
+    PostRegenerationJob.perform_now(@post.id)
+
+    @post.reload
+    assert_equal "failed", @post.generation_status
+    assert_nil @post.async_job_type
+    assert_nil @post.async_job_started_at
+    assert_equal 0, ProcessingRun.where(post: @post).count
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # TIMEOUT
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "timeout marks ProcessingRun as timeout and clears async fields" do
+    PostRegenerationService.any_instance.unstub(:regenerate!)
+    PostRegenerationService.any_instance.stubs(:regenerate!).raises(Timeout::Error, "execution expired")
+
+    # Should NOT re-raise (timeout is handled, not retried)
+    PostRegenerationJob.perform_now(@post.id)
+
+    @post.reload
+    assert_equal "failed", @post.generation_status
+    assert_nil @post.async_job_type
+    assert_nil @post.async_job_started_at
+
+    run = ProcessingRun.where(post: @post).last
+    assert_equal "timeout", run.status
+    assert_equal "timeout", run.final_step
   end
 end
