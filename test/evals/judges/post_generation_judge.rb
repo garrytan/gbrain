@@ -45,6 +45,10 @@ class PostGenerationJudge
     no_vague_attributions: {
       description: "Avoids vague attributions like 'some critics say', 'various stakeholders', 'opponents argue' AS THE AUTHOR'S OWN VOICE. Quoting these phrases to criticize them is acceptable. Names specific people and organizations instead of hiding behind generic labels.",
       weight: 0.10
+    },
+    excerpt_speaker_attribution: {
+      description: "When {{excerpt:ID|text|Speaker}} syntax is used, the speaker field names the actual person quoted, not the article writer. When an excerpt quotes a named person from the article (not the writer), the third field should be present.",
+      weight: 0.10
     }
   }.freeze
 
@@ -58,7 +62,8 @@ class PostGenerationJudge
     no_ai_tells: 0.75,
     sounds_like_garry_usage: 0.7,
     builds_to_crescendo: 0.7,
-    no_vague_attributions: 0.8
+    no_vague_attributions: 0.8,
+    excerpt_speaker_attribution: 0.7
   }.freeze
 
   def initialize(model: MODEL)
@@ -268,8 +273,17 @@ class PostGenerationJudge
 
       Key distinction: Using "various stakeholders" IN QUOTES to mock/criticize that phrase = GOOD (score 1.0). Using it unironically as your own attribution = BAD (score 0.0).
 
+      **11. excerpt_speaker_attribution** (0.0-1.0):
+      - Find each {{excerpt:ID|text}} or {{excerpt:ID|text|speaker}} in the body
+      - If the excerpt is a direct quote from a NAMED PERSON in the article (not the article writer), the speaker field MUST be present
+      - Score 1.0 if: All person-quotes have speaker fields, article-writer passages don't
+      - Score 0.7 if: Most but not all person-quotes have speaker fields
+      - Score 0.3 if: Speaker field is never used even when quoting named people
+      - Score 0.0 if: Speaker field misattributes quotes
+      - If no excerpts exist, score 1.0
+
       Respond with ONLY a JSON object:
-      {"no_embed_repetition": X, "uses_article_facts": X, "attribution_accuracy": X, "voice_fidelity": X, "valid_structure": X, "caption_quality": X, "no_ai_tells": X, "sounds_like_garry_usage": X, "builds_to_crescendo": X, "no_vague_attributions": X}
+      {"no_embed_repetition": X, "uses_article_facts": X, "attribution_accuracy": X, "voice_fidelity": X, "valid_structure": X, "caption_quality": X, "no_ai_tells": X, "sounds_like_garry_usage": X, "builds_to_crescendo": X, "no_vague_attributions": X, "excerpt_speaker_attribution": X}
     PROMPT
   end
 

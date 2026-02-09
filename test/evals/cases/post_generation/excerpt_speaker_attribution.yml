@@ -1,0 +1,76 @@
+name: excerpt_speaker_attribution
+description: |
+  Tests that excerpt speaker attribution works correctly:
+  1. Named-speaker quotes use {{excerpt:ID|text|Speaker Name}} syntax
+  2. Article-writer passages use {{excerpt:ID|text}} without speaker field
+  3. Revision instructions are followed (exactly 2 excerpts required)
+
+  The fixture article (Heather Knight, SF Chronicle) contains multiple named speakers:
+  - Dean Preston: "This is not about being anti-housing..."
+  - Rafael Mandelman: "I am done letting perfect be the enemy of good..."
+  - Sarah Chen: "We have spent eight years listening to this community..."
+  - Todd David: "Every supervisor who voted against this project..."
+  - Ted Egan: "At 50% affordability without additional subsidy..."
+
+  Revision instructions mandate exactly 2 excerpts:
+  - One passage from the article writer (Heather Knight's own analysis)
+  - One direct quote from a named person, using the |Speaker syntax
+
+fixture_name: bundle_speaker_attribution
+
+user_prompt: |
+  MANDATORY EXCERPT REQUIREMENTS (override all other excerpt guidance):
+  You MUST include EXACTLY 2 article excerpt cutouts in the body:
+
+  1. One excerpt of the article WRITER's own analysis or reporting (Heather Knight).
+     Use standard syntax: {{excerpt:1|the passage text}}
+     Pick a passage that is clearly the journalist's own words, NOT a quote from someone.
+
+  2. One excerpt that is a DIRECT QUOTE from a named person in the article.
+     Use the speaker attribution syntax: {{excerpt:1|the quote text|Speaker Name}}
+     The speaker must be one of the named people in the article (Preston, Mandelman, Chen, David, or Egan).
+
+  Do NOT include more or fewer than 2 excerpts total.
+
+cleanup_post: true
+
+expectations:
+  # Basic structure
+  - type: has_title
+    min_words: 3
+    max_words: 12
+
+  - type: has_tldr
+    min_chars: 30
+    max_chars: 300
+
+  # Must have excerpt syntax in body
+  - type: body_contains_any
+    patterns:
+      - "{{excerpt:"
+
+  # Must have the speaker attribution syntax (third pipe field)
+  - type: body_contains_any
+    patterns:
+      - "/\\{\\{excerpt:\\d+\\|[^}]+\\|[A-Z][^}]+\\}\\}/i"
+
+  # Should reference the article's named speakers
+  - type: body_contains_any
+    patterns:
+      - "/Preston/i"
+      - "/Mandelman/i"
+      - "/Sarah Chen/i"
+      - "/Todd David/i"
+
+  # Revision instructions should appear in generation prompt
+  - type: generation_prompt_contains
+    patterns:
+      - "/MANDATORY EXCERPT REQUIREMENTS/i"
+      - "/speaker attribution syntax/i"
+
+  # Quality check with the speaker attribution criterion
+  - type: quality_check
+    criteria:
+      excerpt_speaker_attribution: 0.7
+      valid_structure: 0.8
+      voice_fidelity: 0.6

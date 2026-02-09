@@ -199,6 +199,26 @@ class ExcerptRendererTest < ActiveSupport::TestCase
   end
 
   # ─────────────────────────────────────────────────────────
+  # Speaker override
+  # ─────────────────────────────────────────────────────────
+
+  test "render with speaker override replaces article author" do
+    result = ExcerptRenderer.render("This isn't a wealth tax", article_id: 1, speaker: "David Kramer", bundle: @bundle)
+
+    assert_includes result, "David Kramer"
+    refute_includes result, "Paul Graham"
+    assert_includes result, "This isn&#39;t a wealth tax"
+  end
+
+  test "render with speaker and no article_id shows speaker with no other attribution" do
+    result = ExcerptRenderer.render("Some quote text", speaker: "Someone Special")
+
+    assert_includes result, "Someone Special"
+    assert_includes result, "Some quote text"
+    assert_includes result, "—"
+  end
+
+  # ─────────────────────────────────────────────────────────
   # Edge cases
   # ─────────────────────────────────────────────────────────
 

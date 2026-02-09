@@ -305,16 +305,20 @@ class PostPromptBuilder
       3. The excerpt should be a complete thought - a quote, a statistic, or a key finding
       4. Don't repeat the excerpt content in your surrounding prose
       5. **DO NOT include quotation marks** - the styling already indicates it's a quote
+      6. **SPEAKER ATTRIBUTION (CRITICAL):** When the excerpt is a direct quote from a **named person** in the article (not the article writer), you MUST add their name as a third field:
+         `{{excerpt:ARTICLE_ID|quoted text|Speaker Name}}`
+         - If the speaker is anonymous ("one man said"), do NOT add a speaker field
+         - If the passage is the article writer's own words, do NOT add a speaker field
 
-      **ATTRIBUTION IS AUTOMATIC:**
-      The rendering system adds attribution below each excerpt using the article's metadata:
-      - Full: "—Paul Graham, How to Do Great Work (paulgraham.com)"
-      - If author unknown: "—How to Do Great Work (paulgraham.com)"
-      - If title unknown: "—Paul Graham (paulgraham.com)"
-      - Minimum fallback: "—paulgraham.com"
+      **ATTRIBUTION:**
+      - Default: attribution uses the article's author and title automatically
+      - With speaker override: shows the named person instead of the writer
 
-      The `author` field in the Linked Article Content JSON shows the author when available.
-      You do NOT need to include attribution in the excerpt text itself—it's automatic.
+      **Excerpt examples:**
+      - Article writer's passage: `{{excerpt:1|Small businesses will see costs triple}}`
+      - Named person's quote: `{{excerpt:2|This isn't a wealth tax, it's an expulsion order|David Kramer}}`
+      - Anonymous quote ("one man said"): `{{excerpt:1|I'm thinking about leaving}}`
+      - You do NOT need to include attribution in the excerpt text itself—it's automatic
 
       Example:
       ```
@@ -325,6 +329,8 @@ class PostPromptBuilder
       {{excerpt:1|Small businesses with fewer than 50 employees will see compliance costs increase from $12,000 to $47,000 annually, with the burden falling disproportionately on minority-owned establishments.}}
 
       This mirrors what happened in Seattle when they implemented similar rules...
+
+      {{excerpt:1|This isn't a wealth tax, it's an expulsion order dressed up as fiscal policy|David Kramer}}
       ```
 
       **When to use excerpts:**

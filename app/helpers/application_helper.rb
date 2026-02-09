@@ -81,10 +81,10 @@ module ApplicationHelper
       "MEDIA_EMBED_PLACEHOLDER_#{media_entries.length - 1}"
     end
 
-    # Extract excerpt placeholders
+    # Extract excerpt placeholders (optional third |speaker segment)
     excerpt_entries = []
-    protected = protected.gsub(/\{\{excerpt:(\d+)\|([^}]+)\}\}/) do |_match|
-      excerpt_entries << { article_id: $1.to_i, text: $2 }
+    protected = protected.gsub(/\{\{excerpt:(\d+)\|(.+?)(?:\|([^}]+))?\}\}/) do |_match|
+      excerpt_entries << { article_id: $1.to_i, text: $2, speaker: $3&.strip }
       "EXCERPT_EMBED_PLACEHOLDER_#{excerpt_entries.length - 1}"
     end
 
@@ -126,7 +126,7 @@ module ApplicationHelper
 
     # Replace excerpt placeholders
     excerpt_entries.each_with_index do |entry, idx|
-      embed_html = ExcerptRenderer.render(entry[:text], article_id: entry[:article_id], post: post, bundle: bundle)
+      embed_html = ExcerptRenderer.render(entry[:text], article_id: entry[:article_id], speaker: entry[:speaker], post: post, bundle: bundle)
       placeholder = "EXCERPT_EMBED_PLACEHOLDER_#{idx}"
       html = html.gsub(/<p>\s*#{placeholder}\s*<\/p>/, embed_html)
       html = html.gsub(placeholder, embed_html)
@@ -303,8 +303,8 @@ module ApplicationHelper
   end
 
   # Delegations to extracted services
-  def render_excerpt_cutout(text, article_id: nil, post: nil, bundle: nil)
-    ExcerptRenderer.render(text, article_id: article_id, post: post, bundle: bundle)
+  def render_excerpt_cutout(text, article_id: nil, speaker: nil, post: nil, bundle: nil)
+    ExcerptRenderer.render(text, article_id: article_id, speaker: speaker, post: post, bundle: bundle)
   end
 
   def build_excerpt_attribution(source_info)

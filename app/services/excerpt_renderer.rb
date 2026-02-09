@@ -5,7 +5,7 @@ class ExcerptRenderer
     # Render an article excerpt as a styled cutout/pullquote with highlighter effect
     # post: - preferred, iterates through all bundles (main + associated) to match article IDs
     # bundle: - legacy, only searches single bundle
-    def render(text, article_id: nil, post: nil, bundle: nil)
+    def render(text, article_id: nil, speaker: nil, post: nil, bundle: nil)
       # Strip leading/trailing quotes - LLM sometimes includes them but we add our own
       cleaned_text = text.to_s.gsub(/\A["'""]+|["'""]+\z/, "").strip
       escaped_text = ERB::Util.html_escape(cleaned_text)
@@ -15,6 +15,12 @@ class ExcerptRenderer
 
       # Try to get source attribution from the bundle's linked articles
       source_info = find_source_info(all_bundles, article_id)
+
+      # Speaker override: when a specific person is quoted (not the article writer)
+      if speaker.present?
+        source_info ||= {}
+        source_info[:author] = speaker
+      end
 
       # Build attribution line with graceful degradation
       attribution = build_attribution(source_info)
