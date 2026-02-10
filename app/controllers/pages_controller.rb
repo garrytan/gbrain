@@ -71,8 +71,11 @@ class PagesController < ApplicationController
     base = Post.for_homepage
     used_ids = []
 
+    # Eager load associations used by homepage partials
+    homepage_includes = [:channels, { featured_content_media: :content_source }]
+
     # Load pinned posts by position
-    pinned = Post.pinned_by_position
+    pinned = Post.where.not(pinned_position: nil).includes(*homepage_includes).index_by(&:pinned_position)
     pinned_ids = pinned.values.map(&:id)
 
     # Check if we have view data for most_viewed fallback
@@ -80,14 +83,14 @@ class PagesController < ApplicationController
 
     # Get all latest posts upfront, EXCLUDING all pinned posts
     # (pinned posts will be placed in their designated positions)
-    all_latest = base.except_ids(pinned_ids).newest_first.includes(:channels).limit(50).to_a
+    all_latest = base.except_ids(pinned_ids).newest_first.includes(*homepage_includes).limit(50).to_a
 
     # Position 1 (Hero): pinned OR top most read (excluding other pinned posts)
     @hero_post = pinned[1]
     unless @hero_post
       @hero_post = if has_view_data
-        base.except_ids(pinned_ids).with_featured_image.most_viewed_7d.first ||
-          base.except_ids(pinned_ids).most_viewed_7d.first
+        base.except_ids(pinned_ids).with_featured_image.most_viewed_7d.includes(*homepage_includes).first ||
+          base.except_ids(pinned_ids).most_viewed_7d.includes(*homepage_includes).first
       else
         all_latest.first
       end
@@ -133,14 +136,14 @@ class PagesController < ApplicationController
 
     # Left column: most viewed last 7 days with images (excluding all used)
     @preview_posts = if has_view_data
-      base.with_featured_image.except_ids(used_ids).most_viewed_7d.includes(:channels).limit(14)
+      base.with_featured_image.except_ids(used_ids).most_viewed_7d.includes(*homepage_includes).limit(14)
     else
-      base.with_featured_image.except_ids(used_ids).newest_first.includes(:channels).limit(14)
+      base.with_featured_image.except_ids(used_ids).newest_first.includes(*homepage_includes).limit(14)
     end
     used_ids += @preview_posts.pluck(:id)
 
     # Extra center content: fill remaining space with more stories
-    remaining = base.except_ids(used_ids).newest_first.includes(:channels)
+    remaining = base.except_ids(used_ids).newest_first.includes(*homepage_includes)
     @center_extra = remaining.take(8)
 
     # Legacy: for backwards compatibility with existing views
