@@ -44,6 +44,19 @@ module AppConstants
     rag_discovery[:max_sources_per_bundle]
   end
 
+  # Site config
+  def self.site
+    CONFIG[:site]
+  end
+
+  def self.site_host
+    site[:host]
+  end
+
+  def self.site_base_url
+    site[:base_url]
+  end
+
   # Convenience accessors
   def self.chunk_size
     chunking[:chunk_size]

@@ -62,7 +62,10 @@ Rails.application.configure do
   # config.action_mailer.raise_delivery_errors = false
 
   # Set host to be used by links generated in mailer templates.
-  config.action_mailer.default_url_options = { host: "garryslist.org" }
+  # Site constants loaded from config/constants.yml via AppConstants
+  site_config = Rails.application.config_for(:constants).deep_symbolize_keys[:site]
+  config.action_mailer.default_url_options = { host: site_config[:host] }
+  config.action_mailer.asset_host = site_config[:base_url]
 
   # Resend SMTP relay for transactional emails
   resend_api_key = begin
