@@ -32,6 +32,9 @@ Tracked tasks and future work for Garry's List.
 ### X Block List Sync
 - [ ] **Live block list fetch via X API** - Current `blocklist:import` requires a data export file. Build an idempotent `blocklist:sync` rake task that pulls blocked accounts directly from the X API (`GET /2/users/:id/blocking`). Requires: (1) Store `refresh_token` when users connect X via OAuth (currently stripped in `SocialAuthController#x_callback`), (2) Add `block.read` to OAuth scopes in `SocialAuthController#x`, (3) Token refresh flow using stored refresh_token, (4) Paginated fetch with cursor support, (5) Idempotent upsert into `BlockedAccount`. Rate limit: 15 req/15 min, 1000 results per page.
 
+### Channels
+- [ ] **Add region channels** - Add a `region` channel_type with initial channels: SF, LA, San Diego, Sacramento. Posts should be taggable by region so users can filter by geography.
+
 ### Content Ingestion
 - [ ] **Archive fallback for paywalled sites** - When Firecrawl fails on paywalled sites (NYTimes, WSJ, etc.), try archive.is or archive.org/web as fallback to get article content
 - [x] **YouTube transcript fetching** - DONE: YouTubeTranscriptService via Supadata API. Creates ContentSource with transcript in raw_content. Auto-detected by UrlContentFetcher.
