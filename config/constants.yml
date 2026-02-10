@@ -9,6 +9,18 @@
 # Shared defaults across all environments
 default: &default
   # ===========================================================================
+  # SITE - Domain and URL configuration
+  # ===========================================================================
+  # Used by: action_mailer config, asset_host, default_url_options
+  #
+  # host: Primary domain (no protocol)
+  # base_url: Full URL with protocol (used for asset_host, OG tags, etc.)
+  #
+  site:
+    host: "garryslist.org"
+    base_url: "https://garryslist.org"
+
+  # ===========================================================================
   # EMBEDDING/RAG SYSTEM - Text chunking for vector search
   # ===========================================================================
   # Used by: ContentIngestionService, BlogPostRagService
@@ -162,9 +174,17 @@ default: &default
 
 development:
   <<: *default
+  site:
+    host: "localhost"
+    port: 3000
+    base_url: "http://localhost:3000"
 
 test:
   <<: *default
+  site:
+    host: "localhost"
+    port: 3000
+    base_url: "http://localhost:3000"
 
 production:
   <<: *default

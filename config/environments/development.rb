@@ -51,7 +51,10 @@ Rails.application.configure do
   config.action_mailer.perform_caching = false
 
   # Fallback for background jobs (deliver_later). Overridden per-request in ApplicationController#set_mailer_host.
-  config.action_mailer.default_url_options = { host: "localhost", port: ENV.fetch("CONDUCTOR_PORT", 3000) }
+  site_config = Rails.application.config_for(:constants).deep_symbolize_keys[:site]
+  dev_port = ENV.fetch("CONDUCTOR_PORT", site_config[:port] || 3000)
+  config.action_mailer.default_url_options = { host: site_config[:host], port: dev_port }
+  config.action_mailer.asset_host = "http://#{site_config[:host]}:#{dev_port}"
 
   # Print deprecation notices to the Rails logger.
   config.active_support.deprecation = :log
