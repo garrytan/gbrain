@@ -29,6 +29,9 @@ Tracked tasks and future work for Garry's List.
 - [ ] **Worthiness-aware RAG** - Use XPost worthiness classification to filter what goes into RAG and/or what SearchKnowledgeTool returns in chat. Prevent low-quality/off-topic content from polluting search results.
 - [ ] **Media content in RAG** - Video transcripts, image OCR text, and visual descriptions are stored in ContentMedia but NOT embedded for search. Need to create ContentChunks for media content so it's searchable. Option: add `content_media_id` to ContentChunk, let SearchKnowledgeTool return media objects that the LLM can traverse (e.g., get parent ContentSource, related bundle). Related to PDF/document support below.
 
+### X Block List Sync
+- [ ] **Live block list fetch via X API** - Current `blocklist:import` requires a data export file. Build an idempotent `blocklist:sync` rake task that pulls blocked accounts directly from the X API (`GET /2/users/:id/blocking`). Requires: (1) Store `refresh_token` when users connect X via OAuth (currently stripped in `SocialAuthController#x_callback`), (2) Add `block.read` to OAuth scopes in `SocialAuthController#x`, (3) Token refresh flow using stored refresh_token, (4) Paginated fetch with cursor support, (5) Idempotent upsert into `BlockedAccount`. Rate limit: 15 req/15 min, 1000 results per page.
+
 ### Content Ingestion
 - [ ] **Archive fallback for paywalled sites** - When Firecrawl fails on paywalled sites (NYTimes, WSJ, etc.), try archive.is or archive.org/web as fallback to get article content
 - [x] **YouTube transcript fetching** - DONE: YouTubeTranscriptService via Supadata API. Creates ContentSource with transcript in raw_content. Auto-detected by UrlContentFetcher.
