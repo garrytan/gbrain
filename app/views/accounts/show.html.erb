@@ -196,44 +196,44 @@
           <%= form.submit "Save Changes", class: "w-full bg-bridge hover:bg-bridge-dark text-white px-4 py-2.5 rounded-md font-medium cursor-pointer transition-colors mt-4" %>
         <% end %>
 
-        <%# Password Form (only for non-OAuth users) %>
-        <% unless @user.provider.present? %>
-          <div class="mt-8 pt-8 border-t border-fog-dark">
-            <h3 class="font-display text-xl font-medium text-earth-dark mb-6">Change Password</h3>
+        <%# Password Form %>
+        <div class="mt-8 pt-8 border-t border-fog-dark">
+          <% has_password = @user.password_digest.present? %>
+          <h3 class="font-display text-xl font-medium text-earth-dark mb-4"><%= has_password ? "Change Password" : "Set Password" %></h3>
 
-            <%= form_with model: @user, url: update_password_account_path, method: :patch, class: "space-y-4" do |form| %>
-              <% if @user.errors[:current_password].any? || @user.errors[:password].any? %>
-                <div class="bg-bridge/10 border border-bridge/20 text-bridge-dark px-4 py-3 rounded-md text-sm">
-                  <ul class="list-disc list-inside">
-                    <% @user.errors[:current_password].each do |message| %>
-                      <li>Current password <%= message %></li>
-                    <% end %>
-                    <% @user.errors[:password].each do |message| %>
-                      <li>Password <%= message %></li>
-                    <% end %>
-                  </ul>
-                </div>
-              <% end %>
+          <% unless has_password %>
+            <p class="text-sm text-hills mb-4">No password set. Add one to sign in with email and password.</p>
+          <% end %>
 
+          <%= form_with model: @user, url: update_password_account_path, method: :patch, class: "space-y-4" do |form| %>
+            <% if @user.errors[:current_password].any? || @user.errors[:password].any? %>
+              <div class="bg-bridge/10 border border-bridge/20 text-bridge-dark px-4 py-3 rounded-md text-sm">
+                <ul class="list-disc list-inside">
+                  <% @user.errors[:current_password].each do |message| %>
+                    <li>Current password <%= message %></li>
+                  <% end %>
+                  <% @user.errors[:password].each do |message| %>
+                    <li>Password <%= message %></li>
+                  <% end %>
+                </ul>
+              </div>
+            <% end %>
+
+            <% if has_password %>
               <div>
                 <label for="current_password" class="block text-sm font-medium text-earth mb-1">Current Password</label>
                 <input type="password" name="current_password" id="current_password" class="w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge" autocomplete="current-password">
               </div>
-
-              <div>
-                <%= form.label :password, "New Password", class: "block text-sm font-medium text-earth mb-1" %>
-                <%= form.password_field :password, class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge", autocomplete: "new-password" %>
-              </div>
-
-              <div>
-                <%= form.label :password_confirmation, "Confirm New Password", class: "block text-sm font-medium text-earth mb-1" %>
-                <%= form.password_field :password_confirmation, class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge", autocomplete: "new-password" %>
-              </div>
-
-              <%= form.submit "Update Password", class: "w-full bg-earth-dark hover:bg-earth text-white px-4 py-2.5 rounded-md font-medium cursor-pointer transition-colors" %>
             <% end %>
-          </div>
-        <% end %>
+
+            <div>
+              <%= form.label :password, (has_password ? "New Password" : "Password"), class: "block text-sm font-medium text-earth mb-1" %>
+              <%= form.password_field :password, class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge", autocomplete: "new-password" %>
+            </div>
+
+            <%= form.submit (has_password ? "Update Password" : "Set Password"), class: "w-full bg-earth-dark hover:bg-earth text-white px-4 py-2.5 rounded-md font-medium cursor-pointer transition-colors" %>
+          <% end %>
+        </div>
       </div>
     </div>
 

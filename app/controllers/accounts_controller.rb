@@ -18,19 +18,17 @@ class AccountsController < ApplicationController
   def update_password
     @user = Current.user
 
-    if @user.provider.present?
-      redirect_to account_path, alert: "Password cannot be changed for OAuth accounts."
-      return
-    end
-
-    unless @user.authenticate(params[:current_password])
-      @user.errors.add(:current_password, "is incorrect")
-      render :show, status: :unprocessable_entity
-      return
+    # If user already has a password, require current password to change it
+    if @user.password_digest.present?
+      unless @user.authenticate(params[:current_password])
+        @user.errors.add(:current_password, "is incorrect")
+        render :show, status: :unprocessable_entity
+        return
+      end
     end
 
     if @user.update(password_params)
-      redirect_to account_path, notice: "Password updated."
+      redirect_to account_path, notice: @user.password_digest_previously_was.nil? ? "Password set." : "Password updated."
     else
       render :show, status: :unprocessable_entity
     end

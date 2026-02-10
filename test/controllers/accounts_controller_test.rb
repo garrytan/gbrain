@@ -124,25 +124,124 @@ class AccountsControllerTest < ActionDispatch::IntegrationTest
     assert_response :unprocessable_entity
   end
 
-  test "update_password fails for OAuth users" do
-    oauth_user = User.create!(
-      email_address: "oauth#{SecureRandom.hex(4)}@example.com",
-      name: "OAuth User",
-      provider: "google",
-      uid: SecureRandom.hex(8),
-      password: "password"  # Same as fixture password for sign_in
+  test "set password for user with no password" do
+    # Create a user with no password (magic link / OAuth sign-up)
+    no_pw_user = User.create!(
+      email_address: "nopw#{SecureRandom.hex(4)}@example.com",
+      name: "No Password User"
     )
+    no_pw_user.update_column(:password_digest, nil)
 
-    # Sign in via normal flow (OAuth users can still sign in with password in tests)
-    sign_in_as oauth_user
+    # Sign in directly (bypass password auth)
+    post session_path, params: { email_address: no_pw_user.email_address, password: "password" }
+    # That won't work with nil digest, so use magic link approach
+    token = no_pw_user.generate_token_for(:magic_link)
+    get magic_link_token_path(token: token)
 
     patch update_password_account_path, params: {
-      current_password: "anything",
-      user: { password: "newpassword" }
+      user: { password: "mynewpassword123" }
     }
 
     assert_redirected_to account_path
-    assert_equal "Password cannot be changed for OAuth accounts.", flash[:alert]
+    assert_equal "Password set.", flash[:notice]
+    no_pw_user.reload
+    assert no_pw_user.authenticate("mynewpassword123")
+  end
+
+  test "set password does not require current password when none set" do
+    no_pw_user = User.create!(
+      email_address: "nopw2#{SecureRandom.hex(4)}@example.com",
+      name: "No Password User 2"
+    )
+    no_pw_user.update_column(:password_digest, nil)
+
+    token = no_pw_user.generate_token_for(:magic_link)
+    get magic_link_token_path(token: token)
+
+    # No current_password param at all — should succeed
+    patch update_password_account_path, params: {
+      user: { password: "brandnewpass" }
+    }
+
+    assert_redirected_to account_path
+    no_pw_user.reload
+    assert no_pw_user.authenticate("brandnewpass")
+  end
+
+  test "shows Set Password form when no password set" do
+    no_pw_user = User.create!(
+      email_address: "nopw3#{SecureRandom.hex(4)}@example.com",
+      name: "No Password User 3"
+    )
+    no_pw_user.update_column(:password_digest, nil)
+
+    token = no_pw_user.generate_token_for(:magic_link)
+    get magic_link_token_path(token: token)
+
+    get account_path
+    assert_response :success
+    assert_select "h3", /Set Password/
+    assert_select "input#current_password", false, "Should not show current password field"
+  end
+
+  test "shows Change Password form when password is set" do
+    sign_in_as @user
+    get account_path
+    assert_response :success
+    assert_select "h3", /Change Password/
+    assert_select "input#current_password", true
+  end
+
+  test "after setting password, changing it requires current password" do
+    no_pw_user = User.create!(
+      email_address: "nopw4#{SecureRandom.hex(4)}@example.com",
+      name: "No Password User 4"
+    )
+    no_pw_user.update_column(:password_digest, nil)
+
+    token = no_pw_user.generate_token_for(:magic_link)
+    get magic_link_token_path(token: token)
+
+    # Set initial password
+    patch update_password_account_path, params: {
+      user: { password: "firstpassword" }
+    }
+    assert_redirected_to account_path
+
+    # Now try to change without current password — should fail
+    patch update_password_account_path, params: {
+      user: { password: "secondpassword" }
+    }
+    assert_response :unprocessable_entity
+
+    # With correct current password — should succeed
+    patch update_password_account_path, params: {
+      current_password: "firstpassword",
+      user: { password: "secondpassword" }
+    }
+    assert_redirected_to account_path
+    assert_equal "Password updated.", flash[:notice]
+    no_pw_user.reload
+    assert no_pw_user.authenticate("secondpassword")
+  end
+
+  test "set password with blank password is a no-op" do
+    no_pw_user = User.create!(
+      email_address: "nopw5#{SecureRandom.hex(4)}@example.com",
+      name: "No Password User 5"
+    )
+    no_pw_user.update_column(:password_digest, nil)
+
+    token = no_pw_user.generate_token_for(:magic_link)
+    get magic_link_token_path(token: token)
+
+    patch update_password_account_path, params: {
+      user: { password: "" }
+    }
+    # Blank password is ignored by has_secure_password — no change
+    assert_redirected_to account_path
+    no_pw_user.reload
+    assert_nil no_pw_user.password_digest
   end
 
   private
