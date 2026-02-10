@@ -38,8 +38,10 @@ class VideoFrameExtractor
       log "[VideoFrameExtractor:#{@video_media.id}].extract - complete, thumbnail_id=#{frame.id}"
       frame
     ensure
-      FileUtils.rm_f(video_path) if video_path && File.exist?(video_path)
-      FileUtils.rm_f(frame_path) if frame_path && File.exist?(frame_path)
+      if video_path
+        FileUtils.rm_f(video_path)
+        FileUtils.rm_f(video_path.sub(/\.[^.]+$/, "_frame.jpg"))
+      end
     end
   end
 
