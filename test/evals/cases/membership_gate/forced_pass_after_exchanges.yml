@@ -1,8 +1,8 @@
 name: forced_pass_after_exchanges
 description: >
   Tests the force-pass behavior where a still-vague response passes
-  because prior exchanges have already asked follow-up questions.
-  The system should not keep asking indefinitely.
+  because 2 prior exchanges have already asked follow-up questions.
+  The system should not gate people more than 2 times.
 
 step: "civic_issues"
 selections: "Housing"
@@ -11,6 +11,8 @@ content: "I think housing matters because rents keep going up."
 prior_exchanges:
   - question: "What specifically about housing concerns you? Is there a personal experience?"
     content: "I just think it's too expensive."
+  - question: "Has rising cost of living affected you or someone you know directly?"
+    content: "I just think it's too expensive. My friends are all leaving the Bay Area because they can't afford rent anymore."
 
 expected_pass: true
 expected_comment_type: "affirming"

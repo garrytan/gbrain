@@ -1,0 +1,25 @@
+name: concise_pragmatist
+description: >
+  Tests that a shorter but specific response passes. Names concrete concerns
+  (pragmatic candidates, performers in government) and shows genuine civic
+  frustration. Should pass even though it's only ~2 sentences.
+
+step: "civic_issues"
+selections: "Housing, Public Safety, Education"
+content: >
+  I want to know who are the pragmatic, results-oriented candidates who are
+  running in the Bay Area region. I think there are too many performers in
+  government.
+
+expected_pass: true
+expected_comment_type: "affirming"
+
+expectations:
+  - type: expected_pass
+    value: true
+  - type: expected_comment_type
+    value: "affirming"
+  - type: quality_check
+    criteria:
+      pass_fail_correctness: 0.9
+      comment_warmth: 0.6

@@ -75,7 +75,8 @@ class MembershipApplicationEvaluator
       If they wrote something angry or extreme but WITHOUT a personal story, ask ONE follow-up to understand
       what experience led them there — do not challenge the opinion itself.
       If they already shared a personal experience or specific details, PASS regardless of views.
-      NEVER ask more than one follow-up on the same response. If they've written 3+ sentences, PASS them.
+      If they name concrete concerns, specific types of candidates, or real organizations — that IS specificity. PASS them.
+      NEVER ask more than one follow-up on the same response. If they've written 2+ sentences with specific content, PASS them.
 
       #{VOICE_GUIDANCE}
     P
@@ -188,7 +189,7 @@ class MembershipApplicationEvaluator
       - Clearly a joke, trolling, or not serious
       - AI-generated boilerplate (buzzwords, no specifics, sounds like ChatGPT)
       - So vague it says nothing real
-      - Under 140 characters
+      - Under 80 characters
 
       ACCEPT if they've written something genuine and specific, even if brief or rough.
       Do NOT err on the side of accepting for trolls or jokers. Filter them out.
@@ -206,7 +207,7 @@ class MembershipApplicationEvaluator
       rescue JSON::ParserError
         return { pass: false, question: "Please complete all four essay questions." }
       end
-      return { pass: false, question: "Please complete all four essay questions." } if essays.values.any? { |v| v.to_s.strip.length < 140 }
+      return { pass: false, question: "Please complete all four essay questions." } if essays.values.any? { |v| v.to_s.strip.length < 80 }
 
       template = STEP_PROMPTS["essays"]
       prompt_text = template % {
@@ -233,15 +234,28 @@ class MembershipApplicationEvaluator
         "  #{i}. You asked: \"#{q}\"\n     They wrote: \"#{c}\""
       end.join("\n")
 
-      prompt_text += <<~PRIOR
+      # After 2+ exchanges: always force pass (don't gate people endlessly)
+      # After 1 exchange: pass if they improved (80+ chars shows real effort)
+      force_pass = exchanges.size >= 2 || (exchanges.size == 1 && content.to_s.strip.length >= 80)
 
-        CONVERSATION HISTORY (#{exchanges.size} prior exchange#{"s" if exchanges.size > 1}):
-        #{history}
+      if force_pass
+        prompt_text += <<~PRIOR
 
-        The applicant has now updated their response again (shown above).
-        You have already asked #{exchanges.size} follow-up#{"s" if exchanges.size > 1}. You MUST pass them now.
-        They have made repeated effort to respond. Set pass=true and give a warm comment.
-      PRIOR
+          CONVERSATION HISTORY (#{exchanges.size} prior exchange#{"s" if exchanges.size > 1}):
+          #{history}
+
+          The applicant has now updated their response again (shown above).
+          They have made effort to respond. You MUST pass them now. Set pass=true and give a warm comment.
+        PRIOR
+      else
+        prompt_text += <<~PRIOR
+
+          CONVERSATION HISTORY (#{exchanges.size} prior exchange#{"s" if exchanges.size > 1}):
+          #{history}
+
+          The applicant has updated their response (shown above). Evaluate normally.
+        PRIOR
+      end
     end
 
     log_eval_input(prompt_text: prompt_text, tools: [step_tool])

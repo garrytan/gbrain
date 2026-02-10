@@ -1,0 +1,29 @@
+name: passionate_reformer
+description: >
+  Tests that a passionate, specific response about pragmatic reform passes.
+  This person names concrete issues (education, housing, safety), specific
+  organizations (GrowSF), and expresses genuine frustration with the status quo.
+
+step: "civic_issues"
+selections: "Housing, Public Safety, Education"
+content: >
+  I want to know who are the pragmatic, results-oriented candidates who are
+  running in the Bay Area region. I think there are too many performers in
+  government. I want to know who will fix education, housing, and safety.
+  And bring more accountability to government. I want to know who can champion
+  Abundance policies and make it happen. Can Grow SF become scaled statewide?
+  I am upset with the status quo. I am beginning to give up on politics.
+  We need to fix things.
+
+expected_pass: true
+expected_comment_type: "affirming"
+
+expectations:
+  - type: expected_pass
+    value: true
+  - type: expected_comment_type
+    value: "affirming"
+  - type: quality_check
+    criteria:
+      pass_fail_correctness: 0.9
+      comment_warmth: 0.6
