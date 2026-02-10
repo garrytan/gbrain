@@ -7,6 +7,7 @@ class SocialAuthController < ApplicationController
 
     session[:x_oauth_verifier] = verifier
     session[:x_oauth_state] = state
+    session[:social_auth_return_to] = request.referer
 
     params = {
       response_type: "code",
@@ -23,12 +24,12 @@ class SocialAuthController < ApplicationController
 
   def x_callback
     if params[:error].present?
-      redirect_to membership_path, alert: "X authentication failed: #{params[:error]}"
+      redirect_to social_auth_return_path, alert: "X authentication failed: #{params[:error]}"
       return
     end
 
     if params[:state] != session[:x_oauth_state]
-      redirect_to membership_path, alert: "X authentication failed: invalid state"
+      redirect_to social_auth_return_path, alert: "X authentication failed: invalid state"
       return
     end
 
@@ -60,10 +61,10 @@ class SocialAuthController < ApplicationController
     # Enqueue background screening
     ApplicantScreeningJob.perform_later(current_user.id)
 
-    redirect_to membership_path, notice: "X account connected!"
+    redirect_to social_auth_return_path, notice: "X account connected!"
   rescue StandardError => e
     Rails.logger.error("[SocialAuthController] X callback error: #{e.message}")
-    redirect_to membership_path, alert: "X authentication failed. Please try again."
+    redirect_to social_auth_return_path, alert: "X authentication failed. Please try again."
   ensure
     session.delete(:x_oauth_verifier)
     session.delete(:x_oauth_state)
@@ -73,6 +74,7 @@ class SocialAuthController < ApplicationController
   def linkedin
     state = SecureRandom.hex(16)
     session[:linkedin_oauth_state] = state
+    session[:social_auth_return_to] = request.referer
 
     params = {
       response_type: "code",
@@ -87,12 +89,12 @@ class SocialAuthController < ApplicationController
 
   def linkedin_callback
     if params[:error].present?
-      redirect_to membership_path, alert: "LinkedIn authentication failed: #{params[:error_description]}"
+      redirect_to social_auth_return_path, alert: "LinkedIn authentication failed: #{params[:error_description]}"
       return
     end
 
     if params[:state] != session[:linkedin_oauth_state]
-      redirect_to membership_path, alert: "LinkedIn authentication failed: invalid state"
+      redirect_to social_auth_return_path, alert: "LinkedIn authentication failed: invalid state"
       return
     end
 
@@ -131,10 +133,10 @@ class SocialAuthController < ApplicationController
     # Enqueue background screening
     ApplicantScreeningJob.perform_later(current_user.id)
 
-    redirect_to membership_path, notice: "LinkedIn account connected!"
+    redirect_to social_auth_return_path, notice: "LinkedIn account connected!"
   rescue StandardError => e
     Rails.logger.error("[SocialAuthController] LinkedIn callback error: #{e.message}")
-    redirect_to membership_path, alert: "LinkedIn authentication failed. Please try again."
+    redirect_to social_auth_return_path, alert: "LinkedIn authentication failed. Please try again."
   ensure
     session.delete(:linkedin_oauth_state)
   end
@@ -151,6 +153,10 @@ class SocialAuthController < ApplicationController
   end
 
   private
+
+  def social_auth_return_path
+    session.delete(:social_auth_return_to) || membership_path
+  end
 
   def clear_screening_snapshot(provider)
     screening = current_user.applicant_screening

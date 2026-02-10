@@ -237,6 +237,59 @@ class SocialAuthControllerTest < ActionDispatch::IntegrationTest
     assert_nil conn.username
   end
 
+  # ─── Return-to-referer tests ─────────────────────────────
+
+  test "X callback redirects back to account page when initiated from there" do
+    sign_in_as(@user)
+    get social_auth_x_path, headers: { "HTTP_REFERER" => account_url }
+    state = session[:x_oauth_state]
+
+    SocialAuthController.any_instance.stubs(:exchange_x_code).returns({
+      "access_token" => "fake_token", "scope" => "tweet.read users.read"
+    })
+    SocialAuthController.any_instance.stubs(:fetch_x_user_info).returns({
+      "id" => "999", "username" => "testuser", "name" => "Test User"
+    })
+
+    get social_auth_x_callback_path, params: { code: "auth_code", state: state }
+    assert_redirected_to account_path
+  end
+
+  test "LinkedIn callback redirects back to account page when initiated from there" do
+    sign_in_as(@user)
+    get social_auth_linkedin_path, headers: { "HTTP_REFERER" => account_url }
+    state = session[:linkedin_oauth_state]
+
+    SocialAuthController.any_instance.stubs(:exchange_linkedin_code).returns({
+      "access_token" => "fake_token"
+    })
+    SocialAuthController.any_instance.stubs(:fetch_linkedin_user_info).returns({
+      "sub" => "li_999", "name" => "Test User"
+    })
+    SocialAuthController.any_instance.stubs(:fetch_linkedin_basic_profile).returns({
+      profile_url: nil, profile_data: nil
+    })
+
+    get social_auth_linkedin_callback_path, params: { code: "auth_code", state: state }
+    assert_redirected_to account_path
+  end
+
+  test "X error callback redirects back to referer page" do
+    sign_in_as(@user)
+    get social_auth_x_path, headers: { "HTTP_REFERER" => account_url }
+
+    get social_auth_x_callback_path, params: { error: "access_denied" }
+    assert_redirected_to account_path
+  end
+
+  test "LinkedIn error callback redirects back to referer page" do
+    sign_in_as(@user)
+    get social_auth_linkedin_path, headers: { "HTTP_REFERER" => account_url }
+
+    get social_auth_linkedin_callback_path, params: { error: "cancelled", error_description: "User cancelled" }
+    assert_redirected_to account_path
+  end
+
   # ─── Disconnect tests (soft-delete) ─────────────────────
 
   test "disconnect X soft-deletes instead of destroying" do
