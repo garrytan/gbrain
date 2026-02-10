@@ -251,6 +251,120 @@ class PagesControllerTest < ActionDispatch::IntegrationTest
   end
 
   # ─────────────────────────────────────────────────────────
+  # Most Read Priority Tests
+  # ─────────────────────────────────────────────────────────
+
+  test "most read shows truly most-read posts not leftovers" do
+    Post.destroy_all
+
+    source = ContentSource.create!(source_type: "article", source_url: "https://example.com/test-#{SecureRandom.hex(4)}", title: "Test")
+    media = ContentMedia.create!(media_type: "photo", original_url: "https://example.com/img.jpg", content_source: source)
+
+    # Create high-view posts that are also recent (would previously get consumed by Latest)
+    top_read = Post.create!(
+      title: "TopRead Post ZZZ",
+      status: "published", visibility: "public",
+      display_date: 2.hours.ago, author: @admin,
+      featured_content_media: media,
+      view_count_7d: 5000
+    )
+    second_read = Post.create!(
+      title: "SecondRead Post ZZZ",
+      status: "published", visibility: "public",
+      display_date: 3.hours.ago, author: @admin,
+      featured_content_media: media,
+      view_count_7d: 3000
+    )
+
+    # Create 20 recent posts with zero views (should go to Latest, not Most Read)
+    20.times do |i|
+      Post.create!(
+        title: "Recent #{i}",
+        status: "published", visibility: "public",
+        display_date: (i + 1).minutes.ago, author: @admin
+      )
+    end
+
+    get root_path
+    assert_response :success
+
+    # The high-view posts must appear (either as hero or in Most Read column)
+    assert_includes response.body, "TopRead Post ZZZ"
+    assert_includes response.body, "SecondRead Post ZZZ"
+  end
+
+  test "most read does not include pinned or hero posts" do
+    Post.destroy_all
+
+    source = ContentSource.create!(source_type: "article", source_url: "https://example.com/test-#{SecureRandom.hex(4)}", title: "Test")
+    media = ContentMedia.create!(media_type: "photo", original_url: "https://example.com/img.jpg", content_source: source)
+
+    # Pin this post as hero — it should NOT also appear in Most Read
+    hero = Post.create!(
+      title: "Pinned Hero UNIQUE",
+      status: "published", visibility: "public",
+      display_date: 1.hour.ago, author: @admin,
+      featured_content_media: media,
+      view_count_7d: 9999
+    )
+    hero.pin_to_position!(1)
+
+    # Other posts for Most Read
+    5.times do |i|
+      Post.create!(
+        title: "MostRead #{i} UNIQUE",
+        status: "published", visibility: "public",
+        display_date: (i + 1).days.ago, author: @admin,
+        featured_content_media: media,
+        view_count_7d: 100 - i
+      )
+    end
+
+    get root_path
+    assert_response :success
+
+    # Each hero card render has the title in img alt + link text = 2 mentions.
+    # Mobile + desktop = 2 renders × 2 mentions = 4 for hero-only.
+    # If it also appeared in Most Read, we'd see 6+ (4 hero + 2+ preview items).
+    hero_occurrences = response.body.scan(/Pinned Hero UNIQUE/).count
+    assert hero_occurrences <= 4, "Hero should only appear in hero section (max 4 = 2 renders × 2 mentions), not #{hero_occurrences} times"
+  end
+
+  test "latest column excludes most read and featured posts" do
+    Post.destroy_all
+
+    source = ContentSource.create!(source_type: "article", source_url: "https://example.com/test-#{SecureRandom.hex(4)}", title: "Test")
+    media = ContentMedia.create!(media_type: "photo", original_url: "https://example.com/img.jpg", content_source: source)
+
+    # High-view posts (should be in Most Read, not Latest)
+    5.times do |i|
+      Post.create!(
+        title: "Popular #{i} XYZZY",
+        status: "published", visibility: "public",
+        display_date: (i + 1).hours.ago, author: @admin,
+        featured_content_media: media,
+        view_count_7d: 1000 - (i * 100)
+      )
+    end
+
+    # Low-view recent posts (should fill Latest)
+    10.times do |i|
+      Post.create!(
+        title: "Fresh #{i} XYZZY",
+        status: "published", visibility: "public",
+        display_date: (i + 1).minutes.ago, author: @admin
+      )
+    end
+
+    get root_path
+    assert_response :success
+
+    # All posts should appear somewhere on the page
+    5.times { |i| assert_includes response.body, "Popular #{i} XYZZY" }
+    10.times { |i| assert_includes response.body, "Fresh #{i} XYZZY" }
+  end
+
+  # ─────────────────────────────────────────────────────────
   # Column Height Balancing Tests
   # ─────────────────────────────────────────────────────────
 

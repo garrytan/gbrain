@@ -69,84 +69,68 @@ class PagesController < ApplicationController
 
   def load_homepage_content
     base = Post.for_homepage
-    used_ids = []
-
-    # Eager load associations used by homepage partials
     homepage_includes = [:channels, { featured_content_media: :content_source }]
 
-    # Load pinned posts by position
+    # ── Step 1: FEATURED (pinned posts) ──────────────────────
     pinned = Post.where.not(pinned_position: nil).includes(*homepage_includes).index_by(&:pinned_position)
     pinned_ids = pinned.values.map(&:id)
 
-    # Check if we have view data for most_viewed fallback
     has_view_data = Post.where("view_count_7d > 0").exists?
 
-    # Get all latest posts upfront, EXCLUDING all pinned posts
-    # (pinned posts will be placed in their designated positions)
-    all_latest = base.except_ids(pinned_ids).newest_first.includes(*homepage_includes).limit(50).to_a
-
-    # Position 1 (Hero): pinned OR top most read (excluding other pinned posts)
+    # Hero: pinned position 1, or top most-read
     @hero_post = pinned[1]
     unless @hero_post
       @hero_post = if has_view_data
         base.except_ids(pinned_ids).with_featured_image.most_viewed_7d.includes(*homepage_includes).first ||
           base.except_ids(pinned_ids).most_viewed_7d.includes(*homepage_includes).first
       else
-        all_latest.first
-      end
-    end
-    used_ids << @hero_post.id if @hero_post
-
-    # Filter out hero from latest pool
-    latest_pool = all_latest.reject { |p| used_ids.include?(p.id) }
-
-    # Right column lead: Latest #1 (top right prominent position)
-    @latest_lead = latest_pool.shift
-    used_ids << @latest_lead.id if @latest_lead
-
-    # Positions 2-3: Featured headlines (pinned OR Latest #2, #3)
-    @featured_headlines = []
-    [2, 3].each do |pos|
-      if pinned[pos]
-        @featured_headlines << pinned[pos]
-        used_ids << pinned[pos].id
-      elsif latest_pool.any?
-        post = latest_pool.shift
-        @featured_headlines << post
-        used_ids << post.id
+        base.except_ids(pinned_ids).newest_first.includes(*homepage_includes).first
       end
     end
 
-    # Positions 4-5: Featured cards (pinned OR Latest #4, #5)
-    @featured_pair = []
-    [4, 5].each do |pos|
-      if pinned[pos]
-        @featured_pair << pinned[pos]
-        used_ids << pinned[pos].id
-      elsif latest_pool.any?
-        post = latest_pool.shift
-        @featured_pair << post
-        used_ids << post.id
-      end
-    end
+    # Featured headlines (positions 2-3) and featured cards (positions 4-5)
+    @featured_headlines = [2, 3].filter_map { |pos| pinned[pos] }
+    @featured_pair = [4, 5].filter_map { |pos| pinned[pos] }
 
-    # Right column rest: Latest #6+ (continues from pool)
-    @latest_posts = latest_pool.take(25)
-    used_ids += @latest_posts.map(&:id)
+    featured_ids = (pinned_ids + [@hero_post&.id]).compact.uniq
 
-    # Left column: most viewed last 7 days with images (excluding all used)
+    # ── Step 2: MOST READ (left column) ──────────────────────
     @preview_posts = if has_view_data
-      base.with_featured_image.except_ids(used_ids).most_viewed_7d.includes(*homepage_includes).limit(14)
+      base.with_featured_image.except_ids(featured_ids).most_viewed_7d.includes(*homepage_includes).limit(14).to_a
     else
-      base.with_featured_image.except_ids(used_ids).newest_first.includes(*homepage_includes).limit(14)
+      base.with_featured_image.except_ids(featured_ids).newest_first.includes(*homepage_includes).limit(14).to_a
     end
-    used_ids += @preview_posts.pluck(:id)
 
-    # Extra center content: fill remaining space with more stories
-    remaining = base.except_ids(used_ids).newest_first.includes(*homepage_includes)
-    @center_extra = remaining.take(8)
+    reserved_ids = (featured_ids + @preview_posts.map(&:id)).uniq
 
-    # Legacy: for backwards compatibility with existing views
+    # ── Step 3: LATEST (excluding featured + most read) ──────
+    all_latest = base.except_ids(reserved_ids).newest_first.includes(*homepage_includes).limit(50).to_a
+
+    # Fill unfilled featured headline slots (positions 2-3) from latest
+    [2, 3].each do |pos|
+      next if pinned[pos]
+      break unless all_latest.any?
+      @featured_headlines << all_latest.shift
+    end
+
+    # Fill unfilled featured card slots (positions 4-5) from latest
+    [4, 5].each do |pos|
+      next if pinned[pos]
+      break unless all_latest.any?
+      @featured_pair << all_latest.shift
+    end
+
+    # Right column lead + rest
+    @latest_lead = all_latest.shift
+    @latest_posts = all_latest.take(25)
+
+    # ── Step 4: MORE STORIES (everything else) ───────────────
+    all_used_ids = (reserved_ids +
+      @featured_headlines.map(&:id) + @featured_pair.map(&:id) +
+      [@latest_lead&.id].compact + @latest_posts.map(&:id)).uniq
+    @center_extra = base.except_ids(all_used_ids).newest_first.includes(*homepage_includes).limit(8).to_a
+
+    # Legacy compatibility
     @featured_headline = @featured_headlines.first
 
     # Balance columns: trim right column to match left/center height
