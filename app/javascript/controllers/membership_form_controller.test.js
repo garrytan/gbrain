@@ -19,7 +19,7 @@ function resetStore() {
   for (const k of Object.keys(store)) delete store[k]
 }
 
-function buildFormHTML({ serverStep = null, checkedIssues = [], fieldValues = {} } = {}) {
+function buildFormHTML({ serverStep = null, checkedIssues = [], fieldValues = {}, showNameField = false } = {}) {
   const serverStepAttr = serverStep !== null ? `data-server-step="${serverStep}"` : ""
   const issueLabels = ["Housing", "Public Safety", "Education", "Pro-Technology", "Taxes", "Transit"]
 
@@ -27,8 +27,9 @@ function buildFormHTML({ serverStep = null, checkedIssues = [], fieldValues = {}
     <form data-controller="membership-form" ${serverStepAttr} data-membership-form-current-value="0">
       <div data-membership-form-target="progress" style="width: 16.7%"></div>
 
-      <!-- Step 0: Location -->
+      <!-- Step 0: Name + Location -->
       <div data-membership-form-target="step">
+        ${showNameField ? `<input name="user[name]" data-membership-form-target="fullName" value="${fieldValues.full_name || ''}" required>` : ''}
         <input name="membership[location]" data-membership-form-target="locationInput" value="${fieldValues.location || ''}">
       </div>
 
@@ -42,7 +43,8 @@ function buildFormHTML({ serverStep = null, checkedIssues = [], fieldValues = {}
             ${issue}
           </label>
         `).join("")}
-        <textarea name="membership[civic_issues]" data-action="input->membership-form#onEvaluatableInput">${fieldValues.civic_issues || ''}</textarea>
+        <textarea name="membership[civic_issues]" data-membership-form-target="civicIssuesText" data-action="input->membership-form#onEvaluatableInput">${fieldValues.civic_issues || ''}</textarea>
+        <p data-membership-form-target="civicIssuesCount">0/80 characters</p>
         <div class="step-feedback hidden"></div>
       </div>
 
@@ -50,22 +52,22 @@ function buildFormHTML({ serverStep = null, checkedIssues = [], fieldValues = {}
       <div data-membership-form-target="step" data-evaluatable-group="essays" class="hidden">
         <div data-evaluatable-step="grew_up">
           <textarea name="membership[grew_up]" data-membership-form-target="grewUp" data-action="input->membership-form#onEssayInput">${fieldValues.grew_up || ''}</textarea>
-          <p data-membership-form-target="grewUpCount">0/140 characters</p>
+          <p data-membership-form-target="grewUpCount">0/80 characters</p>
           <div class="step-feedback hidden"></div>
         </div>
         <div data-evaluatable-step="civic_anger_story">
           <textarea name="membership[civic_anger_story]" data-membership-form-target="civicAngerStory" data-action="input->membership-form#onEssayInput">${fieldValues.civic_anger_story || ''}</textarea>
-          <p data-membership-form-target="civicAngerStoryCount">0/140 characters</p>
+          <p data-membership-form-target="civicAngerStoryCount">0/80 characters</p>
           <div class="step-feedback hidden"></div>
         </div>
         <div data-evaluatable-step="most_broken">
           <textarea name="membership[most_broken]" data-membership-form-target="mostBroken" data-action="input->membership-form#onEssayInput">${fieldValues.most_broken || ''}</textarea>
-          <p data-membership-form-target="mostBrokenCount">0/140 characters</p>
+          <p data-membership-form-target="mostBrokenCount">0/80 characters</p>
           <div class="step-feedback hidden"></div>
         </div>
         <div data-evaluatable-step="influential_leader">
           <textarea name="membership[influential_leader]" data-membership-form-target="influentialLeader" data-action="input->membership-form#onEssayInput">${fieldValues.influential_leader || ''}</textarea>
-          <p data-membership-form-target="influentialLeaderCount">0/140 characters</p>
+          <p data-membership-form-target="influentialLeaderCount">0/80 characters</p>
           <div class="step-feedback hidden"></div>
         </div>
       </div>
@@ -75,6 +77,7 @@ function buildFormHTML({ serverStep = null, checkedIssues = [], fieldValues = {}
 
       <!-- Step 4: Review -->
       <div data-membership-form-target="step" class="hidden">
+        <span data-membership-form-target="reviewFullName"></span>
         <span data-membership-form-target="reviewLocation"></span>
         <div data-membership-form-target="reviewCivicIssues"></div>
         <div data-membership-form-target="reviewGrewUp"></div>
@@ -83,10 +86,13 @@ function buildFormHTML({ serverStep = null, checkedIssues = [], fieldValues = {}
         <div data-membership-form-target="reviewInfluentialLeader"></div>
       </div>
 
-      <button type="button" data-membership-form-target="prevButton" data-action="click->membership-form#prev" class="hidden">Back</button>
-      <button type="button" data-membership-form-target="nextButton" data-action="click->membership-form#next">Continue</button>
-      <div data-membership-form-target="continueFlash" class="hidden"></div>
-      <input type="submit" data-membership-form-target="submitButton" class="hidden" value="Submit">
+      <div class="pt-4">
+        <div class="flex items-center justify-between">
+          <button type="button" data-membership-form-target="prevButton" data-action="click->membership-form#prev" class="hidden">Back</button>
+          <button type="button" data-membership-form-target="nextButton" data-action="click->membership-form#next">Continue</button>
+          <input type="submit" data-membership-form-target="submitButton" class="hidden" value="Submit">
+        </div>
+      </div>
     </form>
   `
 }
@@ -1205,6 +1211,289 @@ describe("MembershipFormController", () => {
       expect(reviewEl.innerHTML).toContain("<p>")
       expect(reviewEl.textContent).toContain("Housing")
       expect(reviewEl.textContent).toContain("Also parks")
+    })
+  })
+
+  describe("civic issues character count", () => {
+    it("updates char count when typing in civic issues textarea", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(1)
+
+      const textarea = document.querySelector("[name='membership[civic_issues]']")
+      textarea.value = "I care about housing policy"
+      textarea.dispatchEvent(new Event("input", { bubbles: true }))
+      await tick()
+
+      const counter = document.querySelector("[data-membership-form-target='civicIssuesCount']")
+      expect(counter.textContent).toBe("27/80 characters")
+    })
+
+    it("turns green when civic issues text reaches 80 chars", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(1)
+
+      const textarea = document.querySelector("[name='membership[civic_issues]']")
+      textarea.value = "a".repeat(80)
+      textarea.dispatchEvent(new Event("input", { bubbles: true }))
+      await tick()
+
+      const counter = document.querySelector("[data-membership-form-target='civicIssuesCount']")
+      expect(counter.textContent).toBe("80/80 characters")
+      expect(counter.classList.contains("text-green-700")).toBe(true)
+      expect(counter.classList.contains("text-hills")).toBe(false)
+    })
+
+    it("stays default color when civic issues text is under 80 chars", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(1)
+
+      const textarea = document.querySelector("[name='membership[civic_issues]']")
+      textarea.value = "Short text"
+      textarea.dispatchEvent(new Event("input", { bubbles: true }))
+      await tick()
+
+      const counter = document.querySelector("[data-membership-form-target='civicIssuesCount']")
+      expect(counter.classList.contains("text-green-700")).toBe(false)
+    })
+
+    it("restores civic issues char count from localStorage", async () => {
+      const civicText = "I really care about housing affordability and transit improvements in the Bay Area region"
+      const data = {
+        step: 1,
+        civic_issues_text: civicText,
+        civic_issues_checks: ["Housing"],
+        saved_at: Date.now()
+      }
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(data))
+
+      await startApp(buildFormHTML())
+
+      const counter = document.querySelector("[data-membership-form-target='civicIssuesCount']")
+      expect(counter.textContent).toBe(`${civicText.length}/80 characters`)
+      expect(counter.classList.contains("text-green-700")).toBe(true)
+    })
+
+    it("restores civic issues char count from serverStep", async () => {
+      await startApp(buildFormHTML({
+        serverStep: 2,
+        checkedIssues: ["Housing"],
+        fieldValues: {
+          location: "SF",
+          civic_issues: "I care deeply about housing policy and making the Bay Area more affordable for families"
+        }
+      }))
+
+      const counter = document.querySelector("[data-membership-form-target='civicIssuesCount']")
+      const expectedLen = "I care deeply about housing policy and making the Bay Area more affordable for families".length
+      expect(counter.textContent).toBe(`${expectedLen}/80 characters`)
+      expect(counter.classList.contains("text-green-700")).toBe(true)
+    })
+  })
+
+  describe("civic issues checkbox validation", () => {
+    it("requires at least one checkbox to be checked on civic issues step", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(1)
+
+      // Pre-approve the step eval so next() reaches validateCurrentStep
+      controller.stepApprovals[1] = true
+
+      // Fill textarea but don't check any boxes
+      const textarea = document.querySelector("[name='membership[civic_issues]']")
+      textarea.value = "a".repeat(100)
+
+      const result = controller.validateCurrentStep()
+      expect(result).toBe(false)
+    })
+
+    it("passes validation when at least one checkbox is checked", async () => {
+      const el = await startApp(buildFormHTML({ checkedIssues: ["Housing"] }))
+      const controller = getController(el)
+      controller.showStep(1)
+
+      controller.stepApprovals[1] = true
+
+      const textarea = document.querySelector("[name='membership[civic_issues]']")
+      textarea.value = "a".repeat(100)
+
+      const result = controller.validateCurrentStep()
+      expect(result).toBe(true)
+    })
+
+    it("shows tooltip when no checkbox is checked and user tries to proceed", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(1)
+
+      controller.stepApprovals[1] = true
+
+      const textarea = document.querySelector("[name='membership[civic_issues]']")
+      textarea.value = "a".repeat(100)
+
+      controller.validateCurrentStep()
+
+      const tooltip = document.querySelector(".continue-tooltip")
+      expect(tooltip).not.toBeNull()
+      expect(tooltip.textContent).toContain("at least one civic issue")
+    })
+  })
+
+  describe("getFailureMessage", () => {
+    it("returns static essay message on essay step regardless of feedback", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(2)
+
+      // Simulate a passing evaluation with green checkmark on grew_up
+      controller.essayApprovals["grew_up"] = true
+      const grewUpDiv = document.querySelector("[data-evaluatable-step='grew_up']")
+      const feedbackEl = grewUpDiv.querySelector(".step-feedback")
+      feedbackEl.textContent = "\u2713 Thank you for trusting us!"
+      feedbackEl.classList.remove("hidden")
+      feedbackEl.classList.add("text-green-700")
+
+      const message = controller.getFailureMessage()
+      expect(message).toBe("Please answer all four questions (80 characters minimum each).")
+      expect(message).not.toContain("Thank you")
+    })
+
+    it("returns static civic message on civic step", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(1)
+
+      const message = controller.getFailureMessage()
+      expect(message).toBe("Please add a bit more detail.")
+    })
+  })
+
+  describe("continue tooltip speech bubble", () => {
+    it("renders as a speech bubble with triangle pointer", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(2)
+
+      controller.showContinueTooltip("Test message")
+
+      const tooltip = document.querySelector(".continue-tooltip")
+      expect(tooltip).not.toBeNull()
+      expect(tooltip.textContent).toContain("Test message")
+      // Has triangle pointer
+      expect(tooltip.innerHTML).toContain("border-b-bridge")
+    })
+
+    it("persists until dismissed with X (no auto-fade)", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+
+      vi.useFakeTimers()
+      controller.showContinueTooltip("Persistent message")
+
+      // Advance past old 10s timer — tooltip should still exist
+      vi.advanceTimersByTime(15000)
+      const tooltip = document.querySelector(".continue-tooltip")
+      expect(tooltip).not.toBeNull()
+
+      vi.useRealTimers()
+    })
+
+    it("is dismissed when X is clicked", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+
+      controller.showContinueTooltip("Dismissable message")
+      const tooltip = document.querySelector(".continue-tooltip")
+      expect(tooltip).not.toBeNull()
+
+      controller.dismissTooltip()
+      // After fade animation
+      await new Promise(r => setTimeout(r, 350))
+      expect(document.querySelector(".continue-tooltip")).toBeNull()
+    })
+  })
+
+  describe("full name field (step 0)", () => {
+    it("saves full_name to localStorage when present", async () => {
+      const el = await startApp(buildFormHTML({ showNameField: true }))
+      const controller = getController(el)
+
+      document.querySelector("[name='user[name]']").value = "Jane Doe"
+      controller.saveToStorage()
+
+      const stored = getStoredData()
+      expect(stored.full_name).toBe("Jane Doe")
+    })
+
+    it("restores full_name from localStorage", async () => {
+      const data = {
+        step: 0,
+        full_name: "Jane Doe",
+        location: "SF",
+        saved_at: Date.now()
+      }
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(data))
+
+      await startApp(buildFormHTML({ showNameField: true }))
+
+      expect(document.querySelector("[name='user[name]']").value).toBe("Jane Doe")
+    })
+
+    it("includes user[name] in gatherFormData", async () => {
+      const el = await startApp(buildFormHTML({ showNameField: true }))
+      const controller = getController(el)
+
+      document.querySelector("[name='user[name]']").value = "Jane Doe"
+      const formData = controller.gatherFormData()
+
+      expect(formData.get("user[name]")).toBe("Jane Doe")
+    })
+
+    it("does not include user[name] when field is absent", async () => {
+      const el = await startApp(buildFormHTML({ showNameField: false }))
+      const controller = getController(el)
+
+      const formData = controller.gatherFormData()
+      expect(formData.get("user[name]")).toBeNull()
+    })
+
+    it("populates review with full name", async () => {
+      const el = await startApp(buildFormHTML({ showNameField: true }))
+      const controller = getController(el)
+
+      document.querySelector("[name='user[name]']").value = "Jane Doe"
+      controller.showStep(controller.totalValue - 1)
+      await tick()
+
+      expect(document.querySelector("[data-membership-form-target='reviewFullName']").textContent).toBe("Jane Doe")
+    })
+
+    it("shows empty review name when field is absent", async () => {
+      const el = await startApp(buildFormHTML({ showNameField: false }))
+      const controller = getController(el)
+
+      controller.showStep(controller.totalValue - 1)
+      await tick()
+
+      expect(document.querySelector("[data-membership-form-target='reviewFullName']").textContent).toBe("")
+    })
+
+    it("validates full_name as required field", async () => {
+      const el = await startApp(buildFormHTML({ showNameField: true }))
+      const controller = getController(el)
+
+      // Name field is empty and required
+      const result = controller.validateCurrentStep()
+      expect(result).toBe(false)
+
+      // Fill it in
+      document.querySelector("[name='user[name]']").value = "Jane Doe"
+      document.querySelector("[name='membership[location]']").value = "SF"
+      const result2 = controller.validateCurrentStep()
+      expect(result2).toBe(true)
     })
   })
 

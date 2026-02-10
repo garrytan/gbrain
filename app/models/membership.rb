@@ -9,7 +9,7 @@ class Membership < ApplicationRecord
   # Essay validations only apply to user-submitted applications (draft → applied).
   # Admin-granted memberships (activation_source present) skip these.
   validates :grew_up, :civic_anger_story, :most_broken, :influential_leader,
-            length: { minimum: 140, message: "must be at least 140 characters" }, unless: :skip_essay_validation?
+            length: { minimum: 80, message: "must be at least 80 characters" }, unless: :skip_essay_validation?
   validates :location, :civic_issues, :grew_up, :civic_anger_story,
             :most_broken, :influential_leader, presence: true, unless: :skip_essay_validation?
   validate :status_cannot_regress, if: :status_changed?
