@@ -51,6 +51,7 @@
       <%= select_tag "post[channel_ids][]",
           options_from_collection_for_select(Channel.issues.active.ordered, :id, :display_name, post.channel_ids),
           multiple: true,
+          form: "post-form",
           data: { channel_select_target: "select" },
           style: "width: 100%;" %>
     </div>
@@ -60,6 +61,7 @@
       <%= select_tag "post[channel_ids][]",
           options_from_collection_for_select(Channel.races.active.ordered, :id, :display_name, post.channel_ids),
           multiple: true,
+          form: "post-form",
           data: { channel_select_target: "select" },
           style: "width: 100%;" %>
     </div>
@@ -69,6 +71,7 @@
       <%= select_tag "post[channel_ids][]",
           options_from_collection_for_select(Channel.propositions.active.ordered, :id, :display_name, post.channel_ids),
           multiple: true,
+          form: "post-form",
           data: { channel_select_target: "select" },
           style: "width: 100%;" %>
     </div>
@@ -79,6 +82,7 @@
         <%= select_tag "post[channel_ids][]",
             options_from_collection_for_select(Channel.politicians.active.ordered, :id, :display_name, post.channel_ids),
             multiple: true,
+            form: "post-form",
             data: { channel_select_target: "select" },
             style: "width: 100%;" %>
       </div>

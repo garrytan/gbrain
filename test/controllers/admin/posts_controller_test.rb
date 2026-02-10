@@ -863,6 +863,59 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
   end
 
   # ─────────────────────────────────────────────────────────
+  # Channel update tests
+  # ─────────────────────────────────────────────────────────
+
+  test "update saves channel_ids" do
+    housing = channels(:housing)
+    public_safety = channels(:public_safety)
+
+    patch admin_post_path(@new_post), params: {
+      post: { title: @new_post.title, channel_ids: [housing.id, public_safety.id] }
+    }
+
+    assert_redirected_to post_path(@new_post)
+    @new_post.reload
+    assert_includes @new_post.channel_ids, housing.id
+    assert_includes @new_post.channel_ids, public_safety.id
+  end
+
+  test "update clears channel_ids when empty array sent" do
+    housing = channels(:housing)
+    @new_post.channels << housing
+
+    patch admin_post_path(@new_post), params: {
+      post: { title: @new_post.title, channel_ids: [""] }
+    }
+
+    assert_redirected_to post_path(@new_post)
+    @new_post.reload
+    assert_empty @new_post.channels
+  end
+
+  test "update preserves channels when channel_ids not in params" do
+    housing = channels(:housing)
+    @new_post.channels << housing
+
+    patch admin_post_path(@new_post), params: {
+      post: { title: @new_post.title }
+    }
+
+    assert_redirected_to post_path(@new_post)
+    @new_post.reload
+    # Channels should remain since channel_ids wasn't submitted
+    assert_includes @new_post.channel_ids, housing.id
+  end
+
+  test "edit page renders channel selects with form attribute" do
+    get edit_admin_post_path(@new_post)
+
+    assert_response :success
+    # Channel selects should have form="post-form" to be submitted with the form
+    assert_select "select[name='post[channel_ids][]'][form='post-form']"
+  end
+
+  # ─────────────────────────────────────────────────────────
   # Access control tests
   # ─────────────────────────────────────────────────────────
 
