@@ -7,15 +7,15 @@
     We're under construction, but will be with you soon.
   </p>
 
-  <% if flash[:alert] %>
-    <div class="bg-bridge/10 border border-bridge/20 text-bridge-dark px-4 py-3 rounded-md text-sm mb-6">
-      <%= flash[:alert] %>
-    </div>
-  <% end %>
-
-  <% if flash[:notice] %>
-    <div class="bg-fog text-earth-dark px-4 py-3 rounded-md text-sm mb-6">
-      <%= flash[:notice] %>
+  <% flash_message = flash[:alert] || flash[:notice] %>
+  <% if flash_message %>
+    <div class="<%= flash[:alert] ? 'bg-earth-dark' : 'bg-bridge' %> text-white rounded-xl px-5 py-3 shadow-lg mb-6 text-left flex items-center gap-3" data-controller="dismissable">
+      <p class="text-base font-semibold flex-1"><%= flash_message %></p>
+      <button type="button" data-action="click->dismissable#dismiss" class="hover:bg-white/20 rounded-full p-1 transition-colors flex-shrink-0">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+        </svg>
+      </button>
     </div>
   <% end %>
 

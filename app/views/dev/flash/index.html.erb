@@ -1,0 +1,37 @@
+<div class="max-w-6xl mx-auto px-4 sm:px-6 py-8">
+  <h1 class="font-display text-2xl font-medium text-earth-dark mb-6">Flash Preview</h1>
+
+  <div class="space-y-4 max-w-md">
+    <div>
+      <h2 class="text-sm font-medium text-earth mb-2">Notice (bridge)</h2>
+      <div class="flex gap-2">
+        <%= button_to "Settings saved.", flash_trigger_path, params: { type: "notice", message: "Settings saved." }, class: "bg-bridge hover:bg-bridge-dark text-white px-4 py-2 rounded-md text-sm cursor-pointer" %>
+        <%= button_to "Password updated.", flash_trigger_path, params: { type: "notice", message: "Password updated." }, class: "bg-bridge hover:bg-bridge-dark text-white px-4 py-2 rounded-md text-sm cursor-pointer" %>
+        <%= button_to "X account connected!", flash_trigger_path, params: { type: "notice", message: "X account connected!" }, class: "bg-bridge hover:bg-bridge-dark text-white px-4 py-2 rounded-md text-sm cursor-pointer" %>
+      </div>
+    </div>
+
+    <div>
+      <h2 class="text-sm font-medium text-earth mb-2">Alert (earth-dark)</h2>
+      <div class="flex gap-2">
+        <%= button_to "Authentication failed.", flash_trigger_path, params: { type: "alert", message: "Authentication failed. Please try again." }, class: "bg-earth-dark hover:bg-earth text-white px-4 py-2 rounded-md text-sm cursor-pointer" %>
+        <%= button_to "Try again later.", flash_trigger_path, params: { type: "alert", message: "Try again later." }, class: "bg-earth-dark hover:bg-earth text-white px-4 py-2 rounded-md text-sm cursor-pointer" %>
+        <%= button_to "Invalid invite code.", flash_trigger_path, params: { type: "alert", message: "Invalid invite code." }, class: "bg-earth-dark hover:bg-earth text-white px-4 py-2 rounded-md text-sm cursor-pointer" %>
+      </div>
+    </div>
+
+    <div class="pt-4 border-t border-fog-dark">
+      <h2 class="text-sm font-medium text-earth mb-2">Custom message</h2>
+      <%= form_with url: flash_trigger_path, method: :post, class: "flex gap-2 items-end" do |form| %>
+        <div class="flex-1">
+          <input type="text" name="message" placeholder="Your message here" class="w-full px-3 py-2 border border-fog-dark rounded-md text-sm">
+        </div>
+        <select name="type" class="px-3 py-2 border border-fog-dark rounded-md text-sm">
+          <option value="notice">Notice</option>
+          <option value="alert">Alert</option>
+        </select>
+        <button type="submit" class="bg-earth-dark hover:bg-earth text-white px-4 py-2 rounded-md text-sm cursor-pointer">Send</button>
+      <% end %>
+    </div>
+  </div>
+</div>
