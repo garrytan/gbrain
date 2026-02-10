@@ -39,7 +39,11 @@ class PostsController < ApplicationController
     if @post
       ActiveRecord::Associations::Preloader.new(
         records: [@post],
-        associations: { featured_content_media: :content_source }
+        associations: [
+          { featured_content_media: :content_source },
+          { content_bundle: { content_bundle_items: :content_source } },
+          { associated_bundles: { content_bundle_items: :content_source } }
+        ]
       ).call
     end
 

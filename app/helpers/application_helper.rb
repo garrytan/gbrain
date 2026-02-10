@@ -116,6 +116,14 @@ module ApplicationHelper
 
     html = markdown(protected)
 
+    # Batch-preload tweet ContentSources to avoid N+1 queries
+    if tweet_entries.any?
+      tweet_ids = tweet_entries.filter_map { |e| e[:url][/status\/(\d+)/, 1] }
+      preloaded_tweets = ContentSource.where("metadata->>'tweet_id' IN (?)", tweet_ids)
+                                       .index_by { |cs| cs.metadata&.dig("tweet_id") }
+      TweetEmbedRenderer.instance_variable_set(:@preloaded_tweets, preloaded_tweets)
+    end
+
     # Replace tweet placeholders
     tweet_entries.each_with_index do |entry, idx|
       compact = entry[:mode] == "compact"
@@ -125,9 +133,19 @@ module ApplicationHelper
       html = html.gsub(placeholder, embed_html)
     end
 
+    # Clear preloaded tweets cache
+    TweetEmbedRenderer.instance_variable_set(:@preloaded_tweets, nil) if tweet_entries.any?
+
+    # Batch-preload media to avoid N+1 queries
+    preloaded_media = if media_entries.any?
+      ContentMedia.includes(:content_source).where(id: media_entries.map { |e| e[:id] }).index_by(&:id)
+    else
+      {}
+    end
+
     # Replace media placeholders
     media_entries.each_with_index do |entry, idx|
-      media = ContentMedia.find_by(id: entry[:id])
+      media = preloaded_media[entry[:id]]
       if media
         embed_html = InlineMediaRenderer.render(media, caption: entry[:caption])
         placeholder = "MEDIA_EMBED_PLACEHOLDER_#{idx}"

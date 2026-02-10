@@ -95,11 +95,11 @@ class ExcerptRenderer
       seen_urls = Set.new
 
       all_bundles.each do |b|
-        b.content_bundle_items
-          .where(role: %w[linked_article rag_discovered])
-          .includes(:content_source)
-          .order(Arel.sql("CASE role WHEN 'linked_article' THEN 0 ELSE 1 END, position ASC"))
-          .each do |item|
+        # Filter and sort in memory to avoid N+1 queries when items are preloaded
+        items = b.content_bundle_items
+          .select { |item| %w[linked_article rag_discovered].include?(item.role) }
+          .sort_by { |item| [item.role == "linked_article" ? 0 : 1, item.position || 0] }
+        items.each do |item|
           article = item.content_source
           next unless article
           next if seen_urls.include?(article.source_url)

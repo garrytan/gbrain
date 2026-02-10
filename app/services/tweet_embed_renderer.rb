@@ -34,8 +34,13 @@ class TweetEmbedRenderer
       # Extract username from URL if provided (e.g., x.com/thecsguy/status/123)
       target_username = url&.match(%r{(?:twitter|x)\.com/(\w+)/status/})&.[](1)&.downcase
 
-      # First, check if we have a ContentSource with this tweet_id directly
-      cs = ContentSource.where("metadata->>'tweet_id' = ?", tweet_id).first
+      # First, check if we have a ContentSource with this tweet_id (use preloaded cache if available)
+      preloaded = instance_variable_get(:@preloaded_tweets)
+      cs = if preloaded
+        preloaded[tweet_id]
+      else
+        ContentSource.where("metadata->>'tweet_id' = ?", tweet_id).first
+      end
       if cs
         return {
           text: extract_tweet_text(cs),
