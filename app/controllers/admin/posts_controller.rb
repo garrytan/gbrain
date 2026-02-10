@@ -11,7 +11,7 @@ class Admin::PostsController < Admin::BaseController
   end
 
   def pending
-    @posts = Post.pending_review.newest_first.includes(:content_bundle, :channels)
+    @posts = Post.pending_review.newest_first.includes(:author, :content_bundle, :channels)
   end
 
   def archived
