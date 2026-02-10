@@ -28,14 +28,24 @@ export default class extends Controller {
     if (this.flyoutTarget.classList.contains("hidden")) {
       await this.loadPositions()
       this.flyoutTarget.classList.remove("hidden")
+      // Force container visible and above other cards while flyout is open
+      this.element.style.opacity = "1"
+      this.element.style.zIndex = "50"
     } else {
-      this.flyoutTarget.classList.add("hidden")
+      this.close()
     }
+  }
+
+  close() {
+    this.flyoutTarget.classList.add("hidden")
+    // Revert to CSS group-hover behavior
+    this.element.style.opacity = ""
+    this.element.style.zIndex = ""
   }
 
   clickOutside(event) {
     if (!this.element.contains(event.target)) {
-      this.flyoutTarget.classList.add("hidden")
+      this.close()
     }
   }
 

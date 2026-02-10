@@ -4,6 +4,38 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.16.4.1] - 2026-02-10
+
+### Added
+- **Excerpt speaker attribution** - `{{excerpt:ID|text|Speaker Name}}` syntax overrides auto-attribution when quoting a named person within an article (not the article writer). Backward compatible with existing `{{excerpt:ID|text}}` syntax
+- **Set password from /account** - Users who signed up via magic link or OAuth can now set a password from account settings
+- **Admin notification email** - Sends email to admins when new membership applications are submitted
+- **Trauma-safe membership prompts** - Rewrote essay prompts to avoid triggering trauma responses; gentler language throughout
+- **Membership form name collection** - Application form now collects first/last name
+- **Site config in constants.yml** - Centralized `site.host`, `site.base_url`, `site.port` config used by mailer `asset_host` and `default_url_options` in all environments
+- **Bear head favicon** - Updated favicon to bear head logo
+- **Admin users** - Created forrest@ and shaudi@garryslist.org admin accounts via migration
+
+### Fixed
+- **Admin edit post channel selects not saving** - Channel `select_tag` elements were outside the form boundary and missing `form="post-form"` attribute; channel IDs now submit correctly on update
+- **Channel dropdown clipped by card** - Added `overflow: visible` to the admin-card wrapping the channels sidebar so Choices.js dropdown renders outside the card
+- **Pin flyout z-index bleed-through** - Card headers from posts below were bleeding through the pin position flyout. Pin container now gets `z-index: 50` when flyout is open, lifting it above other cards' stacking contexts
+- **Pin button intermittent on hover** - Flyout container now forces `opacity: 1` while open, preventing flicker from CSS `group-hover` transitions as mouse moves through the flyout area
+- **Homepage Most Read showing wrong posts** - Reversed allocation priority: Featured (pinned) reserved first, then Most Read (by 7d views), then Latest (by date). Previously Latest consumed high-view posts before Most Read could claim them
+- **Mailer logo broken in emails** - `image_url('logo.png')` was generating relative paths; fixed by setting `asset_host` from constants.yml
+- **Flash message inconsistency** - Unified all flash messages through navbar speech bubble; fixed password reset mailer sending
+- **Forgot password link missing** - Added link on login page
+- **Social auth redirect** - OAuth now redirects back to origin page instead of always landing on /membership
+- **Membership gate relaxed** - Reduced essay minimum from 140 to 80 characters, max 2 follow-up gates, force-pass after 1 exchange if response >= 80 chars
+- **N+1 queries on homepage** - Eager load `featured_content_media` association on homepage and post show
+- **N+1 queries in admin pending** - Added `:author` eager load to `Admin::PostsController#pending`
+- **Resend SMTP config** - Switched from port 465 to 587 with STARTTLS; fixed malformed API key in production credentials
+- **VideoFrameExtractor temp file cleanup** - Ensures temp files are cleaned up on failure
+- **PostHog sync zeroing view counts** - Guarded against nil `public_url` in hero media views
+
+### Changed
+- **Homepage column allocation** - New priority order: Featured → Most Read → Latest → More Stories (with deduplication at each stage)
+
 ## [0.16.4.0] - 2026-02-09
 
 ### Added
