@@ -26,14 +26,6 @@
     <%# Right column: Sign in form %>
     <div class="md:w-5/12 md:border-l md:border-fog-dark md:pl-24 pb-12">
       <div class="max-w-sm" data-controller="login-form">
-        <% if flash[:alert] || flash[:notice] %>
-          <div class="relative bg-white border border-fog-dark rounded-lg px-4 py-3 shadow-sm mb-6">
-            <div class="absolute -top-2 left-6 w-0 h-0 border-l-8 border-r-8 border-b-8 border-transparent border-b-fog-dark"></div>
-            <div class="absolute -top-[6px] left-6 w-0 h-0 border-l-8 border-r-8 border-b-8 border-transparent border-b-white"></div>
-            <p class="text-sm text-earth-dark"><%= flash[:alert] || flash[:notice] %></p>
-          </div>
-        <% end %>
-
         <%# Mobile-only tagline %>
         <p class="md:hidden text-earth text-sm mb-4">Your personalized guide to California politics.</p>
 
@@ -58,6 +50,10 @@
           </button>
 
           <p data-login-form-target="emailError" class="text-sm text-red-600 mt-1 hidden"></p>
+
+          <p class="text-sm mt-3">
+            <%= link_to "Forgot password?", new_password_path, class: "text-bridge hover:text-bridge-dark" %>
+          </p>
         </div>
 
         <%# Step 2: Password entry (shown for users with passwords) %>

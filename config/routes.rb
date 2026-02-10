@@ -222,6 +222,12 @@ Rails.application.routes.draw do
     end
   end
 
+  # Dev-only flash preview
+  if Rails.env.development?
+    get "flash", to: "dev/flash#index", as: :flash_preview
+    post "flash/trigger", to: "dev/flash#trigger", as: :flash_trigger
+  end
+
   # Health checks
   get "up" => "rails/health#show", as: :rails_health_check
   get "health" => "health#show", as: :health_check

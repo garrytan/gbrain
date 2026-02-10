@@ -8,9 +8,8 @@ class AnthropicAdapter
 
   def initialize(model: nil)
     @model = model || MODEL_SONNET
-    @client = Anthropic::Client.new(
-      api_key: Rails.application.credentials.anthropic[:api_key]
-    )
+    api_key = Rails.application.credentials.anthropic&.fetch(:api_key, nil) || ENV["ANTHROPIC_API_KEY"]
+    @client = Anthropic::Client.new(api_key: api_key)
   end
 
   def self.for_user(user)

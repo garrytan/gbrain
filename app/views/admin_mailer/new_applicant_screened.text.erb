@@ -1,0 +1,30 @@
+New Applicant Screened
+=====================
+
+Name: <%= @user.name %>
+Email: <%= @user.email_address %>
+<% if @x_connection&.username.present? %>
+X: https://x.com/<%= @x_connection.username %>
+<% end %>
+<% if @linkedin_connection&.profile_url.present? %>
+LinkedIn: <%= @linkedin_connection.profile_url %>
+<% end %>
+
+Score: <%= @screening&.affinity_score %> / 100
+Recommendation: <%= @screening&.recommendation&.titleize %>
+
+<% if @screening&.affinity_reasoning.present? %>
+Reasoning:
+<%= @screening.affinity_reasoning %>
+<% end %>
+
+<% if @screening&.flags.present? && @screening.flags.any? %>
+Flags:
+<% @screening.flags.each do |flag| %>
+<% severity = flag["severity"] || flag[:severity] %>
+<% icon = severity == "positive" ? "[+]" : "[!]" %>
+  <%= icon %> <%= flag["category"] || flag[:category] %> (<%= severity %>) -- <%= flag["detail"] || flag[:detail] %>
+<% end %>
+<% end %>
+
+Review: <%= @review_url %>

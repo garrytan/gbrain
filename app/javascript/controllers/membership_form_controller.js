@@ -2,19 +2,21 @@ import { Controller } from "@hotwired/stimulus"
 import autosize from "autosize"
 
 const STORAGE_KEY = "garryslist_membership_draft"
-const ESSAY_MIN_CHARS = 140
+const ESSAY_MIN_CHARS = 80
 
 export default class extends Controller {
   static targets = [
     "step", "progress", "prevButton", "nextButton", "submitButton",
-    "locationInput", "continueFlash",
+    "locationInput", "fullName",
+    // Civic issues targets
+    "civicIssuesText", "civicIssuesCount",
     // Essay targets
     "grewUp", "grewUpCount",
     "civicAngerStory", "civicAngerStoryCount",
     "mostBroken", "mostBrokenCount",
     "influentialLeader", "influentialLeaderCount",
     // Review targets
-    "reviewLocation", "reviewCivicIssues",
+    "reviewFullName", "reviewLocation", "reviewCivicIssues",
     "reviewGrewUp", "reviewCivicAngerStory", "reviewMostBroken", "reviewInfluentialLeader"
   ]
   static values = { current: { type: Number, default: 0 }, total: Number }
@@ -25,12 +27,16 @@ export default class extends Controller {
     this.essayApprovals = {}
     this.debounceTimers = {}
     this.priorExchanges = {}  // per step: array of {question, content} objects (max 5)
+    this.evaluationPromises = {}  // track in-flight eval promises by key
+    this.evaluationGeneration = 0  // incremented each next() call to discard stale results
     this.saveDraftTimer = null
     this.evaluating = false
     this.restoreState()
     this.initAutocomplete()
     autosize(this.element.querySelectorAll("textarea"))
   }
+
+
 
   // ── Server + localStorage state management ──
 
@@ -52,6 +58,7 @@ export default class extends Controller {
         this.seedApprovalsFromStep(step)
         this.showStep(step)
         this.updateAllEssayCounts()
+        this.updateCivicIssuesCharCount()
         this.saveToStorage()
       } else {
         this.showStep(0)
@@ -111,6 +118,9 @@ export default class extends Controller {
   gatherFormData() {
     const formData = new FormData()
 
+    const fullName = this.element.querySelector("[name='user[name]']")?.value
+    if (fullName) formData.append("user[name]", fullName)
+
     const location = this.element.querySelector("[name='membership[location]']")?.value
     if (location) formData.append("membership[location]", location)
 
@@ -160,6 +170,7 @@ export default class extends Controller {
 
     const data = {
       step: this.currentValue,
+      full_name: this.element.querySelector("[name='user[name]']")?.value || "",
       location: this.element.querySelector("[name='membership[location]']")?.value || "",
       civic_issues_text: this.element.querySelector("[name='membership[civic_issues]']")?.value || "",
       civic_issues_checks: Array.from(this.element.querySelectorAll("[name='membership[civic_issues_list][]']:checked")).map(c => c.value),
@@ -188,6 +199,9 @@ export default class extends Controller {
       this.showStep(0)
       return
     }
+
+    const fullNameField = this.element.querySelector("[name='user[name]']")
+    if (fullNameField && data.full_name) fullNameField.value = data.full_name
 
     const locationField = this.element.querySelector("[name='membership[location]']")
     if (locationField && data.location) locationField.value = data.location
@@ -228,6 +242,7 @@ export default class extends Controller {
     }
 
     this.updateAllEssayCounts()
+    this.updateCivicIssuesCharCount()
     this.showStep(data.step || 0)
     autosize(this.element.querySelectorAll("textarea"))
   }
@@ -306,8 +321,9 @@ export default class extends Controller {
   onEvaluatableInput(event) {
     const stepIndex = this.currentValue
     this.stepApprovals[stepIndex] = false
+    this.updateCivicIssuesCharCount()
     this.updateContinueState()
-    this.hideContinueFlash()
+    this.hideContinueTooltip()
     this.saveToStorage()
 
     clearTimeout(this.debounceTimers[`step_${stepIndex}`])
@@ -326,6 +342,13 @@ export default class extends Controller {
 
   async evaluateCurrentStep() {
     const stepIndex = this.currentValue
+    const promiseKey = `step_${stepIndex}`
+    const promise = this._doEvaluateCurrentStep(stepIndex)
+    this.evaluationPromises[promiseKey] = promise
+    try { await promise } finally { delete this.evaluationPromises[promiseKey] }
+  }
+
+  async _doEvaluateCurrentStep(stepIndex) {
     const stepEl = this.stepTargets[stepIndex]
     const stepName = stepEl?.dataset.evaluatableStep
     if (!stepName) return
@@ -390,7 +413,7 @@ export default class extends Controller {
     this.updateEssayCharCount(essayName)
     this.essayApprovals[essayName] = false
     this.updateContinueState()
-    this.hideContinueFlash()
+    this.hideContinueTooltip()
     this.saveToStorage()
 
     clearTimeout(this.debounceTimers[essayName])
@@ -398,6 +421,12 @@ export default class extends Controller {
   }
 
   async evaluateEssay(essayName) {
+    const promise = this._doEvaluateEssay(essayName)
+    this.evaluationPromises[essayName] = promise
+    try { await promise } finally { delete this.evaluationPromises[essayName] }
+  }
+
+  async _doEvaluateEssay(essayName) {
     const essayDiv = this.element.querySelector(`[data-evaluatable-step="${essayName}"]`)
     if (!essayDiv) return
 
@@ -477,6 +506,19 @@ export default class extends Controller {
     }
   }
 
+  updateCivicIssuesCharCount() {
+    if (!this.hasCivicIssuesTextTarget || !this.hasCivicIssuesCountTarget) return
+    const len = this.civicIssuesTextTarget.value.length
+    this.civicIssuesCountTarget.textContent = `${len}/${ESSAY_MIN_CHARS} characters`
+    if (len >= ESSAY_MIN_CHARS) {
+      this.civicIssuesCountTarget.classList.remove("text-hills")
+      this.civicIssuesCountTarget.classList.add("text-green-700")
+    } else {
+      this.civicIssuesCountTarget.classList.remove("text-green-700")
+      this.civicIssuesCountTarget.classList.add("text-hills")
+    }
+  }
+
   isEvaluatableStep(index) {
     return this.stepTargets[index]?.dataset.evaluatableStep != null
   }
@@ -513,25 +555,83 @@ export default class extends Controller {
     }
   }
 
-  showContinueFlash() {
-    if (!this.hasContinueFlashTarget) return
-    this.continueFlashTarget.classList.remove("hidden")
-    clearTimeout(this.flashTimer)
-    this.flashTimer = setTimeout(() => {
-      this.continueFlashTarget.classList.add("hidden")
-    }, 3000)
+  // ── Button spinner + contextual tooltip ──
+
+  showButtonSpinner() {
+    if (!this.hasNextButtonTarget) return
+    this.nextButtonTarget.disabled = true
+    this.nextButtonTarget.dataset.originalText = this.nextButtonTarget.innerHTML
+    this.nextButtonTarget.innerHTML = `
+      <svg class="animate-spin h-5 w-5 mx-auto" viewBox="0 0 24 24" fill="none">
+        <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+        <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+      </svg>`
+    this.nextButtonTarget.classList.add("cursor-wait")
   }
 
-  hideContinueFlash() {
-    if (!this.hasContinueFlashTarget) return
-    this.continueFlashTarget.classList.add("hidden")
-    clearTimeout(this.flashTimer)
+  hideButtonSpinner() {
+    if (!this.hasNextButtonTarget) return
+    this.nextButtonTarget.disabled = false
+    const original = this.nextButtonTarget.dataset.originalText
+    if (original) {
+      this.nextButtonTarget.innerHTML = original
+      delete this.nextButtonTarget.dataset.originalText
+    }
+    this.nextButtonTarget.classList.remove("cursor-wait")
+  }
+
+  showContinueTooltip(message) {
+    this.hideContinueTooltip()
+    const wrapper = document.createElement("div")
+    wrapper.className = "continue-tooltip"
+    wrapper.innerHTML = `
+      <div class="absolute -top-[10px] right-6 w-0 h-0 border-l-[10px] border-r-[10px] border-b-[10px] border-transparent border-b-bridge"></div>
+      <div class="flex items-center gap-3">
+        <p class="text-sm font-semibold flex-1">${this._escapeHtml(message)}</p>
+        <button type="button" data-action="click->membership-form#dismissTooltip" class="hover:bg-white/20 rounded-full p-1 transition-colors flex-shrink-0">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>`
+    const buttonContainer = this.nextButtonTarget.closest(".pt-4")
+    buttonContainer.appendChild(wrapper)
+    requestAnimationFrame(() => wrapper.classList.add("continue-tooltip--visible"))
+  }
+
+  hideContinueTooltip() {
+    const existing = this.element.querySelector(".continue-tooltip")
+    if (!existing) return
+    existing.classList.remove("continue-tooltip--visible")
+    existing.classList.add("continue-tooltip--fading")
+    setTimeout(() => existing.remove(), 300)
+  }
+
+  dismissTooltip() {
+    this.hideContinueTooltip()
+  }
+
+  _escapeHtml(text) {
+    const div = document.createElement("div")
+    div.textContent = text
+    return div.innerHTML
+  }
+
+  getFailureMessage() {
+    const stepIndex = this.currentValue
+    if (this.isEssayStep(stepIndex)) {
+      return "Please answer all four questions (80 characters minimum each)."
+    }
+    return "Please add a bit more detail."
   }
 
   // ── Navigation ──
 
-  next() {
+  async next() {
     const stepIndex = this.currentValue
+
+    // Guard: if spinner is showing (evaluating), ignore duplicate clicks
+    if (this.hasNextButtonTarget && this.nextButtonTarget.disabled) return
 
     // Civic steps: require approval
     if (this.isEvaluatableStep(stepIndex) && !this.isEssayStep(stepIndex)) {
@@ -539,10 +639,25 @@ export default class extends Controller {
       const hasText = textarea && textarea.value.trim().length > 0
 
       if (hasText && !this.stepApprovals[stepIndex]) {
-        this.showContinueFlash()
-        if (!this.evaluating) {
-          clearTimeout(this.debounceTimers[`step_${stepIndex}`])
-          this.evaluateCurrentStep()
+        this.hideContinueTooltip()
+        this.showButtonSpinner()
+        const generation = ++this.evaluationGeneration
+
+        const promiseKey = `step_${stepIndex}`
+        clearTimeout(this.debounceTimers[promiseKey])
+        const promise = this.evaluationPromises[promiseKey] || this.evaluateCurrentStep()
+        await promise
+
+        this.hideButtonSpinner()
+        if (generation !== this.evaluationGeneration) return  // stale — user navigated away
+
+        if (this.stepApprovals[stepIndex]) {
+          if (this.validateCurrentStep()) {
+            this.showStep(this.currentValue + 1)
+            this.saveToStorage()
+          }
+        } else {
+          this.showContinueTooltip(this.getFailureMessage())
         }
         return
       }
@@ -551,12 +666,30 @@ export default class extends Controller {
     // Essay step: batch gate
     if (this.isEssayStep(stepIndex)) {
       if (!this.allEssaysApproved()) {
-        this.showContinueFlash()
+        this.hideContinueTooltip()
+        this.showButtonSpinner()
+        const generation = ++this.evaluationGeneration
+
+        const promises = []
         for (const name of ["grew_up", "civic_anger_story", "most_broken", "influential_leader"]) {
           if (!this.essayApprovals[name]) {
             clearTimeout(this.debounceTimers[name])
-            this.evaluateEssay(name)
+            // Piggyback on in-flight promise or fire new
+            promises.push(this.evaluationPromises[name] || this.evaluateEssay(name))
           }
+        }
+        await Promise.all(promises)
+
+        this.hideButtonSpinner()
+        if (generation !== this.evaluationGeneration) return  // stale
+
+        if (this.allEssaysApproved()) {
+          if (this.validateCurrentStep()) {
+            this.showStep(this.currentValue + 1)
+            this.saveToStorage()
+          }
+        } else {
+          this.showContinueTooltip(this.getFailureMessage())
         }
         return
       }
@@ -569,14 +702,14 @@ export default class extends Controller {
   }
 
   prev() {
-    this.hideContinueFlash()
+    this.hideContinueTooltip()
     this.showStep(this.currentValue - 1)
     this.saveToStorage()
   }
 
   goToStep(event) {
     const step = parseInt(event.currentTarget.dataset.step)
-    this.hideContinueFlash()
+    this.hideContinueTooltip()
     this.showStep(step)
     this.saveToStorage()
   }
@@ -594,7 +727,8 @@ export default class extends Controller {
     this.updateProgress()
     this.updateButtons()
     this.updateContinueState()
-    this.hideContinueFlash()
+    this.hideContinueTooltip()
+    this.hideButtonSpinner()
   }
 
   updateProgress() {
@@ -633,7 +767,16 @@ export default class extends Controller {
       }
     })
 
-    // Essay step: validate 140 char min
+    // Civic issues step: require at least one checkbox
+    if (this.isEvaluatableStep(this.currentValue) && !this.isEssayStep(this.currentValue)) {
+      const checkboxes = currentStep.querySelectorAll("input[type='checkbox']:checked")
+      if (checkboxes.length === 0) {
+        this.showContinueTooltip("Please select at least one civic issue.")
+        valid = false
+      }
+    }
+
+    // Essay step: validate char min
     if (this.isEssayStep(this.currentValue)) {
       const essayTextareas = currentStep.querySelectorAll("textarea")
       essayTextareas.forEach(textarea => {
@@ -670,6 +813,11 @@ export default class extends Controller {
   }
 
   populateReview() {
+    const fullNameField = this.element.querySelector("[name='user[name]']")
+    if (this.hasReviewFullNameTarget) {
+      this.reviewFullNameTarget.textContent = fullNameField?.value || ""
+    }
+
     const locationField = this.element.querySelector("[name='membership[location]']")
     if (this.hasReviewLocationTarget && locationField) {
       this.reviewLocationTarget.textContent = locationField.value || "Not provided"

@@ -60,6 +60,11 @@ class MembershipsController < ApplicationController
       @membership = current_user.build_membership(status: "draft")
     end
 
+    # Update user name if provided (step 0 collects name for users without one)
+    if params.dig(:user, :name).present?
+      current_user.update(name: params[:user][:name])
+    end
+
     merged = merge_civic_params(membership_params.to_h, conditional: true)
 
     # Update step if provided

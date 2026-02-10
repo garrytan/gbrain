@@ -32,7 +32,7 @@ class MembershipTest < ActiveSupport::TestCase
     assert membership.errors[:influential_leader].any?
   end
 
-  test "essay fields require 140 character minimum" do
+  test "essay fields require 80 character minimum" do
     membership = Membership.new(
       user: @user,
       status: "applied",
@@ -46,10 +46,10 @@ class MembershipTest < ActiveSupport::TestCase
       influential_leader: "Short"
     )
     assert_not membership.valid?
-    assert membership.errors[:grew_up].any? { |e| e.include?("140") }
-    assert membership.errors[:civic_anger_story].any? { |e| e.include?("140") }
-    assert membership.errors[:most_broken].any? { |e| e.include?("140") }
-    assert membership.errors[:influential_leader].any? { |e| e.include?("140") }
+    assert membership.errors[:grew_up].any? { |e| e.include?("80") }
+    assert membership.errors[:civic_anger_story].any? { |e| e.include?("80") }
+    assert membership.errors[:most_broken].any? { |e| e.include?("80") }
+    assert membership.errors[:influential_leader].any? { |e| e.include?("80") }
   end
 
   test "valid applied membership with all essays" do

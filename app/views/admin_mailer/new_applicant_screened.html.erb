@@ -1,0 +1,68 @@
+<h2 style="margin: 0 0 24px; font-size: 20px; font-weight: 600; color: #2F2C27;">New Applicant Screened</h2>
+
+<table style="width: 100%; border-collapse: collapse; margin-bottom: 24px;">
+  <tr>
+    <td style="padding: 6px 0; color: #7A7570; width: 80px;">Name</td>
+    <td style="padding: 6px 0; color: #2F2C27; font-weight: 500;"><%= @user.name %></td>
+  </tr>
+  <tr>
+    <td style="padding: 6px 0; color: #7A7570;">Email</td>
+    <td style="padding: 6px 0; color: #2F2C27;"><%= @user.email_address %></td>
+  </tr>
+  <% if @x_connection&.username.present? %>
+    <tr>
+      <td style="padding: 6px 0; color: #7A7570;">X</td>
+      <td style="padding: 6px 0;"><a href="https://x.com/<%= @x_connection.username %>" style="color: #B04A32;">@<%= @x_connection.username %></a></td>
+    </tr>
+  <% end %>
+  <% if @linkedin_connection&.profile_url.present? %>
+    <tr>
+      <td style="padding: 6px 0; color: #7A7570;">LinkedIn</td>
+      <td style="padding: 6px 0;"><a href="<%= @linkedin_connection.profile_url %>" style="color: #B04A32;">View Profile</a></td>
+    </tr>
+  <% end %>
+</table>
+
+<div style="background-color: #F5F3F0; border-radius: 8px; padding: 16px; margin-bottom: 24px;">
+  <div style="display: flex; gap: 16px; margin-bottom: 8px;">
+    <div>
+      <span style="color: #7A7570; font-size: 13px;">Score</span><br>
+      <span style="font-size: 24px; font-weight: 700; color: #2F2C27;"><%= @screening&.affinity_score %></span>
+    </div>
+    <div>
+      <span style="color: #7A7570; font-size: 13px;">Recommendation</span><br>
+      <% rec = @screening&.recommendation %>
+      <span style="font-size: 16px; font-weight: 600; color: <%= rec == 'approve' ? '#16a34a' : rec == 'decline' ? '#dc2626' : '#ca8a04' %>;"><%= rec&.titleize %></span>
+    </div>
+  </div>
+</div>
+
+<% if @screening&.affinity_reasoning.present? %>
+  <div style="margin-bottom: 24px;">
+    <h3 style="margin: 0 0 8px; font-size: 14px; font-weight: 600; color: #7A7570; text-transform: uppercase; letter-spacing: 0.5px;">Reasoning</h3>
+    <p style="margin: 0; color: #2F2C27; white-space: pre-wrap; font-size: 14px; line-height: 1.6;"><%= @screening.affinity_reasoning %></p>
+  </div>
+<% end %>
+
+<% if @screening&.flags.present? && @screening.flags.any? %>
+  <div style="margin-bottom: 24px;">
+    <h3 style="margin: 0 0 8px; font-size: 14px; font-weight: 600; color: #7A7570; text-transform: uppercase; letter-spacing: 0.5px;">Flags</h3>
+    <% @screening.flags.each do |flag| %>
+      <div style="padding: 8px 0; border-bottom: 1px solid #E2DFDA;">
+        <% severity = flag["severity"] || flag[:severity] %>
+        <% icon = severity == "positive" ? "\u2713" : "\u26A0" %>
+        <span style="color: <%= severity == 'positive' ? '#16a34a' : '#ca8a04' %>;"><%= icon %></span>
+        <strong style="color: #2F2C27;"><%= flag["category"] || flag[:category] %></strong>
+        <span style="color: #7A7570;">(<%= severity %>)</span>
+        <% detail = flag["detail"] || flag[:detail] %>
+        <% if detail.present? %>
+          <span style="color: #7A7570;">&mdash; <%= detail %></span>
+        <% end %>
+      </div>
+    <% end %>
+  </div>
+<% end %>
+
+<div style="text-align: center; margin-top: 32px;">
+  <a href="<%= @review_url %>" style="display: inline-block; background-color: #B04A32; color: #ffffff; padding: 12px 24px; border-radius: 6px; text-decoration: none; font-weight: 600; font-size: 15px;">Review Application</a>
+</div>

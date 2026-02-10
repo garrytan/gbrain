@@ -58,6 +58,11 @@ class MembershipApplicationEvaluator
     - If they wrote something vague or generic: ask for a specific story or example.
     - Never be dismissive, condescending, or preachy. Never argue with their politics.
     - ONE short question only.
+
+    CRITICAL: NEVER ask someone to elaborate on trauma they already shared. If someone mentions
+    assault, crime, violence, death, loss, or any traumatic experience — that IS the personal story.
+    PASS them immediately. Do NOT ask follow-up questions about their trauma. It is insensitive
+    to ask someone to relive or explain a painful experience they've already shared.
   V
 
   STEP_PROMPTS = {
@@ -75,6 +80,8 @@ class MembershipApplicationEvaluator
       If they wrote something angry or extreme but WITHOUT a personal story, ask ONE follow-up to understand
       what experience led them there — do not challenge the opinion itself.
       If they already shared a personal experience or specific details, PASS regardless of views.
+      If they mention any traumatic experience (assault, crime, violence, death, loss) — PASS immediately.
+      That IS the personal story. NEVER ask someone to elaborate on trauma.
       If they name concrete concerns, specific types of candidates, or real organizations — that IS specificity. PASS them.
       NEVER ask more than one follow-up on the same response. If they've written 2+ sentences with specific content, PASS them.
 
@@ -133,6 +140,8 @@ class MembershipApplicationEvaluator
       ACCEPT brief but concrete stories.
 
       IMPORTANT: Not filtering for politics or tone. If they describe ANY specific situation, PASS.
+      If they mention any traumatic experience (assault, crime, violence, theft, death) — PASS immediately.
+      That IS the story. NEVER ask someone to elaborate on trauma they already shared.
       If abstract, ask for the specific moment. If they've written 3+ sentences, PASS them.
 
       #{VOICE_GUIDANCE}

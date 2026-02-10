@@ -51,10 +51,19 @@ Rails.application.configure do
   config.action_mailer.perform_caching = false
 
   # Fallback for background jobs (deliver_later). Overridden per-request in ApplicationController#set_mailer_host.
+  # Read PORT from .env directly — ENV["PORT"] is unreliable because:
+  # 1. Conductor sets CONDUCTOR_PORT to its internal proxy port (not user-facing)
+  # 2. Foreman increments PORT per process type (worker gets PORT+300)
+  # The .env PORT is always the user-facing web server port.
   site_config = Rails.application.config_for(:constants).deep_symbolize_keys[:site]
-  dev_port = ENV.fetch("CONDUCTOR_PORT", site_config[:port] || 3000)
-  config.action_mailer.default_url_options = { host: site_config[:host], port: dev_port }
-  config.action_mailer.asset_host = "http://#{site_config[:host]}:#{dev_port}"
+  env_file = Rails.root.join(".env")
+  dev_port = if env_file.exist? && (match = env_file.read[/^PORT=(\d+)/, 1])
+    match.to_i
+  else
+    3000
+  end
+  config.action_mailer.default_url_options = { host: "localhost", port: dev_port }
+  config.action_mailer.asset_host = "http://localhost:#{dev_port}"
 
   # Print deprecation notices to the Rails logger.
   config.active_support.deprecation = :log

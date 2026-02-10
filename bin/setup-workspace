@@ -34,9 +34,9 @@ for keyfile in development.key production.key; do
   fi
 done
 
-# Create test.key symlink if it doesn't exist (so test env uses dev credentials)
-if [ ! -L config/credentials/test.key ] && [ -f config/credentials/development.key ]; then
-  ln -sf development.key config/credentials/test.key
+# test.yml.enc is a symlink to development.yml.enc, so test.key should match
+if [ ! -e config/credentials/test.key ] && [ -f config/credentials/development.key ]; then
+  ln -s development.key config/credentials/test.key
   echo "Created test.key symlink -> development.key"
 fi
 

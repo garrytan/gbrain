@@ -23,14 +23,17 @@
           <%= link_to root_path, class: "flex items-center" do %>
             <%= image_tag "logo.png", alt: "Garry's List", class: compact ? "h-7" : "h-10 sm:h-20" %>
           <% end %>
-          <% if show_flash_bubble && !content_for?(:suppress_flash) %>
-            <% if flash[:alert] || flash[:notice] %>
+          <% if show_flash_bubble %>
+            <% flash_message = flash[:alert] || flash[:notice] %>
+            <% flash_bg = flash[:alert] ? "bg-earth-dark" : "bg-bridge" %>
+            <% flash_pointer = flash[:alert] ? "border-b-earth-dark" : "border-b-bridge" %>
+            <% if flash_message %>
               <%# Speech bubble - full width on mobile, speech bubble on desktop %>
               <div class="fixed sm:absolute left-0 sm:left-4 right-0 sm:right-auto top-[60px] sm:top-full sm:mt-2 z-50 animate-bounce-in px-4 sm:px-0" data-controller="dismissable">
-                <div class="relative bg-bridge text-white rounded-xl px-5 py-3 shadow-lg sm:whitespace-nowrap flex items-center gap-3">
+                <div class="relative <%= flash_bg %> text-white rounded-xl px-5 py-3 shadow-lg sm:whitespace-nowrap flex items-center gap-3">
                   <%# Triangle pointer pointing up toward logo (hidden on mobile) %>
-                  <div class="hidden sm:block absolute -top-[10px] left-8 w-0 h-0 border-l-[10px] border-r-[10px] border-b-[10px] border-transparent border-b-bridge"></div>
-                  <p class="text-base font-semibold flex-1"><%= flash[:alert] || flash[:notice] %></p>
+                  <div class="hidden sm:block absolute -top-[10px] left-8 w-0 h-0 border-l-[10px] border-r-[10px] border-b-[10px] border-transparent <%= flash_pointer %>"></div>
+                  <p class="text-base font-semibold flex-1"><%= flash_message %></p>
                   <button type="button" data-action="click->dismissable#dismiss" class="ml-2 hover:bg-white/20 rounded-full p-1 transition-colors flex-shrink-0">
                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
@@ -124,14 +127,15 @@
 </nav>
 
 <% if compact && !show_flash_bubble %>
-  <% if flash[:alert] %>
-    <div class="px-4 py-2 bg-bridge/10 border-b border-bridge/20 text-bridge-dark text-sm shrink-0">
-      <%= flash[:alert] %>
-    </div>
-  <% end %>
-  <% if flash[:notice] %>
-    <div class="px-4 py-2 bg-fog border-b border-fog-dark text-earth-dark text-sm shrink-0">
-      <%= flash[:notice] %>
+  <% flash_message = flash[:alert] || flash[:notice] %>
+  <% if flash_message %>
+    <div class="px-4 py-2 <%= flash[:alert] ? 'bg-earth-dark' : 'bg-bridge' %> text-white text-sm font-semibold shrink-0 flex items-center gap-3" data-controller="dismissable">
+      <p class="flex-1"><%= flash_message %></p>
+      <button type="button" data-action="click->dismissable#dismiss" class="hover:bg-white/20 rounded-full p-1 transition-colors flex-shrink-0">
+        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+        </svg>
+      </button>
     </div>
   <% end %>
 <% end %>

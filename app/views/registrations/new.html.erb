@@ -1,5 +1,3 @@
-<% content_for :suppress_flash, true %>
-
 <div class="max-w-6xl mx-auto px-4 sm:px-6 py-8">
   <div class="flex flex-col md:flex-row md:gap-24">
 
@@ -28,14 +26,6 @@
     <%# Right column: Registration form %>
     <div class="md:w-5/12 md:border-l md:border-fog-dark md:pl-24 pb-12">
       <div class="max-w-sm">
-        <% if flash[:alert] || flash[:notice] %>
-          <div class="relative bg-white border border-fog-dark rounded-lg px-4 py-3 shadow-sm mb-6">
-            <div class="absolute -top-2 left-6 w-0 h-0 border-l-8 border-r-8 border-b-8 border-transparent border-b-fog-dark"></div>
-            <div class="absolute -top-[6px] left-6 w-0 h-0 border-l-8 border-r-8 border-b-8 border-transparent border-b-white"></div>
-            <p class="text-sm text-earth-dark"><%= flash[:alert] || flash[:notice] %></p>
-          </div>
-        <% end %>
-
         <h1 class="font-display text-2xl font-medium text-earth-dark mb-2 md:mb-6">
           <%= @completing_signup ? "Complete your signup" : "Create an account" %>
         </h1>

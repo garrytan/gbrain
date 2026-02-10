@@ -341,6 +341,36 @@ class MembershipsControllerTest < ActionDispatch::IntegrationTest
     assert_equal ["Housing", "Transit"], membership.civic_issues_selected
   end
 
+  test "update saves user name when provided" do
+    sign_in_as(@user)
+    @user.update!(name: nil)
+    @user.create_membership!(status: "draft")
+
+    patch membership_path, params: {
+      membership: { location: "Oakland, CA" },
+      user: { name: "Jane Doe" },
+      current_step: 0
+    }, as: :json
+
+    assert_response :success
+    assert_equal "Jane Doe", @user.reload.name
+  end
+
+  test "update does not overwrite existing user name with blank" do
+    sign_in_as(@user)
+    @user.update!(name: "Existing Name")
+    @user.create_membership!(status: "draft")
+
+    patch membership_path, params: {
+      membership: { location: "Berkeley, CA" },
+      user: { name: "" },
+      current_step: 0
+    }, as: :json
+
+    assert_response :success
+    assert_equal "Existing Name", @user.reload.name
+  end
+
   # ─── Checkout tests ───────────────────────────────────────
 
   test "checkout with approved membership creates Stripe session" do
