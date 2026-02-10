@@ -1,0 +1,109 @@
+require "test_helper"
+
+class AdminMailerTest < ActionMailer::TestCase
+  setup do
+    @user = users(:regular_user)
+    @membership = @user.create_membership!(
+      status: "draft",
+      membership_type: "standard",
+      activation_source: "test"
+    )
+    @screening = @user.create_applicant_screening!(
+      screening_status: "completed",
+      affinity_score: 72,
+      affinity_reasoning: "Strong pro-housing signal in tweets and essays. Active civic participant.",
+      flags: [
+        { "category" => "pro_housing", "severity" => "positive", "detail" => "Multiple tweets advocating for zoning reform" },
+        { "category" => "union_ties", "severity" => "low", "detail" => "Mentioned supporting teacher unions" }
+      ],
+      screened_at: Time.current
+    )
+    @x_connection = @user.social_connections.create!(
+      provider: "x",
+      uid: "99999",
+      username: "testuser",
+      display_name: "Test User",
+      verified_at: Time.current
+    )
+    @linkedin_connection = @user.social_connections.create!(
+      provider: "linkedin",
+      uid: "linkedin-99999",
+      profile_url: "https://linkedin.com/in/testuser",
+      display_name: "Test User",
+      verified_at: Time.current
+    )
+  end
+
+  test "sends to all admins except admin@garryslist.org" do
+    # Create an admin that should be excluded
+    excluded_admin = User.create!(
+      email_address: "admin@garryslist.org",
+      password: "password",
+      name: "System Admin",
+      admin: true
+    )
+
+    email = AdminMailer.new_applicant_screened(@user)
+
+    admin_emails = User.where(admin: true).where.not(email_address: "admin@garryslist.org").pluck(:email_address)
+    assert_equal admin_emails.sort, email.to.sort
+    assert_not_includes email.to, "admin@garryslist.org"
+  end
+
+  test "subject includes user name and score" do
+    email = AdminMailer.new_applicant_screened(@user)
+
+    assert_includes email.subject, @user.name
+    assert_includes email.subject, "72"
+  end
+
+  test "body includes applicant info" do
+    email = AdminMailer.new_applicant_screened(@user)
+    html = email.html_part.body.to_s
+
+    assert_includes html, @user.name
+    assert_includes html, @user.email_address
+    assert_includes html, "https://x.com/testuser"
+    assert_includes html, "https://linkedin.com/in/testuser"
+    assert_includes html, "72"
+    assert_includes html, "Strong pro-housing signal"
+    assert_includes html, "pro_housing"
+    assert_includes html, "union_ties"
+    assert_includes html, "Review Application"
+  end
+
+  test "text part includes applicant info" do
+    email = AdminMailer.new_applicant_screened(@user)
+    text = email.text_part.body.to_s
+
+    assert_includes text, @user.name
+    assert_includes text, @user.email_address
+    assert_includes text, "https://x.com/testuser"
+    assert_includes text, "https://linkedin.com/in/testuser"
+    assert_includes text, "72"
+    assert_includes text, "Strong pro-housing signal"
+  end
+
+  test "works without social connections" do
+    @x_connection.destroy!
+    @linkedin_connection.destroy!
+
+    email = AdminMailer.new_applicant_screened(@user.reload)
+    html = email.html_part.body.to_s
+
+    assert_includes html, @user.name
+    assert_includes html, @user.email_address
+    assert_not_includes html, "x.com"
+    assert_not_includes html, "linkedin.com"
+  end
+
+  test "works without screening flags" do
+    @screening.update!(flags: [])
+
+    email = AdminMailer.new_applicant_screened(@user)
+    html = email.html_part.body.to_s
+
+    assert_includes html, @user.name
+    assert_not_includes html, "Flags"
+  end
+end

@@ -20,6 +20,8 @@ class ApplicantScreeningService
       screened_at: Time.current
     )
 
+    AdminMailer.new_applicant_screened(@user).deliver_later
+
     Rails.logger.info("[ApplicantScreeningService] Completed for user ##{@user.id}, score: #{@screening.affinity_score}")
     @screening
   rescue => e
