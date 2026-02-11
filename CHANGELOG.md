@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [0.16.8.1] - 2026-02-11
 
+### Changed
+- **Extract BlocklistService from blocklist.rake** - Moved all business logic (import, hydrate, sync) into testable `BlocklistService` with `VerboseLogging` and `GracefulShutdown` concerns. Rake tasks are now thin orchestration. Added 12 unit tests
+
 ### Fixed
 - **X Article ingestion timeout** - Stop extracting inline URLs from X Article body (`article.entities.urls`) and sending them to Firecrawl. Article text is already captured via `full_text()` from `article.plain_text`. Also filter `x.com/i/article/` URLs as Twitter URLs since the content is in the API response. Previously, ingesting a quote tweet of an X Article would try to crawl ~20 URLs (including paywalled sites and unscrappable x.com URLs), causing timeouts
 
