@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_02_11_075345) do
+ActiveRecord::Schema[8.1].define(version: 2026_02_11_152945) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -980,6 +980,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_11_075345) do
     t.jsonb "districts", default: {}
     t.string "email_address", null: false
     t.string "email_frequency", default: "weekly"
+    t.datetime "email_verified_at"
     t.string "instagram_handle"
     t.decimal "latitude", precision: 10, scale: 7
     t.jsonb "location_history", default: []

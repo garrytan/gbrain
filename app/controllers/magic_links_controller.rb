@@ -36,6 +36,7 @@ class MagicLinksController < ApplicationController
     user = User.find_by_token_for(:magic_link, params[:token])
 
     if user
+      user.update!(email_verified_at: Time.current) if user.email_verified_at.blank?
       start_new_session_for(user)
       redirect_to after_authentication_url
     else

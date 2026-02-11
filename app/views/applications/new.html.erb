@@ -4,14 +4,8 @@
     Garry's List is a community of civic-minded Californians who believe in building a better Bay Area.
   </p>
 
-  <div class="mb-8 space-y-2.5 text-sm text-earth">
-    <p><strong class="text-earth-dark">Weekly personalized emails</strong> — What's happening in your city, your district, your issues. Not generic news — tailored to where you live and what you care about.</p>
-    <% if FeatureFlag.enabled?(:show_political_ai) %>
-      <p><strong class="text-earth-dark">Your own political AI</strong> — An AI that knows your reps, your district, and your positions. Ask it anything about local politics and get sourced answers.</p>
-    <% end %>
-    <p><strong class="text-earth-dark">Sourced stories you won't find elsewhere</strong> — Evidence-backed reporting on what's actually happening in California, with receipts. Not hot takes — truth with citations.</p>
-    <p><strong class="text-earth-dark">Real community, real events</strong> — Member convenings, working groups, and dinners with other civic-minded Californians. Not another dumb email list — a citizen's union for radical centrism.</p>
-    <p><strong class="text-earth-dark">Accountability tools</strong> — Know what your reps are doing. Get prompted when it's time to act. Template messages, official channels, clear asks.</p>
+  <div class="mb-8">
+    <%= render "shared/membership_benefits" %>
   </div>
 
   <% if @user.errors.any? %>
@@ -44,7 +38,7 @@
 
     <div>
       <label class="flex items-start gap-2 cursor-pointer">
-        <input type="checkbox" name="accept_tos" value="1" class="w-4 h-4 text-bridge border-fog-dark rounded focus:ring-bridge mt-0.5">
+        <input type="checkbox" name="accept_tos" value="1" required class="w-4 h-4 text-bridge border-fog-dark rounded focus:ring-bridge mt-0.5">
         <span class="text-sm text-earth">
           I accept the <%= link_to "Terms of Service", terms_path, class: "text-bridge hover:text-bridge-dark", target: "_blank" %>
         </span>

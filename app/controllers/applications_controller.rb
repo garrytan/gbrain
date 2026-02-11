@@ -1,6 +1,6 @@
 class ApplicationsController < ApplicationController
   allow_unauthenticated_access
-  rate_limit to: 5, within: 1.minute, only: :create, with: -> {
+  rate_limit to: 5, within: 1.minute, only: %i[create quick_start], with: -> {
     redirect_to apply_path, alert: "Too many requests. Please try again later."
   }
 
@@ -12,6 +12,27 @@ class ApplicationsController < ApplicationController
     end
 
     @user = User.new
+  end
+
+  def quick_start
+    email = params[:email]&.strip&.downcase
+    source_url = params[:source_url]
+
+    if email.blank? || !email.match?(URI::MailTo::EMAIL_REGEXP)
+      respond_to do |format|
+        format.turbo_stream { render :quick_start_error, locals: { error: "Please enter a valid email address." }, status: :unprocessable_entity }
+        format.html { redirect_to root_path, alert: "Please enter a valid email address." }
+      end
+      return
+    end
+
+    existing_user = User.find_by(email_address: email)
+
+    if existing_user
+      handle_existing_user_quick_start(existing_user)
+    else
+      handle_new_user_quick_start(email, source_url)
+    end
   end
 
   def create
@@ -59,5 +80,60 @@ class ApplicationsController < ApplicationController
 
     session[:return_to_after_authenticating] = membership_url
     redirect_to magic_link_sent_path
+  end
+
+  private
+
+  def handle_existing_user_quick_start(user)
+    save_referral_for_existing_user(user)
+
+    token = user.generate_token_for(:magic_link)
+    MagicLinkMailer.login_link(user, token).deliver_later
+    session[:return_to_after_authenticating] = membership_url(src: "article-relogin")
+
+    respond_to do |format|
+      format.turbo_stream { render :quick_start_existing }
+      format.html { redirect_to magic_link_sent_path }
+    end
+  end
+
+  def handle_new_user_quick_start(email, source_url)
+    user = User.new(email_address: email)
+    if user.save
+      user.create_membership!(status: "draft", referral_source: build_referral_source(source_url))
+      token = user.generate_token_for(:magic_link)
+      MagicLinkMailer.login_link(user, token).deliver_later
+      session[:return_to_after_authenticating] = membership_url(src: "article")
+
+      respond_to do |format|
+        format.turbo_stream { render :quick_start_existing }
+        format.html { redirect_to magic_link_sent_path }
+      end
+    else
+      respond_to do |format|
+        format.turbo_stream { render :quick_start_error, locals: { error: user.errors.full_messages.first }, status: :unprocessable_entity }
+        format.html { redirect_to root_path, alert: user.errors.full_messages.first }
+      end
+    end
+  rescue ActiveRecord::RecordNotUnique
+    handle_existing_user_quick_start(User.find_by!(email_address: email))
+  end
+
+  def save_referral_for_existing_user(user)
+    referral = build_referral_source(params[:source_url])
+    return if referral.blank?
+
+    if user.membership
+      user.membership.update(referral_source: referral) if user.membership.referral_source.blank?
+    else
+      user.create_membership!(status: "draft", referral_source: referral)
+    end
+  end
+
+  def build_referral_source(source_url)
+    data = {}
+    data[:article] = source_url if source_url.present?
+    data[:external] = session[:external_referrer] if session[:external_referrer].present?
+    data.any? ? data.to_json : nil
   end
 end

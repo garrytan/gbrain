@@ -25,6 +25,18 @@ class MembershipsController < ApplicationController
   end
 
   def create
+    # Handle TOS acceptance for users who haven't accepted yet (e.g. article flow)
+    if current_user.accepted_tos_at.blank?
+      if params[:accept_tos] == "1"
+        current_user.update!(accepted_tos_at: Time.current)
+      else
+        @membership = current_user.membership || current_user.build_membership
+        @membership.errors.add(:base, "You must accept the Terms of Service to continue.")
+        render :show, status: :unprocessable_entity
+        return
+      end
+    end
+
     merged = merge_civic_params(membership_params.to_h)
 
     # Haiku evaluation — store results for admin review but never block submission.
@@ -63,6 +75,11 @@ class MembershipsController < ApplicationController
     # Update user name if provided (step 0 collects name for users without one)
     if params.dig(:user, :name).present?
       current_user.update(name: params[:user][:name])
+    end
+
+    # Persist TOS acceptance immediately on draft save (step 0)
+    if params[:accept_tos] == "1" && current_user.accepted_tos_at.blank?
+      current_user.update!(accepted_tos_at: Time.current)
     end
 
     merged = merge_civic_params(membership_params.to_h, conditional: true)

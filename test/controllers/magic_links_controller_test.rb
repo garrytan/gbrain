@@ -200,6 +200,33 @@ class MagicLinksControllerTest < ActionDispatch::IntegrationTest
     assert throttles.key?("check_email/ip"), "Expected Rack::Attack throttle for check_email/ip"
   end
 
+  # ─── Email verification ─────────────────────────────────
+
+  test "show sets email_verified_at on first magic link click" do
+    assert_nil @passwordless_user.email_verified_at
+    token = @passwordless_user.generate_token_for(:magic_link)
+
+    get magic_link_token_path(token: token)
+
+    assert_not_nil @passwordless_user.reload.email_verified_at
+  end
+
+  test "show does not overwrite email_verified_at on subsequent magic link clicks" do
+    original_time = 3.days.ago
+    @user_with_password.update!(email_verified_at: original_time)
+    token = @user_with_password.generate_token_for(:magic_link)
+
+    get magic_link_token_path(token: token)
+
+    assert_in_delta original_time, @user_with_password.reload.email_verified_at, 1.second
+  end
+
+  test "show does not set email_verified_at for invalid token" do
+    get magic_link_token_path(token: "bogus-token")
+
+    assert_nil @passwordless_user.reload.email_verified_at
+  end
+
   # ─── Token single-use behavior ───────────────────────────────
 
   test "magic link token works only once" do
