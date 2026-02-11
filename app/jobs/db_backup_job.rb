@@ -53,7 +53,7 @@ class DbBackupJob < ApplicationJob
     )
 
     bucket = Rails.application.credentials.dig(:aws, :bucket)
-    s3_key = "db_backups/#{filename}"
+    s3_key = "#{backup_prefix}/#{filename}"
 
     File.open(local_path, "rb") do |file|
       s3.put_object(
