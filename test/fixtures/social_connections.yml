@@ -7,3 +7,17 @@ garry_x:
   profile_url: "https://x.com/garrytan"
   raw_data: {}
   verified_at: <%= 10.days.ago.to_fs(:db) %>
+
+garry_x_with_token:
+  user: garry_tan
+  provider: x
+  uid: "87654321"
+  username: garrytan_token
+  display_name: Garry Tan (Token)
+  profile_url: "https://x.com/garrytan_token"
+  raw_data: {}
+  access_token: "test_access_token_fixture"
+  refresh_token: "test_refresh_token_fixture"
+  token_expires_at: <%= 2.hours.from_now.to_fs(:db) %>
+  verified_at: <%= 1.day.ago.to_fs(:db) %>
+  disconnected_at: <%= 1.hour.ago.to_fs(:db) %>

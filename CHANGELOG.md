@@ -4,6 +4,18 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.16.7.0] - 2026-02-11
+
+### Added
+- **Encrypted X OAuth token storage** - SocialConnection now stores encrypted access_token and refresh_token using ActiveRecord Encryption. Tokens auto-refresh via `fresh_access_token!` (X tokens expire in 2h, refresh tokens last ~6mo)
+- **User-token screening for protected accounts** - ApplicantScreeningService tries user's OAuth token first when fetching X data, falls back to app bearer token. Fixes screening failures for protected accounts
+- **`blocklist:sync` rake task** - Syncs block list directly from X API using admin's OAuth token. Streams pages and upserts immediately (no buffering). Handles rate limits with actual reset time from X API headers. Idempotent and cron-ready
+- **`block.read` OAuth scope** - X OAuth flow now requests `block.read` scope (existing users must reconnect)
+- **`fetch_blocked_users` API method** - XApiService paginated blocked user fetch with streaming block support
+
+### Fixed
+- **Screening email on social reconnect** - Removed `ApplicantScreeningJob` from X and LinkedIn OAuth callbacks. Screening only triggers on application submit, not when connecting/reconnecting social accounts
+
 ## [0.16.6.0] - 2026-02-10
 
 ### Added

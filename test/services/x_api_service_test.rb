@@ -199,6 +199,11 @@ class XApiServiceTest < ActiveSupport::TestCase
     assert_not_nil @service
   end
 
+  test "accepts custom bearer_token" do
+    service = XApiService.new(bearer_token: "custom_user_token")
+    assert_not_nil service
+  end
+
   test "service raises error without bearer token" do
     # Test that the error message is correct by checking the code path
     # We verify this by testing a subclass that simulates missing credentials
@@ -412,6 +417,34 @@ class XApiServiceRateLimitTest < ActiveSupport::TestCase
 
   test "MAX_RATE_LIMIT_RETRIES constant is defined" do
     assert_equal 3, XApiService::MAX_RATE_LIMIT_RETRIES
+  end
+
+  test "fetch_blocked_users paginates through multiple pages" do
+    page1_response = FakeHTTPSuccess.new({
+      "data" => [
+        { "id" => "1", "username" => "blocked1", "name" => "Blocked One" },
+        { "id" => "2", "username" => "blocked2", "name" => "Blocked Two" }
+      ],
+      "meta" => { "next_token" => "page2_token" }
+    }.to_json)
+
+    page2_response = FakeHTTPSuccess.new({
+      "data" => [
+        { "id" => "3", "username" => "blocked3", "name" => "Blocked Three" }
+      ],
+      "meta" => {}
+    }.to_json)
+
+    mock_http = stub_http_to_return(page1_response)
+    # Return page1 first, then page2
+    mock_http.stubs(:request).returns(page1_response).then.returns(page2_response)
+
+    @service.stubs(:sleep) # Skip rate limit delay in test
+
+    result = @service.fetch_blocked_users(user_id: "99999")
+    assert_equal 3, result.length
+    assert_equal "blocked1", result[0]["username"]
+    assert_equal "blocked3", result[2]["username"]
   end
 
   private

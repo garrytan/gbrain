@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_02_11_052356) do
+ActiveRecord::Schema[8.1].define(version: 2026_02_11_053338) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -840,6 +840,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_11_052356) do
   end
 
   create_table "social_connections", force: :cascade do |t|
+    t.text "access_token"
     t.datetime "created_at", null: false
     t.datetime "disconnected_at"
     t.string "display_name"
@@ -847,6 +848,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_11_052356) do
     t.string "profile_url"
     t.string "provider", null: false
     t.jsonb "raw_data", default: {}
+    t.text "refresh_token"
+    t.datetime "token_expires_at"
     t.string "uid", null: false
     t.datetime "updated_at", null: false
     t.bigint "user_id", null: false
