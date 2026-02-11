@@ -1,9 +1,18 @@
 <div class="max-w-lg mx-auto px-4 sm:px-6 py-8">
   <h2 class="font-display text-3xl text-earth-dark mb-2">Apply to Garry's List</h2>
-  <p class="text-earth mb-8">
+  <p class="text-earth mb-6">
     Garry's List is a community of civic-minded Californians who believe in building a better Bay Area.
-    Start your application below.
   </p>
+
+  <div class="mb-8 space-y-2.5 text-sm text-earth">
+    <p><strong class="text-earth-dark">Weekly personalized emails</strong> — What's happening in your city, your district, your issues. Not generic news — tailored to where you live and what you care about.</p>
+    <% if FeatureFlag.enabled?(:show_political_ai) %>
+      <p><strong class="text-earth-dark">Your own political AI</strong> — An AI that knows your reps, your district, and your positions. Ask it anything about local politics and get sourced answers.</p>
+    <% end %>
+    <p><strong class="text-earth-dark">Sourced stories you won't find elsewhere</strong> — Evidence-backed reporting on what's actually happening in California, with receipts. Not hot takes — truth with citations.</p>
+    <p><strong class="text-earth-dark">Real community, real events</strong> — Member convenings, working groups, and dinners with other civic-minded Californians. Not another dumb email list — a citizen's union for radical centrism.</p>
+    <p><strong class="text-earth-dark">Accountability tools</strong> — Know what your reps are doing. Get prompted when it's time to act. Template messages, official channels, clear asks.</p>
+  </div>
 
   <% if @user.errors.any? %>
     <div class="bg-bridge/10 border border-bridge/20 text-bridge-dark px-4 py-3 rounded-md text-sm mb-6">

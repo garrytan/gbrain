@@ -2,3 +2,8 @@ require_payment:
   key: require_payment
   description: "Require Stripe payment after application approval"
   enabled: false
+
+show_political_ai:
+  key: show_political_ai
+  description: "Show 'Your Political AI' in navbar and /apply benefits"
+  enabled: false

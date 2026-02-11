@@ -37,14 +37,35 @@ class FeedDisplayTest < ActionDispatch::IntegrationTest
 
     assert_response :success
     assert_select "nav a", text: "Feed"
-    assert_select "nav a", text: "Your Political AI"
   end
 
-  test "footer shows Team link" do
+  test "navigation shows Political AI link when feature flag enabled" do
+    user = users(:verified_user)
+    sign_in_as(user)
+    feature_flags(:show_political_ai).update!(enabled: true)
+
     get root_path
 
     assert_response :success
-    assert_select "footer a", text: "Team"
+    assert_select "nav a", text: "Your Political AI"
+  end
+
+  test "navigation hides Political AI link when feature flag disabled" do
+    user = users(:verified_user)
+    sign_in_as(user)
+    feature_flags(:show_political_ai).update!(enabled: false)
+
+    get root_path
+
+    assert_response :success
+    assert_select "nav a", text: "Your Political AI", count: 0
+  end
+
+  test "footer shows About Us link" do
+    get root_path
+
+    assert_response :success
+    assert_select "footer a", text: "About Us"
   end
 
   test "navigation shows Issues link for all users with invite" do
