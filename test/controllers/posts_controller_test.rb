@@ -3,6 +3,7 @@ require "test_helper"
 class PostsControllerTest < ActionDispatch::IntegrationTest
   setup do
     @admin = users(:admin_user)
+    @regular = users(:regular_user)
     @old_post = Post.create!(
       title: "Old Post",
       status: "published",
@@ -154,6 +155,94 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
     get post_path(published_post.slug)
     assert_response :success
     assert_match published_post.title, response.body
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Show Page Caching
+  # ─────────────────────────────────────────────────────────
+
+  test "anonymous show page populates cache" do
+    with_caching do
+      cache_key = Post.show_cache_key(@new_post.slug)
+      assert_nil Rails.cache.read(cache_key)
+
+      get post_path(@new_post.slug)
+      assert_response :success
+
+      cached = Rails.cache.read(cache_key)
+      assert_not_nil cached, "Show page cache should be populated after anonymous visit"
+      assert_includes cached, @new_post.title
+      # Comments section is rendered outside cache
+      assert_not_includes cached, "comments_list", "Comments should not be in cached content"
+    end
+  end
+
+  test "second anonymous show page serves from cache with fewer queries" do
+    with_caching do
+      # First request: cache miss
+      get post_path(@new_post.slug)
+      assert_response :success
+
+      # Second request: cache hit (post content cached, comments loaded fresh)
+      queries_on_hit = count_queries { get post_path(@new_post.slug) }
+      assert_response :success
+
+      # Cache hit: post lookup + comments queries (content cached)
+      assert queries_on_hit <= 7, "Cache hit should run <= 7 queries, got #{queries_on_hit}"
+    end
+  end
+
+  test "authenticated non-admin show page uses cache" do
+    with_caching do
+      # Populate cache
+      get post_path(@new_post.slug)
+      assert_response :success
+
+      # Non-admin authenticated request should use cache
+      sign_in_as(@regular)
+      queries_on_hit = count_queries { get post_path(@new_post.slug) }
+      assert_response :success
+      assert_match @new_post.title, response.body
+
+      # Should use cached content (post lookup + comments + auth overhead)
+      # Auth adds ~3 queries vs anonymous: session, user, membership (verified? check)
+      assert queries_on_hit <= 10, "Non-admin auth should use cache, got #{queries_on_hit} queries"
+    end
+  end
+
+  test "admin show page bypasses cache" do
+    with_caching do
+      # Populate cache
+      get post_path(@new_post.slug)
+      assert_response :success
+
+      # Admin request should bypass cache (needs admin bar)
+      sign_in_as(@admin)
+      get post_path(@new_post.slug)
+      assert_response :success
+      assert_match @new_post.title, response.body
+    end
+  end
+
+  test "old slug redirect does not interact with cache" do
+    with_caching do
+      rpost = Post.create!(
+        title: "Cache Redirect Test",
+        status: "published",
+        visibility: "public",
+        author: @admin
+      )
+      old_slug = rpost.slug
+      new_slug = "cache-redirect-new-#{SecureRandom.hex(4)}"
+      rpost.update_slug!(new_slug)
+
+      # Old slug should 301 redirect, not cache anything
+      get post_path(old_slug)
+      assert_response :moved_permanently
+
+      # No cache entry for old slug
+      assert_nil Rails.cache.read(Post.show_cache_key(old_slug))
+    end
   end
 
   private

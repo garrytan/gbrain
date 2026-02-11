@@ -97,8 +97,8 @@ class PosthogViewSyncService
       end
     end
 
-    # Invalidate homepage cache after sync
-    Rails.cache.delete("homepage_fragment")
+    # Invalidate homepage cache after sync (defense-in-depth; callbacks also handle this)
+    Rails.cache.delete(Post::HOMEPAGE_CACHE_KEY)
     log "[PosthogViewSyncService].sync_all - homepage cache invalidated"
 
     log_summary(results)

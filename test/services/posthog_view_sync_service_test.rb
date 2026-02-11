@@ -209,25 +209,24 @@ class PosthogViewSyncServiceTest < ActiveSupport::TestCase
   end
 
   test "sync_all invalidates homepage cache" do
-    Rails.application.credentials.stubs(:dig).with(:posthog, :api_key).returns("test_api_key")
+    with_caching do
+      Rails.application.credentials.stubs(:dig).with(:posthog, :api_key).returns("test_api_key")
 
-    mock_response = stub(
-      is_a?: true,
-      body: { results: [["https://garryslist.org/posts/#{@post1.slug}", 10]] }.to_json
-    )
-    Net::HTTP.any_instance.stubs(:request).returns(mock_response)
+      mock_response = stub(
+        is_a?: true,
+        body: { results: [["https://garryslist.org/posts/#{@post1.slug}", 10]] }.to_json
+      )
+      Net::HTTP.any_instance.stubs(:request).returns(mock_response)
 
-    cache_key = "homepage_fragment"
-    Rails.cache.write(cache_key, "cached content")
+      Rails.cache.write(Post::HOMEPAGE_CACHE_KEY, "cached content")
+      assert_equal "cached content", Rails.cache.read(Post::HOMEPAGE_CACHE_KEY)
 
-    # Verify cache was written (skip test if cache store doesn't support it)
-    return unless Rails.cache.read(cache_key) == "cached content"
+      service = PosthogViewSyncService.new
+      service.sync_all
 
-    service = PosthogViewSyncService.new
-    service.sync_all
-
-    # Cache should be invalidated
-    assert_nil Rails.cache.read(cache_key)
+      # Cache should be invalidated
+      assert_nil Rails.cache.read(Post::HOMEPAGE_CACHE_KEY)
+    end
   end
 
   test "sync_all handles posts without slugs" do

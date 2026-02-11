@@ -1,0 +1,38 @@
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <h1 class="text-xl font-semibold mb-4">Feature Flags</h1>
+
+  <div class="card">
+    <table>
+      <thead>
+        <tr>
+          <th class="text-left">Flag</th>
+          <th class="text-left">Description</th>
+          <th class="text-left">Status</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        <% @feature_flags.each do |flag| %>
+          <tr>
+            <td class="font-medium"><code><%= flag.key %></code></td>
+            <td class="text-sm text-hills"><%= flag.description %></td>
+            <td>
+              <% if flag.enabled? %>
+                <span class="badge badge-success">Enabled</span>
+              <% else %>
+                <span class="badge badge-neutral">Disabled</span>
+              <% end %>
+            </td>
+            <td class="text-right">
+              <%= form_with model: [:admin, flag], method: :patch do |f| %>
+                <%= f.hidden_field :enabled, value: !flag.enabled? %>
+                <%= f.submit flag.enabled? ? "Disable" : "Enable",
+                    class: "btn #{flag.enabled? ? 'btn-secondary' : 'btn-primary'} text-sm" %>
+              <% end %>
+            </td>
+          </tr>
+        <% end %>
+      </tbody>
+    </table>
+  </div>
+</div>

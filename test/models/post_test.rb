@@ -1110,14 +1110,20 @@ class PostTest < ActiveSupport::TestCase
     assert post.send(:should_invalidate_homepage_cache?)
   end
 
-  test "should_invalidate_homepage_cache returns false for unrelated changes" do
+  test "should_invalidate_homepage_cache returns true for title change on published post" do
     post = Post.create!(title: "Test", author: @author, status: "published", visibility: "public")
 
     post.update!(title: "New Title")
 
-    assert_not post.send(:saved_change_to_status?)
-    assert_not post.send(:saved_change_to_pinned?)
-    assert_not post.send(:saved_change_to_view_count_7d?)
+    # Title is not an analytics-only field, so negative filter catches it
+    assert post.send(:should_invalidate_homepage_cache?)
+  end
+
+  test "should_invalidate_homepage_cache returns false for analytics-only changes" do
+    post = Post.create!(title: "Test", author: @author, status: "published", visibility: "public")
+
+    post.update!(view_count: 500, median_time_on_page: 120.5, view_count_synced_at: Time.current)
+
     assert_not post.send(:should_invalidate_homepage_cache?)
   end
 
@@ -1226,19 +1232,127 @@ class PostTest < ActiveSupport::TestCase
   end
 
   test "invalidate_homepage_cache deletes the cache key" do
-    # Use a unique cache key for this test to avoid parallel test interference
-    cache_key = "homepage_fragment_test_#{SecureRandom.hex(8)}"
-    Rails.cache.write(cache_key, "test content")
+    with_caching do
+      Rails.cache.write(Post::HOMEPAGE_CACHE_KEY, "cached homepage")
+      assert_equal "cached homepage", Rails.cache.read(Post::HOMEPAGE_CACHE_KEY)
 
-    # Stub the cache key for this test
-    post = Post.new(title: "Test", author: @author, status: "draft", visibility: "public")
-    post.define_singleton_method(:invalidate_homepage_cache) do
-      Rails.cache.delete(cache_key)
+      post = Post.create!(title: "Test", author: @author, status: "draft", visibility: "public")
+      post.update!(status: "published")
+
+      assert_nil Rails.cache.read(Post::HOMEPAGE_CACHE_KEY)
     end
+  end
 
-    post.save!
-    post.invalidate_homepage_cache
+  # ─────────────────────────────────────────────────────────
+  # Show Page Cache Invalidation
+  # ─────────────────────────────────────────────────────────
 
-    assert_nil Rails.cache.read(cache_key)
+  test "should_invalidate_post_show_cache returns true for title change" do
+    post = Post.create!(title: "Test", author: @author, status: "published", visibility: "public")
+
+    post.update!(title: "New Title")
+
+    assert post.send(:should_invalidate_post_show_cache?)
+  end
+
+  test "should_invalidate_post_show_cache returns false for analytics-only changes" do
+    post = Post.create!(title: "Test", author: @author, status: "published", visibility: "public")
+
+    post.update!(view_count: 500, view_count_7d: 50, median_time_on_page: 120.5, view_count_synced_at: Time.current)
+
+    assert_not post.send(:should_invalidate_post_show_cache?)
+  end
+
+  test "invalidate_post_show_cache deletes the show cache key" do
+    with_caching do
+      post = Post.create!(title: "Cache Test", author: @author, status: "published", visibility: "public")
+      cache_key = Post.show_cache_key(post.slug)
+      Rails.cache.write(cache_key, "cached show page")
+      assert_equal "cached show page", Rails.cache.read(cache_key)
+
+      post.update!(title: "Updated Title")
+
+      assert_nil Rails.cache.read(cache_key)
+    end
+  end
+
+  test "title change invalidates both old and new slug show caches" do
+    with_caching do
+      post = Post.create!(title: "Old Title", author: @author, status: "published", visibility: "public")
+      old_slug = post.slug
+      old_cache_key = Post.show_cache_key(old_slug)
+      Rails.cache.write(old_cache_key, "cached old slug page")
+
+      post.update!(title: "New Title")
+      new_slug = post.slug
+      new_cache_key = Post.show_cache_key(new_slug)
+
+      # Old slug cache should be deleted
+      assert_nil Rails.cache.read(old_cache_key), "Old slug cache should be invalidated"
+      # New slug cache should also be deleted (if it existed)
+      assert_nil Rails.cache.read(new_cache_key), "New slug cache should be invalidated"
+    end
+  end
+
+  test "post destroy invalidates homepage and show caches" do
+    with_caching do
+      post = Post.create!(title: "To Destroy", author: @author, status: "published", visibility: "public")
+      slug = post.slug
+      Rails.cache.write(Post::HOMEPAGE_CACHE_KEY, "cached homepage")
+      Rails.cache.write(Post.show_cache_key(slug), "cached show")
+
+      post.destroy
+
+      assert_nil Rails.cache.read(Post::HOMEPAGE_CACHE_KEY), "Homepage cache should be invalidated on destroy"
+      assert_nil Rails.cache.read(Post.show_cache_key(slug)), "Show cache should be invalidated on destroy"
+    end
+  end
+
+  test "view_count_7d change invalidates homepage but not show cache" do
+    with_caching do
+      post = Post.create!(title: "View Count Test", author: @author, status: "published", visibility: "public")
+      Rails.cache.write(Post::HOMEPAGE_CACHE_KEY, "cached homepage")
+      Rails.cache.write(Post.show_cache_key(post.slug), "cached show")
+
+      post.update!(view_count_7d: 100)
+
+      assert_nil Rails.cache.read(Post::HOMEPAGE_CACHE_KEY), "Homepage cache should be invalidated for view_count_7d"
+      assert_equal "cached show", Rails.cache.read(Post.show_cache_key(post.slug)), "Show cache should NOT be invalidated for view_count_7d"
+    end
+  end
+
+  test "analytics-only update invalidates neither homepage nor show cache" do
+    with_caching do
+      post = Post.create!(title: "Analytics Test", author: @author, status: "published", visibility: "public")
+      Rails.cache.write(Post::HOMEPAGE_CACHE_KEY, "cached homepage")
+      Rails.cache.write(Post.show_cache_key(post.slug), "cached show")
+
+      post.update!(view_count: 500, median_time_on_page: 120.5, view_count_synced_at: Time.current)
+
+      assert_equal "cached homepage", Rails.cache.read(Post::HOMEPAGE_CACHE_KEY), "Homepage cache should NOT be invalidated for analytics-only"
+      assert_equal "cached show", Rails.cache.read(Post.show_cache_key(post.slug)), "Show cache should NOT be invalidated for analytics-only"
+    end
+  end
+
+  test "publishing a post invalidates homepage cache" do
+    with_caching do
+      Rails.cache.write(Post::HOMEPAGE_CACHE_KEY, "cached homepage")
+
+      post = Post.create!(title: "New Post", author: @author, status: "draft", visibility: "public")
+      post.update!(status: "published")
+
+      assert_nil Rails.cache.read(Post::HOMEPAGE_CACHE_KEY), "Homepage cache should be invalidated when post is published"
+    end
+  end
+
+  test "pinned position change invalidates homepage cache" do
+    with_caching do
+      post = Post.create!(title: "Pin Test", author: @author, status: "published", visibility: "public")
+      Rails.cache.write(Post::HOMEPAGE_CACHE_KEY, "cached homepage")
+
+      post.pin_to_position!(1)
+
+      assert_nil Rails.cache.read(Post::HOMEPAGE_CACHE_KEY), "Homepage cache should be invalidated on pin change"
+    end
   end
 end

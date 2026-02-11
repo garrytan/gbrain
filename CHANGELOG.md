@@ -4,7 +4,7 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [0.16.5.0] - 2026-02-11
+## [0.16.7.0] - 2026-02-11
 
 ### Added
 - **Encrypted X OAuth token storage** - SocialConnection now stores encrypted access_token and refresh_token using ActiveRecord Encryption. Tokens auto-refresh via `fresh_access_token!` (X tokens expire in 2h, refresh tokens last ~6mo)
@@ -15,6 +15,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 - **Screening email on social reconnect** - Removed `ApplicantScreeningJob` from X and LinkedIn OAuth callbacks. Screening only triggers on application submit, not when connecting/reconnecting social accounts
+
+## [0.16.6.0] - 2026-02-10
+
+### Added
+- **Page caching for homepage and post show pages** - Controller-level HTML caching via `Rails.cache.fetch` + `render_to_string`. Caches rendered HTML for all non-admin users (both anonymous and logged-in members). Admins bypass cache for admin bar and pin flyout controls
+- **Cache invalidation on content changes** - Post create/update/destroy and comment changes automatically invalidate relevant caches. Analytics-only updates (view counts, median time) skip invalidation to avoid unnecessary cache busting
+- **Show page cache with extracted comment section** - Comment section rendered fresh on every request (outside cache) so comment form, auth states, and CSRF tokens are always correct
+- **Deploy-time cache clearing** - `cache:clear_pages` rake task added to `fly.toml` release command to bust caches on deploy
+- **Cache test helpers** - `with_caching` and `count_queries` helpers for cache integration tests
+
+## [0.16.5.0] - 2026-02-10
+
+### Added
+- **Feature flags admin page** - New `/admin/feature_flags` page for toggling site-wide feature flags without deploys
+- **Stripe payment toggle** - `require_payment` flag controls whether approved members see Stripe checkout or a welcome message. Disabled by default — approved members see "Welcome to Garry's List" instead of payment flow
+
+## [0.16.4.2] - 2026-02-10
+
+### Fixed
+- **DB backups uploading to wrong S3 path** - `DbBackupJob` was writing to `db_backups/` instead of `db_backups/prod/`, so backups were invisible to the list/restore commands and never cleaned up by retention policy
 
 ## [0.16.4.1] - 2026-02-10
 

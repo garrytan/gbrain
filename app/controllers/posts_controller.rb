@@ -35,18 +35,6 @@ class PostsController < ApplicationController
     # Find by slug or permaslug (supports old URLs after regeneration)
     @post = Post.find_by_slug_or_permaslug(params[:id])
 
-    # Eager load associations to avoid N+1 queries in view
-    if @post
-      ActiveRecord::Associations::Preloader.new(
-        records: [@post],
-        associations: [
-          { featured_content_media: :content_source },
-          { content_bundle: { content_bundle_items: :content_source } },
-          { associated_bundles: { content_bundle_items: :content_source } }
-        ]
-      ).call
-    end
-
     # 404 if not found or unauthorized
     # published and hidden posts are publicly accessible by URL
     # draft, archived, rejected only accessible by admins
@@ -62,9 +50,36 @@ class PostsController < ApplicationController
       return
     end
 
-    # All posts are now public — no visibility gating
+    if current_user&.admin?
+      # Admin: full fresh render (admin bar + all content)
+      preload_associations
+      @comments = @post.comments.top_level.includes(:user, replies: :user).recent
+      @comment = Comment.new
+    else
+      # Everyone else (anonymous + members): cached post content
+      cache_hit = true
+      @show_cached = Rails.cache.fetch(Post.show_cache_key(@post.slug)) do
+        cache_hit = false
+        preload_associations
+        render_to_string(partial: "posts/show_body")
+      end
+      Rails.logger.info "[CACHE] Post show '#{@post.slug}' #{cache_hit ? 'HIT' : 'MISS'}"
+      # Comments always loaded fresh (outside cache)
+      @comments = @post.comments.top_level.includes(:user, replies: :user).recent
+      @comment = Comment.new if current_user&.verified?
+    end
+  end
 
-    @comments = @post.comments.top_level.includes(:user, replies: :user).recent
-    @comment = Comment.new
+  private
+
+  def preload_associations
+    ActiveRecord::Associations::Preloader.new(
+      records: [@post],
+      associations: [
+        { featured_content_media: :content_source },
+        { content_bundle: { content_bundle_items: :content_source } },
+        { associated_bundles: { content_bundle_items: :content_source } }
+      ]
+    ).call
   end
 end

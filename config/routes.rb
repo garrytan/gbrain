@@ -220,6 +220,7 @@ Rails.application.routes.draw do
         get :export
       end
     end
+    resources :feature_flags, only: [:index, :update]
   end
 
   # Dev-only flash preview

@@ -452,6 +452,15 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_11_053338) do
     t.index ["email"], name: "index_email_subscribers_on_email", unique: true
   end
 
+  create_table "feature_flags", force: :cascade do |t|
+    t.datetime "created_at", null: false
+    t.string "description"
+    t.boolean "enabled", default: false, null: false
+    t.string "key", null: false
+    t.datetime "updated_at", null: false
+    t.index ["key"], name: "index_feature_flags_on_key", unique: true
+  end
+
   create_table "incumbents", force: :cascade do |t|
     t.boolean "appointed", default: false
     t.datetime "created_at", null: false

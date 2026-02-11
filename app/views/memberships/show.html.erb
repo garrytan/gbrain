@@ -279,27 +279,40 @@
     </div>
 
   <% elsif @membership.approved? %>
-    <%# ═══ APPROVED — PAYMENT OPTIONS ═══ %>
-    <div class="mb-8">
-      <div class="flex items-start gap-3 mb-6">
-        <svg class="h-6 w-6 text-bridge flex-shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
-        </svg>
-        <div>
-          <h2 class="font-display text-2xl text-earth-dark">You've Been Approved!</h2>
-          <p class="text-earth mt-1">Welcome to Garry's List. Complete your membership by choosing one of the options below.</p>
+    <% if FeatureFlag.enabled?(:require_payment) %>
+      <%# ═══ APPROVED — PAYMENT OPTIONS ═══ %>
+      <div class="mb-8">
+        <div class="flex items-start gap-3 mb-6">
+          <svg class="h-6 w-6 text-bridge flex-shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+          </svg>
+          <div>
+            <h2 class="font-display text-2xl text-earth-dark">You've Been Approved!</h2>
+            <p class="text-earth mt-1">Welcome to Garry's List. Complete your membership by choosing one of the options below.</p>
+          </div>
         </div>
       </div>
-    </div>
 
-    <div class="max-w-md">
-      <h3 class="font-display text-lg text-earth-dark mb-3">Pay $500/year</h3>
-      <p class="text-sm text-earth mb-4">
-        Support Garry's List directly with an annual membership payment.
-      </p>
-      <%= button_to "Pay $500 Now", checkout_membership_path, method: :post, class: "w-full bg-earth-dark hover:bg-earth text-white px-4 py-3 rounded-md font-medium cursor-pointer transition-colors text-center" %>
-      <p class="text-xs text-hills mt-2 text-center">Secure payment via Stripe. You'll be redirected to complete payment.</p>
-    </div>
+      <div class="max-w-md">
+        <h3 class="font-display text-lg text-earth-dark mb-3">Pay $500/year</h3>
+        <p class="text-sm text-earth mb-4">
+          Support Garry's List directly with an annual membership payment.
+        </p>
+        <%= button_to "Pay $500 Now", checkout_membership_path, method: :post, class: "w-full bg-earth-dark hover:bg-earth text-white px-4 py-3 rounded-md font-medium cursor-pointer transition-colors text-center" %>
+        <p class="text-xs text-hills mt-2 text-center">Secure payment via Stripe. You'll be redirected to complete payment.</p>
+      </div>
+    <% else %>
+      <%# ═══ APPROVED — WELCOME (PAYMENT DISABLED) ═══ %>
+      <div class="text-center py-12">
+        <svg class="h-16 w-16 text-bridge mx-auto mb-4" fill="currentColor" viewBox="0 0 20 20">
+          <path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd"/>
+        </svg>
+        <h2 class="font-display text-3xl text-earth-dark mb-3">Welcome to Garry's List</h2>
+        <p class="text-earth max-w-md mx-auto">
+          We'll be in touch with more fun events and things to do shortly.
+        </p>
+      </div>
+    <% end %>
 
   <% elsif @membership.active? %>
     <%# ═══ ACTIVE MEMBER ═══ %>
