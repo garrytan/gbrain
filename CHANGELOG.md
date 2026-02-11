@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.16.6.0] - 2026-02-10
+
+### Added
+- **Page caching for homepage and post show pages** - Controller-level HTML caching via `Rails.cache.fetch` + `render_to_string`. Caches rendered HTML for all non-admin users (both anonymous and logged-in members). Admins bypass cache for admin bar and pin flyout controls
+- **Cache invalidation on content changes** - Post create/update/destroy and comment changes automatically invalidate relevant caches. Analytics-only updates (view counts, median time) skip invalidation to avoid unnecessary cache busting
+- **Show page cache with extracted comment section** - Comment section rendered fresh on every request (outside cache) so comment form, auth states, and CSRF tokens are always correct
+- **Deploy-time cache clearing** - `cache:clear_pages` rake task added to `fly.toml` release command to bust caches on deploy
+- **Cache test helpers** - `with_caching` and `count_queries` helpers for cache integration tests
+
 ## [0.16.5.0] - 2026-02-10
 
 ### Added

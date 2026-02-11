@@ -48,183 +48,13 @@
 <% end %>
 
 <article class="max-w-5xl mx-auto px-4 sm:px-6 py-8">
-  <% if current_user&.admin? %>
-    <div class="max-w-3xl">
-      <%= render "admin/posts/admin_bar", post: @post %>
-    </div>
-  <% end %>
-
-  <header class="max-w-3xl mb-4">
-    <% if @post.channels.any? %>
-      <div class="flex flex-wrap items-center gap-2 mb-2">
-        <% @post.channels.each_with_index do |channel, i| %>
-          <span class="inline-block text-sm font-semibold text-bridge"><%= channel.display_name %></span>
-          <% if i < @post.channels.length - 1 %>
-            <span class="text-fog-dark">&middot;</span>
-          <% end %>
-        <% end %>
-      </div>
-    <% elsif @post.category.present? %>
-      <span class="inline-block text-sm font-semibold text-bridge mb-2"><%= @post.category %></span>
-    <% end %>
-
-    <%# Members Only badge removed — all content is now public %>
-
-    <h1 class="font-display text-4xl sm:text-5xl text-earth-dark mb-3" style="line-height: 1.05;"><%= smart_quotes(@post.title) %></h1>
-
-    <% if @post.subtitle.present? %>
-      <p class="text-xl text-earth mb-3" style="line-height: 1.3;"><%= smart_quotes(@post.subtitle) %></p>
-    <% end %>
-
-    <div class="flex flex-wrap items-center justify-between gap-4 text-sm">
-      <div class="flex items-center gap-2 text-hills">
-        <span>By <span class="text-earth-dark font-medium"><%= @post.author.name || @post.author.email_address %></span></span>
-        <span class="text-fog-dark">&middot;</span>
-        <% date = @post.display_date || @post.published_at %>
-        <time datetime="<%= date&.iso8601 %>"><%= date&.strftime("%b %d, %Y") %></time>
-        <% if @post.read_time_minutes.present? %>
-          <span class="text-fog-dark">&middot;</span>
-          <span><%= @post.read_time_minutes %> min read</span>
-        <% end %>
-      </div>
-
-      <!-- Share buttons -->
-      <div class="flex items-center gap-2">
-        <button onclick="navigator.clipboard.writeText(window.location.href)" class="inline-flex items-center justify-center w-9 h-9 rounded border border-fog-dark text-earth hover:bg-fog transition-colors" title="Copy link">
-          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"/></svg>
-        </button>
-        <%= link_to "mailto:?subject=#{ERB::Util.url_encode(@post.title)}&body=#{ERB::Util.url_encode(request.original_url)}", class: "inline-flex items-center justify-center w-9 h-9 rounded border border-fog-dark text-earth hover:bg-fog transition-colors", title: "Email" do %>
-          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"/></svg>
-        <% end %>
-        <%= link_to "https://twitter.com/intent/tweet?url=#{ERB::Util.url_encode(request.original_url)}&text=#{ERB::Util.url_encode(@post.title)}", target: "_blank", rel: "noopener", class: "inline-flex items-center justify-center w-9 h-9 rounded border border-fog-dark text-earth hover:bg-fog transition-colors", title: "Share on X" do %>
-          <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>
-        <% end %>
-      </div>
-    </div>
-  </header>
-
-  <% if @post.hero_media.present? && (@post.hero_youtube? || @post.hero_media.public_url.present?) %>
-    <%
-      # Use post's featured_image_source_url if set, otherwise fall back to ContentSource
-      # Skip uploaded images (upload:// URLs) since they don't have real sources
-      featured_source_url = @post.featured_image_source_url.presence
-      if featured_source_url.blank?
-        cs_url = @post.featured_content_media.content_source&.source_url
-        featured_source_url = cs_url unless cs_url&.start_with?("upload://")
-      end
-      featured_source_domain = begin
-        URI.parse(featured_source_url).host&.sub(/^www\./, "") if featured_source_url
-      rescue
-        nil
-      end
-    %>
-    <figure class="flex items-end gap-6 mb-2.5 lg:mb-8">
-      <div class="flex-1 max-w-3xl">
-        <% if @post.hero_youtube? %>
-          <%# YouTube iframe embed %>
-          <div class="relative w-full" style="padding-bottom: 56.25%;">
-            <iframe
-              class="absolute top-0 left-0 w-full h-full rounded-lg"
-              src="https://www.youtube.com/embed/<%= @post.hero_youtube_video_id %>"
-              title="Featured Video"
-              frameborder="0"
-              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-              allowfullscreen
-            ></iframe>
-          </div>
-        <% elsif @post.hero_video? %>
-          <%# Native video embed with aspect-ratio to prevent layout shift %>
-          <%
-            hero_width = @post.hero_media.metadata&.dig("width")
-            hero_height = @post.hero_media.metadata&.dig("height")
-            hero_aspect = (hero_width && hero_height && hero_width > 0 && hero_height > 0) ? "aspect-ratio: #{hero_width} / #{hero_height};" : "aspect-ratio: 16 / 9;"
-            hero_poster = @post.hero_media.thumbnail&.public_url
-          %>
-          <video controls playsinline preload="metadata" class="w-full rounded-lg bg-black" style="<%= hero_aspect %> max-height: 80vh;"<% if hero_poster %> poster="<%= hero_poster %>"<% end %>>
-            <source src="<%= @post.hero_media.public_url %>" type="video/mp4">
-          </video>
-        <% else %>
-          <%# Photo %>
-          <%= image_tag @post.hero_media.public_url, class: "max-w-full h-auto", style: "max-height: 80vh;" %>
-        <% end %>
-      </div>
-      <% if @post.image_caption.present? || featured_source_domain.present? %>
-        <figcaption class="hidden lg:block w-48 pb-5 text-sm">
-          <% if @post.image_caption.present? %>
-            <p class="italic text-gray-600 leading-relaxed"><%= @post.image_caption %></p>
-          <% end %>
-          <% if featured_source_domain.present? %>
-            <p class="text-gray-400 mt-1">Source: <%= link_to featured_source_domain, featured_source_url, target: "_blank", rel: "noopener", class: "hover:underline" %></p>
-          <% end %>
-        </figcaption>
-      <% end %>
-    </figure>
-    <% if @post.image_caption.present? || featured_source_domain.present? %>
-      <div class="lg:hidden text-sm mb-8">
-        <% if @post.image_caption.present? %>
-          <p class="italic text-gray-600 leading-relaxed"><%= @post.image_caption %></p>
-        <% end %>
-        <% if featured_source_domain.present? %>
-          <p class="text-gray-400 mt-1">Source: <%= link_to featured_source_domain, featured_source_url, target: "_blank", rel: "noopener", class: "hover:underline" %></p>
-        <% end %>
-      </div>
-    <% end %>
-  <% end %>
-
-  <% if @post.structured_content.present? && @post.body.present? %>
-    <%# Structured content from generated posts %>
-    <% if @post.tldr.present? %>
-      <div class="max-w-3xl bg-fog border-l-4 border-bridge p-6 mb-8">
-        <p class="font-semibold text-earth-dark mb-1">TL;DR</p>
-        <div class="text-earth text-lg leading-relaxed [&>p]:m-0"><%= markdown(@post.tldr) %></div>
-      </div>
-    <% end %>
-
-    <div class="prose max-w-3xl mb-8">
-      <%= markdown_with_embeds(@post.body, post: @post) %>
-    </div>
-
-    <% if @post.has_call_to_action? %>
-      <div class="max-w-3xl bg-bridge/10 border border-bridge/20 rounded-lg p-6 mb-8">
-        <p class="font-semibold text-bridge mb-2">Take Action</p>
-        <p class="text-earth-dark text-lg mb-3"><%= @post.call_to_action["text"] %></p>
-        <% if @post.call_to_action["deadline"].present? %>
-          <p class="text-hills text-sm mb-3">Deadline: <%= @post.call_to_action["deadline"] %></p>
-        <% end %>
-        <% if @post.call_to_action["url"].present? %>
-          <%= link_to @post.call_to_action["url"], target: "_blank", rel: "noopener", class: "inline-flex items-center gap-2 px-4 py-2 bg-bridge text-white rounded font-medium hover:bg-bridge-dark transition-colors" do %>
-            <%= @post.call_to_action["type"]&.titleize || "Go" %>
-            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/></svg>
-          <% end %>
-        <% end %>
-      </div>
-    <% end %>
-
-    <% if @post.has_related_links? %>
-      <div class="max-w-3xl mb-12">
-        <h3 class="font-display text-lg text-earth-dark mb-4">Related Links</h3>
-        <ul class="space-y-2">
-          <% @post.related_links.each do |link| %>
-            <li class="flex items-start gap-2">
-              <svg class="w-4 h-4 text-hills mt-1 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"/></svg>
-              <div>
-                <%= link_to link["title"] || link["url"], link["url"], target: "_blank", rel: "noopener", class: "text-bridge hover:text-bridge-dark hover:underline" %>
-                <% if link["source"].present? %>
-                  <span class="text-hills text-sm ml-1">(<%= link["source"] %>)</span>
-                <% end %>
-              </div>
-            </li>
-          <% end %>
-        </ul>
-      </div>
-    <% end %>
+  <% if @show_cached %>
+    <%= @show_cached.html_safe %>
   <% else %>
-    <%# ActionText content for manual posts %>
-    <div class="prose max-w-3xl mb-12">
-      <%= @post.content %>
-    </div>
+    <%= render "posts/show_body" %>
   <% end %>
 
+  <%# Comment section — always fresh, outside cache %>
   <section class="max-w-3xl border-t border-fog-dark pt-10" id="comments">
     <h2 class="font-display text-2xl text-earth-dark mb-8">Comments (<%= @post.comments.count %>)</h2>
 
@@ -254,43 +84,41 @@
   </section>
 </article>
 
-<% if needs_twitter_widgets? %>
-  <script async src="https://platform.twitter.com/widgets.js" charset="utf-8"></script>
-  <script>
-    // Detect failed tweet embeds and show fallbacks
-    document.addEventListener('DOMContentLoaded', function() {
-      // Wait for Twitter widgets to attempt to load
-      var checkCount = 0;
-      var maxChecks = 20; // Check for 10 seconds max
+<script async src="https://platform.twitter.com/widgets.js" charset="utf-8"></script>
+<script>
+  // Detect failed tweet embeds and show fallbacks
+  document.addEventListener('DOMContentLoaded', function() {
+    // Wait for Twitter widgets to attempt to load
+    var checkCount = 0;
+    var maxChecks = 20; // Check for 10 seconds max
 
-      function checkTweetEmbeds() {
-        checkCount++;
-        var containers = document.querySelectorAll('.tweet-embed-container');
+    function checkTweetEmbeds() {
+      checkCount++;
+      var containers = document.querySelectorAll('.tweet-embed-container');
 
-        containers.forEach(function(container) {
-          var blockquote = container.querySelector('blockquote.twitter-tweet');
-          var iframe = container.querySelector('iframe.twitter-tweet-rendered, .twitter-tweet iframe');
-          var fallback = container.querySelector('.tweet-fallback');
+      containers.forEach(function(container) {
+        var blockquote = container.querySelector('blockquote.twitter-tweet');
+        var iframe = container.querySelector('iframe.twitter-tweet-rendered, .twitter-tweet iframe');
+        var fallback = container.querySelector('.tweet-fallback');
 
-          // If blockquote still exists but no iframe after several checks, show fallback
-          // (Twitter removes blockquote and replaces with iframe on success)
-          if (blockquote && !iframe && checkCount > 5 && fallback) {
-            blockquote.style.display = 'none';
-            fallback.style.display = 'block';
-            fallback.classList.remove('hidden');
-          }
-        });
-
-        // Keep checking until max or all processed
-        if (checkCount < maxChecks) {
-          setTimeout(checkTweetEmbeds, 500);
+        // If blockquote still exists but no iframe after several checks, show fallback
+        // (Twitter removes blockquote and replaces with iframe on success)
+        if (blockquote && !iframe && checkCount > 5 && fallback) {
+          blockquote.style.display = 'none';
+          fallback.style.display = 'block';
+          fallback.classList.remove('hidden');
         }
-      }
+      });
 
-      // Start checking after a brief delay
-      setTimeout(checkTweetEmbeds, 1000);
-    });
-  </script>
-<% end %>
+      // Keep checking until max or all processed
+      if (checkCount < maxChecks) {
+        setTimeout(checkTweetEmbeds, 500);
+      }
+    }
+
+    // Start checking after a brief delay
+    setTimeout(checkTweetEmbeds, 1000);
+  });
+</script>
 
 <%= render "shared/email_popup" %>

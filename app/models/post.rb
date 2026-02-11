@@ -20,6 +20,30 @@ class Post < ApplicationRecord
   OG_IMAGE_WIDTH = 1200
   OG_IMAGE_HEIGHT = 630
 
+  # ─────────────────────────────────────────────────────────
+  # Page Cache Keys & Invalidation
+  # ─────────────────────────────────────────────────────────
+  #
+  # Anonymous users get cached HTML via Rails.cache.fetch in controllers.
+  # Invalidation triggers (see invalidation map in plan):
+  #
+  #   homepage_body:  status Δ, pinned Δ, view_count_7d Δ, any published post field Δ, destroy, deploy
+  #   post_show/slug: any non-analytics field Δ, comment Δ, destroy, deploy
+  #
+  HOMEPAGE_CACHE_KEY = "homepage_body".freeze
+  SHOW_CACHE_KEY_PREFIX = "post_show".freeze
+
+  # Fields that don't affect rendered page content (excluded from negative-filter invalidation).
+  # NOTE: view_count_7d IS in this list but has an explicit check for homepage (affects "Most Read" sort).
+  ANALYTICS_ONLY_FIELDS = %w[
+    updated_at view_count view_count_7d
+    median_time_on_page median_time_on_page_7d view_count_synced_at
+  ].freeze
+
+  def self.show_cache_key(slug)
+    "#{SHOW_CACHE_KEY_PREFIX}/#{slug}"
+  end
+
   # Class methods for CloudFront URL generation (shared across models)
   def self.cloudfront_host
     @cloudfront_host ||= Rails.application.credentials.dig(:aws, :cloudfront_host)
@@ -83,6 +107,10 @@ class Post < ApplicationRecord
 
   # Invalidate homepage cache when posts are published/unpublished or pinned/unpinned
   after_commit :invalidate_homepage_cache, on: [:create, :update, :destroy], if: :should_invalidate_homepage_cache?
+  # Invalidate post show cache on non-analytics changes
+  after_commit :invalidate_post_show_cache, on: [:update, :destroy], if: :should_invalidate_post_show_cache?
+  # Capture old slug before title change so we can invalidate both old and new cache entries
+  before_update :capture_old_slug_for_cache, if: :will_save_change_to_title?
   # Cache the slug before destruction - use prepend: true to run BEFORE dependent: :destroy
   before_destroy :cache_slug_for_rag_removal, prepend: true
   after_destroy_commit :remove_from_rag
@@ -404,9 +432,7 @@ class Post < ApplicationRecord
     return false if self.class.skip_callbacks_for_import
 
     # Sync if status or content changed (not just analytics fields like view counts)
-    # Skip if only view_count, view_count_7d, median_time_on_page, median_time_on_page_7d, view_count_synced_at changed
-    analytics_only_fields = %w[view_count view_count_7d median_time_on_page median_time_on_page_7d view_count_synced_at]
-    column_changed = (saved_changes.keys - analytics_only_fields - ["updated_at"]).any?
+    column_changed = (saved_changes.keys - ANALYTICS_ONLY_FIELDS).any?
 
     # ActionText content is stored in a separate table, check its saved_changes separately
     action_text_changed = content.saved_changes.include?("body")
@@ -455,22 +481,37 @@ class Post < ApplicationRecord
   def should_invalidate_homepage_cache?
     return false if self.class.skip_callbacks_for_import
     return true if destroyed?
-
-    # Invalidate if status changed (publishing/unpublishing affects homepage)
     return true if saved_change_to_status?
-
-    # Invalidate if pinned state changed
     return true if saved_change_to_pinned_position?
-
-    # Invalidate if view counts changed (for sorting)
-    return true if saved_change_to_view_count_7d?
-
+    return true if saved_change_to_view_count_7d?  # Affects "Most Read" sorting
+    # Any non-analytics change on a published post (title, image, etc.)
+    return true if published? && (saved_changes.keys - ANALYTICS_ONLY_FIELDS).any?
     false
   end
 
+  def should_invalidate_post_show_cache?
+    return true if destroyed?
+    (saved_changes.keys - ANALYTICS_ONLY_FIELDS).any?
+  end
+
   def invalidate_homepage_cache
-    Rails.cache.delete("homepage_fragment")
+    Rails.cache.delete(HOMEPAGE_CACHE_KEY)
   rescue => e
     Rails.logger.error("Post#invalidate_homepage_cache failed: #{e.message}")
+  end
+
+  def invalidate_post_show_cache
+    slug_val = destroyed? ? @cached_slug_for_rag : slug
+    Rails.cache.delete(self.class.show_cache_key(slug_val)) if slug_val.present?
+    # Also delete old slug cache if slug changed
+    if @old_slug_for_cache.present? && @old_slug_for_cache != slug_val
+      Rails.cache.delete(self.class.show_cache_key(@old_slug_for_cache))
+    end
+  rescue => e
+    Rails.logger.error("Post#invalidate_post_show_cache failed: #{e.message}")
+  end
+
+  def capture_old_slug_for_cache
+    @old_slug_for_cache = slug
   end
 end
