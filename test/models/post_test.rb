@@ -823,6 +823,18 @@ class PostTest < ActiveSupport::TestCase
     assert_includes urls, "https://example.com/article"
   end
 
+  test "extract_urls_from_instructions returns empty array for nil user_prompt" do
+    post = Post.create!(
+      title: "Test Post",
+      author: @author,
+      status: "draft",
+      visibility: "public",
+      user_prompt: nil
+    )
+
+    assert_equal [], post.extract_urls_from_instructions
+  end
+
   test "is_internal_url? detects production URLs" do
     post = Post.create!(
       title: "Test Post",

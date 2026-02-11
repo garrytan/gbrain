@@ -35,12 +35,13 @@ export default class extends Controller {
 
   async uploadFiles(files) {
     for (const file of files) {
-      if (!file.type.match(/^image\/(jpeg|png|gif|webp)$/)) {
+      if (!file.type.match(/^(image\/(jpeg|png|gif|webp)|video\/(mp4|quicktime|webm))$/)) {
         alert(`Invalid type: ${file.name}`)
         continue
       }
-      if (file.size > 10 * 1024 * 1024) {
-        alert(`Too large: ${file.name} (max 10MB)`)
+      const maxSize = file.type.startsWith("video/") ? 500 * 1024 * 1024 : 10 * 1024 * 1024
+      if (file.size > maxSize) {
+        alert(`Too large: ${file.name} (max ${file.type.startsWith("video/") ? "500MB" : "10MB"})`)
         continue
       }
       await this.uploadFile(file)
@@ -48,11 +49,26 @@ export default class extends Controller {
   }
 
   async uploadFile(file) {
+    // If no upload URL yet, request auto-save from parent controller
+    if (!this.urlValue) {
+      this.dispatch("needsSave", { detail: { file } })
+      // Wait for URL to be set (auto_save_post_controller updates data attrs)
+      const maxWait = 10000
+      const start = Date.now()
+      while (!this.urlValue && (Date.now() - start) < maxWait) {
+        await new Promise(r => setTimeout(r, 200))
+      }
+      if (!this.urlValue) {
+        alert("Failed to save post before upload. Please try again.")
+        return
+      }
+    }
+
     const card = this.createUploadCard(file)
     this.gridTarget.insertBefore(card, this.gridTarget.firstChild)
 
     const formData = new FormData()
-    formData.append("image", file)
+    formData.append("file", file)
 
     try {
       const xhr = new XMLHttpRequest()
@@ -100,24 +116,37 @@ export default class extends Controller {
     const div = document.createElement("div")
     div.className = "upload-card"
     div.style.cssText = "text-align: center; min-width: 150px;"
+    const isVideo = file.type.startsWith("video/")
 
-    // Preview
-    const reader = new FileReader()
-    reader.onload = e => {
-      const img = div.querySelector(".preview-img")
-      if (img) img.src = e.target.result
-    }
-    reader.readAsDataURL(file)
-
-    div.innerHTML = `
-      <div style="position: relative; display: inline-block;">
-        <img class="preview-img" style="max-width: 200px; max-height: 150px; border-radius: 4px; opacity: 0.7;">
-        <div style="position: absolute; bottom: 4px; left: 4px; right: 4px; height: 6px; background: rgba(0,0,0,0.3); border-radius: 3px;">
-          <div class="progress-bar" style="height: 100%; width: 0%; background: #2E7D32; border-radius: 3px; transition: width 0.2s;"></div>
+    if (isVideo) {
+      const videoUrl = URL.createObjectURL(file)
+      div.innerHTML = `
+        <div style="position: relative; display: inline-block;">
+          <video class="preview-media" src="${videoUrl}" muted autoplay loop playsinline style="max-width: 200px; max-height: 150px; border-radius: 4px; opacity: 0.7;"></video>
+          <div style="position: absolute; bottom: 4px; left: 4px; right: 4px; height: 6px; background: rgba(0,0,0,0.3); border-radius: 3px;">
+            <div class="progress-bar" style="height: 100%; width: 0%; background: #2E7D32; border-radius: 3px; transition: width 0.2s;"></div>
+          </div>
         </div>
-      </div>
-      <div class="progress-text" style="font-size: 11px; color: var(--hills); margin-top: 4px;">0%</div>
-    `
+        <div class="progress-text" style="font-size: 11px; color: var(--hills); margin-top: 4px;">0%</div>
+      `
+    } else {
+      const reader = new FileReader()
+      reader.onload = e => {
+        const img = div.querySelector(".preview-media")
+        if (img) img.src = e.target.result
+      }
+      reader.readAsDataURL(file)
+
+      div.innerHTML = `
+        <div style="position: relative; display: inline-block;">
+          <img class="preview-media" style="max-width: 200px; max-height: 150px; border-radius: 4px; opacity: 0.7;">
+          <div style="position: absolute; bottom: 4px; left: 4px; right: 4px; height: 6px; background: rgba(0,0,0,0.3); border-radius: 3px;">
+            <div class="progress-bar" style="height: 100%; width: 0%; background: #2E7D32; border-radius: 3px; transition: width 0.2s;"></div>
+          </div>
+        </div>
+        <div class="progress-text" style="font-size: 11px; color: var(--hills); margin-top: 4px;">0%</div>
+      `
+    }
     return div
   }
 
@@ -126,15 +155,16 @@ export default class extends Controller {
     const progressBarParent = card.querySelector(".progress-bar")?.parentElement
     if (progressBarParent) progressBarParent.remove()
     card.querySelector(".progress-text").innerHTML = `
-      <span class="status-text" style="color: var(--bridge);">Processing OCR...</span>
+      <span class="status-text" style="color: var(--bridge);">${this.statusLabel(data.processing_status)}</span>
     `
-    card.querySelector(".preview-img").style.opacity = "1"
+    const preview = card.querySelector(".preview-media")
+    if (preview) preview.style.opacity = "1"
   }
 
   async pollStatus(card, mediaId) {
     const statusUrl = this.statusUrlValue.replace("MEDIA_ID", mediaId)
     let attempts = 0
-    const maxAttempts = 60 // 2 min max
+    const maxAttempts = 180 // 6 min max (video processing can be slow)
 
     const poll = async () => {
       attempts++
@@ -172,7 +202,7 @@ export default class extends Controller {
       downloading: "Uploading...",
       downloaded: "Analyzing...",
       processing_ocr: "Running OCR...",
-      processing_transcription: "Processing..."
+      processing_transcription: "Transcribing audio..."
     }
     return labels[status] || "Processing..."
   }
@@ -180,25 +210,28 @@ export default class extends Controller {
   finalizeCard(card, data) {
     const mediaId = card.dataset.mediaId
     const csrfToken = document.querySelector("[name='csrf-token']").content
+    const isVideo = data.media_type === "video"
+    const displayUrl = isVideo ? (data.thumbnail_url || data.url) : data.url
 
-    let ocrHtml = ""
+    let textHtml = ""
     if (data.extracted_text) {
-      ocrHtml = `<div style="font-size: 10px; color: var(--water); max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">OCR: ${data.extracted_text.substring(0, 40)}...</div>`
+      const label = isVideo ? "Transcript" : "OCR"
+      textHtml = `<div style="font-size: 10px; color: var(--water); max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${label}: ${data.extracted_text.substring(0, 40)}...</div>`
     }
 
     card.innerHTML = `
       <form action="/admin/posts/${this.postIdValue}/set_featured_media?media_id=${mediaId}" method="post" style="background: none; border: none; padding: 0; cursor: pointer;">
         <input type="hidden" name="authenticity_token" value="${csrfToken}">
         <button type="submit" style="background: none; border: none; padding: 0; cursor: pointer;">
-          <img src="${data.url}" style="max-width: 200px; max-height: 150px; border-radius: 4px; border: 1px solid var(--fog-dark);">
+          <img src="${displayUrl}" style="max-width: 200px; max-height: 150px; border-radius: 4px; border: 1px solid var(--fog-dark);">
         </button>
       </form>
       <div style="font-size: 11px; color: var(--hills); margin-top: 4px;">
         ID:${mediaId}
-        ${data.width && data.height ? ` &middot; ${data.width}x${data.height}` : ""}
+        ${isVideo ? " &middot; Video" : (data.width && data.height ? ` &middot; ${data.width}x${data.height}` : "")}
         <span style="color: var(--bridge);">Uploaded</span>
       </div>
-      ${ocrHtml}
+      ${textHtml}
     `
   }
 }

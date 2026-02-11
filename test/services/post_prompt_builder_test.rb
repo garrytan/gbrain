@@ -48,6 +48,46 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
     assert_includes prompt, "create_post tool"
   end
 
+  # ─────────────────────────────────────────────────────────
+  # Associated bundle context tests
+  # ─────────────────────────────────────────────────────────
+
+  test "includes associated bundle content in prompt" do
+    # Create an associated bundle with real content
+    assoc_tweet = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/#{SecureRandom.hex(8)}",
+      source_type: :tweet,
+      raw_content: "UNIQUE_ASSOCIATED_BUNDLE_CONTENT_12345",
+      metadata: { "author_username" => "garrytan" }
+    )
+    assoc_bundle = ContentBundle.create!(
+      root_content_source: assoc_tweet,
+      bundle_type: :single,
+      feed_eligible: true
+    )
+    assoc_bundle.content_bundle_items.create!(
+      content_source: assoc_tweet,
+      role: :root,
+      position: 0
+    )
+
+    builder = PostPromptBuilder.new(@bundle, associated_bundles: [ assoc_bundle ])
+    prompt = builder.build
+
+    assert_includes prompt, "Associated Context"
+    assert_includes prompt, "UNIQUE_ASSOCIATED_BUNDLE_CONTENT_12345"
+  end
+
+  test "prompt works without associated bundles" do
+    builder = PostPromptBuilder.new(@bundle, associated_bundles: [])
+    prompt = builder.build
+
+    refute_includes prompt, "Associated Context"
+    # Prompt should still work normally
+    assert_includes prompt, "Source Content"
+    assert_includes prompt, "Instructions"
+  end
+
   # format_linked_articles tests
   test "format_linked_articles returns empty JSON array when no articles" do
     result = @builder.format_linked_articles
@@ -311,7 +351,7 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
     )
 
     # Mark article as excluded for budget
-    @builder.instance_variable_set(:@excluded_raw_content_ids, Set.new([article.id]))
+    @builder.instance_variable_set(:@excluded_raw_content_ids, Set.new([ article.id ]))
 
     result = @builder.send(:format_linked_articles_json)
     parsed = JSON.parse(result)
@@ -336,7 +376,7 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
     )
 
     # Mark article as excluded for budget
-    @builder.instance_variable_set(:@excluded_raw_content_ids, Set.new([article.id]))
+    @builder.instance_variable_set(:@excluded_raw_content_ids, Set.new([ article.id ]))
 
     result = @builder.send(:format_linked_articles_json)
     parsed = JSON.parse(result)

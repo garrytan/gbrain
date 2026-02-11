@@ -4,6 +4,28 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.17.1.0] - 2026-02-11
+
+### Added
+- **Video upload support** - Admin post pages (new + edit) now accept video files (MP4, MOV, WebM) up to 500MB alongside images. Videos show inline preview during upload, get re-encoded (H.264/CRF 28) for compression, thumbnailed via VideoFrameExtractor, and transcribed via VideoTranscriber (Groq Whisper)
+- **Video re-encoding** - `ProcessUploadedMediaJob` compresses uploaded videos with ffmpeg (H.264, CRF 28, AAC 128k, faststart). Only replaces original if >10% size reduction. Tracks `original_size_bytes`, `compressed_size_bytes`, `compression_ratio` in metadata
+- **Video-aware media status** - `media_status` endpoint returns `thumbnail_url` and `media_type` so frontend can show thumbnails for videos and "Transcript:" labels instead of "OCR:"
+
+### Changed
+- **Renamed `upload_image` → `upload_media`** across routes, controller, views, JS, and tests. FormData key changed from `"image"` to `"file"`
+- **Polling timeout** bumped from 2 min (60 attempts) to 6 min (180 attempts) to accommodate video processing
+
+## [0.17.0.0] - 2026-02-10
+
+### Added
+- **Admin post creator** - Rebuilt `/admin/posts/new` with two modes: "Write manually" (markdown body with embed notation, TLDR, image/video uploads, channels sidebar, display date) and "Generate from content" (paste URLs + instructions, auto-crawls and generates a draft via PostReingestJob). Both paths create drafts for the existing approve-to-publish flow
+- **PostFromUrlsService** - Creates scaffold (ContentSource + ContentBundle + Post) and enqueues PostReingestJob for URL-based generation
+- **Auto-save on upload** - `auto_save_post_controller.js` auto-creates draft post via AJAX on first media upload so files can attach before form submission. localStorage backup (debounced 2s) + beforeunload protection
+- **Mode switcher** - `mode_switch_controller.js` toggles Write vs Generate panes via radio buttons
+
+### Fixed
+- **PostPromptBuilder associated bundles** - Phase 2 write prompt now includes content from associated bundles under "Associated Context" header. Fixes generated posts missing context from linked tweet threads
+
 ## [0.16.8.1] - 2026-02-11
 
 ### Changed

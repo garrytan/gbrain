@@ -60,7 +60,7 @@
           <% all_media = @post.content_bundle.present? ? ContentBundleFormatter.new(@post.content_bundle).all_bundle_media : [] %>
           <div class="admin-card"
                data-controller="image-upload"
-               data-image-upload-url-value="<%= upload_image_admin_post_path(@post) %>"
+               data-image-upload-url-value="<%= upload_media_admin_post_path(@post) %>"
                data-image-upload-status-url-value="<%= media_status_admin_post_path(@post, media_id: "MEDIA_ID") %>"
                data-image-upload-post-id-value="<%= @post.id %>">
 
@@ -70,14 +70,14 @@
                 <label class="admin-btn admin-btn--secondary text-xs cursor-pointer">
                   <svg class="w-3 h-3 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
                   Upload
-                  <input type="file" accept="image/jpeg,image/png,image/gif,image/webp" multiple class="hidden" data-image-upload-target="input" data-action="change->image-upload#selectFiles">
+                  <input type="file" accept="image/jpeg,image/png,image/gif,image/webp,video/mp4,video/quicktime,video/webm" multiple class="hidden" data-image-upload-target="input" data-action="change->image-upload#selectFiles">
                 </label>
               </div>
 
               <div data-image-upload-target="dropzone"
                    class="border-2 border-dashed border-fog-dark rounded p-3 mb-3 text-center cursor-pointer hover:border-bridge transition-colors"
                    data-action="click->image-upload#clickDropzone">
-                <div class="text-xs admin-text-muted">Drop images here or click Upload</div>
+                <div class="text-xs admin-text-muted">Drop images or videos here or click Upload</div>
               </div>
 
               <style>

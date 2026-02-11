@@ -135,7 +135,7 @@ Rails.application.routes.draw do
         # Revision instructions
         patch :save_revision
         # Image upload
-        post :upload_image
+        post :upload_media
         get "media_status/:media_id", action: :media_status, as: :media_status
       end
       collection do
@@ -146,6 +146,7 @@ Rails.application.routes.draw do
         get :generating_failed
         post :sync_garry
         post :reingest_all_failed
+        post :generate_from_urls
       end
     end
     resources :memberships, only: %i[index show] do

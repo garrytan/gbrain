@@ -564,7 +564,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
   test "regenerate enqueues job and returns turbo stream" do
     post_with_bundle = create_post_with_bundle("Regen Turbo", generation_status: "generated")
 
-    assert_enqueued_with(job: PostRegenerationJob, args: [post_with_bundle.id]) do
+    assert_enqueued_with(job: PostRegenerationJob, args: [ post_with_bundle.id ]) do
       post regenerate_admin_post_path(post_with_bundle), as: :turbo_stream
     end
 
@@ -606,7 +606,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
   test "reingest enqueues job and returns turbo stream" do
     post_with_bundle = create_post_with_bundle("Reingest Turbo", generation_status: "generated")
 
-    assert_enqueued_with(job: PostReingestJob, args: [post_with_bundle.id]) do
+    assert_enqueued_with(job: PostReingestJob, args: [ post_with_bundle.id ]) do
       post reingest_admin_post_path(post_with_bundle), as: :turbo_stream
     end
 
@@ -738,7 +738,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
   test "sync_garry enqueues XIngestionJob for garry account" do
     garry = x_accounts(:garrytan)
 
-    assert_enqueued_with(job: XIngestionJob, args: [garry.id]) do
+    assert_enqueued_with(job: XIngestionJob, args: [ garry.id ]) do
       post sync_garry_admin_posts_path
     end
 
@@ -769,7 +769,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
   test "sync_garry returns turbo_stream response" do
     garry = x_accounts(:garrytan)
 
-    assert_enqueued_with(job: XIngestionJob, args: [garry.id]) do
+    assert_enqueued_with(job: XIngestionJob, args: [ garry.id ]) do
       post sync_garry_admin_posts_path, as: :turbo_stream
     end
 
@@ -871,7 +871,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     public_safety = channels(:public_safety)
 
     patch admin_post_path(@new_post), params: {
-      post: { title: @new_post.title, channel_ids: [housing.id, public_safety.id] }
+      post: { title: @new_post.title, channel_ids: [ housing.id, public_safety.id ] }
     }
 
     assert_redirected_to post_path(@new_post)
@@ -885,7 +885,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     @new_post.channels << housing
 
     patch admin_post_path(@new_post), params: {
-      post: { title: @new_post.title, channel_ids: [""] }
+      post: { title: @new_post.title, channel_ids: [ "" ] }
     }
 
     assert_redirected_to post_path(@new_post)
@@ -954,23 +954,23 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
   end
 
   # ─────────────────────────────────────────────────────────
-  # Image Upload tests
+  # Media Upload tests
   # ─────────────────────────────────────────────────────────
 
-  test "upload_image requires authentication" do
+  test "upload_media requires authentication" do
     delete session_path  # Sign out
 
-    post upload_image_admin_post_path(@new_post),
-      params: { image: fixture_file_upload("test_image.jpg", "image/jpeg") },
+    post upload_media_admin_post_path(@new_post),
+      params: { file: fixture_file_upload("test_image.jpg", "image/jpeg") },
       headers: { "Accept" => "application/json" }
 
     assert_response :redirect
   end
 
-  test "upload_image creates content_source and content_media" do
+  test "upload_media creates content_source and content_media" do
     # Note: don't use as: :json with file uploads - multipart form data is needed
-    post upload_image_admin_post_path(@new_post),
-      params: { image: fixture_file_upload("test_image.jpg", "image/jpeg") },
+    post upload_media_admin_post_path(@new_post),
+      params: { file: fixture_file_upload("test_image.jpg", "image/jpeg") },
       headers: { "Accept" => "application/json" }
 
     assert_response :success
@@ -983,12 +983,12 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_equal "uploaded_image", media.content_source.source_type
   end
 
-  test "upload_image creates bundle for manual post without bundle" do
+  test "upload_media creates bundle for manual post without bundle" do
     assert_nil @new_post.content_bundle
 
     assert_difference "ContentBundle.count", 1 do
-      post upload_image_admin_post_path(@new_post),
-        params: { image: fixture_file_upload("test_image.jpg", "image/jpeg") },
+      post upload_media_admin_post_path(@new_post),
+        params: { file: fixture_file_upload("test_image.jpg", "image/jpeg") },
         headers: { "Accept" => "application/json" }
     end
 
@@ -997,14 +997,14 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_not_nil @new_post.content_bundle
   end
 
-  test "upload_image adds to existing bundle" do
+  test "upload_media adds to existing bundle" do
     post_with_bundle = create_post_with_bundle("Upload Test Post")
     bundle = post_with_bundle.content_bundle
     original_item_count = bundle.content_bundle_items.count
 
     assert_difference "bundle.content_bundle_items.count", 1 do
-      post upload_image_admin_post_path(post_with_bundle),
-        params: { image: fixture_file_upload("test_image.jpg", "image/jpeg") },
+      post upload_media_admin_post_path(post_with_bundle),
+        params: { file: fixture_file_upload("test_image.jpg", "image/jpeg") },
         headers: { "Accept" => "application/json" }
     end
 
@@ -1014,17 +1014,17 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_equal "uploaded_image", item.content_source.source_type
   end
 
-  test "upload_image rejects missing file" do
-    post upload_image_admin_post_path(@new_post), headers: { "Accept" => "application/json" }
+  test "upload_media rejects missing file" do
+    post upload_media_admin_post_path(@new_post), headers: { "Accept" => "application/json" }
 
     assert_response :unprocessable_entity
-    assert_includes JSON.parse(response.body)["error"], "No image provided"
+    assert_includes JSON.parse(response.body)["error"], "No file provided"
   end
 
-  test "upload_image enqueues ProcessUploadedMediaJob" do
+  test "upload_media enqueues ProcessUploadedMediaJob" do
     assert_enqueued_with(job: ProcessUploadedMediaJob) do
-      post upload_image_admin_post_path(@new_post),
-        params: { image: fixture_file_upload("test_image.jpg", "image/jpeg") },
+      post upload_media_admin_post_path(@new_post),
+        params: { file: fixture_file_upload("test_image.jpg", "image/jpeg") },
         headers: { "Accept" => "application/json" }
     end
 
@@ -1085,12 +1085,12 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_includes json["extracted_text"], "Sample OCR text"
   end
 
-  test "non-admin cannot upload_image" do
+  test "non-admin cannot upload_media" do
     sign_out_and_sign_in_as(users(:verified_user))
 
-    assert_no_difference ["ContentSource.count", "ContentMedia.count"] do
-      post upload_image_admin_post_path(@new_post),
-        params: { image: fixture_file_upload("test_image.jpg", "image/jpeg") },
+    assert_no_difference [ "ContentSource.count", "ContentMedia.count" ] do
+      post upload_media_admin_post_path(@new_post),
+        params: { file: fixture_file_upload("test_image.jpg", "image/jpeg") },
         headers: { "Accept" => "application/json" }
     end
 
@@ -1206,6 +1206,208 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     # Verify the FK was NOT set
     @new_post.reload
     assert_nil @new_post.featured_content_media_id
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Video Upload tests
+  # ─────────────────────────────────────────────────────────
+
+  test "upload_media accepts video/mp4" do
+    assert_difference "ContentMedia.count", 1 do
+      post upload_media_admin_post_path(@new_post),
+        params: { file: fixture_file_upload("test_image.jpg", "video/mp4") },
+        headers: { "Accept" => "application/json" }
+    end
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert json["id"].present?
+
+    media = ContentMedia.find(json["id"])
+    assert_equal "video", media.media_type
+  end
+
+  test "upload_media accepts video/quicktime" do
+    assert_difference "ContentMedia.count", 1 do
+      post upload_media_admin_post_path(@new_post),
+        params: { file: fixture_file_upload("test_image.jpg", "video/quicktime") },
+        headers: { "Accept" => "application/json" }
+    end
+
+    assert_response :success
+    media = ContentMedia.find(JSON.parse(response.body)["id"])
+    assert_equal "video", media.media_type
+  end
+
+  test "upload_media rejects unsupported video type" do
+    assert_no_difference "ContentMedia.count" do
+      post upload_media_admin_post_path(@new_post),
+        params: { file: fixture_file_upload("test_image.jpg", "video/x-flv") },
+        headers: { "Accept" => "application/json" }
+    end
+
+    assert_response :unprocessable_entity
+  end
+
+  test "media_status returns thumbnail_url and media_type for video" do
+    source = ContentSource.create!(
+      source_type: :uploaded_image,
+      source_url: "upload://#{SecureRandom.uuid}",
+      crawl_status: :crawl_complete
+    )
+
+    # Create thumbnail
+    thumbnail = source.content_media.create!(
+      media_type: :photo,
+      processing_status: :complete
+    )
+    thumbnail.file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.jpg")),
+      filename: "thumb.jpg",
+      content_type: "image/jpeg"
+    )
+
+    # Create video with thumbnail
+    video_media = source.content_media.create!(
+      media_type: :video,
+      processing_status: :complete,
+      thumbnail: thumbnail
+    )
+    video_media.file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.jpg")),
+      filename: "video.mp4",
+      content_type: "video/mp4"
+    )
+
+    get media_status_admin_post_path(@new_post, media_id: video_media.id), as: :json
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert_equal "video", json["media_type"]
+    assert json["thumbnail_url"].present?, "Should include thumbnail_url for video"
+    assert json["url"].present?, "Should include url for video"
+  end
+
+  test "set_featured_media allows video with thumbnail" do
+    source = ContentSource.create!(
+      source_type: :uploaded_image,
+      source_url: "upload://#{SecureRandom.uuid}",
+      crawl_status: :crawl_complete
+    )
+
+    # Create thumbnail
+    thumbnail = source.content_media.create!(
+      media_type: :photo,
+      processing_status: :complete
+    )
+    thumbnail.file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.jpg")),
+      filename: "thumb.jpg",
+      content_type: "image/jpeg"
+    )
+
+    # Create video with thumbnail (displayable_as_image? returns true)
+    video_media = source.content_media.create!(
+      media_type: :video,
+      processing_status: :complete,
+      thumbnail: thumbnail
+    )
+
+    post set_featured_media_admin_post_path(@new_post, media_id: video_media.id)
+    assert_redirected_to edit_admin_post_path(@new_post)
+
+    @new_post.reload
+    assert_equal video_media.id, @new_post.featured_content_media_id
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # generate_from_urls tests
+  # ─────────────────────────────────────────────────────────
+
+  test "generate_from_urls creates post and redirects to edit" do
+    prompt = "Write about housing https://example.com/article"
+    PostReingestJob.stubs(:perform_later)
+
+    assert_difference "Post.count", 1 do
+      post generate_from_urls_admin_posts_path, params: { prompt: prompt }
+    end
+
+    created_post = Post.order(created_at: :desc).first
+    assert_redirected_to edit_admin_post_path(created_post)
+    assert_equal "draft", created_post.status
+    assert_equal "generating", created_post.generation_status
+    assert_equal prompt, created_post.user_prompt
+    assert_equal @admin, created_post.author
+  end
+
+  test "generate_from_urls with no urls shows error" do
+    assert_no_difference "Post.count" do
+      post generate_from_urls_admin_posts_path, params: { prompt: "Just write about housing" }
+    end
+
+    assert_redirected_to new_admin_post_path
+    assert_match /at least one URL/i, flash[:alert]
+  end
+
+  test "generate_from_urls with empty prompt shows error" do
+    assert_no_difference "Post.count" do
+      post generate_from_urls_admin_posts_path, params: { prompt: "" }
+    end
+
+    assert_redirected_to new_admin_post_path
+    assert_match /at least one URL/i, flash[:alert]
+  end
+
+  test "generate_from_urls requires admin" do
+    sign_out_and_sign_in_as(users(:verified_user))
+    PostReingestJob.stubs(:perform_later)
+
+    assert_no_difference "Post.count" do
+      post generate_from_urls_admin_posts_path, params: { prompt: "https://example.com/article" }
+    end
+
+    assert_response :redirect
+  end
+
+  test "generate_from_urls enqueues PostReingestJob" do
+    prompt = "Write about https://example.com/article"
+
+    assert_enqueued_with(job: PostReingestJob) do
+      post generate_from_urls_admin_posts_path, params: { prompt: prompt }
+    end
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # JSON create (auto-save) tests
+  # ─────────────────────────────────────────────────────────
+
+  test "create json returns post data for auto-save" do
+    post admin_posts_path, params: {
+      post: { title: "Untitled Draft", visibility: "public", status: "draft" }
+    }, as: :json
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert json["id"].present?
+    assert json["edit_url"].present?
+    assert json["upload_url"].present?
+    assert json["status_url"].present?
+  end
+
+  test "create json with errors returns 422" do
+    # Title is not required by model, so force an error by stubbing
+    Post.any_instance.stubs(:save).returns(false)
+    Post.any_instance.stubs(:errors).returns(
+      ActiveModel::Errors.new(Post.new).tap { |e| e.add(:base, "test error") }
+    )
+
+    post admin_posts_path, params: {
+      post: { title: "" }
+    }, as: :json
+
+    assert_response :unprocessable_entity
+    json = JSON.parse(response.body)
+    assert json["errors"].present?
   end
 
   private
