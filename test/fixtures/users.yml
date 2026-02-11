@@ -13,6 +13,7 @@ regular_user:
   password_digest: <%= password_digest %>
   name: Regular User
   admin: false
+  accepted_tos_at: <%= Time.current %>
 
 verified_user:
   email_address: verified@example.com
@@ -23,18 +24,21 @@ verified_user:
   address_1: "123 Main St"
   city: "San Francisco"
   state: "California"
+  accepted_tos_at: <%= Time.current %>
 
 admin_user:
   email_address: admin@example.com
   password_digest: <%= password_digest %>
   name: Admin User
   admin: true
+  accepted_tos_at: <%= Time.current %>
 
 garry_tan:
   email_address: garry@garryslist.org
   password_digest: <%= password_digest %>
   name: Garry Tan
   admin: true
+  accepted_tos_at: <%= Time.current %>
 
 passwordless_user:
   email_address: passwordless@example.com

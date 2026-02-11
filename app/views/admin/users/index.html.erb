@@ -17,6 +17,7 @@
         <tr>
           <th>User</th>
           <th>Status</th>
+          <th>Email</th>
           <th>Joined</th>
           <th style="text-align: right;">Actions</th>
         </tr>
@@ -50,6 +51,13 @@
               <% end %>
               <% if user.admin? %>
                 <span class="badge badge-purple ml-1">Admin</span>
+              <% end %>
+            </td>
+            <td>
+              <% if user.email_verified_at %>
+                <span class="badge badge-success">Verified</span>
+              <% else %>
+                <span class="badge badge-neutral">Unverified</span>
               <% end %>
             </td>
             <td class="text-muted"><%= user.created_at.strftime("%d %b %Y") %></td>
@@ -100,6 +108,11 @@
         </div>
         <div class="mt-1 flex items-center justify-between">
           <span class="text-xs text-muted">Joined <%= user.created_at.strftime("%d %b %Y") %></span>
+          <% if user.email_verified_at %>
+            <span class="badge badge-success">Verified</span>
+          <% else %>
+            <span class="badge badge-neutral">Unverified</span>
+          <% end %>
         </div>
       </div>
     <% end %>

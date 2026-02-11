@@ -7,7 +7,7 @@ const ESSAY_MIN_CHARS = 80
 export default class extends Controller {
   static targets = [
     "step", "progress", "prevButton", "nextButton", "submitButton",
-    "locationInput", "fullName",
+    "locationInput", "fullName", "tosCheckbox",
     // Civic issues targets
     "civicIssuesText", "civicIssuesCount",
     // Essay targets
@@ -130,6 +130,10 @@ export default class extends Controller {
     this.element.querySelectorAll("[name='membership[civic_issues_list][]']:checked").forEach(cb => {
       formData.append("membership[civic_issues_list][]", cb.value)
     })
+
+    // TOS acceptance
+    const tosCheckbox = this.element.querySelector("[name='accept_tos']")
+    if (tosCheckbox?.checked) formData.append("accept_tos", "1")
 
     // Essay fields
     for (const field of ["grew_up", "civic_anger_story", "most_broken", "influential_leader"]) {
@@ -759,13 +763,26 @@ export default class extends Controller {
     let valid = true
 
     requiredFields.forEach(field => {
-      if (!field.value.trim()) {
+      if (field.type === "checkbox") {
+        if (!field.checked) {
+          field.classList.add("border-red-400")
+          valid = false
+        } else {
+          field.classList.remove("border-red-400")
+        }
+      } else if (!field.value.trim()) {
         field.classList.add("border-red-400")
         valid = false
       } else {
         field.classList.remove("border-red-400")
       }
     })
+
+    // TOS checkbox (not [required] but must be checked if present)
+    if (this.hasTosCheckboxTarget && !this.tosCheckboxTarget.checked) {
+      this.showContinueTooltip("Please accept the Terms of Service to continue.")
+      valid = false
+    }
 
     // Civic issues step: require at least one checkbox
     if (this.isEvaluatableStep(this.currentValue) && !this.isEssayStep(this.currentValue)) {

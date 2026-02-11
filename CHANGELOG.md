@@ -4,6 +4,20 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.18.0.0] - 2026-02-11
+
+### Added
+- **Article CTA → membership funnel** - Article footer popup changed from "Get Updates" (EmailSubscriber) to "Join Garry's List" (membership application). New `POST /article-join` endpoint creates user + draft membership, sends magic link, and lands on `/membership?src=article` with benefit bullets
+- **External referrer tracking** - `capture_external_referrer` before_action stores the referring domain (Twitter, Google, etc.) in session on first visit. Stored alongside article URL in `membership.referral_source` as JSON
+- **Email verification tracking** - New `email_verified_at` column on users, set automatically when magic link is clicked or Google OAuth completes. Displayed on admin user detail and user index pages
+- **TOS acceptance on `/membership`** - Users entering via article flow (no prior TOS) see checkbox on Step 0. Accepted TOS persists immediately on draft save, not just on final submission
+- **TOS required on `/apply`** - Checkbox with HTML `required` attribute + server-side validation
+- **Admin user enhancements** - Email verified/unverified badge on users index, accepted TOS date and referral source (article + external) on user detail page
+
+### Changed
+- **Logout redirect** - Now redirects back to the page you were on (or homepage if no referrer) instead of always going to login page
+- **Membership benefits partial** - Extracted benefit bullets into `shared/_membership_benefits` partial, shared between `/apply` and `/membership?src=article`
+
 ## [0.17.1.0] - 2026-02-11
 
 ### Added

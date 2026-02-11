@@ -55,6 +55,53 @@ class OauthControllerTest < ActionDispatch::IntegrationTest
     assert_redirected_to root_url
   end
 
+  test "google callback sets email_verified_at for new user" do
+    mock_token = mock("token")
+    mock_token.stubs(:token).returns("fake-access-token")
+
+    mock_auth_code = mock("auth_code")
+    mock_auth_code.stubs(:get_token).returns(mock_token)
+
+    mock_client = mock("client")
+    mock_client.stubs(:auth_code).returns(mock_auth_code)
+
+    OAuth2::Client.stubs(:new).returns(mock_client)
+
+    google_user_info = { "id" => "google789", "email" => "verified@google.com", "name" => "Verified User" }
+    stub_response = stub(body: google_user_info.to_json)
+    Net::HTTP.stubs(:get_response).returns(stub_response)
+
+    get oauth_google_callback_path, params: { code: "fake-auth-code" }
+
+    user = User.find_by(email_address: "verified@google.com")
+    assert_not_nil user.email_verified_at
+  end
+
+  test "google callback does not overwrite existing email_verified_at" do
+    user = users(:regular_user)
+    original_time = 3.days.ago
+    user.update!(email_verified_at: original_time)
+
+    mock_token = mock("token")
+    mock_token.stubs(:token).returns("fake-access-token")
+
+    mock_auth_code = mock("auth_code")
+    mock_auth_code.stubs(:get_token).returns(mock_token)
+
+    mock_client = mock("client")
+    mock_client.stubs(:auth_code).returns(mock_auth_code)
+
+    OAuth2::Client.stubs(:new).returns(mock_client)
+
+    google_user_info = { "id" => "google456", "email" => user.email_address, "name" => user.name }
+    stub_response = stub(body: google_user_info.to_json)
+    Net::HTTP.stubs(:get_response).returns(stub_response)
+
+    get oauth_google_callback_path, params: { code: "fake-auth-code" }
+
+    assert_in_delta original_time, user.reload.email_verified_at, 1.second
+  end
+
   test "google callback handles error param" do
     get oauth_google_callback_path, params: { error: "access_denied" }
 

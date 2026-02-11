@@ -29,6 +29,7 @@ class OauthController < ApplicationController
       name: user_info["name"]
     )
 
+    user.update!(email_verified_at: Time.current) if user.email_verified_at.blank?
     start_new_session_for user
 
     # New users (no membership) go to apply flow; returning users go to their stored URL

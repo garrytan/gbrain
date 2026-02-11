@@ -74,12 +74,41 @@
                   <span class="row-value"><%= @user.provider&.titleize || "Email" %></span>
                 </div>
                 <div class="row">
+                  <span class="row-label">Email Verified</span>
+                  <span class="row-value">
+                    <% if @user.email_verified_at %>
+                      <span class="badge badge-success"><%= @user.email_verified_at.strftime("%d %b %Y") %></span>
+                    <% else %>
+                      <span class="badge badge-neutral">Not Verified</span>
+                    <% end %>
+                  </span>
+                </div>
+                <div class="row">
+                  <span class="row-label">Accepted TOS</span>
+                  <span class="row-value">
+                    <% if @user.accepted_tos_at %>
+                      <span class="badge badge-success"><%= @user.accepted_tos_at.strftime("%d %b %Y") %></span>
+                    <% else %>
+                      <span class="badge badge-neutral">Not Accepted</span>
+                    <% end %>
+                  </span>
+                </div>
+                <div class="row">
                   <span class="row-label">Joined</span>
                   <span class="row-value"><%= @user.created_at.strftime("%d %b %Y") %></span>
                 </div>
                 <div class="row">
                   <span class="row-label">ID</span>
                   <span class="row-value text-light font-mono text-xs"><%= @user.id %></span>
+                </div>
+                <% referral = begin; JSON.parse(@user.membership&.referral_source.to_s); rescue; {}; end %>
+                <div class="row">
+                  <span class="row-label">Referral (Article)</span>
+                  <span class="row-value text-xs" style="word-break: break-all;"><%= referral["article"] || "Unknown" %></span>
+                </div>
+                <div class="row">
+                  <span class="row-label">Referral (External)</span>
+                  <span class="row-value text-xs" style="word-break: break-all;"><%= referral["external"] || "Unknown" %></span>
                 </div>
               </div>
             </div>
