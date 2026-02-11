@@ -3,8 +3,8 @@ namespace :cache do
   task clear_pages: :environment do
     Rails.cache.delete(Post::HOMEPAGE_CACHE_KEY)
     count = 0
-    Post.published.select(:id, :slug).find_each do |post|
-      Rails.cache.delete(Post.show_cache_key(post.slug))
+    Permaslug.where(primary: true).joins(:post).where(posts: { status: "published" }).find_each do |ps|
+      Rails.cache.delete(Post.show_cache_key(ps.slug))
       count += 1
     end
     puts "Cleared homepage cache + #{count} post show caches"
