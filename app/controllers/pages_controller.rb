@@ -173,16 +173,16 @@ class PagesController < ApplicationController
 
     target = [ left_h, center_h ].max
 
-    # Right column heights (220px wide — text wraps more than left column):
-    #   Lead card: image(147) + headline(48) + TLDR(60) + spacing(24) ≈ 280px
-    #   Compact card: h-16(64) + mb-4(16) = 80px
-    #   Headline bullet: 2-3 lines on narrow col + space-y-3(12) ≈ 44px
-    height = 24 + 280  # header + lead card
+    # Right column heights (220px wide — text wraps heavily on narrow col):
+    #   Lead card: image(147) + headline(60) + TLDR(80) + spacing(24) ≈ 310px
+    #   Compact card: h-16(64) + mb-4(16) + headline wrap ≈ 105px
+    #   Headline bullet: 3-4 lines on narrow col + space-y-3(12) ≈ 50px
+    height = 24 + 310  # header + lead card
     count = 1
 
     @latest_posts.drop(1).each_with_index do |_post, i|
       pos_in_group = i % 6
-      item_h = pos_in_group == 0 ? 96 : 44  # compact card vs headline bullet
+      item_h = pos_in_group == 0 ? 105 : 50  # compact card vs headline bullet
       break if height + item_h > target
       height += item_h
       count += 1
