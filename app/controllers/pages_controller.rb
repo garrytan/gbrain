@@ -53,7 +53,8 @@ class PagesController < ApplicationController
   def state_privacy
   end
 
-  def manifesto
+  def about_us
+    @team_members = TeamMember.ordered
   end
 
   def capture_email

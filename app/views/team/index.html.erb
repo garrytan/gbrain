@@ -1,26 +1,29 @@
-<div class="max-w-4xl mx-auto">
-  <h1 class="text-3xl font-bold text-gray-900 mb-8 text-center">Our Team</h1>
+<div class="max-w-2xl mx-auto py-8">
+  <h1 class="text-3xl font-bold text-[var(--color-earth-dark)] mb-2">Team</h1>
+  <p class="text-[var(--color-earth-light)] mb-10">The people behind Garry's List.</p>
+
+  <hr class="mb-10 border-[var(--color-fog-dark)] opacity-50">
 
   <% if @team_members.empty? %>
-    <div class="text-center py-12 bg-white rounded-lg shadow-sm border border-gray-200">
-      <p class="text-gray-500">Team information coming soon.</p>
-    </div>
+    <p class="text-[var(--color-earth-light)] py-12">Team information coming soon.</p>
   <% else %>
-    <div class="grid gap-8 md:grid-cols-2 lg:grid-cols-3">
+    <div class="space-y-10">
       <% @team_members.each do |member| %>
-        <div class="bg-white rounded-lg shadow-sm border border-gray-200 overflow-hidden text-center p-6">
+        <div class="flex items-start gap-6">
           <% if member.photo.attached? %>
-            <%= image_tag member.photo.variant(resize_to_fill: [200, 200]), class: "w-32 h-32 rounded-full mx-auto mb-4 object-cover" %>
+            <%= image_tag member.photo.variant(resize_to_fill: [160, 160]), class: "w-20 h-20 rounded-full object-cover flex-shrink-0" %>
           <% else %>
-            <div class="w-32 h-32 rounded-full mx-auto mb-4 bg-gray-200 flex items-center justify-center">
-              <span class="text-gray-400 text-2xl"><%= member.name.first %></span>
+            <div class="w-20 h-20 rounded-full bg-[var(--color-fog)] flex items-center justify-center flex-shrink-0">
+              <span class="text-[var(--color-earth-light)] text-xl font-semibold"><%= member.name.first %></span>
             </div>
           <% end %>
-          <h3 class="text-lg font-semibold text-gray-900"><%= member.name %></h3>
-          <p class="text-blue-600 text-sm mb-2"><%= member.title %></p>
-          <% if member.bio.present? %>
-            <p class="text-gray-600 text-sm"><%= member.bio %></p>
-          <% end %>
+          <div>
+            <h2 class="text-lg font-semibold text-[var(--color-earth-dark)]"><%= member.name %></h2>
+            <p class="text-[var(--color-bridge)] text-sm mb-2"><%= member.title %></p>
+            <% if member.bio.present? %>
+              <p class="text-[var(--color-earth)] text-sm leading-relaxed"><%= member.bio %></p>
+            <% end %>
+          </div>
         </div>
       <% end %>
     </div>

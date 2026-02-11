@@ -36,13 +36,14 @@ Rails.application.routes.draw do
   root "pages#home"
   post "join", to: "pages#capture_email", as: :capture_email
   get "join", to: "pages#join"
-  get "team", to: "team#index"
+  get "about-us", to: "pages#about_us", as: :about_us
+  get "manifesto", to: redirect("/about-us", status: 301) # legacy URL
+  get "team", to: redirect("/about-us", status: 301) # legacy URL
   post "invite", to: "invite_codes#create", as: :invite
   delete "invite", to: "invite_codes#destroy", as: :forget_invite
   post "subscribe", to: "email_subscribers#create", as: :subscribe
   get "terms", to: "pages#terms"
   get "privacy", to: "pages#privacy"
-  get "manifesto", to: "pages#manifesto"
   get "privacy/state", to: "pages#state_privacy", as: :state_privacy
   get "homepage2", to: "pages#home_v1", as: :homepage2
 

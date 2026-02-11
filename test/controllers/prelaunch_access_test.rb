@@ -42,8 +42,8 @@ class PrelaunchAccessTest < ActionDispatch::IntegrationTest
     assert_redirected_to new_session_path
   end
 
-  test "team page is blocked without invite code" do
-    get team_path
+  test "about us page is blocked without invite code" do
+    get about_us_path
     assert_response :success
     assert_select "p", /under construction/
   end
@@ -94,9 +94,9 @@ class PrelaunchAccessTest < ActionDispatch::IntegrationTest
     assert_select "h1", "News Feed"
   end
 
-  test "team page is accessible with invite code" do
+  test "about us page is accessible with invite code" do
     cookies[:invited] = "true"
-    get team_path
+    get about_us_path
     assert_response :success
   end
 
@@ -155,7 +155,7 @@ class PrelaunchAccessTest < ActionDispatch::IntegrationTest
     assert_response :success
     assert_select "h1", "News Feed"
 
-    get team_path
+    get about_us_path
     assert_response :success
   end
 
@@ -179,7 +179,7 @@ class PrelaunchAccessTest < ActionDispatch::IntegrationTest
     get posts_path
     assert_response :success
 
-    get team_path
+    get about_us_path
     assert_response :success
   end
 end

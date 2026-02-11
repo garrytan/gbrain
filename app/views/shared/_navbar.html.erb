@@ -56,7 +56,7 @@
       <div class="flex items-center <%= compact ? 'gap-3 text-sm' : 'gap-4' %>">
           <% if has_invite? %>
             <div class="hidden sm:flex items-center <%= compact ? 'gap-3' : 'gap-4' %>">
-              <%= link_to "Manifesto", manifesto_path, class: "text-earth hover:text-earth text-sm" %>
+              <%= link_to "About Us", about_us_path, class: "text-earth hover:text-earth text-sm" %>
             </div>
           <% end %>
           <% if authenticated? && current_user %>
@@ -105,7 +105,7 @@
           <%= link_to "Feed", feed_path, class: "block py-3 text-earth-dark font-medium border-b border-fog" %>
           <%= link_to "Issues", channels_path, class: "block py-3 text-earth-dark font-medium border-b border-fog" %>
           <%= link_to "Your Political AI", chat_path, class: "block py-3 text-earth-dark font-medium border-b border-fog", data: { turbo: false } %>
-          <%= link_to "Manifesto", manifesto_path, class: "block py-3 text-earth-dark font-medium border-b border-fog" %>
+          <%= link_to "About Us", about_us_path, class: "block py-3 text-earth-dark font-medium border-b border-fog" %>
         <% end %>
         <% if authenticated? %>
           <% if current_user.admin? %>

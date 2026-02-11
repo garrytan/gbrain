@@ -39,24 +39,45 @@
     <h2 class="font-display text-2xl text-earth-dark mt-10 mb-4">Our Values</h2>
 
     <ul class="space-y-4 my-6">
-      <li><strong class="text-earth-dark">Practical over Ideological:</strong> Solutions that work, regardless of political origin.</li>
-      <li><strong class="text-earth-dark">Accountable Leadership:</strong> Elected officials who serve constituents, not special interests.</li>
-      <li><strong class="text-earth-dark">Opportunity for All:</strong> An economy where hard work leads to prosperity.</li>
-      <li><strong class="text-earth-dark">Safe Communities:</strong> Streets and neighborhoods where families feel secure.</li>
-      <li><strong class="text-earth-dark">Excellent Education:</strong> Schools preparing children to succeed.</li>
-    </ul>
-
-    <h2 class="font-display text-2xl text-earth-dark mt-10 mb-4">How We Work</h2>
-
-    <p class="mb-6">Garry's List evaluates candidates based on their track record, competence, and commitment to real outcomes, not party affiliation or empty promises.</p>
-
-    <p class="mb-6">We endorse and support those who demonstrate:</p>
-
-    <ul class="list-disc pl-6 my-4 space-y-2">
-      <li>Proven ability to solve problems</li>
-      <li>Willingness to challenge failed policies</li>
-      <li>Courage to put constituents before party</li>
-      <li>Commitment to transparency and accountability</li>
+      <li><strong class="text-earth-dark">Practical over Ideological</strong><br>Solutions that work, regardless of political origin.</li>
+      <li><strong class="text-earth-dark">Accountable Leadership</strong><br>Elected officials who serve constituents, not special interests.</li>
+      <li><strong class="text-earth-dark">Opportunity for All</strong><br>An economy where hard work leads to prosperity.</li>
+      <li><strong class="text-earth-dark">Safe Communities</strong><br>Streets and neighborhoods where families feel secure.</li>
+      <li><strong class="text-earth-dark">Excellent Education</strong><br>Schools preparing children to succeed.</li>
     </ul>
   </div>
+
+  <hr class="my-10 border-fog-dark/50">
+
+  <h2 class="font-display text-2xl text-earth-dark mb-6">Our Team</h2>
+
+  <% if @team_members.any? %>
+    <div class="space-y-6">
+      <% @team_members.each do |member| %>
+        <div class="flex items-center gap-4">
+          <% if member.photo.attached? %>
+            <%= image_tag member.photo.variant(resize_to_fill: [96, 96]), class: "w-12 h-12 rounded-full object-cover flex-shrink-0" %>
+          <% else %>
+            <div class="w-12 h-12 rounded-full bg-fog flex items-center justify-center flex-shrink-0">
+              <span class="text-earth-light text-sm font-semibold"><%= member.name.first %></span>
+            </div>
+          <% end %>
+          <div>
+            <span class="text-base font-semibold text-earth-dark"><%= member.name %></span>
+            <span class="text-earth-light mx-1">&middot;</span>
+            <span class="text-bridge text-sm"><%= member.title %></span>
+            <% if member.bio.present? %>
+              <p class="text-earth text-sm leading-relaxed mt-0.5"><%= member.bio %></p>
+            <% end %>
+          </div>
+        </div>
+      <% end %>
+    </div>
+  <% end %>
+
+  <hr class="my-10 border-fog-dark/50">
+
+  <h2 class="font-display text-2xl text-earth-dark mb-4">Contact Us</h2>
+
+  <p class="text-earth text-base">Have questions, feedback, or want to get involved? Reach out to us at <%= mail_to "hello@garryslist.org", "hello@garryslist.org", class: "text-bridge hover:text-bridge-dark" %>.</p>
 </div>
