@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.16.7.1] - 2026-02-10
+
+### Fixed
+- **iOS date picker on admin post edit** - Added `include_seconds: false` to display_date field. iOS Safari's native picker returns seconds that trigger HTML5 step-mismatch validation ("Enter a valid value")
+
 ## [0.16.7.0] - 2026-02-11
 
 ### Added
