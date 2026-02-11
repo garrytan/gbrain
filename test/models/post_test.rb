@@ -1355,4 +1355,43 @@ class PostTest < ActiveSupport::TestCase
       assert_nil Rails.cache.read(Post::HOMEPAGE_CACHE_KEY), "Homepage cache should be invalidated on pin change"
     end
   end
+
+  # ─── clear_all_page_caches ─────────────────────────────
+  test "clear_all_page_caches clears homepage and published post show caches" do
+    with_caching do
+      published = posts(:published_post)
+      slug = published.slug
+
+      Rails.cache.write(Post::HOMEPAGE_CACHE_KEY, "cached homepage")
+      Rails.cache.write(Post.show_cache_key(slug), "cached show")
+
+      count = Post.clear_all_page_caches
+
+      assert_nil Rails.cache.read(Post::HOMEPAGE_CACHE_KEY), "Homepage cache should be cleared"
+      assert_nil Rails.cache.read(Post.show_cache_key(slug)), "Published post show cache should be cleared"
+      assert count >= 1, "Should report at least 1 post cache cleared"
+    end
+  end
+
+  test "clear_all_page_caches does not clear draft post caches" do
+    with_caching do
+      draft = posts(:draft_post)
+      draft_slug = draft.permaslugs.find_by(primary: true)&.slug
+      assert draft_slug.present?, "Draft should have a permaslug"
+
+      Rails.cache.write(Post.show_cache_key(draft_slug), "draft cached")
+
+      Post.clear_all_page_caches
+
+      assert_equal "draft cached", Rails.cache.read(Post.show_cache_key(draft_slug)), "Draft post cache should NOT be cleared"
+    end
+  end
+
+  test "clear_all_page_caches returns count of cleared post caches" do
+    with_caching do
+      count = Post.clear_all_page_caches
+      published_count = Permaslug.where(primary: true).joins(:post).where(posts: { status: "published" }).count
+      assert_equal published_count, count
+    end
+  end
 end

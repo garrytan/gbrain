@@ -44,6 +44,18 @@ class Post < ApplicationRecord
     "#{SHOW_CACHE_KEY_PREFIX}/#{slug}"
   end
 
+  # Clear all page caches (homepage + all published post show pages).
+  # Returns the number of post show caches cleared.
+  def self.clear_all_page_caches
+    Rails.cache.delete(HOMEPAGE_CACHE_KEY)
+    count = 0
+    Permaslug.where(primary: true).joins(:post).where(posts: { status: "published" }).find_each do |ps|
+      Rails.cache.delete(show_cache_key(ps.slug))
+      count += 1
+    end
+    count
+  end
+
   # Class methods for CloudFront URL generation (shared across models)
   def self.cloudfront_host
     @cloudfront_host ||= Rails.application.credentials.dig(:aws, :cloudfront_host)
