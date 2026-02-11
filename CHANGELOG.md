@@ -9,12 +9,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 - **Extract BlocklistService from blocklist.rake** - Moved all business logic (import, hydrate, sync) into testable `BlocklistService` with `VerboseLogging` and `GracefulShutdown` concerns. Rake tasks are now thin orchestration. Added 12 unit tests
 
+### Fixed
+- **X Article ingestion timeout** - Stop extracting inline URLs from X Article body (`article.entities.urls`) and sending them to Firecrawl. Article text is already captured via `full_text()` from `article.plain_text`. Also filter `x.com/i/article/` URLs as Twitter URLs since the content is in the API response. Previously, ingesting a quote tweet of an X Article would try to crawl ~20 URLs (including paywalled sites and unscrappable x.com URLs), causing timeouts
+
 ## [0.16.8.0] - 2026-02-10
 
 ### Added
 - **X Article ingestion** - Full support for X Articles (long-form content at `x.com/i/article/` URLs). Added `article` to tweet fields and `article.cover_media`/`article.media_entities` to expansions. `full_text()` now returns `article.plain_text` (~15k chars) for article tweets. Article inline images and cover photos are processed as ContentMedia. Article titles used for ContentSource titles
-- **Article URL extraction** - Article entities use `{text: url}` format (not `{expanded_url:}`); normalized across XApiService, XPost, and ThreadIngestionService extractors. URLs within articles are crawled as linked content
-- **X article URL exemption** - `twitter_url?` filter in all 3 locations now allows `x.com/i/article/` URLs through instead of filtering them as Twitter URLs
+- **Article URL extraction** - Article entities use `{text: url}` format (not `{expanded_url:}`); normalized across XApiService, XPost, and ThreadIngestionService extractors
+- ~~**X article URL exemption**~~ - Reverted in 0.16.8.1
 
 ## [0.16.7.1] - 2026-02-10
 

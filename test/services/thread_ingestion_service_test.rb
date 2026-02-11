@@ -2018,7 +2018,9 @@ class ThreadIngestionServiceOutcomeTrackingTest < ActiveSupport::TestCase
   # X ARTICLE SUPPORT
   # ═══════════════════════════════════════════════════════════════════════════
 
-  test "extract_urls_from_tweet uses article entities with text key" do
+  test "extract_urls_from_tweet skips article inline URLs" do
+    # Article entities contain inline links within the article body text.
+    # These should NOT be crawled — the article text is already captured by full_text().
     tweet_data = {
       "article" => {
         "plain_text" => "Full article body...",
@@ -2037,13 +2039,11 @@ class ThreadIngestionServiceOutcomeTrackingTest < ActiveSupport::TestCase
     }
 
     urls = ThreadIngestionService.extract_urls_from_tweet(tweet_data)
-    # canonicalize_url strips www. prefix
-    assert urls.any? { |u| u.include?("a16z.news/p/firm-fund") }, "Should include a16z URL"
-    assert urls.any? { |u| u.include?("youtube.com/shorts/opFl1RXZUSE") }, "Should include YouTube URL"
-    assert_equal 2, urls.count
+    # Article inline URLs should NOT be extracted
+    assert_empty urls, "Should not extract article inline URLs or X article URLs"
   end
 
-  test "extract_urls_from_tweet allows X article URLs through" do
+  test "extract_urls_from_tweet filters X article URLs" do
     tweet_data = {
       "entities" => {
         "urls" => [
@@ -2055,7 +2055,8 @@ class ThreadIngestionServiceOutcomeTrackingTest < ActiveSupport::TestCase
     }
 
     urls = ThreadIngestionService.extract_urls_from_tweet(tweet_data)
-    assert urls.any? { |u| u.include?("article/2021251488534933504") }, "Should allow X article URL through"
+    # X article URLs are Twitter URLs — content already in API response
+    assert_not urls.any? { |u| u.include?("article/2021251488534933504") }, "Should filter X article URL"
     assert urls.any? { |u| u.include?("example.com") }, "Should keep external URLs"
     assert_not urls.any? { |u| u.include?("status/123") }, "Should filter regular x.com status URLs"
   end
