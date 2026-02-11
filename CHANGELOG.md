@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.16.8.1] - 2026-02-11
+
+### Changed
+- **Extract BlocklistService from blocklist.rake** - Moved all business logic (import, hydrate, sync) into testable `BlocklistService` with `VerboseLogging` and `GracefulShutdown` concerns. Rake tasks are now thin orchestration. Added 12 unit tests
+
 ## [0.16.8.0] - 2026-02-10
 
 ### Added
