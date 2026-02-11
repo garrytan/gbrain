@@ -4,6 +4,17 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.17.1.0] - 2026-02-11
+
+### Added
+- **Video upload support** - Admin post pages (new + edit) now accept video files (MP4, MOV, WebM) up to 500MB alongside images. Videos show inline preview during upload, get re-encoded (H.264/CRF 28) for compression, thumbnailed via VideoFrameExtractor, and transcribed via VideoTranscriber (Groq Whisper)
+- **Video re-encoding** - `ProcessUploadedMediaJob` compresses uploaded videos with ffmpeg (H.264, CRF 28, AAC 128k, faststart). Only replaces original if >10% size reduction. Tracks `original_size_bytes`, `compressed_size_bytes`, `compression_ratio` in metadata
+- **Video-aware media status** - `media_status` endpoint returns `thumbnail_url` and `media_type` so frontend can show thumbnails for videos and "Transcript:" labels instead of "OCR:"
+
+### Changed
+- **Renamed `upload_image` → `upload_media`** across routes, controller, views, JS, and tests. FormData key changed from `"image"` to `"file"`
+- **Polling timeout** bumped from 2 min (60 attempts) to 6 min (180 attempts) to accommodate video processing
+
 ## [0.17.0.0] - 2026-02-10
 
 ### Added

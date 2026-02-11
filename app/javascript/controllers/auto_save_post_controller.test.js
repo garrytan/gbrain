@@ -174,7 +174,7 @@ describe("AutoSavePostController", () => {
     const mockResponse = {
       id: 99,
       edit_url: "/admin/posts/99/edit",
-      upload_url: "/admin/posts/99/upload_image",
+      upload_url: "/admin/posts/99/upload_media",
       status_url: "/admin/posts/99/media_status/MEDIA_ID"
     }
 
@@ -194,7 +194,7 @@ describe("AutoSavePostController", () => {
     expect(controller.state).toBe("saved")
 
     const imageUpload = document.querySelector("[data-auto-save-post-target='imageUpload']")
-    expect(imageUpload.getAttribute("data-image-upload-url-value")).toBe("/admin/posts/99/upload_image")
+    expect(imageUpload.getAttribute("data-image-upload-url-value")).toBe("/admin/posts/99/upload_media")
     expect(imageUpload.getAttribute("data-image-upload-post-id-value")).toBe("99")
   })
 

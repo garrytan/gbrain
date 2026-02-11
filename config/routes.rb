@@ -135,7 +135,7 @@ Rails.application.routes.draw do
         # Revision instructions
         patch :save_revision
         # Image upload
-        post :upload_image
+        post :upload_media
         get "media_status/:media_id", action: :media_status, as: :media_status
       end
       collection do

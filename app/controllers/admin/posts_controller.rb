@@ -1,5 +1,5 @@
 class Admin::PostsController < Admin::BaseController
-  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :hide, :unhide, :pin, :unpin, :pinned_positions, :regenerate, :reingest, :generation_status, :set_featured_media, :clear_featured_media, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision, :upload_image, :media_status]
+  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :hide, :unhide, :pin, :unpin, :pinned_positions, :regenerate, :reingest, :generation_status, :set_featured_media, :clear_featured_media, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision, :upload_media, :media_status]
 
   def index
     posts = Post.newest_first.includes(:author)
@@ -95,7 +95,7 @@ class Admin::PostsController < Admin::BaseController
           render json: {
             id: @post.id,
             edit_url: edit_admin_post_path(@post),
-            upload_url: upload_image_admin_post_path(@post),
+            upload_url: upload_media_admin_post_path(@post),
             status_url: media_status_admin_post_path(@post, media_id: "MEDIA_ID")
           }
         end
@@ -435,16 +435,16 @@ class Admin::PostsController < Admin::BaseController
   end
 
   # ─────────────────────────────────────────────────────────
-  # Image Upload
+  # Media Upload (images + video)
   # ─────────────────────────────────────────────────────────
 
-  def upload_image
-    unless params[:image].present?
-      return render json: { error: "No image provided" }, status: :unprocessable_entity
+  def upload_media
+    unless params[:file].present?
+      return render json: { error: "No file provided" }, status: :unprocessable_entity
     end
 
-    file = params[:image]
-    allowed = %w[image/jpeg image/png image/gif image/webp]
+    file = params[:file]
+    allowed = %w[image/jpeg image/png image/gif image/webp video/mp4 video/quicktime video/webm]
     unless allowed.include?(file.content_type)
       return render json: { error: "Invalid file type" }, status: :unprocessable_entity
     end
@@ -469,8 +469,9 @@ class Admin::PostsController < Admin::BaseController
     )
 
     # Create ContentMedia
+    media_type = file.content_type.start_with?("video/") ? :video : :photo
     media = source.content_media.create!(
-      media_type: :photo,
+      media_type: media_type,
       processing_status: :downloading,
       metadata: { "source" => "manual_upload" }
     )
@@ -490,7 +491,7 @@ class Admin::PostsController < Admin::BaseController
         processing_status: :complete
       )
       media.file.attach(existing.file.blob)
-      source.update!(raw_content: existing.visual_description || existing.extracted_text || "Uploaded image")
+      source.update!(raw_content: existing.visual_description || existing.extracted_text || (media_type == :video ? "Uploaded video" : "Uploaded image"))
     else
       # New image - attach and queue processing
       media.file.attach(
@@ -508,7 +509,7 @@ class Admin::PostsController < Admin::BaseController
       processing_status: media.processing_status
     }
   rescue => e
-    Rails.logger.error "[upload_image] #{e.class}: #{e.message}"
+    Rails.logger.error "[upload_media] #{e.class}: #{e.message}"
     Rails.logger.error e.backtrace.first(3).join("\n")
     render json: { error: e.message }, status: :unprocessable_entity
   end
@@ -518,6 +519,8 @@ class Admin::PostsController < Admin::BaseController
     render json: {
       id: media.id,
       url: media.file.attached? ? url_for(media.file) : nil,
+      thumbnail_url: media.thumbnail&.file&.attached? ? url_for(media.thumbnail.file) : nil,
+      media_type: media.media_type,
       processing_status: media.processing_status,
       extracted_text: media.extracted_text&.truncate(100),
       width: media.metadata&.dig("width"),
