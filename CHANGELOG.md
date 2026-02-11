@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.16.4.2] - 2026-02-10
+
+### Fixed
+- **DB backups uploading to wrong S3 path** - `DbBackupJob` was writing to `db_backups/` instead of `db_backups/prod/`, so backups were invisible to the list/restore commands and never cleaned up by retention policy
+
 ## [0.16.4.1] - 2026-02-10
 
 ### Added
