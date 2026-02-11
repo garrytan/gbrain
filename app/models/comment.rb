@@ -10,7 +10,16 @@ class Comment < ApplicationRecord
   scope :top_level, -> { where(parent_id: nil) }
   scope :recent, -> { order(created_at: :desc) }
 
+  # Invalidate the parent post's show page cache when comments change
+  after_commit :invalidate_post_show_cache, on: [:create, :update, :destroy]
+
   private
+
+  def invalidate_post_show_cache
+    Rails.cache.delete(Post.show_cache_key(post.slug)) if post&.slug
+  rescue => e
+    Rails.logger.error("Comment#invalidate_post_show_cache failed: #{e.message}")
+  end
 
   def user_must_be_verified
     unless user&.verified? || user&.admin?

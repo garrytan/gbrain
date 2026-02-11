@@ -18,6 +18,28 @@ module ActiveSupport
 
     # Add more helper methods to be used by all tests here...
 
+    # Enable Rails caching with an in-memory store for cache integration tests
+    def with_caching
+      old_store = Rails.cache
+      Rails.cache = ActiveSupport::Cache::MemoryStore.new
+      old_perform = ActionController::Base.perform_caching
+      ActionController::Base.perform_caching = true
+      yield
+    ensure
+      Rails.cache = old_store
+      ActionController::Base.perform_caching = old_perform
+    end
+
+    # Count SQL queries executed within a block (excluding SCHEMA and cached queries)
+    def count_queries(&block)
+      count = 0
+      counter = ->(_name, _start, _finish, _id, payload) {
+        count += 1 unless payload[:name] == "SCHEMA" || payload[:cached]
+      }
+      ActiveSupport::Notifications.subscribed(counter, "sql.active_record", &block)
+      count
+    end
+
     # ─────────────────────────────────────────────────────────
     # Global stubs for external services
     # Tests should NEVER call real APIs unless explicitly testing integrations.

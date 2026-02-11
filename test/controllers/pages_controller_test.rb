@@ -469,6 +469,71 @@ class PagesControllerTest < ActionDispatch::IntegrationTest
   end
 
   # ─────────────────────────────────────────────────────────
+  # Homepage Page Caching
+  # ─────────────────────────────────────────────────────────
+
+  test "anonymous homepage populates cache" do
+    with_caching do
+      assert_nil Rails.cache.read(Post::HOMEPAGE_CACHE_KEY)
+
+      get root_path
+      assert_response :success
+
+      cached = Rails.cache.read(Post::HOMEPAGE_CACHE_KEY)
+      assert_not_nil cached, "Homepage cache should be populated after anonymous visit"
+      assert_includes cached, @new_published.title
+    end
+  end
+
+  test "second anonymous homepage serves from cache with fewer queries" do
+    with_caching do
+      # First request: cache miss, runs DB queries
+      get root_path
+      assert_response :success
+
+      # Second request: cache hit, should run dramatically fewer queries
+      queries_on_hit = count_queries { get root_path }
+      assert_response :success
+
+      # Cache hit should run very few queries (session/CSRF only, no content queries)
+      assert queries_on_hit <= 5, "Cache hit should run <= 5 queries, got #{queries_on_hit}"
+    end
+  end
+
+  test "authenticated non-admin homepage uses cache" do
+    with_caching do
+      # Populate cache
+      get root_path
+      assert_response :success
+      assert_not_nil Rails.cache.read(Post::HOMEPAGE_CACHE_KEY)
+
+      # Non-admin authenticated request should use cache
+      sign_in_as(@regular)
+      queries_on_hit = count_queries { get root_path }
+      assert_response :success
+      assert_includes response.body, @new_published.title
+
+      # Should use cached content (few queries)
+      assert queries_on_hit <= 5, "Non-admin auth should use cache, got #{queries_on_hit} queries"
+    end
+  end
+
+  test "admin homepage bypasses cache" do
+    with_caching do
+      # Populate cache
+      get root_path
+      assert_response :success
+      assert_not_nil Rails.cache.read(Post::HOMEPAGE_CACHE_KEY)
+
+      # Admin request should bypass cache (needs pin buttons)
+      sign_in_as(@admin)
+      get root_path
+      assert_response :success
+      assert_includes response.body, @new_published.title
+    end
+  end
+
+  # ─────────────────────────────────────────────────────────
   # capture_email Tests
   # ─────────────────────────────────────────────────────────
 

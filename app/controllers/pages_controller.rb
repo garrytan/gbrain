@@ -4,7 +4,17 @@ class PagesController < ApplicationController
 
   def home
     @wide_layout = true
-    load_homepage_content
+    if current_user&.admin?
+      load_homepage_content
+    else
+      cache_hit = true
+      @homepage_cached = Rails.cache.fetch(Post::HOMEPAGE_CACHE_KEY) do
+        cache_hit = false
+        load_homepage_content
+        render_to_string(partial: "pages/homepage_body")
+      end
+      Rails.logger.info "[CACHE] Homepage #{cache_hit ? 'HIT' : 'MISS'}"
+    end
   end
 
   def feed
