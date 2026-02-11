@@ -2013,4 +2013,64 @@ class ThreadIngestionServiceOutcomeTrackingTest < ActiveSupport::TestCase
     assert_equal "https://example.com/article", outcome.target_url
     assert_equal "success", outcome.status
   end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # X ARTICLE SUPPORT
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "extract_urls_from_tweet uses article entities with text key" do
+    tweet_data = {
+      "article" => {
+        "plain_text" => "Full article body...",
+        "entities" => {
+          "urls" => [
+            { "text" => "https://www.a16z.news/p/firm-fund" },
+            { "text" => "https://www.youtube.com/shorts/opFl1RXZUSE" }
+          ]
+        }
+      },
+      "entities" => {
+        "urls" => [
+          { "expanded_url" => "https://x.com/eriktorenberg/article/slug" }
+        ]
+      }
+    }
+
+    urls = ThreadIngestionService.extract_urls_from_tweet(tweet_data)
+    # canonicalize_url strips www. prefix
+    assert urls.any? { |u| u.include?("a16z.news/p/firm-fund") }, "Should include a16z URL"
+    assert urls.any? { |u| u.include?("youtube.com/shorts/opFl1RXZUSE") }, "Should include YouTube URL"
+    assert_equal 2, urls.count
+  end
+
+  test "extract_urls_from_tweet allows X article URLs through" do
+    tweet_data = {
+      "entities" => {
+        "urls" => [
+          { "expanded_url" => "https://x.com/i/article/2021251488534933504" },
+          { "expanded_url" => "https://x.com/user/status/123" },
+          { "expanded_url" => "https://example.com/article" }
+        ]
+      }
+    }
+
+    urls = ThreadIngestionService.extract_urls_from_tweet(tweet_data)
+    assert urls.any? { |u| u.include?("article/2021251488534933504") }, "Should allow X article URL through"
+    assert urls.any? { |u| u.include?("example.com") }, "Should keep external URLs"
+    assert_not urls.any? { |u| u.include?("status/123") }, "Should filter regular x.com status URLs"
+  end
+
+  test "extract_urls_from_tweet falls back to entities when no article" do
+    tweet_data = {
+      "entities" => {
+        "urls" => [
+          { "expanded_url" => "https://example.com/page" }
+        ]
+      }
+    }
+
+    urls = ThreadIngestionService.extract_urls_from_tweet(tweet_data)
+    assert_equal 1, urls.count
+    assert urls.first.include?("example.com")
+  end
 end

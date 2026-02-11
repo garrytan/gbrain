@@ -331,4 +331,90 @@ class ContentMediaProcessorTest < ActiveSupport::TestCase
     expected_url = YoutubeUrlDetector.thumbnail_url(video_id, quality: :maxresdefault)
     assert_equal expected_url, captured_url
   end
+
+  # ─────────────────────────────────────────────────────────
+  # X Article media processing
+  # ─────────────────────────────────────────────────────────
+
+  test "process_tweet_media includes article media_entities and cover_media" do
+    tweet_source = content_sources(:garry_tweet)
+    tweet_data = {
+      "id" => "article_media_test",
+      "attachments" => { "media_keys" => [] },
+      "article" => {
+        "media_entities" => ["3_2021252195069595648"],
+        "cover_media" => "3_2021251557115953155"
+      }
+    }
+
+    media_includes = [
+      {
+        "media_key" => "3_2021252195069595648",
+        "type" => "photo",
+        "url" => "https://pbs.twimg.com/media/inline_chart.jpg",
+        "width" => 1200,
+        "height" => 675
+      },
+      {
+        "media_key" => "3_2021251557115953155",
+        "type" => "photo",
+        "url" => "https://pbs.twimg.com/media/cover_image.jpg",
+        "width" => 1600,
+        "height" => 900
+      }
+    ]
+
+    processor = ContentMediaProcessor.new(
+      tweet_source,
+      context: { tweet_data: tweet_data, x_api_media: media_includes }
+    )
+
+    # Track what media keys get processed via keyword-arg stub
+    processed_keys = []
+    processor.define_singleton_method(:download_and_attach_media) do |url:, position:, media_type:, metadata:|
+      processed_keys << metadata["media_key"]
+      nil
+    end
+
+    processor.process
+
+    assert_includes processed_keys, "3_2021252195069595648", "Should process inline article image"
+    assert_includes processed_keys, "3_2021251557115953155", "Should process cover image"
+  end
+
+  test "process_tweet_media combines regular and article media keys" do
+    tweet_source = content_sources(:garry_tweet)
+    tweet_data = {
+      "id" => "combined_media_test",
+      "attachments" => { "media_keys" => ["3_regular_key"] },
+      "article" => {
+        "media_entities" => ["3_article_inline"],
+        "cover_media" => "3_article_cover"
+      }
+    }
+
+    media_includes = [
+      { "media_key" => "3_regular_key", "type" => "photo", "url" => "https://pbs.twimg.com/media/regular.jpg", "width" => 800, "height" => 600 },
+      { "media_key" => "3_article_inline", "type" => "photo", "url" => "https://pbs.twimg.com/media/inline.jpg", "width" => 1200, "height" => 675 },
+      { "media_key" => "3_article_cover", "type" => "photo", "url" => "https://pbs.twimg.com/media/cover.jpg", "width" => 1600, "height" => 900 }
+    ]
+
+    processor = ContentMediaProcessor.new(
+      tweet_source,
+      context: { tweet_data: tweet_data, x_api_media: media_includes }
+    )
+
+    processed_keys = []
+    processor.define_singleton_method(:download_and_attach_media) do |url:, position:, media_type:, metadata:|
+      processed_keys << metadata["media_key"]
+      nil
+    end
+
+    processor.process
+
+    assert_equal 3, processed_keys.count, "Should process all 3 media keys (regular + article inline + cover)"
+    assert_includes processed_keys, "3_regular_key"
+    assert_includes processed_keys, "3_article_inline"
+    assert_includes processed_keys, "3_article_cover"
+  end
 end

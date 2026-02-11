@@ -4,6 +4,13 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.16.8.0] - 2026-02-10
+
+### Added
+- **X Article ingestion** - Full support for X Articles (long-form content at `x.com/i/article/` URLs). Added `article` to tweet fields and `article.cover_media`/`article.media_entities` to expansions. `full_text()` now returns `article.plain_text` (~15k chars) for article tweets. Article inline images and cover photos are processed as ContentMedia. Article titles used for ContentSource titles
+- **Article URL extraction** - Article entities use `{text: url}` format (not `{expanded_url:}`); normalized across XApiService, XPost, and ThreadIngestionService extractors. URLs within articles are crawled as linked content
+- **X article URL exemption** - `twitter_url?` filter in all 3 locations now allows `x.com/i/article/` URLs through instead of filtering them as Twitter URLs
+
 ## [0.16.7.1] - 2026-02-10
 
 ### Fixed

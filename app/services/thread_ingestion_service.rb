@@ -102,9 +102,14 @@ class ThreadIngestionService
 
   # Extract URLs from tweet data (class method for reuse)
   def self.extract_urls_from_tweet(tweet_data)
-    urls = tweet_data.dig("note_tweet", "entities", "urls") ||
-           tweet_data.dig("entities", "urls") ||
-           []
+    # For articles, URLs use {text: url} format; normalize to standard format
+    if (article_urls = tweet_data.dig("article", "entities", "urls"))&.any?
+      urls = article_urls.map { |u| { "expanded_url" => u["text"], "url" => u["text"] } }
+    else
+      urls = tweet_data.dig("note_tweet", "entities", "urls") ||
+             tweet_data.dig("entities", "urls") ||
+             []
+    end
 
     urls.filter_map do |url_entity|
       expanded = url_entity["expanded_url"]
@@ -117,16 +122,27 @@ class ThreadIngestionService
       expanded ||= url_entity["url"]
       next if expanded.blank?
 
-      # Skip Twitter URLs (including t.co)
+      # Skip Twitter URLs (including t.co) but allow X article URLs
       begin
         uri = URI.parse(expanded)
         host = uri.host.to_s.downcase
-        next if host.include?("twitter.com") || host.include?("x.com") || host.include?("t.co")
+        unless x_article_url?(expanded)
+          next if host.include?("twitter.com") || host.include?("x.com") || host.include?("t.co")
+        end
       rescue URI::InvalidURIError
         next
       end
       ContentSource.canonicalize_url(expanded)
     end.uniq
+  end
+
+  # Check if a URL is an X article URL (should not be filtered out)
+  def self.x_article_url?(url)
+    uri = URI.parse(url)
+    path = uri.path.to_s.downcase
+    path.include?("/article/") || path.include?("/i/article/")
+  rescue URI::InvalidURIError
+    false
   end
 
   # Resolve a t.co URL by following the redirect (class method)
@@ -865,7 +881,7 @@ class ThreadIngestionService
     tweet_source = ContentSource.create!(
       source_url: tweet_url,
       source_type: :tweet,
-      title: "Tweet by @#{author_username}",
+      title: tweet_data.dig("article", "title").presence || "Tweet by @#{author_username}",
       author: tweet_data.dig("author", "name") || author_username,
       raw_content: content,
       published_at: tweet_data["created_at"] ? Time.parse(tweet_data["created_at"]) : nil,
