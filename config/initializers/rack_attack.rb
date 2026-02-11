@@ -10,8 +10,9 @@ class Rack::Attack
   Rack::Attack.cache.store = Rails.cache
 
   ### Throttle Spammy Clients ###
-  # Block requests from a single IP that exceed 300 requests per 5 minutes
-  throttle("req/ip", limit: 300, period: 5.minutes) do |req|
+  # Block requests from a single IP that exceed 1500 requests per 5 minutes
+  # Very generous - only catches aggressive scrapers/bots, not real users
+  throttle("req/ip", limit: 1500, period: 5.minutes) do |req|
     req.ip unless req.path.start_with?("/assets", "/up", "/health")
   end
 
@@ -79,19 +80,32 @@ class Rack::Attack
 
   ### Custom Response ###
   # Return a custom response for throttled requests
+  # Serve a branded HTML page for browsers, JSON for API clients
   self.throttled_responder = lambda do |request|
     match_data = request.env["rack.attack.match_data"]
     now = match_data[:epoch_time]
     retry_after = match_data[:period] - (now % match_data[:period])
 
-    [
-      429,
-      {
-        "Content-Type" => "application/json",
-        "Retry-After" => retry_after.to_s
-      },
-      [{ error: "Rate limit exceeded. Try again in #{retry_after} seconds." }.to_json]
-    ]
+    if request.env["HTTP_ACCEPT"]&.include?("text/html")
+      html = File.read(Rails.root.join("public/429.html"))
+      [
+        429,
+        {
+          "Content-Type" => "text/html",
+          "Retry-After" => retry_after.to_s
+        },
+        [html]
+      ]
+    else
+      [
+        429,
+        {
+          "Content-Type" => "application/json",
+          "Retry-After" => retry_after.to_s
+        },
+        [{ error: "Rate limit exceeded. Try again in #{retry_after} seconds." }.to_json]
+      ]
+    end
   end
 end
 
