@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.16.5.0] - 2026-02-10
+
+### Added
+- **Feature flags admin page** - New `/admin/feature_flags` page for toggling site-wide feature flags without deploys
+- **Stripe payment toggle** - `require_payment` flag controls whether approved members see Stripe checkout or a welcome message. Disabled by default — approved members see "Welcome to Garry's List" instead of payment flow
+
 ## [0.16.4.2] - 2026-02-10
 
 ### Fixed

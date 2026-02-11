@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_02_10_034434) do
+ActiveRecord::Schema[8.1].define(version: 2026_02_11_052356) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -450,6 +450,15 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_10_034434) do
     t.datetime "updated_at", null: false
     t.jsonb "utm_params", default: {}
     t.index ["email"], name: "index_email_subscribers_on_email", unique: true
+  end
+
+  create_table "feature_flags", force: :cascade do |t|
+    t.datetime "created_at", null: false
+    t.string "description"
+    t.boolean "enabled", default: false, null: false
+    t.string "key", null: false
+    t.datetime "updated_at", null: false
+    t.index ["key"], name: "index_feature_flags_on_key", unique: true
   end
 
   create_table "incumbents", force: :cascade do |t|

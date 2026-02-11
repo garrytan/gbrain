@@ -1,0 +1,4 @@
+require_payment:
+  key: require_payment
+  description: "Require Stripe payment after application approval"
+  enabled: false

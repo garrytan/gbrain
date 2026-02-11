@@ -66,7 +66,7 @@ class MembershipsControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
   end
 
-  test "show renders payment button for approved membership" do
+  test "show renders welcome message for approved membership when payment disabled" do
     sign_in_as(@user)
     long_text = "a" * 140
     @user.create_membership!(
@@ -75,8 +75,26 @@ class MembershipsControllerTest < ActionDispatch::IntegrationTest
       most_broken: long_text, influential_leader: long_text,
       applied_at: 2.days.ago, approved_at: Time.current
     )
+    feature_flags(:require_payment).update!(enabled: false)
     get membership_path
     assert_response :success
+    assert_match "Welcome to Garry's List", response.body
+    assert_no_match "Pay \$500", response.body
+  end
+
+  test "show renders payment button for approved membership when payment enabled" do
+    sign_in_as(@user)
+    long_text = "a" * 140
+    @user.create_membership!(
+      status: "approved", location: "SF", civic_issues: "Housing",
+      civic_engagement: "Voted", grew_up: long_text, civic_anger_story: long_text,
+      most_broken: long_text, influential_leader: long_text,
+      applied_at: 2.days.ago, approved_at: Time.current
+    )
+    feature_flags(:require_payment).update!(enabled: true)
+    get membership_path
+    assert_response :success
+    assert_match "Pay \$500", response.body
   end
 
   test "show renders member status for active membership" do
@@ -373,6 +391,25 @@ class MembershipsControllerTest < ActionDispatch::IntegrationTest
 
   # ─── Checkout tests ───────────────────────────────────────
 
+  test "checkout redirects with alert when payment flag disabled" do
+    sign_in_as(@user)
+    long_text = "a" * 140
+    @user.create_membership!(
+      status: "approved", location: "SF", civic_issues: "Housing",
+      civic_engagement: "Voted", grew_up: long_text, civic_anger_story: long_text,
+      most_broken: long_text, influential_leader: long_text,
+      applied_at: 2.days.ago, approved_at: Time.current
+    )
+    feature_flags(:require_payment).update!(enabled: false)
+
+    assert_no_difference "StripePayment.count" do
+      post checkout_membership_path
+    end
+
+    assert_redirected_to membership_path
+    assert_match(/not available/, flash[:alert])
+  end
+
   test "checkout with approved membership creates Stripe session" do
     sign_in_as(@user)
     long_text = "a" * 140
@@ -382,6 +419,7 @@ class MembershipsControllerTest < ActionDispatch::IntegrationTest
       most_broken: long_text, influential_leader: long_text,
       applied_at: 2.days.ago, approved_at: Time.current
     )
+    feature_flags(:require_payment).update!(enabled: true)
 
     assert_difference "StripePayment.count", 1 do
       post checkout_membership_path
@@ -405,6 +443,7 @@ class MembershipsControllerTest < ActionDispatch::IntegrationTest
     @user.stripe_payments.create!(
       stripe_session_id: "cs_existing", amount_cents: 50_000, status: "pending"
     )
+    feature_flags(:require_payment).update!(enabled: true)
 
     assert_no_difference "StripePayment.count" do
       post checkout_membership_path
@@ -427,6 +466,7 @@ class MembershipsControllerTest < ActionDispatch::IntegrationTest
       stripe_session_id: "cs_old", amount_cents: 50_000, status: "pending",
       created_at: 31.minutes.ago
     )
+    feature_flags(:require_payment).update!(enabled: true)
 
     assert_difference "StripePayment.count", 1 do
       post checkout_membership_path
@@ -438,6 +478,7 @@ class MembershipsControllerTest < ActionDispatch::IntegrationTest
   test "checkout without approved membership redirects with alert" do
     sign_in_as(@user)
     @user.create_membership!(status: "draft")
+    feature_flags(:require_payment).update!(enabled: true)
 
     post checkout_membership_path
 
