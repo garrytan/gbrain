@@ -102,14 +102,12 @@ class ThreadIngestionService
 
   # Extract URLs from tweet data (class method for reuse)
   def self.extract_urls_from_tweet(tweet_data)
-    # For articles, URLs use {text: url} format; normalize to standard format
-    if (article_urls = tweet_data.dig("article", "entities", "urls"))&.any?
-      urls = article_urls.map { |u| { "expanded_url" => u["text"], "url" => u["text"] } }
-    else
-      urls = tweet_data.dig("note_tweet", "entities", "urls") ||
-             tweet_data.dig("entities", "urls") ||
-             []
-    end
+    # NOTE: We intentionally skip article.entities.urls — those are inline links
+    # within X Article body text, which is already captured by full_text().
+    # Crawling dozens of inline article links causes timeouts.
+    urls = tweet_data.dig("note_tweet", "entities", "urls") ||
+           tweet_data.dig("entities", "urls") ||
+           []
 
     urls.filter_map do |url_entity|
       expanded = url_entity["expanded_url"]
@@ -122,27 +120,16 @@ class ThreadIngestionService
       expanded ||= url_entity["url"]
       next if expanded.blank?
 
-      # Skip Twitter URLs (including t.co) but allow X article URLs
+      # Skip all Twitter/X URLs (including x.com/i/article/ — content already in API response)
       begin
         uri = URI.parse(expanded)
         host = uri.host.to_s.downcase
-        unless x_article_url?(expanded)
-          next if host.include?("twitter.com") || host.include?("x.com") || host.include?("t.co")
-        end
+        next if host.include?("twitter.com") || host.include?("x.com") || host.include?("t.co")
       rescue URI::InvalidURIError
         next
       end
       ContentSource.canonicalize_url(expanded)
     end.uniq
-  end
-
-  # Check if a URL is an X article URL (should not be filtered out)
-  def self.x_article_url?(url)
-    uri = URI.parse(url)
-    path = uri.path.to_s.downcase
-    path.include?("/article/") || path.include?("/i/article/")
-  rescue URI::InvalidURIError
-    false
   end
 
   # Resolve a t.co URL by following the redirect (class method)

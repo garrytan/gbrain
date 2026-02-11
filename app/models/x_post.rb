@@ -252,14 +252,12 @@ class XPost < ApplicationRecord
 
   # Extract URLs from the raw API response
   def extracted_urls
-    # For articles, URLs use {text: url} format; normalize to standard format
-    if (article_urls = raw_api_response.dig("article", "entities", "urls"))&.any?
-      urls = article_urls.map { |u| { "expanded_url" => u["text"], "url" => u["text"] } }
-    else
-      urls = raw_api_response.dig("note_tweet", "entities", "urls") ||
-             raw_api_response.dig("entities", "urls") ||
-             []
-    end
+    # NOTE: We intentionally skip article.entities.urls — those are inline links
+    # within X Article body text, which is already captured by full_text().
+    # Crawling dozens of inline article links causes timeouts.
+    urls = raw_api_response.dig("note_tweet", "entities", "urls") ||
+           raw_api_response.dig("entities", "urls") ||
+           []
 
     urls.filter_map do |url|
       expanded_url = url["expanded_url"]
@@ -286,8 +284,7 @@ class XPost < ApplicationRecord
   def twitter_url?(url)
     uri = URI.parse(url)
     host = uri.host.to_s.downcase
-    # Allow X article URLs through (they contain actual content)
-    return false if uri.path.to_s.downcase.include?("/article/")
+    # X article URLs are Twitter URLs — content already captured via API response
     host.include?("twitter.com") || host.include?("x.com") || host.include?("t.co")
   rescue URI::InvalidURIError
     false

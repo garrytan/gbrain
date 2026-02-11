@@ -245,15 +245,13 @@ class XApiService
 
   # Extract URLs from tweet entities (including articles and note_tweet for long tweets)
   def extract_urls(tweet)
-    # For articles, URLs use {text: url} format; normalize to standard format
-    if (article_urls = tweet.dig("article", "entities", "urls"))&.any?
-      urls = article_urls.map { |u| { "expanded_url" => u["text"], "url" => u["text"] } }
-    else
-      # For long tweets, URLs are in note_tweet.entities.urls
-      urls = tweet.dig("note_tweet", "entities", "urls") ||
-             tweet.dig("entities", "urls") ||
-             []
-    end
+    # For long tweets, URLs are in note_tweet.entities.urls
+    # NOTE: We intentionally skip article.entities.urls — those are inline links
+    # within X Article body text, which is already captured by full_text().
+    # Crawling dozens of inline article links causes timeouts.
+    urls = tweet.dig("note_tweet", "entities", "urls") ||
+           tweet.dig("entities", "urls") ||
+           []
 
     urls.filter_map do |url|
       expanded_url = url["expanded_url"]
@@ -501,8 +499,9 @@ class XApiService
     uri = URI.parse(url)
     host = uri.host.to_s.downcase
 
-    # Allow X article URLs through (they contain actual content)
-    return false if uri.path.to_s.downcase.include?("/article/")
+    # X article URLs (x.com/i/article/...) are Twitter URLs — their content
+    # is already captured via full_text() from the article.plain_text field.
+    # No need to crawl them separately (and Firecrawl can't scrape them anyway).
 
     # Match twitter.com, x.com and their subdomains (e.g., mobile.twitter.com)
     # Match t.co exactly (no subdomains, and avoid matching "nypost.com" which contains "t.co")
