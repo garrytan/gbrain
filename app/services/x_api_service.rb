@@ -67,8 +67,8 @@ class XApiService
     end
   end
 
-  def initialize(logger: nil, rate_limit_retry_count: 0)
-    @bearer_token = Rails.application.credentials.dig(:x, :bearer_token)
+  def initialize(logger: nil, rate_limit_retry_count: 0, bearer_token: nil)
+    @bearer_token = bearer_token || Rails.application.credentials.dig(:x, :bearer_token)
     raise "X API bearer token not configured" if @bearer_token.blank?
     @logger = logger  # Optional callback for external logging
     @rate_limit_retry_count = rate_limit_retry_count
@@ -347,6 +347,74 @@ class XApiService
     log "[XApiService]   -> #{tweets.length} tweets returned"
 
     tweets.map { |tweet| enrich_tweet(tweet, includes) }
+  end
+
+  # Fetch users blocked by the authenticated user.
+  # Requires user OAuth token with block.read scope.
+  # Rate limit: 15 req/15 min per user. Waits for actual reset on 429.
+  # 1000 users/page, so 50k blocks = 50 pages = ~4 rate limit windows = ~50 min.
+  #
+  # With block: yields each page of users as they arrive (streaming).
+  # Without block: returns all users as a single array (legacy).
+  def fetch_blocked_users(user_id:, max_results: 1000, &block)
+    all_blocked = []
+    pagination_token = nil
+    page = 0
+    retries = 0
+    max_retries = 10 # Need many retries for large block lists spanning multiple rate limit windows
+
+    loop do
+      page += 1
+      uri = URI("#{BASE_URL}/users/#{user_id}/blocking")
+      params = {
+        "max_results" => [max_results, 1000].min,
+        "user.fields" => (USER_FIELDS + %w[profile_image_url]).uniq.join(",")
+      }
+      params["pagination_token"] = pagination_token if pagination_token
+      uri.query = URI.encode_www_form(params)
+
+      log "[XApiService] GET /users/#{user_id}/blocking (page #{page})"
+
+      begin
+        response = make_request(uri)
+        retries = 0 # Reset on success
+      rescue RateLimitError => e
+        retries += 1
+        if retries > max_retries
+          log "[XApiService] Rate limit retries exhausted (#{max_retries}), fetched #{all_blocked.length} users so far"
+          break
+        end
+
+        # Use actual reset time from X API header when available
+        wait_time = if e.reset_time
+          [e.reset_time.to_i - Time.now.to_i + 1, 5].max
+        else
+          e.retry_delay
+        end
+        reset_at = (Time.now + wait_time).strftime("%H:%M:%S")
+
+        log "[XApiService] Rate limited (15 req/15min window, #{all_blocked.length} users so far)"
+        log "[XApiService]   Waiting #{wait_time}s until #{reset_at}... (retry #{retries}/#{max_retries})"
+        sleep(wait_time)
+        page -= 1 # Don't count the retry as a new page
+        retry
+      end
+
+      users = response["data"] || []
+      all_blocked.concat(users)
+      log "[XApiService]   -> page #{page}: #{users.length} users (total: #{all_blocked.length})"
+
+      # Yield page to caller for immediate processing
+      yield users if block && users.any?
+
+      pagination_token = response.dig("meta", "next_token")
+      break unless pagination_token
+
+      sleep(1) # Rate limit protection
+    end
+
+    log "[XApiService] fetch_blocked_users complete: #{all_blocked.length} users in #{page} pages"
+    all_blocked
   end
 
   private

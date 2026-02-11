@@ -36,7 +36,7 @@ class SocialAuthControllerTest < ActionDispatch::IntegrationTest
 
   # ─── X OAuth tests ────────────────────────────────────────
 
-  test "GET /auth/x redirects to x.com with OAuth params" do
+  test "GET /auth/x redirects to x.com with OAuth params including block.read scope" do
     sign_in_as(@user)
     get social_auth_x_path
 
@@ -46,6 +46,7 @@ class SocialAuthControllerTest < ActionDispatch::IntegrationTest
     assert_includes location, "client_id=test_client_id"
     assert_includes location, "code_challenge="
     assert_includes location, "state="
+    assert_includes location, "block.read"
   end
 
   test "X callback with valid state creates social connection and enqueues job" do
@@ -58,6 +59,8 @@ class SocialAuthControllerTest < ActionDispatch::IntegrationTest
     # Stub token exchange and user info
     SocialAuthController.any_instance.stubs(:exchange_x_code).returns({
       "access_token" => "fake_token",
+      "refresh_token" => "fake_refresh",
+      "expires_in" => 7200,
       "token_type" => "bearer",
       "scope" => "tweet.read users.read"
     })
@@ -69,7 +72,7 @@ class SocialAuthControllerTest < ActionDispatch::IntegrationTest
     })
 
     assert_difference "SocialConnection.count", 1 do
-      assert_enqueued_with(job: ApplicantScreeningJob) do
+      assert_no_enqueued_jobs(only: ApplicantScreeningJob) do
         get social_auth_x_callback_path, params: { code: "auth_code", state: state }
       end
     end
@@ -88,7 +91,32 @@ class SocialAuthControllerTest < ActionDispatch::IntegrationTest
     assert_equal 500, conn.raw_data.dig("user_info", "public_metrics", "followers_count")
     # Token metadata stored (sans secrets)
     assert_equal "tweet.read users.read", conn.raw_data.dig("token_response", "scope")
-    refute conn.raw_data.dig("token_response").key?("access_token"), "access_token must not be stored"
+    refute conn.raw_data.dig("token_response").key?("access_token"), "access_token must not be in raw_data"
+    # Encrypted tokens stored on the connection
+    assert_equal "fake_token", conn.access_token
+    assert_equal "fake_refresh", conn.refresh_token
+    assert_in_delta 2.hours.from_now, conn.token_expires_at, 10.seconds
+  end
+
+  test "X callback defaults token_expires_at to 7200s when expires_in missing" do
+    sign_in_as(@user)
+    get social_auth_x_path
+    state = session[:x_oauth_state]
+
+    SocialAuthController.any_instance.stubs(:exchange_x_code).returns({
+      "access_token" => "tok_no_expiry",
+      "refresh_token" => "ref_no_expiry",
+      "token_type" => "bearer"
+    })
+    SocialAuthController.any_instance.stubs(:fetch_x_user_info).returns({
+      "id" => "888", "username" => "noexpiry", "name" => "No Expiry"
+    })
+
+    get social_auth_x_callback_path, params: { code: "auth_code", state: state }
+
+    conn = @user.social_connections.active.find_by(provider: "x")
+    assert_equal "tok_no_expiry", conn.access_token
+    assert_in_delta 2.hours.from_now, conn.token_expires_at, 10.seconds
   end
 
   test "X callback with error param redirects with alert" do
@@ -170,7 +198,7 @@ class SocialAuthControllerTest < ActionDispatch::IntegrationTest
     })
 
     assert_difference "SocialConnection.count", 1 do
-      assert_enqueued_with(job: ApplicantScreeningJob) do
+      assert_no_enqueued_jobs(only: ApplicantScreeningJob) do
         get social_auth_linkedin_callback_path, params: { code: "auth_code", state: state }
       end
     end
@@ -292,10 +320,11 @@ class SocialAuthControllerTest < ActionDispatch::IntegrationTest
 
   # ─── Disconnect tests (soft-delete) ─────────────────────
 
-  test "disconnect X soft-deletes instead of destroying" do
+  test "disconnect X soft-deletes instead of destroying and clears tokens" do
     sign_in_as(@user)
     conn = @user.social_connections.create!(
-      provider: "x", uid: "123", username: "testuser", verified_at: Time.current
+      provider: "x", uid: "123", username: "testuser", verified_at: Time.current,
+      access_token: "tok", refresh_token: "ref", token_expires_at: 2.hours.from_now
     )
 
     assert_no_difference "SocialConnection.count" do
@@ -308,6 +337,9 @@ class SocialAuthControllerTest < ActionDispatch::IntegrationTest
     conn.reload
     assert conn.disconnected?
     assert_not_nil conn.disconnected_at
+    assert_nil conn.access_token
+    assert_nil conn.refresh_token
+    assert_nil conn.token_expires_at
   end
 
   test "disconnect LinkedIn soft-deletes instead of destroying" do
@@ -435,10 +467,11 @@ class SocialAuthControllerTest < ActionDispatch::IntegrationTest
 
   # ─── Reconnect tests (soft-disconnect old + create new) ──
 
-  test "reconnecting X soft-disconnects old and creates new" do
+  test "reconnecting X soft-disconnects old and creates new with tokens" do
     sign_in_as(@user)
     old_conn = @user.social_connections.create!(
-      provider: "x", uid: "old_uid", username: "old_user", verified_at: Time.current
+      provider: "x", uid: "old_uid", username: "old_user", verified_at: Time.current,
+      access_token: "old_token", refresh_token: "old_refresh", token_expires_at: 2.hours.from_now
     )
 
     get social_auth_x_path
@@ -446,6 +479,8 @@ class SocialAuthControllerTest < ActionDispatch::IntegrationTest
 
     SocialAuthController.any_instance.stubs(:exchange_x_code).returns({
       "access_token" => "new_token",
+      "refresh_token" => "new_refresh",
+      "expires_in" => 7200,
       "token_type" => "bearer",
       "scope" => "tweet.read users.read"
     })
@@ -459,17 +494,21 @@ class SocialAuthControllerTest < ActionDispatch::IntegrationTest
       get social_auth_x_callback_path, params: { code: "auth_code", state: state }
     end
 
-    # Old connection should be soft-disconnected
+    # Old connection should be soft-disconnected with tokens cleared
     old_conn.reload
     assert old_conn.disconnected?
     assert_equal "old_uid", old_conn.uid
+    assert_nil old_conn.access_token
+    assert_nil old_conn.refresh_token
 
-    # New connection should be active
+    # New connection should be active with new tokens
     new_conn = @user.social_connections.active.find_by(provider: "x")
     assert_not_nil new_conn
     assert new_conn.active?
     assert_equal "new_uid", new_conn.uid
     assert_equal "new_user", new_conn.username
+    assert_equal "new_token", new_conn.access_token
+    assert_equal "new_refresh", new_conn.refresh_token
   end
 
   test "reconnecting LinkedIn soft-disconnects old and creates new" do
@@ -601,7 +640,7 @@ class SocialAuthControllerTest < ActionDispatch::IntegrationTest
     refute screening.profile_snapshot.key?("linkedin_previous"), "Should NOT archive error-only snapshots"
   end
 
-  test "reconnect triggers ApplicantScreeningJob" do
+  test "reconnect does not trigger ApplicantScreeningJob" do
     sign_in_as(@user)
     @user.social_connections.create!(
       provider: "x", uid: "old_uid", username: "old_user", verified_at: Time.current
@@ -615,7 +654,7 @@ class SocialAuthControllerTest < ActionDispatch::IntegrationTest
       "id" => "new_uid", "username" => "new_user", "name" => "New"
     })
 
-    assert_enqueued_with(job: ApplicantScreeningJob) do
+    assert_no_enqueued_jobs(only: ApplicantScreeningJob) do
       get social_auth_x_callback_path, params: { code: "auth_code", state: state }
     end
   end

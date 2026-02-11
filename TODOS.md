@@ -30,7 +30,7 @@ Tracked tasks and future work for Garry's List.
 - [ ] **Media content in RAG** - Video transcripts, image OCR text, and visual descriptions are stored in ContentMedia but NOT embedded for search. Need to create ContentChunks for media content so it's searchable. Option: add `content_media_id` to ContentChunk, let SearchKnowledgeTool return media objects that the LLM can traverse (e.g., get parent ContentSource, related bundle). Related to PDF/document support below.
 
 ### X Block List Sync
-- [ ] **Live block list fetch via X API** - Current `blocklist:import` requires a data export file. Build an idempotent `blocklist:sync` rake task that pulls blocked accounts directly from the X API (`GET /2/users/:id/blocking`). Requires: (1) Store `refresh_token` when users connect X via OAuth (currently stripped in `SocialAuthController#x_callback`), (2) Add `block.read` to OAuth scopes in `SocialAuthController#x`, (3) Token refresh flow using stored refresh_token, (4) Paginated fetch with cursor support, (5) Idempotent upsert into `BlockedAccount`. Rate limit: 15 req/15 min, 1000 results per page.
+- [x] **Live block list fetch via X API** - `blocklist:sync` rake task pulls blocked accounts from X API. Stores encrypted OAuth tokens, auto-refreshes, streams pages with idempotent upsert. (v0.16.5.0)
 
 ### Channels
 - [ ] **Add region channels** - Add a `region` channel_type with initial channels: SF, LA, San Diego, Sacramento. Posts should be taggable by region so users can filter by geography.

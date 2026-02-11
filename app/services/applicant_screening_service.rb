@@ -119,7 +119,8 @@ class ApplicantScreeningService
   end
 
   def fetch_x_data_tracked(connection)
-    context = { request: { user_id: connection.uid, max_results: 100 } }
+    has_user_token = connection.access_token.present?
+    context = { request: { user_id: connection.uid, max_results: 100, has_user_token: has_user_token } }
 
     track_step(:x_api, context: context) do
       data = fetch_x_data(connection)
@@ -129,7 +130,8 @@ class ApplicantScreeningService
         profile_name: data.dig("profile", "name"),
         profile_username: data.dig("profile", "username"),
         tweet_count: data["tweets"]&.size || 0,
-        tweet_fetch_error: data["tweet_fetch_error"]
+        tweet_fetch_error: data["tweet_fetch_error"],
+        token_strategy: data["token_strategy"]
       }.compact
 
       data.except("tweet_fetch_error")
@@ -137,30 +139,47 @@ class ApplicantScreeningService
   end
 
   def fetch_x_data(connection)
-    x_api = XApiService.new
     data = { "profile" => nil, "tweets" => [] }
+    return data if connection.uid.blank?
 
-    # Fetch profile
-    if connection.uid.present?
-      users = x_api.lookup_users_by_ids([connection.uid])
-      data["profile"] = users.first if users.any?
-    end
-
-    # Fetch recent tweets (up to 100)
-    if connection.uid.present?
+    # Try user OAuth token first (can read protected accounts), fall back to app bearer
+    user_token = connection.fresh_access_token!
+    if user_token
       begin
-        tweets = x_api.fetch_user_tweets(user_id: connection.uid, max_results: 100)
-        data["tweets"] = tweets.map { |t| { "id" => t["id"], "text" => x_api.full_text(t), "created_at" => t["created_at"] } }
+        x_api = XApiService.new(bearer_token: user_token)
+        data.merge!(fetch_x_profile_and_tweets(x_api, connection.uid))
+        data["token_strategy"] = "user_oauth"
+        return data
       rescue XApiService::ApiError => e
-        Rails.logger.warn("[ApplicantScreeningService] X tweet fetch failed: #{e.message}")
-        data["tweet_fetch_error"] = e.message
+        Rails.logger.warn("[ApplicantScreeningService] User token X API failed, falling back to app bearer: #{e.message}")
       end
     end
 
+    # Fallback: app-level bearer token
+    x_api = XApiService.new
+    data.merge!(fetch_x_profile_and_tweets(x_api, connection.uid))
+    data["token_strategy"] = "app_bearer"
     data
   rescue XApiService::ApiError => e
     Rails.logger.warn("[ApplicantScreeningService] X API error: #{e.message}")
     { "error" => e.message }
+  end
+
+  def fetch_x_profile_and_tweets(x_api, uid)
+    data = { "profile" => nil, "tweets" => [] }
+
+    users = x_api.lookup_users_by_ids([uid])
+    data["profile"] = users.first if users.any?
+
+    begin
+      tweets = x_api.fetch_user_tweets(user_id: uid, max_results: 100)
+      data["tweets"] = tweets.map { |t| { "id" => t["id"], "text" => x_api.full_text(t), "created_at" => t["created_at"] } }
+    rescue XApiService::ApiError => e
+      Rails.logger.warn("[ApplicantScreeningService] X tweet fetch failed: #{e.message}")
+      data["tweet_fetch_error"] = e.message
+    end
+
+    data
   end
 
   def fetch_linkedin_data_tracked(connection)

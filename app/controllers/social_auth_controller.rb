@@ -13,7 +13,7 @@ class SocialAuthController < ApplicationController
       response_type: "code",
       client_id: x_client_id,
       redirect_uri: social_auth_x_callback_url,
-      scope: "tweet.read users.read offline.access",
+      scope: "tweet.read users.read offline.access block.read",
       state: state,
       code_challenge: challenge,
       code_challenge_method: "S256"
@@ -52,14 +52,15 @@ class SocialAuthController < ApplicationController
       profile_url: "https://x.com/#{user_info['username']}",
       profile_image_url: user_info["profile_image_url"],
       raw_data: { "user_info" => user_info, "token_response" => token_response.except("access_token", "refresh_token") },
+      access_token: token_response["access_token"],
+      refresh_token: token_response["refresh_token"],
+      token_expires_at: Time.current + (token_response["expires_in"] || 7200).seconds,
       verified_at: Time.current
     )
 
-    # Clear stale X snapshot so screening re-fetches fresh data
+    # Clear stale X snapshot so screening re-fetches fresh data on next run.
+    # Screening is triggered on application submit, not on social connect.
     clear_screening_snapshot("x")
-
-    # Enqueue background screening
-    ApplicantScreeningJob.perform_later(current_user.id)
 
     redirect_to social_auth_return_path, notice: "X account connected!"
   rescue StandardError => e
@@ -127,11 +128,9 @@ class SocialAuthController < ApplicationController
       verified_at: Time.current
     )
 
-    # Clear stale LinkedIn snapshot so screening re-fetches fresh data
+    # Clear stale LinkedIn snapshot so screening re-fetches fresh data on next run.
+    # Screening is triggered on application submit, not on social connect.
     clear_screening_snapshot("linkedin")
-
-    # Enqueue background screening
-    ApplicantScreeningJob.perform_later(current_user.id)
 
     redirect_to social_auth_return_path, notice: "LinkedIn account connected!"
   rescue StandardError => e

@@ -120,6 +120,156 @@ class SocialConnectionTest < ActiveSupport::TestCase
     assert sc.disconnected?
   end
 
+  # ─── Encrypted token storage ───────────────────────────
+
+  test "stores and reads encrypted access_token round-trip" do
+    sc = SocialConnection.create!(
+      user: @user, provider: "x", uid: "tok_1", verified_at: Time.current,
+      access_token: "my_secret_access_token",
+      refresh_token: "my_secret_refresh_token",
+      token_expires_at: 2.hours.from_now
+    )
+
+    sc.reload
+    assert_equal "my_secret_access_token", sc.access_token
+    assert_equal "my_secret_refresh_token", sc.refresh_token
+    assert_in_delta 2.hours.from_now, sc.token_expires_at, 5.seconds
+  end
+
+  test "soft_disconnect! clears token columns" do
+    sc = SocialConnection.create!(
+      user: @user, provider: "x", uid: "tok_2", verified_at: Time.current,
+      access_token: "token", refresh_token: "refresh", token_expires_at: 2.hours.from_now
+    )
+
+    sc.soft_disconnect!
+    sc.reload
+
+    assert_nil sc.access_token
+    assert_nil sc.refresh_token
+    assert_nil sc.token_expires_at
+    assert sc.disconnected?
+  end
+
+  # ─── token_expired? ───────────────────────────────────
+
+  test "token_expired? returns true when nil" do
+    sc = SocialConnection.new(token_expires_at: nil)
+    assert sc.token_expired?
+  end
+
+  test "token_expired? returns true when past" do
+    sc = SocialConnection.new(token_expires_at: 1.minute.ago)
+    assert sc.token_expired?
+  end
+
+  test "token_expired? returns false when well in future" do
+    sc = SocialConnection.new(token_expires_at: 1.hour.from_now)
+    refute sc.token_expired?
+  end
+
+  test "token_expired? returns true within 30s buffer" do
+    sc = SocialConnection.new(token_expires_at: 20.seconds.from_now)
+    assert sc.token_expired?
+  end
+
+  # ─── fresh_access_token! ──────────────────────────────
+
+  test "fresh_access_token! returns token when not expired" do
+    sc = SocialConnection.create!(
+      user: @user, provider: "x", uid: "fresh_1", verified_at: Time.current,
+      access_token: "valid_token", refresh_token: "refresh",
+      token_expires_at: 1.hour.from_now
+    )
+    assert_equal "valid_token", sc.fresh_access_token!
+  end
+
+  test "fresh_access_token! returns nil for disconnected connection" do
+    sc = SocialConnection.create!(
+      user: @user, provider: "x", uid: "fresh_2", verified_at: Time.current,
+      access_token: "token", refresh_token: "refresh",
+      token_expires_at: 1.hour.from_now,
+      disconnected_at: Time.current
+    )
+    assert_nil sc.fresh_access_token!
+  end
+
+  test "fresh_access_token! returns nil when no token stored" do
+    sc = SocialConnection.create!(
+      user: @user, provider: "x", uid: "fresh_3", verified_at: Time.current
+    )
+    assert_nil sc.fresh_access_token!
+  end
+
+  test "fresh_access_token! returns nil when no refresh_token" do
+    sc = SocialConnection.create!(
+      user: @user, provider: "x", uid: "fresh_4", verified_at: Time.current,
+      access_token: "expired_token", token_expires_at: 1.minute.ago
+    )
+    assert_nil sc.fresh_access_token!
+  end
+
+  test "fresh_access_token! refreshes expired token via X API" do
+    sc = SocialConnection.create!(
+      user: @user, provider: "x", uid: "fresh_5", verified_at: Time.current,
+      access_token: "old_token", refresh_token: "old_refresh",
+      token_expires_at: 1.minute.ago
+    )
+
+    mock_response = mock("response")
+    mock_response.stubs(:is_a?).with(Net::HTTPSuccess).returns(true)
+    mock_response.stubs(:body).returns({
+      "access_token" => "new_access_token",
+      "refresh_token" => "new_refresh_token",
+      "expires_in" => 7200
+    }.to_json)
+
+    Net::HTTP.any_instance.stubs(:request).returns(mock_response)
+
+    result = sc.fresh_access_token!
+    assert_equal "new_access_token", result
+
+    sc.reload
+    assert_equal "new_access_token", sc.access_token
+    assert_equal "new_refresh_token", sc.refresh_token
+    assert_in_delta 2.hours.from_now, sc.token_expires_at, 10.seconds
+  end
+
+  test "fresh_access_token! nils tokens on refresh failure" do
+    sc = SocialConnection.create!(
+      user: @user, provider: "x", uid: "fresh_6", verified_at: Time.current,
+      access_token: "old_token", refresh_token: "bad_refresh",
+      token_expires_at: 1.minute.ago
+    )
+
+    mock_response = mock("response")
+    mock_response.stubs(:is_a?).with(Net::HTTPSuccess).returns(false)
+    mock_response.stubs(:body).returns({ "error" => "invalid_grant" }.to_json)
+
+    Net::HTTP.any_instance.stubs(:request).returns(mock_response)
+
+    result = sc.fresh_access_token!
+    assert_nil result
+
+    sc.reload
+    assert_nil sc.access_token
+    assert_nil sc.refresh_token
+    assert_nil sc.token_expires_at
+  end
+
+  test "fresh_access_token! handles network error during refresh gracefully" do
+    sc = SocialConnection.create!(
+      user: @user, provider: "x", uid: "fresh_7", verified_at: Time.current,
+      access_token: "old_token", refresh_token: "refresh",
+      token_expires_at: 1.minute.ago
+    )
+
+    Net::HTTP.any_instance.stubs(:request).raises(Errno::ECONNREFUSED)
+
+    result = sc.fresh_access_token!
+    assert_nil result
+  end
+
   # ─── Uniqueness with partial indexes ─────────────────────
 
   test "same provider allowed after soft-delete" do

@@ -263,8 +263,10 @@ class ApplicantScreeningServiceTest < ActiveSupport::TestCase
     ctx = x_outcome.error_context
     assert ctx.key?("request"), "Should have request context"
     assert_equal "12345", ctx.dig("request", "user_id")
+    assert_equal false, ctx.dig("request", "has_user_token")
     assert ctx.key?("response"), "Should have response context"
     assert ctx.dig("response", "tweet_count").is_a?(Integer)
+    assert_equal "app_bearer", ctx.dig("response", "token_strategy")
   end
 
   test "LinkedIn outcome stores API context with profile_url and strategy" do
@@ -809,6 +811,91 @@ class ApplicantScreeningServiceTest < ActiveSupport::TestCase
     assert_equal "email", li["enrichment_strategy"]
     assert_equal "Fresh Name", li["name"]
     assert_equal "Fresh Headline", li["headline"]
+  end
+
+  # ─── User OAuth token for X screening ────────────────────
+
+  test "uses user OAuth token when connection has valid token" do
+    @user.social_connections.create!(
+      provider: "x", uid: "12345", username: "testuser",
+      access_token: "user_oauth_token", refresh_token: "refresh",
+      token_expires_at: 2.hours.from_now,
+      verified_at: Time.current
+    )
+
+    service = ApplicantScreeningService.new(@user)
+    screening = service.run
+
+    assert_equal "completed", screening.screening_status
+    snapshot = screening.profile_snapshot
+    assert_equal "user_oauth", snapshot.dig("x", "token_strategy")
+  end
+
+  test "falls back to app bearer when connection has no token" do
+    @user.social_connections.create!(
+      provider: "x", uid: "12345", username: "testuser",
+      verified_at: Time.current
+    )
+
+    service = ApplicantScreeningService.new(@user)
+    screening = service.run
+
+    assert_equal "completed", screening.screening_status
+    snapshot = screening.profile_snapshot
+    assert_equal "app_bearer", snapshot.dig("x", "token_strategy")
+  end
+
+  test "falls back to app bearer when token expired and refresh fails" do
+    @user.social_connections.create!(
+      provider: "x", uid: "12345", username: "testuser",
+      access_token: "old_token", refresh_token: "bad_refresh",
+      token_expires_at: 1.minute.ago,
+      verified_at: Time.current
+    )
+
+    # Stub refresh to fail
+    mock_response = mock("response")
+    mock_response.stubs(:is_a?).with(Net::HTTPSuccess).returns(false)
+    mock_response.stubs(:body).returns({ "error" => "invalid_grant" }.to_json)
+    Net::HTTP.any_instance.stubs(:request).returns(mock_response)
+
+    service = ApplicantScreeningService.new(@user)
+    screening = service.run
+
+    assert_equal "completed", screening.screening_status
+    snapshot = screening.profile_snapshot
+    assert_equal "app_bearer", snapshot.dig("x", "token_strategy")
+  end
+
+  test "falls back to app bearer when user token API call raises" do
+    @user.social_connections.create!(
+      provider: "x", uid: "12345", username: "testuser",
+      access_token: "user_token", refresh_token: "refresh",
+      token_expires_at: 2.hours.from_now,
+      verified_at: Time.current
+    )
+
+    # First XApiService instance (user token) raises, second (app bearer) works
+    XApiService.any_instance.unstub(:lookup_users_by_ids)
+    XApiService.any_instance.unstub(:fetch_user_tweets)
+
+    user_api = mock("user_api")
+    user_api.stubs(:lookup_users_by_ids).raises(XApiService::ApiError.new("Unauthorized"))
+
+    app_api = mock("app_api")
+    app_api.stubs(:lookup_users_by_ids).returns([])
+    app_api.stubs(:fetch_user_tweets).returns([])
+
+    seq = sequence("api_calls")
+    XApiService.expects(:new).with(bearer_token: "user_token").in_sequence(seq).returns(user_api)
+    XApiService.expects(:new).with.in_sequence(seq).returns(app_api)
+
+    service = ApplicantScreeningService.new(@user)
+    screening = service.run
+
+    assert_equal "completed", screening.screening_status
+    snapshot = screening.profile_snapshot
+    assert_equal "app_bearer", snapshot.dig("x", "token_strategy")
   end
 
   # ─── Soft-delete: screening ignores disconnected ─────────
