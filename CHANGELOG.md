@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.18.0.1] - 2026-02-11
+
+### Fixed
+- **Membership form hangs on Anthropic rate limits** - Added 10-second fetch timeout to inline step evaluations so users aren't stuck on a spinner when the LLM API is slow or rate-limited (fail-open). Disabled retries for inline evals on the backend since they already fail-open and the 35s retry delay was blocking Rails threads for no benefit.
+
 ## [0.18.0.0] - 2026-02-11
 
 ### Added

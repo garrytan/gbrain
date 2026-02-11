@@ -370,14 +370,18 @@ export default class extends Controller {
 
     try {
       const token = document.querySelector("meta[name='csrf-token']")?.content
+      const controller = new AbortController()
+      const timeoutId = setTimeout(() => controller.abort(), 10000)
       const response = await fetch("/membership/evaluate_step", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           "X-CSRF-Token": token
         },
-        body: JSON.stringify({ step: stepName, content, selections, prior_exchanges: this.priorExchanges[stepName] || [] })
+        body: JSON.stringify({ step: stepName, content, selections, prior_exchanges: this.priorExchanges[stepName] || [] }),
+        signal: controller.signal
       })
+      clearTimeout(timeoutId)
 
       if (!response.ok) {
         this.stepApprovals[stepIndex] = true
@@ -443,14 +447,18 @@ export default class extends Controller {
 
     try {
       const token = document.querySelector("meta[name='csrf-token']")?.content
+      const controller = new AbortController()
+      const timeoutId = setTimeout(() => controller.abort(), 10000)
       const response = await fetch("/membership/evaluate_step", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           "X-CSRF-Token": token
         },
-        body: JSON.stringify({ step: essayName, content, prior_exchanges: this.priorExchanges[essayName] || [] })
+        body: JSON.stringify({ step: essayName, content, prior_exchanges: this.priorExchanges[essayName] || [] }),
+        signal: controller.signal
       })
+      clearTimeout(timeoutId)
 
       if (!response.ok) {
         this.essayApprovals[essayName] = true

@@ -275,7 +275,8 @@ class MembershipApplicationEvaluator
       messages: [{ role: :user, content: prompt_text }],
       tools: [step_tool],
       tool_choice: { type: "tool", name: "evaluate_step" },
-      max_tokens: 250
+      max_tokens: 250,
+      max_retries: 0
     )
     duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time
     log_eval_output(response, duration: duration)
