@@ -24,7 +24,7 @@ class ProcessUploadedMediaJobTest < ActiveJob::TestCase
   end
 
   test "can be enqueued with media id" do
-    assert_enqueued_with(job: ProcessUploadedMediaJob, args: [@media.id]) do
+    assert_enqueued_with(job: ProcessUploadedMediaJob, args: [ @media.id ]) do
       ProcessUploadedMediaJob.perform_later(@media.id)
     end
   end
@@ -134,9 +134,9 @@ class ProcessUploadedMediaJobTest < ActiveJob::TestCase
 
     stub_video_pipeline(video_media)
     # Stub ffprobe to return 42.5 seconds
-    Open3.stubs(:capture3).with("ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", anything).returns(["42.5\n", "", stub(success?: true)])
+    Open3.stubs(:capture3).with("ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", anything).returns([ "42.5\n", "", stub(success?: true) ])
     # Stub ffmpeg for reencode (returns failure so we skip reencode)
-    Open3.stubs(:capture3).with("ffmpeg", "-y", "-i", anything, "-c:v", "libx264", "-crf", "28", "-preset", "medium", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", anything).returns(["", "error", stub(success?: false)])
+    Open3.stubs(:capture3).with("ffmpeg", "-y", "-i", anything, "-c:v", "libx264", "-crf", "28", "-preset", "medium", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", anything).returns([ "", "error", stub(success?: false) ])
 
     ProcessUploadedMediaJob.perform_now(video_media.id)
 
@@ -249,7 +249,7 @@ class ProcessUploadedMediaJobTest < ActiveJob::TestCase
     Open3.stubs(:capture3).with(
       "ffprobe", "-v", "error", "-show_entries", "format=duration",
       "-of", "csv=p=0", anything
-    ).returns(["10.0\n", "", stub(success?: true)])
+    ).returns([ "10.0\n", "", stub(success?: true) ])
   end
 
   def stub_reencode_failure
@@ -260,6 +260,6 @@ class ProcessUploadedMediaJobTest < ActiveJob::TestCase
       "-c:a", "aac", "-b:a", "128k",
       "-movflags", "+faststart",
       anything
-    ).returns(["", "error", stub(success?: false)])
+    ).returns([ "", "error", stub(success?: false) ])
   end
 end

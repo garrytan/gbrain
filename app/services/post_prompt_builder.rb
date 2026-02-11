@@ -22,9 +22,9 @@ class PostPromptBuilder
   def all_bundles
     return @all_bundles_cache if @all_bundles_cache
 
-    bundle_ids = [@bundle, *@associated_bundles].compact.map(&:id)
+    bundle_ids = [ @bundle, *@associated_bundles ].compact.map(&:id)
     @all_bundles_cache = ContentBundle.where(id: bundle_ids)
-                                      .includes(content_sources: [:content_media, :linked_articles])
+                                      .includes(content_sources: [ :content_media, :linked_articles ])
                                       .to_a
   end
 
@@ -467,7 +467,7 @@ class PostPromptBuilder
   def format_associated_bundles_context
     return "" unless @associated_bundles.any?
 
-    parts = ["## Associated Context", ""]
+    parts = [ "## Associated Context", "" ]
     @associated_bundles.each do |bundle|
       context = bundle.formatted_context_for_ai
       next if context.blank?
@@ -638,38 +638,38 @@ class PostPromptBuilder
     cleaned = content.dup
 
     # Remove URL-encoded sharing links and surrounding brackets
-    cleaned.gsub!(/\[Share[^\]]*\]\([^)]+\)/i, '')
+    cleaned.gsub!(/\[Share[^\]]*\]\([^)]+\)/i, "")
 
     # Remove raw URL-encoded junk (e.g., %26utm_source%3D...)
-    cleaned.gsub!(/%[0-9A-Fa-f]{2}[^)\s]{50,}/, '')
+    cleaned.gsub!(/%[0-9A-Fa-f]{2}[^)\s]{50,}/, "")
 
     # Remove orphaned closing parens and brackets from removed sharing links
-    cleaned.gsub!(/^[)\]]+$/, '')
+    cleaned.gsub!(/^[)\]]+$/, "")
 
     # Remove logo/header text patterns
-    cleaned.gsub!(/^.*Logo.*Newspapers Logo\n?/i, '')
-    cleaned.gsub!(/San Francisco Chronicle Logo.*?Logo\n?/i, '')
+    cleaned.gsub!(/^.*Logo.*Newspapers Logo\n?/i, "")
+    cleaned.gsub!(/San Francisco Chronicle Logo.*?Logo\n?/i, "")
 
     # Remove "Advertisement" and "Article continues below" patterns
-    cleaned.gsub!(/Advertisement\n?/i, '')
-    cleaned.gsub!(/Article continues below this ad\n?/i, '')
+    cleaned.gsub!(/Advertisement\n?/i, "")
+    cleaned.gsub!(/Article continues below this ad\n?/i, "")
 
     # Remove Google Preferred Source prompts
-    cleaned.gsub!(/### See more.*?Preferred Source\]\([^)]+\)/m, '')
+    cleaned.gsub!(/### See more.*?Preferred Source\]\([^)]+\)/m, "")
 
     # Remove "Most Popular" and "Top of the News" sections
-    cleaned.gsub!(/Most Popular\n[\s\S]*?(?=\n##|\n---|\z)/m, '')
-    cleaned.gsub!(/Top of the News\n[\s\S]*?(?=\n##|\n---|\z)/m, '')
-    cleaned.gsub!(/Your Daily Puzzles[\s\S]*$/m, '')
-    cleaned.gsub!(/Let's Play[\s\S]*$/m, '')
+    cleaned.gsub!(/Most Popular\n[\s\S]*?(?=\n##|\n---|\z)/m, "")
+    cleaned.gsub!(/Top of the News\n[\s\S]*?(?=\n##|\n---|\z)/m, "")
+    cleaned.gsub!(/Your Daily Puzzles[\s\S]*$/m, "")
+    cleaned.gsub!(/Let's Play[\s\S]*$/m, "")
 
     # Remove reporter bio sections
-    cleaned.gsub!(/Reporter\n\n[\s\S]*?(?=\n##|\n---|\z)/m, '')
+    cleaned.gsub!(/Reporter\n\n[\s\S]*?(?=\n##|\n---|\z)/m, "")
 
     # Remove lines that are just URLs or URL-encoded text
     cleaned = cleaned.lines.reject { |line|
-      line.strip.start_with?('http') ||
-      line.strip.start_with?('%') ||
+      line.strip.start_with?("http") ||
+      line.strip.start_with?("%") ||
       line.strip.match?(/^[&=\w%]{100,}$/) ||
       line.strip.match?(/^find .* on (facebook|twitter|email)$/i)
     }.join
@@ -800,10 +800,10 @@ class PostPromptBuilder
 
     # Determine media type for AI
     media_type = case media.media_type
-                 when "video", "animated_gif", "youtube" then "video"
-                 when "pdf_chart" then "chart"
-                 else "photo"
-                 end
+    when "video", "animated_gif", "youtube" then "video"
+    when "pdf_chart" then "chart"
+    else "photo"
+    end
 
     data = {
       id: media.id,
@@ -1163,7 +1163,7 @@ class PostPromptBuilder
   def format_research_context
     return "" if @research.blank? || (@research[:prior_takes].blank? && @research[:related_context].blank? && @research[:key_facts].blank?)
 
-    parts = ["## Research Context (from Phase 1)", ""]
+    parts = [ "## Research Context (from Phase 1)", "" ]
 
     if @research[:prior_takes].present?
       parts << "### Garry's Prior Takes on Related Topics"
@@ -1200,7 +1200,7 @@ class PostPromptBuilder
   def format_outline
     return "" if @outline.blank?
 
-    parts = ["## Outline to Follow (from Research Phase)", ""]
+    parts = [ "## Outline to Follow (from Research Phase)", "" ]
     parts << "**IMPORTANT: You MUST follow this outline structure. Use the exact headers. Do not add or remove sections.**"
     parts << ""
 

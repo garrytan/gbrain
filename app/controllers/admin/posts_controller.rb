@@ -1,5 +1,5 @@
 class Admin::PostsController < Admin::BaseController
-  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :hide, :unhide, :pin, :unpin, :pinned_positions, :regenerate, :reingest, :generation_status, :set_featured_media, :clear_featured_media, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision, :upload_media, :media_status]
+  before_action :set_post, only: [ :show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :hide, :unhide, :pin, :unpin, :pinned_positions, :regenerate, :reingest, :generation_status, :set_featured_media, :clear_featured_media, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision, :upload_media, :media_status ]
 
   def index
     posts = Post.newest_first.includes(:author)
@@ -571,7 +571,7 @@ class Admin::PostsController < Admin::BaseController
       :title, :subtitle, :content, :visibility, :status,
       :image_caption, :featured_image_source_url, :display_date, :published_at,
       channel_ids: [],
-      structured_content: [:tldr, :body, call_to_action: [:type, :text, :url, :deadline]]
+      structured_content: [ :tldr, :body, call_to_action: [ :type, :text, :url, :deadline ] ]
     )
   end
 
