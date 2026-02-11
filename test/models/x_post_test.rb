@@ -497,4 +497,85 @@ class XPostTest < ActiveSupport::TestCase
     # the garrylist_worthy value is still the same
     assert source.reload.garrylist_worthy?, "ContentSource should still be worthy"
   end
+
+  # ─────────────────────────────────────────────────────────
+  # X Article URL extraction
+  # ─────────────────────────────────────────────────────────
+
+  test "extracted_urls uses article entities with text key" do
+    x_post = XPost.create!(
+      tweet_id: "article_test_1",
+      author_username: "eriktorenberg",
+      author_id: "123",
+      text: "https://t.co/WFYEEDaq4P",
+      tweeted_at: 1.day.ago,
+      raw_api_response: {
+        "id" => "article_test_1",
+        "text" => "https://t.co/WFYEEDaq4P",
+        "article" => {
+          "plain_text" => "Full article body...",
+          "title" => "The Case for Scaling Venture",
+          "entities" => {
+            "urls" => [
+              { "text" => "https://www.a16z.news/p/firm-fund" },
+              { "text" => "https://www.youtube.com/shorts/opFl1RXZUSE" }
+            ]
+          }
+        }
+      }
+    )
+
+    urls = x_post.extracted_urls
+    assert_includes urls, "https://www.a16z.news/p/firm-fund"
+    assert_includes urls, "https://www.youtube.com/shorts/opFl1RXZUSE"
+    assert_equal 2, urls.count
+  end
+
+  test "extracted_urls filters x.com URLs but keeps article URLs" do
+    x_post = XPost.create!(
+      tweet_id: "article_test_2",
+      author_username: "testuser",
+      author_id: "123",
+      text: "Check this out",
+      tweeted_at: 1.day.ago,
+      raw_api_response: {
+        "id" => "article_test_2",
+        "text" => "Check this out",
+        "entities" => {
+          "urls" => [
+            { "expanded_url" => "https://x.com/user/status/123" },
+            { "expanded_url" => "https://x.com/i/article/2021251488534933504" },
+            { "expanded_url" => "https://example.com/real-article" }
+          ]
+        }
+      }
+    )
+
+    urls = x_post.extracted_urls
+    assert_includes urls, "https://x.com/i/article/2021251488534933504"
+    assert_includes urls, "https://example.com/real-article"
+    assert_not_includes urls, "https://x.com/user/status/123"
+  end
+
+  test "extracted_urls falls back to regular entities when no article" do
+    x_post = XPost.create!(
+      tweet_id: "article_test_3",
+      author_username: "testuser",
+      author_id: "123",
+      text: "Regular tweet",
+      tweeted_at: 1.day.ago,
+      raw_api_response: {
+        "id" => "article_test_3",
+        "text" => "Regular tweet https://t.co/abc",
+        "entities" => {
+          "urls" => [
+            { "expanded_url" => "https://example.com/article" }
+          ]
+        }
+      }
+    )
+
+    urls = x_post.extracted_urls
+    assert_equal ["https://example.com/article"], urls
+  end
 end

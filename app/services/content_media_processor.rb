@@ -64,6 +64,13 @@ class ContentMediaProcessor
     return if media_includes.empty? || tweet_data.nil?
 
     media_keys = tweet_data.dig("attachments", "media_keys") || []
+    # Include article media (inline images + cover image)
+    if (article_media = tweet_data.dig("article", "media_entities"))
+      media_keys = media_keys + article_media
+    end
+    if (cover_key = tweet_data.dig("article", "cover_media"))
+      media_keys = media_keys + [cover_key]
+    end
     return if media_keys.empty?
 
     media_keys.each_with_index do |media_key, position|

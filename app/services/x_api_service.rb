@@ -9,6 +9,7 @@ class XApiService
   MAX_RATE_LIMIT_RETRIES = 3
 
   TWEET_FIELDS = %w[
+    article
     author_id
     conversation_id
     created_at
@@ -21,6 +22,8 @@ class XApiService
   ].freeze
 
   TWEET_EXPANSIONS = %w[
+    article.cover_media
+    article.media_entities
     author_id
     referenced_tweets.id
     referenced_tweets.id.author_id
@@ -240,12 +243,17 @@ class XApiService
     enrich_tweet(tweet, includes)
   end
 
-  # Extract URLs from tweet entities (including note_tweet for long tweets)
+  # Extract URLs from tweet entities (including articles and note_tweet for long tweets)
   def extract_urls(tweet)
-    # For long tweets, URLs are in note_tweet.entities.urls
-    urls = tweet.dig("note_tweet", "entities", "urls") ||
-           tweet.dig("entities", "urls") ||
-           []
+    # For articles, URLs use {text: url} format; normalize to standard format
+    if (article_urls = tweet.dig("article", "entities", "urls"))&.any?
+      urls = article_urls.map { |u| { "expanded_url" => u["text"], "url" => u["text"] } }
+    else
+      # For long tweets, URLs are in note_tweet.entities.urls
+      urls = tweet.dig("note_tweet", "entities", "urls") ||
+             tweet.dig("entities", "urls") ||
+             []
+    end
 
     urls.filter_map do |url|
       expanded_url = url["expanded_url"]
@@ -276,9 +284,9 @@ class XApiService
     nil
   end
 
-  # Get full text from tweet (handles long tweets with note_tweet)
+  # Get full text from tweet (handles articles and long tweets with note_tweet)
   def full_text(tweet)
-    tweet.dig("note_tweet", "text") || tweet["text"]
+    tweet.dig("article", "plain_text") || tweet.dig("note_tweet", "text") || tweet["text"]
   end
 
   # Extract URLs from tweet and all referenced tweets
@@ -492,6 +500,9 @@ class XApiService
   def twitter_url?(url)
     uri = URI.parse(url)
     host = uri.host.to_s.downcase
+
+    # Allow X article URLs through (they contain actual content)
+    return false if uri.path.to_s.downcase.include?("/article/")
 
     # Match twitter.com, x.com and their subdomains (e.g., mobile.twitter.com)
     # Match t.co exactly (no subdomains, and avoid matching "nypost.com" which contains "t.co")

@@ -458,4 +458,84 @@ class XApiServiceRateLimitTest < ActiveSupport::TestCase
     Net::HTTP.stubs(:new).returns(mock_http)
     mock_http
   end
+
+  # ─────────────────────────────────────────────────────────
+  # X Article support
+  # ─────────────────────────────────────────────────────────
+
+  test "full_text returns article plain_text when present" do
+    tweet = {
+      "text" => "https://t.co/WFYEEDaq4P",
+      "article" => {
+        "plain_text" => "The Case for Scaling Venture\n\nFull article body text with many paragraphs...",
+        "title" => "The Case for Scaling Venture",
+        "preview_text" => "First 200 chars of the article..."
+      }
+    }
+
+    assert_equal tweet["article"]["plain_text"], @service.full_text(tweet)
+  end
+
+  test "full_text prefers article plain_text over note_tweet" do
+    tweet = {
+      "text" => "Short text",
+      "note_tweet" => { "text" => "Long tweet text" },
+      "article" => { "plain_text" => "Full article body" }
+    }
+
+    assert_equal "Full article body", @service.full_text(tweet)
+  end
+
+  test "extract_urls normalizes article URL format" do
+    # Article entities use {text: url} instead of {expanded_url: url}
+    tweet = {
+      "text" => "https://t.co/WFYEEDaq4P",
+      "article" => {
+        "plain_text" => "Article body...",
+        "entities" => {
+          "urls" => [
+            { "text" => "https://www.a16z.news/p/firm-fund" },
+            { "text" => "https://www.youtube.com/shorts/opFl1RXZUSE" }
+          ]
+        }
+      },
+      "entities" => {
+        "urls" => [
+          { "expanded_url" => "https://x.com/eriktorenberg/article/the-case-for-scaling-venture" }
+        ]
+      }
+    }
+
+    urls = @service.extract_urls(tweet)
+    assert_includes urls, "https://www.a16z.news/p/firm-fund"
+    assert_includes urls, "https://www.youtube.com/shorts/opFl1RXZUSE"
+    # Should NOT fall through to regular entities when article entities exist
+    assert_equal 2, urls.count
+  end
+
+  test "extract_urls falls back to entities when no article" do
+    tweet = {
+      "text" => "Check this out https://t.co/abc",
+      "entities" => {
+        "urls" => [
+          { "expanded_url" => "https://example.com/article" }
+        ]
+      }
+    }
+
+    urls = @service.extract_urls(tweet)
+    assert_equal ["https://example.com/article"], urls
+  end
+
+  test "twitter_url? returns false for X article URLs" do
+    # X article URLs should NOT be filtered
+    assert_not @service.send(:twitter_url?, "https://x.com/i/article/2021251488534933504")
+    assert_not @service.send(:twitter_url?, "https://x.com/eriktorenberg/article/the-case-for-scaling-venture")
+    assert_not @service.send(:twitter_url?, "https://twitter.com/user/article/some-slug")
+
+    # Regular x.com URLs should still be filtered
+    assert @service.send(:twitter_url?, "https://x.com/user/status/123")
+    assert @service.send(:twitter_url?, "https://twitter.com/user/status/456")
+    assert @service.send(:twitter_url?, "https://t.co/abc123")
+  end
 end
