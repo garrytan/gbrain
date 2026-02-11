@@ -502,7 +502,9 @@ class XPostTest < ActiveSupport::TestCase
   # X Article URL extraction
   # ─────────────────────────────────────────────────────────
 
-  test "extracted_urls uses article entities with text key" do
+  test "extracted_urls skips article inline URLs" do
+    # Article entities contain inline links within the article body.
+    # These should NOT be crawled — the text is already captured by full_text().
     x_post = XPost.create!(
       tweet_id: "article_test_1",
       author_username: "eriktorenberg",
@@ -526,12 +528,10 @@ class XPostTest < ActiveSupport::TestCase
     )
 
     urls = x_post.extracted_urls
-    assert_includes urls, "https://www.a16z.news/p/firm-fund"
-    assert_includes urls, "https://www.youtube.com/shorts/opFl1RXZUSE"
-    assert_equal 2, urls.count
+    assert_empty urls, "Should not extract article inline URLs"
   end
 
-  test "extracted_urls filters x.com URLs but keeps article URLs" do
+  test "extracted_urls filters x.com article URLs" do
     x_post = XPost.create!(
       tweet_id: "article_test_2",
       author_username: "testuser",
@@ -552,7 +552,8 @@ class XPostTest < ActiveSupport::TestCase
     )
 
     urls = x_post.extracted_urls
-    assert_includes urls, "https://x.com/i/article/2021251488534933504"
+    # X article URLs are Twitter URLs — content already in API response
+    assert_not_includes urls, "https://x.com/i/article/2021251488534933504"
     assert_includes urls, "https://example.com/real-article"
     assert_not_includes urls, "https://x.com/user/status/123"
   end

@@ -43,10 +43,6 @@ plugin :tmp_restart
 # Run the Solid Queue supervisor inside of Puma for single-server deployments.
 plugin :solid_queue if ENV["SOLID_QUEUE_IN_PUMA"]
 
-# Disable PID file in development — Foreman manages the process lifecycle,
-# and stale PID files cause "server already running" errors after Ctrl-C.
-if ENV.fetch("RAILS_ENV", "development") == "development"
-  pidfile false
-else
-  pidfile ENV["PIDFILE"] if ENV["PIDFILE"]
-end
+# Only write a PID file if explicitly requested (e.g., production via PIDFILE env var).
+# In development, Foreman manages the process lifecycle so no PID file is needed.
+pidfile ENV["PIDFILE"] if ENV["PIDFILE"]

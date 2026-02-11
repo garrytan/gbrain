@@ -206,7 +206,8 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
 
       # Should use cached content (post lookup + comments + auth overhead)
       # Auth adds ~3 queries vs anonymous: session, user, membership (verified? check)
-      assert queries_on_hit <= 10, "Non-admin auth should use cache, got #{queries_on_hit} queries"
+      # Feature flags add ~2 queries (show_political_ai checked in navbar desktop + mobile)
+      assert queries_on_hit <= 12, "Non-admin auth should use cache, got #{queries_on_hit} queries"
     end
   end
 

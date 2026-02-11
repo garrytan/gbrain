@@ -486,8 +486,11 @@ class XApiServiceRateLimitTest < ActiveSupport::TestCase
     assert_equal "Full article body", @service.full_text(tweet)
   end
 
-  test "extract_urls normalizes article URL format" do
-    # Article entities use {text: url} instead of {expanded_url: url}
+  test "extract_urls skips article inline URLs and uses entities instead" do
+    # Article entities contain inline links within the article body text.
+    # These should NOT be crawled — the article text is already captured via full_text().
+    # Instead, extract_urls should use the tweet's entities.urls (which here is the
+    # x.com/i/article URL — also filtered out since it's a Twitter URL).
     tweet = {
       "text" => "https://t.co/WFYEEDaq4P",
       "article" => {
@@ -501,16 +504,16 @@ class XApiServiceRateLimitTest < ActiveSupport::TestCase
       },
       "entities" => {
         "urls" => [
-          { "expanded_url" => "https://x.com/eriktorenberg/article/the-case-for-scaling-venture" }
+          { "expanded_url" => "https://x.com/i/article/2021251488534933504" }
         ]
       }
     }
 
     urls = @service.extract_urls(tweet)
-    assert_includes urls, "https://www.a16z.news/p/firm-fund"
-    assert_includes urls, "https://www.youtube.com/shorts/opFl1RXZUSE"
-    # Should NOT fall through to regular entities when article entities exist
-    assert_equal 2, urls.count
+    # Article inline URLs should NOT be extracted
+    assert_not_includes urls, "https://www.a16z.news/p/firm-fund"
+    # X article URL is a Twitter URL, also filtered
+    assert_empty urls
   end
 
   test "extract_urls falls back to entities when no article" do
@@ -527,11 +530,10 @@ class XApiServiceRateLimitTest < ActiveSupport::TestCase
     assert_equal ["https://example.com/article"], urls
   end
 
-  test "twitter_url? returns false for X article URLs" do
-    # X article URLs should NOT be filtered
-    assert_not @service.send(:twitter_url?, "https://x.com/i/article/2021251488534933504")
-    assert_not @service.send(:twitter_url?, "https://x.com/eriktorenberg/article/the-case-for-scaling-venture")
-    assert_not @service.send(:twitter_url?, "https://twitter.com/user/article/some-slug")
+  test "twitter_url? filters X article URLs" do
+    # X article URLs ARE Twitter URLs — content is already in the API response
+    assert @service.send(:twitter_url?, "https://x.com/i/article/2021251488534933504")
+    assert @service.send(:twitter_url?, "https://x.com/eriktorenberg/article/the-case-for-scaling-venture")
 
     # Regular x.com URLs should still be filtered
     assert @service.send(:twitter_url?, "https://x.com/user/status/123")
