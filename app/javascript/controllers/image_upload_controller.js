@@ -48,6 +48,21 @@ export default class extends Controller {
   }
 
   async uploadFile(file) {
+    // If no upload URL yet, request auto-save from parent controller
+    if (!this.urlValue) {
+      this.dispatch("needsSave", { detail: { file } })
+      // Wait for URL to be set (auto_save_post_controller updates data attrs)
+      const maxWait = 10000
+      const start = Date.now()
+      while (!this.urlValue && (Date.now() - start) < maxWait) {
+        await new Promise(r => setTimeout(r, 200))
+      }
+      if (!this.urlValue) {
+        alert("Failed to save post before upload. Please try again.")
+        return
+      }
+    }
+
     const card = this.createUploadCard(file)
     this.gridTarget.insertBefore(card, this.gridTarget.firstChild)
 

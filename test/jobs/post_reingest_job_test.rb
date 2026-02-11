@@ -349,4 +349,35 @@ class PostReingestJobTest < ActiveJob::TestCase
     assert_equal original_bundle_id, @post.content_bundle_id,
       "Content bundle relationship must be preserved"
   end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # INTEGRATION: PostFromUrlsService → PostReingestJob
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "full generate flow from admin prompt to generated post" do
+    author = users(:admin_user)
+    prompt = "Write about housing policy https://example.com/housing-article"
+
+    # Step 1: PostFromUrlsService creates the scaffolding
+    post = PostFromUrlsService.new(prompt: prompt, author: author).create!
+
+    assert_equal "draft", post.status
+    assert_equal "generating", post.generation_status
+    assert_equal prompt, post.user_prompt
+    assert_not_nil post.content_bundle
+
+    # Step 2: PostReingestJob processes the post end-to-end
+    PostReingestJob.perform_now(post.id)
+
+    post.reload
+    assert_equal "generated", post.generation_status,
+      "Post should reach 'generated' status after full pipeline"
+    assert_equal "draft", post.status,
+      "Post should remain a draft for admin review"
+
+    # Verify ProcessingRun was created
+    run = ProcessingRun.where(post: post).last
+    assert_not_nil run, "Should create a ProcessingRun record"
+    assert_equal "PostReingestJob", run.job_type
+  end
 end

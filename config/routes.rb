@@ -146,6 +146,7 @@ Rails.application.routes.draw do
         get :generating_failed
         post :sync_garry
         post :reingest_all_failed
+        post :generate_from_urls
       end
     end
     resources :memberships, only: %i[index show] do

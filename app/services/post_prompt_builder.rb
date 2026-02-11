@@ -67,6 +67,7 @@ class PostPromptBuilder
 
       #{@bundle.formatted_context_for_ai}
 
+      #{format_associated_bundles_context}
       ## Linked Article Content (JSON)
 
       The following JSON contains the full text of linked articles. Each article has an `id` for reference.
@@ -456,6 +457,26 @@ class PostPromptBuilder
       Use the create_post tool to return your post.
       #{format_user_prompt}
     PROMPT
+  end
+
+  # Include associated bundle content for Phase 2 write prompt.
+  # When admin pastes tweet URLs from tracked accounts, ThreadIngestionService
+  # creates separate bundles linked as "associated bundles". The primary bundle
+  # may only have a placeholder root with no content, so we need to surface the
+  # associated bundles' formatted context here.
+  def format_associated_bundles_context
+    return "" unless @associated_bundles.any?
+
+    parts = ["## Associated Context", ""]
+    @associated_bundles.each do |bundle|
+      context = bundle.formatted_context_for_ai
+      next if context.blank?
+      parts << context
+      parts << ""
+    end
+
+    return "" if parts.length <= 2  # Only header, no content
+    parts.join("\n")
   end
 
   def format_channels

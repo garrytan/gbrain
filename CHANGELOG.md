@@ -4,6 +4,17 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.17.0.0] - 2026-02-10
+
+### Added
+- **Admin post creator** - Rebuilt `/admin/posts/new` with two modes: "Write manually" (markdown body with embed notation, TLDR, image/video uploads, channels sidebar, display date) and "Generate from content" (paste URLs + instructions, auto-crawls and generates a draft via PostReingestJob). Both paths create drafts for the existing approve-to-publish flow
+- **PostFromUrlsService** - Creates scaffold (ContentSource + ContentBundle + Post) and enqueues PostReingestJob for URL-based generation
+- **Auto-save on upload** - `auto_save_post_controller.js` auto-creates draft post via AJAX on first media upload so files can attach before form submission. localStorage backup (debounced 2s) + beforeunload protection
+- **Mode switcher** - `mode_switch_controller.js` toggles Write vs Generate panes via radio buttons
+
+### Fixed
+- **PostPromptBuilder associated bundles** - Phase 2 write prompt now includes content from associated bundles under "Associated Context" header. Fixes generated posts missing context from linked tweet threads
+
 ## [0.16.8.0] - 2026-02-10
 
 ### Added

@@ -1,32 +1,258 @@
 <div class="admin-panel min-h-screen p-4 md:p-6">
   <h1 class="text-xl font-semibold mb-4">New Post</h1>
 
-  <div class="new-post-layout">
-    <div class="new-post-sidebar card">
-      <%= render "admin/posts/channels_sidebar", post: @post %>
+  <%# ── Mode Switcher ── %>
+  <div data-controller="mode-switch" style="margin-bottom: 20px;">
+    <div style="display: flex; gap: 24px; margin-bottom: 20px;">
+      <label style="display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 14px; font-weight: 500; color: var(--earth-dark, #2F2C27);">
+        <input type="radio" name="post_mode" value="write" checked
+               data-action="mode-switch#switch"
+               data-mode-switch-target-param="write">
+        Write manually
+      </label>
+      <label style="display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 14px; font-weight: 500; color: var(--earth-dark, #2F2C27);">
+        <input type="radio" name="post_mode" value="generate"
+               data-action="mode-switch#switch"
+               data-mode-switch-target-param="generate">
+        Generate from content
+      </label>
     </div>
-    <div class="new-post-form card">
-      <%= render "form", post: @post %>
+
+    <%# ═══════════════════════════════════════════════════ %>
+    <%# MODE A: Write Manually                             %>
+    <%# ═══════════════════════════════════════════════════ %>
+    <div data-mode-switch-target="write">
+      <div class="edit-layout" data-controller="auto-save-post"
+           data-auto-save-post-create-url-value="<%= admin_posts_path(format: :json) %>"
+           data-auto-save-post-post-id-value="0">
+
+        <%# ═══ LEFT COLUMN ═══ %>
+        <div class="edit-left">
+          <div class="admin-card" style="padding: 20px;">
+            <div class="post-form">
+              <%= form_with model: [:admin, @post], html: { id: "post-form", data: { auto_save_post_target: "form", action: "submit->auto-save-post#formSubmit" } } do |form| %>
+                <% if @post.errors.any? %>
+                  <div class="error-box">
+                    <ul>
+                      <% @post.errors.full_messages.each do |message| %>
+                        <li><%= message %></li>
+                      <% end %>
+                    </ul>
+                  </div>
+                <% end %>
+
+                <div style="margin-bottom: 16px;">
+                  <%= form.label :title, class: "form-label" %>
+                  <%= form.text_field :title, class: "form-input", data: { auto_save_post_target: "title" } %>
+                </div>
+
+                <div style="margin-bottom: 16px;">
+                  <%= form.label :subtitle, class: "form-label" %>
+                  <%= form.text_area :subtitle, rows: 2, placeholder: "A brief summary or deck that appears below the headline", class: "form-input", data: { controller: "autoresize", auto_save_post_target: "subtitle" } %>
+                </div>
+
+                <div style="margin-bottom: 16px;">
+                  <%= form.label :tldr, "TLDR", class: "form-label" %>
+                  <%= form.text_area :tldr, rows: 2, class: "form-input", name: "post[structured_content][tldr]", placeholder: "1-2 sentence summary shown at the top of the post", data: { controller: "autoresize" } %>
+                  <p class="form-hint">1-2 sentence summary shown at the top of the post</p>
+                </div>
+
+                <div style="margin-bottom: 16px; position: relative;">
+                  <div style="display: flex; justify-content: space-between; align-items: center;">
+                    <%= form.label :body, "Body (Markdown)", class: "form-label" %>
+                    <div style="position: relative; display: inline-block;">
+                      <span class="embed-syntax-help" style="font-size: 11px; color: var(--hills, #7A7570); cursor: help; border-bottom: 1px dotted var(--hills, #7A7570);">Embed Syntax</span>
+                      <div class="embed-syntax-tooltip">
+                        <div style="font-weight: 600; margin-bottom: 6px; font-size: 12px;">Embed Notations</div>
+                        <div style="font-size: 11px; line-height: 1.6;">
+                          <code>{{media:ID}}</code> &mdash; inline image/video<br>
+                          <code>{{media:ID|caption text}}</code> &mdash; with caption<br>
+                          <code>{{tweet:URL}}</code> &mdash; expanded tweet embed<br>
+                          <code>{{tweet:URL|compact}}</code> &mdash; compact tweet (no image)<br>
+                          <code>{{youtube:URL}}</code> &mdash; YouTube embed<br>
+                          <code>{{pdf:URL}}</code> &mdash; PDF card<br>
+                          <code>{{card:URL}}</code> &mdash; link preview card<br>
+                          <code>{{excerpt:ID|text}}</code> &mdash; styled pullquote
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                  <%= form.text_area :body, rows: 12, class: "form-input", style: "font-family: monospace; min-height: 200px; overflow: hidden;", name: "post[structured_content][body]", data: { controller: "autoresize" } %>
+                  <p class="form-hint">Full post content in markdown format</p>
+                </div>
+
+                <%= form.hidden_field :visibility, value: "public" %>
+
+                <%# ── Image/Video Drop Zone ── %>
+                <div style="margin-bottom: 16px;"
+                     data-controller="image-upload"
+                     data-image-upload-url-value=""
+                     data-image-upload-status-url-value=""
+                     data-image-upload-post-id-value=""
+                     data-auto-save-post-target="imageUpload">
+                  <div class="form-label" style="margin-bottom: 6px;">Media</div>
+                  <div data-image-upload-target="dropzone"
+                       class="border-2 border-dashed border-fog-dark rounded p-6 text-center cursor-pointer hover:border-bridge transition-colors"
+                       style="color: var(--hills, #7A7570); font-size: 13px;"
+                       data-action="click->image-upload#clickDropzone">
+                    Drop images here or click to browse
+                    <input type="file" accept="image/jpeg,image/png,image/gif,image/webp" multiple
+                           data-image-upload-target="input"
+                           data-action="image-upload#selectFiles"
+                           style="display: none;">
+                  </div>
+                  <div data-image-upload-target="grid" class="flex flex-wrap gap-2 mt-2"></div>
+                  <p class="form-hint">Images are uploaded immediately. First image becomes the featured image.</p>
+                </div>
+
+                <div class="flex gap-3">
+                  <%= form.submit "Create Post", class: "btn btn-primary", data: { auto_save_post_target: "submit" } %>
+                  <%= link_to "Cancel", admin_posts_path, class: "btn btn-secondary" %>
+                </div>
+              <% end %>
+            </div>
+          </div>
+        </div>
+
+        <%# ═══ RIGHT COLUMN: Sticky sidebar ═══ %>
+        <div class="edit-right">
+          <div class="admin-card" style="padding: 16px;">
+            <div class="font-medium mb-3" style="font-size: 13px;">Display Date</div>
+            <input type="datetime-local" name="post[display_date]" form="post-form"
+                   value="<%= Time.current.strftime('%Y-%m-%dT%H:%M') %>"
+                   style="width: 100%; padding: 8px 10px; font-size: 12px; border: 1px solid var(--fog-dark, #C9C5C0); border-radius: 4px; background: white; font-family: 'Source Sans 3', -apple-system, sans-serif;">
+            <div style="font-size: 10px; color: var(--water, #9E9A94); margin-top: 3px;">Date shown to readers</div>
+          </div>
+
+          <div class="admin-card" style="padding: 16px; overflow: visible;">
+            <%= render "admin/posts/channels_sidebar", post: @post %>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <%# ═══════════════════════════════════════════════════ %>
+    <%# MODE B: Generate from Content                      %>
+    <%# ═══════════════════════════════════════════════════ %>
+    <div data-mode-switch-target="generate" class="hidden">
+      <div class="admin-card" style="padding: 20px; max-width: 720px;">
+        <div class="post-form">
+          <%= form_with url: generate_from_urls_admin_posts_path, method: :post do |form| %>
+            <p style="font-size: 13px; color: var(--hills, #7A7570); margin-bottom: 16px; line-height: 1.5;">
+              Describe what you want and paste any URLs to use as source material.
+              Tweets, articles, YouTube videos, and PDFs are all supported.
+              URLs will be automatically detected and crawled.
+            </p>
+
+            <div style="margin-bottom: 16px;">
+              <%= form.label :prompt, "Instructions & URLs", class: "form-label" %>
+              <%= form.text_area :prompt, rows: 8, class: "form-input", style: "font-family: 'Source Sans 3', monospace; line-height: 1.6;", placeholder: "Write about the new housing policy. Focus on the zoning\nreform angle and compare with last week's Board vote.\n\nhttps://x.com/garrytan/status/1234567890\nhttps://sfchronicle.com/housing/article/new-zoning-law.html\nhttps://youtube.com/watch?v=abc123", data: { controller: "autoresize" } %>
+            </div>
+
+            <div style="font-size: 12px; color: var(--hills, #7A7570); margin-bottom: 20px; line-height: 1.6; padding: 12px; background: var(--fog, #E2DFDA); border-radius: 4px;">
+              <strong>What happens next:</strong>
+              <ol style="margin: 4px 0 0 16px; padding: 0;">
+                <li>Each URL is crawled (tweets get full thread/quote crawl)</li>
+                <li>Images are OCR'd, videos transcribed</li>
+                <li>AI researches related content via RAG</li>
+                <li>A draft post is generated for your review</li>
+              </ol>
+              <span style="display: block; margin-top: 6px;">This typically takes 1-3 minutes.</span>
+            </div>
+
+            <div class="flex gap-3">
+              <%= form.submit "Generate Post", class: "btn btn-primary" %>
+              <%= link_to "Cancel", admin_posts_path, class: "btn btn-secondary" %>
+            </div>
+          <% end %>
+        </div>
+      </div>
     </div>
   </div>
 </div>
 
 <style>
-  .new-post-layout {
-    display: flex;
-    flex-direction: column;
-    gap: 16px;
+  .post-form .form-label {
+    display: block;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--hills, #7A7570);
+    margin-bottom: 4px;
   }
-  .new-post-form { order: 2; }
-  .new-post-sidebar { order: 1; }
-  @media (min-width: 768px) {
-    .new-post-layout {
-      display: grid;
-      grid-template-columns: 3fr 1fr;
-      gap: 20px;
-      align-items: start;
-    }
-    .new-post-form { order: 1; }
-    .new-post-sidebar { order: 2; }
+  .post-form .form-input {
+    width: 100%;
+    padding: 8px 10px;
+    font-size: 13px;
+    border: 1px solid var(--fog-dark, #C9C5C0);
+    border-radius: 4px;
+    background: white;
+    color: var(--earth-dark, #2F2C27);
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+  }
+  .post-form .form-input:focus {
+    outline: none;
+    border-color: var(--bridge, #B04A32);
+    box-shadow: 0 0 0 2px rgba(176, 74, 50, 0.1);
+  }
+  .post-form .form-hint {
+    font-size: 11px;
+    color: var(--water, #9E9A94);
+    margin-top: 4px;
+  }
+  .post-form .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 8px 16px;
+    font-size: 13px;
+    font-weight: 500;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: all 0.15s;
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+  }
+  .post-form .btn-primary { background: var(--bridge, #B04A32); color: white; border-color: var(--bridge, #B04A32); }
+  .post-form .btn-primary:hover { background: var(--bridge-dark, #8A3A28); border-color: var(--bridge-dark, #8A3A28); }
+  .post-form .btn-secondary { background: var(--fog, #E2DFDA); color: var(--earth-mid, #4A4840); border-color: var(--fog-dark, #C9C5C0); }
+  .post-form .btn-secondary:hover { background: var(--fog-dark, #C9C5C0); }
+  .post-form .error-box {
+    background: #FFEBEE;
+    border: 1px solid #FFCDD2;
+    color: #C62828;
+    padding: 12px;
+    border-radius: 4px;
+    margin-bottom: 16px;
+    font-size: 12px;
+  }
+  .post-form .error-box ul { margin: 0; padding-left: 16px; }
+
+  [data-image-upload-target="dropzone"].drag-over {
+    border-color: var(--bridge, #B04A32) !important;
+    background: rgba(176, 74, 50, 0.05);
+  }
+
+  .embed-syntax-tooltip {
+    display: none;
+    position: absolute;
+    right: 0;
+    top: 100%;
+    margin-top: 6px;
+    background: var(--earth-dark, #2F2C27);
+    color: #f0efed;
+    padding: 10px 12px;
+    border-radius: 6px;
+    width: 280px;
+    z-index: 10;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.2);
+  }
+  .embed-syntax-tooltip code {
+    background: rgba(255,255,255,0.12);
+    padding: 1px 4px;
+    border-radius: 3px;
+    font-size: 10.5px;
+  }
+  .embed-syntax-help:hover + .embed-syntax-tooltip {
+    display: block;
   }
 </style>

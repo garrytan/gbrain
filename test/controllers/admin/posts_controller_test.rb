@@ -1208,6 +1208,96 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_nil @new_post.featured_content_media_id
   end
 
+  # ─────────────────────────────────────────────────────────
+  # generate_from_urls tests
+  # ─────────────────────────────────────────────────────────
+
+  test "generate_from_urls creates post and redirects to edit" do
+    prompt = "Write about housing https://example.com/article"
+    PostReingestJob.stubs(:perform_later)
+
+    assert_difference "Post.count", 1 do
+      post generate_from_urls_admin_posts_path, params: { prompt: prompt }
+    end
+
+    created_post = Post.order(created_at: :desc).first
+    assert_redirected_to edit_admin_post_path(created_post)
+    assert_equal "draft", created_post.status
+    assert_equal "generating", created_post.generation_status
+    assert_equal prompt, created_post.user_prompt
+    assert_equal @admin, created_post.author
+  end
+
+  test "generate_from_urls with no urls shows error" do
+    assert_no_difference "Post.count" do
+      post generate_from_urls_admin_posts_path, params: { prompt: "Just write about housing" }
+    end
+
+    assert_redirected_to new_admin_post_path
+    assert_match /at least one URL/i, flash[:alert]
+  end
+
+  test "generate_from_urls with empty prompt shows error" do
+    assert_no_difference "Post.count" do
+      post generate_from_urls_admin_posts_path, params: { prompt: "" }
+    end
+
+    assert_redirected_to new_admin_post_path
+    assert_match /at least one URL/i, flash[:alert]
+  end
+
+  test "generate_from_urls requires admin" do
+    sign_out_and_sign_in_as(users(:verified_user))
+    PostReingestJob.stubs(:perform_later)
+
+    assert_no_difference "Post.count" do
+      post generate_from_urls_admin_posts_path, params: { prompt: "https://example.com/article" }
+    end
+
+    assert_response :redirect
+  end
+
+  test "generate_from_urls enqueues PostReingestJob" do
+    prompt = "Write about https://example.com/article"
+
+    assert_enqueued_with(job: PostReingestJob) do
+      post generate_from_urls_admin_posts_path, params: { prompt: prompt }
+    end
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # JSON create (auto-save) tests
+  # ─────────────────────────────────────────────────────────
+
+  test "create json returns post data for auto-save" do
+    post admin_posts_path, params: {
+      post: { title: "Untitled Draft", visibility: "public", status: "draft" }
+    }, as: :json
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert json["id"].present?
+    assert json["edit_url"].present?
+    assert json["upload_url"].present?
+    assert json["status_url"].present?
+  end
+
+  test "create json with errors returns 422" do
+    # Title is not required by model, so force an error by stubbing
+    Post.any_instance.stubs(:save).returns(false)
+    Post.any_instance.stubs(:errors).returns(
+      ActiveModel::Errors.new(Post.new).tap { |e| e.add(:base, "test error") }
+    )
+
+    post admin_posts_path, params: {
+      post: { title: "" }
+    }, as: :json
+
+    assert_response :unprocessable_entity
+    json = JSON.parse(response.body)
+    assert json["errors"].present?
+  end
+
   private
 
   def sign_in_as(user)

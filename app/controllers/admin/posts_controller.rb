@@ -90,10 +90,30 @@ class Admin::PostsController < Admin::BaseController
     @post.author = current_user
 
     if @post.save
-      redirect_to admin_post_path(@post), notice: "Post created successfully."
+      respond_to do |format|
+        format.json do
+          render json: {
+            id: @post.id,
+            edit_url: edit_admin_post_path(@post),
+            upload_url: upload_image_admin_post_path(@post),
+            status_url: media_status_admin_post_path(@post, media_id: "MEDIA_ID")
+          }
+        end
+        format.html { redirect_to edit_admin_post_path(@post), notice: "Post created as draft." }
+      end
     else
-      render :new, status: :unprocessable_entity
+      respond_to do |format|
+        format.json { render json: { errors: @post.errors.full_messages }, status: :unprocessable_entity }
+        format.html { render :new, status: :unprocessable_entity }
+      end
     end
+  end
+
+  def generate_from_urls
+    post = PostFromUrlsService.new(prompt: params[:prompt].to_s, author: current_user).create!
+    redirect_to edit_admin_post_path(post), notice: "Generation started — you'll see progress below."
+  rescue ArgumentError => e
+    redirect_back fallback_location: new_admin_post_path, alert: e.message
   end
 
   def edit
