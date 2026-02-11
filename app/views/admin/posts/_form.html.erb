@@ -183,7 +183,7 @@
 
     <div style="margin-bottom: 20px;">
       <%= form.label :display_date, class: "form-label" %>
-      <%= form.datetime_local_field :display_date, class: "form-input" %>
+      <%= form.datetime_local_field :display_date, class: "form-input", include_seconds: false %>
       <p class="form-hint">Date shown to readers (defaults to source tweet date)</p>
     </div>
 
