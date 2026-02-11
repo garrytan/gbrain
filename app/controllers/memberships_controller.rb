@@ -80,6 +80,11 @@ class MembershipsController < ApplicationController
   end
 
   def checkout
+    unless FeatureFlag.enabled?(:require_payment)
+      redirect_to membership_path, alert: "Payment is not available at this time."
+      return
+    end
+
     @membership = current_user.membership
     unless @membership&.approved?
       redirect_to membership_path, alert: "You must be approved before paying."
