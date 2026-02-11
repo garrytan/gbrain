@@ -4,6 +4,9 @@ Tracked tasks and future work for Garry's List.
 
 ## P0: Blocking
 
+### Social Auth
+- [ ] **Same X/LinkedIn account can't connect to a new user** - `SocialConnection` has a unique index on `[provider, uid] WHERE disconnected_at IS NULL`. If user A connected an X account, user B trying to connect the same X account fails silently ("X authentication failed"). Fix: in `x_callback`/`linkedin_callback`, before `create!`, soft-disconnect any OTHER user's active connection with the same `provider + uid`. The most recent connection wins.
+
 ### Performance
 - [ ] **Homepage fragment caching with precompute job** - Homepage runs 8-10 DB queries per page load with zero caching. Implement Russian Doll fragment caching with a background precompute job. Invalidate on: new post created, post updated, post published/unpublished, post pinned/unpinned. Cache each column section independently. Precompute via `HomepageCacheJob` triggered by `after_commit` callbacks on Post.
 - [ ] **Post page caching** - Individual post pages should be fragment cached. Invalidate on: post content update, new comment added, comment deleted. Cache the post body and sidebar independently. High-traffic pages (linked from social media) need sub-10ms response times.
