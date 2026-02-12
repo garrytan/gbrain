@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.19.1.1] - 2026-02-11
+
+### Changed
+- **Incremental blocklist sync** — `blocklist:sync` now skips accounts synced within 24h (staleness window), with early termination when an entire page is already fresh. Use `FORCE=1` to re-sync all
+- **Blocklist sync resilience** — XApiService `fetch_blocked_users` now handles 401 with token refresh callback, retries 5xx/network errors with backoff
+
+### Added
+- **`sync_skipped` counter** on BlocklistService Result for tracking skipped accounts
+- **Visual log format** for `blocklist:sync` rake task with timing and rate stats
+
 ## [0.19.1.0] - 2026-02-12
 
 ### Changed

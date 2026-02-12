@@ -496,6 +496,8 @@ EVAL_VERBOSE=1 bin/test-lane --eval test/evals/applicant_affinity_eval_test.rb -
 ### Git Commits
 **NEVER commit or push without explicit user approval.** Always ask first, even if the user previously said "commit and push" in an earlier message. Each commit/push requires fresh confirmation.
 
+When a changeset exceeds 10 files, propose 2-4 logical commit boundaries before staging.
+
 **Pre-commit checklist (MANDATORY):**
 1. Verify work (run tests or user confirmed)
 2. Update docs (CLAUDE.md, TODOS.md if relevant)
