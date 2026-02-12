@@ -125,7 +125,7 @@ class InlineMediaRenderer
 
     # Render an inline image embed
     def render_image(media, caption_html)
-      image_url = media.public_url
+      image_url = media.display_image_url
       return "" unless image_url
 
       # Build alt text - prefer extracted text (transcription/OCR) for accessibility,
