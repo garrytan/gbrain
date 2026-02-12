@@ -52,6 +52,12 @@ module FailureScenarioHelper
     api_error: -> { raise StandardError, "Claude Vision API error" }
   }.freeze
 
+  TWEET_MEDIA_FAILURES = {
+    processing_error: -> { raise StandardError, "Media processing failed" },
+    timeout: -> { raise Timeout::Error, "execution expired" },
+    api_error: -> { raise StandardError, "ContentMediaProcessor error" }
+  }.freeze
+
   # ═══════════════════════════════════════════════════════════════════════════
   # TEST SETUP HELPERS
   # ═══════════════════════════════════════════════════════════════════════════
@@ -86,12 +92,12 @@ module FailureScenarioHelper
     )
     @bundle.content_bundle_items.create!(content_source: @article_source, role: :linked_article, position: 1)
 
-    # Create YouTube source needing transcript
+    # Create YouTube source needing transcript (video ID must be exactly 11 chars)
     @youtube_source = ContentSource.create!(
-      source_url: "https://www.youtube.com/watch?v=abc123",
+      source_url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
       source_type: "youtube_video",
       crawl_status: "pending",
-      metadata: { "video_id" => "abc123" }
+      metadata: { "video_id" => "dQw4w9WgXcQ" }
     )
     @bundle.content_bundle_items.create!(content_source: @youtube_source, role: :linked_article, position: 2)
 
@@ -116,6 +122,22 @@ module FailureScenarioHelper
       content_type: "image/jpeg"
     )
 
+    # Create tweet source with pending media (Concurrency v4)
+    @tweet_media_source = ContentSource.create!(
+      source_url: "https://x.com/testuser/status/tweet_media_#{SecureRandom.hex(4)}",
+      source_type: "tweet",
+      title: "Tweet with images",
+      raw_content: "Check out these photos",
+      crawl_status: "crawl_complete",
+      metadata: {
+        "tweet_id" => "tweet_media_#{SecureRandom.hex(4)}",
+        "author_id" => "789",
+        "author_username" => "testuser",
+        "tweet_media_pending" => true
+      }
+    )
+    @bundle.content_bundle_items.create!(content_source: @tweet_media_source, role: :thread_item, position: 3)
+
     # Create post
     @post = Post.create!(
       title: "Test Post for Scenarios",
@@ -133,7 +155,8 @@ module FailureScenarioHelper
       article_source: @article_source,
       youtube_source: @youtube_source,
       video_media: @video_media,
-      image_media: @image_media
+      image_media: @image_media,
+      tweet_media_source: @tweet_media_source
     }
   end
 
@@ -149,6 +172,7 @@ module FailureScenarioHelper
     stub_youtube_failure(failures[:youtube]) if failures[:youtube]
     stub_video_transcribe_failure(failures[:video_transcribe]) if failures[:video_transcribe]
     stub_image_ocr_failure(failures[:image_ocr]) if failures[:image_ocr]
+    stub_tweet_media_failure(failures[:tweet_media]) if failures[:tweet_media]
   end
 
   def stub_crawl_failure(failure_type)
@@ -190,9 +214,16 @@ module FailureScenarioHelper
     MediaTextExtractor.any_instance.stubs(:extract_text).with { |_media| failure_proc.call }
   end
 
+  def stub_tweet_media_failure(failure_type)
+    failure_proc = TWEET_MEDIA_FAILURES[failure_type]
+    raise ArgumentError, "Unknown tweet media failure type: #{failure_type}" unless failure_proc
+
+    ContentMediaProcessor.stubs(:process).with { |_source, **_opts| failure_proc.call }
+  end
+
   # Stub all external services to succeed (for testing graceful degradation scenarios)
   def stub_all_services_success
-    # Crawl success
+    # Crawl success (used by UrlContentFetcher → FirecrawlService)
     FirecrawlService.stubs(:scrape).returns({
       content: "Article content",
       title: "Article Title",
@@ -214,6 +245,13 @@ module FailureScenarioHelper
     # Image OCR success
     MediaTextExtractor.any_instance.stubs(:extract_text).returns(true)
 
+    # Tweet media success (ContentMediaProcessor)
+    ContentMediaProcessor.stubs(:process).returns(true)
+
+    # Article post-processing services (called from crawl_safely phase 2)
+    ContentIngestionService.any_instance.stubs(:ingest).returns(true)
+    AffinityScoreAgent.any_instance.stubs(:score!).returns(true)
+
     # Post regeneration success
     PostRegenerationService.any_instance.stubs(:regenerate!).returns(true)
   end
@@ -224,7 +262,8 @@ module FailureScenarioHelper
       crawl: :server_error_500,
       youtube: :api_error,
       video_transcribe: :api_error,
-      image_ocr: :api_error
+      image_ocr: :api_error,
+      tweet_media: :api_error
     )
   end
 

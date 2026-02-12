@@ -210,6 +210,7 @@ Rails.application.routes.draw do
       end
       collection do
         get :stats
+        post :retry_all_failed
       end
     end
     resources :content_media, only: [] do

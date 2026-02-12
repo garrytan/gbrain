@@ -151,6 +151,59 @@ class Admin::ProcessingRunsController < Admin::BaseController
     end
   end
 
+  def retry_all_failed
+    retryable = ProcessingRun.where(status: %w[failed timeout])
+                             .where("started_at > ?", 7.days.ago)
+
+    count = 0
+    skipped = 0
+
+    retryable.find_each do |run|
+      case run.job_type
+      when "ProcessJob"
+        next unless run.x_post
+        xpost = run.x_post
+        bundle = xpost.content_bundle
+
+        if bundle
+          all_source_ids = [bundle.root_content_source_id] + bundle.content_sources.pluck(:id)
+          all_source_ids = all_source_ids.compact.uniq
+
+          ContentMedia.where(content_source_id: all_source_ids, processing_status: :error)
+                      .update_all(processing_status: "pending", last_error: nil, error_count: 0, ocr_completed_at: nil)
+
+          ContentSource.where(id: all_source_ids, crawl_status: :crawl_error)
+                       .update_all(crawl_status: "crawl_pending", last_error: nil, error_count: 0)
+
+          bundle.update!(completeness_status: :completeness_pending) unless bundle.completeness_completeness_pending?
+        end
+
+        if xpost.processing_step.in?(%w[parallel_io checking_completeness bundle_ready evaluating worthy generating complete failed])
+          xpost.update!(processing_step: :parallel_io, processing_error: nil, degraded_reason: nil, degraded_details: nil)
+        end
+
+        concurrency_key = xpost.conversation_id || xpost.tweet_id
+        ProcessJob.perform_later(xpost.id, concurrency_key, { verbose: true })
+        count += 1
+
+      when "PostReingestJob"
+        if run.post
+          PostReingestJob.perform_later(run.post.id)
+          count += 1
+        else
+          skipped += 1
+        end
+
+      else
+        skipped += 1
+      end
+    end
+
+    notice = "Queued #{count} failed runs for retry"
+    notice += " (#{skipped} skipped)" if skipped > 0
+    redirect_back fallback_location: admin_processing_runs_path, notice: notice
+  end
+
   def reingest
     run = ProcessingRun.find(params[:id])
     post = run.post || run.x_post&.post

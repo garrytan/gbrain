@@ -15,26 +15,11 @@ class ThreadIngestionServiceTest < ActiveSupport::TestCase
     service = ThreadIngestionService.new(@x_account)
 
     # Override methods that call external services
+    # Note: crawl_url was DELETED (Concurrency v4 — process_urls creates placeholders)
+    # Note: process_media no longer calls external APIs (just sets metadata flag)
     service.define_singleton_method(:fetch_thread) do |conversation_id, author_id, retries: 0|
       thread_tweets.select { |t| t["conversation_id"] == conversation_id }
         .sort_by { |t| Time.parse(t["created_at"]) rescue Time.at(0) }
-    end
-
-    service.define_singleton_method(:crawl_url) do |url, tweet_source|
-      # Return a mock article ContentSource
-      existing = ContentSource.find_by_url(url)
-      return existing if existing
-
-      ContentSource.create!(
-        source_url: url,
-        source_type: :blog_post,
-        title: "Test Article: #{url.truncate(30)}",
-        raw_content: "Test article content for #{url}"
-      )
-    end
-
-    service.define_singleton_method(:process_media) do |tweet_data, source|
-      # Skip media processing in tests
     end
 
     service
@@ -633,24 +618,35 @@ class ThreadIngestionServiceTest < ActiveSupport::TestCase
   # DETERMINE_SOURCE_TYPE TESTS
   # ═══════════════════════════════════════════════════════════════════════════
 
-  test "determine_source_type returns article for unknown domains" do
+  test "detect_url_type returns article for regular domains" do
     service = ThreadIngestionService.new(@x_account)
 
-    # Unknown domains should be :article, not :blog_post
-    assert_equal :article, service.send(:determine_source_type, "https://randomsite.com/page")
-    assert_equal :article, service.send(:determine_source_type, "https://news.ycombinator.com/item?id=123")
-    assert_equal :article, service.send(:determine_source_type, "https://techcrunch.com/article")
-    assert_equal :article, service.send(:determine_source_type, "https://nytimes.com/article")
+    type, meta = service.send(:detect_url_type, "https://randomsite.com/page")
+    assert_equal :article, type
+    assert_empty meta
 
-    # Known domains still work
-    assert_equal :article, service.send(:determine_source_type, "https://sfstandard.com/article")
-    assert_equal :article, service.send(:determine_source_type, "https://example.substack.com/p/post")
+    type, meta = service.send(:detect_url_type, "https://sfstandard.com/article")
+    assert_equal :article, type
   end
 
-  test "determine_source_type handles invalid URIs" do
+  test "detect_url_type returns youtube_video for YouTube URLs" do
     service = ThreadIngestionService.new(@x_account)
-    assert_equal :article, service.send(:determine_source_type, "not a valid url at all ::::")
-    assert_equal :article, service.send(:determine_source_type, "://missing-scheme")
+
+    type, meta = service.send(:detect_url_type, "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+    assert_equal :youtube_video, type
+    assert_equal "dQw4w9WgXcQ", meta["video_id"]
+
+    type, meta = service.send(:detect_url_type, "https://youtu.be/xyzABC12345")
+    assert_equal :youtube_video, type
+    assert_equal "xyzABC12345", meta["video_id"]
+  end
+
+  test "detect_url_type returns pdf_document for PDF URLs" do
+    service = ThreadIngestionService.new(@x_account)
+
+    type, meta = service.send(:detect_url_type, "https://example.com/report.pdf")
+    assert_equal :pdf_document, type
+    assert_empty meta
   end
 
   private
@@ -872,201 +868,297 @@ class ThreadIngestionServiceTcoUrlTest < ActiveSupport::TestCase
   end
 
   # ─────────────────────────────────────────────────────────────────────────────
-  # YouTube URL Processing
+  # YouTube URL Placeholder Tests (Concurrency v4)
   # ─────────────────────────────────────────────────────────────────────────────
 
-  # Note: Chunking is now handled reactively by bundle worthiness changes.
-  # These tests verify URL processing still works, but chunking happens via
-  # SyncContentChunksJob when the bundle is marked post_worthy.
-
-  test "process_urls adds YouTube source to bundle" do
-    tweet = load_fixture("simple_tweet.json")
+  test "process_urls creates YouTube placeholder with video_id" do
     service = ThreadIngestionService.new(@x_account)
 
-    # Mock UrlContentFetcher to return a completed YouTube source
-    youtube_source = ContentSource.create!(
-      source_url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-      source_type: :youtube_video,
-      crawl_status: :crawl_complete,
-      raw_content: "This is a test transcript for the YouTube video",
-      metadata: { "video_id" => "dQw4w9WgXcQ" }
-    )
-
-    UrlContentFetcher.stubs(:fetch).returns(youtube_source)
-
-    # Create a tweet source with YouTube URL in entities
     tweet_source = ContentSource.create!(
-      source_url: "https://twitter.com/test/status/123",
+      source_url: "https://twitter.com/test/status/yt_placeholder_test",
       source_type: :tweet,
       raw_content: "Check out this video"
     )
 
-    # Create a bundle to add to
     bundle = ContentBundle.create!(
       bundle_type: :single,
       root_content_source: tweet_source
     )
 
-    tweet_data_with_youtube = tweet.merge(
+    tweet_data = {
+      "id" => "yt_placeholder_test",
       "entities" => {
         "urls" => [{
           "expanded_url" => "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
           "url" => "https://t.co/abc123"
         }]
       }
+    }
+
+    service.send(:process_urls, tweet_data, tweet_source, bundle)
+
+    # Should create a placeholder ContentSource, not crawl it
+    # Use metadata video_id to find the specific one we created (not fixtures)
+    yt_source = ContentSource.where(source_type: :youtube_video)
+      .where("metadata->>'video_id' = ?", "dQw4w9WgXcQ").first
+    assert_not_nil yt_source, "Should create YouTube placeholder"
+    assert_equal "crawl_pending", yt_source.crawl_status, "Should be pending, not crawled"
+    assert_equal "dQw4w9WgXcQ", yt_source.metadata["video_id"], "Should store video_id"
+    assert_nil yt_source.raw_content, "Should not have content yet"
+    assert bundle.content_sources.include?(yt_source), "YouTube source should be in bundle"
+  end
+
+  test "process_urls reuses cached YouTube source by video_id" do
+    service = ThreadIngestionService.new(@x_account)
+
+    unique_video_id = SecureRandom.alphanumeric(11)  # YouTube IDs are exactly 11 chars
+
+    # Pre-create a YouTube source with the same video_id but different URL form
+    existing_source = ContentSource.create!(
+      source_url: "https://youtu.be/#{unique_video_id}",
+      source_type: :youtube_video,
+      crawl_status: :crawl_complete,
+      raw_content: "Existing transcript",
+      metadata: { "video_id" => unique_video_id }
     )
 
-    # Process URLs
-    service.send(:process_urls, tweet_data_with_youtube, tweet_source, bundle)
+    tweet_source = ContentSource.create!(
+      source_url: "https://twitter.com/test/status/yt_dedup_#{SecureRandom.hex(4)}",
+      source_type: :tweet,
+      raw_content: "Check out this video"
+    )
 
-    # Verify YouTube source was added to bundle
-    assert bundle.content_sources.include?(youtube_source), "YouTube source should be in bundle"
+    tweet_data = {
+      "id" => "yt_dedup_test",
+      "entities" => {
+        "urls" => [{
+          "expanded_url" => "https://www.youtube.com/watch?v=#{unique_video_id}",
+          "url" => "https://t.co/dedup"
+        }]
+      }
+    }
+
+    count_before = ContentSource.where(source_type: :youtube_video).count
+    service.send(:process_urls, tweet_data, tweet_source, nil)
+    count_after = ContentSource.where(source_type: :youtube_video).count
+
+    assert_equal count_before, count_after, "Should not create duplicate YouTube source"
+    assert TweetLink.exists?(tweet: tweet_source, linked_content: existing_source),
+      "Should create TweetLink to existing source"
   end
 
   # ─────────────────────────────────────────────────────────────────────────────
-  # PDF URL Processing
+  # PDF URL Placeholder Tests (Concurrency v4)
   # ─────────────────────────────────────────────────────────────────────────────
 
-  test "process_pdf_url adds PDF source to bundle" do
+  test "process_urls creates PDF placeholder" do
     service = ThreadIngestionService.new(@x_account)
 
     unique_pdf_id = SecureRandom.hex(4)
     pdf_url = "https://example.com/test-#{unique_pdf_id}.pdf"
 
-    # Create a tweet source that links to the PDF
     tweet_source = ContentSource.create!(
       source_url: "https://twitter.com/test/status/pdf_#{unique_pdf_id}",
       source_type: :tweet,
       raw_content: "Check out this PDF"
     )
 
-    # Pre-create the PDF source with content (simulating already-extracted PDF)
-    pdf_source = ContentSource.create!(
-      source_url: pdf_url,
-      source_type: :pdf_document,
-      crawl_status: :crawl_complete,
-      raw_content: "Extracted PDF text with enough words for chunking"
-    )
-
-    # Stub extraction services
-    PdfExtractionService.any_instance.stubs(:extract!).returns(true)
-    PdfHostingService.any_instance.stubs(:host!).returns(true)
-
-    # Reset source to error state so process_pdf_url will re-process it
-    pdf_source.update!(crawl_status: :crawl_error, error_count: 0)
-
-    result = service.send(:process_pdf_url, pdf_url, tweet_source)
-
-    assert result, "process_pdf_url should return the PDF source"
-  end
-
-  test "process_urls skips chunking for failed YouTube sources" do
-    tweet = load_fixture("simple_tweet.json")
-    service = ThreadIngestionService.new(@x_account)
-
-    # Use a unique video ID for this test to avoid cross-test pollution
-    unique_video_id = "fail_#{SecureRandom.hex(4)}"
-
-    # Mock UrlContentFetcher to return a failed YouTube source
-    youtube_source = ContentSource.create!(
-      source_url: "https://www.youtube.com/watch?v=#{unique_video_id}",
-      source_type: :youtube_video,
-      crawl_status: :crawl_error,
-      raw_content: nil,
-      metadata: { "video_id" => unique_video_id }
-    )
-
-    # Verify initial state
-    assert youtube_source.crawl_crawl_error?, "Source should be in error state"
-    assert_not youtube_source.crawl_crawl_complete?, "Source should NOT be complete"
-    assert youtube_source.content_chunks.empty?, "Source should start with no chunks"
-
-    UrlContentFetcher.stubs(:fetch).returns(youtube_source)
-
-    tweet_source = ContentSource.create!(
-      source_url: "https://twitter.com/test/status/fail_#{SecureRandom.hex(4)}",
-      source_type: :tweet,
-      raw_content: "Check out this video"
-    )
-
-    tweet_data_with_youtube = tweet.merge(
+    tweet_data = {
+      "id" => "pdf_placeholder_test",
       "entities" => {
         "urls" => [{
-          "expanded_url" => "https://www.youtube.com/watch?v=#{unique_video_id}",
-          "url" => "https://t.co/def456"
+          "expanded_url" => pdf_url,
+          "url" => "https://t.co/pdf123"
         }]
       }
-    )
+    }
 
-    # Process URLs - should not raise
-    service.send(:process_urls, tweet_data_with_youtube, tweet_source, nil)
+    service.send(:process_urls, tweet_data, tweet_source, nil)
 
-    # Verify no ContentChunks were created
-    youtube_source.reload
-    assert youtube_source.content_chunks.empty?, "Failed YouTube source should not have ContentChunks (status=#{youtube_source.crawl_status})"
+    pdf_source = ContentSource.find_by(source_url: pdf_url)
+    assert_not_nil pdf_source, "Should create PDF placeholder"
+    assert_equal "pdf_document", pdf_source.source_type, "Should detect PDF type"
+    assert_equal "crawl_pending", pdf_source.crawl_status, "Should be pending, not extracted"
+    assert_nil pdf_source.raw_content, "Should not have content yet"
   end
 
   # ─────────────────────────────────────────────────────────────────────────────
-  # crawl_url delegation to UrlContentFetcher tests
+  # Article URL Placeholder Tests (Concurrency v4)
   # ─────────────────────────────────────────────────────────────────────────────
 
-  test "crawl_url handles redirect to YouTube via UrlContentFetcher" do
+  test "process_urls creates article placeholder" do
     service = ThreadIngestionService.new(@x_account)
 
-    # Create tweet source to link from
+    unique_id = SecureRandom.hex(4)
+    article_url = "https://sfchronicle.com/article/test-#{unique_id}"
+
     tweet_source = ContentSource.create!(
-      source_url: "https://x.com/test/status/redirect_yt_test",
+      source_url: "https://twitter.com/test/status/art_#{unique_id}",
       source_type: :tweet,
-      raw_content: "Check out this video"
+      raw_content: "Read this article"
     )
 
-    # Create a YouTube source that UrlContentFetcher would return
-    unique_video_id = "redir#{SecureRandom.hex(3)}"
-    youtube_source = ContentSource.create!(
-      source_url: "https://www.youtube.com/watch?v=#{unique_video_id}",
-      source_type: :youtube_video,
-      raw_content: "Transcript here",
-      crawl_status: :crawl_complete,
-      metadata: { "video_id" => unique_video_id }
-    )
+    tweet_data = {
+      "id" => "article_placeholder_test",
+      "entities" => {
+        "urls" => [{
+          "expanded_url" => article_url,
+          "url" => "https://t.co/art123"
+        }]
+      }
+    }
 
-    # Mock UrlContentFetcher to return the YouTube source
-    UrlContentFetcher.any_instance.stubs(:fetch).returns(youtube_source)
+    service.send(:process_urls, tweet_data, tweet_source, nil)
 
-    result = service.send(:crawl_url, "https://example.com/video", tweet_source)
-
-    assert_equal youtube_source.id, result.id
-    assert_equal "youtube_video", result.source_type
-
-    # TweetLink should be created
-    assert TweetLink.exists?(tweet: tweet_source, linked_content: youtube_source),
-      "Should create TweetLink to YouTube source"
+    article_source = ContentSource.find_by(source_url: article_url)
+    assert_not_nil article_source, "Should create article placeholder"
+    assert_equal "article", article_source.source_type, "Should detect article type"
+    assert_equal "crawl_pending", article_source.crawl_status, "Should be pending, not crawled"
+    assert_equal "placeholder_ingestion", article_source.metadata["crawled_via"]
+    assert TweetLink.exists?(tweet: tweet_source, linked_content: article_source),
+      "Should create TweetLink"
   end
 
-  test "crawl_url skips ContentIngestionService for YouTube sources" do
+  test "process_urls reuses cached ContentSource" do
     service = ThreadIngestionService.new(@x_account)
 
-    tweet_source = ContentSource.create!(
-      source_url: "https://x.com/test/status/yt_skip_ingest_#{SecureRandom.hex(4)}",
-      source_type: :tweet,
-      raw_content: "Check out this video"
-    )
+    unique_id = SecureRandom.hex(4)
+    article_url = "https://example.com/cached-#{unique_id}"
 
-    unique_video_id = "skip#{SecureRandom.hex(3)}"
-    youtube_source = ContentSource.create!(
-      source_url: "https://www.youtube.com/watch?v=#{unique_video_id}",
-      source_type: :youtube_video,
-      raw_content: "Transcript here",
+    # Pre-create the ContentSource
+    existing = ContentSource.create!(
+      source_url: article_url,
+      source_type: :article,
       crawl_status: :crawl_complete,
-      metadata: { "video_id" => unique_video_id }
+      raw_content: "Already crawled content"
     )
 
-    UrlContentFetcher.any_instance.stubs(:fetch).returns(youtube_source)
+    tweet_source = ContentSource.create!(
+      source_url: "https://twitter.com/test/status/cached_#{unique_id}",
+      source_type: :tweet,
+      raw_content: "Old link"
+    )
 
-    # ContentIngestionService should NOT be called for YouTube
-    ContentIngestionService.any_instance.expects(:ingest).never
+    tweet_data = {
+      "id" => "cached_test",
+      "entities" => {
+        "urls" => [{
+          "expanded_url" => article_url,
+          "url" => "https://t.co/cached"
+        }]
+      }
+    }
 
-    service.send(:crawl_url, "https://example.com/video", tweet_source)
+    count_before = ContentSource.count
+    service.send(:process_urls, tweet_data, tweet_source, nil)
+    count_after = ContentSource.count
+
+    assert_equal count_before, count_after, "Should not create duplicate ContentSource"
+    assert TweetLink.exists?(tweet: tweet_source, linked_content: existing),
+      "Should create TweetLink to existing source"
+  end
+
+  test "process_urls handles RecordNotUnique race condition" do
+    service = ThreadIngestionService.new(@x_account)
+
+    unique_id = SecureRandom.hex(4)
+    article_url = "https://example.com/race-#{unique_id}"
+
+    tweet_source = ContentSource.create!(
+      source_url: "https://twitter.com/test/status/race_#{unique_id}",
+      source_type: :tweet,
+      raw_content: "Race condition test"
+    )
+
+    # Stub ContentSource.create! to raise RecordNotUnique, simulating a race
+    # The fallback find_by_url should find the record
+    existing = ContentSource.create!(
+      source_url: article_url,
+      source_type: :article,
+      crawl_status: :crawl_pending
+    )
+
+    # Now make create_url_placeholder hit the rescue path
+    ContentSource.stubs(:create!).raises(ActiveRecord::RecordNotUnique.new("duplicate"))
+    ContentSource.stubs(:find_by_url).with(article_url).returns(existing)
+
+    tweet_data = {
+      "id" => "race_test",
+      "entities" => {
+        "urls" => [{
+          "expanded_url" => article_url,
+          "url" => "https://t.co/race"
+        }]
+      }
+    }
+
+    # Should not raise
+    assert_nothing_raised do
+      service.send(:process_urls, tweet_data, tweet_source, nil)
+    end
+  end
+
+  test "process_urls deduplicates within same run" do
+    service = ThreadIngestionService.new(@x_account)
+
+    unique_id = SecureRandom.hex(4)
+    article_url = "https://example.com/dedup-#{unique_id}"
+
+    tweet_source = ContentSource.create!(
+      source_url: "https://twitter.com/test/status/dedup_#{unique_id}",
+      source_type: :tweet,
+      raw_content: "Same URL twice"
+    )
+
+    # Tweet has the same URL twice in entities
+    tweet_data = {
+      "id" => "dedup_same_run",
+      "entities" => {
+        "urls" => [
+          { "expanded_url" => article_url, "url" => "https://t.co/dup1" },
+          { "expanded_url" => article_url, "url" => "https://t.co/dup2" }
+        ]
+      }
+    }
+
+    service.send(:process_urls, tweet_data, tweet_source, nil)
+
+    # Should only create ONE ContentSource
+    sources = ContentSource.where(source_url: article_url)
+    assert_equal 1, sources.count, "Should only create one ContentSource for duplicate URL"
+  end
+
+  test "process_urls adds linked_article to bundle" do
+    service = ThreadIngestionService.new(@x_account)
+
+    unique_id = SecureRandom.hex(4)
+    article_url = "https://example.com/bundle-#{unique_id}"
+
+    tweet_source = ContentSource.create!(
+      source_url: "https://twitter.com/test/status/bundle_#{unique_id}",
+      source_type: :tweet,
+      raw_content: "Article for bundle"
+    )
+
+    bundle = ContentBundle.create!(
+      bundle_type: :single,
+      root_content_source: tweet_source
+    )
+
+    tweet_data = {
+      "id" => "bundle_test",
+      "entities" => {
+        "urls" => [{
+          "expanded_url" => article_url,
+          "url" => "https://t.co/bundle"
+        }]
+      }
+    }
+
+    service.send(:process_urls, tweet_data, tweet_source, bundle)
+
+    linked_items = bundle.content_bundle_items.where(role: :linked_article)
+    assert_equal 1, linked_items.count, "Should add linked_article to bundle"
   end
 
   private
@@ -1089,25 +1181,11 @@ class ThreadIngestionServiceRealApiTest < ActiveSupport::TestCase
   def create_service_with_mocks(thread_tweets: [])
     service = ThreadIngestionService.new(@x_account)
 
+    # Note: crawl_url was DELETED (Concurrency v4 — process_urls creates placeholders)
+    # Note: process_media no longer calls external APIs (just sets metadata flag)
     service.define_singleton_method(:fetch_thread) do |conversation_id, author_id, retries: 0|
       thread_tweets.select { |t| t["conversation_id"] == conversation_id }
         .sort_by { |t| Time.parse(t["created_at"]) rescue Time.at(0) }
-    end
-
-    service.define_singleton_method(:crawl_url) do |url, tweet_source|
-      existing = ContentSource.find_by_url(url)
-      return existing if existing
-
-      ContentSource.create!(
-        source_url: url,
-        source_type: :blog_post,
-        title: "Article: #{url.truncate(30)}",
-        raw_content: "Article content for #{url}"
-      )
-    end
-
-    service.define_singleton_method(:process_media) do |tweet_data, source|
-      # Skip media processing in tests
     end
 
     service
@@ -1487,13 +1565,12 @@ class ThreadIngestionServiceGarryslistUrlTest < ActiveSupport::TestCase
   end
 
   # ─────────────────────────────────────────────────────────────────────────────
-  # Integration: crawl_url uses resolve_garryslist_url
+  # Integration: process_urls uses resolve_garryslist_url
   # ─────────────────────────────────────────────────────────────────────────────
 
-  test "crawl_url returns existing ContentSource for garryslist.org URL without re-crawling" do
+  test "process_urls returns existing ContentSource for garryslist.org URL without creating placeholder" do
     url = "https://garryslist.org/posts/#{@primary_slug}"
 
-    # Create a mock tweet source to link from
     tweet_source = ContentSource.create!(
       source_url: "https://x.com/garrytan/status/12345",
       source_type: :tweet,
@@ -1501,17 +1578,26 @@ class ThreadIngestionServiceGarryslistUrlTest < ActiveSupport::TestCase
       metadata: { tweet_id: "12345", author_username: "garrytan" }
     )
 
-    # Track original content to ensure we didn't re-crawl
     original_content = @post_content_source.raw_content
+    count_before = ContentSource.count
 
-    result = @service.send(:crawl_url, url, tweet_source)
+    tweet_data = {
+      "id" => "garryslist_url_test",
+      "entities" => {
+        "urls" => [{ "expanded_url" => url, "url" => "https://t.co/gl1" }]
+      }
+    }
 
-    assert_not_nil result
-    assert_equal @post_content_source.id, result.id
-    assert_equal original_content, result.reload.raw_content, "Should not modify existing ContentSource"
+    @service.send(:process_urls, tweet_data, tweet_source, nil)
+
+    # Should NOT create a new placeholder — garryslist URLs resolve to existing CS
+    assert_equal count_before, ContentSource.count, "Should not create new ContentSource"
+    assert_equal original_content, @post_content_source.reload.raw_content, "Should not modify existing ContentSource"
+    assert TweetLink.exists?(tweet: tweet_source, linked_content: @post_content_source),
+      "Should create TweetLink"
   end
 
-  test "crawl_url resolves non-primary slug to existing ContentSource" do
+  test "process_urls resolves non-primary slug to existing ContentSource" do
     url = "https://garryslist.org/posts/#{@old_slug}"
 
     tweet_source = ContentSource.create!(
@@ -1521,10 +1607,17 @@ class ThreadIngestionServiceGarryslistUrlTest < ActiveSupport::TestCase
       metadata: { tweet_id: "67890", author_username: "garrytan" }
     )
 
-    result = @service.send(:crawl_url, url, tweet_source)
+    tweet_data = {
+      "id" => "garryslist_slug_test",
+      "entities" => {
+        "urls" => [{ "expanded_url" => url, "url" => "https://t.co/gl2" }]
+      }
+    }
 
-    assert_not_nil result
-    assert_equal @post_content_source.id, result.id
+    @service.send(:process_urls, tweet_data, tweet_source, nil)
+
+    assert TweetLink.exists?(tweet: tweet_source, linked_content: @post_content_source),
+      "Should resolve non-primary slug and create TweetLink"
   end
 
   # ─────────────────────────────────────────────────────────────────────────────
@@ -1917,10 +2010,10 @@ class ThreadIngestionServiceOutcomeTrackingTest < ActiveSupport::TestCase
   end
 
   # ─────────────────────────────────────────────────────────────────────────────
-  # PDF extraction tracking
+  # PDF placeholder tracking (Concurrency v4 — extraction moved to crawl_safely)
   # ─────────────────────────────────────────────────────────────────────────────
 
-  test "process_pdf_url creates pdf_extraction outcome" do
+  test "process_urls creates PDF placeholder with crawl_pending status" do
     service = ThreadIngestionService.new(@x_account, processing_run: @processing_run)
 
     unique_id = SecureRandom.hex(4)
@@ -1932,29 +2025,32 @@ class ThreadIngestionServiceOutcomeTrackingTest < ActiveSupport::TestCase
       raw_content: "Check this PDF"
     )
 
-    # Stub PDF services
-    PdfExtractionService.any_instance.stubs(:extract!).returns(true)
-    PdfHostingService.any_instance.stubs(:host!).returns(true)
+    tweet_data = {
+      "id" => "pdf_track_#{unique_id}",
+      "entities" => {
+        "urls" => [{ "expanded_url" => pdf_url, "url" => "https://t.co/pdf" }]
+      }
+    }
 
-    service.send(:process_pdf_url, pdf_url, tweet_source)
+    service.send(:process_urls, tweet_data, tweet_source, nil)
 
-    outcome = @processing_run.outcomes.find_by(operation_type: "pdf_extraction")
-    assert_not_nil outcome, "Should create outcome for PDF extraction"
-    assert_equal "mistral_ocr", outcome.service_name
-    assert_includes outcome.target_url, "document-#{unique_id}.pdf"
-    assert_equal "success", outcome.status
+    pdf_source = ContentSource.find_by(source_url: pdf_url)
+    assert_not_nil pdf_source, "Should create PDF placeholder"
+    assert_equal "pdf_document", pdf_source.source_type
+    assert_equal "crawl_pending", pdf_source.crawl_status,
+      "PDF extraction now happens in ParallelContentProcessor.crawl_safely"
   end
 
   # ─────────────────────────────────────────────────────────────────────────────
   # Media processing tracking
   # ─────────────────────────────────────────────────────────────────────────────
 
-  test "process_media creates tweet_media_processing outcome" do
+  test "process_media sets tweet_media_pending flag" do
     service = ThreadIngestionService.new(@x_account, processing_run: @processing_run)
 
     unique_id = SecureRandom.hex(4)
     tweet_source = ContentSource.create!(
-      source_url: "https://x.com/test/status/media_outcome_#{unique_id}",
+      source_url: "https://x.com/test/status/media_flag_#{unique_id}",
       source_type: :tweet,
       raw_content: "Tweet with image"
     )
@@ -1966,17 +2062,14 @@ class ThreadIngestionServiceOutcomeTrackingTest < ActiveSupport::TestCase
       ]
     }
 
-    ContentMediaProcessor.stubs(:process).returns(true)
-
     service.send(:process_media, tweet_data, tweet_source)
 
-    outcome = @processing_run.outcomes.find_by(operation_type: "tweet_media_processing")
-    assert_not_nil outcome, "Should create outcome for tweet media processing"
-    assert_equal "content_media_processor", outcome.service_name
-    assert_equal "success", outcome.status
+    tweet_source.reload
+    assert_equal true, tweet_source.metadata["tweet_media_pending"],
+      "Should set tweet_media_pending flag in metadata"
   end
 
-  test "process_media skips tracking when no media_includes" do
+  test "process_media skips when no _media_includes" do
     service = ThreadIngestionService.new(@x_account, processing_run: @processing_run)
 
     tweet_source = ContentSource.create!(
@@ -1986,11 +2079,45 @@ class ThreadIngestionServiceOutcomeTrackingTest < ActiveSupport::TestCase
     )
 
     tweet_data = { "id" => "no_media_123" }  # No _media_includes
+    original_metadata = tweet_source.metadata.dup
 
     service.send(:process_media, tweet_data, tweet_source)
 
-    # No outcome should be created for skipped processing
-    assert_equal 0, @processing_run.outcomes.where(operation_type: "tweet_media_processing").count
+    tweet_source.reload
+    assert_nil tweet_source.metadata["tweet_media_pending"],
+      "Should not set flag when no _media_includes"
+  end
+
+  test "process_media skips when content_media already exists" do
+    service = ThreadIngestionService.new(@x_account, processing_run: @processing_run)
+
+    unique_id = SecureRandom.hex(4)
+    tweet_source = ContentSource.create!(
+      source_url: "https://x.com/test/status/has_media_#{unique_id}",
+      source_type: :tweet,
+      raw_content: "Tweet with existing media"
+    )
+
+    # Pre-create content_media
+    ContentMedia.create!(
+      content_source: tweet_source,
+      media_type: :photo,
+      original_url: "https://pbs.twimg.com/media/existing.jpg",
+      position: 0
+    )
+
+    tweet_data = {
+      "id" => "existing_media_#{unique_id}",
+      "_media_includes" => [
+        { "media_key" => "photo_456", "type" => "photo", "url" => "https://pbs.twimg.com/media/new.jpg" }
+      ]
+    }
+
+    service.send(:process_media, tweet_data, tweet_source)
+
+    tweet_source.reload
+    assert_nil tweet_source.metadata["tweet_media_pending"],
+      "Should not set flag when content_media already exists"
   end
 
   # ─────────────────────────────────────────────────────────────────────────────

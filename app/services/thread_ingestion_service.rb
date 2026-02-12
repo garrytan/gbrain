@@ -1,8 +1,16 @@
 # Recursive ingestion service for tweets with full context
 #
-# Architecture:
-#   process_post() - Entry point, handles bundle creation + thread detection
-#   ingest_tasks() - Content processing only (media, URLs, quotes)
+# Architecture (Concurrency v4):
+#   STEP 1 (this service): Fast, DB-only ingestion
+#     process_post() - Entry point, handles bundle creation + thread detection
+#     ingest_tasks() - Content processing only (media flags, URL placeholders, quotes)
+#     process_urls() - Creates ContentSource placeholders (crawl_pending), no HTTP
+#     process_media() - Sets tweet_media_pending flag in metadata, no HTTP
+#
+#   STEP 2 (ParallelContentProcessor): Parallel I/O in ProcessJob
+#     :crawl       - Articles, PDFs, YouTube via UrlContentFetcher
+#     :tweet_media  - Downloads + processes tweet images/videos
+#     :video_transcribe, :image_ocr - Downstream media processing
 #
 # Key behaviors:
 #   - Reposts: Reposted tweet becomes bundle root (even if mid-thread reply)
@@ -570,17 +578,18 @@ class ThreadIngestionService
   end
 
   # ═══════════════════════════════════════════════════════════════════════════
-  # URL handling (INLINE during recursion)
+  # URL handling (PLACEHOLDER mode — creates crawl_pending ContentSources)
+  # Actual crawling deferred to ParallelContentProcessor (Step 2)
   # ═══════════════════════════════════════════════════════════════════════════
 
   def process_urls(tweet_data, source, bundle)
     urls = x_api_service.extract_urls(tweet_data)
     return if urls.empty?
 
-    log "    Processing #{urls.length} URLs..."
+    log "    Creating placeholders for #{urls.length} URLs..."
 
     urls.each do |url|
-      # Already processed?
+      # Dedup within this run
       if @processed_urls[url]
         existing = @processed_urls[url]
         create_tweet_link(source, existing)
@@ -588,251 +597,97 @@ class ThreadIngestionService
         next
       end
 
-      # Check for YouTube URLs first (deduplicate by video_id, not URL)
-      if YoutubeUrlDetector.youtube_url?(url)
-        youtube_source = UrlContentFetcher.fetch(url, verbose: @verbose)
-        if youtube_source
-          @processed_urls[url] = youtube_source
-          create_tweet_link(source, youtube_source)
-          add_to_bundle(bundle, youtube_source, :linked_article) if bundle
-          # Note: Chunking handled automatically by Chunkable concern after_commit
-
-          log "      [URL] YouTube: #{youtube_source.youtube_video_id} (CS##{youtube_source.id})"
-        end
+      # Special handling for garryslist.org blog post URLs (DB lookup only, no HTTP)
+      if (garryslist_source = resolve_garryslist_url(url))
+        log "      [URL] GARRYSLIST POST: #{url.truncate(60)}"
+        @processed_urls[url] = garryslist_source
+        create_tweet_link(source, garryslist_source)
+        add_to_bundle(bundle, garryslist_source, :linked_article) if bundle
         next
       end
 
-      # Check for PDF URLs
-      if PdfUrlDetector.pdf_url?(url)
-        article = process_pdf_url(url, source)
-        if article
-          @processed_urls[url] = article
-          add_to_bundle(bundle, article, :linked_article) if bundle
-        end
+      # Check DB cache
+      existing = ContentSource.find_by_url(url)
+      if existing
+        log "      [URL] CACHED: #{url.truncate(60)} (CS##{existing.id})"
+        @processed_urls[url] = existing
+        create_tweet_link(source, existing)
+        add_to_bundle(bundle, existing, :linked_article) if bundle
         next
       end
 
-      # Crawl the URL (articles)
-      article = crawl_url(url, source)
-      next unless article
+      # Detect type via string matching (no HTTP calls)
+      source_type, extra_metadata = detect_url_type(url)
 
-      @processed_urls[url] = article
-      add_to_bundle(bundle, article, :linked_article) if bundle
+      # YouTube dedup by video_id (different URL forms for same video)
+      if source_type == :youtube_video && extra_metadata["video_id"]
+        existing = ContentSource.where(source_type: :youtube_video)
+          .where("metadata->>'video_id' = ?", extra_metadata["video_id"]).first
+        if existing
+          log "      [URL] YOUTUBE DEDUP: #{url.truncate(60)} -> CS##{existing.id}"
+          @processed_urls[url] = existing
+          create_tweet_link(source, existing)
+          add_to_bundle(bundle, existing, :linked_article) if bundle
+          next
+        end
+      end
+
+      # Create placeholder ContentSource (crawl_pending — Step 2 will crawl it)
+      placeholder = create_url_placeholder(url, source_type, extra_metadata, source)
+      next unless placeholder
+
+      log "      [URL] PLACEHOLDER: #{source_type} #{url.truncate(60)} (CS##{placeholder.id})"
+      @processed_urls[url] = placeholder
+      create_tweet_link(source, placeholder)
+      add_to_bundle(bundle, placeholder, :linked_article) if bundle
     end
   end
 
-  # Process PDF URL - creates ContentSource with pdf_document type
-  def process_pdf_url(url, tweet_source)
-    log "      [URL] PDF DETECTED: #{url.truncate(60)}"
-
-    # Check cache first
-    existing = ContentSource.find_by_url(url)
-    if existing && !existing.crawl_crawl_error?
-      log "      [URL] PDF CACHED: #{url.truncate(60)}"
-      create_tweet_link(tweet_source, existing)
-      return existing
-    end
-
-    # Create ContentSource with source_type: pdf_document
-    org = OrganizationMatcher.find_for_url(url)
-    begin
-      pdf_source = existing || ContentSource.create!(
-        source_url: url,
-        source_type: :pdf_document,
-        organization: org,
-        crawl_status: :crawl_pending,
-        metadata: {
-          linked_from_tweet: tweet_source.id,
-          crawled_via: "recursive_ingestion"
-        }
-      )
-    rescue ActiveRecord::RecordNotUnique
-      pdf_source = ContentSource.find_by_url(url)
-      return pdf_source if pdf_source && !pdf_source.crawl_crawl_error?
-      return nil unless pdf_source
-    end
-
-    # Extract text + charts via Mistral OCR
-    with_outcome("pdf_extraction", service_name: "mistral_ocr", target_url: url, content_source: pdf_source) do
-      PdfExtractionService.new(pdf_source, verbose: @verbose).extract!
-    end
-
-    # Host PDF in S3 for permanence
-    PdfHostingService.new(pdf_source, verbose: @verbose).host!
-    # Note: Chunking handled automatically by Chunkable concern after_commit
-
-    create_tweet_link(tweet_source, pdf_source)
-
-    log "      [URL] PDF CREATED [ContentSource:#{pdf_source.id}]: #{pdf_source.title&.truncate(40) || 'untitled'}"
-
-    pdf_source
-  rescue => e
-    log "      [URL] PDF ERROR: #{e.message}"
-    pdf_source&.mark_crawl_error!(e.message)
-    nil
-  end
-
-  def crawl_url(url, tweet_source)
-    # Special handling for garryslist.org blog post URLs
-    # These may use non-primary slugs, so we need to resolve to the actual Post
-    if (garryslist_source = resolve_garryslist_url(url))
-      log "      [URL] GARRYSLIST POST: #{url.truncate(60)}"
-      create_tweet_link(tweet_source, garryslist_source)
-      return garryslist_source
-    end
-
-    # Check if we already have this URL
-    existing_source = ContentSource.find_by_url(url)
-
-    if existing_source
-      # If it errored before, check if retriable
-      if existing_source.crawl_crawl_error?
-        if existing_source.crawl_retriable?
-          log "      [URL] RETRYING: #{url.truncate(60)}"
-          # Fall through to try again
-        else
-          log "      [URL] FAILED PERMANENTLY: #{url.truncate(60)}"
-          return nil
-        end
-      else
-        log "      [URL] CACHED: #{url.truncate(60)}"
-        create_tweet_link(tweet_source, existing_source)
-
-        # Process body images if never done (backfill for old articles)
-        # Atomic claim: only one concurrent job processes body images
-        if existing_source.raw_content.present?
-          rows = ContentSource.where(id: existing_source.id, body_images_processed_at: nil)
-            .update_all(body_images_processed_at: Time.current)
-          if rows > 0
-            begin
-              ContentMediaProcessor.process(existing_source, verbose: @verbose)
-            rescue ActiveRecord::RecordNotUnique
-              log "      [URL] Media already processed by another job"
-            end
-          end
-        end
-
-        return existing_source
-      end
-    end
-
-    log "      [URL] CRAWLING: #{url.truncate(60)}"
-
-    # Create or find placeholder ContentSource to track crawl status
-    org = OrganizationMatcher.find_for_url(url)
-    begin
-      linked_source = existing_source || ContentSource.create!(
-        source_url: url,
-        source_type: determine_source_type(url),
-        organization: org,
-        crawl_status: :crawling,
-        metadata: {
-          linked_from_tweet: tweet_source.id,
-          crawled_via: "recursive_ingestion"
-        }
-      )
-    rescue ActiveRecord::RecordNotUnique
-      # Race condition: another job created this ContentSource.
-      linked_source = ContentSource.find_by_url(url)
-      return linked_source if linked_source && !linked_source.crawl_crawl_error?
-      return nil unless linked_source
-    end
-    linked_source.mark_crawling!
-
-    begin
-      # Delegate to UrlContentFetcher for actual fetching (handles redirects to YouTube/PDF)
-      fetched_source = with_outcome("url_fetch", service_name: "firecrawl", target_url: url, content_source: linked_source) do
-        fetcher = UrlContentFetcher.new(url, source: linked_source, verbose: @verbose)
-        fetcher.fetch
-      end
-
-      unless fetched_source&.raw_content.present?
-        log "      [URL] NO CONTENT: #{url.truncate(60)}"
-        linked_source.mark_crawl_error!("No content returned") unless linked_source.crawl_crawl_error?
-        return nil
-      end
-
-      # If UrlContentFetcher created a different source (e.g., redirect to YouTube),
-      # use that instead and clean up our placeholder
-      if fetched_source.id != linked_source.id
-        log "      [URL] REDIRECTED TO: #{fetched_source.source_type} [ContentSource:#{fetched_source.id}]"
-        linked_source.destroy! if linked_source.persisted? && linked_source.raw_content.blank?
-        linked_source = fetched_source
-      end
-
-      log "      [URL] CREATED [ContentSource:#{linked_source.id}]: #{linked_source.title&.truncate(40) || 'untitled'} (#{linked_source.raw_content.length} chars)"
-
-      # Tweet-specific post-processing (not in UrlContentFetcher)
-      # YouTube sources already have thumbnail processing done
-      unless linked_source.youtube_video?
-        ContentIngestionService.new(linked_source).ingest
-
-        # Download og:image and body images, run OCR
-        with_outcome("media_processing", service_name: "content_media_processor", target_url: url, content_source: linked_source) do
-          ContentMediaProcessor.process(linked_source, verbose: @verbose)
-        end
-        linked_source.update!(body_images_processed_at: Time.current)
-      end
-
-      create_tweet_link(tweet_source, linked_source)
-      AffinityScoreAgent.new(linked_source).score! unless linked_source.youtube_video?
-
-      linked_source
-    rescue FirecrawlService::Error => e
-      log "      [URL] FIRECRAWL ERROR: #{e.message}"
-      # Transient external service error - don't report to Sentry (tracked in content_source.last_error)
-      linked_source.mark_crawl_error!(e.message, metadata: HttpErrorMetadata.from_firecrawl(
-        firecrawl_response: { "success" => false, "error" => e.message },
-        request_url: url
-      ))
-      nil
-    rescue => e
-      log "      [URL] ERROR: #{e.message}"
-      Sentry.capture_exception(e, level: :warning, extra: { url: url })
-      Rails.logger.error "[ThreadIngestion] Unexpected error crawling #{url}: #{e.message}"
-      linked_source.mark_crawl_error!(e.message, metadata: HttpErrorMetadata.build(
-        exception: e,
-        request_url: url
-      ))
-      nil
-    end
-  end
-
-  # Determine source type for external URLs
-  # All external crawled content should be :article (not :blog_post)
-  # :blog_post is reserved for our own garryslist.org posts synced via BlogPostRagService
-  def determine_source_type(url)
-    uri = URI.parse(url)
-    host = uri.host.to_s.downcase
-
-    if host.include?("substack.com")
-      :article
-    elsif host.include?("sfstandard.com") || host.include?("sfexaminer.com") ||
-          host.include?("sfchronicle.com") || host.include?("missionlocal.org")
-      :article
+  # Detect URL type via string matching (no HTTP calls)
+  def detect_url_type(url)
+    if YoutubeUrlDetector.youtube_url?(url)
+      video_id = YoutubeUrlDetector.extract_video_id(url)
+      [:youtube_video, { "video_id" => video_id }]
+    elsif PdfUrlDetector.pdf_url?(url)
+      [:pdf_document, {}]
     else
-      :article  # External URLs default to article, not blog_post
+      [:article, {}]
     end
-  rescue URI::InvalidURIError
-    :article  # Default to article on parse error
+  end
+
+  # Create ContentSource placeholder for deferred processing by ParallelContentProcessor
+  def create_url_placeholder(url, source_type, extra_metadata, tweet_source)
+    org = OrganizationMatcher.find_for_url(url)
+    ContentSource.create!(
+      source_url: url,
+      source_type: source_type,
+      organization: org,
+      crawl_status: :crawl_pending,
+      metadata: {
+        "linked_from_tweet" => tweet_source.id,
+        "crawled_via" => "placeholder_ingestion"
+      }.merge(extra_metadata)
+    )
+  rescue ActiveRecord::RecordNotUnique
+    ContentSource.find_by_url(url)
   end
 
   # ═══════════════════════════════════════════════════════════════════════════
-  # Media handling
+  # Media handling (DEFERRED — sets flag for ParallelContentProcessor)
   # ═══════════════════════════════════════════════════════════════════════════
 
   def process_media(tweet_data, source)
     return unless tweet_data["_media_includes"]
 
-    # Skip if already processed
+    # Skip if already processed (idempotent)
     return if source.content_media.any?
 
-    with_outcome("tweet_media_processing", service_name: "content_media_processor", target_url: source.source_url, content_source: source) do
-      ContentMediaProcessor.process(source, context: {
-        x_api_media: tweet_data["_media_includes"],
-        tweet_data: tweet_data
-      }, verbose: @verbose)
-    end
+    # Set flag — ParallelContentProcessor will pick this up via tweet_media_safely
+    # Media data lives in XPost.raw_api_response (decision 3A — no duplication)
+    source.update!(
+      metadata: (source.metadata || {}).merge("tweet_media_pending" => true)
+    )
+    log "    Flagged tweet media for deferred processing (#{tweet_data['_media_includes'].size} items)"
   end
 
   # ═══════════════════════════════════════════════════════════════════════════

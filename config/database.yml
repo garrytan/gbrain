@@ -15,9 +15,11 @@
 default: &default
   adapter: postgis
   encoding: unicode
-  # For details on connection pooling, see Rails configuration guide
-  # https://guides.rubyonrails.org/configuring.html#database-pooling
-  pool: <%= ENV.fetch("RAILS_MAX_THREADS") { 10 } %>
+  # Pool sized for performance-2x (2 CPU, 4GB) on Fly.io with managed Postgres (~100 conn limit).
+  # Worker process: 8 SQ threads + up to 2 concurrent batches of 8 = 24 connections needed.
+  # Web process: 5 Puma threads per worker (each fork gets its own pool).
+  # Total active: ~35 of ~100 Postgres connections. Tune via DB_POOL env var.
+  pool: <%= ENV.fetch("DB_POOL") { 25 } %>
 
 
 development:
