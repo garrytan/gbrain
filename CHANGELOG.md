@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.19.1.2] - 2026-02-11
+
+### Added
+- **`media:optimize_async` rake task** — enqueues `PreprocessWebVariantJob` for all unoptimized photos, letting Solid Queue workers process variants in parallel instead of running sequentially in-process
+
 ## [0.19.1.1] - 2026-02-11
 
 ### Changed

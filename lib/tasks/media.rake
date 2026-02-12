@@ -433,4 +433,41 @@ namespace :media do
     log.call "═" * 70
     file.close
   end
+
+  desc "Enqueue web-optimized variant generation for all photos via Solid Queue"
+  task optimize_async: :environment do
+    photos = ContentMedia.photos.originals.where.not(s3_key: nil)
+    total = photos.count
+
+    puts "═" * 70
+    puts "▶ media:optimize_async — #{total} photos"
+    puts "═" * 70
+
+    enqueued = 0
+    skipped = 0
+
+    photos.find_each do |media|
+      unless media.file.attached?
+        skipped += 1
+        next
+      end
+
+      content_type = media.file.content_type
+      quality = (content_type == "image/png") ? 95 : 80
+      transforms = { resize_to_limit: [1200, 1200], quality: quality }
+      digest = ActiveStorage::Variation.new(transforms).digest
+
+      if media.file.blob.variant_records.exists?(variation_digest: digest)
+        skipped += 1
+      else
+        PreprocessWebVariantJob.perform_later(media.id)
+        enqueued += 1
+      end
+    end
+
+    puts "═" * 70
+    puts "✓ Enqueued: #{enqueued}, Skipped (already done): #{skipped}"
+    puts "  Workers will process in background on :low queue"
+    puts "═" * 70
+  end
 end
