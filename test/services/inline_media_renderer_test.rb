@@ -77,7 +77,7 @@ class InlineMediaRendererTest < ActiveSupport::TestCase
   # ─────────────────────────────────────────────────────────
 
   test "render_image returns empty for no URL" do
-    media = stub(public_url: nil, extracted_text: nil, visual_description: nil)
+    media = stub(display_image_url: nil, extracted_text: nil, visual_description: nil)
 
     result = InlineMediaRenderer.render_image(media, "")
 
@@ -86,7 +86,7 @@ class InlineMediaRendererTest < ActiveSupport::TestCase
 
   test "render_image includes figure and img tags" do
     media = stub(
-      public_url: "https://example.com/image.jpg",
+      display_image_url: "https://example.com/image.jpg",
       extracted_text: nil,
       visual_description: nil
     )
@@ -100,7 +100,7 @@ class InlineMediaRendererTest < ActiveSupport::TestCase
 
   test "render_image uses extracted_text for alt" do
     media = stub(
-      public_url: "https://example.com/image.jpg",
+      display_image_url: "https://example.com/image.jpg",
       extracted_text: "OCR extracted text",
       visual_description: "Visual description"
     )
@@ -113,7 +113,7 @@ class InlineMediaRendererTest < ActiveSupport::TestCase
 
   test "render_image falls back to visual_description for alt" do
     media = stub(
-      public_url: "https://example.com/image.jpg",
+      display_image_url: "https://example.com/image.jpg",
       extracted_text: "",
       visual_description: "A beautiful sunset"
     )
@@ -125,7 +125,7 @@ class InlineMediaRendererTest < ActiveSupport::TestCase
 
   test "render_image uses default alt when no description" do
     media = stub(
-      public_url: "https://example.com/image.jpg",
+      display_image_url: "https://example.com/image.jpg",
       extracted_text: "",
       visual_description: ""
     )
@@ -137,7 +137,7 @@ class InlineMediaRendererTest < ActiveSupport::TestCase
 
   test "render_image includes caption HTML" do
     media = stub(
-      public_url: "https://example.com/image.jpg",
+      display_image_url: "https://example.com/image.jpg",
       extracted_text: nil,
       visual_description: nil
     )
@@ -146,6 +146,18 @@ class InlineMediaRendererTest < ActiveSupport::TestCase
     result = InlineMediaRenderer.render_image(media, caption)
 
     assert_includes result, "Test caption"
+  end
+
+  test "render_image uses display_image_url for optimized images" do
+    media = stub(
+      display_image_url: "https://cdn.example.com/variants/optimized.jpg",
+      extracted_text: nil,
+      visual_description: nil
+    )
+
+    result = InlineMediaRenderer.render_image(media, "")
+
+    assert_includes result, 'src="https://cdn.example.com/variants/optimized.jpg"'
   end
 
   # ─────────────────────────────────────────────────────────
@@ -223,7 +235,7 @@ class InlineMediaRendererTest < ActiveSupport::TestCase
     media = stub(
       youtube?: false,
       video?: false,
-      public_url: "https://example.com/image.jpg",
+      display_image_url: "https://example.com/image.jpg",
       extracted_text: nil,
       visual_description: nil,
       content_source: source,
@@ -256,7 +268,7 @@ class InlineMediaRendererTest < ActiveSupport::TestCase
     media = stub(
       youtube?: false,
       video?: false,
-      public_url: "https://example.com/image.jpg",
+      display_image_url: "https://example.com/image.jpg",
       extracted_text: nil,
       visual_description: nil,
       content_source: source,
@@ -266,6 +278,24 @@ class InlineMediaRendererTest < ActiveSupport::TestCase
     result = InlineMediaRenderer.render(media, caption: "Custom caption")
 
     assert_includes result, "Custom caption"
+  end
+
+  test "render dispatches to render_image with optimized URL for photos" do
+    source = stub(source_url: "https://example.com/article")
+    media = stub(
+      youtube?: false,
+      video?: false,
+      display_image_url: "https://cdn.example.com/variants/web-optimized.jpg",
+      extracted_text: nil,
+      visual_description: nil,
+      content_source: source,
+      metadata: {}
+    )
+
+    result = InlineMediaRenderer.render(media)
+
+    assert_includes result, "<img"
+    assert_includes result, 'src="https://cdn.example.com/variants/web-optimized.jpg"'
   end
 
   # ─────────────────────────────────────────────────────────

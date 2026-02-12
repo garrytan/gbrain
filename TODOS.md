@@ -93,6 +93,8 @@ Tracked tasks and future work for Garry's List.
 - [ ] **Full phase checkpointing** - Resume Phase 2 if Phase 1 succeeded (avoids re-running research on regeneration failures)
 - [ ] **Monitor for >200k token docs** - Build multi-step summarizer if docs exceeding token limit become frequent
 - [ ] **Dependency injection refactor** - Inject dependencies instead of direct instantiation in services for better testability
+- [ ] **Serve 300px thumbnail variants for post cards** - Post cards display images at ~300-400px CSS width but currently serve 1200px web variants. A `thumb_url` method using `cdn_variant_url` with `resize_to_limit: [300, 300]` would reduce card image payload by ~75%.
+- [ ] **Serve modern image formats (WebP/AVIF) with format negotiation** - WebP is ~30% smaller than JPEG at equivalent quality; AVIF is ~50% smaller. Requires browser `Accept` header detection or `<picture>` element with `<source>` fallbacks. Biggest remaining image optimization win after web variants.
 
 ## Future Work
 
