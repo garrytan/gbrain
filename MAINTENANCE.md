@@ -89,6 +89,7 @@ Recurring tasks are defined in `config/recurring.yml` and managed by Solid Queue
 | Job | Schedule | Description |
 |-----|----------|-------------|
 | `XSyncAllJob` | Every hour at :00 | Sync all active X accounts |
+| `BlocklistSyncJob` | Daily at 5am | Incremental block list sync from X API |
 | `NewsCrawlJob` | Every 6 hours at :30 | Crawl news publication RSS feeds |
 | `SolidQueue::Job.clear_finished_in_batches` | Every hour at :12 | Clean up completed jobs |
 
@@ -246,6 +247,39 @@ bin/rails publications:analyze[slug]    # Preview URL discovery
 bin/rails content_sources:canonicalize_urls  # Normalize URLs, merge duplicates
 bin/rails content_sources:find_duplicates    # Find potential duplicates
 ```
+
+### Block List
+
+```bash
+# Stats
+bin/rails blocklist:stats                  # Account counts, top 10 by followers
+
+# Import from Twitter data export
+bin/rails "blocklist:import[path/to/block.js]"
+
+# Hydrate pending accounts with profile data (batch X API lookup)
+bin/rails blocklist:hydrate
+
+# Sync from X API (incremental — stops when caught up)
+bin/rails blocklist:sync
+
+# Force re-sync all accounts (re-fetches profile data for every account)
+FORCE=1 bin/rails blocklist:sync
+
+# Discover new accounts (pages through ALL, skips known, finds gaps)
+DISCOVER=1 bin/rails blocklist:sync
+```
+
+**Modes explained:**
+| Mode | Env var | Behavior |
+|------|---------|----------|
+| Incremental (default) | — | Stops when a full page is already synced. Fast for catching new blocks. |
+| Force | `FORCE=1` | Re-syncs every account (updates profile data). Slow. |
+| Discover | `DISCOVER=1` | Skips known accounts (no update), pages through ALL to find ones the data export missed. |
+
+**Rate limits:** X API returns 1000 users/page, 15 requests per 15-min window. A full 43K+ scan takes several rate limit windows. The task auto-waits on rate limits.
+
+**Kill file:** `touch tmp/.kill.blocklist` to stop gracefully.
 
 ### Twitter Archive Import
 

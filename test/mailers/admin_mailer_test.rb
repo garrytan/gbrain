@@ -72,6 +72,19 @@ class AdminMailerTest < ActionMailer::TestCase
     assert_includes html, "Review Application"
   end
 
+  test "links use https protocol" do
+    email = AdminMailer.new_applicant_screened(@user)
+    html = email.html_part.body.to_s
+
+    # All internal links should be https, never http
+    internal_urls = html.scan(/href="(https?:\/\/[^"]*)"/).flatten
+      .select { |url| url.include?("example.com") } # test env host
+    assert internal_urls.any?, "Email should contain internal links"
+    internal_urls.each do |url|
+      assert url.start_with?("https://"), "Expected https URL, got: #{url}"
+    end
+  end
+
   test "text part includes applicant info" do
     email = AdminMailer.new_applicant_screened(@user)
     text = email.text_part.body.to_s
