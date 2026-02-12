@@ -454,6 +454,65 @@ bin/rails s3:verify                    # Test CloudFront configuration
 bin/rails s3:sync                      # Instructions for bucket migration
 ```
 
+## Email (Resend)
+
+### Delivery
+
+Production uses Resend API (`:resend` delivery method). Development uses `letter_opener` (opens in browser).
+
+**Test with real Resend in development:**
+```bash
+RESEND_IN_DEV=1 bin/dev
+```
+All emails redirect to `garry@garryslist.org` with subject prefix `dev debug [PORT] -`.
+
+### Webhook Setup (Production)
+
+1. In [Resend dashboard](https://resend.com/webhooks), create webhook:
+   - URL: `https://garryslist.org/webhooks/resend`
+   - Events: all (`email.sent`, `email.delivered`, `email.opened`, `email.clicked`, `email.bounced`, `email.complained`, `email.delivery_delayed`)
+2. Copy signing secret to credentials: `resend.webhook_secret`
+3. Enable open tracking and click tracking on the domain in Resend dashboard
+
+### Webhook Testing (Development)
+
+Simulate events with curl (no signature verification in dev):
+```bash
+# Sent
+curl -X POST http://localhost:3000/webhooks/resend \
+  -H "Content-Type: application/json" \
+  -d '{"type":"email.sent","data":{"to":["EMAIL"],"email_id":"re_test1","subject":"Test","tags":{"mailer":"TestMailer#test"}}}'
+
+# Bounce
+curl -X POST http://localhost:3000/webhooks/resend \
+  -H "Content-Type: application/json" \
+  -d '{"type":"email.bounced","data":{"to":["EMAIL"],"email_id":"re_test2"}}'
+```
+
+### Bounce Management
+
+```bash
+# Check if an email is bounced
+bin/rails runner "puts EmailEvent.bounced?('user@example.com')"
+
+# Clear a bounce (admin can also do this from the UI)
+bin/rails runner "EmailEvent.clear_bounce!('user@example.com', cleared_by: 'admin')"
+
+# List all currently bounced emails
+bin/rails runner "puts EmailEvent.currently_bounced_emails(User.pluck(:email_address)).to_a"
+
+# Email stats for a user
+bin/rails runner "puts EmailEvent.stats_for('user@example.com').inspect"
+```
+
+### Credentials Required
+
+```yaml
+resend:
+  api_key: re_xxxxx        # Resend API key (used for sending)
+  webhook_secret: whsec_xxx # Webhook signing secret (for verification)
+```
+
 ## JavaScript Dependencies (Importmap)
 
 Stimulus controllers use Rails importmap (not esbuild). Pinned packages live in `vendor/javascript/`.

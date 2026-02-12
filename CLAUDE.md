@@ -14,6 +14,7 @@ Garry's List is a 501(c)(4) civic engagement platform for the Bay Area and Calif
 - `Post` - Blog posts with ActionText, visibility (public/members_only), status (draft/published/archived)
 - `Comment` - Threaded comments (active members only)
 - `Session` - Rails 8 authentication
+- `EmailEvent` - Resend webhook events (sent/delivered/opened/clicked/bounced/complained). Grouped by `resend_email_id`. Bounce detection via `EmailEvent.bounced?(email)`.
 
 ### RAG & Content Models
 - `ContentSource` - Articles, tweets, docs with thread fields (conversation_id, parent_content_source_id)
@@ -246,8 +247,17 @@ Replaces binary worthiness with channel assignment:
 ### Flash Messages
 All flash messages use the navbar speech bubble (`_navbar.html.erb` lines 26-41). It's a bridge-colored bubble that drops down from the bear logo with a dismiss button. **Do NOT suppress this with `content_for :suppress_flash`** — let the navbar handle it consistently everywhere.
 
-### Email (Development)
-`letter_opener` gem opens emails in browser during development. Mailer jobs run inline via `:async` adapter so `deliver_later` works with letter_opener.
+### Email
+
+**Production:** Resend API (`:resend` delivery method). Webhook at `/webhooks/resend` receives events (sent/delivered/opened/clicked/bounced/complained) and creates `EmailEvent` records. `BounceInterceptor` suppresses delivery to bounced addresses. All outgoing emails tagged with mailer class via `ApplicationMailer#tag_for_resend`.
+
+**Development (default):** `letter_opener` gem opens emails in browser. Mailer jobs run inline via `:async` adapter so `deliver_later` works with letter_opener.
+
+**Development (Resend):** `RESEND_IN_DEV=1 bin/dev` sends real emails via Resend API, but `DevRedirectInterceptor` rewrites all recipients to `garry@garryslist.org` and prefixes subjects with `dev debug [PORT] -`. Use this to test Resend delivery + webhook integration end-to-end.
+
+**Signup Forensics:** `User.signup_metadata` (JSONB) captures IP, user agent, referrer, signup source at registration time. Visible in admin user detail under "Signup Forensics" collapsible.
+
+**Admin UI:** User index shows "Bounced" badge. User detail has "Email Activity" card with per-email timeline (sent→delivered→opened→clicked) and clear bounce button. Email engagement data feeds into AI summary.
 
 ### Error Pages
 Branded static HTML in `public/` (400, 404, 422, 500). Uses Fraunces + Source Sans 3 fonts, Golden Gate Bridge palette, dark mode support.
