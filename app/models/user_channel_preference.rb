@@ -3,7 +3,7 @@ class UserChannelPreference < ApplicationRecord
   belongs_to :channel
 
   STANCES = %w[support oppose interested neutral].freeze
-  SOURCES = %w[profile_issue profile_politician memory explicit].freeze
+  SOURCES = %w[profile_issue profile_politician memory explicit reading_behavior].freeze
 
   validates :stance, presence: true, inclusion: { in: STANCES }
   validates :confidence, numericality: { in: 0..100 }

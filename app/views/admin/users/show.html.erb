@@ -24,6 +24,7 @@
   <% current_tab = params[:tab].presence || "overview" %>
   <% tabs = [
     { id: "overview", label: "Overview", active: current_tab == "overview" },
+    { id: "activity", label: "Activity", active: current_tab == "activity", count: @user.article_views.engaged.count },
     { id: "application", label: "Application", active: current_tab == "application", disabled: @membership.nil? }
   ] %>
   <%= render "shared/tabs", tabs: tabs, size: "sm" %>
@@ -347,6 +348,103 @@
               </div>
             <% end %>
           </div>
+        </div>
+      </div>
+    </div>
+
+    <%# ═══════════════ Activity Tab ═══════════════ %>
+    <div class="tab-pane <%= 'active' if current_tab == 'activity' %>">
+      <div class="grid grid-cols-1 lg:grid-cols-3 gap-3">
+        <div class="lg:col-span-2">
+          <div class="card p-4">
+            <div class="flex justify-between items-center mb-3">
+              <h2 class="text-sm font-semibold">Article Views</h2>
+              <span class="text-xs text-light"><%= @article_views.size %> recent</span>
+            </div>
+            <% if @article_views.empty? %>
+              <p class="text-light">No article views recorded yet.</p>
+            <% else %>
+              <table class="w-full text-sm">
+                <thead>
+                  <tr class="text-left text-xs text-muted border-b">
+                    <th class="pb-2">Article</th>
+                    <th class="pb-2 text-right" style="width: 80px;">Duration</th>
+                    <th class="pb-2 text-right" style="width: 120px;">When</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <% @article_views.each do |view| %>
+                    <tr class="border-b border-fog">
+                      <td class="py-2">
+                        <% if view.post %>
+                          <%= link_to view.post.title.truncate(60), admin_post_path(view.post), style: "color: var(--bridge);" %>
+                          <% if view.post.channels.any? %>
+                            <% view.post.channels.first(2).each do |ch| %>
+                              <span class="badge badge-neutral text-xs ml-1"><%= ch.display_name %></span>
+                            <% end %>
+                          <% end %>
+                        <% else %>
+                          <span class="text-light">Deleted post</span>
+                        <% end %>
+                      </td>
+                      <td class="py-2 text-right font-mono text-xs <%= view.duration_seconds >= 30 ? 'text-primary font-medium' : 'text-light' %>">
+                        <%= view.duration_seconds >= 60 ? "#{view.duration_seconds / 60}m #{view.duration_seconds % 60}s" : "#{view.duration_seconds}s" %>
+                      </td>
+                      <td class="py-2 text-right text-xs text-light">
+                        <%= time_ago_in_words(view.visited_at) %> ago
+                      </td>
+                    </tr>
+                  <% end %>
+                </tbody>
+              </table>
+            <% end %>
+          </div>
+        </div>
+
+        <%# Sidebar: Reading stats %>
+        <div class="space-y-3">
+          <div class="card p-4">
+            <h2 class="text-sm font-semibold mb-3">Reading Stats</h2>
+            <% engaged_views = @user.article_views.engaged %>
+            <% total_views = @user.article_views.count %>
+            <div class="row">
+              <span class="row-label">Total views</span>
+              <span class="row-value font-medium"><%= total_views %></span>
+            </div>
+            <div class="row">
+              <span class="row-label">Engaged (30s+)</span>
+              <span class="row-value font-medium"><%= engaged_views.count %></span>
+            </div>
+            <% if engaged_views.any? %>
+              <div class="row">
+                <span class="row-label">Total reading</span>
+                <span class="row-value font-medium"><%= (engaged_views.sum(:duration_seconds) / 60.0).round %>m</span>
+              </div>
+              <div class="row">
+                <span class="row-label">Avg duration</span>
+                <span class="row-value font-medium"><%= (engaged_views.average(:duration_seconds) || 0).round %>s</span>
+              </div>
+            <% end %>
+          </div>
+
+          <% channel_views = @user.article_views.engaged
+              .joins(post: { post_classifications: :channel })
+              .where.not(channels: { channel_type: "system" })
+              .group("channels.display_name")
+              .order(Arel.sql("sum(article_views.duration_seconds) DESC"))
+              .limit(10)
+              .pluck(Arel.sql("channels.display_name, count(*), sum(article_views.duration_seconds)")) %>
+          <% if channel_views.any? %>
+            <div class="card p-4">
+              <h2 class="text-sm font-semibold mb-3">Top Topics</h2>
+              <% channel_views.each do |name, count, seconds| %>
+                <div class="row">
+                  <span class="row-label"><%= name %></span>
+                  <span class="row-value text-xs"><%= count %> reads, <%= (seconds / 60.0).round %>m</span>
+                </div>
+              <% end %>
+            </div>
+          <% end %>
         </div>
       </div>
     </div>

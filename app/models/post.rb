@@ -7,6 +7,7 @@ class Post < ApplicationRecord
   belongs_to :approved_by, class_name: "User", optional: true
   belongs_to :featured_content_media, class_name: "ContentMedia", optional: true
   has_many :comments, dependent: :destroy
+  has_many :article_views, dependent: :destroy
   has_many :post_classifications, dependent: :destroy
   has_many :channels, through: :post_classifications
   has_many :permaslugs, dependent: :destroy

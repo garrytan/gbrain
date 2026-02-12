@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.19.0.0] - 2026-02-12
+
+### Added
+- **User article view tracking** - New `article_views` table tracks which users read which articles and for how long via `sendBeacon` on page leave (fires on Turbo navigation, tab switch, and tab close)
+- **PostHog user identification** - `posthog.identify(user_id)` now called for logged-in users, linking PostHog events to user IDs (no PII sent)
+- **Admin Activity tab** - New "Activity" tab on admin user detail page shows article view history, reading stats (total views, engaged reads, avg duration), and top topics by reading time
+- **Reading behavior in AI summary** - Admin user AI summary now includes reading behavior data (top channels by reading time, recent reads) for richer user profiles
+- **Reading-based channel preferences** - New `ReadingChannelSyncService` and `rake reading:sync_channel_preferences` cron task auto-follows channels when a user has 2+ engaged reads (30s+) in a channel over 30 days. Never overwrites explicit user preferences. Confidence scales with engagement (40/70/90)
+- **API namespace** - New `POST /api/article_views` endpoint for beacon-based view tracking (skips CSRF, silently ignores anonymous users)
+
 ## [0.18.0.1] - 2026-02-11
 
 ### Fixed
