@@ -44,6 +44,12 @@ production:
     queue: low
     schedule: every 15 minutes
 
+  # Block list sync - daily incremental sync at 5am
+  blocklist_sync_daily:
+    class: BlocklistSyncJob
+    queue: low
+    schedule: at 5am every day
+
   # RAG sync - daily maintenance at 4am (after db backup)
   rag_sync_daily:
     class: RagSyncJob
