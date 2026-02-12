@@ -83,9 +83,8 @@ module VerboseLogging
     formatted_with_time = "[#{timestamp}] #{formatted}"
 
     puts formatted
-    Rails.logger.info(formatted)
 
-    # Also write to file if set up
+    # Write to file if set up (skip Rails.logger — it broadcasts to stdout and causes double output)
     verbose_log_file&.puts(formatted_with_time)
   end
 
@@ -122,7 +121,6 @@ module VerboseLogging
     formatted_with_time = "[#{timestamp}] #{formatted}"
 
     puts formatted
-    Rails.logger.info(formatted)
     verbose_log_file&.puts(formatted_with_time)
   end
 

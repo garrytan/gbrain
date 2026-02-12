@@ -32,6 +32,9 @@ class Admin::UsersController < Admin::BaseController
     @political_profile = @user.political_profile
     @memories = @user.memories.order(created_at: :desc)
 
+    # Article views (for Activity tab)
+    @article_views = @user.article_views.includes(:post).order(visited_at: :desc).limit(50)
+
     # Membership application tab data
     @membership = @user.membership
     if @membership
@@ -136,6 +139,23 @@ class Admin::UsersController < Admin::BaseController
       @memories.limit(20).each do |m|
         context_parts << "- [#{m.memory_type}/#{m.category}] #{m.content} (confidence: #{m.confidence}%)"
       end
+    end
+
+    # Reading behavior
+    article_views = @user.article_views.engaged.includes(post: :channels).order(visited_at: :desc).limit(20)
+    if article_views.any?
+      total_engaged = @user.article_views.engaged.count
+      context_parts << "\n## Reading Behavior (#{total_engaged} engaged reads, 30s+ each)"
+
+      channel_reads = article_views.flat_map { |v| v.post.channels.map { |c| [c.display_name, v.duration_seconds] } }
+        .group_by(&:first)
+        .transform_values { |pairs| pairs.sum(&:last) }
+        .sort_by { |_, secs| -secs }
+
+      if channel_reads.any?
+        context_parts << "Top topics by reading time: #{channel_reads.first(5).map { |name, secs| "#{name} (#{secs / 60}m)" }.join(", ")}"
+      end
+      context_parts << "Recent reads: #{article_views.first(5).map { |v| "#{v.post.title} (#{v.duration_seconds}s)" }.join(", ")}"
     end
 
     # Chat summary

@@ -51,6 +51,9 @@
         defaults: '2025-11-30',
         person_profiles: 'identified_only',
       })
+      <% if current_user %>
+        posthog.identify('<%= current_user.id %>')
+      <% end %>
     </script>
 
     <!-- Twitter Embedded Tweets -->

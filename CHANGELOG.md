@@ -4,7 +4,7 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [0.18.0.0] - 2026-02-11
+## [0.19.1.0] - 2026-02-12
 
 ### Changed
 - **Concurrency v4: Defer URL crawling & media processing to parallel I/O** - ThreadIngestionService (Step 1) no longer crawls URLs or processes media inline. Instead it creates lightweight ContentSource placeholders (~1ms each) and flags tweet media for deferred processing. ParallelContentProcessor (Step 2) handles all I/O in parallel batches — articles, PDFs, YouTube transcripts, and tweet media. Expected 5-10x speedup on Step 1 for threads with multiple URLs
@@ -19,6 +19,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Removed
 - **ThreadIngestionService.crawl_url** (~120 lines) - Synchronous URL crawling moved to ParallelContentProcessor
 - **ThreadIngestionService.process_pdf_url** (~50 lines) - PDF detection now happens at placeholder creation, processing in Step 2
+
+## [0.19.0.0] - 2026-02-12
+
+### Added
+- **User article view tracking** - New `article_views` table tracks which users read which articles and for how long via `sendBeacon` on page leave (fires on Turbo navigation, tab switch, and tab close)
+- **PostHog user identification** - `posthog.identify(user_id)` now called for logged-in users, linking PostHog events to user IDs (no PII sent)
+- **Admin Activity tab** - New "Activity" tab on admin user detail page shows article view history, reading stats (total views, engaged reads, avg duration), and top topics by reading time
+- **Reading behavior in AI summary** - Admin user AI summary now includes reading behavior data (top channels by reading time, recent reads) for richer user profiles
+- **Reading-based channel preferences** - New `ReadingChannelSyncService` and `rake reading:sync_channel_preferences` cron task auto-follows channels when a user has 2+ engaged reads (30s+) in a channel over 30 days. Never overwrites explicit user preferences. Confidence scales with engagement (40/70/90)
+- **API namespace** - New `POST /api/article_views` endpoint for beacon-based view tracking (skips CSRF, silently ignores anonymous users)
+
+## [0.18.0.1] - 2026-02-11
+
+### Fixed
+- **Membership form hangs on Anthropic rate limits** - Added 10-second fetch timeout to inline step evaluations so users aren't stuck on a spinner when the LLM API is slow or rate-limited (fail-open). Disabled retries for inline evals on the backend since they already fail-open and the 35s retry delay was blocking Rails threads for no benefit.
+
+## [0.18.0.0] - 2026-02-11
+
+### Added
+- **Article CTA → membership funnel** - Article footer popup changed from "Get Updates" (EmailSubscriber) to "Join Garry's List" (membership application). New `POST /article-join` endpoint creates user + draft membership, sends magic link, and lands on `/membership?src=article` with benefit bullets
+- **External referrer tracking** - `capture_external_referrer` before_action stores the referring domain (Twitter, Google, etc.) in session on first visit. Stored alongside article URL in `membership.referral_source` as JSON
+- **Email verification tracking** - New `email_verified_at` column on users, set automatically when magic link is clicked or Google OAuth completes. Displayed on admin user detail and user index pages
+- **TOS acceptance on `/membership`** - Users entering via article flow (no prior TOS) see checkbox on Step 0. Accepted TOS persists immediately on draft save, not just on final submission
+- **TOS required on `/apply`** - Checkbox with HTML `required` attribute + server-side validation
+- **Admin user enhancements** - Email verified/unverified badge on users index, accepted TOS date and referral source (article + external) on user detail page
+
+### Changed
+- **Logout redirect** - Now redirects back to the page you were on (or homepage if no referrer) instead of always going to login page
+- **Membership benefits partial** - Extracted benefit bullets into `shared/_membership_benefits` partial, shared between `/apply` and `/membership?src=article`
 
 ## [0.17.1.0] - 2026-02-11
 

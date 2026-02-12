@@ -42,6 +42,7 @@ Rails.application.routes.draw do
   post "invite", to: "invite_codes#create", as: :invite
   delete "invite", to: "invite_codes#destroy", as: :forget_invite
   post "subscribe", to: "email_subscribers#create", as: :subscribe
+  post "article-join", to: "applications#quick_start", as: :article_join
   get "terms", to: "pages#terms"
   get "privacy", to: "pages#privacy"
   get "privacy/state", to: "pages#state_privacy", as: :state_privacy
@@ -230,6 +231,11 @@ Rails.application.routes.draw do
   if Rails.env.development?
     get "flash", to: "dev/flash#index", as: :flash_preview
     post "flash/trigger", to: "dev/flash#trigger", as: :flash_trigger
+  end
+
+  # API (beacon endpoints)
+  namespace :api do
+    resources :article_views, only: :create
   end
 
   # Health checks

@@ -3,7 +3,7 @@
 <% time_threshold ||= 30000 %>
 <% scroll_threshold ||= 30 %>
 <% popup_bg ||= "bg-fog" %>
-<% popup_subtitle ||= "If you liked this, join the list. We'll email you weekly. Just the good stuff." %>
+<% popup_subtitle ||= "Want to join the citizen's union? Apply in 5 minutes." %>
 <div data-controller="email-popup" data-email-popup-authenticated-value="<%= current_user.present? %>" data-email-popup-time-threshold-value="<%= time_threshold %>" data-email-popup-scroll-threshold-value="<%= scroll_threshold %>">
   <div id="email-popup-container">
     <div id="email-popup"
@@ -26,7 +26,7 @@
       <div class="relative py-4 lg:py-5">
         <div class="max-w-6xl mx-auto px-4 sm:px-6">
           <div id="email-popup-content">
-            <%= form_with url: subscribe_path, method: :post, data: { turbo_stream: true }, class: "w-full flex flex-col lg:flex-row items-start lg:items-center lg:justify-between gap-3 lg:gap-4" do |f| %>
+            <%= form_with url: article_join_path, method: :post, data: { turbo_stream: true }, class: "w-full flex flex-col lg:flex-row items-start lg:items-center lg:justify-between gap-3 lg:gap-4" do |f| %>
               <%= hidden_field_tag :source_url, request.original_url %>
 
               <%# Text - pr-8 on mobile to avoid X button %>
@@ -43,7 +43,7 @@
                        required
                        class="flex-1 lg:w-72 lg:flex-none px-4 py-3 text-base border border-fog-dark rounded-lg focus:outline-none focus:ring-2 focus:ring-bridge/30 focus:border-bridge bg-white">
                 <button id="email-popup-submit" type="submit" class="px-6 py-3 text-base bg-bridge text-white font-semibold rounded-lg hover:bg-bridge-dark transition-colors whitespace-nowrap">
-                  Get Updates
+                  Join Garry's List
                 </button>
               </div>
               <div id="email-popup-error" class="text-red-600 text-sm mt-1 lg:hidden"></div>

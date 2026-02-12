@@ -7,6 +7,12 @@
       Tell us about yourself and what draws you to civic engagement in California.
     </p>
 
+    <% if params[:src]&.start_with?("article") %>
+      <div class="mb-8 max-w-3xl">
+        <%= render "shared/membership_benefits" %>
+      </div>
+    <% end %>
+
     <%= form_with model: @membership, url: membership_path, method: :post, class: "space-y-6", data: { controller: "membership-form", action: "submit->membership-form#clearStorage", server_step: @membership.persisted? ? @membership.current_step : nil, "1p-ignore": "" } do |form| %>
       <% if @membership.errors.any? %>
         <div class="bg-bridge/10 border border-bridge/20 text-bridge-dark px-4 py-3 rounded-md text-sm">
@@ -34,6 +40,16 @@
         <p class="text-sm text-hills mb-2">We'll match you with your exact local, county, and state representatives.</p>
         <p class="text-sm text-hills mb-4">Garry's List will help you find your local, county and state representatives, and figure out who is most aligned with what you care about. To do that, we'll need to know where you vote.</p>
         <%= form.text_field :location, required: true, placeholder: "e.g., 123 Main St, San Francisco", autocomplete: "off", data: { membership_form_target: "locationInput", action: "input->membership-form#saveToStorage" }, class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge" %>
+        <% if current_user.accepted_tos_at.blank? %>
+          <div class="mt-4">
+            <label class="flex items-start gap-2 cursor-pointer">
+              <input type="checkbox" name="accept_tos" value="1" data-membership-form-target="tosCheckbox" class="w-4 h-4 text-bridge border-fog-dark rounded focus:ring-bridge mt-0.5">
+              <span class="text-sm text-earth">
+                I accept the <%= link_to "Terms of Service", terms_path, class: "text-bridge hover:text-bridge-dark", target: "_blank" %>
+              </span>
+            </label>
+          </div>
+        <% end %>
       </div>
 
       <%# ── Step 1: Civic Issues ── %>

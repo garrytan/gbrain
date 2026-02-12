@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_02_11_075345) do
+ActiveRecord::Schema[8.1].define(version: 2026_02_12_033730) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -84,6 +84,20 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_11_075345) do
     t.index ["crawl_run_id", "status"], name: "index_article_crawls_on_crawl_run_id_and_status"
     t.index ["crawl_run_id"], name: "index_article_crawls_on_crawl_run_id"
     t.index ["url"], name: "index_article_crawls_on_url"
+  end
+
+  create_table "article_views", force: :cascade do |t|
+    t.datetime "created_at", null: false
+    t.integer "duration_seconds", default: 0
+    t.bigint "post_id", null: false
+    t.datetime "updated_at", null: false
+    t.bigint "user_id", null: false
+    t.datetime "visited_at", null: false
+    t.index ["post_id", "visited_at"], name: "index_article_views_on_post_id_and_visited_at"
+    t.index ["post_id"], name: "index_article_views_on_post_id"
+    t.index ["user_id", "post_id", "visited_at"], name: "index_article_views_on_user_id_and_post_id_and_visited_at"
+    t.index ["user_id", "visited_at"], name: "index_article_views_on_user_id_and_visited_at"
+    t.index ["user_id"], name: "index_article_views_on_user_id"
   end
 
   create_table "ballot_measures", force: :cascade do |t|
@@ -980,6 +994,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_11_075345) do
     t.jsonb "districts", default: {}
     t.string "email_address", null: false
     t.string "email_frequency", default: "weekly"
+    t.datetime "email_verified_at"
     t.string "instagram_handle"
     t.decimal "latitude", precision: 10, scale: 7
     t.jsonb "location_history", default: []
@@ -1075,6 +1090,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_11_075345) do
   add_foreign_key "applicant_screenings", "users"
   add_foreign_key "article_crawls", "content_sources"
   add_foreign_key "article_crawls", "crawl_runs"
+  add_foreign_key "article_views", "posts"
+  add_foreign_key "article_views", "users"
   add_foreign_key "ballot_measures", "elections"
   add_foreign_key "ballot_measures", "jurisdictions"
   add_foreign_key "candidacies", "people"

@@ -17,13 +17,13 @@ class AnthropicAdapter
     new(model: model)
   end
 
-  def chat(messages:, system: nil, tools: nil, tool_choice: nil, max_tokens: nil, stream: false, &block)
+  def chat(messages:, system: nil, tools: nil, tool_choice: nil, max_tokens: nil, max_retries: nil, stream: false, &block)
     params = build_params(messages: messages, system: system, tools: tools, tool_choice: tool_choice, max_tokens: max_tokens)
 
     if stream && block_given?
       stream_response(params, &block)
     else
-      single_response(params)
+      single_response(params, max_retries: max_retries)
     end
   end
 
@@ -70,9 +70,10 @@ class AnthropicAdapter
     end
   end
 
-  def single_response(params)
+  def single_response(params, max_retries: nil)
     start_time = Time.current
     retries = 0
+    effective_max_retries = max_retries || MAX_RETRIES
 
     Rails.logger.debug("AnthropicAdapter request - model: #{params[:model]}, messages: #{params[:messages].length}, has_tools: #{params[:tools].present?}")
 
@@ -80,14 +81,14 @@ class AnthropicAdapter
       response = @client.messages.create(**params)
     rescue Anthropic::Errors::RateLimitError, Anthropic::Errors::InternalServerError, Anthropic::Errors::APIConnectionError => e
       retries += 1
-      if retries <= MAX_RETRIES
+      if retries <= effective_max_retries
         delay = BASE_RETRY_DELAY * (2 ** (retries - 1))
         delay = [delay, 60].min
-        Rails.logger.warn("AnthropicAdapter #{e.class.name.demodulize} - retry #{retries}/#{MAX_RETRIES} in #{delay}s")
+        Rails.logger.warn("AnthropicAdapter #{e.class.name.demodulize} - retry #{retries}/#{effective_max_retries} in #{delay}s")
         sleep(delay)
         retry
       else
-        Rails.logger.error("AnthropicAdapter #{e.class.name.demodulize} after #{MAX_RETRIES} retries: #{e.message}")
+        Rails.logger.error("AnthropicAdapter #{e.class.name.demodulize} after #{effective_max_retries} retries: #{e.message}")
         Sentry.capture_exception(e)
         raise
       end

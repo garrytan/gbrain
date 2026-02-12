@@ -596,6 +596,101 @@ class MembershipsControllerTest < ActionDispatch::IntegrationTest
     assert_not_nil membership.applied_at
   end
 
+  # ─── Article source bullet points ────────────────────────
+
+  test "show with src=article displays membership benefits" do
+    sign_in_as(@user)
+    get membership_path(src: "article")
+    assert_response :success
+    assert_match /Weekly personalized emails/, response.body
+    assert_match /Sourced stories/, response.body
+  end
+
+  test "show with src=article-relogin displays membership benefits" do
+    sign_in_as(@user)
+    get membership_path(src: "article-relogin")
+    assert_response :success
+    assert_match /Weekly personalized emails/, response.body
+  end
+
+  test "show without src does not display membership benefits section" do
+    sign_in_as(@user)
+    get membership_path
+    assert_response :success
+    assert_no_match /Weekly personalized emails/, response.body
+  end
+
+  # ─── TOS acceptance ────────────────────────────────────
+
+  test "show displays TOS checkbox when user has not accepted TOS" do
+    sign_in_as(@user)
+    @user.update!(accepted_tos_at: nil)
+    get membership_path
+    assert_response :success
+    assert_match /Terms of Service/, response.body
+    assert_match /accept_tos/, response.body
+  end
+
+  test "show does not display TOS checkbox when user already accepted TOS" do
+    sign_in_as(@user)
+    get membership_path
+    assert_response :success
+    assert_no_match /accept_tos/, response.body
+  end
+
+  test "create without TOS acceptance rejects submission when user has not accepted" do
+    sign_in_as(@user)
+    @user.update!(accepted_tos_at: nil)
+    long_text = "a" * 140
+
+    post membership_path, params: {
+      membership: {
+        location: "SF", civic_issues: "Housing", civic_engagement: "Voted",
+        grew_up: long_text, civic_anger_story: long_text,
+        most_broken: long_text, influential_leader: long_text
+      }
+    }
+
+    assert_response :unprocessable_entity
+    assert_match /Terms of Service/, response.body
+    assert_nil @user.reload.accepted_tos_at
+  end
+
+  test "create with TOS acceptance sets accepted_tos_at and submits" do
+    sign_in_as(@user)
+    @user.update!(accepted_tos_at: nil)
+    long_text = "a" * 140
+
+    post membership_path, params: {
+      accept_tos: "1",
+      membership: {
+        location: "SF", civic_issues: "Housing", civic_engagement: "Voted",
+        grew_up: long_text, civic_anger_story: long_text,
+        most_broken: long_text, influential_leader: long_text
+      }
+    }
+
+    assert_redirected_to membership_path
+    assert_not_nil @user.reload.accepted_tos_at
+    assert_equal "applied", @user.membership.status
+  end
+
+  test "create skips TOS validation when user already accepted" do
+    sign_in_as(@user)
+    long_text = "a" * 140
+
+    post membership_path, params: {
+      membership: {
+        location: "SF", civic_issues: "Housing", civic_engagement: "Voted",
+        grew_up: long_text, civic_anger_story: long_text,
+        most_broken: long_text, influential_leader: long_text
+      }
+    }
+
+    assert_redirected_to membership_path
+    assert_equal "applied", @user.reload.membership.status
+  end
+
   # ─── Evaluate step tests ───────────────────────────────────
 
   test "evaluate_step returns JSON" do

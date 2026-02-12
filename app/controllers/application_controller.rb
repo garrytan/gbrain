@@ -6,6 +6,7 @@ class ApplicationController < ActionController::Base
 
   before_action :set_mailer_host
   before_action :require_invite_or_login
+  before_action :capture_external_referrer
 
   # Changes to the importmap will invalidate the etag for HTML responses
   stale_when_importmap_changes
@@ -14,5 +15,17 @@ class ApplicationController < ActionController::Base
 
   def set_mailer_host
     ActionMailer::Base.default_url_options = { host: request.host, port: request.port, protocol: request.protocol }
+  end
+
+  def capture_external_referrer
+    return if session[:external_referrer].present?
+    ref = request.referer
+    return if ref.blank?
+    begin
+      ref_host = URI.parse(ref).host
+      session[:external_referrer] = ref unless ref_host == request.host
+    rescue URI::InvalidURIError
+      # ignore malformed referrers
+    end
   end
 end
