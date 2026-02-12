@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [0.19.1.2] - 2026-02-11
 
 ### Added
+- **`media:optimize_async` rake task** — enqueues `PreprocessWebVariantJob` for all unoptimized photos, letting Solid Queue workers process variants in parallel instead of running sequentially in-process
 - **Blocklist discover mode** — `DISCOVER=1 bin/rails blocklist:sync` pages through ALL blocked accounts from X API, skipping known ones cheaply (in-memory set), to find accounts the data export missed
 - **BlocklistSyncJob** — Daily cron job (5am) for incremental blocklist sync via Solid Queue
 - **Block list documentation** in MAINTENANCE.md with all sync modes, rate limits, and kill file info
