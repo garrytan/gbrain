@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_02_12_033730) do
+ActiveRecord::Schema[8.1].define(version: 2026_02_12_065355) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -468,11 +468,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_12_033730) do
     t.string "subject"
     t.datetime "updated_at", null: false
     t.bigint "user_id"
+    t.string "webhook_id"
     t.index ["email_address", "event_type"], name: "index_email_events_on_email_address_and_event_type"
     t.index ["email_address"], name: "index_email_events_on_email_address"
     t.index ["resend_email_id", "event_type"], name: "index_email_events_on_resend_email_id_and_event_type"
     t.index ["resend_email_id"], name: "index_email_events_on_resend_email_id"
     t.index ["user_id"], name: "index_email_events_on_user_id"
+    t.index ["webhook_id"], name: "idx_email_events_unique_webhook_id", unique: true, where: "(webhook_id IS NOT NULL)"
   end
 
   create_table "email_subscribers", force: :cascade do |t|

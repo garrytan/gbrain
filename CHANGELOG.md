@@ -4,6 +4,17 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.19.1.1] - 2026-02-11
+
+### Fixed
+- **Webhook idempotency** - Resend webhook retries no longer create duplicate EmailEvents. New `webhook_id` column stores the svix-id header with a unique index
+- **Webhook error handling** - Split broad rescue into data errors (logged) vs infrastructure errors (reported to Sentry). Both still return 200 to avoid Resend retries
+- **PostFromUrlsService input validation** - Blank/nil prompts now fail fast with "Prompt is required" before starting a transaction
+
+### Added
+- **Race condition test for quick_start** - ApplicationsController's RecordNotUnique rescue path now has test coverage
+- **Webhook controller tests** - Idempotency, webhook_id storage, and infrastructure error reporting tests
+
 ## [0.19.1.0] - 2026-02-12
 
 ### Changed

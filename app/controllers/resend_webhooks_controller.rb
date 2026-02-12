@@ -38,6 +38,7 @@ class ResendWebhooksController < ApplicationController
   def handle_event(event)
     event_type = event[:type]
     data = event[:data] || {}
+    webhook_id = request.headers["svix-id"]
 
     short_type = event_type&.sub("email.", "")
     return unless EmailEvent::EVENT_TYPES.include?(short_type)
@@ -60,15 +61,23 @@ class ResendWebhooksController < ApplicationController
         mailer_class: mailer_class,
         subject: subject,
         clicked_url: clicked_url,
+        webhook_id: webhook_id,
         payload: data,
         user_id: user&.id
       )
 
       Rails.logger.info("[ResendWebhook] #{short_type} for #{email}#{user ? " (user ##{user.id})" : ""}")
     end
+  rescue ActiveRecord::RecordNotUnique
+    # Duplicate webhook delivery (same svix_id) — already processed, safe to ignore
+    Rails.logger.info("[ResendWebhook] Duplicate webhook skipped: #{webhook_id}")
+  rescue ActiveRecord::RecordInvalid, ArgumentError, TypeError, NoMethodError => e
+    # Data/code errors — our problem, not Resend's. Log but don't retry.
+    Rails.logger.warn("[ResendWebhook] Data error: #{e.class}: #{e.message}")
   rescue => e
-    Rails.logger.error("[ResendWebhook] Error handling event: #{e.class}: #{e.message}")
-    # Still return 200 to avoid Resend retrying
+    # Infrastructure errors (PG::ConnectionBad, etc.) — report to monitoring
+    Rails.logger.error("[ResendWebhook] Unexpected error: #{e.class}: #{e.message}")
+    Sentry.capture_exception(e, extra: { event_type: event_type, webhook_id: webhook_id }) if defined?(Sentry)
   end
 
   def extract_recipients(data)
