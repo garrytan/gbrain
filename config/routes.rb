@@ -232,6 +232,11 @@ Rails.application.routes.draw do
     post "flash/trigger", to: "dev/flash#trigger", as: :flash_trigger
   end
 
+  # API (beacon endpoints)
+  namespace :api do
+    resources :article_views, only: :create
+  end
+
   # Health checks
   get "up" => "rails/health#show", as: :rails_health_check
   get "health" => "health#show", as: :health_check
