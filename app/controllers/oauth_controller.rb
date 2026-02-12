@@ -22,6 +22,8 @@ class OauthController < ApplicationController
 
     user_info = fetch_google_user_info(token.token)
 
+    is_new_user = !User.exists?(email_address: user_info["email"]&.strip&.downcase)
+
     user = User.find_or_create_from_oauth(
       provider: "google",
       uid: user_info["id"],
@@ -30,6 +32,7 @@ class OauthController < ApplicationController
     )
 
     user.update!(email_verified_at: Time.current) if user.email_verified_at.blank?
+    user.update!(signup_metadata: build_signup_metadata(source: "oauth")) if is_new_user && user.signup_metadata.blank?
     start_new_session_for user
 
     # New users (no membership) go to apply flow; returning users go to their stored URL

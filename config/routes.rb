@@ -68,6 +68,9 @@ Rails.application.routes.draw do
   # Stripe webhooks
   post "webhooks/stripe", to: "stripe_webhooks#create"
 
+  # Resend webhooks (email delivery events)
+  post "webhooks/resend", to: "resend_webhooks#create"
+
   # OG image redirect (for social crawlers that need .jpg extension)
   get "og/:id.jpg", to: "og_images#show", as: :og_image, constraints: { id: /\d+/ }
 
@@ -111,6 +114,7 @@ Rails.application.routes.draw do
       member do
         post :impersonate
         get :summary
+        post :clear_bounce
       end
     end
     post "stop_impersonating", to: "users#stop_impersonating", as: :stop_impersonating
