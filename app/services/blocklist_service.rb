@@ -2,7 +2,7 @@ class BlocklistService
   include GracefulShutdown
   include VerboseLogging
 
-  Result = Struct.new(:imported, :skipped, :hydrated, :not_found, :created, :updated, :errors, :total_fetched, keyword_init: true)
+  Result = Struct.new(:imported, :skipped, :hydrated, :not_found, :created, :updated, :sync_skipped, :errors, :total_fetched, keyword_init: true)
 
   def kill_file_name
     "blocklist"
@@ -108,8 +108,9 @@ class BlocklistService
   end
 
   # Sync block list from X API using an admin's OAuth token.
-  # Returns a Result with :created, :updated, :errors, :total_fetched counts.
-  def sync(connection:, api: nil)
+  # staleness: accounts synced more recently than this are skipped. nil = re-sync all (FORCE mode).
+  # Returns a Result with :created, :updated, :sync_skipped, :errors, :total_fetched counts.
+  def sync(connection:, api: nil, staleness: 24.hours)
     token = connection.fresh_access_token!
     unless token
       raise "Could not get valid token. Reconnect X at /auth/x to get fresh OAuth tokens."
@@ -120,13 +121,31 @@ class BlocklistService
     api ||= XApiService.new(bearer_token: token)
     created = 0
     updated = 0
+    sync_skipped = 0
     errors = 0
     total_fetched = 0
+    staleness_cutoff = staleness ? staleness.ago : nil
 
-    api.fetch_blocked_users(user_id: connection.uid) do |page_users|
-      page_users.each do |user_data|
-        begin
-          ba = BlockedAccount.find_or_initialize_by(x_user_id: user_data["id"])
+    token_refresh = -> {
+      log "[BlocklistService].sync - refreshing OAuth token"
+      connection.fresh_access_token!
+    }
+
+    # throw/catch for early termination (clean exit from nested block yielded by fetch_blocked_users)
+    catch(:caught_up) do
+      api.fetch_blocked_users(user_id: connection.uid, on_token_refresh: token_refresh) do |page_users|
+        page_skipped = 0
+
+        page_users.each do |user_data|
+          existing = BlockedAccount.find_by(x_user_id: user_data["id"])
+
+          if existing && staleness_cutoff && existing.hydrated_at && existing.hydrated_at > staleness_cutoff
+            sync_skipped += 1
+            page_skipped += 1
+            next
+          end
+
+          ba = existing || BlockedAccount.new(x_user_id: user_data["id"])
           was_new = ba.new_record?
 
           ba.username = user_data["username"]
@@ -144,11 +163,18 @@ class BlocklistService
           errors += 1
           log "[BlocklistService].sync - error saving #{user_data['username']}: #{e.class}: #{e.message}"
         end
+
+        total_fetched += page_users.length
+        log "[BlocklistService].sync - page: #{page_users.length} users | new: #{created} updated: #{updated} skipped: #{page_skipped}"
+
+        # Early termination: entire page already synced = we've caught up
+        if staleness_cutoff && page_skipped == page_users.length && page_users.length > 0
+          log "[BlocklistService].sync - all #{page_users.length} users on this page already synced — caught up, stopping."
+          throw :caught_up
+        end
       end
-      total_fetched += page_users.length
-      log "[BlocklistService].sync - upserted page (#{page_users.length} users) | created: #{created}, updated: #{updated}"
     end
 
-    Result.new(created: created, updated: updated, errors: errors, total_fetched: total_fetched)
+    Result.new(created: created, updated: updated, sync_skipped: sync_skipped, errors: errors, total_fetched: total_fetched)
   end
 end
