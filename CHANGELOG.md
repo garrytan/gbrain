@@ -6,12 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [0.19.1.1] - 2026-02-11
 
+### Changed
+- **Incremental blocklist sync** — `blocklist:sync` now skips accounts synced within 24h (staleness window), with early termination when an entire page is already fresh. Use `FORCE=1` to re-sync all
+- **Blocklist sync resilience** — XApiService `fetch_blocked_users` now handles 401 with token refresh callback, retries 5xx/network errors with backoff
+
 ### Fixed
 - **Webhook idempotency** - Resend webhook retries no longer create duplicate EmailEvents. New `webhook_id` column stores the svix-id header with a unique index
 - **Webhook error handling** - Split broad rescue into data errors (logged) vs infrastructure errors (reported to Sentry). Both still return 200 to avoid Resend retries
 - **PostFromUrlsService input validation** - Blank/nil prompts now fail fast with "Prompt is required" before starting a transaction
 
 ### Added
+- **`sync_skipped` counter** on BlocklistService Result for tracking skipped accounts
+- **Visual log format** for `blocklist:sync` rake task with timing and rate stats
 - **Race condition test for quick_start** - ApplicationsController's RecordNotUnique rescue path now has test coverage
 - **Webhook controller tests** - Idempotency, webhook_id storage, and infrastructure error reporting tests
 
