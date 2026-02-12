@@ -32,13 +32,14 @@ namespace :blocklist do
     service&.teardown_file_logging
   end
 
-  desc "Sync block list from X API using admin's OAuth token (FORCE=1 to re-sync all)"
+  desc "Sync block list from X API using admin's OAuth token (FORCE=1 to re-sync all, DISCOVER=1 to find new only)"
   task sync: :environment do
     service = BlocklistService.new
     service.enable_verbose_logging!
     service.setup_file_logging(Rails.root.join("log", "blocklist_sync.log"))
 
     force = ENV["FORCE"] == "1"
+    discover = ENV["DISCOVER"] == "1"
 
     conn = SocialConnection.active.x.joins(:user)
       .where(users: { admin: true })
@@ -49,15 +50,24 @@ namespace :blocklist do
       abort "[blocklist:sync] ERROR: No admin X connection for @garrytan found. An admin user must connect X at /auth/x first."
     end
 
+    mode = if discover
+      "DISCOVER (skip known, find new — pages through ALL)"
+    elsif force
+      "FORCE (re-sync all)"
+    else
+      "incremental (skip recently synced)"
+    end
+
     puts "═══════════════════════════════════════════════════════════════"
     puts "▶ blocklist:sync — @#{conn.username}"
-    puts "  Mode: #{force ? 'FORCE (re-sync all)' : 'incremental (skip recently synced)'}"
+    puts "  Mode: #{mode}"
     puts "  DB: #{BlockedAccount.count} blocked accounts"
+    puts "  #{service.kill_file_instructions}"
     puts "═══════════════════════════════════════════════════════════════"
 
     start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     staleness = force ? nil : 24.hours
-    result = service.sync(connection: conn, staleness: staleness)
+    result = service.sync(connection: conn, staleness: staleness, discover: discover)
     elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time
 
     puts "═══════════════════════════════════════════════════════════════"

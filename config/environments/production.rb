@@ -64,7 +64,7 @@ Rails.application.configure do
   # Set host to be used by links generated in mailer templates.
   # Site constants loaded from config/constants.yml via AppConstants
   site_config = Rails.application.config_for(:constants).deep_symbolize_keys[:site]
-  config.action_mailer.default_url_options = { host: site_config[:host] }
+  config.action_mailer.default_url_options = { host: site_config[:host], protocol: "https" }
   config.action_mailer.asset_host = site_config[:base_url]
 
   # Resend API for transactional emails (enables open/click tracking + webhook correlation)
