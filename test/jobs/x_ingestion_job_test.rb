@@ -55,7 +55,8 @@ class XIngestionJobTest < ActiveSupport::TestCase
     XApiService.any_instance.expects(:search_user_tweets).never
     XApiService.any_instance.expects(:lookup_user).never
 
-    assert_enqueued_with(job: ProcessJob) do
+    # skip_fetch + since_date = backfill mode, routes through BulkJob
+    assert_enqueued_with(job: BulkJob) do
       XIngestionJob.perform_now(@garry.id,
         since_date: Date.new(2026, 1, 1),
         until_date: Date.new(2026, 1, 31),
@@ -125,6 +126,58 @@ class XIngestionJobTest < ActiveSupport::TestCase
 
   test "job is queued to low queue" do
     assert_equal "low", XIngestionJob.new.queue_name
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # Backfill routing through BulkJob
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "backfill routes ProcessJobs through BulkJob" do
+    xp = XPost.create!(
+      tweet_id: "bulk_route_001",
+      author_username: "garrytan",
+      text: "Backfill tweet",
+      tweeted_at: Date.new(2026, 1, 10).to_time,
+      conversation_id: "conv_bulk_route",
+      garrylist_worthy: true,
+      classified_at: Time.current,
+      x_account: @garry,
+      raw_api_response: { "id" => "bulk_route_001", "text" => "Backfill tweet" }
+    )
+
+    # skip_fetch + since_date = backfill mode, should use BulkJob
+    assert_enqueued_with(job: BulkJob, args: ["ProcessJob", xp.id, "conv_bulk_route"]) do
+      XIngestionJob.perform_now(@garry.id,
+        since_date: Date.new(2026, 1, 1),
+        until_date: Date.new(2026, 1, 31),
+        skip_fetch: true
+      )
+    end
+  end
+
+  test "cron mode routes ProcessJobs directly (not through BulkJob)" do
+    tweet = { "id" => "cron_route_001", "text" => "Cron tweet", "created_at" => 30.minutes.ago.iso8601,
+              "author_id" => "11768582", "conversation_id" => "conv_cron_route" }
+    api = XIngestionJobSearchFallbackTest::FakeApiService.new(
+      timeline_tweets: [tweet],
+      search_tweets: []
+    )
+
+    # Stub classifier to auto-classify as worthy
+    original_new = XPostClassifierService.method(:new)
+    XPostClassifierService.define_singleton_method(:new) { |**_opts|
+      XIngestionJobSearchFallbackTest::FakeClassifier.new
+    }
+
+    # No since_date = cron mode, should use ProcessJob directly
+    assert_enqueued_with(job: ProcessJob) do
+      XIngestionJob.perform_now(@garry.id, api_service: api)
+    end
+
+    # Verify NO BulkJobs were enqueued
+    assert_no_enqueued_jobs(only: BulkJob)
+  ensure
+    XPostClassifierService.define_singleton_method(:new, original_new)
   end
 
   # ═══════════════════════════════════════════════════════════════════════════

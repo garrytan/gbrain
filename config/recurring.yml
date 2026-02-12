@@ -51,7 +51,8 @@ production:
     schedule: at 5am every day
 
   # RAG sync - daily maintenance at 4am (after db backup)
+  # Uses bulk queue so it doesn't starve low-queue work (runs 30+ min)
   rag_sync_daily:
     class: RagSyncJob
-    queue: low
+    queue: bulk
     schedule: at 4am every day
