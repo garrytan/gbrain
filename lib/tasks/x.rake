@@ -148,10 +148,10 @@ namespace :x do
       log.call "  Include published: #{include_published ? 'yes' : 'no (use REINGEST_PUBLISHED=1 to include)'}"
       log.call "  Safe: No data will be deleted"
 
-      # Self-healing: clean up failed/orphaned PostReingestJob jobs
+      # Self-healing: clean up failed/orphaned PostReingestJob/BulkJob jobs
       orphaned_jobs = SolidQueue::Job
         .left_joins(:ready_execution, :claimed_execution, :scheduled_execution)
-        .where(class_name: "PostReingestJob")
+        .where(class_name: %w[PostReingestJob BulkJob])
         .where(solid_queue_ready_executions: { id: nil })
         .where(solid_queue_claimed_executions: { id: nil })
         .where(solid_queue_scheduled_executions: { id: nil })
@@ -212,9 +212,10 @@ namespace :x do
         posts.find_each do |post|
           # Check if already queued AND runnable (has ready or claimed execution)
           # This ignores failed/orphaned jobs that are stuck in the jobs table
+          # Check both BulkJob (wrapping PostReingestJob) and direct PostReingestJob
           already_queued = SolidQueue::Job
             .left_joins(:ready_execution, :claimed_execution)
-            .where(class_name: "PostReingestJob")
+            .where(class_name: %w[PostReingestJob BulkJob])
             .where("arguments LIKE ?", "%#{post.id}%")
             .where("solid_queue_ready_executions.id IS NOT NULL OR solid_queue_claimed_executions.id IS NOT NULL")
             .exists?
@@ -230,8 +231,8 @@ namespace :x do
             log.call "  Skipped [Post:#{post.id}] - actively reingesting (#{post.generation_status})"
             skipped += 1
           else
-            PostReingestJob.perform_later(post.id)
-            log.call "  Queued [Post:#{post.id}] #{post.title&.truncate(50) || 'Untitled'}"
+            BulkJob.perform_later("PostReingestJob", post.id)
+            log.call "  Queued [Post:#{post.id}] #{post.title&.truncate(50) || 'Untitled'} (via BulkJob)"
             queued += 1
           end
         end

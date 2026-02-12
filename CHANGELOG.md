@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.19.1.3] - 2026-02-12
+
+### Added
+- **`bulk` queue with concurrency throttling** — new `BulkJob` wrapper limits backfill fan-out (x:ingest, x:reingest) to 2 concurrent heavy jobs via Solid Queue's `limits_concurrency`. Workers poll `low` before `bulk`, so cron and interactive jobs get priority. Prevents DB saturation from large backfills (8,600 ProcessJobs caused 3.5h outage on 2/12)
+- **RagSyncJob moved to bulk queue** — 30+ min RAG sync no longer starves the `low` queue
+
 ## [0.19.1.2] - 2026-02-11
 
 ### Added

@@ -228,9 +228,11 @@ Replaces binary worthiness with channel assignment:
 **Scopes:** `XPost.worthy`, `.not_worthy`, `.unclear`, `.should_ingest`, `.with_channel`, `.ignored`
 
 ### Concurrent Processing (v0.10)
-**Queues:** `high` (user-facing, 3 threads), `low` (background, `LOW_CONCURRENCY` env)
+**Queues:** `high` (user-facing, 3 threads), `low` (background, `LOW_CONCURRENCY` env), `bulk` (throttled backfill)
 
 **Fan-out:** XIngestionJob fans out to ProcessJob per XPost (uses conversation_id as concurrency key)
+
+**Bulk Queue (v0.15):** Backfill fan-out jobs (`x:ingest` with date range, `x:reingest`) route through `BulkJob` wrapper which limits concurrency to 2 (configurable via `BULK_CONCURRENCY` env). Workers poll `low` before `bulk`, so cron/interactive jobs get priority. `RagSyncJob` runs directly on `bulk` (no wrapper needed, just lower priority than `low`).
 
 **Race safety:** DB unique indexes + `rescue ActiveRecord::RecordNotUnique`
 
