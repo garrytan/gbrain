@@ -1,9 +1,18 @@
 # Shared parallel I/O processing for jobs that need to crawl URLs, OCR images,
-# and transcribe videos in parallel.
+# process tweet media, and transcribe videos in parallel.
 #
 # Used by:
 #   - ProcessJob (tweets → ContentSources → parallel processing)
 #   - PostReingestJob (posts → ContentBundles → parallel processing)
+#
+# Work types:
+#   :crawl              - Articles, PDFs, YouTube via UrlContentFetcher
+#                         Articles get post-processing: ingest + media + affinity score
+#   :tweet_media         - Tweet images/videos via ContentMediaProcessor
+#                         Media data read from XPost.raw_api_response
+#   :youtube_transcript  - (legacy, retained for manually-created youtube_video sources)
+#   :video_transcribe    - Tweet video transcription via Whisper
+#   :image_ocr           - Image OCR + description via Claude Vision
 #
 # Key features:
 #   - Concurrent::Promises for parallel execution
@@ -12,13 +21,14 @@
 #   - ProcessingOutcome tracking for observability
 #   - SYNCHRONOUS_MODE for debugging
 #   - Smart error handling (4xx vs 5xx, rate limits)
+#   - Two-phase error handling in crawl_safely (fetch vs post-process)
 #
 module ParallelContentProcessor
   extend ActiveSupport::Concern
 
   # Constants
   MAX_PARALLEL_PASSES = 5      # Prevent infinite loops
-  BATCH_SIZE = 15              # Items per parallel batch (prevents OOM/rate limits)
+  BATCH_SIZE = ENV.fetch("PIO_BATCH_SIZE", 8).to_i  # Pool(25) - SQ threads(8) = 17 spare; 8 is safe with 2 concurrent batches
   WORK_ITEM_TIMEOUT = 300      # 5 min timeout per item
   OVERALL_TIMEOUT = 15.minutes # Default max time for entire job
 
@@ -85,19 +95,23 @@ module ParallelContentProcessor
     max_retries = AppConstants.max_retry_count
     source_ids = bundle.content_sources.pluck(:id)
 
-    # 1. URLs needing crawl (articles, PDFs)
+    # 1. URLs needing crawl (articles, PDFs, AND YouTube — decision 1A)
+    #    YouTube routed through :crawl because UrlContentFetcher.fetch handles
+    #    full YouTube flow (transcript + thumbnail) in one call
     bundle.content_sources
-      .where(source_type: %w[article pdf_document])
+      .where(source_type: %w[article pdf_document youtube_video])
       .where(crawl_status: %w[pending crawl_pending crawl_error])
       .where("error_count < ?", max_retries)
       .find_each { |s| work << { type: :crawl, record: s } }
 
-    # 2. YouTube videos needing transcript (Supadata API)
+    # 2. Tweet media needing processing (ContentMediaProcessor)
+    #    Flagged during ThreadIngestionService.process_media() — decision 6A
+    #    Media data read from XPost.raw_api_response at processing time — decision 3A
     bundle.content_sources
-      .where(source_type: "youtube_video")
-      .where(crawl_status: %w[pending crawl_pending crawl_error])
+      .where(source_type: "tweet")
+      .where("metadata->>'tweet_media_pending' = ?", "true")
       .where("error_count < ?", max_retries)
-      .find_each { |s| work << { type: :youtube_transcript, record: s } }
+      .find_each { |s| work << { type: :tweet_media, record: s } }
 
     # 3. Tweet videos needing transcription (Whisper API)
     ContentMedia.joins(:content_source)
@@ -188,6 +202,8 @@ module ParallelContentProcessor
     case work[:type]
     when :crawl
       crawl_safely(work[:record])
+    when :tweet_media
+      tweet_media_safely(work[:record])
     when :youtube_transcript
       youtube_transcript_safely(work[:record])
     when :video_transcribe
@@ -278,7 +294,25 @@ module ParallelContentProcessor
 
   def crawl_safely(source)
     source.reset_crawl_for_retry! if source.crawl_crawl_error?
+
+    # PHASE 1: Fetch content
     UrlContentFetcher.fetch(source.source_url, source: source, verbose: @verbose)
+
+    # PHASE 2: Article post-processing (decision 2B — folded into crawl_safely)
+    # Guard: only articles get post-processing (decision 7A)
+    if source.reload.crawl_crawl_complete? && source.source_type == "article"
+      begin
+        ContentIngestionService.new(source).ingest
+        ContentMediaProcessor.process(source, verbose: @verbose)
+        source.update!(body_images_processed_at: Time.current)
+        AffinityScoreAgent.new(source).score!
+      rescue => e
+        # Decision 5A: post-process errors don't reset crawl_status
+        pio_log "    Article post-processing error (crawl preserved): #{e.message}", level: :warn
+        source.update!(last_error: "post_process: #{e.message}")
+        # Don't re-raise — the crawl succeeded, post-processing can be retried
+      end
+    end
   rescue FirecrawlService::RateLimitError => e
     # Rate limited - transient, mark for retry and record failure
     wait_time = e.retry_after || 60
@@ -303,6 +337,40 @@ module ParallelContentProcessor
     track_degraded_item({ type: :crawl, record: source }, e.message)
     pio_log "    Crawl error: #{e.message}", level: :warn
     raise  # Re-raise so outcome is marked failed
+  end
+
+  def tweet_media_safely(source)
+    # Look up XPost for raw_api_response containing _media_includes (decision 3A)
+    tweet_id = source.metadata&.dig("tweet_id")
+    x_post = XPost.find_by(tweet_id: tweet_id) if tweet_id
+
+    media_includes = x_post&.raw_api_response&.dig("_media_includes")
+    unless media_includes.present?
+      pio_log "    No media includes found for tweet #{tweet_id}, clearing flag"
+      source.update!(metadata: source.metadata.except("tweet_media_pending"))
+      return
+    end
+
+    # Skip if already processed (idempotent)
+    if source.content_media.any?
+      pio_log "    Tweet media already processed, clearing flag"
+      source.update!(metadata: source.metadata.except("tweet_media_pending"))
+      return
+    end
+
+    ContentMediaProcessor.process(source, context: {
+      x_api_media: media_includes,
+      tweet_data: x_post.raw_api_response
+    }, verbose: @verbose)
+
+    # Clear the pending flag
+    source.update!(metadata: source.metadata.except("tweet_media_pending"))
+    pio_log "    Tweet media processed successfully"
+  rescue => e
+    source.mark_crawl_error!(e.message)
+    track_degraded_item({ type: :tweet_media, record: source }, e.message)
+    pio_log "    Tweet media error: #{e.message}", level: :warn
+    raise  # Re-raise for ProcessingOutcome tracking
   end
 
   def youtube_transcript_safely(source)
@@ -419,6 +487,7 @@ module ParallelContentProcessor
   def service_for_type(type)
     case type
     when :crawl then "firecrawl"
+    when :tweet_media then "content_media_processor"
     when :youtube_transcript then "supadata"
     when :video_transcribe then "whisper"
     when :image_ocr then "claude_vision"
@@ -430,6 +499,8 @@ module ParallelContentProcessor
     case work[:type]
     when :crawl, :youtube_transcript
       work[:record].source_url.truncate(150)
+    when :tweet_media
+      "tweet media for #{work[:record].source_url.truncate(150)}"
     when :video_transcribe, :image_ocr
       "ContentMedia ##{work[:record].id}"
     else

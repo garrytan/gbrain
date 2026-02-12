@@ -571,27 +571,19 @@ class ThreadIngestionServiceMethodsTest < ActiveSupport::TestCase
     assert_includes content, "[Quoting @unknown]"
   end
 
-  # Source type determination
-  test "determine_source_type returns article for substack URLs" do
-    assert_equal :article, @service.send(:determine_source_type, "https://example.substack.com/p/article")
-    assert_equal :article, @service.send(:determine_source_type, "https://SUBSTACK.COM/article")
-  end
+  # URL type detection (Concurrency v4: detect_url_type replaces determine_source_type)
+  test "detect_url_type returns article for regular URLs" do
+    type, _meta = @service.send(:detect_url_type, "https://example.substack.com/p/article")
+    assert_equal :article, type
 
-  test "determine_source_type returns article for known news sites" do
-    assert_equal :article, @service.send(:determine_source_type, "https://sfstandard.com/article")
-    assert_equal :article, @service.send(:determine_source_type, "https://www.sfexaminer.com/news")
-    assert_equal :article, @service.send(:determine_source_type, "https://sfchronicle.com/local")
-    assert_equal :article, @service.send(:determine_source_type, "https://missionlocal.org/2024/01/article")
-  end
+    type, _meta = @service.send(:detect_url_type, "https://sfstandard.com/article")
+    assert_equal :article, type
 
-  test "determine_source_type returns article for unknown URLs" do
-    # External URLs default to :article (not :blog_post, which is for our own posts)
-    assert_equal :article, @service.send(:determine_source_type, "https://example.com/article")
-    assert_equal :article, @service.send(:determine_source_type, "https://random-blog.com/post")
-  end
+    type, _meta = @service.send(:detect_url_type, "https://example.com/article")
+    assert_equal :article, type
 
-  test "determine_source_type handles invalid URLs" do
-    assert_equal :article, @service.send(:determine_source_type, "not a url")
+    type, _meta = @service.send(:detect_url_type, "not a url")
+    assert_equal :article, type
   end
 end
 

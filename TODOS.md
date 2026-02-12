@@ -56,13 +56,14 @@ Tracked tasks and future work for Garry's List.
 - [x] **Duplicate video transcribe bug** - FIXED: Root cause was `video_transcribe_safely` calling `media.processing_transcription?` which didn't exist (should be `status_processing_transcription?` due to enum prefix). This caused errors to be swallowed, videos not marked complete, and same video re-queued each pass. Fixed by: (1) correcting method name, (2) making VideoTranscriber raise on error instead of returning `:error`, (3) ensuring all `*_safely` methods re-raise for proper ProcessingOutcome tracking.
 - [ ] **Cleanup TweetIngestionJob dead code** - ProcessJob is now the unified pipeline. TweetIngestionJob is deprecated but still has tests and documentation references. Tasks: delete TweetIngestionJob + tests, update CLAUDE.md pipeline docs, archive SPEEDING_UP_CONCURRENCY.md, update CLAUDE-EVOLUTION.md. Check all `grep TweetIngestionJob` results.
 - [ ] **API resilience & automatic recovery** - Multiple external APIs (X, Firecrawl, OpenAI Whisper, Anthropic Claude, S3) can fail at any point in the pipeline. Current state: adapter-level retry with exponential backoff, job-level retry (3 attempts), manual resync via BundleResyncJob. Consider: circuit breakers, automatic retry queue for failed items, better status tracking (which step failed), alerting on repeated failures.
-- [ ] **Concurrency v3: Bundle completeness tracking** - Need a system to track when "all tasks are done or errored" for a bundle/XPost. This unlocks **parallel content scraping**: instead of synchronous Firecrawl → download → OCR → transcribe, spawn all jobs in parallel and only proceed to generation when complete. Massive speedup for user-facing generation/regeneration/reingest. Options: (1) Reference counting with DB (pending_task_count column, decrement on complete), (2) Redis-based tracking, (3) Job dependency graph (SolidQueue's `concurrency_controls`?). Also fixes the incomplete bundle linking issue in PostContentAdderService.
-- [ ] **BIG REFACTOR: Fold ThreadIngestionService into ParallelContentProcessor** - Currently ThreadIngestionService does SYNCHRONOUS URL crawling/media processing during Step 1 (ingest). This is why ingestion takes 6+ minutes for threads with multiple URLs. The fix: Split into two phases: (1) DISCOVER - recursively discover all tweets, URLs, media to process, (2) PARALLEL PROCESS - process everything in parallel batches via ParallelContentProcessor. ThreadIngestionService should only handle the discovery/relationship building, then hand off to parallel processing. This would dramatically speed up ingestion.
+- [x] **Concurrency v3: Bundle completeness tracking** - DONE (v0.18.0): ParallelContentProcessor tracks completeness via collect_all_pending_work pattern
+- [x] **Concurrency v4: Defer URL crawling & media to parallel I/O** - DONE (v0.18.0): ThreadIngestionService creates placeholders, ParallelContentProcessor handles all I/O in parallel batches. 5-10x speedup on Step 1
 - [ ] **Investigate Elmendorf thread expansion** - Research why the full thread by @Elmendorf wasn't properly pulled down for http://localhost:3000/posts/sf-s-permitting-miracle-has-a-name-lurie - thread context may be incomplete
 - [x] **Quoted tweet media expansion** - FIXED: XPost.retrieve now detects incomplete expansion data and fetches full tweet from API to get media
 - [ ] **Unify ingest/reingest into one idempotent method** - Currently two separate code paths; consider merging into a single idempotent ingestion method that handles both fresh ingest and refresh
 - [ ] **Better error display for failed posts** - Show more context about why generation failed in admin UI
-- [ ] **Full URL processing consolidation** - Move ALL URL processing logic to `UrlContentFetcher`, making `ThreadIngestionService.crawl_url` a thin wrapper that only handles tweet-specific concerns (TweetLink creation, bundle management). Would eliminate duplicate caching/dedup logic and make UrlContentFetcher the single source of truth for URL → ContentSource conversion. See v0.13.4 refactor notes.
+- [x] **Full URL processing consolidation** - DONE (v0.18.0): ThreadIngestionService.crawl_url deleted. All URL processing goes through UrlContentFetcher via ParallelContentProcessor.crawl_safely
+- [ ] **GIN index on ContentSource.metadata** - Add if tweet_media_pending queries become slow at scale (currently scanning <20 records per bundle)
 
 ## Pre-Launch (P2)
 
@@ -174,6 +175,10 @@ Tracked tasks and future work for Garry's List.
 - [x] Build ContentBundles (625 bundles)
 - [x] Export seeds to `db/seeds/garrytan_tweets/`
 - [x] Make pipeline reusable for any account (parameterized username/user_id)
+
+### Performance Caching (v0.16)
+- [x] **Homepage fragment caching with precompute job** - Russian Doll fragment caching with background precompute job
+- [x] **Post page caching** - Fragment cached post pages with invalidation on content/comment changes
 
 ### v0.7.1
 - [x] LLM-powered personalized feed

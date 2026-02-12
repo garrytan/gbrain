@@ -1,8 +1,12 @@
 # Unified tweet processing pipeline - single idempotent job from XPost to Post
 #
 # Steps:
-#   1. INGEST - Recursive ingestion via ThreadIngestionService (threads, quotes, reposts)
-#   2. PARALLEL I/O - URLs + videos + images in parallel batches
+#   1. INGEST - Fast DB-only ingestion via ThreadIngestionService
+#              Creates ContentSource placeholders (crawl_pending) and tweet_media flags
+#              No HTTP calls — threads, quotes, reposts assembled from API data
+#   2. PARALLEL I/O - Crawl URLs, process tweet media, transcribe videos, OCR images
+#              :crawl handles articles + PDFs + YouTube (with article post-processing)
+#              :tweet_media reads from XPost.raw_api_response
 #   3. CHECK COMPLETENESS - Verify all work succeeded
 #   4. EVALUATE - LLM worthiness check (skipped for pre-2026 corpus mode)
 #   5. GENERATE - LLM post generation (skipped for pre-2026 corpus mode)

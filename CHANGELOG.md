@@ -4,6 +4,22 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.19.1.0] - 2026-02-12
+
+### Changed
+- **Concurrency v4: Defer URL crawling & media processing to parallel I/O** - ThreadIngestionService (Step 1) no longer crawls URLs or processes media inline. Instead it creates lightweight ContentSource placeholders (~1ms each) and flags tweet media for deferred processing. ParallelContentProcessor (Step 2) handles all I/O in parallel batches — articles, PDFs, YouTube transcripts, and tweet media. Expected 5-10x speedup on Step 1 for threads with multiple URLs
+- **YouTube goes through :crawl work type** - YouTube videos now route through `crawl_safely` → `UrlContentFetcher.fetch` instead of a separate `:youtube_transcript` work type, simplifying the parallel processor
+- **Article post-processing folded into crawl_safely** - After fetching an article, `crawl_safely` now runs ContentIngestionService, ContentMediaProcessor, and AffinityScoreAgent inline (with error isolation so crawl success is preserved)
+- **DB pool optimized for Fly.io performance-2x** - Pool increased from 10 to 25, BATCH_SIZE configurable via `PIO_BATCH_SIZE` env var (default 8). Sized for 8 SQ threads + 2 concurrent batches of 8
+
+### Added
+- **Retry All Failed button** - Admin processing runs page now has a "Retry All Failed (N)" button that resets failed media/sources and re-queues all failed/timed out runs from the last 7 days
+- **:tweet_media work type** - ParallelContentProcessor handles tweet media processing (download, OCR) via new `tweet_media_safely` method, reading media includes from XPost.raw_api_response
+
+### Removed
+- **ThreadIngestionService.crawl_url** (~120 lines) - Synchronous URL crawling moved to ParallelContentProcessor
+- **ThreadIngestionService.process_pdf_url** (~50 lines) - PDF detection now happens at placeholder creation, processing in Step 2
+
 ## [0.19.0.0] - 2026-02-12
 
 ### Added

@@ -79,28 +79,35 @@ class UrlContentFetcher
     # Normalize URL to canonical format for deduplication
     canonical_url = YoutubeUrlDetector.normalize_url(@url)
 
-    # Check for existing ContentSource by video_id in metadata (primary dedup)
-    # or by canonical URL (fallback dedup)
-    existing = ContentSource.youtube_videos.find_by("metadata->>'video_id' = ?", video_id)
-    existing ||= ContentSource.find_by(source_url: canonical_url)
+    # When @source is already a YouTube video (e.g., from crawl_safely for deferred
+    # processing), skip dedup and process the source directly. If @source is a different
+    # type (e.g., article that redirected to YouTube), use normal dedup + create flow.
+    if @source&.source_type == "youtube_video"
+      youtube_source = @source
+    else
+      # Check for existing ContentSource by video_id in metadata (primary dedup)
+      # or by canonical URL (fallback dedup)
+      existing = ContentSource.youtube_videos.find_by("metadata->>'video_id' = ?", video_id)
+      existing ||= ContentSource.find_by(source_url: canonical_url)
 
-    if existing
-      indent do
-        log "[UrlContentFetcher].fetch_youtube - found existing ContentSource:#{existing.id}"
+      if existing
+        indent do
+          log "[UrlContentFetcher].fetch_youtube - found existing ContentSource:#{existing.id}"
+        end
+        return existing
       end
-      return existing
-    end
 
-    # Create ContentSource for YouTube video
-    youtube_source = ContentSource.create!(
-      source_url: canonical_url,
-      source_type: :youtube_video,
-      crawl_status: :crawling,
-      metadata: { "video_id" => video_id }
-    )
+      # Create ContentSource for YouTube video
+      youtube_source = ContentSource.create!(
+        source_url: canonical_url,
+        source_type: :youtube_video,
+        crawl_status: :crawling,
+        metadata: { "video_id" => video_id }
+      )
 
-    indent do
-      log "[UrlContentFetcher].fetch_youtube - created ContentSource:#{youtube_source.id}"
+      indent do
+        log "[UrlContentFetcher].fetch_youtube - created ContentSource:#{youtube_source.id}"
+      end
     end
 
     # Fetch transcript and metadata
