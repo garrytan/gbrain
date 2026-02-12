@@ -1355,7 +1355,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     end
 
     assert_redirected_to new_admin_post_path
-    assert_match /at least one URL/i, flash[:alert]
+    assert_match /Prompt is required/i, flash[:alert]
   end
 
   test "generate_from_urls requires admin" do

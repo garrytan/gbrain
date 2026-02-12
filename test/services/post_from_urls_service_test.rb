@@ -70,6 +70,28 @@ class PostFromUrlsServiceTest < ActiveSupport::TestCase
     assert_equal "Prompt must contain at least one URL", error.message
   end
 
+  test "raises if prompt is nil" do
+    error = assert_raises(ArgumentError) do
+      PostFromUrlsService.new(prompt: nil, author: @author).create!
+    end
+    assert_equal "Prompt is required", error.message
+  end
+
+  test "raises if prompt is whitespace only" do
+    error = assert_raises(ArgumentError) do
+      PostFromUrlsService.new(prompt: "   \n  ", author: @author).create!
+    end
+    assert_equal "Prompt is required", error.message
+  end
+
+  test "blank prompt does not create any records" do
+    assert_no_difference [ "ContentSource.count", "ContentBundle.count", "Post.count" ] do
+      assert_raises(ArgumentError) do
+        PostFromUrlsService.new(prompt: "", author: @author).create!
+      end
+    end
+  end
+
   test "extracts urls from mixed text" do
     prompt = "Focus on zoning reform https://sfchronicle.com/housing/article.html and compare with https://x.com/garrytan/status/1234567890"
 

@@ -120,4 +120,57 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
 
     assert_response :ok
   end
+
+  test "duplicate webhook with same svix_id creates only one event" do
+    payload = {
+      type: "email.sent",
+      data: {
+        to: [@user.email_address],
+        email_id: "re_dedup1",
+        subject: "Test dedup"
+      }
+    }
+    headers = { "Content-Type" => "application/json", "svix-id" => "msg_dedup_test_123" }
+
+    assert_difference "EmailEvent.count", 1 do
+      post webhooks_resend_path, params: payload.to_json, headers: headers
+    end
+    assert_response :ok
+
+    # Retry with same svix_id should be idempotent
+    assert_no_difference "EmailEvent.count" do
+      post webhooks_resend_path, params: payload.to_json, headers: headers
+    end
+    assert_response :ok
+  end
+
+  test "stores webhook_id from svix-id header" do
+    payload = {
+      type: "email.sent",
+      data: { to: [@user.email_address], email_id: "re_svix1" }
+    }
+
+    post webhooks_resend_path, params: payload.to_json,
+      headers: { "Content-Type" => "application/json", "svix-id" => "msg_abc_xyz" }
+
+    assert_response :ok
+    assert_equal "msg_abc_xyz", EmailEvent.last.webhook_id
+  end
+
+  test "infrastructure errors are reported to Sentry but return ok" do
+    payload = {
+      type: "email.sent",
+      data: { to: [@user.email_address], email_id: "re_infra1" }
+    }
+
+    # Simulate an infrastructure error (e.g., DB connection failure)
+    EmailEvent.stubs(:create!).raises(PG::ConnectionBad.new("connection lost"))
+
+    if defined?(Sentry)
+      Sentry.expects(:capture_exception).once
+    end
+
+    post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    assert_response :ok
+  end
 end
