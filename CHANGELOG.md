@@ -4,6 +4,17 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.19.1.0] - 2026-02-12
+
+### Added
+- **Highlighter admin tool** - Non-destructive image highlighting at `/admin/highlighter`. Upload a screenshot, get word-level OCR via Google Cloud Vision, then use Claude AI to suggest scroll-stopping highlights or click-drag to select manually. Multiply-blend rendering for real highlighter-pen effect. Export composited images as new ContentMedia.
+- **Google Cloud Vision OCR service** - `GoogleVisionService` extracts word-level and character-level bounding boxes with normalized coordinates, grouped into horizontal text lanes for click-drag selection
+- **AI highlight analysis service** - `HighlightAnalysisService` uses Claude Sonnet with forced tool_choice to propose 2-4 distinct highlight strategies with different editorial angles
+- **Highlight compositor** - `HighlightCompositor` generates composited images using MiniMagick multiply-blend mode (dark text shows through, white paper gets colored)
+- **HighlightSet model** - Stores OCR cache, AI options, and active regions separately from the original image for non-destructive re-editing
+- **Cross-column highlight prevention** - Three-layer defense: structured word list with `||` column separators, prompt rules, and server-side post-processing to strip cross-column selections
+- **`ContentMedia.create_from_upload!`** - DRY extraction for creating ContentMedia from file uploads (used by both Highlighter and PostsController)
+
 ## [0.19.0.0] - 2026-02-12
 
 ### Added
