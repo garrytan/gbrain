@@ -1187,6 +1187,52 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_equal media.id, @new_post.featured_content_media_id
   end
 
+  test "set_featured_media JSON returns success" do
+    source = ContentSource.create!(
+      source_type: :uploaded_image,
+      source_url: "upload://#{SecureRandom.uuid}",
+      crawl_status: :crawl_complete
+    )
+    media = source.content_media.create!(media_type: :photo, processing_status: :complete)
+    media.file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.jpg")),
+      filename: "test.jpg",
+      content_type: "image/jpeg"
+    )
+
+    post set_featured_media_admin_post_path(@new_post),
+      params: { media_id: media.id },
+      as: :json
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert json["success"]
+    assert_equal media.id, json["media_id"]
+
+    @new_post.reload
+    assert_equal media.id, @new_post.featured_content_media_id
+  end
+
+  test "set_featured_media JSON rejects non-displayable media" do
+    source = ContentSource.create!(
+      source_type: :tweet,
+      source_url: "https://twitter.com/test/status/456",
+      crawl_status: :crawl_complete
+    )
+    media = source.content_media.create!(
+      media_type: :video,
+      processing_status: :complete
+    )
+
+    post set_featured_media_admin_post_path(@new_post),
+      params: { media_id: media.id },
+      as: :json
+
+    assert_response :unprocessable_entity
+    json = JSON.parse(response.body)
+    assert json["error"].present?
+  end
+
   test "set_featured_media rejects non-displayable media" do
     # Create a video without thumbnail
     source = ContentSource.create!(

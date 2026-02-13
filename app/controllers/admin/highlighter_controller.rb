@@ -5,58 +5,44 @@ class Admin::HighlighterController < Admin::BaseController
   end
 
   # POST /admin/highlighter/ocr
-  # Accepts image upload, creates ContentMedia + HighlightSet, runs Google Vision OCR.
+  # Accepts image upload OR content_media_id for existing media.
+  # Creates HighlightSet + runs Google Vision OCR.
+  # If HighlightSet already exists for the media, returns cached OCR data.
   def ocr
-    unless params[:file].present?
-      return render json: { error: "No file provided" }, status: :unprocessable_entity
-    end
+    if params[:content_media_id].present?
+      media = ContentMedia.find_by(id: params[:content_media_id])
+      return render json: { error: "Media not found" }, status: :unprocessable_entity unless media
+      return render json: { error: "Media has no attached file" }, status: :unprocessable_entity unless media.attached_file&.attached?
 
-    file = params[:file]
-    allowed = %w[image/jpeg image/png image/gif image/webp]
-    unless allowed.include?(file.content_type)
-      return render json: { error: "Invalid file type. Only images are supported." }, status: :unprocessable_entity
-    end
+      # Find-or-create: return existing HighlightSet with cached OCR if present
+      existing = media.highlight_set
+      if existing&.ocr_data.present?
+        return render json: {
+          highlight_set_id: existing.id,
+          content_media_id: media.id,
+          image_url: media.file.attached? ? url_for(media.file) : media.public_url,
+          words: existing.ocr_data["words"] || existing.ocr_data[:words] || [],
+          lanes: existing.ocr_data["lanes"] || existing.ocr_data[:lanes] || []
+        }
+      end
 
-    ActiveRecord::Base.transaction do
-      # Create ContentMedia for the original image
+      run_ocr(media)
+    elsif params[:file].present?
+      file = params[:file]
+      allowed = %w[image/jpeg image/png image/gif image/webp]
+      unless allowed.include?(file.content_type)
+        return render json: { error: "Invalid file type. Only images are supported." }, status: :unprocessable_entity
+      end
+
       media = ContentMedia.create_from_upload!(
         file: file,
         uploaded_by: current_user.id,
         title: "Highlighter: #{file.original_filename}",
         metadata: { "source" => "highlighter" }
       )
-
-      # Get image dimensions for coordinate normalization
-      image = MiniMagick::Image.read(file.tempfile)
-      image_width = image.width
-      image_height = image.height
-      file.rewind
-
-      # Run Google Vision OCR
-      base64_data = Base64.strict_encode64(file.read)
-      file.rewind
-
-      vision = GoogleVisionService.new
-      ocr_result = vision.detect_text(
-        image_data: base64_data,
-        image_width: image_width,
-        image_height: image_height
-      )
-
-      # Create HighlightSet with cached OCR data
-      highlight_set = HighlightSet.create!(
-        content_media: media,
-        user: current_user,
-        ocr_data: ocr_result
-      )
-
-      render json: {
-        highlight_set_id: highlight_set.id,
-        content_media_id: media.id,
-        image_url: media.file.attached? ? url_for(media.file) : media.public_url,
-        words: ocr_result[:words],
-        lanes: ocr_result[:lanes]
-      }
+      run_ocr(media)
+    else
+      render json: { error: "No file or content_media_id provided" }, status: :unprocessable_entity
     end
   rescue GoogleVisionService::VisionError => e
     render json: { error: "OCR failed: #{e.message}" }, status: :unprocessable_entity
@@ -130,6 +116,7 @@ class Admin::HighlighterController < Admin::BaseController
 
   # POST /admin/highlighter/composite
   # Generate a composited image with highlights baked in.
+  # Attaches the result to highlight_set.composited_file (replaces previous).
   def composite
     highlight_set = HighlightSet.find(params[:highlight_set_id])
 
@@ -140,30 +127,18 @@ class Admin::HighlighterController < Admin::BaseController
     compositor = HighlightCompositor.new(highlight_set)
     composited_blob = compositor.generate
 
-    # Create new ContentMedia for the composited result
-    source = ContentSource.create!(
-      source_type: :uploaded_image,
-      source_url: "upload://highlighter-composite-#{SecureRandom.uuid}",
-      title: "Highlighted: #{highlight_set.intent&.truncate(50) || 'manual'}",
-      crawl_status: :crawl_complete,
-      metadata: {
-        "uploaded_by" => current_user.id,
-        "source" => "highlighter_composite",
-        "highlight_set_id" => highlight_set.id,
-        "original_media_id" => highlight_set.content_media_id
-      }
-    )
-    media = source.content_media.create!(media_type: :photo, processing_status: :downloaded)
-    media.file.attach(
+    # Attach composited file to HighlightSet (replaces previous if re-compositing)
+    highlight_set.composited_file.attach(
       io: StringIO.new(composited_blob),
       filename: "highlighted-#{highlight_set.id}.png",
       content_type: "image/png"
     )
 
     render json: {
-      id: media.id,
-      url: url_for(media.file),
-      public_url: media.public_url
+      highlight_set_id: highlight_set.id,
+      content_media_id: highlight_set.content_media_id,
+      url: url_for(highlight_set.composited_file),
+      public_url: Post.cloudfront_url(highlight_set.composited_file.blob.key)
     }
   rescue ActiveRecord::RecordNotFound
     render json: { error: "Highlight set not found" }, status: :not_found
@@ -205,5 +180,38 @@ class Admin::HighlighterController < Admin::BaseController
     render json: { deleted: true }
   rescue ActiveRecord::RecordNotFound
     render json: { error: "Highlight set not found" }, status: :not_found
+  end
+
+  private
+
+  # Shared OCR pipeline: download image → Vision OCR → find-or-create HighlightSet → JSON response
+  def run_ocr(media)
+    image_data = media.attached_file.download
+    image = MiniMagick::Image.read(StringIO.new(image_data))
+    image_width = image.width
+    image_height = image.height
+
+    base64_data = Base64.strict_encode64(image_data)
+
+    vision = GoogleVisionService.new
+    ocr_result = vision.detect_text(
+      image_data: base64_data,
+      image_width: image_width,
+      image_height: image_height
+    )
+
+    # Find-or-create HighlightSet (handles unique index constraint)
+    highlight_set = media.highlight_set || HighlightSet.new(content_media: media, user: current_user)
+    highlight_set.ocr_data = ocr_result
+    highlight_set.user = current_user unless highlight_set.persisted?
+    highlight_set.save!
+
+    render json: {
+      highlight_set_id: highlight_set.id,
+      content_media_id: media.id,
+      image_url: media.file.attached? ? url_for(media.file) : media.public_url,
+      words: ocr_result[:words],
+      lanes: ocr_result[:lanes]
+    }
   end
 end

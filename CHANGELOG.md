@@ -4,6 +4,18 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.20.0.0] - 2026-02-13
+
+### Added
+- **Editor media action bar** - Icon bar on each media item in post editor: copy embed code (clipboard + toast), open highlighter modal (photos), video thumbnail selector (native video), set featured media (AJAX, no reload)
+- **Highlighter modal** - Opens existing Highlighter tool against a ContentMedia directly from the editor, no file upload needed. Save composites the highlighted image onto the HighlightSet
+- **Media detail dialog** - Click any media thumbnail in editor to see large preview + metadata (ID, type, source, dimensions, description) in a native `<dialog>`
+- **HighlightSet 1:1 with composited_file** - Refactored from 1:N to 1:1 (unique index). Composited images stored as ActiveStorage on HighlightSet instead of creating orphan ContentMedia records
+- **display_image_url shows highlights** - Photos with a composited highlight automatically display the highlighted version everywhere via CDN
+
+### Fixed
+- **Mailer https URL flake** - `ApplicationMailer#default_url_options` now explicitly merges `protocol: "https"`, preventing parallel test workers from polluting the protocol setting
+
 ## [0.19.3.0] - 2026-02-12
 
 ### Added

@@ -314,7 +314,10 @@ class Admin::PostsController < Admin::BaseController
     media = ContentMedia.find(params[:media_id])
 
     unless media.displayable_as_image?
-      redirect_to edit_admin_post_path(@post), alert: "Media is not displayable as image"
+      respond_to do |format|
+        format.json { render json: { error: "Media is not displayable as image" }, status: :unprocessable_entity }
+        format.html { redirect_to edit_admin_post_path(@post), alert: "Media is not displayable as image" }
+      end
       return
     end
 
@@ -326,9 +329,15 @@ class Admin::PostsController < Admin::BaseController
     @post.structured_content["featured_media_id"] = media.id
     @post.save!
 
-    redirect_to edit_admin_post_path(@post), notice: "Featured media updated"
+    respond_to do |format|
+      format.json { render json: { success: true, media_id: media.id } }
+      format.html { redirect_to edit_admin_post_path(@post), notice: "Featured media updated" }
+    end
   rescue ActiveRecord::RecordNotFound
-    redirect_to edit_admin_post_path(@post), alert: "Media not found"
+    respond_to do |format|
+      format.json { render json: { error: "Media not found" }, status: :not_found }
+      format.html { redirect_to edit_admin_post_path(@post), alert: "Media not found" }
+    end
   end
 
   def clear_featured_media

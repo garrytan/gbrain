@@ -19,8 +19,8 @@ class ContentMedia < ApplicationRecord
   # RAG indexing: media with extracted_text can have content chunks
   has_many :content_chunks, dependent: :destroy
 
-  # Highlighting: non-destructive highlight overlays stored as HighlightSet
-  has_many :highlight_sets, dependent: :destroy
+  # Highlighting: non-destructive highlight overlay (1:1, unique index enforced)
+  has_one :highlight_set, dependent: :destroy
 
   # Deduplication: duplicates point to the original (which has the S3 file)
   belongs_to :duplicate_of, class_name: "ContentMedia", optional: true
@@ -243,8 +243,12 @@ class ContentMedia < ApplicationRecord
 
   # Returns URL suitable for display (thumbnail for videos, original for photos)
   # Uses CDN (CloudFront) when available, falls back to original_url
+  # Photos with a composited highlight show the highlighted version everywhere.
   def display_image_url
-    if video? && thumbnail.present?
+    # Highlighted photos: show composited version (CDN URL)
+    if photo? && highlight_set&.composited_file&.attached?
+      Post.cloudfront_url(highlight_set.composited_file.blob.key)
+    elsif video? && thumbnail.present?
       thumbnail.display_image_url
     elsif video? && metadata&.dig("preview_image_url")
       # Fallback to metadata URL if thumbnail not yet downloaded

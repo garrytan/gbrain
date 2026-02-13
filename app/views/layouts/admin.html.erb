@@ -16,6 +16,7 @@
     <%= javascript_include_tag "AdminBar", "data-turbo-track": "reload", defer: true if File.exist?(Rails.root.join("app/assets/builds/AdminBar.js")) %>
     <%= javascript_include_tag "VideoThumbnailSelector", "data-turbo-track": "reload", defer: true if File.exist?(Rails.root.join("app/assets/builds/VideoThumbnailSelector.js")) %>
     <%= javascript_include_tag "Highlighter", "data-turbo-track": "reload", defer: true if File.exist?(Rails.root.join("app/assets/builds/Highlighter.js")) %>
+    <%= javascript_include_tag "HighlighterModal", "data-turbo-track": "reload", defer: true if File.exist?(Rails.root.join("app/assets/builds/HighlighterModal.js")) %>
 
     <style>
       /* ═══ Design Tokens ═══ */
