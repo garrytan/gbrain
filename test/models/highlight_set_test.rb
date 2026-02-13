@@ -11,9 +11,9 @@ class HighlightSetTest < ActiveSupport::TestCase
     assert_equal users(:admin_user), hs.user
   end
 
-  test "content_media has_many highlight_sets" do
+  test "content_media has_one highlight_set" do
     media = content_media(:california_forever_newspaper_ad)
-    assert_includes media.highlight_sets, highlight_sets(:basic_highlight_set)
+    assert_equal highlight_sets(:basic_highlight_set), media.highlight_set
   end
 
   test "validates content_media presence" do
@@ -51,18 +51,18 @@ class HighlightSetTest < ActiveSupport::TestCase
     assert region["yBottom"].present?
   end
 
-  test "multiple highlight_sets allowed per content_media" do
+  test "unique index enforces one highlight_set per content_media" do
     media = content_media(:california_forever_newspaper_ad)
     user = users(:admin_user)
 
-    hs2 = HighlightSet.create!(
-      content_media: media,
-      user: user,
-      intent: "different angle"
-    )
-
-    assert_equal 2, media.highlight_sets.count
-    assert_not_equal highlight_sets(:basic_highlight_set).id, hs2.id
+    # basic_highlight_set already exists for this media
+    assert_raises(ActiveRecord::RecordNotUnique) do
+      HighlightSet.create!(
+        content_media: media,
+        user: user,
+        intent: "different angle"
+      )
+    end
   end
 
   test "destroying content_media destroys highlight_sets" do

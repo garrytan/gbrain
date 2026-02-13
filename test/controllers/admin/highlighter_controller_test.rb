@@ -54,10 +54,82 @@ class Admin::HighlighterControllerTest < ActionDispatch::IntegrationTest
     assert_match "Invalid file type", JSON.parse(response.body)["error"]
   end
 
-  test "ocr rejects missing file" do
-    post ocr_admin_highlighter_path
+  test "ocr rejects missing file and content_media_id" do
+    post ocr_admin_highlighter_path, as: :json
     assert_response :unprocessable_entity
-    assert_match "No file provided", JSON.parse(response.body)["error"]
+    assert_match "No file or content_media_id provided", JSON.parse(response.body)["error"]
+  end
+
+  test "ocr with content_media_id creates HighlightSet for existing media" do
+    media = content_media(:california_forever_newspaper_ad)
+
+    # Stub file download and Vision OCR
+    mock_inner_blob = mock("inner_blob")
+    mock_inner_blob.stubs(:key).returns("test-key")
+
+    mock_blob = mock("blob")
+    mock_blob.stubs(:download).returns(create_test_png)
+    mock_blob.stubs(:attached?).returns(true)
+    mock_blob.stubs(:blob).returns(mock_inner_blob)
+    ContentMedia.any_instance.stubs(:attached_file).returns(mock_blob)
+
+    # Destroy existing highlight_set if any (from fixtures)
+    media.highlight_set&.destroy
+
+    assert_difference "HighlightSet.count", 1 do
+      post ocr_admin_highlighter_path, params: { content_media_id: media.id }, as: :json
+    end
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert json["highlight_set_id"].present?
+    assert_equal media.id, json["content_media_id"]
+  end
+
+  test "ocr with content_media_id reuses existing HighlightSet" do
+    hs = highlight_sets(:basic_highlight_set)
+    media = hs.content_media
+
+    # Stub attached_file so the controller doesn't reject with "no attached file"
+    mock_inner_blob = mock("inner_blob")
+    mock_inner_blob.stubs(:key).returns("test-key")
+
+    mock_blob = mock("blob")
+    mock_blob.stubs(:attached?).returns(true)
+    mock_blob.stubs(:blob).returns(mock_inner_blob)
+    ContentMedia.any_instance.stubs(:attached_file).returns(mock_blob)
+
+    assert_no_difference "HighlightSet.count" do
+      post ocr_admin_highlighter_path, params: { content_media_id: media.id }, as: :json
+    end
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert_equal hs.id, json["highlight_set_id"]
+  end
+
+  test "ocr with invalid content_media_id returns 422" do
+    post ocr_admin_highlighter_path, params: { content_media_id: 999999 }, as: :json
+    assert_response :unprocessable_entity
+    assert_match "Media not found", JSON.parse(response.body)["error"]
+  end
+
+  test "ocr with content_media_id having no attached file returns 422" do
+    media = ContentMedia.create!(
+      content_source: content_sources(:garry_tweet),
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/no-file.jpg"
+    )
+
+    # Ensure no attached file
+    mock_blob = mock("blob")
+    mock_blob.stubs(:attached?).returns(false)
+    ContentMedia.any_instance.stubs(:attached_file).returns(mock_blob)
+
+    post ocr_admin_highlighter_path, params: { content_media_id: media.id }, as: :json
+    assert_response :unprocessable_entity
+    assert_match "no attached file", JSON.parse(response.body)["error"]
   end
 
   # ─────────────────────────────────────────────────
@@ -154,13 +226,13 @@ class Admin::HighlighterControllerTest < ActionDispatch::IntegrationTest
   # Composite
   # ─────────────────────────────────────────────────
 
-  test "composite generates new ContentMedia" do
+  test "composite attaches composited_file to HighlightSet" do
     hs = highlight_sets(:basic_highlight_set)
 
     # Stub the compositor
     HighlightCompositor.any_instance.stubs(:generate).returns(create_test_png)
 
-    assert_difference "ContentMedia.unscoped.count", 1 do
+    assert_no_difference "ContentMedia.unscoped.count" do
       post composite_admin_highlighter_path, params: {
         highlight_set_id: hs.id
       }, as: :json
@@ -168,7 +240,31 @@ class Admin::HighlighterControllerTest < ActionDispatch::IntegrationTest
 
     assert_response :success
     json = JSON.parse(response.body)
-    assert json["id"].present?
+    assert_equal hs.id, json["highlight_set_id"]
+    assert json["url"].present?
+
+    # Verify composited_file is attached
+    hs.reload
+    assert hs.composited_file.attached?
+  end
+
+  test "composite replaces existing composited_file on re-composite" do
+    hs = highlight_sets(:basic_highlight_set)
+
+    HighlightCompositor.any_instance.stubs(:generate).returns(create_test_png)
+
+    # First composite
+    post composite_admin_highlighter_path, params: { highlight_set_id: hs.id }, as: :json
+    assert_response :success
+    hs.reload
+    first_blob_id = hs.composited_file.blob.id
+
+    # Second composite (replaces)
+    post composite_admin_highlighter_path, params: { highlight_set_id: hs.id }, as: :json
+    assert_response :success
+    hs.reload
+    assert hs.composited_file.attached?
+    assert_not_equal first_blob_id, hs.composited_file.blob.id
   end
 
   test "composite rejects empty regions" do
