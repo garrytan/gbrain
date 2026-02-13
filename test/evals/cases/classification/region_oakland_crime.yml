@@ -1,0 +1,15 @@
+name: region_oakland_crime_gets_topic_not_region
+description: Oakland crime tweet should classify as public_safety (topic), not oakland (region)
+
+tweet:
+  author_username: garrytan
+  text: |
+    Oakland just reported its lowest homicide rate in a decade. The new police chief's data-driven approach is working. More cops on the street, better response times, and actual follow-through on prosecutions. This is what happens when you take public safety seriously.
+
+expectations:
+  - type: channel_is
+    channel: public_safety
+  - type: channel_not
+    channel: oakland
+  - type: channel_not
+    channel: ignored

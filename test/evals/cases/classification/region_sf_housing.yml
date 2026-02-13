@@ -1,0 +1,15 @@
+name: region_sf_housing_gets_topic_not_region
+description: SF-specific housing tweet should classify as housing (topic), not sf (region) - XPost classifier picks topic
+
+tweet:
+  author_username: garrytan
+  text: |
+    The SF Board of Supervisors just approved 400 new units in the Sunset District. This is exactly what we need — more housing in neighborhoods that have been frozen in amber for decades. YIMBY wins again.
+
+expectations:
+  - type: channel_is
+    channel: housing
+  - type: channel_not
+    channel: sf
+  - type: channel_not
+    channel: ignored

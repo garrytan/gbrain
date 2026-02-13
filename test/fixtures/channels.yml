@@ -90,6 +90,16 @@ sf_prop_m_2024:
   is_active: true
   position: 1
 
+sf_bay_area:
+  channel_type: region
+  name: sf_bay_area
+  display_name: "SF Bay Area"
+  description: "San Francisco Bay Area catch-all — regional issues spanning multiple cities"
+  keywords: <%= ["bay area", "sf bay area", "san francisco bay area"].to_json %>
+  metadata: <%= {}.to_json %>
+  is_active: true
+  position: 1
+
 ignored:
   channel_type: system
   name: ignored

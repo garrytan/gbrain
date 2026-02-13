@@ -244,6 +244,101 @@ RACE_CHANNELS = [
   }
 ].freeze
 
+# Region Channels (13 total)
+REGION_CHANNELS = [
+  {
+    name: "sf_bay_area",
+    display_name: "SF Bay Area",
+    description: "San Francisco Bay Area catch-all — regional issues spanning multiple cities",
+    keywords: ["bay area", "sf bay area", "san francisco bay area", "bay region"],
+    position: 1
+  },
+  {
+    name: "sf",
+    display_name: "San Francisco",
+    description: "San Francisco city — local politics, neighborhoods, city government",
+    keywords: ["san francisco", "sf", "the city", "mission", "soma", "tenderloin", "sunset", "richmond", "marina", "castro", "haight", "noe valley", "potrero hill", "dogpatch", "bayview", "excelsior", "outer sunset"],
+    position: 2
+  },
+  {
+    name: "berkeley",
+    display_name: "Berkeley",
+    description: "Berkeley — UC Berkeley, local politics, city government",
+    keywords: ["berkeley", "cal", "uc berkeley", "telegraph ave"],
+    position: 3
+  },
+  {
+    name: "oakland",
+    display_name: "Oakland",
+    description: "Oakland — local politics, neighborhoods, city government",
+    keywords: ["oakland", "east oakland", "west oakland", "lake merritt", "jack london square", "temescal", "rockridge", "piedmont"],
+    position: 4
+  },
+  {
+    name: "south_bay",
+    display_name: "South Bay",
+    description: "South Bay — San Jose, Sunnyvale, Cupertino, Mountain View, Palo Alto, Santa Clara, Milpitas",
+    keywords: ["south bay", "san jose", "sunnyvale", "cupertino", "mountain view", "palo alto", "santa clara", "milpitas", "campbell", "los gatos", "saratoga"],
+    position: 5
+  },
+  {
+    name: "peninsula",
+    display_name: "Peninsula",
+    description: "Peninsula — San Mateo, Redwood City, Burlingame, Daly City, South San Francisco, Menlo Park",
+    keywords: ["peninsula", "san mateo", "redwood city", "burlingame", "daly city", "south san francisco", "menlo park", "foster city", "san carlos", "belmont", "half moon bay"],
+    position: 6
+  },
+  {
+    name: "east_bay",
+    display_name: "East Bay",
+    description: "East Bay — Walnut Creek, Concord, Fremont, Hayward, Richmond, Livermore, Dublin, Pleasanton",
+    keywords: ["east bay", "walnut creek", "concord", "fremont", "hayward", "richmond", "livermore", "dublin", "pleasanton", "antioch", "san ramon", "danville", "contra costa"],
+    position: 7
+  },
+  {
+    name: "los_angeles",
+    display_name: "Los Angeles",
+    description: "Los Angeles metro area — LA city and county politics, neighborhoods",
+    keywords: ["los angeles", "la", "hollywood", "dtla", "venice", "santa monica", "pasadena", "long beach", "glendale", "burbank"],
+    position: 8
+  },
+  {
+    name: "san_diego",
+    display_name: "San Diego",
+    description: "San Diego metro area — city and county politics",
+    keywords: ["san diego", "sd", "la jolla", "chula vista", "oceanside", "carlsbad", "escondido"],
+    position: 9
+  },
+  {
+    name: "sacramento",
+    display_name: "Sacramento",
+    description: "Sacramento metro area — state capital, local and state politics",
+    keywords: ["sacramento", "sac", "sacto", "elk grove", "roseville", "folsom", "west sacramento"],
+    position: 10
+  },
+  {
+    name: "nyc",
+    display_name: "New York City",
+    description: "New York City — Manhattan, Brooklyn, Queens, Bronx, Staten Island",
+    keywords: ["new york", "nyc", "manhattan", "brooklyn", "queens", "bronx", "staten island", "new york city"],
+    position: 11
+  },
+  {
+    name: "seattle",
+    display_name: "Seattle",
+    description: "Seattle metro area — city politics, tech industry, Pacific Northwest",
+    keywords: ["seattle", "bellevue", "redmond", "tacoma", "king county", "puget sound"],
+    position: 12
+  },
+  {
+    name: "portland",
+    display_name: "Portland",
+    description: "Portland metro area — city politics, Oregon governance",
+    keywords: ["portland", "pdx", "multnomah county", "beaverton", "hillsboro"],
+    position: 13
+  }
+].freeze
+
 def seed_channels(channels, channel_type)
   channels.each do |attrs|
     channel = Channel.find_or_initialize_by(name: attrs[:name])
@@ -271,6 +366,7 @@ end
 seed_channels(ISSUE_CHANNELS, "issue")
 seed_channels(PROPOSITION_CHANNELS, "proposition")
 seed_channels(RACE_CHANNELS, "race")
+seed_channels(REGION_CHANNELS, "region")
 
 # System channel: "ignored" for non-political content
 Channel.find_or_create_ignored!
@@ -280,5 +376,6 @@ puts "\nChannel seeding complete!"
 puts "  Issues: #{Channel.issues.count}"
 puts "  Propositions: #{Channel.propositions.count}"
 puts "  Races: #{Channel.races.count}"
+puts "  Regions: #{Channel.regions.count}"
 puts "  System: #{Channel.where(channel_type: 'system').count}"
 puts "  Total: #{Channel.count}"

@@ -22,7 +22,7 @@ Garry's List is a 501(c)(4) civic engagement platform for the Bay Area and Calif
 - `ContentBundleItem` - Bundle membership with role (root, quoted, thread_item, linked_article, thread_context)
 - `XAccount` - Tracked X/Twitter accounts
 - `TweetLink` - Tweet→article relationships with sentiment
-- `Channel` - Classification ontology (issue, race, proposition, politician, system). "ignored" = non-political
+- `Channel` - Classification ontology (issue, race, proposition, politician, region, system). "ignored" = non-political
 - `XPost` - Cached tweets with `channel_id` FK
 
 ### Key Services

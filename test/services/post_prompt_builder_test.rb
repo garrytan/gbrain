@@ -88,6 +88,25 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
     assert_includes prompt, "Instructions"
   end
 
+  # format_channels tests
+  test "format_channels groups topic and region channels with headers" do
+    output = @builder.send(:format_channels)
+
+    assert_includes output, "**Topic channels (pick 1-3):**"
+    # Issue channels should appear under topic header
+    assert_includes output, "`housing`:"
+    assert_includes output, "`public_safety`:"
+
+    # Region channels should appear under region header
+    assert_includes output, "**Region channels (pick 0-2 if geographically specific):**"
+    assert_includes output, "`sf_bay_area`:"
+  end
+
+  test "format_channels excludes system channels" do
+    output = @builder.send(:format_channels)
+    refute_includes output, "`ignored`:"
+  end
+
   # format_linked_articles tests
   test "format_linked_articles returns empty JSON array when no articles" do
     result = @builder.format_linked_articles

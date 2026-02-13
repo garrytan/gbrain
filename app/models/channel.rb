@@ -5,7 +5,7 @@ class Channel < ApplicationRecord
   has_many :x_posts
   has_neighbors :embedding
 
-  CHANNEL_TYPES = %w[issue race proposition politician system].freeze
+  CHANNEL_TYPES = %w[issue race proposition politician region system].freeze
 
   validates :channel_type, presence: true, inclusion: { in: CHANNEL_TYPES }
   validates :name, presence: true, uniqueness: true
@@ -17,6 +17,7 @@ class Channel < ApplicationRecord
   scope :races, -> { where(channel_type: "race") }
   scope :propositions, -> { where(channel_type: "proposition") }
   scope :politicians, -> { where(channel_type: "politician") }
+  scope :regions, -> { where(channel_type: "region") }
   scope :real, -> { where.not(channel_type: "system") }
 
   # The "ignored" channel is a system channel for non-political content.
@@ -92,6 +93,10 @@ class Channel < ApplicationRecord
 
   def politician?
     channel_type == "politician"
+  end
+
+  def region?
+    channel_type == "region"
   end
 
   def system?
