@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.19.2.0] - 2026-02-12
+
+### Added
+- **Region channels** - 13 geographic channels: SF Bay Area (catch-all), SF, Berkeley, Oakland, South Bay, Peninsula, East Bay, Los Angeles, San Diego, Sacramento, NYC, Seattle, Portland
+- **Region channel support in post generation** - PostPromptBuilder groups channels by type (topic vs region) with headers; posts can have 1-3 topic channels + 0-2 region channels (maxItems: 5)
+- **Regions section in admin post sidebar** - Separate multiselect for region channels on post edit/new pages
+- **Region-aware reclassify rake task** - `channels:reclassify` prompt updated to assign both topic and region channels using Haiku
+- **Classification eval cases for regions** - 3 new eval cases verifying region-related tweets get topic channels (not region channels) at XPost triage level
+
 ## [0.19.1.3] - 2026-02-12
 
 ### Added

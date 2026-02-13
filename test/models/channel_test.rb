@@ -42,11 +42,12 @@ class ChannelTest < ActiveSupport::TestCase
   end
 
   # Channel types
-  test "CHANNEL_TYPES includes all types including system" do
+  test "CHANNEL_TYPES includes all types including region and system" do
     assert_includes Channel::CHANNEL_TYPES, "issue"
     assert_includes Channel::CHANNEL_TYPES, "race"
     assert_includes Channel::CHANNEL_TYPES, "proposition"
     assert_includes Channel::CHANNEL_TYPES, "politician"
+    assert_includes Channel::CHANNEL_TYPES, "region"
     assert_includes Channel::CHANNEL_TYPES, "system"
   end
 
@@ -103,6 +104,20 @@ class ChannelTest < ActiveSupport::TestCase
   test "politician? returns false for non-politician channels" do
     assert_not @housing.politician?
     assert_not @sf_mayor.politician?
+  end
+
+  test "region? returns true for region channels" do
+    sf_bay_area = channels(:sf_bay_area)
+    assert sf_bay_area.region?
+    assert_not @housing.region?
+  end
+
+  test "regions scope returns only region channels" do
+    sf_bay_area = channels(:sf_bay_area)
+    regions = Channel.regions
+    assert_includes regions, sf_bay_area
+    assert_not_includes regions, @housing
+    assert_not_includes regions, @sf_mayor
   end
 
   # Metadata

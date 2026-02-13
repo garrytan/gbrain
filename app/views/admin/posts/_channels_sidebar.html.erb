@@ -87,5 +87,15 @@
             style: "width: 100%;" %>
       </div>
     <% end %>
+
+    <div style="margin-bottom: 12px;">
+      <div style="font-size: 10px; font-weight: 500; color: var(--hills, #7A7570); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 4px;">Regions</div>
+      <%= select_tag "post[channel_ids][]",
+          options_from_collection_for_select(Channel.regions.active.ordered, :id, :display_name, post.channel_ids),
+          multiple: true,
+          form: "post-form",
+          data: { channel_select_target: "select" },
+          style: "width: 100%;" %>
+    </div>
   </div>
 </div>
