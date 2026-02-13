@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_02_12_080000) do
+ActiveRecord::Schema[8.1].define(version: 2026_02_12_100000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -493,6 +493,22 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_12_080000) do
     t.string "key", null: false
     t.datetime "updated_at", null: false
     t.index ["key"], name: "index_feature_flags_on_key", unique: true
+  end
+
+  create_table "highlight_sets", force: :cascade do |t|
+    t.integer "active_option_index"
+    t.jsonb "active_regions", default: []
+    t.bigint "content_media_id", null: false
+    t.datetime "created_at", null: false
+    t.text "instructions"
+    t.string "intent"
+    t.jsonb "ocr_data", default: {}
+    t.jsonb "options", default: []
+    t.text "post_context"
+    t.datetime "updated_at", null: false
+    t.bigint "user_id", null: false
+    t.index ["content_media_id"], name: "index_highlight_sets_on_content_media_id"
+    t.index ["user_id"], name: "index_highlight_sets_on_user_id"
   end
 
   create_table "incumbents", force: :cascade do |t|
@@ -1140,6 +1156,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_12_080000) do
   add_foreign_key "donation_receipts", "users"
   add_foreign_key "elections", "jurisdictions"
   add_foreign_key "email_events", "users"
+  add_foreign_key "highlight_sets", "content_media", column: "content_media_id"
+  add_foreign_key "highlight_sets", "users"
   add_foreign_key "incumbents", "districts"
   add_foreign_key "incumbents", "offices"
   add_foreign_key "incumbents", "people"

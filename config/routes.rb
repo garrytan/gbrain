@@ -229,6 +229,20 @@ Rails.application.routes.draw do
       end
     end
     resources :feature_flags, only: [:index, :update]
+
+    # Highlighter tool: OCR + AI highlighting for screenshots
+    resource :highlighter, only: [:show], controller: "highlighter" do
+      post :ocr, on: :member
+      post :analyze, on: :member
+      post :save_regions, on: :member
+      post :composite, on: :member
+    end
+    resources :highlight_sets, only: [], controller: "highlighter" do
+      member do
+        get "/", action: :show_highlight_set, as: ""
+        delete "/", action: :destroy_highlight_set
+      end
+    end
   end
 
   # Dev-only flash preview
