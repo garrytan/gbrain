@@ -67,6 +67,7 @@ class ApplicationsController < ApplicationController
       # Create new user (no password)
       user = User.new(email_address: email, name: name, accepted_tos_at: Time.current)
       if user.save
+        user.update!(signup_metadata: build_signup_metadata(source: "direct"))
         # Create draft membership
         user.create_membership!(status: "draft")
         token = user.generate_token_for(:magic_link)
@@ -100,13 +101,14 @@ class ApplicationsController < ApplicationController
   def handle_new_user_quick_start(email, source_url)
     user = User.new(email_address: email)
     if user.save
+      user.update!(signup_metadata: build_signup_metadata(source: "article", extra: { source_url: source_url }.compact))
       user.create_membership!(status: "draft", referral_source: build_referral_source(source_url))
       token = user.generate_token_for(:magic_link)
       MagicLinkMailer.login_link(user, token).deliver_later
       session[:return_to_after_authenticating] = membership_url(src: "article")
 
       respond_to do |format|
-        format.turbo_stream { render :quick_start_existing }
+        format.turbo_stream { render :quick_start_new }
         format.html { redirect_to magic_link_sent_path }
       end
     else

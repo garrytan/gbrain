@@ -17,6 +17,16 @@ class ApplicationController < ActionController::Base
     ActionMailer::Base.default_url_options = { host: request.host, port: request.port, protocol: request.protocol }
   end
 
+  def build_signup_metadata(source:, extra: {})
+    {
+      ip_address: request.remote_ip,
+      user_agent: request.user_agent,
+      referrer: session[:external_referrer],
+      signup_source: source,
+      signed_up_at: Time.current.iso8601
+    }.merge(extra).compact
+  end
+
   def capture_external_referrer
     return if session[:external_referrer].present?
     ref = request.referer

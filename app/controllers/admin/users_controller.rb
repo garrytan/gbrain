@@ -18,6 +18,10 @@ class Admin::UsersController < Admin::BaseController
     @total_count = users.count
     @total_pages = (@total_count / @per_page.to_f).ceil
     @users = users.includes(:membership).offset((@page - 1) * @per_page).limit(@per_page)
+
+    # Preload bounced emails for badge display
+    emails = @users.map(&:email_address)
+    @bounced_emails = EmailEvent.currently_bounced_emails(emails)
   end
 
   def show
@@ -35,6 +39,10 @@ class Admin::UsersController < Admin::BaseController
     # Article views (for Activity tab)
     @article_views = @user.article_views.includes(:post).order(visited_at: :desc).limit(50)
 
+    # Email activity
+    @email_stats = EmailEvent.stats_for(@user.email_address)
+    @email_log = EmailEvent.email_log_for(@user)
+
     # Membership application tab data
     @membership = @user.membership
     if @membership
@@ -42,6 +50,12 @@ class Admin::UsersController < Admin::BaseController
       @social_connections = @user.social_connections.order(:provider, :created_at)
       @block_list_matches = BlockListMatcher.check_user(@user)
     end
+  end
+
+  def clear_bounce
+    @user = User.find(params[:id])
+    EmailEvent.clear_bounce!(@user.email_address, cleared_by: current_user.email_address)
+    redirect_to admin_user_path(@user), notice: "Bounce cleared for #{@user.email_address}"
   end
 
   def summary
@@ -99,7 +113,8 @@ class Admin::UsersController < Admin::BaseController
   end
 
   def generate_user_summary
-    return nil if @conversations.empty? && @memories.empty? && @political_profile.blank?
+    email_stats = EmailEvent.stats_for(@user.email_address)
+    return nil if @conversations.empty? && @memories.empty? && @political_profile.blank? && email_stats.values.sum == 0
 
     # Build context for the summary
     context_parts = []
@@ -176,11 +191,37 @@ class Admin::UsersController < Admin::BaseController
       end
     end
 
+    # Email engagement
+    if email_stats.values.sum > 0
+      context_parts << "\n## Email Engagement"
+      context_parts << "Emails sent: #{email_stats[:sent]}, delivered: #{email_stats[:delivered]}"
+      context_parts << "Opens: #{email_stats[:opened]}, clicks: #{email_stats[:clicked]}"
+      context_parts << "Bounces: #{email_stats[:bounced]}, complaints: #{email_stats[:complained]}"
+
+      recent_clicks = @user.email_events.where(event_type: "clicked").order(created_at: :desc).limit(10)
+      if recent_clicks.any?
+        context_parts << "Recent link clicks:"
+        recent_clicks.each do |click|
+          context_parts << "- #{click.clicked_url} (#{click.created_at.strftime('%d %b')})"
+        end
+      end
+
+      context_parts << "WARNING: Email bounced - address may be invalid" if email_stats[:bounced] > 0
+      context_parts << "WARNING: User marked email as spam" if email_stats[:complained] > 0
+    end
+
+    # Signup forensics
+    if @user.signup_metadata.present? && @user.signup_metadata.any?
+      context_parts << "\n## Signup Source"
+      context_parts << "Signup method: #{@user.signup_metadata['signup_source']}"
+      context_parts << "Referrer: #{@user.signup_metadata['referrer']}" if @user.signup_metadata["referrer"].present?
+    end
+
     # Generate summary using Claude
     llm = LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_SONNET))
     response = llm.chat(
       messages: [{ role: :user, content: "Summarize this user for an admin:\n\n#{context_parts.join("\n")}" }],
-      system: "You are an admin assistant summarizing user data for Garry's List, a political engagement platform. Provide a concise, insightful summary of this user - who they are politically, what they care about, their engagement level, and any notable patterns. Be direct and useful for an admin trying to understand this user quickly. Do NOT include any title or header like 'User Summary:' - just start directly with the content.",
+      system: "You are an admin assistant summarizing user data for Garry's List, a political engagement platform. Provide a concise, insightful summary of this user - who they are politically, what they care about, their engagement level (including email open/click behavior), and any notable patterns or red flags. Be direct and useful for an admin trying to understand this user quickly. Do NOT include any title or header like 'User Summary:' - just start directly with the content.",
       max_tokens: 500
     )
 

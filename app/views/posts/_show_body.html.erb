@@ -95,7 +95,7 @@
           </video>
         <% else %>
           <%# Photo %>
-          <%= image_tag @post.hero_media.public_url, class: "max-w-full h-auto", style: "max-height: 80vh;" %>
+          <%= image_tag @post.hero_media.display_image_url, class: "max-w-full h-auto", style: "max-height: 80vh;" %>
         <% end %>
       </div>
       <% if @post.image_caption.present? || featured_source_domain.present? %>

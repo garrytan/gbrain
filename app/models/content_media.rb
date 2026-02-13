@@ -219,7 +219,7 @@ class ContentMedia < ApplicationRecord
       # Fallback to metadata URL if thumbnail not yet downloaded
       metadata["preview_image_url"]
     elsif attached_file&.attached?
-      public_url  # CDN URL (CloudFront) or S3 fallback
+      web_url || public_url  # Prefer web-optimized variant, fall back to original CDN URL
     else
       original_url
     end
@@ -313,7 +313,7 @@ class ContentMedia < ApplicationRecord
   # Usage: content_media.variant_url(:large)
   def variant_url(size = :large)
     return nil unless photo? && attached_file.attached?
-    return nil unless size.in?([:large, :medium, :thumb, :ocr, :og])
+    return nil unless size.in?([:large, :medium, :thumb, :ocr, :og, :web])
 
     Rails.application.routes.url_helpers.rails_storage_proxy_url(
       attached_file.variant(size).processed,
@@ -328,21 +328,22 @@ class ContentMedia < ApplicationRecord
   # Returns CDN URL when CloudFront is configured
   # For videos, delegates to thumbnail's og_url
   def og_url
-    # Videos delegate to their thumbnail
-    if video? && thumbnail.present?
-      return thumbnail.og_url
-    end
+    cdn_variant_url({ resize_to_fill: [1200, 630], format: :jpeg }, delegate_method: :og_url)
+  end
 
-    return nil unless photo? && attached_file.attached?
-    return nil unless Post.cloudfront_enabled?
-
-    begin
-      variant = attached_file.variant(:og).processed
-      Post.cloudfront_url(variant.key)
-    rescue ActiveStorage::InvariableError, ActiveStorage::FileNotFoundError
-      # Fallback to regular CDN URL if variant fails
-      cdn_url
-    end
+  # Get web-optimized variant URL (1200px max, format-preserving compression)
+  # Returns CDN URL when CloudFront is configured
+  # For videos, delegates to thumbnail's web_url
+  #
+  #   web_url
+  #       │
+  #       └── cdn_variant_url(web_variant_transforms)
+  #               │
+  #               ├── JPEG? → quality: 80 (lossy, typically 150-300KB)
+  #               └── PNG?  → quality: 95 (zlib level 9, adaptive filter 5)
+  #
+  def web_url
+    cdn_variant_url(web_variant_transforms, delegate_method: :web_url)
   end
 
   # Pre-process and store a variant in S3
@@ -350,6 +351,16 @@ class ContentMedia < ApplicationRecord
   def process_variant!(size)
     return nil unless photo? && attached_file.attached?
     attached_file.variant(size).processed
+  end
+
+  # Pre-generate the web-optimized variant in S3.
+  # Called by PreprocessWebVariantJob after file attachment.
+  # Safe to call multiple times — .processed is a no-op if variant exists.
+  def preprocess_web_variant!
+    return nil unless photo? && attached_file.attached?
+    attached_file.variant(**web_variant_transforms).processed
+  rescue ActiveStorage::InvariableError, ActiveStorage::FileNotFoundError
+    nil
   end
 
   # Check if file needs resizing for OCR (>5MB or >8000px dimension)
@@ -422,6 +433,42 @@ class ContentMedia < ApplicationRecord
   end
 
   private
+
+  # Shared helper: resolve an ActiveStorage variant to a CloudFront CDN URL.
+  # Used by og_url and web_url to avoid duplicating the guard/delegate/rescue pattern.
+  #
+  #   cdn_variant_url(transforms, delegate_method:)
+  #       │
+  #       ├── video? → delegate to thumbnail.send(delegate_method)
+  #       ├── guard: photo? && attached? && cloudfront?
+  #       ├── .variant(**transforms).processed
+  #       ├── Post.cloudfront_url(variant.key)
+  #       └── rescue InvariableError/FileNotFoundError → cdn_url
+  #
+  def cdn_variant_url(transforms, delegate_method:)
+    if video? && thumbnail.present?
+      return thumbnail.send(delegate_method)
+    end
+
+    return nil unless photo? && attached_file.attached?
+    return nil unless Post.cloudfront_enabled?
+
+    begin
+      variant = attached_file.variant(**transforms).processed
+      Post.cloudfront_url(variant.key)
+    rescue ActiveStorage::InvariableError, ActiveStorage::FileNotFoundError
+      cdn_url
+    end
+  end
+
+  # Format-aware quality settings for web-optimized variants.
+  # ImageMagick interprets -quality differently per format:
+  #   JPEG: lossy quality 0-100 (80 = good balance, typically 150-300KB at 1200px)
+  #   PNG:  two-digit number — tens=zlib level, ones=filter (95 = level 9, adaptive filter 5)
+  def web_variant_transforms
+    quality = (attached_file.content_type == "image/png") ? 95 : 80
+    { resize_to_limit: [1200, 1200], quality: quality }
+  end
 
   # Generate a UUID for source_id if not provided (for non-Twitter media)
   def ensure_source_id

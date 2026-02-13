@@ -111,4 +111,31 @@ class ApplicationsControllerTest < ActionDispatch::IntegrationTest
     @passwordless_user.reload
     assert_equal "Updated Name", @passwordless_user.name
   end
+
+  # ─── Quick Start Race Condition ────────────────────────────
+
+  test "quick_start handles RecordNotUnique race when two requests create same user" do
+    email = "race_test_#{SecureRandom.hex(4)}@example.com"
+
+    # First, stub find_by to return nil (simulating the race window)
+    # then let save raise RecordNotUnique (another request won the race)
+    User.stubs(:find_by).with(email_address: email).returns(nil).then.returns(User.new(email_address: email))
+
+    # Create the user that the "winning" request would have created
+    winner = User.create!(email_address: email)
+    winner.create_membership!(status: "draft")
+
+    # Unstub find_by so the RecordNotUnique rescue can find the existing user
+    User.unstub(:find_by)
+
+    # Stub User.new.save to raise RecordNotUnique (simulating the losing request)
+    User.any_instance.stubs(:save).raises(ActiveRecord::RecordNotUnique.new("duplicate key"))
+
+    assert_no_difference "User.count" do
+      post article_join_path, params: { email: email }
+    end
+
+    # Should redirect to magic link sent (handled as existing user)
+    assert_redirected_to magic_link_sent_path
+  end
 end

@@ -32,6 +32,7 @@ class RegistrationsController < ApplicationController
     else
       # New user signup
       @user = User.new(user_params)
+      @user.signup_metadata = build_signup_metadata(source: "direct")
       @user.completing_signup!
       @completing_signup = false
 

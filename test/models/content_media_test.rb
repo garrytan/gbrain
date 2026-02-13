@@ -1140,4 +1140,337 @@ class ContentMediaTest < ActiveSupport::TestCase
     assert_equal 1, media.error_count
     assert media.retriable?
   end
+
+  # ─────────────────────────────────────────────────────────
+  # Web-Optimized Variants
+  # ─────────────────────────────────────────────────────────
+
+  test "web_variant_transforms returns quality 80 for JPEG" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/img.jpg"
+    )
+
+    media.file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.jpg")),
+      filename: "test.jpg",
+      content_type: "image/jpeg"
+    )
+
+    transforms = media.send(:web_variant_transforms)
+    assert_equal({ resize_to_limit: [1200, 1200], quality: 80 }, transforms)
+  end
+
+  test "web_variant_transforms returns quality 95 for PNG" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/img.png"
+    )
+
+    media.file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.png")),
+      filename: "test.png",
+      content_type: "image/png"
+    )
+
+    transforms = media.send(:web_variant_transforms)
+    assert_equal({ resize_to_limit: [1200, 1200], quality: 95 }, transforms)
+  end
+
+  test "web_variant_transforms returns quality 80 for WebP" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/img.webp"
+    )
+
+    media.file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.jpg")),
+      filename: "test.webp",
+      content_type: "image/webp"
+    )
+
+    transforms = media.send(:web_variant_transforms)
+    assert_equal({ resize_to_limit: [1200, 1200], quality: 80 }, transforms)
+  end
+
+  test "web_url returns nil for non-photos" do
+    media = ContentMedia.new(media_type: :video)
+    assert_nil media.web_url
+  end
+
+  test "web_url returns nil without attached file" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/img.jpg"
+    )
+
+    assert_nil media.web_url
+  end
+
+  test "web_url returns nil when cloudfront not enabled" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/img.jpg"
+    )
+
+    media.file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.jpg")),
+      filename: "test.jpg",
+      content_type: "image/jpeg"
+    )
+
+    Post.stubs(:cloudfront_enabled?).returns(false)
+    assert_nil media.web_url
+  ensure
+    Post.unstub(:cloudfront_enabled?)
+  end
+
+  test "web_url returns cloudfront URL for JPEG photo" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/img.jpg"
+    )
+
+    media.file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.jpg")),
+      filename: "test.jpg",
+      content_type: "image/jpeg"
+    )
+
+    if Post.cloudfront_enabled?
+      url = media.web_url
+      assert url.present?, "web_url should return a URL when cloudfront is enabled"
+      assert url.include?("cloudfront"), "web_url should include cloudfront domain"
+    else
+      skip "CloudFront not configured in test environment"
+    end
+  end
+
+  test "web_url returns cloudfront URL for PNG photo" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/img.png"
+    )
+
+    media.file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.png")),
+      filename: "test.png",
+      content_type: "image/png"
+    )
+
+    if Post.cloudfront_enabled?
+      url = media.web_url
+      assert url.present?, "web_url should return a URL for PNG when cloudfront is enabled"
+      assert url.include?("cloudfront"), "web_url should include cloudfront domain"
+    else
+      skip "CloudFront not configured in test environment"
+    end
+  end
+
+  test "web_url delegates to thumbnail for videos" do
+    video = ContentMedia.create!(
+      content_source: @source,
+      media_type: :video,
+      position: 0,
+      original_url: "https://example.com/video.mp4"
+    )
+
+    thumbnail = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 1,
+      original_url: "https://example.com/thumb.jpg"
+    )
+
+    thumbnail.file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.jpg")),
+      filename: "thumb.jpg",
+      content_type: "image/jpeg"
+    )
+
+    video.update!(thumbnail: thumbnail)
+
+    if Post.cloudfront_enabled?
+      video_web_url = video.web_url
+      thumbnail_web_url = thumbnail.web_url
+
+      assert video_web_url.present?, "video.web_url should return a URL via thumbnail"
+      assert_equal thumbnail_web_url, video_web_url, "video.web_url should equal thumbnail.web_url"
+    else
+      skip "CloudFront not configured in test environment"
+    end
+  end
+
+  test "web_url returns nil for videos without thumbnail" do
+    video = ContentMedia.create!(
+      content_source: @source,
+      media_type: :video,
+      position: 0,
+      original_url: "https://example.com/video.mp4"
+    )
+
+    assert_nil video.web_url, "video without thumbnail should return nil for web_url"
+  end
+
+  test "web_url falls back to cdn_url on InvariableError" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/img.svg"
+    )
+
+    media.file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.jpg")),
+      filename: "test.jpg",
+      content_type: "image/jpeg"
+    )
+
+    if Post.cloudfront_enabled?
+      # Stub variant to raise InvariableError
+      media.file.stubs(:variant).raises(ActiveStorage::InvariableError)
+      result = media.web_url
+      assert_equal media.cdn_url, result, "Should fall back to cdn_url on InvariableError"
+    else
+      skip "CloudFront not configured in test environment"
+    end
+  end
+
+  test "web_url falls back to cdn_url on FileNotFoundError" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/img.jpg"
+    )
+
+    media.file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.jpg")),
+      filename: "test.jpg",
+      content_type: "image/jpeg"
+    )
+
+    if Post.cloudfront_enabled?
+      # Stub variant to raise FileNotFoundError
+      media.file.stubs(:variant).raises(ActiveStorage::FileNotFoundError)
+      result = media.web_url
+      assert_equal media.cdn_url, result, "Should fall back to cdn_url on FileNotFoundError"
+    else
+      skip "CloudFront not configured in test environment"
+    end
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # display_image_url (updated to prefer web_url)
+  # ─────────────────────────────────────────────────────────
+
+  test "display_image_url returns web_url for photos with attached file" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/img.jpg"
+    )
+
+    media.file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.jpg")),
+      filename: "test.jpg",
+      content_type: "image/jpeg"
+    )
+
+    if Post.cloudfront_enabled?
+      url = media.display_image_url
+      assert url.present?
+      # display_image_url should return the web_url (optimized variant)
+      assert_equal media.web_url, url
+    else
+      skip "CloudFront not configured in test environment"
+    end
+  end
+
+  test "display_image_url falls back to public_url when web_url nil" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/img.jpg"
+    )
+
+    media.file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.jpg")),
+      filename: "test.jpg",
+      content_type: "image/jpeg"
+    )
+
+    # Disable CloudFront so web_url returns nil
+    Post.stubs(:cloudfront_enabled?).returns(false)
+    url = media.display_image_url
+    assert url.present?
+    assert_equal media.public_url, url
+  ensure
+    Post.unstub(:cloudfront_enabled?)
+  end
+
+  test "display_image_url returns thumbnail display_image_url for videos" do
+    video = ContentMedia.create!(
+      content_source: @source,
+      media_type: :video,
+      position: 0,
+      original_url: "https://example.com/video.mp4"
+    )
+
+    thumbnail = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 1,
+      original_url: "https://example.com/thumb.jpg"
+    )
+
+    thumbnail.file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.jpg")),
+      filename: "thumb.jpg",
+      content_type: "image/jpeg"
+    )
+
+    video.update!(thumbnail: thumbnail)
+
+    assert_equal thumbnail.display_image_url, video.display_image_url
+  end
+
+  test "display_image_url returns preview_image_url for videos without thumbnail" do
+    video = ContentMedia.create!(
+      content_source: @source,
+      media_type: :video,
+      position: 0,
+      original_url: "https://example.com/video.mp4",
+      metadata: { "preview_image_url" => "https://pbs.twimg.com/preview.jpg" }
+    )
+
+    assert_equal "https://pbs.twimg.com/preview.jpg", video.display_image_url
+  end
+
+  test "display_image_url returns original_url when no file attached" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/img.jpg"
+    )
+
+    assert_equal "https://example.com/img.jpg", media.display_image_url
+  end
 end

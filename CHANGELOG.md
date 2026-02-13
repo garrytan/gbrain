@@ -13,6 +13,37 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Region-aware reclassify rake task** - `channels:reclassify` prompt updated to assign both topic and region channels using Haiku
 - **Classification eval cases for regions** - 3 new eval cases verifying region-related tweets get topic channels (not region channels) at XPost triage level
 
+## [0.19.1.3] - 2026-02-12
+
+### Added
+- **`bulk` queue with concurrency throttling** — new `BulkJob` wrapper limits backfill fan-out (x:ingest, x:reingest) to 2 concurrent heavy jobs via Solid Queue's `limits_concurrency`. Workers poll `low` before `bulk`, so cron and interactive jobs get priority. Prevents DB saturation from large backfills (8,600 ProcessJobs caused 3.5h outage on 2/12)
+- **RagSyncJob moved to bulk queue** — 30+ min RAG sync no longer starves the `low` queue
+
+## [0.19.1.2] - 2026-02-11
+
+### Added
+- **`media:optimize_async` rake task** — enqueues `PreprocessWebVariantJob` for all unoptimized photos, letting Solid Queue workers process variants in parallel instead of running sequentially in-process
+- **Blocklist discover mode** — `DISCOVER=1 bin/rails blocklist:sync` pages through ALL blocked accounts from X API, skipping known ones cheaply (in-memory set), to find accounts the data export missed
+- **BlocklistSyncJob** — Daily cron job (5am) for incremental blocklist sync via Solid Queue
+- **Block list documentation** in MAINTENANCE.md with all sync modes, rate limits, and kill file info
+
+## [0.19.1.1] - 2026-02-11
+
+### Changed
+- **Incremental blocklist sync** — `blocklist:sync` now skips accounts synced within 24h (staleness window), with early termination when an entire page is already fresh. Use `FORCE=1` to re-sync all
+- **Blocklist sync resilience** — XApiService `fetch_blocked_users` now handles 401 with token refresh callback, retries 5xx/network errors with backoff
+
+### Fixed
+- **Webhook idempotency** - Resend webhook retries no longer create duplicate EmailEvents. New `webhook_id` column stores the svix-id header with a unique index
+- **Webhook error handling** - Split broad rescue into data errors (logged) vs infrastructure errors (reported to Sentry). Both still return 200 to avoid Resend retries
+- **PostFromUrlsService input validation** - Blank/nil prompts now fail fast with "Prompt is required" before starting a transaction
+
+### Added
+- **`sync_skipped` counter** on BlocklistService Result for tracking skipped accounts
+- **Visual log format** for `blocklist:sync` rake task with timing and rate stats
+- **Race condition test for quick_start** - ApplicationsController's RecordNotUnique rescue path now has test coverage
+- **Webhook controller tests** - Idempotency, webhook_id storage, and infrastructure error reporting tests
+
 ## [0.19.1.0] - 2026-02-12
 
 ### Changed
