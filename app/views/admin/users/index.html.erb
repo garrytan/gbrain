@@ -54,7 +54,9 @@
               <% end %>
             </td>
             <td>
-              <% if user.email_verified_at %>
+              <% if @bounced_emails.include?(user.email_address) %>
+                <span class="badge badge-danger">Bounced</span>
+              <% elsif user.email_verified_at %>
                 <span class="badge badge-success">Verified</span>
               <% else %>
                 <span class="badge badge-neutral">Unverified</span>
@@ -108,7 +110,9 @@
         </div>
         <div class="mt-1 flex items-center justify-between">
           <span class="text-xs text-muted">Joined <%= user.created_at.strftime("%d %b %Y") %></span>
-          <% if user.email_verified_at %>
+          <% if @bounced_emails.include?(user.email_address) %>
+            <span class="badge badge-danger">Bounced</span>
+          <% elsif user.email_verified_at %>
             <span class="badge badge-success">Verified</span>
           <% else %>
             <span class="badge badge-neutral">Unverified</span>

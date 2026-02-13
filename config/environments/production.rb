@@ -64,23 +64,12 @@ Rails.application.configure do
   # Set host to be used by links generated in mailer templates.
   # Site constants loaded from config/constants.yml via AppConstants
   site_config = Rails.application.config_for(:constants).deep_symbolize_keys[:site]
-  config.action_mailer.default_url_options = { host: site_config[:host] }
+  config.action_mailer.default_url_options = { host: site_config[:host], protocol: "https" }
   config.action_mailer.asset_host = site_config[:base_url]
 
-  # Resend SMTP relay for transactional emails
-  resend_api_key = begin
-    Rails.application.credentials.dig(:resend, :api_key)
-  rescue ActiveSupport::MessageEncryptor::InvalidMessage
-    ENV["RESEND_API_KEY"]
-  end
-  config.action_mailer.smtp_settings = {
-    address: "smtp.resend.com",
-    port: 587,
-    user_name: "resend",
-    password: resend_api_key,
-    authentication: :plain,
-    enable_starttls_auto: true
-  }
+  # Resend API for transactional emails (enables open/click tracking + webhook correlation)
+  # API key set in config/initializers/resend.rb
+  config.action_mailer.delivery_method = :resend
 
   # Enable locale fallbacks for I18n (makes lookups for any locale fall back to
   # the I18n.default_locale when a translation cannot be found).

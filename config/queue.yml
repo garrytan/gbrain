@@ -15,6 +15,7 @@ default: &default
       polling_interval: 0.1
     - queues:
         - low
+        - bulk
       threads: <%= ENV.fetch("LOW_CONCURRENCY", 5) %>
       processes: 1
       polling_interval: 0.5
@@ -28,6 +29,7 @@ development:
         - high
         - default
         - low
+        - bulk
       threads: 2
       processes: 2
       polling_interval: 0.2
@@ -46,6 +48,7 @@ production:
       polling_interval: 0.1
     - queues:
         - low
+        - bulk
       threads: <%= ENV.fetch("LOW_CONCURRENCY", 5) %>
       processes: <%= ENV.fetch("JOB_CONCURRENCY", 1) %>
       polling_interval: 0.5

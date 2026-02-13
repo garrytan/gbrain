@@ -212,15 +212,23 @@ class XIngestionJob < ApplicationJob
 
   def fan_out_concurrent(_x_account, ingestion_tweets)
     job_count = 0
+    is_backfill = @since_date.present?
 
     ingestion_tweets.find_each do |xpost|
-      # Use conversation_id as concurrency key (ProcessJob limits to 1 per key)
       concurrency_key = xpost.conversation_id || xpost.tweet_id
-      ProcessJob.perform_later(xpost.id, concurrency_key)
+
+      if is_backfill
+        # Backfill: route through BulkJob to cap concurrent heavy work
+        BulkJob.perform_later("ProcessJob", xpost.id, concurrency_key)
+      else
+        # Cron: enqueue directly for faster processing
+        ProcessJob.perform_later(xpost.id, concurrency_key)
+      end
       job_count += 1
     end
 
-    log "  Fan-out: #{job_count} ProcessJob(s) queued"
+    queue_name = is_backfill ? "bulk (via BulkJob)" : "low (direct)"
+    log "  Fan-out: #{job_count} ProcessJob(s) queued to #{queue_name}"
   end
 
   # ═══════════════════════════════════════════════════════════════════════════

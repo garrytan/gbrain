@@ -457,6 +457,26 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_12_100000) do
     t.index ["jurisdiction_id"], name: "index_elections_on_jurisdiction_id"
   end
 
+  create_table "email_events", force: :cascade do |t|
+    t.string "clicked_url"
+    t.datetime "created_at", null: false
+    t.string "email_address", null: false
+    t.string "event_type", null: false
+    t.string "mailer_class"
+    t.jsonb "payload", default: {}
+    t.string "resend_email_id"
+    t.string "subject"
+    t.datetime "updated_at", null: false
+    t.bigint "user_id"
+    t.string "webhook_id"
+    t.index ["email_address", "event_type"], name: "index_email_events_on_email_address_and_event_type"
+    t.index ["email_address"], name: "index_email_events_on_email_address"
+    t.index ["resend_email_id", "event_type"], name: "index_email_events_on_resend_email_id_and_event_type"
+    t.index ["resend_email_id"], name: "index_email_events_on_resend_email_id"
+    t.index ["user_id"], name: "index_email_events_on_user_id"
+    t.index ["webhook_id"], name: "idx_email_events_unique_webhook_id", unique: true, where: "(webhook_id IS NOT NULL)"
+  end
+
   create_table "email_subscribers", force: :cascade do |t|
     t.datetime "created_at", null: false
     t.string "email"
@@ -1021,6 +1041,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_12_100000) do
     t.string "primary_district_type"
     t.string "provider"
     t.boolean "public_profile", default: true
+    t.jsonb "signup_metadata", default: {}
     t.string "state"
     t.integer "supervisor_district"
     t.string "threads_handle"
@@ -1134,6 +1155,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_12_100000) do
   add_foreign_key "districts", "jurisdictions"
   add_foreign_key "donation_receipts", "users"
   add_foreign_key "elections", "jurisdictions"
+  add_foreign_key "email_events", "users"
   add_foreign_key "highlight_sets", "content_media", column: "content_media_id"
   add_foreign_key "highlight_sets", "users"
   add_foreign_key "incumbents", "districts"

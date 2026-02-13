@@ -4,7 +4,7 @@
   </div>
 
   <div class="space-y-8">
-    <% %w[issue race proposition politician].each do |type| %>
+    <% %w[issue race proposition politician region].each do |type| %>
       <% channels = @channels_by_type[type] %>
       <% next unless channels.present? %>
       <% channels.each do |channel| %>

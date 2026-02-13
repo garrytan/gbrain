@@ -424,12 +424,13 @@ class PostPromptBuilder
 
       ### Channels (REQUIRED)
 
-      Classify this post into 1-3 channels. Use the exact channel names from this list:
+      Classify this post into topic channels AND region channels. Use the exact channel names from this list:
 
       #{format_channels}
 
       **Selection rules:**
-      - Choose 1-3 most relevant channels (prefer fewer, more specific)
+      - Choose 1-3 **topic channels** (issues, races, propositions — prefer fewer, more specific)
+      - Choose 0-2 **region channels** if the post is about a specific geographic area
       - Only use "uncategorized" as a last resort
       - If a specific proposition/election channel applies, use it instead of the general category
 
@@ -480,9 +481,26 @@ class PostPromptBuilder
   end
 
   def format_channels
-    Channel.active.order(:name).map do |ch|
-      "- `#{ch.name}`: #{ch.description || ch.display_name}"
-    end.join("\n")
+    grouped = Channel.active.order(:name).group_by(&:channel_type)
+    parts = []
+
+    # Topic channels first (issues, races, propositions, politicians)
+    topic_types = %w[issue race proposition politician]
+    topic_channels = topic_types.flat_map { |t| grouped[t] || [] }
+    if topic_channels.any?
+      parts << "**Topic channels (pick 1-3):**"
+      topic_channels.each { |ch| parts << "- `#{ch.name}`: #{ch.description || ch.display_name}" }
+    end
+
+    # Region channels
+    region_channels = grouped["region"] || []
+    if region_channels.any?
+      parts << ""
+      parts << "**Region channels (pick 0-2 if geographically specific):**"
+      region_channels.each { |ch| parts << "- `#{ch.name}`: #{ch.description || ch.display_name}" }
+    end
+
+    parts.join("\n")
   end
 
   def format_user_prompt

@@ -282,4 +282,192 @@ namespace :media do
     puts "  Skipped (no attachment): #{skipped}"
     puts "\nJobs will process in background. Check queue with: rake queue:status"
   end
+
+  desc "Pre-generate web-optimized variants (1200px, format-aware compression) for ALL photos"
+  task optimize: :environment do
+    # Setup logging - tee stdout to log file
+    log_path = Rails.root.join("log", "media_optimize.log")
+    file = File.open(log_path, "w")
+    file.sync = true
+
+    original_stdout = $stdout
+    $stdout = Class.new do
+      def initialize(file, original)
+        @file = file
+        @original = original
+      end
+      def write(str)
+        @file.write(str)
+        @original.write(str)
+      end
+      def flush
+        @file.flush
+        @original.flush
+      end
+    end.new(file, original_stdout)
+
+    at_exit { $stdout = original_stdout; file.close }
+
+    # Silence ActiveStorage's noisy S3/AnalyzeJob logging
+    ActiveStorage.logger = Logger.new(nil)
+    Rails.logger.silence do; end  # ensure we have the method
+    original_log_level = Rails.logger.level
+    Rails.logger.level = :warn
+
+    log = ->(msg) {
+      puts "[#{Time.current.strftime('%H:%M:%S')}] #{msg}"
+    }
+
+    format_duration = ->(seconds) {
+      return "0s" if seconds <= 0
+      hours = (seconds / 3600).to_i
+      minutes = ((seconds % 3600) / 60).to_i
+      secs = (seconds % 60).to_i
+      if hours > 0
+        "#{hours}h #{minutes}m #{secs}s"
+      elsif minutes > 0
+        "#{minutes}m #{secs}s"
+      else
+        "#{secs}s"
+      end
+    }
+
+    format_size = ->(bytes) {
+      if bytes >= 1_000_000
+        "%.1fMB" % (bytes / 1_000_000.0)
+      elsif bytes >= 1_000
+        "%.0fKB" % (bytes / 1_000.0)
+      else
+        "#{bytes}B"
+      end
+    }
+
+    # GracefulShutdown via kill file
+    kill_file = Rails.root.join("tmp", ".kill.optimize")
+    global_kill = Rails.root.join("tmp", ".kill")
+    should_stop = -> { File.exist?(kill_file) || File.exist?(global_kill) }
+
+    # All original photos with S3 files
+    photos = ContentMedia.photos.originals.where.not(s3_key: nil)
+    total = photos.count
+
+    log.call "═" * 70
+    log.call "▶ media:optimize — #{total} photos"
+    log.call "  Log: #{log_path}"
+    log.call "  Stop: touch tmp/.kill.optimize"
+    log.call "═" * 70
+
+    processed = 0
+    already_done = 0
+    skipped = 0
+    failed = 0
+    start_time = Time.current
+
+    photos.find_each.with_index do |media, idx|
+      if should_stop.call
+        log.call "  [SHUTDOWN] Kill file detected, stopping gracefully..."
+        log.call "  [SHUTDOWN] Done: #{idx}, Remaining: #{total - idx}"
+        File.delete(kill_file) if File.exist?(kill_file)
+        File.delete(global_kill) if File.exist?(global_kill)
+        break
+      end
+
+      item_start = Time.current
+
+      begin
+        unless media.file.attached?
+          skipped += 1
+          log.call "  [#{idx + 1}/#{total}] ##{media.id} → skip (no file)"
+          next
+        end
+
+        # Format-aware transforms: JPEG quality 80, PNG quality 95
+        content_type = media.file.content_type
+        quality = (content_type == "image/png") ? 95 : 80
+        transforms = { resize_to_limit: [1200, 1200], quality: quality }
+        target_digest = ActiveStorage::Variation.new(transforms).digest
+        original_size = media.file.blob.byte_size
+        fmt = content_type&.split("/")&.last&.upcase || "?"
+
+        if media.file.blob.variant_records.exists?(variation_digest: target_digest)
+          already_done += 1
+          ms = ((Time.current - item_start) * 1000).round
+          log.call "  [#{idx + 1}/#{total}] ##{media.id} #{fmt} #{format_size.call(original_size)} → exists (#{ms}ms)"
+        else
+          media.file.variant(**transforms).processed
+          processed += 1
+          ms = ((Time.current - item_start) * 1000).round
+          log.call "  [#{idx + 1}/#{total}] ##{media.id} #{fmt} #{format_size.call(original_size)} → optimized (#{ms}ms)"
+        end
+      rescue ActiveStorage::InvariableError
+        skipped += 1
+        log.call "  [#{idx + 1}/#{total}] ##{media.id} → skip (invariable)"
+      rescue => e
+        failed += 1
+        ms = ((Time.current - item_start) * 1000).round
+        log.call "  [#{idx + 1}/#{total}] ##{media.id} → ERROR (#{ms}ms): #{e.class}: #{e.message}"
+        log.call "    #{e.backtrace.first(3).join("\n    ")}"
+      end
+
+      # Summary line every 25 items
+      if (idx + 1) % 25 == 0
+        elapsed = Time.current - start_time
+        rate = (idx + 1) / elapsed
+        remaining = (total - idx - 1) / rate
+        pct = ((idx + 1) * 100.0 / total).round(1)
+        log.call "───────────────────────────────────────────────────────────────────────"
+        log.call "  [#{idx + 1}/#{total}] #{pct}% · ETA #{format_duration.call(remaining)} · new: #{processed} exist: #{already_done} skip: #{skipped} fail: #{failed}"
+        log.call "───────────────────────────────────────────────────────────────────────"
+      end
+    end
+
+    elapsed = Time.current - start_time
+    Rails.logger.level = original_log_level
+    log.call "═" * 70
+    log.call "✓ Complete in #{format_duration.call(elapsed)}"
+    log.call "  New variants:  #{processed}"
+    log.call "  Already done:  #{already_done}"
+    log.call "  Skipped:       #{skipped}"
+    log.call "  Failed:        #{failed}"
+    log.call "  Rate:          #{"%.1f" % (total / [elapsed, 1].max)} photos/sec"
+    log.call "═" * 70
+    file.close
+  end
+
+  desc "Enqueue web-optimized variant generation for all photos via Solid Queue"
+  task optimize_async: :environment do
+    photos = ContentMedia.photos.originals.where.not(s3_key: nil)
+    total = photos.count
+
+    puts "═" * 70
+    puts "▶ media:optimize_async — #{total} photos"
+    puts "═" * 70
+
+    enqueued = 0
+    skipped = 0
+
+    photos.find_each do |media|
+      unless media.file.attached?
+        skipped += 1
+        next
+      end
+
+      content_type = media.file.content_type
+      quality = (content_type == "image/png") ? 95 : 80
+      transforms = { resize_to_limit: [1200, 1200], quality: quality }
+      digest = ActiveStorage::Variation.new(transforms).digest
+
+      if media.file.blob.variant_records.exists?(variation_digest: digest)
+        skipped += 1
+      else
+        PreprocessWebVariantJob.perform_later(media.id)
+        enqueued += 1
+      end
+    end
+
+    puts "═" * 70
+    puts "✓ Enqueued: #{enqueued}, Skipped (already done): #{skipped}"
+    puts "  Workers will process in background on :low queue"
+    puts "═" * 70
+  end
 end

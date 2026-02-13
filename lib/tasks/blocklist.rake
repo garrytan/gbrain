@@ -32,11 +32,14 @@ namespace :blocklist do
     service&.teardown_file_logging
   end
 
-  desc "Sync block list from X API using admin's OAuth token"
+  desc "Sync block list from X API using admin's OAuth token (FORCE=1 to re-sync all, DISCOVER=1 to find new only)"
   task sync: :environment do
     service = BlocklistService.new
     service.enable_verbose_logging!
     service.setup_file_logging(Rails.root.join("log", "blocklist_sync.log"))
+
+    force = ENV["FORCE"] == "1"
+    discover = ENV["DISCOVER"] == "1"
 
     conn = SocialConnection.active.x.joins(:user)
       .where(users: { admin: true })
@@ -47,14 +50,36 @@ namespace :blocklist do
       abort "[blocklist:sync] ERROR: No admin X connection for @garrytan found. An admin user must connect X at /auth/x first."
     end
 
-    result = service.sync(connection: conn)
-
-    if result.total_fetched == 0
-      puts "[blocklist:sync] No blocked users returned. Done."
+    mode = if discover
+      "DISCOVER (skip known, find new — pages through ALL)"
+    elsif force
+      "FORCE (re-sync all)"
     else
-      puts "[blocklist:sync] Done! Fetched: #{result.total_fetched}, Created: #{result.created}, Updated: #{result.updated}, Errors: #{result.errors}"
-      puts "[blocklist:sync] DB total: #{BlockedAccount.count} (#{BlockedAccount.blocked_by_garrytan.count} blocked by @garrytan)"
+      "incremental (skip recently synced)"
     end
+
+    puts "═══════════════════════════════════════════════════════════════"
+    puts "▶ blocklist:sync — @#{conn.username}"
+    puts "  Mode: #{mode}"
+    puts "  DB: #{BlockedAccount.count} blocked accounts"
+    puts "  #{service.kill_file_instructions}"
+    puts "═══════════════════════════════════════════════════════════════"
+
+    start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    staleness = force ? nil : 24.hours
+    result = service.sync(connection: conn, staleness: staleness, discover: discover)
+    elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time
+
+    puts "═══════════════════════════════════════════════════════════════"
+    if result.total_fetched == 0
+      puts "✓ No blocked users returned. (%.1fs)" % elapsed
+    else
+      rate = (result.total_fetched / elapsed).round(1)
+      puts "✓ Done in %.1fs (%s users/sec)" % [elapsed, rate]
+      puts "  Fetched: #{result.total_fetched} | New: #{result.created} | Updated: #{result.updated} | Skipped: #{result.sync_skipped} | Errors: #{result.errors}"
+      puts "  DB total: #{BlockedAccount.count} (#{BlockedAccount.blocked_by_garrytan.count} blocked by @garrytan)"
+    end
+    puts "═══════════════════════════════════════════════════════════════"
   ensure
     service&.teardown_file_logging
   end

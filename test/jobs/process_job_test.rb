@@ -323,9 +323,9 @@ class ProcessJobTest < ActiveSupport::TestCase
     assert_equal article, work.first[:record]
   end
 
-  test "collect_all_pending_work finds YouTube videos needing transcript" do
+  test "collect_all_pending_work finds YouTube videos needing crawl" do
     youtube = ContentSource.create!(
-      source_url: "https://youtube.com/watch?v=abc123",
+      source_url: "https://youtube.com/watch?v=dQw4w9WgXcQ",
       source_type: :youtube_video,
       crawl_status: :crawl_pending
     )
@@ -342,7 +342,7 @@ class ProcessJobTest < ActiveSupport::TestCase
     work = job.send(:collect_all_pending_work, @mock_bundle)
 
     assert_equal 1, work.size
-    assert_equal :youtube_transcript, work.first[:type]
+    assert_equal :crawl, work.first[:type]
     assert_equal youtube, work.first[:record]
   end
 

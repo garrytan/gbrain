@@ -27,6 +27,8 @@ class PostFromUrlsService
   end
 
   def create!
+    raise ArgumentError, "Prompt is required" if @prompt.blank?
+
     post = nil
 
     ActiveRecord::Base.transaction do

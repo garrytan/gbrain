@@ -362,12 +362,14 @@ class XApiService
   #
   # With block: yields each page of users as they arrive (streaming).
   # Without block: returns all users as a single array (legacy).
-  def fetch_blocked_users(user_id:, max_results: 1000, &block)
+  def fetch_blocked_users(user_id:, max_results: 1000, on_token_refresh: nil, &block)
     all_blocked = []
     pagination_token = nil
     page = 0
     retries = 0
     max_retries = 10 # Need many retries for large block lists spanning multiple rate limit windows
+    transient_retries = 0
+    max_transient_retries = 3
 
     loop do
       page += 1
@@ -384,6 +386,7 @@ class XApiService
       begin
         response = make_request(uri)
         retries = 0 # Reset on success
+        transient_retries = 0
       rescue RateLimitError => e
         retries += 1
         if retries > max_retries
@@ -404,6 +407,50 @@ class XApiService
         sleep(wait_time)
         page -= 1 # Don't count the retry as a new page
         retry
+      rescue ApiError => e
+        status_code = e.response&.code.to_i
+
+        # 401 Unauthorized — try refreshing the token
+        if status_code == 401 && on_token_refresh
+          log "[XApiService] 401 Unauthorized — attempting token refresh"
+          new_token = on_token_refresh.call
+          if new_token
+            @bearer_token = new_token
+            log "[XApiService]   Token refreshed, retrying"
+            page -= 1
+            retry
+          else
+            log "[XApiService]   Token refresh failed — cannot continue"
+            break
+          end
+        end
+
+        # Transient server errors (5xx) — retry with backoff
+        if status_code >= 500
+          transient_retries += 1
+          if transient_retries <= max_transient_retries
+            wait = transient_retries * 5
+            log "[XApiService] Server error #{status_code}, retrying in #{wait}s (#{transient_retries}/#{max_transient_retries})"
+            sleep(wait)
+            page -= 1
+            retry
+          end
+        end
+
+        log "[XApiService] API error #{status_code}: #{e.message}, fetched #{all_blocked.length} users so far"
+        raise
+      rescue Errno::ECONNRESET, Errno::ETIMEDOUT, Errno::ECONNREFUSED,
+             Net::OpenTimeout, Net::ReadTimeout, OpenSSL::SSL::SSLError => e
+        transient_retries += 1
+        if transient_retries <= max_transient_retries
+          wait = transient_retries * 5
+          log "[XApiService] Network error: #{e.class} — retrying in #{wait}s (#{transient_retries}/#{max_transient_retries})"
+          sleep(wait)
+          page -= 1
+          retry
+        end
+        log "[XApiService] Network error retries exhausted: #{e.class}: #{e.message}"
+        raise
       end
 
       users = response["data"] || []

@@ -30,12 +30,17 @@ class ParallelContentProcessorTest < ActiveSupport::TestCase
 
     work = @processor.collect_all_pending_work(@bundle)
 
-    # Should find: article (crawl), youtube (transcript), video (transcribe), image (ocr)
+    # Should find: article+youtube (crawl), tweet_media, video (transcribe), image (ocr)
     types = work.map { |w| w[:type] }
-    assert_includes types, :crawl, "Should find article needing crawl"
-    assert_includes types, :youtube_transcript, "Should find YouTube needing transcript"
+    assert_includes types, :crawl, "Should find article/YouTube needing crawl"
+    assert_includes types, :tweet_media, "Should find tweet media needing processing"
     assert_includes types, :video_transcribe, "Should find video needing transcription"
     assert_includes types, :image_ocr, "Should find image needing OCR"
+
+    # YouTube now goes through :crawl (decision 1A), not :youtube_transcript
+    crawl_records = work.select { |w| w[:type] == :crawl }.map { |w| w[:record] }
+    assert_includes crawl_records, @article_source, "Crawl should include article"
+    assert_includes crawl_records, @youtube_source, "Crawl should include YouTube"
   end
 
   test "collect_all_pending_work excludes completed items" do
@@ -44,8 +49,10 @@ class ParallelContentProcessorTest < ActiveSupport::TestCase
 
     work = @processor.collect_all_pending_work(@bundle)
 
-    crawl_items = work.select { |w| w[:type] == :crawl }
-    assert_empty crawl_items, "Should not find already-crawled article"
+    crawl_records = work.select { |w| w[:type] == :crawl }.map { |w| w[:record] }
+    refute_includes crawl_records, @article_source, "Should not find already-crawled article"
+    # YouTube should still be found (it's pending)
+    assert_includes crawl_records, @youtube_source, "Should still find pending YouTube"
   end
 
   test "collect_all_pending_work excludes items at max error count" do
@@ -54,8 +61,10 @@ class ParallelContentProcessorTest < ActiveSupport::TestCase
 
     work = @processor.collect_all_pending_work(@bundle)
 
-    crawl_items = work.select { |w| w[:type] == :crawl }
-    assert_empty crawl_items, "Should not find article at max error count"
+    crawl_records = work.select { |w| w[:type] == :crawl }.map { |w| w[:record] }
+    refute_includes crawl_records, @article_source, "Should not find article at max error count"
+    # YouTube should still be found (error_count is 0)
+    assert_includes crawl_records, @youtube_source, "Should still find YouTube with low error count"
   end
 
   test "collect_all_pending_work excludes images without file attached" do
@@ -521,6 +530,7 @@ class ParallelContentProcessorTest < ActiveSupport::TestCase
 
   test "service_for_type returns correct service names" do
     assert_equal "firecrawl", @processor.service_for_type(:crawl)
+    assert_equal "content_media_processor", @processor.service_for_type(:tweet_media)
     assert_equal "supadata", @processor.service_for_type(:youtube_transcript)
     assert_equal "whisper", @processor.service_for_type(:video_transcribe)
     assert_equal "claude_vision", @processor.service_for_type(:image_ocr)
@@ -532,10 +542,203 @@ class ParallelContentProcessorTest < ActiveSupport::TestCase
     desc = @processor.work_item_description(url_work)
     assert_includes desc, @article_source.source_url.truncate(150)
 
+    # Tweet media work
+    tweet_media_work = { type: :tweet_media, record: @tweet_media_source }
+    desc = @processor.work_item_description(tweet_media_work)
+    assert_includes desc, "tweet media for"
+
     # Media-based work
     media_work = { type: :video_transcribe, record: @video_media }
     desc = @processor.work_item_description(media_work)
     assert_includes desc, "ContentMedia ##{@video_media.id}"
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # TWEET MEDIA SAFELY TESTS (decision 11A)
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "tweet_media_safely processes media and clears flag" do
+    # Create an XPost with raw_api_response containing _media_includes
+    x_post = XPost.create!(
+      tweet_id: @tweet_media_source.metadata["tweet_id"],
+      x_account: x_accounts(:garrytan),
+      author_username: "testuser",
+      text: "Check out these photos",
+      raw_api_response: {
+        "id" => @tweet_media_source.metadata["tweet_id"],
+        "text" => "Check out these photos",
+        "attachments" => { "media_keys" => ["media_1"] },
+        "_media_includes" => [
+          { "media_key" => "media_1", "type" => "photo", "url" => "https://pbs.twimg.com/media/test.jpg" }
+        ]
+      },
+      tweeted_at: Time.current
+    )
+
+    # Stub ContentMediaProcessor to succeed
+    ContentMediaProcessor.stubs(:process).returns(true)
+
+    assert @tweet_media_source.metadata["tweet_media_pending"].present?, "Precondition: flag should be set"
+
+    @processor.tweet_media_safely(@tweet_media_source)
+
+    @tweet_media_source.reload
+    assert_nil @tweet_media_source.metadata["tweet_media_pending"], "Flag should be cleared after processing"
+  end
+
+  test "tweet_media_safely skips when XPost not found" do
+    # No XPost exists for this tweet_id — flag should be cleared, no crash
+    assert_nothing_raised do
+      @processor.tweet_media_safely(@tweet_media_source)
+    end
+
+    @tweet_media_source.reload
+    assert_nil @tweet_media_source.metadata["tweet_media_pending"], "Flag should be cleared even when XPost not found"
+  end
+
+  test "tweet_media_safely skips when no _media_includes" do
+    # Create XPost without _media_includes
+    XPost.create!(
+      tweet_id: @tweet_media_source.metadata["tweet_id"],
+      x_account: x_accounts(:garrytan),
+      author_username: "testuser",
+      text: "No media here",
+      raw_api_response: { "id" => @tweet_media_source.metadata["tweet_id"], "text" => "No media here" },
+      tweeted_at: Time.current
+    )
+
+    @processor.tweet_media_safely(@tweet_media_source)
+
+    @tweet_media_source.reload
+    assert_nil @tweet_media_source.metadata["tweet_media_pending"], "Flag should be cleared when no media includes"
+  end
+
+  test "tweet_media_safely re-raises on ContentMediaProcessor error" do
+    x_post = XPost.create!(
+      tweet_id: @tweet_media_source.metadata["tweet_id"],
+      x_account: x_accounts(:garrytan),
+      author_username: "testuser",
+      text: "Check out these photos",
+      raw_api_response: {
+        "id" => @tweet_media_source.metadata["tweet_id"],
+        "_media_includes" => [{ "media_key" => "m1", "type" => "photo", "url" => "https://example.com/img.jpg" }]
+      },
+      tweeted_at: Time.current
+    )
+
+    ContentMediaProcessor.stubs(:process).raises(StandardError, "Processing failed")
+
+    error = assert_raises(StandardError) do
+      @processor.tweet_media_safely(@tweet_media_source)
+    end
+    assert_equal "Processing failed", error.message
+
+    @tweet_media_source.reload
+    assert_operator @tweet_media_source.error_count, :>, 0, "Error count should be incremented"
+  end
+
+  test "tweet_media_safely is idempotent when media already exists" do
+    x_post = XPost.create!(
+      tweet_id: @tweet_media_source.metadata["tweet_id"],
+      x_account: x_accounts(:garrytan),
+      author_username: "testuser",
+      text: "Check out these photos",
+      raw_api_response: {
+        "id" => @tweet_media_source.metadata["tweet_id"],
+        "_media_includes" => [{ "media_key" => "m1", "type" => "photo", "url" => "https://example.com/img.jpg" }]
+      },
+      tweeted_at: Time.current
+    )
+
+    # Pre-create media (simulates already processed)
+    @tweet_media_source.content_media.create!(
+      media_type: :photo,
+      original_url: "https://example.com/img.jpg",
+      processing_status: :complete
+    )
+
+    # ContentMediaProcessor should NOT be called
+    ContentMediaProcessor.expects(:process).never
+
+    @processor.tweet_media_safely(@tweet_media_source)
+
+    @tweet_media_source.reload
+    assert_nil @tweet_media_source.metadata["tweet_media_pending"], "Flag should be cleared"
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # CRAWL SAFELY POST-PROCESSING TESTS (decision 12A)
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "crawl_safely runs post-processing for articles" do
+    # Stub successful crawl
+    UrlContentFetcher.stubs(:fetch).with do |url, **opts|
+      opts[:source].update!(crawl_status: "crawl_complete", raw_content: "Article content", title: "Test Article")
+      true
+    end
+
+    # Expect post-processing services to be called
+    ContentIngestionService.any_instance.expects(:ingest).once
+    ContentMediaProcessor.expects(:process).once
+    AffinityScoreAgent.any_instance.expects(:score!).once
+
+    @processor.crawl_safely(@article_source)
+
+    @article_source.reload
+    assert_equal "crawl_complete", @article_source.crawl_status
+  end
+
+  test "crawl_safely skips post-processing for non-articles" do
+    # Use YouTube source (not an article)
+    UrlContentFetcher.stubs(:fetch).with do |url, **opts|
+      opts[:source].update!(crawl_status: "crawl_complete", raw_content: "Transcript")
+      true
+    end
+
+    # Post-processing services should NOT be called
+    ContentIngestionService.any_instance.expects(:ingest).never
+    ContentMediaProcessor.expects(:process).never
+    AffinityScoreAgent.any_instance.expects(:score!).never
+
+    @processor.crawl_safely(@youtube_source)
+
+    @youtube_source.reload
+    assert_equal "crawl_complete", @youtube_source.crawl_status
+  end
+
+  test "crawl_safely fetch error stops before post-processing" do
+    # Stub crawl to raise
+    UrlContentFetcher.stubs(:fetch).raises(StandardError, "Fetch failed")
+
+    # Post-processing should never be reached
+    ContentIngestionService.any_instance.expects(:ingest).never
+    ContentMediaProcessor.expects(:process).never
+    AffinityScoreAgent.any_instance.expects(:score!).never
+
+    assert_raises(StandardError) do
+      @processor.crawl_safely(@article_source)
+    end
+  end
+
+  test "crawl_safely post-process error preserves crawl_complete status" do
+    # Stub successful crawl
+    UrlContentFetcher.stubs(:fetch).with do |url, **opts|
+      opts[:source].update!(crawl_status: "crawl_complete", raw_content: "Article content")
+      true
+    end
+
+    # Stub post-processing to fail
+    ContentIngestionService.any_instance.stubs(:ingest).raises(StandardError, "Ingest failed")
+
+    # Should NOT raise (post-process errors are caught, decision 5A)
+    assert_nothing_raised do
+      @processor.crawl_safely(@article_source)
+    end
+
+    @article_source.reload
+    # crawl_status should still be crawl_complete (not reset to crawl_error)
+    assert_equal "crawl_complete", @article_source.crawl_status, "Crawl status should be preserved"
+    assert_includes @article_source.last_error.to_s, "post_process", "Should record post-process error"
   end
 
   private

@@ -22,6 +22,7 @@ class User < ApplicationRecord
   has_many :matched_organizations, through: :organization_matches, source: :organization
   has_many :channel_preferences, class_name: "UserChannelPreference", dependent: :destroy
   has_many :article_views, dependent: :destroy
+  has_many :email_events, dependent: :destroy
 
   generates_token_for :magic_link, expires_in: 15.minutes
 
@@ -55,6 +56,10 @@ class User < ApplicationRecord
 
   def admin?
     admin
+  end
+
+  def email_bounced?
+    EmailEvent.bounced?(email_address)
   end
 
   def member?

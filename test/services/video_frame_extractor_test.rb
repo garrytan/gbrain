@@ -68,7 +68,7 @@ class VideoFrameExtractorTest < ActiveSupport::TestCase
 
     VideoFrameExtractor.extract(@video, 5.0)
 
-    tmp_files = Dir.glob(Rails.root.join("tmp", "video_#{@video.id}_*"))
+    tmp_files = Dir.glob(Rails.root.join("tmp", "video_#{@video.id}_#{@test_hex}*"))
     assert_empty tmp_files, "Temp files should be cleaned up"
   end
 
@@ -81,7 +81,7 @@ class VideoFrameExtractorTest < ActiveSupport::TestCase
       VideoFrameExtractor.extract(@video, 5.0)
     end
 
-    tmp_files = Dir.glob(Rails.root.join("tmp", "video_#{@video.id}_*"))
+    tmp_files = Dir.glob(Rails.root.join("tmp", "video_#{@video.id}_#{@test_hex}*"))
     assert_empty tmp_files, "Temp files should be cleaned up on failure"
   end
 
