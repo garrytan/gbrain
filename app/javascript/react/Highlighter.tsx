@@ -39,9 +39,13 @@ interface HighlightOption {
 interface HighlighterProps {
   postId?: number;
   postContext?: string;
-  onSave?: (media: { id: number; url: string }) => void;
+  onSave?: (result: { highlightSetId: number; contentMediaId: number; url: string }) => void;
+  onCancel?: () => void;
   highlightSetId?: number;
+  contentMediaId?: number;
+  mode?: 'standalone' | 'modal';
   csrfToken: string;
+  saveRef?: React.MutableRefObject<(() => void) | null>;
 }
 
 // ─────────────────────────────────────────────────
@@ -179,7 +183,8 @@ export function findNearestCharBoundary(
 // Component
 // ─────────────────────────────────────────────────
 
-function Highlighter({ postContext: initialPostContext, highlightSetId: initialSetId, csrfToken }: HighlighterProps) {
+function Highlighter({ postContext: initialPostContext, highlightSetId: initialSetId, contentMediaId: initialContentMediaId, mode = 'standalone', onSave, onCancel, csrfToken, saveRef }: HighlighterProps) {
+  const isModal = mode === 'modal';
   // Image state
   const [imagePreview, setImagePreview] = useState<string | null>(null);
   const [imageUrl, setImageUrl] = useState<string | null>(null);
@@ -248,6 +253,46 @@ function Highlighter({ postContext: initialPostContext, highlightSetId: initialS
       })
       .catch(e => setError(`Failed to load highlight set: ${e.message}`));
   }, []);
+
+  // ─────────────────────────────────────────────────
+  // Modal mode: auto-OCR existing ContentMedia
+  // ─────────────────────────────────────────────────
+  useEffect(() => {
+    if (!isModal || !initialContentMediaId || highlightSetId) return;
+    setOcrLoading(true);
+
+    const doOcr = async () => {
+      try {
+        const res = await fetch('/admin/highlighter/ocr', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-CSRF-Token': csrfToken,
+          },
+          body: JSON.stringify({ content_media_id: initialContentMediaId }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'OCR failed');
+
+        setHighlightSetId(data.highlight_set_id);
+        setContentMediaId(data.content_media_id);
+        setImageUrl(data.image_url);
+        setWords(data.words || []);
+        setLanes(data.lanes || []);
+        if ((data.words || []).length === 0) {
+          setNoTextDetected(true);
+          setOcrLoading(false);
+        } else {
+          setOcrLoading(false);
+          autoAnalyze(data.highlight_set_id, data.words || [], data.lanes || []);
+        }
+      } catch (e: any) {
+        setError(e.message);
+        setOcrLoading(false);
+      }
+    };
+    doOcr();
+  }, [isModal, initialContentMediaId]);
 
   // ─────────────────────────────────────────────────
   // File upload → OCR
@@ -450,13 +495,23 @@ function Highlighter({ postContext: initialPostContext, highlightSetId: initialS
         throw new Error(msg);
       }
       const data = await res.json();
-      setSaveMessage(`Exported! Media ID: ${data.id}`);
+      if (isModal && onSave) {
+        onSave({ highlightSetId: data.highlight_set_id, contentMediaId: data.content_media_id, url: data.public_url });
+      } else {
+        setSaveMessage(`Exported! Media ID: ${data.content_media_id || data.id}`);
+      }
     } catch (e: any) {
       setError(e.message);
     } finally {
       setExporting(false);
     }
-  }, [highlightSetId, highlights, activeOptionIndices, csrfToken]);
+  }, [highlightSetId, highlights, activeOptionIndices, csrfToken, isModal, onSave]);
+
+  // Expose handleExport to parent via saveRef (for modal Save button)
+  useEffect(() => {
+    if (saveRef) saveRef.current = handleExport;
+    return () => { if (saveRef) saveRef.current = null; };
+  }, [saveRef, handleExport]);
 
   // ─────────────────────────────────────────────────
   // Canvas interaction: mouse handlers
@@ -729,8 +784,8 @@ function Highlighter({ postContext: initialPostContext, highlightSetId: initialS
         </div>
       )}
 
-      {/* Drop zone (when no image) */}
-      {!hasImage && (
+      {/* Drop zone (when no image, standalone mode only) */}
+      {!isModal && !hasImage && (
         <div
           onDrop={handleDrop}
           onDragOver={(e) => e.preventDefault()}
@@ -780,7 +835,7 @@ function Highlighter({ postContext: initialPostContext, highlightSetId: initialS
             </div>
 
             {/* Action buttons below image */}
-            {highlights.length > 0 && (
+            {highlights.length > 0 && !isModal && (
               <div className="flex gap-3 mt-3">
                 <button
                   onClick={handleSave}
@@ -806,6 +861,15 @@ function Highlighter({ postContext: initialPostContext, highlightSetId: initialS
                   {exporting ? 'Exporting...' : 'Export as Image'}
                 </button>
                 <span className="text-sm self-center" style={{ color: '#9ca3af' }}>
+                  {highlights.length} region{highlights.length !== 1 ? 's' : ''} selected
+                  {selectedRegionIndex !== null && ' (press Delete to remove)'}
+                </span>
+              </div>
+            )}
+            {/* Modal mode: region count indicator */}
+            {isModal && highlights.length > 0 && (
+              <div className="mt-2">
+                <span className="text-sm" style={{ color: '#9ca3af' }}>
                   {highlights.length} region{highlights.length !== 1 ? 's' : ''} selected
                   {selectedRegionIndex !== null && ' (press Delete to remove)'}
                 </span>
@@ -903,30 +967,32 @@ function Highlighter({ postContext: initialPostContext, highlightSetId: initialS
               </div>
             )}
 
-            {/* Upload different image */}
-            <button
-              onClick={() => {
-                setImagePreview(null);
-                setImageUrl(null);
-                setImageDimensions(null);
-                setWords([]);
-                setLanes([]);
-                setHighlights([]);
-                setHighlightOptions([]);
-                setActiveOptionIndices(new Set());
-                setHighlightSetId(null);
-                setContentMediaId(null);
-                setHasAnalyzed(false);
-                setNoTextDetected(false);
-                setIntent('');
-                setInstructions('');
-                setSaveMessage(null);
-              }}
-              className="text-sm underline"
-              style={{ color: '#6b7280' }}
-            >
-              Upload a different image
-            </button>
+            {/* Upload different image (standalone only) */}
+            {!isModal && (
+              <button
+                onClick={() => {
+                  setImagePreview(null);
+                  setImageUrl(null);
+                  setImageDimensions(null);
+                  setWords([]);
+                  setLanes([]);
+                  setHighlights([]);
+                  setHighlightOptions([]);
+                  setActiveOptionIndices(new Set());
+                  setHighlightSetId(null);
+                  setContentMediaId(null);
+                  setHasAnalyzed(false);
+                  setNoTextDetected(false);
+                  setIntent('');
+                  setInstructions('');
+                  setSaveMessage(null);
+                }}
+                className="text-sm underline"
+                style={{ color: '#6b7280' }}
+              >
+                Upload a different image
+              </button>
+            )}
           </div>
         </div>
       )}
