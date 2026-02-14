@@ -5,7 +5,7 @@ class DigestMailer < ApplicationMailer
 
   def digest(digest_email)
     @digest_email = digest_email
-    @body = digest_email.body
+    @body = inject_magic_links(digest_email.body, digest_email.user)
 
     mail(
       to: digest_email.user.email_address,
@@ -16,5 +16,18 @@ class DigestMailer < ApplicationMailer
       format.html
       format.text
     end
+  end
+
+  private
+
+  def inject_magic_links(body, user)
+    return body if body.blank?
+
+    token = user.generate_token_for(:digest_auth)
+    base_url = magic_link_token_url(token: token)
+
+    body
+      .gsub(%r{https?://garryslist\.org/account\b}, "#{base_url}?redirect_to=%2Faccount")
+      .gsub(%r{https?://garryslist\.org/apply\b}, "#{base_url}?redirect_to=%2Fapply")
   end
 end

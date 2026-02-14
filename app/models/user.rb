@@ -27,6 +27,7 @@ class User < ApplicationRecord
   has_many :digest_replies, dependent: :destroy
 
   generates_token_for :magic_link, expires_in: 15.minutes
+  generates_token_for :digest_auth, expires_in: 7.days
 
   normalizes :email_address, with: ->(e) { e.strip.downcase }
 

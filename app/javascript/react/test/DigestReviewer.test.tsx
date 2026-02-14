@@ -107,6 +107,7 @@ describe('DigestReviewer', () => {
   beforeEach(() => {
     fetchMock = createFetchMock();
     vi.stubGlobal('fetch', fetchMock);
+    window.location.hash = '';
   });
 
   afterEach(() => {
@@ -321,5 +322,42 @@ describe('DigestReviewer', () => {
       const stats = screen.getAllByText(/to review/);
       expect(stats.length).toBeGreaterThan(0);
     });
+  });
+
+  it('updates hash on email selection', async () => {
+    render(<DigestReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByText('Jane Smith')).toBeInTheDocument();
+    });
+
+    // First email should be auto-selected, hash should update
+    await waitFor(() => {
+      expect(window.location.hash).toBe('#email-1');
+    });
+
+    // Click second email
+    fireEvent.click(screen.getByText('Mike Chen'));
+    await waitFor(() => {
+      expect(window.location.hash).toBe('#email-2');
+    });
+  });
+
+  it('reads hash on mount to auto-select email', async () => {
+    window.location.hash = '#email-2';
+
+    render(<DigestReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByText('Mike Chen')).toBeInTheDocument();
+    });
+
+    // The detail should be loaded for email ID 2
+    await waitFor(() => {
+      // Verify the fetch was called with the correct email ID
+      const detailCalls = fetchMock.mock.calls.filter((c: string[]) => c[0]?.includes('/2.json'));
+      expect(detailCalls.length).toBeGreaterThan(0);
+    });
+
+    // Clean up
+    window.location.hash = '';
   });
 });

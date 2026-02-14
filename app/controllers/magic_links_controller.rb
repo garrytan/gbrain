@@ -32,13 +32,15 @@ class MagicLinksController < ApplicationController
   end
 
   # GET /auth/magic_link/:token — consume the token and create session
+  # Tries :magic_link first (15min), falls back to :digest_auth (7 days)
   def show
-    user = User.find_by_token_for(:magic_link, params[:token])
+    user = User.find_by_token_for(:magic_link, params[:token]) ||
+           User.find_by_token_for(:digest_auth, params[:token])
 
     if user
       user.update!(email_verified_at: Time.current) if user.email_verified_at.blank?
       start_new_session_for(user)
-      redirect_to after_authentication_url
+      redirect_to resolve_redirect_url
     else
       redirect_to new_session_path, alert: "This link has expired or is invalid. Please try again."
     end
@@ -73,5 +75,19 @@ class MagicLinksController < ApplicationController
 
       render json: { method: "magic_link", created: created }
     end
+  end
+
+  private
+
+  ALLOWED_REDIRECT_PREFIXES = %w[/apply /account /membership /chat /].freeze
+
+  def resolve_redirect_url
+    path = params[:redirect_to]
+    path.present? && safe_redirect?(path) ? path : after_authentication_url
+  end
+
+  def safe_redirect?(path)
+    path.start_with?("/") && !path.start_with?("//") &&
+      ALLOWED_REDIRECT_PREFIXES.any? { |prefix| path == prefix || path.start_with?("#{prefix}?") || path.start_with?("#{prefix}/") }
   end
 end

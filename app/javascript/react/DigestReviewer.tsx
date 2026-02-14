@@ -131,7 +131,7 @@ function digestBodyToPreviewHtml(body: string, media: EmbeddableMedia[]): string
     const id = parseInt(idStr, 10);
     const m = media.find(x => x.id === id);
     if (m) {
-      return `<img src="${escapeHtml(m.url)}" width="350" style="max-width: 100%; height: auto; display: block; margin: 8px 0;">`;
+      return `<img src="${escapeHtml(m.url)}" width="350" style="max-width: 100%; height: auto; display: block; margin: 4px 0 2px 0;">`;
     }
     return '';
   });
@@ -149,7 +149,7 @@ function digestBodyToPreviewHtml(body: string, media: EmbeddableMedia[]): string
 
   // 6. Strip blank lines around <img> tags
   html = html.replace(/\n+(<img )/g, '\n$1');
-  html = html.replace(/(margin: 8px 0;"&gt;)\n+/g, '$1\n');
+  html = html.replace(/(margin: 4px 0 2px 0;"&gt;)\n+/g, '$1\n');
 
   // 7-8. Convert newlines to <br> tags
   html = html.replace(/\n\n/g, '<br><br>');
@@ -456,11 +456,30 @@ function DigestReviewer({
   const bodyRef = useRef<HTMLTextAreaElement>(null);
   const bodyFocusedRef = useRef(false);
 
+  // Update URL hash when selection changes
+  useEffect(() => {
+    if (selectedId) {
+      window.location.hash = `email-${selectedId}`;
+    }
+  }, [selectedId]);
+
+  // Read hash on mount to auto-select, and listen for hashchange
+  useEffect(() => {
+    const readHash = () => {
+      const match = window.location.hash.match(/^#email-(\d+)$/);
+      if (match) setSelectedId(Number(match[1]));
+    };
+    readHash();
+    window.addEventListener('hashchange', readHash);
+    return () => window.removeEventListener('hashchange', readHash);
+  }, []);
+
   // Load email list (refetch when run status changes, e.g. generation completes)
   useEffect(() => {
     apiFetch(emailsUrl, csrfToken).then(r => r.json()).then(data => {
       setEmails(data);
       if (data.length > 0) {
+        // Only auto-select first email if no hash-based selection
         setSelectedId(prev => prev ?? data[0].id);
       }
     });

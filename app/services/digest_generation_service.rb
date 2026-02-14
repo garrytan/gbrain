@@ -102,7 +102,12 @@ class DigestGenerationService
     scope = User.where(email_frequency: frequency)
       .where.not(email_address: [nil, ""])
 
-    if audience == "active"
+    if audience == "sample"
+      # Sample: all statuses except rejected, random 20 for testing
+      scope = scope.left_joins(:membership).where.not(memberships: { status: "rejected" }).or(
+        scope.left_joins(:membership).where(memberships: { id: nil })
+      )
+    elsif audience == "active"
       scope = scope.joins(:membership).where.not(memberships: { status: "rejected" })
     else
       # "all" audience - include users without membership
@@ -117,14 +122,22 @@ class DigestGenerationService
 
     scope = scope.where.not(email_address: bounced_emails) if bounced_emails.any?
 
-    scope.distinct
+    users = scope.distinct
+    if audience == "sample"
+      ids = users.pluck(:id).shuffle.first(20)
+      User.where(id: ids)
+    else
+      users
+    end
   end
 
   def post_url(post)
+    url_opts = Rails.application.config.action_mailer.default_url_options || {}
     Rails.application.routes.url_helpers.post_url(
       post,
-      host: Rails.application.config.action_mailer.default_url_options&.dig(:host) || "garryslist.org",
-      protocol: "https"
+      host: url_opts[:host] || "garryslist.org",
+      port: url_opts[:port],
+      protocol: url_opts[:protocol] || "https"
     )
   rescue => e
     "https://garryslist.org/posts/#{post.slug || post.id}"

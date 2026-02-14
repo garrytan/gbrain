@@ -7,10 +7,11 @@ module DigestMailerHelper
   # 2. Resolve {{media:ID}} → <img src="email_url" width="350">
   # 3. Strip [text](url) → just "text" (bare URL on next line is the link)
   # 4. Convert bare URLs (lines that are just a URL) → <a> tags (same font size)
-  # 5. Convert **text** → <b>text</b>
-  # 6. Strip blank lines around <img> tags
-  # 7. Convert \n\n → <br><br> (paragraph breaks)
-  # 8. Convert \n → <br> (line breaks)
+  # 5. Convert inline URLs (URLs embedded in text) → <a> tags
+  # 6. Convert **text** → <b>text</b>
+  # 7. Strip blank lines around <img> tags
+  # 8. Convert \n\n → <br><br> (paragraph breaks)
+  # 9. Convert \n → <br> (line breaks)
   def digest_body_to_html(body)
     return "" if body.blank?
 
@@ -31,14 +32,17 @@ module DigestMailerHelper
     # 4. Convert bare URLs (entire line is just a URL) → clickable <a> tags
     html = convert_bare_urls(html)
 
-    # 5. Convert **text** → <b>text</b>
+    # 5. Convert inline URLs (URLs embedded in text) → clickable <a> tags
+    html = convert_inline_urls(html)
+
+    # 6. Convert **text** → <b>text</b>
     html = convert_bold(html)
 
-    # 6. Strip blank lines around <img> tags (image margins handle spacing)
+    # 7. Strip blank lines around <img> tags (image margins handle spacing)
     html = html.gsub(/\n+(<img )/, "\n\\1")
-    html = html.gsub(/(margin: 8px 0;">)\n+/, "\\1\n")
+    html = html.gsub(/(margin: 4px 0 2px 0;">)\n+/, "\\1\n")
 
-    # 7-8. Convert newlines to <br> tags
+    # 8-9. Convert newlines to <br> tags
     # Double newlines first (paragraph breaks), then single
     html = html.gsub("\n\n", "<br><br>")
     html = html.gsub("\n", "<br>")
@@ -66,7 +70,7 @@ module DigestMailerHelper
       media = ContentMedia.find_by(id: media_id)
       if media
         url = media.email_url
-        %(<img src="#{ERB::Util.html_escape(url)}" width="350" style="max-width: 100%; height: auto; display: block; margin: 8px 0;">)
+        %(<img src="#{ERB::Util.html_escape(url)}" width="350" style="max-width: 100%; height: auto; display: block; margin: 4px 0 2px 0;">)
       else
         "" # silently drop missing media
       end
@@ -82,6 +86,17 @@ module DigestMailerHelper
   def convert_bare_urls(html)
     html.gsub(/^(https?:\/\/\S+)$/m) do
       url = $1
+      tracked_url = append_utm_params(url)
+      %(<a href="#{ERB::Util.html_escape(tracked_url)}" style="color: #1a73e8;">#{ERB::Util.html_escape(url)}</a>)
+    end
+  end
+
+  def convert_inline_urls(html)
+    # Match URLs that are NOT already inside an <a> tag (i.e., not preceded by href=")
+    html.gsub(/(?<!href=")(https?:\/\/[^\s<]+)/) do
+      url = $1
+      # Skip if this URL is already the display text of an <a> tag (e.g., >https://...)
+      next url if html.include?(%(>#{url}</a>))
       tracked_url = append_utm_params(url)
       %(<a href="#{ERB::Util.html_escape(tracked_url)}" style="color: #1a73e8;">#{ERB::Util.html_escape(url)}</a>)
     end
