@@ -4,6 +4,18 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.20.1.0] - 2026-02-13
+
+### Fixed
+- **Social auth cross-user conflict** - When two users connect the same X/LinkedIn account, the previous holder's connection is now soft-disconnected instead of silently failing with a unique index violation
+- **Video max-height constraint** - Added CSS safety net (`max-height: 70vh`) for videos and iframes in prose content, catching any rendering path that bypasses InlineMediaRenderer
+
+### Changed
+- **Better error display for failed posts** - Admin UI now shows full error class, message, and collapsible backtrace on the AI Logs tab; per-outcome errors on the Content Debug tab; and error summary on the generating_failed list page
+
+### Removed
+- **TweetIngestionJob dead code** - Deleted deprecated TweetIngestionJob and its tests; removed references from queue.rake and updated CLAUDE-EVOLUTION.md pipeline diagram
+
 ## [0.20.0.1] - 2026-02-13
 
 ### Added

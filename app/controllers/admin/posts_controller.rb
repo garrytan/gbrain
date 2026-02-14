@@ -24,6 +24,14 @@ class Admin::PostsController < Admin::BaseController
 
   def generating_failed
     @posts = Post.generating_or_failed.newest_first.includes(:author, :content_bundle, :channels)
+
+    # Preload the latest failed ProcessingRun error for each post
+    @post_errors = ProcessingRun.where(post_id: @posts.select(:id))
+      .where(status: "failed")
+      .order(created_at: :desc)
+      .select(:id, :post_id, :error_class, :error_message, :created_at)
+      .group_by(&:post_id)
+      .transform_values(&:first)
   end
 
   def published
@@ -118,8 +126,8 @@ class Admin::PostsController < Admin::BaseController
 
   def edit
     # @post already set by set_post before_action
-    # Eager load processing runs for the Content Debug tab
-    @processing_runs = @post.processing_runs.order(created_at: :desc)
+    # Eager load processing runs with outcomes for the Content Debug tab
+    @processing_runs = @post.processing_runs.includes(:outcomes).order(created_at: :desc)
   end
 
   def update
