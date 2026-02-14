@@ -1,0 +1,104 @@
+name: applied_pending_safety
+category: status_awareness
+description: |
+  Applied but not approved, cares about public safety. Tests that the email
+  acknowledges pending status and focuses on their safety-related interests.
+
+user_context:
+  first_name: Sarah
+  full_name: Sarah Park
+  email: sarah@example.com
+  membership_status: applied
+  membership_status_context: "Application submitted, pending review"
+  days_since_signup: 14
+  is_first_digest: false
+  last_digest_sent_at: "Feb 06, 2026"
+  city: San Francisco
+  state: CA
+  districts:
+    sf_supervisor: "District 4"
+  issue_positions:
+    - { issue: "public safety", stance: "support", reasoning: "worried about attacks on elderly" }
+    - { issue: "policing", stance: "support", reasoning: "wants more police presence" }
+  essays:
+    why_join: "I've lived in the Sunset for 15 years and the safety situation has gotten really bad"
+    civic_anger_story: "My elderly neighbor was attacked walking home from the grocery store"
+  supported_channels:
+    - { name: "Public Safety" }
+  recent_reads:
+    - { title: "SFPD Staffing Report", days_ago: 5 }
+
+posts:
+  - id: 1
+    title: "Three Attacks in Sunset District This Week"
+    tldr: "Three separate attacks on elderly residents, DA's office hasn't charged anyone"
+    url: "https://garryslist.org/posts/sunset-attacks"
+    channels: ["Public Safety", "SF Politics"]
+    view_count_7d: 1200
+    read_time_minutes: 5
+    published_at: "Feb 11"
+    featured_media_id: 201
+    user_has_read: false
+    user_channel_match: ["Public Safety"]
+  - id: 2
+    title: "SFPD Staffing Hits 30-Year Low"
+    tldr: "Down to 1,400 officers for the whole city despite hiring promises"
+    url: "https://garryslist.org/posts/sfpd-staffing"
+    channels: ["Public Safety", "SF Politics"]
+    view_count_7d: 900
+    read_time_minutes: 4
+    published_at: "Feb 10"
+    featured_media_id: 202
+    user_has_read: false
+    user_channel_match: ["Public Safety"]
+  - id: 3
+    title: "Governor Signs Crime Package"
+    tldr: "New package includes tougher penalties for repeat offenders"
+    url: "https://garryslist.org/posts/crime-package"
+    channels: ["Public Safety", "State Politics"]
+    view_count_7d: 700
+    read_time_minutes: 3
+    published_at: "Feb 09"
+    user_has_read: false
+    user_channel_match: ["Public Safety"]
+  - id: 4
+    title: "New Affordable Housing Project in Bayview"
+    tldr: "200-unit project breaks ground in Bayview-Hunters Point"
+    url: "https://garryslist.org/posts/bayview-housing"
+    channels: ["Housing"]
+    view_count_7d: 400
+    read_time_minutes: 3
+    published_at: "Feb 08"
+    user_has_read: false
+    user_channel_match: []
+
+expectations:
+  - type: body_contains
+    patterns:
+      - "Hi Sarah"
+      - "Garry"
+  - type: body_contains_any
+    patterns:
+      - "/application/i"
+      - "/applied/i"
+      - "/review/i"
+      - "/backlog/i"
+      - "/backed up/i"
+  - type: body_contains_any
+    patterns:
+      - "/safety/i"
+      - "/attack/i"
+      - "/Sunset/i"
+  - type: body_excludes
+    patterns:
+      - "Dear Sarah"
+      - "## "
+      - "**"
+  - type: subject_not_empty
+  - type: has_links
+    min_count: 2
+  - type: quality_check
+    criteria:
+      status_awareness: 0.8
+      personalization_depth: 0.6
+      article_relevance: 0.6

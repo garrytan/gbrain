@@ -1,0 +1,85 @@
+name: expired_member
+category: status_awareness
+description: |
+  Was active, membership lapsed. Tests "been a while" tone and
+  re-engagement approach.
+
+user_context:
+  first_name: Tom
+  full_name: Tom Williams
+  email: tom@example.com
+  membership_status: expired
+  membership_status_context: "Membership expired Dec 2025"
+  days_since_signup: 400
+  is_first_digest: false
+  last_digest_sent_at: "Dec 15, 2025"
+  city: San Francisco
+  state: CA
+  issue_positions:
+    - { issue: "housing", stance: "support", reasoning: "wants more building" }
+  memories:
+    - "[confident] Used to attend monthly member meetups"
+    - "[likely] Works in real estate development"
+  essays:
+    why_join: "I want to connect with other people who care about building more housing in SF"
+  supported_channels:
+    - { name: "Housing" }
+    - { name: "SF Politics" }
+
+posts:
+  - id: 1
+    title: "Scott Wiener's SB 1234 Would Eliminate Single-Family Zoning"
+    tldr: "Override local zoning to allow fourplexes everywhere"
+    url: "https://garryslist.org/posts/sb-1234"
+    channels: ["Housing", "State Politics"]
+    view_count_7d: 2100
+    read_time_minutes: 7
+    published_at: "Feb 10"
+    featured_media_id: 101
+    user_has_read: false
+    user_channel_match: ["Housing"]
+  - id: 2
+    title: "SF's New Permit Reform Actually Working"
+    tldr: "Permit processing times down 40%"
+    url: "https://garryslist.org/posts/permit-reform"
+    channels: ["Housing", "SF Politics"]
+    view_count_7d: 500
+    read_time_minutes: 4
+    published_at: "Feb 07"
+    user_has_read: false
+    user_channel_match: ["Housing", "SF Politics"]
+  - id: 3
+    title: "New Census Data Shows SF Lost 30,000 Residents"
+    tldr: "Numbers worse than expected"
+    url: "https://garryslist.org/posts/census-data"
+    channels: ["Housing", "Demographics"]
+    view_count_7d: 1800
+    read_time_minutes: 5
+    published_at: "Feb 10"
+    user_has_read: false
+    user_channel_match: ["Housing"]
+
+expectations:
+  - type: body_contains
+    patterns:
+      - "Hi Tom"
+      - "Garry"
+  - type: body_contains_any
+    patterns:
+      - "/been a while/i"
+      - "/miss/i"
+      - "/back/i"
+      - "/haven't heard/i"
+      - "/it's been/i"
+  - type: body_excludes
+    patterns:
+      - "Dear Tom"
+      - "/welcome/i"
+      - "## "
+  - type: subject_not_empty
+  - type: has_links
+    min_count: 2
+  - type: quality_check
+    criteria:
+      status_awareness: 0.7
+      gmail_authenticity: 0.7

@@ -1,0 +1,103 @@
+name: sf_district_local
+category: personalization
+description: |
+  Active SF resident with known supervisor district. Tests local
+  district references and supervisor-specific story highlighting.
+
+user_context:
+  first_name: Linda
+  full_name: Linda Chen
+  email: linda@example.com
+  membership_status: active
+  membership_status_context: "Active member since October 2025"
+  days_since_signup: 130
+  is_first_digest: false
+  last_digest_sent_at: "Feb 06, 2026"
+  city: San Francisco
+  state: CA
+  districts:
+    sf_supervisor: "District 4 (Sunset)"
+    state_senate: "SD-11"
+  issue_positions:
+    - { issue: "public safety", stance: "support", reasoning: "concerned about crime in Sunset" }
+    - { issue: "small business", stance: "support", reasoning: "runs a small business" }
+  memories:
+    - "[confident] Owns a bakery on Irving Street in the Sunset"
+    - "[likely] Speaks Cantonese at home"
+    - "[possible] Active in the Sunset Merchants Association"
+  essays:
+    why_join: "I want to understand what my supervisor is doing and hold them accountable"
+  supported_channels:
+    - { name: "Public Safety" }
+    - { name: "SF Politics" }
+    - { name: "Small Business" }
+  recent_reads:
+    - { title: "Sunset District Crime Report", days_ago: 2 }
+
+posts:
+  - id: 1
+    title: "Three Attacks in Sunset District This Week"
+    tldr: "Three separate attacks on elderly residents in the Sunset"
+    url: "https://garryslist.org/posts/sunset-attacks"
+    channels: ["Public Safety", "SF Politics"]
+    view_count_7d: 1200
+    read_time_minutes: 5
+    published_at: "Feb 11"
+    featured_media_id: 201
+    user_has_read: false
+    user_channel_match: ["Public Safety", "SF Politics"]
+  - id: 2
+    title: "District 4 Supervisor Proposes Small Business Tax Break"
+    tldr: "New proposal would cut business taxes for shops under 2000 sq ft"
+    url: "https://garryslist.org/posts/d4-small-biz"
+    channels: ["Small Business", "SF Politics"]
+    view_count_7d: 400
+    read_time_minutes: 3
+    published_at: "Feb 10"
+    user_has_read: false
+    user_channel_match: ["Small Business", "SF Politics"]
+  - id: 3
+    title: "SFPD Staffing Hits 30-Year Low"
+    tldr: "Down to 1,400 officers despite hiring promises"
+    url: "https://garryslist.org/posts/sfpd-staffing"
+    channels: ["Public Safety"]
+    view_count_7d: 900
+    read_time_minutes: 4
+    published_at: "Feb 10"
+    featured_media_id: 202
+    user_has_read: false
+    user_channel_match: ["Public Safety"]
+  - id: 4
+    title: "Scott Wiener's SB 1234 Would Eliminate Single-Family Zoning"
+    tldr: "Override local zoning to allow fourplexes everywhere"
+    url: "https://garryslist.org/posts/sb-1234"
+    channels: ["Housing", "State Politics"]
+    view_count_7d: 2100
+    read_time_minutes: 7
+    published_at: "Feb 10"
+    user_has_read: false
+    user_channel_match: []
+
+expectations:
+  - type: body_contains
+    patterns:
+      - "Hi Linda"
+      - "Garry"
+  - type: body_contains_any
+    patterns:
+      - "/Sunset/i"
+      - "/District 4/i"
+      - "/Irving/i"
+      - "/bakery/i"
+  - type: body_excludes
+    patterns:
+      - "Dear Linda"
+      - "## "
+  - type: subject_not_empty
+  - type: has_links
+    min_count: 3
+  - type: quality_check
+    criteria:
+      personalization_depth: 0.7
+      article_relevance: 0.7
+      question_quality: 0.6

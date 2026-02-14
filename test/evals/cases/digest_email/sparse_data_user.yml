@@ -1,0 +1,85 @@
+name: sparse_data_user
+category: edge_cases
+description: |
+  Active but no profile, no memories, no essays, no reads. Tests that
+  the system still produces a useful email with just post data. Should
+  not crash or produce empty content.
+
+user_context:
+  first_name: Pat
+  full_name: Pat Johnson
+  email: pat@example.com
+  membership_status: active
+  membership_status_context: "Active member since February 2026"
+  days_since_signup: 10
+  is_first_digest: true
+  city: San Francisco
+  state: CA
+
+posts:
+  - id: 1
+    title: "Scott Wiener's SB 1234 Would Eliminate Single-Family Zoning"
+    tldr: "Override local zoning to allow fourplexes everywhere"
+    url: "https://garryslist.org/posts/sb-1234"
+    channels: ["Housing", "State Politics"]
+    view_count_7d: 2100
+    read_time_minutes: 7
+    published_at: "Feb 10"
+    featured_media_id: 101
+    user_has_read: false
+    user_channel_match: []
+  - id: 2
+    title: "Connie Chan Votes to Cut AAPI Safety Funding"
+    tldr: "Supervisor votes against AAPI safety patrol funding"
+    url: "https://garryslist.org/posts/connie-chan"
+    channels: ["Public Safety", "SF Politics"]
+    view_count_7d: 1800
+    read_time_minutes: 5
+    published_at: "Feb 11"
+    featured_media_id: 102
+    user_has_read: false
+    user_channel_match: []
+  - id: 3
+    title: "SB 1047 Vote Thursday"
+    tldr: "Major AI regulation bill heads to vote"
+    url: "https://garryslist.org/posts/sb-1047-vote"
+    channels: ["AI", "State Politics"]
+    view_count_7d: 2500
+    read_time_minutes: 8
+    published_at: "Feb 11"
+    featured_media_id: 301
+    user_has_read: false
+    user_channel_match: []
+  - id: 4
+    title: "New Census Data Shows SF Lost 30,000 Residents"
+    tldr: "Numbers worse than expected"
+    url: "https://garryslist.org/posts/census-data"
+    channels: ["Housing", "Demographics"]
+    view_count_7d: 1800
+    read_time_minutes: 5
+    published_at: "Feb 10"
+    user_has_read: false
+    user_channel_match: []
+
+expectations:
+  - type: body_contains
+    patterns:
+      - "Hi Pat"
+      - "Garry"
+      - "Founder, garryslist.org"
+  - type: body_excludes
+    patterns:
+      - "Dear Pat"
+      - "## "
+      - "**"
+      - "I hope this"
+  - type: subject_not_empty
+  - type: has_links
+    min_count: 3
+  - type: body_word_count
+    min_words: 100
+  - type: quality_check
+    criteria:
+      gmail_authenticity: 0.7
+      format_compliance: 0.7
+      no_ai_tells: 0.7
