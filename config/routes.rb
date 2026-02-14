@@ -237,6 +237,7 @@ Rails.application.routes.draw do
       post :analyze, on: :member
       post :save_regions, on: :member
       post :composite, on: :member
+      get :download, on: :member
     end
     resources :highlight_sets, only: [], controller: "highlighter" do
       member do
