@@ -229,6 +229,22 @@ Rails.application.routes.draw do
       end
     end
     resources :feature_flags, only: [:index, :update]
+    resources :digests, only: [:index, :show, :create] do
+      member do
+        get :generation_status
+        post :send_queued
+        post :regenerate
+      end
+      resources :emails, controller: "digest_emails", only: [:index, :show, :update] do
+        member do
+          post :approve
+          post :skip
+          post :send_single
+          post :reset
+          post :regenerate
+        end
+      end
+    end
   end
 
   # Dev-only flash preview

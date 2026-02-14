@@ -1,0 +1,91 @@
+class Admin::DigestsController < Admin::BaseController
+  before_action :set_digest_run, only: [:show, :generation_status, :send_queued, :regenerate]
+
+  def index
+    @digest_runs = DigestRun.recent.limit(20)
+  end
+
+  def show
+    @embeddable_posts = Post.published.order(published_at: :desc).limit(30).map do |p|
+      { id: p.id, title: p.title, url: post_url(p) }
+    end
+    @embeddable_media = Post.published.order(published_at: :desc).limit(30)
+      .filter_map(&:featured_content_media)
+      .map { |m| { id: m.id, alt: m.visual_description, url: m.email_url } }
+  end
+
+  def create
+    frequency = params[:frequency] || "weekly"
+    audience = params[:audience] || "active"
+    special_instructions = params[:special_instructions]
+
+    run = DigestGenerationService.new.generate!(
+      frequency,
+      "manual",
+      audience: audience,
+      special_instructions: special_instructions
+    )
+
+    respond_to do |format|
+      format.json { render json: { id: run.id, status: run.status, total_count: run.total_count } }
+      format.html { redirect_to admin_digest_path(run), notice: "Digest generation started" }
+    end
+  end
+
+  def generation_status
+    render json: {
+      status: @digest_run.status,
+      total_count: @digest_run.total_count,
+      generated_count: @digest_run.generated_count,
+      skipped_count: @digest_run.skipped_count,
+      approved_count: @digest_run.approved_count,
+      sent_count: @digest_run.sent_count,
+      progress: @digest_run.generation_progress,
+      complete: @digest_run.generation_complete?
+    }
+  end
+
+  def send_queued
+    DigestSendService.new.send_approved!(@digest_run)
+
+    respond_to do |format|
+      format.json { render json: { status: @digest_run.reload.status, sent_count: @digest_run.sent_count } }
+      format.html { redirect_to admin_digest_path(@digest_run), notice: "Sending queued emails" }
+    end
+  end
+
+  def regenerate
+    special_instructions = params[:special_instructions]
+    scope = params[:scope] || "pending"
+
+    emails = if scope == "all"
+      @digest_run.digest_emails
+    else
+      @digest_run.digest_emails.where(status: %w[pending generated])
+    end
+
+    emails.update_all(status: "pending", generated_subject: nil, generated_body: nil, final_subject: nil, final_body: nil)
+    @digest_run.update!(special_instructions: special_instructions) if special_instructions.present?
+
+    emails.reload.find_each do |email|
+      DigestEmailGenerationJob.perform_later(email.id)
+    end
+
+    @digest_run.update!(
+      status: "generating",
+      generated_count: @digest_run.digest_emails.where(status: %w[generated approved sent]).count,
+      generation_started_at: Time.current
+    )
+
+    respond_to do |format|
+      format.json { render json: { status: "generating", regenerating: emails.count } }
+      format.html { redirect_to admin_digest_path(@digest_run), notice: "Regenerating #{emails.count} emails" }
+    end
+  end
+
+  private
+
+  def set_digest_run
+    @digest_run = DigestRun.find(params[:id])
+  end
+end

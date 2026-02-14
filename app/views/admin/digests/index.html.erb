@@ -1,0 +1,109 @@
+<div style="max-width: 1200px; margin: 0 auto; padding: 24px;">
+  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px;">
+    <h1 style="font-size: 24px; font-weight: 600; color: var(--earth-dark);">Email Digests</h1>
+    <button onclick="document.getElementById('generate-modal').style.display='flex'" style="background: var(--bridge); color: white; border: none; padding: 8px 16px; border-radius: 6px; cursor: pointer; font-size: 14px;">
+      Generate New Digest
+    </button>
+  </div>
+
+  <% if @digest_runs.empty? %>
+    <p style="color: var(--hills); font-size: 14px;">No digest runs yet. Click "Generate New Digest" to create one.</p>
+  <% else %>
+    <table style="width: 100%; border-collapse: collapse;">
+      <thead>
+        <tr style="border-bottom: 1px solid var(--fog-dark); text-align: left;">
+          <th style="padding: 8px 12px; font-size: 12px; color: var(--hills); font-weight: 500;">Date</th>
+          <th style="padding: 8px 12px; font-size: 12px; color: var(--hills); font-weight: 500;">Frequency</th>
+          <th style="padding: 8px 12px; font-size: 12px; color: var(--hills); font-weight: 500;">Status</th>
+          <th style="padding: 8px 12px; font-size: 12px; color: var(--hills); font-weight: 500;">Users</th>
+          <th style="padding: 8px 12px; font-size: 12px; color: var(--hills); font-weight: 500;">Progress</th>
+          <th style="padding: 8px 12px; font-size: 12px; color: var(--hills); font-weight: 500;">Triggered</th>
+          <th style="padding: 8px 12px; font-size: 12px; color: var(--hills); font-weight: 500;"></th>
+        </tr>
+      </thead>
+      <tbody>
+        <% @digest_runs.each do |run| %>
+          <tr style="border-bottom: 1px solid var(--fog-light);">
+            <td style="padding: 10px 12px; font-size: 14px;"><%= run.created_at.strftime("%b %d, %Y %l:%M%P") %></td>
+            <td style="padding: 10px 12px; font-size: 14px;"><%= run.frequency.capitalize %></td>
+            <td style="padding: 10px 12px; font-size: 14px;">
+              <span style="display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 12px; font-weight: 500;
+                background: <%= case run.status
+                  when 'pending' then 'var(--fog-light)'
+                  when 'generating' then '#fef3c7'
+                  when 'ready_for_review' then '#dbeafe'
+                  when 'sending' then '#fef3c7'
+                  when 'sent' then '#d1fae5'
+                  when 'failed' then '#fee2e2'
+                  else 'var(--fog-light)'
+                end %>;
+                color: <%= case run.status
+                  when 'pending' then 'var(--hills)'
+                  when 'generating' then '#92400e'
+                  when 'ready_for_review' then '#1e40af'
+                  when 'sending' then '#92400e'
+                  when 'sent' then '#065f46'
+                  when 'failed' then '#991b1b'
+                  else 'var(--hills)'
+                end %>;">
+                <%= run.status.titleize %>
+              </span>
+            </td>
+            <td style="padding: 10px 12px; font-size: 14px;"><%= run.total_count %></td>
+            <td style="padding: 10px 12px; font-size: 14px;">
+              <% if run.status == "generating" %>
+                <%= run.generation_progress %>%
+              <% elsif run.status.in?(%w[ready_for_review sending sent]) %>
+                <%= run.approved_count %> approved, <%= run.sent_count %> sent
+              <% end %>
+            </td>
+            <td style="padding: 10px 12px; font-size: 14px; color: var(--hills);"><%= run.triggered_by %></td>
+            <td style="padding: 10px 12px; font-size: 14px;">
+              <%= link_to "Review", admin_digest_path(run), style: "color: var(--bridge); text-decoration: none; font-weight: 500;" %>
+            </td>
+          </tr>
+        <% end %>
+      </tbody>
+    </table>
+  <% end %>
+</div>
+
+<!-- Generate Modal -->
+<div id="generate-modal" style="display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.5); z-index: 50; align-items: center; justify-content: center;">
+  <div style="background: white; border-radius: 8px; padding: 24px; max-width: 480px; width: 100%;">
+    <h2 style="font-size: 18px; font-weight: 600; margin-bottom: 16px;">Generate New Digest</h2>
+    <%= form_with url: admin_digests_path, method: :post, local: true, html: { onsubmit: "var btn=this.querySelector('[data-generate-btn]'); btn.disabled=true; btn.querySelector('.btn-label').style.display='none'; btn.querySelector('.btn-spinner').style.display='inline-block';" } do |f| %>
+      <div style="margin-bottom: 12px;">
+        <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 4px;">Frequency</label>
+        <select name="frequency" style="width: 100%; padding: 8px; border: 1px solid var(--fog-dark); border-radius: 4px;">
+          <option value="weekly" selected>Weekly</option>
+          <option value="daily">Daily</option>
+        </select>
+      </div>
+      <div style="margin-bottom: 12px;">
+        <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 4px;">Audience</label>
+        <select name="audience" style="width: 100%; padding: 8px; border: 1px solid var(--fog-dark); border-radius: 4px;">
+          <option value="active" selected>Active members only</option>
+          <option value="all">All eligible (including unapproved)</option>
+        </select>
+      </div>
+      <div style="margin-bottom: 16px;">
+        <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 4px;">Special Instructions (optional)</label>
+        <textarea name="special_instructions" rows="3" placeholder="Extra context for the AI (e.g. 'Focus on housing this week')" style="width: 100%; padding: 8px; border: 1px solid var(--fog-dark); border-radius: 4px; resize: vertical;"></textarea>
+      </div>
+      <div style="display: flex; justify-content: flex-end; gap: 8px;">
+        <button type="button" onclick="document.getElementById('generate-modal').style.display='none'" style="padding: 8px 16px; border: 1px solid #C9C5C0; border-radius: 6px; cursor: pointer; background: white; color: #2F2C27; font-size: 14px;">Cancel</button>
+        <button type="submit" data-generate-btn style="padding: 8px 16px; background-color: #B04A32; color: white; border: none; border-radius: 6px; cursor: pointer; font-size: 14px; min-width: 110px;">
+          <span class="btn-label">Generate</span>
+          <span class="btn-spinner" style="display: none;">
+            <svg width="16" height="16" viewBox="0 0 24 24" style="animation: spin 1s linear infinite; vertical-align: middle; margin-right: 4px;">
+              <circle cx="12" cy="12" r="10" stroke="white" stroke-width="3" fill="none" stroke-dasharray="31 31" stroke-linecap="round"/>
+            </svg>
+            Generating...
+          </span>
+        </button>
+      </div>
+    <% end %>
+    <style>@keyframes spin { to { transform: rotate(360deg); } }</style>
+  </div>
+</div>
