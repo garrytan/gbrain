@@ -78,6 +78,7 @@ Rails.application.routes.draw do
   resources :posts, only: %i[index show] do
     collection do
       get :drafts
+      get :feed, defaults: { format: :rss }
     end
     resources :comments, only: %i[create destroy]
   end
