@@ -48,6 +48,9 @@ Rails.application.routes.draw do
   get "privacy/state", to: "pages#state_privacy", as: :state_privacy
   get "homepage2", to: "pages#home_v1", as: :homepage2
 
+  # Search
+  get "search", to: "search#index", as: :search
+
   # Feed
   get "feed", to: "pages#feed", as: :feed
   post "feed/load_more", to: "feeds#load_more", as: :load_more_feed
@@ -78,6 +81,7 @@ Rails.application.routes.draw do
   resources :posts, only: %i[index show] do
     collection do
       get :drafts
+      get :feed, defaults: { format: :rss }
     end
     resources :comments, only: %i[create destroy]
   end
@@ -236,6 +240,7 @@ Rails.application.routes.draw do
       post :analyze, on: :member
       post :save_regions, on: :member
       post :composite, on: :member
+      get :download, on: :member
     end
     resources :highlight_sets, only: [], controller: "highlighter" do
       member do

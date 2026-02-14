@@ -1,0 +1,24 @@
+<div data-controller="search" data-search-url-value="<%= search_path(format: :json) %>" class="relative">
+  <%# Magnifying glass toggle %>
+  <button type="button" data-action="click->search#toggle" data-search-target="toggle"
+          class="text-earth hover:text-earth-dark p-1" aria-label="Search">
+    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+            d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
+    </svg>
+  </button>
+
+  <%# Expandable search input %>
+  <div data-search-target="inputContainer" class="hidden absolute right-0 top-1/2 -translate-y-1/2 w-64 sm:w-80">
+    <input type="text" data-search-target="input"
+           data-action="input->search#onInput keydown->search#onKeydown"
+           placeholder="Search articles..."
+           autocomplete="off"
+           class="w-full px-4 py-2 border border-fog-dark rounded-lg text-sm text-earth-dark bg-white focus:outline-none focus:ring-2 focus:ring-bridge focus:border-bridge">
+  </div>
+
+  <%# Typeahead dropdown %>
+  <div data-search-target="results"
+       class="hidden absolute right-0 top-full mt-1 w-64 sm:w-80 bg-white border border-fog-dark rounded-lg shadow-lg overflow-hidden z-50 max-h-96 overflow-y-auto">
+  </div>
+</div>

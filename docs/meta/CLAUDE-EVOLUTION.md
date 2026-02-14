@@ -198,8 +198,8 @@ Stage 2: CLASSIFY (3-state: worthy/not_worthy/unclear)
 
 Stage 3: INGEST (CONCURRENT by conversation_id)
    └── XIngestionJob groups tweets by conversation_id
-   └── Enqueues TweetIngestionJob per conversation → low queue
-   └── Workers process conversations in parallel:
+   └── Enqueues ProcessJob per XPost → low queue
+   └── Workers process XPosts in parallel:
        ├── ThreadIngestionService.process_post() handles each tweet
        ├── Recursive: threads, quotes, URLs crawled inline
        └── Creates ContentBundle after all content processed

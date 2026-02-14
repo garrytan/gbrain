@@ -32,6 +32,7 @@
 
     <%= yield :head %>
 
+    <%= auto_discovery_link_tag(:rss, feed_posts_url(format: :rss), title: "Garry's List") %>
     <link rel="icon" href="/icon.png" type="image/png">
     <link rel="apple-touch-icon" href="/icon.png">
 

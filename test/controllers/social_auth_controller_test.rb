@@ -705,4 +705,86 @@ class SocialAuthControllerTest < ActionDispatch::IntegrationTest
     assert_equal 1, @user.social_connections.x.active.count
     assert_equal "uid_3", @user.social_connections.x.active.first.uid
   end
+
+  # ─── Cross-user identity takeover tests ──────────────────
+
+  test "X callback disconnects another user's active X connection with same uid" do
+    sign_in_as(@user)
+    other_user = users(:admin_user)
+    other_user.membership || other_user.create_membership!(status: "draft")
+
+    # Other user already has X account with uid "shared_999"
+    other_conn = other_user.social_connections.create!(
+      provider: "x", uid: "shared_999", username: "shared_account",
+      verified_at: Time.current,
+      access_token: "other_token", refresh_token: "other_refresh",
+      token_expires_at: 2.hours.from_now
+    )
+
+    get social_auth_x_path
+    state = session[:x_oauth_state]
+
+    SocialAuthController.any_instance.stubs(:exchange_x_code).returns({
+      "access_token" => "new_token", "refresh_token" => "new_refresh",
+      "expires_in" => 7200
+    })
+    SocialAuthController.any_instance.stubs(:fetch_x_user_info).returns({
+      "id" => "shared_999", "username" => "shared_account", "name" => "Shared"
+    })
+
+    assert_difference "SocialConnection.count", 1 do
+      get social_auth_x_callback_path, params: { code: "auth_code", state: state }
+    end
+
+    assert_redirected_to membership_path
+
+    # Other user's connection should be soft-disconnected with tokens cleared
+    other_conn.reload
+    assert other_conn.disconnected?
+    assert_nil other_conn.access_token
+    assert_nil other_conn.refresh_token
+
+    # Current user should have the active connection
+    new_conn = @user.social_connections.active.find_by(provider: "x")
+    assert_not_nil new_conn
+    assert_equal "shared_999", new_conn.uid
+    assert_equal "new_token", new_conn.access_token
+  end
+
+  test "LinkedIn callback disconnects another user's active LinkedIn connection with same uid" do
+    sign_in_as(@user)
+    other_user = users(:admin_user)
+    other_user.membership || other_user.create_membership!(status: "draft")
+
+    other_conn = other_user.social_connections.create!(
+      provider: "linkedin", uid: "li_shared_999", display_name: "Other User",
+      verified_at: Time.current
+    )
+
+    get social_auth_linkedin_path
+    state = session[:linkedin_oauth_state]
+
+    SocialAuthController.any_instance.stubs(:exchange_linkedin_code).returns({
+      "access_token" => "new_token"
+    })
+    SocialAuthController.any_instance.stubs(:fetch_linkedin_user_info).returns({
+      "sub" => "li_shared_999", "name" => "Current User"
+    })
+    SocialAuthController.any_instance.stubs(:fetch_linkedin_basic_profile).returns({
+      profile_url: nil, profile_data: nil
+    })
+
+    assert_difference "SocialConnection.count", 1 do
+      get social_auth_linkedin_callback_path, params: { code: "auth_code", state: state }
+    end
+
+    # Other user's connection should be soft-disconnected
+    other_conn.reload
+    assert other_conn.disconnected?
+
+    # Current user should have the active connection
+    new_conn = @user.social_connections.active.find_by(provider: "linkedin")
+    assert_not_nil new_conn
+    assert_equal "li_shared_999", new_conn.uid
+  end
 end

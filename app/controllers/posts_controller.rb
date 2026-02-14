@@ -1,6 +1,6 @@
 class PostsController < ApplicationController
-  allow_unauthenticated_access only: [:index, :show]
-  skip_before_action :require_invite_or_login, only: [:show]
+  allow_unauthenticated_access only: [:index, :show, :feed]
+  skip_before_action :require_invite_or_login, only: [:show, :feed]
   before_action :require_admin, only: [:drafts]
 
   def index
@@ -29,6 +29,13 @@ class PostsController < ApplicationController
     @total_count = posts.count
     @total_pages = (@total_count / @per_page.to_f).ceil
     @posts = posts.offset((@page - 1) * @per_page).limit(@per_page)
+  end
+
+  def feed
+    @posts = Post.feed_eligible.newest_first.includes(:author).limit(25)
+    respond_to do |format|
+      format.rss { render layout: false }
+    end
   end
 
   def show
