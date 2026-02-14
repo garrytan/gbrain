@@ -12,7 +12,7 @@ module DigestMailerHelper
   # 7. Strip blank lines around <img> tags
   # 8. Convert \n\n → <br><br> (paragraph breaks)
   # 9. Convert \n → <br> (line breaks)
-  def digest_body_to_html(body)
+  def digest_body_to_html(body, magic_link_urls: {})
     return "" if body.blank?
 
     html = body.dup
@@ -29,20 +29,25 @@ module DigestMailerHelper
     # 3. Strip [text](url) → plain text (the bare URL on next line is the clickable link)
     html = strip_markdown_links(html)
 
-    # 4. Convert bare URLs (entire line is just a URL) → clickable <a> tags
+    # 4. Replace garryslist.org/apply and /account URLs with magic link <a> tags
+    #    that show pretty display text (garryslist.org/path) but link to magic URL.
+    #    Must happen BEFORE generic URL conversion so they don't get double-wrapped.
+    html = inject_magic_link_tags(html, magic_link_urls)
+
+    # 5. Convert bare URLs (entire line is just a URL) → clickable <a> tags
     html = convert_bare_urls(html)
 
-    # 5. Convert inline URLs (URLs embedded in text) → clickable <a> tags
+    # 6. Convert inline URLs (URLs embedded in text) → clickable <a> tags
     html = convert_inline_urls(html)
 
-    # 6. Convert **text** → <b>text</b>
+    # 7. Convert **text** → <b>text</b>
     html = convert_bold(html)
 
-    # 7. Strip blank lines around <img> tags (image margins handle spacing)
+    # 8. Strip blank lines around <img> tags (image margins handle spacing)
     html = html.gsub(/\n+(<img )/, "\n\\1")
     html = html.gsub(/(margin: 4px 0 2px 0;">)\n+/, "\\1\n")
 
-    # 8-9. Convert newlines to <br> tags
+    # 9-10. Convert newlines to <br> tags
     # Double newlines first (paragraph breaks), then single
     html = html.gsub("\n\n", "<br><br>")
     html = html.gsub("\n", "<br>")
@@ -51,14 +56,20 @@ module DigestMailerHelper
   end
 
   # Plain text version: strips {{media:ID}} tags, **bold** markers, and em dashes.
-  # Keeps [text](url) as-is since text clients can't render HTML.
-  def digest_body_to_text(body)
+  # Replaces garryslist.org URLs with magic link URLs for click-to-login.
+  def digest_body_to_text(body, magic_link_urls: {})
     return "" if body.blank?
 
     text = body.dup
     text = text.gsub(/\s*—\s*/, ", ")
     text = text.gsub(/\{\{media:\d+\}\}\n?/, "")
     text = text.gsub(/\*\*([^*]+)\*\*/, '\1')
+    if magic_link_urls[:apply].present?
+      text = text.gsub(%r{https?://garryslist\.org/apply\b}, magic_link_urls[:apply])
+    end
+    if magic_link_urls[:account].present?
+      text = text.gsub(%r{https?://garryslist\.org/account\b}, magic_link_urls[:account])
+    end
     text.strip
   end
 
@@ -81,6 +92,28 @@ module DigestMailerHelper
     html.gsub(/\[([^\]]+)\]\(([^)]+)\)/) do
       ERB::Util.html_escape($1)
     end
+  end
+
+  # Replace garryslist.org/apply and /account URLs with <a> tags that show
+  # pretty display text (garryslist.org/path) but link to the magic link URL.
+  def inject_magic_link_tags(html, magic_link_urls)
+    return html if magic_link_urls.blank?
+
+    if magic_link_urls[:apply].present?
+      tracked = append_utm_params(magic_link_urls[:apply])
+      html = html.gsub(%r{https?://garryslist\.org/apply\b}) do
+        %(<a href="#{ERB::Util.html_escape(tracked)}" style="color: #1a73e8;">garryslist.org/apply</a>)
+      end
+    end
+
+    if magic_link_urls[:account].present?
+      tracked = append_utm_params(magic_link_urls[:account])
+      html = html.gsub(%r{https?://garryslist\.org/account\b}) do
+        %(<a href="#{ERB::Util.html_escape(tracked)}" style="color: #1a73e8;">garryslist.org/account</a>)
+      end
+    end
+
+    html
   end
 
   def convert_bare_urls(html)

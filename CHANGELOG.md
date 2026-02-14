@@ -14,9 +14,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 - **Magic link authentication for digest emails** — `MagicLinksController` with token-based auth so digest links auto-login users. Injects magic link tokens into `/account` and `/apply` URLs
+- **Pretty display text for magic links** — Magic link `<a>` tags show `garryslist.org/apply` and `garryslist.org/account` as display text instead of raw magic link URLs. Injection refactored from mailer into helper via `inject_magic_link_tags`
+- **Inline URL conversion in DigestReviewer** — Preview now converts inline URLs to clickable links, matching the email rendering pipeline
 - **3 new eval cases** — `hallucination_guard` (no fabricated user claims), `misspelled_names` (corrects "Dan Laurie" → "Daniel Lurie"), `non_tech_parent` (deprioritizes tech for non-tech users)
 - **Digest eval retry logic** — eval runner mirrors production banned-phrase retry, giving consistent eval/prod behavior
 - **Regression tests for img src protection** — 2 new tests verify inline URL conversion doesn't mangle `<img>` tags
+- **Magic link injection tests** — 4 new helper tests + 2 updated mailer tests for pretty display text rendering
 
 ### Changed
 - **Eval judge rebalanced** — `no_ai_tells` weight 0.05→0.10, `status_awareness` 0.05→0.03, `format_compliance` 0.05→0.02. Judge now lists specific banned phrases in criteria

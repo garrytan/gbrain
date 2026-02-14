@@ -176,6 +176,39 @@ class DigestMailerHelperTest < ActionView::TestCase
     refute_includes result, 'src="<a'
   end
 
+  # --- magic link injection tests ---
+
+  test "magic link replaces garryslist.org/apply with pretty display text" do
+    magic = { apply: "http://localhost:3179/auth/magic_link/TOKEN?redirect_to=%2Fapply", account: "http://localhost:3179/auth/magic_link/TOKEN?redirect_to=%2Faccount" }
+    result = digest_body_to_html("Finish your application: https://garryslist.org/apply", magic_link_urls: magic)
+    assert_includes result, 'garryslist.org/apply</a>'
+    assert_includes result, "magic_link/TOKEN"
+    refute_includes result, "https://garryslist.org/apply"
+  end
+
+  test "magic link replaces garryslist.org/account with pretty display text" do
+    magic = { apply: "http://localhost:3179/auth/magic_link/TOKEN?redirect_to=%2Fapply", account: "http://localhost:3179/auth/magic_link/TOKEN?redirect_to=%2Faccount" }
+    result = digest_body_to_html("Change email frequency: https://garryslist.org/account", magic_link_urls: magic)
+    assert_includes result, 'garryslist.org/account</a>'
+    assert_includes result, "magic_link/TOKEN"
+    refute_includes result, "https://garryslist.org/account"
+  end
+
+  test "magic link not double-wrapped by inline URL converter" do
+    magic = { apply: "http://localhost:3179/auth/magic_link/TOKEN?redirect_to=%2Fapply", account: "http://localhost:3179/auth/magic_link/TOKEN?redirect_to=%2Faccount" }
+    result = digest_body_to_html("PS: https://garryslist.org/account to manage", magic_link_urls: magic)
+    assert_equal 1, result.scan("garryslist.org/account</a>").count
+  end
+
+  test "text version replaces URLs with magic links" do
+    magic = { apply: "http://localhost:3179/auth/magic_link/TOKEN?redirect_to=%2Fapply", account: "http://localhost:3179/auth/magic_link/TOKEN?redirect_to=%2Faccount" }
+    result = digest_body_to_text("Finish: https://garryslist.org/apply\nManage: https://garryslist.org/account", magic_link_urls: magic)
+    assert_includes result, "magic_link/TOKEN?redirect_to=%2Fapply"
+    assert_includes result, "magic_link/TOKEN?redirect_to=%2Faccount"
+    refute_includes result, "garryslist.org/apply"
+    refute_includes result, "garryslist.org/account"
+  end
+
   # --- digest_body_to_text tests ---
 
   test "text version strips media tags" do

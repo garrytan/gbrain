@@ -102,12 +102,22 @@ class DigestMailerTest < ActionMailer::TestCase
     assert_equal @digest_email.user.id, resolved.id
   end
 
-  test "magic link survives full rendering pipeline" do
+  test "magic link survives full rendering pipeline with pretty display text" do
     @digest_email.update!(generated_body: "PS update prefs: https://garryslist.org/account\n\n-Garry")
     mail = DigestMailer.digest(@digest_email)
     html = mail.html_part.body.to_s
 
-    # The magic link URL should be inside an <a> tag (convert_inline_urls wraps it)
+    # The magic link URL should be inside an <a> tag with pretty display text
     assert_match %r{<a href="[^"]*auth/magic_link/[^"]*redirect_to}, html
+    assert_includes html, "garryslist.org/account</a>"
+  end
+
+  test "apply magic link shows garryslist.org/apply as display text" do
+    @digest_email.update!(generated_body: "Finish it: https://garryslist.org/apply\n\n-Garry")
+    mail = DigestMailer.digest(@digest_email)
+    html = mail.html_part.body.to_s
+
+    assert_match %r{<a href="[^"]*auth/magic_link/[^"]*redirect_to=%2Fapply}, html
+    assert_includes html, "garryslist.org/apply</a>"
   end
 end

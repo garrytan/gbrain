@@ -139,19 +139,33 @@ function digestBodyToPreviewHtml(body: string, media: EmbeddableMedia[]): string
   // 3. Strip [text](url) → plain text
   html = html.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1');
 
-  // 4. Convert bare URLs → clickable <a> tags
+  // 4. Replace garryslist.org/apply and /account with pretty display text links
+  //    In the real email these link to magic link URLs; preview shows the display text
+  html = html.replace(/https?:\/\/garryslist\.org\/apply\b/g,
+    '<a href="https://garryslist.org/apply" style="color: #1a73e8;">garryslist.org/apply</a>');
+  html = html.replace(/https?:\/\/garryslist\.org\/account\b/g,
+    '<a href="https://garryslist.org/account" style="color: #1a73e8;">garryslist.org/account</a>');
+
+  // 5. Convert bare URLs → clickable <a> tags
   html = html.replace(/^(https?:\/\/\S+)$/gm, (url) => {
     return `<a href="${escapeHtml(url)}" style="color: #1a73e8;">${escapeHtml(url)}</a>`;
   });
 
-  // 5. Convert **text** → <b>text</b>
+  // 6. Convert inline URLs (not already inside an <a> tag) → clickable <a> tags
+  html = html.replace(/(?<!href=")(?<!src=")(https?:\/\/[^\s<]+)/g, (url) => {
+    // Skip if this URL is already wrapped in an <a> tag
+    if (html.includes(`>${url}</a>`)) return url;
+    return `<a href="${escapeHtml(url)}" style="color: #1a73e8;">${escapeHtml(url)}</a>`;
+  });
+
+  // 7. Convert **text** → <b>text</b>
   html = html.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
 
-  // 6. Strip blank lines around <img> tags
+  // 8. Strip blank lines around <img> tags
   html = html.replace(/\n+(<img )/g, '\n$1');
   html = html.replace(/(margin: 4px 0 2px 0;">)\n+/g, '$1\n');
 
-  // 7-8. Convert newlines to <br> tags
+  // 9-10. Convert newlines to <br> tags
   html = html.replace(/\n\n/g, '<br><br>');
   html = html.replace(/\n/g, '<br>');
 
