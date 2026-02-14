@@ -40,8 +40,13 @@ class SocialAuthController < ApplicationController
     # Fetch user profile
     user_info = fetch_x_user_info(access_token)
 
-    # Soft-disconnect any existing active X connection (preserves history)
+    # Soft-disconnect any existing active X connection for THIS user (preserves history)
     current_user.social_connections.active.where(provider: "x").find_each(&:soft_disconnect!)
+
+    # Release this X identity if another user currently has it connected.
+    # The most recent OAuth completes wins — the previous holder's connection
+    # is soft-disconnected (tokens cleared, audit trail preserved).
+    release_social_identity(provider: "x", uid: user_info["id"])
 
     # Create fresh connection
     connection = current_user.social_connections.create!(
@@ -110,8 +115,11 @@ class SocialAuthController < ApplicationController
     basic_profile = fetch_linkedin_basic_profile(access_token)
     profile_url = basic_profile[:profile_url]
 
-    # Soft-disconnect any existing active LinkedIn connection (preserves history)
+    # Soft-disconnect any existing active LinkedIn connection for THIS user (preserves history)
     current_user.social_connections.active.where(provider: "linkedin").find_each(&:soft_disconnect!)
+
+    # Release this LinkedIn identity if another user currently has it connected
+    release_social_identity(provider: "linkedin", uid: user_info["sub"])
 
     # Create fresh connection
     connection = current_user.social_connections.create!(
@@ -155,6 +163,28 @@ class SocialAuthController < ApplicationController
 
   def social_auth_return_path
     session.delete(:social_auth_return_to) || membership_path
+  end
+
+  # Release a social identity (provider + uid) from any user who currently holds it.
+  # Called before create! so the partial unique index on (provider, uid) won't conflict.
+  #
+  #   User B connects X uid "123"
+  #           │
+  #           ▼
+  #   release_social_identity("x", "123")
+  #           │
+  #           ▼
+  #   User A's active conn with uid "123" → soft_disconnect!
+  #   (tokens cleared, disconnected_at set, audit trail preserved)
+  #           │
+  #           ▼
+  #   User B's create! succeeds (unique index clear)
+  #
+  def release_social_identity(provider:, uid:)
+    SocialConnection.active.where(provider: provider, uid: uid).find_each do |conn|
+      Rails.logger.info("[SocialAuthController] Releasing #{provider} uid=#{uid} from user ##{conn.user_id} for user ##{current_user.id}")
+      conn.soft_disconnect!
+    end
   end
 
   def clear_screening_snapshot(provider)
