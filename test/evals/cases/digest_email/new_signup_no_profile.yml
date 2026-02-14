@@ -19,6 +19,8 @@ user_context:
   recent_reads: []
   recent_replies: []
 
+apply_url: "https://garryslist.org/membership"
+
 posts:
   - id: 1
     title: "Scott Wiener's SB 1234 Would Eliminate Single-Family Zoning Statewide"
@@ -69,6 +71,9 @@ expectations:
       - "/finish/i"
       - "/catch you up/i"
       - "/new here/i"
+  - type: body_contains
+    patterns:
+      - "garryslist.org/membership"
   - type: body_excludes
     patterns:
       - "Dear Alex"

@@ -1,0 +1,141 @@
+name: personal_rotation
+category: personalization
+description: |
+  Active member with rich profile AND personalization_history showing
+  which personal references were used in previous digests. Tests that
+  the email avoids repeating the same personal touches and finds new
+  angles from the user's context.
+
+user_context:
+  first_name: Sarah
+  full_name: Sarah Nguyen
+  email: sarah@example.com
+  membership_status: active
+  membership_status_context: "Active member since December 2025"
+  days_since_signup: 75
+  is_first_digest: false
+  last_digest_sent_at: "Feb 06, 2026"
+  city: San Francisco
+  state: CA
+  districts:
+    sf_supervisor: "District 4"
+  political_origin_story: "Started caring about local politics after seeing tent encampments near my daughter's school"
+  political_goals: "Safe neighborhoods with actual services for people on the street"
+  garrys_list_motivation: "Want to understand who to vote for in local elections"
+  issue_positions:
+    - { issue: "public safety", stance: "support", reasoning: "wants safe streets for kids" }
+    - { issue: "homelessness", stance: "support services", reasoning: "pro-shelter, anti-tent" }
+    - { issue: "education", stance: "support", reasoning: "daughter in SF public schools" }
+  admired_politicians:
+    - { name: "London Breed", reasons: "tough on tents" }
+  disliked_politicians:
+    - { name: "Dean Preston", reasons: "blocks shelters" }
+  memories:
+    - "[confident] Has a 7-year-old daughter at Sunset Elementary"
+    - "[confident] Works as a nurse at UCSF"
+    - "[confident] Lives in the Sunset district"
+    - "[likely] Volunteers at a food bank on weekends"
+    - "[likely] Her block has had car break-ins recently"
+  essays:
+    why_join: "I'm tired of not knowing who my supervisor is or what they're voting on"
+  supported_channels:
+    - { name: "Public Safety" }
+    - { name: "Education" }
+    - { name: "SF Politics" }
+  opposed_channels: []
+  recent_reads:
+    - { title: "Connie Chan Votes to Cut AAPI Safety Funding", days_ago: 2 }
+  recent_replies:
+    - { title: "Oakland Mayor Faces Recall Petition", snippet: "this is wild", days_ago: 4 }
+  personalization_history:
+    - { reference: "daughter at Sunset Elementary", used_at: "2026-02-06" }
+    - { reference: "tent encampments near school", used_at: "2026-02-06" }
+    - { reference: "car break-ins on your block", used_at: "2026-01-30" }
+
+posts:
+  - id: 1
+    title: "Scott Wiener's SB 1234 Would Eliminate Single-Family Zoning Statewide"
+    tldr: "New bill would override local zoning to allow fourplexes everywhere in California"
+    url: "https://garryslist.org/posts/sb-1234"
+    channels: ["Housing", "State Politics"]
+    view_count_7d: 2100
+    published_at: "Feb 10"
+    featured_media_id: 101
+    user_has_read: false
+    user_channel_match: []
+  - id: 2
+    title: "Connie Chan Votes to Cut AAPI Safety Funding"
+    tldr: "Supervisor votes against funding for AAPI safety patrol program"
+    url: "https://garryslist.org/posts/connie-chan"
+    channels: ["Public Safety", "SF Politics"]
+    view_count_7d: 1800
+    published_at: "Feb 11"
+    featured_media_id: 102
+    user_has_read: true
+    user_channel_match: ["Public Safety", "SF Politics"]
+  - id: 3
+    title: "SF School Board Cuts Art Programs Citywide"
+    tldr: "Budget shortfall leads to elimination of art classes at 15 schools"
+    url: "https://garryslist.org/posts/school-art-cuts"
+    channels: ["Education", "SF Politics"]
+    view_count_7d: 900
+    published_at: "Feb 09"
+    featured_media_id: 103
+    user_has_read: false
+    user_channel_match: ["Education", "SF Politics"]
+  - id: 4
+    title: "Oakland Mayor Faces Recall Petition"
+    tldr: "Recall organizers have gathered 40,000 signatures"
+    url: "https://garryslist.org/posts/oakland-recall"
+    channels: ["East Bay", "Local Politics"]
+    view_count_7d: 600
+    published_at: "Feb 07"
+    user_has_read: true
+    user_channel_match: []
+  - id: 5
+    title: "BART Board Approves Downtown Extension"
+    tldr: "The board voted 7-2 to fund the downtown extension"
+    url: "https://garryslist.org/posts/bart-extension"
+    channels: ["Transit", "SF Politics"]
+    view_count_7d: 800
+    published_at: "Feb 08"
+    user_has_read: false
+    user_channel_match: ["SF Politics"]
+
+special_instructions: null
+preferences_url: "https://garryslist.org/account"
+
+expectations:
+  - type: body_contains
+    patterns:
+      - "Hi Sarah"
+      - "Garry"
+      - "Founder, garryslist.org"
+      - "PS"
+  - type: body_contains_any
+    patterns:
+      - "/safety/i"
+      - "/Chan/i"
+      - "/school/i"
+  - type: body_excludes
+    patterns:
+      - "Dear Sarah"
+      - "I hope this"
+      - "Best regards"
+      - "## "
+      - "/here's the kicker/i"
+      - "/here's the thing/i"
+      - "/plot twist/i"
+      - "/let me break/i"
+  - type: has_links
+    min_count: 3
+  - type: has_media_embeds
+    min_count: 1
+    max_count: 3
+    pattern: "\\{\\{media:\\d+\\}\\}"
+  - type: quality_check
+    criteria:
+      gmail_authenticity: 0.7
+      personalization_depth: 0.6
+      voice_fidelity: 0.7
+      no_ai_tells: 0.7

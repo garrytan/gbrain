@@ -79,6 +79,10 @@ expectations:
       - "Founder, garryslist.org"
       - "PS"
       - "garryslist.org/account"
+  # Section headers must use underline notation (__text__), not bold
+  - type: body_contains_any
+    patterns:
+      - "/__[A-Z][^_]+__/"
   # Must have markdown-style links
   - type: has_links
     min_count: 3
@@ -93,7 +97,6 @@ expectations:
       - "## "
       - "### "
       - "# "
-      - "__"
       - "Dear Chris"
       - "Best regards"
       - "Sincerely"

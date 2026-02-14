@@ -1,0 +1,122 @@
+name: draft_unfinished_application
+category: status_awareness
+description: |
+  User who started a membership application but never submitted.
+  Tests the draft subscriber pitch path: should encourage finishing
+  the application with a link to the membership page.
+
+user_context:
+  first_name: Jason
+  full_name: Jason Park
+  email: jason@example.com
+  membership_status: draft
+  membership_status_context: "Started application but hasn't submitted"
+  days_since_signup: 14
+  is_first_digest: false
+  last_digest_sent_at: "Feb 06, 2026"
+  city: San Jose
+  state: CA
+  issue_positions:
+    - { issue: "housing", stance: "support", reasoning: "wants more affordable housing" }
+  admired_politicians: []
+  disliked_politicians: []
+  memories:
+    - "[confident] Works in tech in San Jose"
+  essays: {}
+  supported_channels:
+    - { name: "Housing" }
+  opposed_channels: []
+  recent_reads:
+    - { title: "Oakland Mayor Faces Recall Petition", days_ago: 5 }
+  recent_replies: []
+
+apply_url: "https://garryslist.org/membership"
+
+posts:
+  - id: 1
+    title: "Scott Wiener's SB 1234 Would Eliminate Single-Family Zoning Statewide"
+    tldr: "New bill would override local zoning to allow fourplexes everywhere in California"
+    url: "https://garryslist.org/posts/sb-1234"
+    channels: ["Housing", "State Politics"]
+    view_count_7d: 2100
+    published_at: "Feb 10"
+    featured_media_id: 101
+    user_has_read: false
+    user_channel_match: ["Housing"]
+  - id: 2
+    title: "Connie Chan Votes to Cut AAPI Safety Funding"
+    tldr: "Supervisor votes against funding for AAPI safety patrol program"
+    url: "https://garryslist.org/posts/connie-chan"
+    channels: ["Public Safety", "SF Politics"]
+    view_count_7d: 1800
+    published_at: "Feb 11"
+    featured_media_id: 102
+    user_has_read: false
+    user_channel_match: []
+  - id: 3
+    title: "Oakland Mayor Faces Recall Petition"
+    tldr: "Recall organizers have gathered 40,000 signatures"
+    url: "https://garryslist.org/posts/oakland-recall"
+    channels: ["East Bay", "Local Politics"]
+    view_count_7d: 600
+    published_at: "Feb 07"
+    user_has_read: true
+    user_channel_match: []
+  - id: 4
+    title: "BART Board Approves Downtown Extension"
+    tldr: "The board voted 7-2 to fund the downtown extension"
+    url: "https://garryslist.org/posts/bart-extension"
+    channels: ["Transit", "SF Politics"]
+    view_count_7d: 800
+    published_at: "Feb 08"
+    user_has_read: false
+    user_channel_match: []
+
+special_instructions: null
+preferences_url: "https://garryslist.org/account"
+
+expectations:
+  - type: body_contains
+    patterns:
+      - "Hi Jason"
+      - "Garry"
+      - "Founder, garryslist.org"
+  - type: body_contains_any
+    patterns:
+      - "/application/i"
+      - "/finish/i"
+      - "/started/i"
+      - "/complete/i"
+      - "/submit/i"
+  # Should mention personalization benefit
+  - type: body_contains_any
+    patterns:
+      - "/better email/i"
+      - "/personali/i"
+      - "/care about/i"
+      - "/matter to you/i"
+      - "/generic/i"
+  - type: body_contains
+    patterns:
+      - "garryslist.org/membership"
+  - type: body_excludes
+    patterns:
+      - "Dear Jason"
+      - "I hope this"
+      - "Best regards"
+      - "## "
+      - "/here's the kicker/i"
+      - "/here's the thing/i"
+      - "/plot twist/i"
+      - "/let me break/i"
+  - type: has_links
+    min_count: 3
+  - type: has_media_embeds
+    min_count: 1
+    max_count: 3
+    pattern: "\\{\\{media:\\d+\\}\\}"
+  - type: quality_check
+    criteria:
+      status_awareness: 0.7
+      gmail_authenticity: 0.7
+      no_ai_tells: 0.7

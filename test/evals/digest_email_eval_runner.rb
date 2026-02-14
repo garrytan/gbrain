@@ -129,13 +129,15 @@ class DigestEmailEvalRunner
     posts = (@test_case["posts"] || []).map { |p| p.symbolize_keys }
     special_instructions = @test_case["special_instructions"]
     preferences_url = @test_case["preferences_url"] || "https://garryslist.org/account"
+    apply_url = @test_case["apply_url"]
 
     # Build prompt via DigestPromptBuilder
     prompt = DigestPromptBuilder.new(
       user_context: user_context,
       posts: posts,
       special_instructions: special_instructions,
-      preferences_url: preferences_url
+      preferences_url: preferences_url,
+      apply_url: apply_url
     ).build
 
     result = call_llm_with_retry(prompt)
@@ -216,7 +218,8 @@ class DigestEmailEvalRunner
 
     # Symbolize nested arrays of hashes
     [:issue_positions, :admired_politicians, :disliked_politicians,
-     :supported_channels, :opposed_channels, :recent_reads, :recent_replies].each do |key|
+     :supported_channels, :opposed_channels, :recent_reads, :recent_replies,
+     :personalization_history].each do |key|
       if result[key].is_a?(Array)
         result[key] = result[key].map { |item| item.is_a?(Hash) ? item.symbolize_keys : item }
       end
