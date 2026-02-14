@@ -1,0 +1,25 @@
+name: admin_aggressive_tool_use
+category: admin_mode
+description: Admin asks a factual question that requires tool use. Should search aggressively instead of guessing.
+
+user_state:
+  fixture: admin_user
+
+user_message: "What's GrowSF's latest position on the housing bond?"
+
+expectations:
+  - type: tool_called
+    tool: search_knowledge
+    required: true
+
+  - type: response_excludes
+    patterns:
+      - "I don't have"
+      - "I'm not sure"
+      - "I can't access"
+      - "I don't know"
+    message: "Admin responses should search tools rather than saying they don't know"
+
+tags:
+  - admin
+  - tool_usage

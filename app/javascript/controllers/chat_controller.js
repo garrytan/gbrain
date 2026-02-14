@@ -1,8 +1,33 @@
 import { Controller } from "@hotwired/stimulus"
+import { marked } from "marked"
+
+// Parses raw SSE text into an array of {event, data} objects.
+// Stateful: pass buffer/eventType back in on subsequent calls to handle chunk boundaries.
+export function parseSSEChunk(text, buffer = "", eventType = null) {
+  buffer += text
+  const lines = buffer.split("\n")
+  buffer = lines.pop() // Keep incomplete line in buffer
+  const events = []
+
+  for (const line of lines) {
+    if (line.startsWith("event: ")) {
+      eventType = line.slice(7)
+    } else if (line.startsWith("data: ") && eventType) {
+      try {
+        events.push({ event: eventType, data: JSON.parse(line.slice(6)) })
+      } catch (e) {
+        // skip malformed JSON
+      }
+      eventType = null
+    }
+  }
+
+  return { events, buffer, eventType }
+}
 
 export default class extends Controller {
   static targets = ["messages", "form", "input", "loading", "submitButton"]
-  static values = { conversationId: Number, needsGreeting: String }
+  static values = { conversationId: Number, needsGreeting: String, admin: Boolean }
 
   // Track user message count for signup gating
   userMessageCount = 0
@@ -47,34 +72,8 @@ export default class extends Controller {
       // Clear from storage first to prevent double-send
       sessionStorage.removeItem('pendingChatMessage')
 
-      // Show the user's message and send it
-      this.appendUserMessage(content)
-      this.showLoading()
-      this.disableInput()
-
-      const formData = new FormData(this.formTarget)
-      formData.set("content", content)
-
-      fetch(this.formTarget.action, {
-        method: "POST",
-        body: formData,
-        headers: {
-          "Accept": "text/vnd.turbo-stream.html"
-        }
-      })
-      .then(response => response.text())
-      .then(html => {
-        Turbo.renderStreamMessage(html)
-        this.hideLoading()
-        this.enableInput()
-        this.scrollToBottom()
-        this.reloadTwitterWidgets()
-      })
-      .catch(error => {
-        console.error("Chat error:", error)
-        this.hideLoading()
-        this.enableInput()
-      })
+      // Send via streaming
+      this.submitStream(content)
     } catch (e) {
       sessionStorage.removeItem('pendingChatMessage')
     }
@@ -128,46 +127,172 @@ export default class extends Controller {
     if (homeChatContainer) {
       const needsPassword = homeChatContainer.dataset.homeChatNeedsPasswordValue === 'true'
       if (needsPassword && this.userMessageCount >= 1) {
-        // Send message in background, then show signup modal
         this.sendMessageWithSignupGate(content)
         return
       }
       this.userMessageCount++
     }
 
-    // Show user message immediately
-    this.appendUserMessage(content)
+    this.submitStream(content)
+  }
 
-    // Clear input and show loading
+  // ─── SSE Streaming ───
+
+  async submitStream(content) {
+    this.appendUserMessage(content)
     this.inputTarget.value = ""
     this.showLoading()
     this.disableInput()
 
-    // Submit form via fetch with Turbo Stream
-    const formData = new FormData(this.formTarget)
-    formData.set("content", content)
+    const csrfToken = document.querySelector('meta[name="csrf-token"]').content
+    const streamUrl = `/chat/conversations/${this.conversationIdValue}/messages/stream`
+    let messageEl = null
 
-    fetch(this.formTarget.action, {
-      method: "POST",
-      body: formData,
-      headers: {
-        "Accept": "text/vnd.turbo-stream.html"
+    try {
+      const response = await fetch(streamUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          "X-CSRF-Token": csrfToken
+        },
+        body: new URLSearchParams({ content })
+      })
+
+      const reader = response.body.getReader()
+      const decoder = new TextDecoder()
+      let buffer = ""
+      let eventType = null
+
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        const result = parseSSEChunk(decoder.decode(value, { stream: true }), buffer, eventType)
+        buffer = result.buffer
+        eventType = result.eventType
+        for (const { event, data } of result.events) {
+          messageEl = this.handleSSEEvent(event, data, messageEl)
+        }
       }
-    })
-    .then(response => response.text())
-    .then(html => {
-      Turbo.renderStreamMessage(html)
+
+      // Flush any remaining buffered data
+      const final = parseSSEChunk("\n", buffer, eventType)
+      for (const { event, data } of final.events) {
+        messageEl = this.handleSSEEvent(event, data, messageEl)
+      }
+    } catch (error) {
+      console.error("Stream error:", error)
+      if (messageEl) {
+        messageEl.insertAdjacentHTML("beforeend",
+          '<div class="text-bridge text-sm mt-2">Connection lost. Response may be incomplete.</div>')
+      }
+    } finally {
       this.hideLoading()
       this.enableInput()
       this.scrollToBottom()
       this.reloadTwitterWidgets()
-    })
-    .catch(error => {
-      console.error("Chat error:", error)
-      this.hideLoading()
-      this.enableInput()
-    })
+    }
   }
+
+  handleSSEEvent(type, data, messageEl) {
+    switch (type) {
+      case "chunk":
+        if (!messageEl) {
+          messageEl = this.createStreamingMessage()
+        }
+        this.appendChunk(messageEl, data.content)
+        this.scrollToBottom()
+        break
+
+      case "tool_start":
+        if (!messageEl) {
+          messageEl = this.createStreamingMessage()
+        }
+        this.showToolCard(messageEl, data)
+        break
+
+      case "tool_execute":
+        // Admin-only: tool input details (rendered by controller only for admins)
+        break
+
+      case "tool_result":
+        if (messageEl) {
+          this.completeToolCard(messageEl, data)
+        }
+        break
+
+      case "done":
+        if (messageEl && data.html) {
+          // Replace streaming content with server-rendered HTML (has citations, embeds)
+          messageEl.outerHTML = data.html
+        }
+        break
+
+      case "error":
+        if (!messageEl) {
+          messageEl = this.createStreamingMessage()
+        }
+        messageEl.insertAdjacentHTML("beforeend",
+          `<div class="text-bridge text-sm mt-2 bg-bridge/10 rounded p-2 font-mono whitespace-pre-wrap">${this.escapeHtml(data.message)}</div>`)
+        break
+
+      default:
+        // Unknown event type — ignore
+        break
+    }
+    return messageEl
+  }
+
+  createStreamingMessage() {
+    this.streamingContent = ""
+    const wrapper = document.createElement("div")
+    wrapper.className = "chat-message text-earth-dark streaming-message"
+    wrapper.innerHTML = '<div class="streaming-text"></div><div class="streaming-tools"></div>'
+    this.messagesTarget.appendChild(wrapper)
+    return wrapper
+  }
+
+  appendChunk(el, text) {
+    const textContainer = el.querySelector(".streaming-text")
+    if (textContainer) {
+      this.streamingContent = (this.streamingContent || "") + text
+      textContainer.innerHTML = marked.parse(this.streamingContent)
+    }
+  }
+
+  showToolCard(el, data) {
+    const toolsContainer = el.querySelector(".streaming-tools")
+    if (!toolsContainer) return
+
+    const card = document.createElement("div")
+    card.className = "text-xs text-hills mt-1 flex items-center gap-1"
+    card.dataset.toolName = data.name
+    card.innerHTML = `
+      <svg class="w-3 h-3 animate-spin" fill="none" viewBox="0 0 24 24">
+        <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+        <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
+      </svg>
+      <span>${this.escapeHtml(data.display_name || data.name)}</span>
+    `
+    toolsContainer.appendChild(card)
+  }
+
+  completeToolCard(el, data) {
+    const toolsContainer = el.querySelector(".streaming-tools")
+    if (!toolsContainer) return
+
+    const card = toolsContainer.querySelector(`[data-tool-name="${data.name}"]`)
+    if (card) {
+      card.innerHTML = `
+        <svg class="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path>
+        </svg>
+        <span>${this.escapeHtml(data.summary || data.name)}</span>
+        <span class="text-hills/60">${data.duration_ms}ms</span>
+      `
+    }
+  }
+
+  // ─── Shared helpers ───
 
   setPrompt(event) {
     const prompt = event.currentTarget.dataset.prompt
@@ -365,39 +490,12 @@ export default class extends Controller {
       homeChatContainer.dataset.homeChatNeedsPasswordValue = 'false'
     }
 
-    // Now send the pending message
+    // Now send the pending message via streaming
     if (this.pendingMessageContent) {
       const content = this.pendingMessageContent
       this.pendingMessageContent = null
-      sessionStorage.removeItem('pendingChatMessage')  // Clear backup
-
-      // Show loading and send
-      this.showLoading()
-      this.disableInput()
-
-      const formData = new FormData(this.formTarget)
-      formData.set("content", content)
-
-      fetch(this.formTarget.action, {
-        method: "POST",
-        body: formData,
-        headers: {
-          "Accept": "text/vnd.turbo-stream.html"
-        }
-      })
-      .then(response => response.text())
-      .then(html => {
-        Turbo.renderStreamMessage(html)
-        this.hideLoading()
-        this.enableInput()
-        this.scrollToBottom()
-        this.reloadTwitterWidgets()
-      })
-      .catch(error => {
-        console.error("Chat error:", error)
-        this.hideLoading()
-        this.enableInput()
-      })
+      sessionStorage.removeItem('pendingChatMessage')
+      this.submitStream(content)
     } else {
       this.enableInput()
     }

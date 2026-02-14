@@ -1,0 +1,70 @@
+# frozen_string_literal: true
+
+require "test_helper"
+
+module Chat
+  class MessagesControllerTest < ActionDispatch::IntegrationTest
+    include SessionTestHelper
+
+    setup do
+      @user = users(:verified_user)
+      @conversation = @user.chat_conversations.create!(title: "Test")
+      sign_in_as(@user)
+    end
+
+    test "stream endpoint requires auth" do
+      # Start fresh session (no login)
+      reset!
+
+      post stream_chat_conversation_messages_path(@conversation),
+        params: { content: "Hello" }
+
+      assert_response :redirect
+    end
+
+    test "stream endpoint sets SSE headers" do
+      # Stub the service to avoid real LLM calls
+      ChatResponderService.any_instance.stubs(:call).returns({
+        content: "Hello!",
+        metadata: {},
+        title_updated: false
+      })
+
+      post stream_chat_conversation_messages_path(@conversation),
+        params: { content: "Hello" }
+
+      assert_equal "text/event-stream", response.headers["Content-Type"]
+    end
+
+    test "tool_result_summary for search_knowledge" do
+      controller = Chat::MessagesController.new
+      result = "[Source 1] Housing article\n[Source 2] Transit article\n[Source 3] Safety article"
+      summary = controller.send(:tool_result_summary, "search_knowledge", result)
+      assert_equal "Found 3 sources", summary
+    end
+
+    test "tool_result_summary for browse_news" do
+      controller = Chat::MessagesController.new
+      result = "[Article 1] SF Examiner headline"
+      summary = controller.send(:tool_result_summary, "browse_news", result)
+      assert_equal "Found 1 article", summary
+    end
+
+    test "tool_result_summary for unknown tool" do
+      controller = Chat::MessagesController.new
+      summary = controller.send(:tool_result_summary, "save_memory", "saved")
+      assert_equal "Completed", summary
+    end
+
+    test "stream emits error event on service failure" do
+      ChatResponderService.any_instance.stubs(:call).raises(StandardError, "LLM exploded")
+
+      post stream_chat_conversation_messages_path(@conversation),
+        params: { content: "Hello" }
+
+      body = response.body
+      assert_includes body, "event: error"
+      assert_includes body, "Something went wrong"
+    end
+  end
+end

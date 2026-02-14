@@ -2,6 +2,7 @@ module Chat
   class ConversationsController < ApplicationController
     layout "chat"
 
+    before_action :require_verified_member
     before_action :set_conversation, only: [:show, :destroy]
 
     def index
@@ -15,16 +16,16 @@ module Chat
       @conversation = @conversations.first
       @messages = @conversation.chat_messages.by_created
 
-      # Flag for lazy-loading greeting via JavaScript
-      @needs_greeting = @messages.empty?
+      # Flag for lazy-loading greeting via JavaScript (skip for admins)
+      @needs_greeting = !current_user.admin? && @messages.empty?
     end
 
     def show
       @conversations = current_user.chat_conversations.visible.recent.limit(20)
       @messages = @conversation.chat_messages.by_created
 
-      # Flag for lazy-loading greeting via JavaScript
-      @needs_greeting = @messages.empty?
+      # Flag for lazy-loading greeting via JavaScript (skip for admins)
+      @needs_greeting = !current_user.admin? && @messages.empty?
     end
 
     def create

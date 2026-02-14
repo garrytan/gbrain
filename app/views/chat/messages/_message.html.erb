@@ -34,5 +34,32 @@
         </div>
       <% end %>
     <% end %>
+    <%# Persisted error details for admin %>
+    <% if current_user&.admin? && message.metadata&.dig("error").present? %>
+      <div class="mt-2 text-xs text-bridge bg-bridge/10 rounded p-2 font-mono whitespace-pre-wrap">
+        <%= message.metadata["error"] %>: <%= message.metadata["error_message"] %>
+      </div>
+    <% end %>
+    <%# Tool usage cards for saved messages %>
+    <% if message.metadata&.dig("tool_calls").present? %>
+      <details class="mt-1 text-xs text-hills">
+        <summary class="cursor-pointer hover:text-earth-dark">
+          <%= message.metadata["tool_calls"].length %> tool<%= 's' if message.metadata["tool_calls"].length != 1 %> used
+        </summary>
+        <div class="mt-1 space-y-1 pl-2 border-l border-fog-dark">
+          <% message.metadata["tool_calls"].each do |tc| %>
+            <div>
+              <span class="font-medium"><%= tool_display_name(tc["name"]) %></span>
+              <span class="text-hills/60"><%= tc["duration_ms"] %>ms</span>
+              <% if current_user&.admin? && tc["input"].present? %>
+                <details class="ml-2"><summary class="cursor-pointer text-hills">details</summary>
+                  <pre class="text-[10px] bg-fog p-1 rounded overflow-x-auto mt-0.5"><%= tc["input"].to_json.truncate(500) %></pre>
+                </details>
+              <% end %>
+            </div>
+          <% end %>
+        </div>
+      </details>
+    <% end %>
   <% end %>
 </div>

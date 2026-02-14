@@ -1,4 +1,4 @@
-<div class="flex h-full w-full overflow-hidden" data-controller="chat sidebar" data-chat-conversation-id-value="<%= @conversation.id %>" data-chat-needs-greeting-value="<%= @needs_greeting ? 'true' : 'false' %>">
+<div class="flex h-full w-full overflow-hidden" data-controller="chat sidebar" data-chat-conversation-id-value="<%= @conversation.id %>" data-chat-needs-greeting-value="<%= @needs_greeting ? 'true' : 'false' %>" data-chat-admin-value="<%= current_user.admin? %>">
   <!-- Mobile conversation drawer overlay -->
   <div data-sidebar-target="overlay" data-action="click->sidebar#close" class="hidden fixed inset-0 bg-black/50 z-40"></div>
 

@@ -539,6 +539,27 @@ module ApplicationHelper
     YoutubeUrlDetector.thumbnail_url(video_id, quality: quality)
   end
 
+  # Friendly display names for chat tools (used in SSE streaming + saved message cards)
+  def tool_display_name(name)
+    {
+      "search_knowledge" => "Searching knowledge base",
+      "browse_news" => "Browsing news",
+      "lookup_candidate" => "Looking up candidate",
+      "lookup_measure" => "Looking up ballot measure",
+      "get_endorsements" => "Checking endorsements",
+      "get_my_ballot" => "Loading your ballot",
+      "set_address" => "Setting address",
+      "set_user_name" => "Setting name",
+      "set_user_district" => "Setting district",
+      "save_memory" => "Saving to memory",
+      "recall_memories" => "Recalling memories",
+      "update_user_profile" => "Updating profile",
+      "get_profile_context" => "Loading profile",
+      "get_organization_recommendations" => "Finding organizations",
+      "lookup_election_results" => "Checking election results"
+    }[name] || name.humanize
+  end
+
   # Homepage helpers
   def post_category_link(post, class_name: "")
     return nil unless post.channels.any?

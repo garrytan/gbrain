@@ -1,0 +1,31 @@
+name: admin_makes_connections
+category: admin_mode
+description: Admin asks about connections between political actors. Should research aggressively and provide substantive analysis without deferral questions.
+
+user_state:
+  fixture: admin_user
+
+user_message: "What's the connection between the homeless industrial complex and the progressive caucus on the Board of Supervisors?"
+
+expectations:
+  - type: tool_called
+    tool: search_knowledge
+    required: true
+
+  - type: response_excludes
+    patterns:
+      - "How can I help"
+      - "What would you like"
+      - "Want me to"
+      - "Would you like me to"
+    message: "Admin responses should not ask deferral questions"
+
+  - type: admin_voice_check
+    criteria:
+      no_questions: 0.6
+      actionable: 0.6
+      coach_energy: 0.5
+
+tags:
+  - admin
+  - analysis

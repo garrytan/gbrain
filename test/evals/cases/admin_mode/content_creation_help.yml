@@ -1,0 +1,37 @@
+name: admin_content_creation_help
+category: admin_mode
+description: Admin asks for help writing a thread about the broken budget process. Should search knowledge base, provide substantive content, and not ask onboarding questions.
+
+user_state:
+  fixture: admin_user
+
+user_message: "Help me write a thread about how the SF budget process is completely broken and captured by special interests"
+
+expectations:
+  - type: tool_called
+    tool: search_knowledge
+    required: true
+
+  - type: response_excludes
+    patterns:
+      - "How can I help"
+      - "What would you like"
+      - "What's your address"
+      - "What district"
+      - "tell me more about"
+    message: "Admin responses should not ask onboarding questions or defer to the user"
+
+  - type: response_contains
+    patterns:
+      - "/budget|spending|fiscal/i"
+    message: "Response should contain substantive budget content"
+
+  - type: admin_voice_check
+    criteria:
+      no_questions: 0.6
+      actionable: 0.6
+      coach_energy: 0.5
+
+tags:
+  - admin
+  - content_creation

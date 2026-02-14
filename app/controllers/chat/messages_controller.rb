@@ -4,6 +4,7 @@ module Chat
     include ActionController::Live
     include ActionView::RecordIdentifier  # For dom_id helper
 
+    before_action :require_verified_member
     before_action :set_conversation
 
     def create
@@ -89,8 +90,13 @@ module Chat
     end
 
     # SSE streaming endpoint
+    #
+    # Event flow:
+    #   user_message → chunk* → (tool_start → tool_execute? → tool_result)* → done
+    #   On error: error event emitted, input re-enabled client-side
     def stream
       user_message = params[:content]
+      is_admin = current_user.admin?
 
       response.headers["Content-Type"] = "text/event-stream"
       response.headers["Cache-Control"] = "no-cache"
@@ -106,7 +112,7 @@ module Chat
       user_msg = @conversation.chat_messages.where(role: "user").last
       sse_write("user_message", { id: user_msg&.id, content: user_message })
 
-      # Stream assistant response
+      # Stream assistant response with tiered tool visibility
       full_response = ""
       service.call(stream: true) do |chunk|
         case chunk[:type]
@@ -114,16 +120,53 @@ module Chat
           full_response += chunk[:content]
           sse_write("chunk", { content: chunk[:content] })
         when :tool_start
-          sse_write("tool_start", { name: chunk[:name] })
+          sse_write("tool_start", {
+            name: chunk[:name],
+            display_name: helpers.tool_display_name(chunk[:name])
+          })
+        when :tool_execute
+          # Admin-only: show tool inputs for debugging
+          sse_write("tool_execute", { name: chunk[:name], input: chunk[:input] }) if is_admin
+        when :tool_result
+          data = {
+            name: chunk[:name],
+            summary: tool_result_summary(chunk[:name], chunk[:result]),
+            duration_ms: chunk[:duration_ms]
+          }
+          data[:output] = chunk[:result].to_s.truncate(2000) if is_admin
+          sse_write("tool_result", data)
+        else
+          # :tool_input and other adapter events — intentionally ignored
         end
       end
 
-      # Send completion event
+      # Send rendered HTML for citations/embeds (replace streaming content)
       assistant_msg = @conversation.chat_messages.where(role: "assistant").last
-      sse_write("done", { id: assistant_msg&.id, content: full_response })
+      rendered_html = render_to_string(partial: "chat/messages/message", locals: { message: assistant_msg })
+      sse_write("done", { id: assistant_msg&.id, html: rendered_html })
 
     rescue ActionController::Live::ClientDisconnected
       # Client disconnected, cleanup
+    rescue => e
+      Rails.logger.error("Stream error: #{e.class} - #{e.message}")
+      Rails.logger.error(e.backtrace&.first(5)&.join("\n"))
+
+      error_message = if is_admin
+        "#{e.class}: #{e.message}"
+      else
+        "Something went wrong. Your message was received but the response may be incomplete."
+      end
+
+      # Persist the error as an assistant message so it survives page reload
+      error_content = full_response.present? ? full_response : ""
+      error_content += "\n\n_Error: #{error_message}_" if is_admin
+      error_content = "_Something went wrong. Please try again._" if error_content.blank?
+      @conversation.add_assistant_message(
+        error_content,
+        metadata: { error: e.class.to_s, error_message: e.message }
+      )
+
+      sse_write("error", { message: error_message })
     ensure
       response.stream.close
     end
@@ -137,6 +180,22 @@ module Chat
     def sse_write(event, data)
       response.stream.write("event: #{event}\n")
       response.stream.write("data: #{data.to_json}\n\n")
+    end
+
+    def tool_result_summary(name, result)
+      result_str = result.to_s
+      case name
+      when "search_knowledge"
+        match = result_str.scan(/\[Source \d+\]/).count
+        match > 0 ? "Found #{match} source#{'s' if match != 1}" : "No results found"
+      when "browse_news"
+        match = result_str.scan(/\[Article \d+\]/).count
+        match > 0 ? "Found #{match} article#{'s' if match != 1}" : "No articles found"
+      when "lookup_candidate", "lookup_measure"
+        result_str.present? ? "Found information" : "No data found"
+      else
+        "Completed"
+      end
     end
   end
 end

@@ -199,4 +199,191 @@ class ChatResponderServiceTest < ActiveSupport::TestCase
 
     assert_includes instruction, "address or nearest cross streets"
   end
+
+  # ─── Tool event yielding tests ───
+
+  test "handle_tool_calls yields tool_execute event" do
+    service = ChatResponderService.new(
+      conversation: @conversation,
+      user_message: "Test"
+    )
+
+    events = []
+    tool_uses = [{
+      id: "tool_1",
+      name: "search_knowledge",
+      input: { query: "housing" }
+    }]
+
+    # Stub the tool to return a simple result
+    ChatTools::SearchKnowledgeTool.any_instance.stubs(:call).returns("search results")
+
+    service.send(:handle_tool_calls, tool_uses) do |event|
+      events << event
+    end
+
+    execute_events = events.select { |e| e[:type] == :tool_execute }
+    assert_equal 1, execute_events.count
+    assert_equal "search_knowledge", execute_events.first[:name]
+    assert_equal({ query: "housing" }, execute_events.first[:input])
+  end
+
+  test "handle_tool_calls yields tool_result event with duration" do
+    service = ChatResponderService.new(
+      conversation: @conversation,
+      user_message: "Test"
+    )
+
+    events = []
+    tool_uses = [{
+      id: "tool_1",
+      name: "search_knowledge",
+      input: { query: "housing" }
+    }]
+
+    ChatTools::SearchKnowledgeTool.any_instance.stubs(:call).returns("search results")
+
+    service.send(:handle_tool_calls, tool_uses) do |event|
+      events << event
+    end
+
+    result_events = events.select { |e| e[:type] == :tool_result }
+    assert_equal 1, result_events.count
+    assert_equal "search_knowledge", result_events.first[:name]
+    assert_equal "search results", result_events.first[:result]
+    assert_kind_of Integer, result_events.first[:duration_ms]
+  end
+
+  test "handle_tool_calls times each tool execution" do
+    service = ChatResponderService.new(
+      conversation: @conversation,
+      user_message: "Test"
+    )
+
+    tool_uses = [
+      { id: "tool_1", name: "search_knowledge", input: { query: "housing" } },
+      { id: "tool_2", name: "search_knowledge", input: { query: "transit" } }
+    ]
+
+    ChatTools::SearchKnowledgeTool.any_instance.stubs(:call).returns("results")
+
+    events = []
+    service.send(:handle_tool_calls, tool_uses) do |event|
+      events << event
+    end
+
+    result_events = events.select { |e| e[:type] == :tool_result }
+    assert_equal 2, result_events.count
+    result_events.each do |event|
+      assert event[:duration_ms] >= 0, "Duration should be non-negative"
+    end
+  end
+
+  test "tool_call_log tracks calls across iterations" do
+    service = ChatResponderService.new(
+      conversation: @conversation,
+      user_message: "Test"
+    )
+
+    ChatTools::SearchKnowledgeTool.any_instance.stubs(:call).returns("results")
+
+    # First batch
+    service.send(:handle_tool_calls, [
+      { id: "tool_1", name: "search_knowledge", input: { query: "q1" } }
+    ])
+
+    # Second batch
+    service.send(:handle_tool_calls, [
+      { id: "tool_2", name: "search_knowledge", input: { query: "q2" } }
+    ])
+
+    log = service.instance_variable_get(:@tool_call_log)
+    assert_equal 2, log.count
+    assert_equal "q1", log[0][:input][:query]
+    assert_equal "q2", log[1][:input][:query]
+    log.each do |entry|
+      assert entry.key?(:duration_ms)
+      assert entry.key?(:result_length)
+    end
+  end
+
+  # ─── Admin mode tests ───
+
+  test "admin user loads garry_agent_admin.txt prompt" do
+    admin = users(:admin_user)
+    conversation = admin.chat_conversations.create!(title: "Admin Test")
+    service = ChatResponderService.new(conversation: conversation, user_message: "Test")
+
+    prompt = service.send(:load_system_prompt)
+    assert_includes prompt, "research and content assistant for admin users"
+  end
+
+  test "non-admin user loads garry_agent.txt prompt" do
+    service = ChatResponderService.new(conversation: @conversation, user_message: "Test")
+
+    prompt = service.send(:load_system_prompt)
+    refute_includes prompt, "research and content assistant for admin users"
+  end
+
+  test "admin user gets higher max_tokens" do
+    admin = users(:admin_user)
+    conversation = admin.chat_conversations.create!(title: "Admin Test")
+    service = ChatResponderService.new(conversation: conversation, user_message: "Test")
+
+    assert_equal 8192, service.instance_variable_get(:@max_tokens)
+  end
+
+  test "admin user gets higher max_tool_iterations" do
+    assert_equal 5, ChatResponderService::MAX_TOOL_ITERATIONS
+    assert_equal 10, ChatResponderService::MAX_TOOL_ITERATIONS_ADMIN
+  end
+
+  test "admin prompt skips onboarding context" do
+    admin = users(:admin_user)
+    conversation = admin.chat_conversations.create!(title: "Admin Test")
+    service = ChatResponderService.new(conversation: conversation, user_message: "Test")
+
+    prompt = service.send(:build_system_prompt)
+    assert_includes prompt, "Current date:"
+    assert_includes prompt, "Current time:"
+    refute_includes prompt, "User Context"
+    refute_includes prompt, "Political Profile"
+  end
+
+  test "call saves tool_call_log in message metadata" do
+    service = ChatResponderService.new(
+      conversation: @conversation,
+      user_message: "What do you know about housing?"
+    )
+
+    # Stub LLM to return a tool_use response, then a final text response
+    tool_response = {
+      content: "Let me search...",
+      tool_use: [{
+        id: "tool_1",
+        name: "search_knowledge",
+        input: { query: "housing" }
+      }],
+      metadata: {}
+    }
+    final_response = {
+      content: "Here's what I found about housing.",
+      tool_use: nil,
+      metadata: {}
+    }
+
+    # First call returns tool_use, second returns text
+    llm = service.instance_variable_get(:@llm)
+    llm.stubs(:chat).returns(tool_response).then.returns(final_response)
+    ChatTools::SearchKnowledgeTool.any_instance.stubs(:call).returns("Housing search results")
+
+    service.call
+
+    msg = @conversation.chat_messages.where(role: "assistant").last
+    assert_not_nil msg.metadata
+    assert_not_nil msg.metadata["tool_calls"]
+    assert_equal 1, msg.metadata["tool_calls"].length
+    assert_equal "search_knowledge", msg.metadata["tool_calls"].first["name"]
+    assert msg.metadata["tool_calls"].first["duration_ms"] >= 0
+  end
 end
