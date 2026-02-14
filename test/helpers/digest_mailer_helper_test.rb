@@ -152,6 +152,30 @@ class DigestMailerHelperTest < ActionView::TestCase
     assert_includes result, "ok?"
   end
 
+  test "inline URL conversion does not mangle img src attributes" do
+    # Regression: convert_inline_urls was wrapping the CDN URL inside <img src="...">
+    # in an <a> tag, destroying the image tag entirely.
+    html_with_img = '<img src="https://dm2nowkhw0ff4.cloudfront.net/uploads/abc123" width="350" style="max-width: 100%; height: auto; display: block; margin: 4px 0 2px 0;">'
+    body = "Check this out:\n#{html_with_img}\nSome text after"
+    result = digest_body_to_html(body)
+    # The img tag should survive intact — src URL must NOT be wrapped in <a>
+    assert_includes result, 'src="https://dm2nowkhw0ff4.cloudfront.net/uploads/abc123"'
+    refute_includes result, 'src="<a'
+  end
+
+  test "inline URLs next to img tags still get linked" do
+    body = "Visit https://garryslist.org/posts/test and see\n" \
+           '<img src="https://cdn.example.com/photo.jpg" width="350">' \
+           "\nMore at https://garryslist.org/posts/other"
+    result = digest_body_to_html(body)
+    # Both standalone URLs should become links
+    assert_includes result, 'href="https://garryslist.org/posts/test'
+    assert_includes result, 'href="https://garryslist.org/posts/other'
+    # But the img src should remain untouched
+    assert_includes result, 'src="https://cdn.example.com/photo.jpg"'
+    refute_includes result, 'src="<a'
+  end
+
   # --- digest_body_to_text tests ---
 
   test "text version strips media tags" do

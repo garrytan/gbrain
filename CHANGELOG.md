@@ -4,6 +4,26 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.20.0.1] - 2026-02-14
+
+### Fixed
+- **Digest image rendering broken in emails** — `convert_inline_urls` was wrapping CDN URLs inside `<img src="...">` in `<a>` tags, destroying image tags. Added `(?<!src=")` lookbehind to skip URLs in src attributes
+- **Digest preview huge gap after images** — DigestReviewer's blank-line-stripping regex looked for `&gt;` but img tags (injected after escapeHtml) have literal `>`. Fixed regex to match actual closing bracket
+- **AI tell contradiction in shared prompt** — `anti_ai_writing_concern.rb` base guide said "use [dramatic setups] sparingly" while email section said "NEVER". Model non-deterministically followed the permissive one. Fixed with `guide.sub()` that replaces permissive section with hard ban when `context == :email`
+- **Banned phrase retry logic** — `DigestWriterService` now detects 14 banned phrases (including em dashes) post-generation and auto-retries up to 2 times as a safety net when prompting alone fails
+
+### Added
+- **Magic link authentication for digest emails** — `MagicLinksController` with token-based auth so digest links auto-login users. Injects magic link tokens into `/account` and `/apply` URLs
+- **3 new eval cases** — `hallucination_guard` (no fabricated user claims), `misspelled_names` (corrects "Dan Laurie" → "Daniel Lurie"), `non_tech_parent` (deprioritizes tech for non-tech users)
+- **Digest eval retry logic** — eval runner mirrors production banned-phrase retry, giving consistent eval/prod behavior
+- **Regression tests for img src protection** — 2 new tests verify inline URL conversion doesn't mangle `<img>` tags
+
+### Changed
+- **Eval judge rebalanced** — `no_ai_tells` weight 0.05→0.10, `status_awareness` 0.05→0.03, `format_compliance` 0.05→0.02. Judge now lists specific banned phrases in criteria
+- **Tool schema reinforcement** — digest prompt `body` description now warns about banned phrases at tool-use time
+- **Eval parallelism reduced** — PARALLEL_WORKERS default 8→4 for API stability during Anthropic load spikes
+- **DigestReviewer hash deep-linking** — URL hash updates on email selection for direct linking to specific emails
+
 ## [0.20.0.0] - 2026-02-13
 
 ### Added

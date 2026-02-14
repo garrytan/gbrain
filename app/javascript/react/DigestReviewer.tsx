@@ -149,7 +149,7 @@ function digestBodyToPreviewHtml(body: string, media: EmbeddableMedia[]): string
 
   // 6. Strip blank lines around <img> tags
   html = html.replace(/\n+(<img )/g, '\n$1');
-  html = html.replace(/(margin: 4px 0 2px 0;"&gt;)\n+/g, '$1\n');
+  html = html.replace(/(margin: 4px 0 2px 0;">)\n+/g, '$1\n');
 
   // 7-8. Convert newlines to <br> tags
   html = html.replace(/\n\n/g, '<br><br>');

@@ -92,8 +92,8 @@ module DigestMailerHelper
   end
 
   def convert_inline_urls(html)
-    # Match URLs that are NOT already inside an <a> tag (i.e., not preceded by href=")
-    html.gsub(/(?<!href=")(https?:\/\/[^\s<]+)/) do
+    # Match URLs that are NOT already inside an HTML attribute (href=" or src=")
+    html.gsub(/(?<!href=")(?<!src=")(https?:\/\/[^\s<]+)/) do
       url = $1
       # Skip if this URL is already the display text of an <a> tag (e.g., >https://...)
       next url if html.include?(%(>#{url}</a>))
