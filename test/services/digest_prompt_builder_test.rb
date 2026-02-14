@@ -159,6 +159,30 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
     assert_includes result[:user_message], "First digest: yes"
   end
 
+  # --- Section 2: Anti-AI email context ---
+
+  test "email context bans AI tells completely" do
+    builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
+    system = builder.build[:system]
+
+    assert_includes system, "Zero Tolerance Phrases"
+    assert_includes system, "here's the kicker"
+    assert_includes system, "here's the thing"
+    assert_includes system, "plot twist"
+    assert_includes system, "let me break this down"
+    assert_includes system, "what does this mean for you?"
+  end
+
+  test "anti-ai guide with email context includes banned phrases list" do
+    builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
+    guide = builder.send(:dont_sound_like_ai_guide, context: :email)
+
+    assert_includes guide, "NEVER use ANY of these"
+    assert_includes guide, "here's the kicker"
+    assert_includes guide, "but here's"
+    assert_includes guide, "the bottom line"
+  end
+
   test "custom preferences URL" do
     builder = DigestPromptBuilder.new(
       user_context: @user_context,
@@ -168,5 +192,75 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
     result = builder.build
 
     assert_includes result[:system], "https://custom.example.com/prefs"
+  end
+
+  # --- Section 1: Link requirement ---
+
+  test "top stories require links" do
+    builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
+    system = builder.build[:system]
+    assert_includes system, "MUST include a [Title](url) link"
+  end
+
+  # --- Section 6: Tech deprioritization ---
+
+  test "tech deprioritization instruction" do
+    builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
+    system = builder.build[:system]
+    assert_includes system, "Do NOT prioritize tech"
+  end
+
+  # --- Section 7: Proper names correction ---
+
+  test "proper names correction instruction" do
+    builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
+    system = builder.build[:system]
+    assert_includes system, "PROPER NAMES"
+    assert_includes system, "CORRECT spelling"
+  end
+
+  # --- Section 9: Require at least 1 image ---
+
+  test "requires at least one image" do
+    builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
+    system = builder.build[:system]
+    assert_includes system, "MUST include at least one {{media:ID}}"
+  end
+
+  # --- Section 10: Formatting polish ---
+
+  test "bold link titles instruction" do
+    builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
+    system = builder.build[:system]
+    assert_includes system, "**[Title](url)**"
+  end
+
+  test "no colons in headers instruction" do
+    builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
+    system = builder.build[:system]
+    assert_includes system, "NOT end with colons"
+  end
+
+  # --- Section 11: Casual notes after links ---
+
+  test "allows casual notes after links" do
+    builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
+    system = builder.build[:system]
+    refute_includes system, "NO descriptions after the links"
+    assert_includes system, "short casual note"
+  end
+
+  # --- Section 12: No hallucinations ---
+
+  test "no self-corrections instruction" do
+    builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
+    system = builder.build[:system]
+    assert_includes system, "NEVER include self-corrections"
+  end
+
+  test "verify user claims instruction" do
+    builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
+    system = builder.build[:system]
+    assert_includes system, "verify it against the actual user context"
   end
 end

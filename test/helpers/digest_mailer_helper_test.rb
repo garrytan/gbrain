@@ -112,10 +112,44 @@ class DigestMailerHelperTest < ActionView::TestCase
     assert_includes result, "utm_medium=email"
   end
 
-  test "does not convert URLs embedded in text as bare URLs" do
+  test "converts inline URLs to clickable links" do
     result = digest_body_to_html("Visit https://garryslist.org for more")
-    # The URL is not on its own line, so it should NOT be converted by bare URL handler
-    refute_includes result, '<a href='
+    # Inline URLs are wrapped by convert_inline_urls (not bare URL handler)
+    assert_includes result, '<a href='
+    assert_includes result, "garryslist.org"
+    assert_includes result, "utm_source=digest"
+  end
+
+  test "resolve_media_embeds uses tight margin" do
+    media = ContentMedia.first
+    skip "No content media in test DB" unless media
+    result = digest_body_to_html("{{media:#{media.id}}}")
+    assert_includes result, "margin: 4px 0 2px 0;"
+    refute_includes result, "margin: 8px 0;"
+  end
+
+  test "no extra blank lines after img tags" do
+    media = ContentMedia.first
+    skip "No content media in test DB" unless media
+    result = digest_body_to_html("{{media:#{media.id}}}\n\nSome text")
+    # The blank line after the img should be stripped to a single newline (→ single <br>)
+    refute_includes result, '4px 0 2px 0;"><br><br>'
+  end
+
+  test "inline URL not double-wrapped when already a bare URL link" do
+    # Bare URL on its own line gets wrapped first, then convert_inline_urls should skip it
+    body = "Check this:\nhttps://garryslist.org/posts/test\nNice"
+    result = digest_body_to_html(body)
+    # Should have exactly one <a> tag for this URL, not nested
+    assert_equal 1, result.scan("garryslist.org/posts/test</a>").count
+  end
+
+  test "inline URL preserves surrounding text" do
+    result = digest_body_to_html("PS - update your prefs: https://garryslist.org/account ok?")
+    assert_includes result, "PS"
+    assert_includes result, '<a href='
+    assert_includes result, "garryslist.org/account"
+    assert_includes result, "ok?"
   end
 
   # --- digest_body_to_text tests ---

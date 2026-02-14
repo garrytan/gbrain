@@ -41,10 +41,13 @@ class DigestMailerTest < ActionMailer::TestCase
     assert_includes text, "-Garry"
   end
 
-  test "html part converts markdown links" do
+  test "html part converts bare URLs to links and strips markdown links" do
     mail = DigestMailer.digest(@digest_email)
     html = mail.html_part.body.to_s
-    assert_includes html, "Housing Bill</a>"
+    # Markdown [Housing Bill](url) is stripped to plain text "Housing Bill"
+    assert_includes html, "Housing Bill"
+    # Bare URL on next line becomes an <a> tag with UTM params
+    assert_includes html, "garryslist.org/posts/housing</a>"
     assert_includes html, "utm_source=digest"
   end
 
@@ -64,5 +67,47 @@ class DigestMailerTest < ActionMailer::TestCase
     mail = DigestMailer.digest(@digest_email)
     assert_equal "Edited subject", mail.subject
     assert_includes mail.text_part.body.to_s, "Edited body"
+  end
+
+  # ─── Magic link injection ───────────────────────────────────
+
+  test "rewrites account URL with magic link" do
+    @digest_email.update!(generated_body: "Prefs: https://garryslist.org/account\n\n-Garry")
+    mail = DigestMailer.digest(@digest_email)
+    text = mail.text_part.body.to_s
+
+    assert_includes text, "/auth/magic_link/"
+    assert_includes text, "redirect_to=%2Faccount"
+    refute_includes text, "garryslist.org/account"
+  end
+
+  test "rewrites apply URL with magic link" do
+    @digest_email.update!(generated_body: "Apply here: https://garryslist.org/apply\n\n-Garry")
+    mail = DigestMailer.digest(@digest_email)
+    text = mail.text_part.body.to_s
+
+    assert_includes text, "/auth/magic_link/"
+    assert_includes text, "redirect_to=%2Fapply"
+    refute_includes text, "garryslist.org/apply"
+  end
+
+  test "magic link token is a valid digest_auth token" do
+    @digest_email.update!(generated_body: "Prefs: https://garryslist.org/account\n\n-Garry")
+    mail = DigestMailer.digest(@digest_email)
+    text = mail.text_part.body.to_s
+
+    # Extract token from URL like /auth/magic_link/TOKEN?redirect_to=...
+    token = text.match(%r{/auth/magic_link/([^?\s]+)})[1]
+    resolved = User.find_by_token_for(:digest_auth, token)
+    assert_equal @digest_email.user.id, resolved.id
+  end
+
+  test "magic link survives full rendering pipeline" do
+    @digest_email.update!(generated_body: "PS update prefs: https://garryslist.org/account\n\n-Garry")
+    mail = DigestMailer.digest(@digest_email)
+    html = mail.html_part.body.to_s
+
+    # The magic link URL should be inside an <a> tag (convert_inline_urls wraps it)
+    assert_match %r{<a href="[^"]*auth/magic_link/[^"]*redirect_to}, html
   end
 end

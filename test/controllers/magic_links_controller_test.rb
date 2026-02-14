@@ -246,4 +246,52 @@ class MagicLinksControllerTest < ActionDispatch::IntegrationTest
     get magic_link_token_path(token: token)
     assert_redirected_to root_url  # Still works within expiry window
   end
+
+  # ─── Digest auth token ──────────────────────────────────────
+
+  test "digest_auth token creates session" do
+    token = @user_with_password.generate_token_for(:digest_auth)
+
+    assert_difference "Session.count", 1 do
+      get magic_link_token_path(token: token)
+    end
+
+    assert_redirected_to root_url
+  end
+
+  test "digest_auth token redirects to default when no redirect_to" do
+    token = @user_with_password.generate_token_for(:digest_auth)
+    get magic_link_token_path(token: token)
+    assert_redirected_to root_url
+  end
+
+  test "redirect_to account works" do
+    token = @user_with_password.generate_token_for(:digest_auth)
+    get magic_link_token_path(token: token, redirect_to: "/account")
+    assert_redirected_to "/account"
+  end
+
+  test "redirect_to apply works" do
+    token = @user_with_password.generate_token_for(:digest_auth)
+    get magic_link_token_path(token: token, redirect_to: "/apply")
+    assert_redirected_to "/apply"
+  end
+
+  test "redirect_to disallowed path falls back to default" do
+    token = @user_with_password.generate_token_for(:digest_auth)
+    get magic_link_token_path(token: token, redirect_to: "/admin")
+    assert_redirected_to root_url
+  end
+
+  test "redirect_to external URL rejected" do
+    token = @user_with_password.generate_token_for(:digest_auth)
+    get magic_link_token_path(token: token, redirect_to: "//evil.com")
+    assert_redirected_to root_url
+  end
+
+  test "redirect_to works with magic_link token too" do
+    token = @user_with_password.generate_token_for(:magic_link)
+    get magic_link_token_path(token: token, redirect_to: "/account")
+    assert_redirected_to "/account"
+  end
 end

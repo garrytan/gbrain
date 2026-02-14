@@ -11,7 +11,7 @@ generated_email:
   user: regular_user
   status: generated
   generated_subject: "Scott Wiener just dropped a housing bill"
-  generated_body: "Hi Regular - here's what's happening this week.\n\n[Housing Bill](https://garryslist.org/posts/housing)\n\n-Garry\nFounder, garryslist.org"
+  generated_body: "Hi Regular - here's what's happening this week.\n\n[Housing Bill](https://garryslist.org/posts/housing)\nhttps://garryslist.org/posts/housing\n\n-Garry\nFounder, garryslist.org"
   user_context: '{"first_name":"Regular","membership_status":"active"}'
   post_data: '{"top_posts":[1,2]}'
   membership_status: active

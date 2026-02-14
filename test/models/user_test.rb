@@ -55,4 +55,31 @@ class UserTest < ActiveSupport::TestCase
     user = users(:verified_user)
     assert_respond_to user, :digest_replies
   end
+
+  # ─── digest_auth token ──────────────────────────────────────
+
+  test "generates digest_auth token" do
+    user = users(:verified_user)
+    token = user.generate_token_for(:digest_auth)
+    assert token.present?
+    assert token.is_a?(String)
+  end
+
+  test "digest_auth token resolves back to user" do
+    user = users(:verified_user)
+    token = user.generate_token_for(:digest_auth)
+    resolved = User.find_by_token_for(:digest_auth, token)
+    assert_equal user.id, resolved.id
+  end
+
+  test "digest_auth token is separate from magic_link token" do
+    user = users(:verified_user)
+    digest_token = user.generate_token_for(:digest_auth)
+    magic_token = user.generate_token_for(:magic_link)
+
+    # digest_auth token should NOT resolve via :magic_link
+    assert_nil User.find_by_token_for(:magic_link, digest_token)
+    # magic_link token should NOT resolve via :digest_auth
+    assert_nil User.find_by_token_for(:digest_auth, magic_token)
+  end
 end

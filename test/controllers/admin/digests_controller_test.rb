@@ -106,6 +106,18 @@ class Admin::DigestsControllerTest < ActionDispatch::IntegrationTest
     assert_equal "generating", data["status"]
   end
 
+  test "create with sample audience" do
+    stub_digest_writer_response(subject: "Test", body: "Hi\n\n-Garry")
+
+    assert_difference "DigestRun.count", 1 do
+      post admin_digests_path, params: { frequency: "weekly", audience: "sample" }
+    end
+
+    run = DigestRun.last
+    assert_equal "sample", run.audience
+    assert run.total_count <= 20
+  end
+
   private
 
   def sign_in_as(user)

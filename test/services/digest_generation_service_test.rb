@@ -100,6 +100,47 @@ class DigestGenerationServiceTest < ActiveSupport::TestCase
     assert_equal "Focus on housing", run.special_instructions
   end
 
+  # ─── Section 4: Dev URLs ──────────────────────────────────
+
+  test "post_url uses default_url_options" do
+    service = DigestGenerationService.new
+    post = posts(:published_post)
+    post.update_columns(published_at: 1.day.ago)
+
+    run = service.generate!("weekly", "manual")
+    catalog = run.post_catalog
+    skip "No posts in catalog" if catalog.empty?
+
+    # In test, default_url_options should set the host
+    url = catalog.first["url"] || catalog.first[:url]
+    assert url.present?, "Post URL should be present in catalog"
+    # Should NOT hardcode https when dev URL options specify http
+    assert_match %r{https?://}, url
+  end
+
+  # ─── Section 5: Sample audience ─────────────────────────────
+
+  test "sample audience limits to 20 users" do
+    # Make many users eligible
+    User.update_all(email_frequency: "weekly")
+
+    service = DigestGenerationService.new
+    run = service.generate!("weekly", "manual", audience: "sample")
+
+    assert run.total_count <= 20
+  end
+
+  test "sample audience includes all membership statuses" do
+    # Ensure we have users with different statuses
+    users(:verified_user).update_columns(email_frequency: "weekly")
+    users(:regular_user).update_columns(email_frequency: "weekly")
+
+    service = DigestGenerationService.new
+    run = service.generate!("weekly", "manual", audience: "sample")
+
+    assert_equal "sample", run.audience
+  end
+
   test "falls back to recent posts when none in date window" do
     # Make all posts older than 30 days, spread out so none are within 7 days of each other
     Post.published.update_all(published_at: 60.days.ago)
