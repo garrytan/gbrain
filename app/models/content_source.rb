@@ -336,6 +336,25 @@ class ContentSource < ApplicationRecord
     exists?(source_url: canonicalize_url(url))
   end
 
+  # Affinity label and display helpers
+  # Used by SearchKnowledgeTool, PostPromptBuilder, ContentBundleFormatter, NewsExplorerTool
+  AFFINITY_LABELS = {
+    (75..100)   => "strongly aligned",
+    (25..74)    => "aligned",
+    (-24..24)   => "neutral",
+    (-74..-25)  => "opposed",
+    (-100..-75) => "strongly opposed"
+  }.freeze
+
+  def self.affinity_label(score)
+    score = (score || 0).to_i
+    AFFINITY_LABELS.find { |range, _| range.include?(score) }&.last || "neutral"
+  end
+
+  def self.affinity_display(score)
+    "Affinity: #{score || 0} (#{affinity_label(score)})"
+  end
+
   private
 
   def canonicalize_url

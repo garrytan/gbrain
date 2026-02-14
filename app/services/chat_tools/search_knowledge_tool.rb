@@ -62,7 +62,7 @@ module ChatTools
 
       return "Please provide a search query." if query.blank?
 
-      chunks = ContentChunk.search(query, limit: limit)
+      chunks = ContentChunk.search(query, limit: limit, weight_by_affinity: true)
 
       if chunks.empty?
         return "No relevant content found in the knowledge base for: \"#{query}\""
@@ -106,8 +106,11 @@ module ChatTools
         # Build embed hint based on source type and any media from chunks
         embed_hint = build_embed_hint(source, data[:chunks])
 
+        affinity_score = source.affinity_score || source.inherited_affinity_score
+        affinity_info = ContentSource.affinity_display(affinity_score)
+
         <<~RESULT
-          **[#{data[:citation_num]}] #{source.title || 'Untitled'}** (#{source.source_type})
+          **[#{data[:citation_num]}] #{source.title || 'Untitled'}** (#{source.source_type}) | #{affinity_info}
           #{content}
           #{embed_hint}
         RESULT

@@ -124,6 +124,13 @@ class PostPromptBuilder
 
       DO NOT just summarize the tweets. The articles contain crucial details the tweets don't have.
 
+      **SOURCE AFFINITY:** Each linked article includes an `affinity_score` (-100 to +100) and `affinity_label`.
+      - **Positive (aligned/strongly aligned)**: Reliable for our perspective. Use freely.
+      - **Zero (neutral)**: Evaluate on substance. Objective reporting.
+      - **Negative (opposed/strongly opposed)**: Treat skeptically. When citing, note the source's perspective
+        (e.g., "according to 48 Hills, a progressive outlet..."). Don't dismiss facts from opposed sources,
+        but be skeptical of framing and editorial claims.
+
       **VERBATIM QUOTES (CRITICAL):**
       Some article content contains `{{verbatim: "..."}}` tags, optionally with `source:` field for people.
 
@@ -594,12 +601,17 @@ class PostPromptBuilder
           nil
         end
 
+        affinity = article.affinity_score || article.inherited_affinity_score
+
         entry = {
           id: article_id,
           title: article.title || "Article",
           author: article.author,  # May be nil if not extracted
           author_expertise: article.author_expertise,  # e.g., "Chronicle columnist", "economics professor"
           publication_type: article.publication_type,  # e.g., "local_news", "think_tank", "academic"
+          publisher: article.publication&.name || article.organization&.name,
+          affinity_score: affinity,
+          affinity_label: ContentSource.affinity_label(affinity),
           url: article.source_url,
           source: domain
         }

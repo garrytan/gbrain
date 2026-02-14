@@ -517,4 +517,58 @@ class ContentSourceTest < ActiveSupport::TestCase
 
     source.summarize_if_needed!  # Should not raise
   end
+
+  # Affinity label class method
+  test "affinity_label returns strongly aligned for 75-100" do
+    assert_equal "strongly aligned", ContentSource.affinity_label(75)
+    assert_equal "strongly aligned", ContentSource.affinity_label(100)
+    assert_equal "strongly aligned", ContentSource.affinity_label(85)
+  end
+
+  test "affinity_label returns aligned for 25-74" do
+    assert_equal "aligned", ContentSource.affinity_label(25)
+    assert_equal "aligned", ContentSource.affinity_label(74)
+    assert_equal "aligned", ContentSource.affinity_label(50)
+  end
+
+  test "affinity_label returns neutral for -24 to 24" do
+    assert_equal "neutral", ContentSource.affinity_label(0)
+    assert_equal "neutral", ContentSource.affinity_label(24)
+    assert_equal "neutral", ContentSource.affinity_label(-24)
+  end
+
+  test "affinity_label returns opposed for -74 to -25" do
+    assert_equal "opposed", ContentSource.affinity_label(-25)
+    assert_equal "opposed", ContentSource.affinity_label(-74)
+    assert_equal "opposed", ContentSource.affinity_label(-50)
+  end
+
+  test "affinity_label returns strongly opposed for -100 to -75" do
+    assert_equal "strongly opposed", ContentSource.affinity_label(-75)
+    assert_equal "strongly opposed", ContentSource.affinity_label(-100)
+    assert_equal "strongly opposed", ContentSource.affinity_label(-85)
+  end
+
+  test "affinity_label boundary values" do
+    # Test exact boundaries between ranges
+    assert_equal "strongly aligned", ContentSource.affinity_label(75)
+    assert_equal "aligned", ContentSource.affinity_label(74)
+    assert_equal "aligned", ContentSource.affinity_label(25)
+    assert_equal "neutral", ContentSource.affinity_label(24)
+    assert_equal "neutral", ContentSource.affinity_label(-24)
+    assert_equal "opposed", ContentSource.affinity_label(-25)
+    assert_equal "opposed", ContentSource.affinity_label(-74)
+    assert_equal "strongly opposed", ContentSource.affinity_label(-75)
+  end
+
+  test "affinity_label returns neutral for nil" do
+    assert_equal "neutral", ContentSource.affinity_label(nil)
+  end
+
+  test "affinity_display formats score with label" do
+    assert_equal "Affinity: -10 (neutral)", ContentSource.affinity_display(-10)
+    assert_equal "Affinity: 80 (strongly aligned)", ContentSource.affinity_display(80)
+    assert_equal "Affinity: -60 (opposed)", ContentSource.affinity_display(-60)
+    assert_equal "Affinity: 0 (neutral)", ContentSource.affinity_display(nil)
+  end
 end

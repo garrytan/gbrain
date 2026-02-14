@@ -134,6 +134,54 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
     assert_includes result, "article content"
   end
 
+  # ─────────────────────────────────────────────────────────
+  # Affinity in Linked Articles JSON
+  # ─────────────────────────────────────────────────────────
+
+  test "format_linked_articles_json includes affinity_score and affinity_label" do
+    org = Organization.create!(name: "Test Pub Org", gl_affinity_score: -50)
+    pub = Publication.create!(name: "Test Pub", root_url: "https://testpub.com", slug: "testpub-#{SecureRandom.hex(4)}", organization: org, source_type: "article")
+    article = ContentSource.create!(
+      source_url: "https://testpub.com/affinity-test-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      title: "Affinity Test Article",
+      raw_content: "Article about housing policy.",
+      affinity_score: 75,
+      publication: pub
+    )
+    @bundle.content_bundle_items.create!(content_source: article, role: :linked_article, position: 1)
+
+    result = @builder.send(:format_linked_articles_json)
+    parsed = JSON.parse(result)
+    entry = parsed.find { |a| a["title"] == "Affinity Test Article" }
+
+    assert_not_nil entry, "Article should appear in linked articles JSON"
+    assert_equal 75, entry["affinity_score"]
+    assert_equal "strongly aligned", entry["affinity_label"]
+    assert_equal "Test Pub", entry["publisher"]
+  end
+
+  test "format_linked_articles_json uses inherited affinity from organization" do
+    org = Organization.create!(name: "Inherited Org", gl_affinity_score: -30)
+    article = ContentSource.create!(
+      source_url: "https://example.com/inherited-affinity-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      title: "Inherited Affinity Article",
+      raw_content: "Content here.",
+      affinity_score: nil,
+      organization: org
+    )
+    @bundle.content_bundle_items.create!(content_source: article, role: :linked_article, position: 1)
+
+    result = @builder.send(:format_linked_articles_json)
+    parsed = JSON.parse(result)
+    entry = parsed.find { |a| a["title"] == "Inherited Affinity Article" }
+
+    assert_not_nil entry
+    assert_equal(-30, entry["affinity_score"])
+    assert_equal "opposed", entry["affinity_label"]
+  end
+
   # format_available_tweets tests
   test "format_available_tweets returns empty JSON array when no tweets" do
     # Create empty bundle

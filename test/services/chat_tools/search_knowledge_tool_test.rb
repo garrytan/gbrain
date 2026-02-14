@@ -240,6 +240,50 @@ class ChatTools::SearchKnowledgeToolTest < ActiveSupport::TestCase
     assert_includes hint, "{{tweet:"
   end
 
+  # ─────────────────────────────────────────────────────────
+  # Affinity Display Tests
+  # ─────────────────────────────────────────────────────────
+
+  test "output includes affinity display for scored sources" do
+    @source.update!(affinity_score: 80)
+
+    # Mock search to return our specific chunk
+    ContentChunk.stubs(:search).returns([@chunk])
+
+    result = @tool.call({ query: "housing policy" })
+
+    assert_includes result, "Affinity: 80 (strongly aligned)"
+  end
+
+  test "output includes inherited affinity when source has no score" do
+    org = Organization.create!(name: "Test Org #{SecureRandom.hex(4)}", gl_affinity_score: -60)
+    @source.update!(affinity_score: nil, organization: org)
+
+    ContentChunk.stubs(:search).returns([@chunk])
+
+    result = @tool.call({ query: "housing policy" })
+
+    assert_includes result, "Affinity: -60 (opposed)"
+  end
+
+  test "output shows neutral affinity when no score available" do
+    @source.update!(affinity_score: nil, organization: nil, publication: nil)
+
+    ContentChunk.stubs(:search).returns([@chunk])
+
+    result = @tool.call({ query: "housing policy" })
+
+    assert_includes result, "Affinity: 0 (neutral)"
+  end
+
+  test "passes weight_by_affinity true to ContentChunk.search" do
+    ContentChunk.expects(:search).with("housing policy", limit: 5, weight_by_affinity: true).returns([])
+
+    result = @tool.call({ query: "housing policy" })
+
+    assert_includes result, "No relevant content"
+  end
+
   private
 
   def can_embed?

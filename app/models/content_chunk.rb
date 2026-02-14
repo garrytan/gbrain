@@ -18,7 +18,7 @@ class ContentChunk < ApplicationRecord
     fetch_limit = (weight_by_affinity ? limit * 2 : limit) * 2
 
     chunks = nearest_neighbors(:embedding, query_embedding, distance: "cosine")
-      .includes(:content_source)
+      .includes(content_source: [:organization, { publication: :organization }])
       .limit(fetch_limit)
 
     # Filter to only include chunks from published posts
