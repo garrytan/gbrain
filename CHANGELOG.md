@@ -4,6 +4,30 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.22.0.0] - 2026-02-14
+
+### Added
+- **Live streaming chat** - Chat responses now stream token-by-token via SSE instead of showing bouncing dots then full response. Streaming markdown rendered in real-time via `marked` library. Tool calls show progress cards with name and duration
+- **Admin mode personality** - Admin users get a separate system prompt tuned for content creation, research, and political analysis. No onboarding, no profile questions, direct and actionable
+- **Admin power features** - 8192 max tokens (vs 4096), 10 tool iterations (vs 5), tool input/output details visible during streaming, skip greeting on new conversations
+- **Publication sync deep logging** - Per-article progress logging for batch scrapes (`[N/total] Scraped: title`). IngestLoggable + file logging (`log/publication_sync.log`). Error callback for batch failures
+- **News publication infrastructure** - Article submission API, publication sync job with Firecrawl discovery/scraping, crawl run progress tracking
+- **Tool call metadata** - Each message stores tool_call_log (name, input, duration_ms, result_length) in metadata. Saved messages show collapsible tool cards
+- **Admin eval suite** - 4 eval cases for admin mode (content creation, connections, guardrails, aggressive tool use) + VoiceJudge `mode: :admin` with admin-specific rubric
+- **SSE parser unit tests** - Extracted `parseSSEChunk()` as testable function with 9 Vitest tests covering chunk boundary splits, buffer flushing, and malformed JSON
+
+### Fixed
+- **SSE chunk boundary bug** - `eventType` variable was reset inside the read loop, causing the "done" event (with rendered HTML) to be silently dropped when TCP split it across chunks. Moved outside the loop so state persists
+- **Duplicate publications** - Migration merges 4 duplicate publication pairs (hyphenated vs unhyphenated slugs) created by conflicting seed files. Content and crawl runs reassigned to canonical publication
+- **Publication affinity scores** - Mission Local corrected to -50, 48 Hills to -99. Voice of San Diego added with affinity 15
+- **Content source linking** - Seeds now link ContentSources to publications by URL domain match instead of source_type match
+- **Seed file cleanup** - Deleted `news_publications.rb` (source of duplicate publications), fixed GrowSF source_types
+
+### Changed
+- **Chat JS controller** - Replaced Turbo Streams submit path with ReadableStream SSE parser. Streaming messages replaced with server-rendered HTML on completion for citation support
+- **Anthropic adapter streaming** - Rewritten to use `@client.messages.stream` API with proper multi-tool accumulation
+- **CLAUDE.md rake task template** - Added copy-pasteable rake task template with logger lambda, progress loop, and error handling patterns
+
 ## [0.20.0.1] - 2026-02-13
 
 ### Added
