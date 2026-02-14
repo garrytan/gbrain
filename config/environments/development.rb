@@ -67,7 +67,7 @@ Rails.application.configure do
   else
     3000
   end
-  config.action_mailer.default_url_options = { host: "localhost", port: dev_port }
+  config.action_mailer.default_url_options = { host: "localhost", port: dev_port, protocol: "http" }
   config.action_mailer.asset_host = "http://localhost:#{dev_port}"
 
   # Print deprecation notices to the Rails logger.

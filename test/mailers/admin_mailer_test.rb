@@ -85,6 +85,24 @@ class AdminMailerTest < ActionMailer::TestCase
     end
   end
 
+  test "localhost links use http protocol not https" do
+    # ApplicationMailer reads protocol from Rails config (immutable, parallel-safe).
+    # Stub the config to simulate development environment (localhost + http).
+    dev_options = { host: "localhost", port: 3000, protocol: "http" }
+    Rails.application.config.action_mailer.stubs(:default_url_options).returns(dev_options)
+    ActionMailer::Base.default_url_options = dev_options
+
+    email = AdminMailer.new_applicant_screened(@user)
+    html = email.html_part.body.to_s
+
+    internal_urls = html.scan(/href="(https?:\/\/[^"]*)"/).flatten
+      .select { |url| url.include?("localhost") }
+    assert internal_urls.any?, "Email should contain localhost links"
+    internal_urls.each do |url|
+      assert url.start_with?("http://"), "Expected http:// for localhost, got: #{url}"
+    end
+  end
+
   test "text part includes applicant info" do
     email = AdminMailer.new_applicant_screened(@user)
     text = email.text_part.body.to_s
