@@ -1,0 +1,64 @@
+pending_email:
+  digest_run: ready_for_review_run
+  user: verified_user
+  status: pending
+  user_context: '{}'
+  post_data: '{}'
+  membership_status: active
+
+generated_email:
+  digest_run: ready_for_review_run
+  user: regular_user
+  status: generated
+  generated_subject: "Scott Wiener just dropped a housing bill"
+  generated_body: "Hi Regular - here's what's happening this week.\n\n[Housing Bill](https://garryslist.org/posts/housing)\n\n-Garry\nFounder, garryslist.org"
+  user_context: '{"first_name":"Regular","membership_status":"active"}'
+  post_data: '{"top_posts":[1,2]}'
+  membership_status: active
+  llm_model: claude-haiku-4-5-20251001
+  input_tokens: 3500
+  output_tokens: 500
+  llm_duration_ms: 1200
+  generated_at: <%= 1.hour.ago.to_fs(:db) %>
+
+approved_email:
+  digest_run: sent_run
+  user: verified_user
+  status: approved
+  generated_subject: "Three attacks in the Sunset this week"
+  generated_body: "Hi Verified - public safety update.\n\n-Garry\nFounder, garryslist.org"
+  final_subject: "Three attacks in the Sunset - here's what we know"
+  final_body: "Hi Verified - here's the latest on public safety.\n\n-Garry\nFounder, garryslist.org"
+  user_context: '{"first_name":"Verified","membership_status":"active"}'
+  post_data: '{}'
+  membership_status: active
+  llm_model: claude-haiku-4-5-20251001
+  input_tokens: 4000
+  output_tokens: 600
+  llm_duration_ms: 1500
+  generated_at: <%= 2.hours.ago.to_fs(:db) %>
+  approved_at: <%= 1.hour.ago.to_fs(:db) %>
+
+sent_email:
+  digest_run: sent_run
+  user: admin_user
+  status: sent
+  generated_subject: "This week on Garry's List"
+  generated_body: "Hi Admin - weekly roundup.\n\n-Garry\nFounder, garryslist.org"
+  user_context: '{"first_name":"Admin","membership_status":"active"}'
+  post_data: '{}'
+  membership_status: active
+  llm_model: claude-haiku-4-5-20251001
+  input_tokens: 3800
+  output_tokens: 550
+  llm_duration_ms: 1300
+  generated_at: <%= 1.week.ago.to_fs(:db) %>
+  approved_at: <%= 6.days.ago.to_fs(:db) %>
+  sent_at: <%= 6.days.ago.to_fs(:db) %>
+
+skipped_email:
+  digest_run: ready_for_review_run
+  user: garry_tan
+  status: skipped
+  user_context: '{}'
+  post_data: '{}'

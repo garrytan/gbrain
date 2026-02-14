@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_02_12_065355) do
+ActiveRecord::Schema[8.1].define(version: 2026_02_13_160039) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -414,6 +414,74 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_12_065355) do
     t.index ["task_key"], name: "index_cron_logs_on_task_key"
   end
 
+  create_table "digest_emails", force: :cascade do |t|
+    t.datetime "approved_at"
+    t.datetime "created_at", null: false
+    t.text "diff"
+    t.bigint "digest_run_id", null: false
+    t.string "error_message"
+    t.text "final_body"
+    t.string "final_subject"
+    t.datetime "generated_at"
+    t.text "generated_body"
+    t.string "generated_subject"
+    t.integer "input_tokens"
+    t.integer "llm_duration_ms"
+    t.string "llm_model"
+    t.text "llm_prompt"
+    t.text "llm_response"
+    t.string "membership_status"
+    t.integer "output_tokens"
+    t.jsonb "post_data", default: {}
+    t.datetime "sent_at"
+    t.string "status", default: "pending", null: false
+    t.datetime "updated_at", null: false
+    t.jsonb "user_context", default: {}
+    t.bigint "user_id", null: false
+    t.index ["digest_run_id", "user_id"], name: "index_digest_emails_on_digest_run_id_and_user_id", unique: true
+    t.index ["digest_run_id"], name: "index_digest_emails_on_digest_run_id"
+    t.index ["user_id"], name: "index_digest_emails_on_user_id"
+  end
+
+  create_table "digest_replies", force: :cascade do |t|
+    t.datetime "created_at", null: false
+    t.bigint "digest_email_id", null: false
+    t.text "extracted_body"
+    t.jsonb "extracted_memories", default: []
+    t.string "from_email"
+    t.string "in_reply_to"
+    t.string "message_id"
+    t.string "processing_status", default: "pending"
+    t.text "raw_body", null: false
+    t.datetime "received_at"
+    t.string "subject"
+    t.datetime "updated_at", null: false
+    t.bigint "user_id", null: false
+    t.index ["digest_email_id"], name: "index_digest_replies_on_digest_email_id"
+    t.index ["message_id"], name: "index_digest_replies_on_message_id", unique: true
+    t.index ["user_id"], name: "index_digest_replies_on_user_id"
+  end
+
+  create_table "digest_runs", force: :cascade do |t|
+    t.datetime "approved_at"
+    t.integer "approved_count", default: 0
+    t.string "audience", default: "active"
+    t.datetime "created_at", null: false
+    t.string "frequency", null: false
+    t.integer "generated_count", default: 0
+    t.datetime "generation_completed_at"
+    t.datetime "generation_started_at"
+    t.jsonb "post_catalog", default: []
+    t.datetime "sent_at"
+    t.integer "sent_count", default: 0
+    t.integer "skipped_count", default: 0
+    t.text "special_instructions"
+    t.string "status", default: "pending", null: false
+    t.integer "total_count", default: 0
+    t.string "triggered_by"
+    t.datetime "updated_at", null: false
+  end
+
   create_table "districts", force: :cascade do |t|
     t.geography "boundary", limit: {srid: 4326, type: "geometry", geographic: true}
     t.string "code", null: false
@@ -493,6 +561,22 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_12_065355) do
     t.string "key", null: false
     t.datetime "updated_at", null: false
     t.index ["key"], name: "index_feature_flags_on_key", unique: true
+  end
+
+  create_table "highlight_sets", force: :cascade do |t|
+    t.integer "active_option_index"
+    t.jsonb "active_regions", default: []
+    t.bigint "content_media_id", null: false
+    t.datetime "created_at", null: false
+    t.text "instructions"
+    t.string "intent"
+    t.jsonb "ocr_data", default: {}
+    t.jsonb "options", default: []
+    t.text "post_context"
+    t.datetime "updated_at", null: false
+    t.bigint "user_id", null: false
+    t.index ["content_media_id"], name: "index_highlight_sets_on_content_media_id", unique: true
+    t.index ["user_id"], name: "index_highlight_sets_on_user_id"
   end
 
   create_table "incumbents", force: :cascade do |t|
@@ -1015,7 +1099,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_12_065355) do
     t.string "email_address", null: false
     t.string "email_frequency", default: "weekly"
     t.datetime "email_verified_at"
+    t.string "first_name_extracted"
     t.string "instagram_handle"
+    t.datetime "last_digest_sent_at"
     t.decimal "latitude", precision: 10, scale: 7
     t.jsonb "location_history", default: []
     t.decimal "longitude", precision: 10, scale: 7
@@ -1136,10 +1222,16 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_12_065355) do
   add_foreign_key "content_sources", "pdf_hosted_files"
   add_foreign_key "content_sources", "publications"
   add_foreign_key "crawl_runs", "publications"
+  add_foreign_key "digest_emails", "digest_runs"
+  add_foreign_key "digest_emails", "users"
+  add_foreign_key "digest_replies", "digest_emails"
+  add_foreign_key "digest_replies", "users"
   add_foreign_key "districts", "jurisdictions"
   add_foreign_key "donation_receipts", "users"
   add_foreign_key "elections", "jurisdictions"
   add_foreign_key "email_events", "users"
+  add_foreign_key "highlight_sets", "content_media", column: "content_media_id"
+  add_foreign_key "highlight_sets", "users"
   add_foreign_key "incumbents", "districts"
   add_foreign_key "incumbents", "offices"
   add_foreign_key "incumbents", "people"
