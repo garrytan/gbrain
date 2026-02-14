@@ -189,6 +189,7 @@ function Highlighter({ postContext: initialPostContext, highlightSetId: initialS
   const [imagePreview, setImagePreview] = useState<string | null>(null);
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [imageDimensions, setImageDimensions] = useState<{ w: number; h: number } | null>(null);
+  const [naturalDimensions, setNaturalDimensions] = useState<{ w: number; h: number } | null>(null);
 
   // OCR state
   const [words, setWords] = useState<Word[]>([]);
@@ -227,6 +228,7 @@ function Highlighter({ postContext: initialPostContext, highlightSetId: initialS
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const imageRef = useRef<HTMLImageElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
 
   // ─────────────────────────────────────────────────
   // Load existing HighlightSet
@@ -498,7 +500,9 @@ function Highlighter({ postContext: initialPostContext, highlightSetId: initialS
       if (isModal && onSave) {
         onSave({ highlightSetId: data.highlight_set_id, contentMediaId: data.content_media_id, url: data.public_url });
       } else {
-        setSaveMessage(`Exported! Media ID: ${data.content_media_id || data.id}`);
+        // Download via server-side streaming endpoint (avoids CORS)
+        window.location.href = `/admin/highlighter/download?highlight_set_id=${data.highlight_set_id}`;
+        setSaveMessage('Image downloaded');
       }
     } catch (e: any) {
       setError(e.message);
@@ -743,16 +747,51 @@ function Highlighter({ postContext: initialPostContext, highlightSetId: initialS
   // ─────────────────────────────────────────────────
   const handleImageLoad = useCallback(() => {
     const img = imageRef.current;
-    const canvas = canvasRef.current;
-    if (!img || !canvas) return;
+    if (!img) return;
+    setNaturalDimensions({ w: img.naturalWidth, h: img.naturalHeight });
+  }, []);
 
-    // Use a max width that leaves room for the side panel (340px + 24px gap)
-    // but cap at the natural image size
-    const viewportWidth = window.innerWidth;
-    const maxCanvasWidth = Math.min(viewportWidth - 420, 900);
-    const scale = Math.min(1, maxCanvasWidth / img.naturalWidth);
-    const w = Math.round(img.naturalWidth * scale);
-    const h = Math.round(img.naturalHeight * scale);
+  // Smart scaling: fit to available width, but ensure text stays readable.
+  // If fit-to-width would shrink text below ~11px, use a larger scale and scroll.
+  const MIN_TEXT_HEIGHT_PX = 11;
+
+  // Track container width so we re-scale on window resize
+  const [containerWidth, setContainerWidth] = useState(0);
+
+  useEffect(() => {
+    const scrollContainer = scrollContainerRef.current;
+    if (!scrollContainer) return;
+
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        setContainerWidth(entry.contentRect.width);
+      }
+    });
+    ro.observe(scrollContainer);
+    return () => ro.disconnect();
+  }, []);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !naturalDimensions || !containerWidth) return;
+
+    const fitScale = containerWidth / naturalDimensions.w;
+
+    // Check if OCR text would be too small at fit-to-width scale
+    let minReadableScale = 0;
+    if (words.length > 0) {
+      const wordHeights = words.map(w => w.bbox.h * naturalDimensions.h).filter(h => h > 0);
+      if (wordHeights.length > 0) {
+        wordHeights.sort((a, b) => a - b);
+        const medianHeight = wordHeights[Math.floor(wordHeights.length / 2)];
+        minReadableScale = MIN_TEXT_HEIGHT_PX / medianHeight;
+      }
+    }
+
+    // Use the larger of fit-to-width and min-readable, but never upscale past 1:1
+    const scale = Math.min(1, Math.max(fitScale, minReadableScale));
+    const w = Math.round(naturalDimensions.w * scale);
+    const h = Math.round(naturalDimensions.h * scale);
 
     canvas.width = w;
     canvas.height = h;
@@ -760,7 +799,7 @@ function Highlighter({ postContext: initialPostContext, highlightSetId: initialS
     canvas.style.height = `${h}px`;
 
     setImageDimensions({ w, h });
-  }, []);
+  }, [naturalDimensions, words]);
 
   // ─────────────────────────────────────────────────
   // Render
@@ -815,8 +854,8 @@ function Highlighter({ postContext: initialPostContext, highlightSetId: initialS
       {/* Main layout: image + controls side-by-side */}
       {hasImage && (
         <div className="flex gap-6" style={{ alignItems: 'flex-start' }}>
-          {/* Left: Canvas + image */}
-          <div style={{ flex: '1 1 auto', minWidth: 0, overflow: 'visible' }}>
+          {/* Left: Canvas + image (scrollable if text readability requires larger-than-fit scale) */}
+          <div ref={scrollContainerRef} style={{ flex: '1 1 auto', minWidth: 0, overflow: 'auto', maxHeight: '80vh' }}>
             <div ref={containerRef} className="relative inline-block">
               <img
                 ref={imageRef}
@@ -974,6 +1013,7 @@ function Highlighter({ postContext: initialPostContext, highlightSetId: initialS
                   setImagePreview(null);
                   setImageUrl(null);
                   setImageDimensions(null);
+                  setNaturalDimensions(null);
                   setWords([]);
                   setLanes([]);
                   setHighlights([]);

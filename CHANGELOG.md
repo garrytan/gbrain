@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.21.1.0] - 2026-02-14
+
+### Changed
+- **Highlighter export downloads image** - "Export as Image" in standalone mode now triggers a browser file download instead of just creating a ContentMedia record; uses a server-side streaming endpoint to bypass S3/CloudFront CORS
+- **Highlighter smart image scaling** - Canvas renders at fit-to-width by default, but ensures OCR text stays readable (minimum 11px median word height); scrolls when readability requires a larger scale; dynamically resizes with viewport via ResizeObserver
+
 ## [0.21.0.0] - 2026-02-14
 
 ### Added
