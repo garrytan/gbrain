@@ -14,10 +14,9 @@ class NewsCrawlJob < ApplicationJob
     publications = if publication_id
       [Publication.find(publication_id)]
     else
-      # Crawl all active publications with source_type "article"
-      # OR publications that belong to organizations (inherit affinity)
-      Publication.active.where(source_type: "article")
-                       .or(Publication.active.where.not(organization_id: nil))
+      # Crawl all active server-side publications (firecrawl or growsf)
+      # Skip API-only publications (paywalled sites scraped by OpenClaw)
+      Publication.active.where.not(scraper_type: "api")
     end
 
     if publications.empty?

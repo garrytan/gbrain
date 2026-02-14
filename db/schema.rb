@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_02_13_160039) do
+ActiveRecord::Schema[8.1].define(version: 2026_02_14_085719) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -837,11 +837,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_13_160039) do
     t.datetime "last_analyzed_at"
     t.datetime "last_crawled_at"
     t.text "last_error"
+    t.integer "max_articles_per_sync", default: 50
     t.string "name", null: false
     t.bigint "organization_id"
     t.string "pagination_pattern"
     t.boolean "requires_js", default: false
     t.string "root_url", null: false
+    t.string "rss_url"
+    t.string "scraper_type", default: "firecrawl"
     t.string "slug", null: false
     t.string "source_type", null: false
     t.integer "status", default: 0

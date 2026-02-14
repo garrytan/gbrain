@@ -20,11 +20,11 @@ production:
     queue: low
     schedule: every hour at minute 0
 
-  # DEPRECATED: News publication crawl - disabled, not currently needed
-  # news_crawl:
-  #   class: NewsCrawlJob
-  #   queue: low
-  #   schedule: every 6 hours at minute 30
+  # News publication crawl - sync server-side (Firecrawl) publications every 6 hours
+  news_crawl:
+    class: NewsCrawlJob
+    queue: low
+    schedule: every 6 hours at minute 30
 
   # Channel summaries - regenerate daily at 6am
   channel_summaries_daily:
