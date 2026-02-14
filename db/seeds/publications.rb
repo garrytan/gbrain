@@ -10,8 +10,8 @@ puts "Seeding publications..."
 
 news_orgs = [
   { name: "SF Examiner", slug: "sfexaminer", gl_affinity_score: 5 },
-  { name: "Mission Local", slug: "missionlocal", gl_affinity_score: -25 },
-  { name: "48 Hills", slug: "48hills", gl_affinity_score: -60 },
+  { name: "Mission Local", slug: "missionlocal", gl_affinity_score: -50 },
+  { name: "48 Hills", slug: "48hills", gl_affinity_score: -99 },
   { name: "SF Standard", slug: "sfstandard", gl_affinity_score: 30 },
   { name: "California Post", slug: "californiapost", gl_affinity_score: 40 },
   { name: "CalMatters", slug: "calmatters", gl_affinity_score: 10 },
@@ -19,6 +19,7 @@ news_orgs = [
   { name: "New York Times", slug: "nytimes", gl_affinity_score: -20 },
   { name: "Washington Post", slug: "washingtonpost", gl_affinity_score: -15 },
   { name: "The New Yorker", slug: "newyorker", gl_affinity_score: -30 },
+  { name: "Voice of San Diego", slug: "voice-of-san-diego", gl_affinity_score: 15 },
 ]
 
 news_orgs.each do |org_attrs|
@@ -46,7 +47,7 @@ publications = [
     name: "GrowSF Pulse",
     slug: "growsf-pulse",
     root_url: "https://growsf.org/pulse/",
-    source_type: "growsf",
+    source_type: "article",
     article_link_selector: "/pulse/",
     active: true
   },
@@ -54,7 +55,7 @@ publications = [
     name: "GrowSF Research",
     slug: "growsf-research",
     root_url: "https://growsf.org/research/",
-    source_type: "growsf",
+    source_type: "article",
     article_link_selector: "/research/",
     active: true
   },
@@ -186,6 +187,17 @@ publications = [
     max_articles_per_sync: 0,
     active: true,
     _org_slug: "newyorker"
+  },
+  {
+    name: "Voice of San Diego",
+    slug: "voice-of-san-diego",
+    root_url: "https://voiceofsandiego.org",
+    source_type: "article",
+    scraper_type: "firecrawl",
+    article_link_selector: "/20",
+    max_articles_per_sync: 30,
+    active: true,
+    _org_slug: "voice-of-san-diego"
   }
 ]
 
@@ -209,15 +221,15 @@ publications.each do |attrs|
 end
 
 # Migrate any existing content sources to their publications
+# Match by root_url domain instead of source_type to avoid mismatches
 Publication.find_each do |pub|
-  next unless pub.source_type.present?
+  next unless pub.root_url.present?
 
-  # Find content sources that match this publication's URL pattern
-  pattern = pub.url_filter_pattern
-  next unless pattern.present?
+  domain = URI.parse(pub.root_url).host rescue next
+  next unless domain.present?
 
-  updated = ContentSource.where(source_type: pub.source_type, publication_id: nil)
-                         .where("source_url LIKE ?", "%#{pattern}%")
+  updated = ContentSource.where(publication_id: nil)
+                         .where("source_url LIKE ?", "%#{domain}%")
                          .update_all(publication_id: pub.id)
 
   puts "  Linked #{updated} existing content sources to #{pub.name}" if updated > 0
