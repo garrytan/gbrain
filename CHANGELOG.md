@@ -4,6 +4,29 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.20.0.0] - 2026-02-13
+
+### Added
+- **Personalized Email Digest System** — AI-generated weekly email digests personalized per-user based on reading history, channel preferences, and membership status
+  - **DigestRun/DigestEmail/DigestReply models** — batch generation tracking, per-user email storage with LLM telemetry, inbound reply processing
+  - **User#first_name extraction** — LLM-based given name extraction from display_name for email greetings. Rake: `users:backfill_first_names`
+  - **ContentMedia#email_url** — CDN URLs for embedding images in digest emails
+  - **ReadingChannelSyncService** — syncs user reading behavior into channel preferences for digest personalization. Cron: daily at 2am
+  - **ApplicantChannelAssigner** — maps applicant interests to channels during screening
+  - **DigestContextBuilder** — assembles per-user context (reading history, channel preferences, recent posts)
+  - **DigestPromptBuilder** — constructs LLM prompts with anti-AI-writing rules and personalization context
+  - **DigestWriterService** — calls Claude Haiku to generate personalized email content
+  - **DigestGenerationService** — orchestrates batch generation across eligible users
+  - **DigestMailer** — HTML+text email rendering via Resend with `{{media:ID}}`, `**bold**`, and bare URL notation
+  - **DigestMailerHelper** — converts markdown body to email-safe HTML; strips markdown links, converts bare URLs, resolves media embeds
+  - **DigestSendService** — single and batch sending with status tracking
+  - **ProcessDigestReplyJob** — handles inbound reply webhooks from Resend
+  - **Admin UI** (`/admin/digests`) — create digest runs, review/edit individual emails with React DigestReviewer component
+  - **DigestReviewer React component** — side-by-side markdown editor + live HTML preview, per-email regenerate, approve & send, status polling, keyboard navigation
+  - **Digest email eval suite** — LLM-as-judge evaluation with 11 test personas covering active members, new signups, expired members, etc.
+  - **Cron scheduling** — weekly digest generation Saturday 9pm, daily reading sync at 2am
+  - **Rake tasks** — `users:backfill_first_names`, `channels:backfill_users`
+
 ## [0.19.1.3] - 2026-02-12
 
 ### Added
