@@ -1,0 +1,175 @@
+class DigestContextBuilder
+  include VerboseLogging
+
+  # Build user context and enrich post catalog for one user.
+  # Returns { user_context:, posts: } or nil if user should be skipped.
+  def self.build(user, post_catalog)
+    new(user, post_catalog).build
+  end
+
+  def initialize(user, post_catalog)
+    @user = user
+    @membership = user.membership
+    @profile = user.political_profile
+    @post_catalog = post_catalog
+  end
+
+  def build
+    return nil unless eligible?
+
+    {
+      user_context: build_user_context,
+      posts: enrich_posts
+    }
+  end
+
+  private
+
+  def eligible?
+    return false if @user.email_address.blank?
+    return false if @membership&.rejected?
+    return false if EmailEvent.bounced?(@user.email_address)
+    true
+  end
+
+  def build_user_context
+    {
+      first_name: @user.first_name,
+      full_name: @user.name,
+      email: @user.email_address,
+      membership_status: membership_status,
+      membership_status_context: membership_status_context,
+      days_since_signup: days_since_signup,
+      is_first_digest: @user.last_digest_sent_at.nil?,
+      last_digest_sent_at: @user.last_digest_sent_at&.strftime("%b %d, %Y"),
+
+      # Political profile
+      political_origin_story: @profile&.political_origin_story,
+      political_goals: @profile&.political_goals,
+      garrys_list_motivation: @profile&.garrys_list_motivation,
+      issue_positions: @profile&.issue_positions,
+      admired_politicians: @profile&.admired_politicians,
+      disliked_politicians: @profile&.disliked_politicians,
+      profile_summary: @profile&.profile_summary,
+
+      # Memories from chat
+      memories: build_memories,
+
+      # Application essays
+      essays: build_essays,
+
+      # Channel preferences
+      supported_channels: build_channel_prefs("support"),
+      opposed_channels: build_channel_prefs("oppose"),
+
+      # Reading behavior
+      recent_reads: build_recent_reads,
+
+      # Location
+      city: @user.city,
+      state: @user.state,
+      districts: @user.districts,
+
+      # Previous digest replies
+      recent_replies: build_recent_replies
+    }.reject { |_k, v| v.nil? || (v.respond_to?(:empty?) && v.empty?) }
+  end
+
+  def membership_status
+    return "no_membership" unless @membership
+    @membership.status
+  end
+
+  def membership_status_context
+    return "No membership record" unless @membership
+
+    case @membership.status
+    when "active"
+      since = @membership.activated_at&.strftime("%b %Y") || "recently"
+      if @membership.lifetime?
+        "Lifetime member since #{since}"
+      else
+        "Active member since #{since}"
+      end
+    when "approved"
+      "Approved but not yet activated"
+    when "applied"
+      "Application submitted, pending review"
+    when "draft"
+      "Started application but hasn't submitted"
+    when "expired"
+      expired_at = @membership.expires_at&.strftime("%b %Y") || "recently"
+      "Membership expired #{expired_at}"
+    else
+      @membership.status.humanize
+    end
+  end
+
+  def days_since_signup
+    (Date.current - @user.created_at.to_date).to_i
+  end
+
+  def build_memories
+    @user.memories
+      .active
+      .high_confidence
+      .recent
+      .limit(15)
+      .map(&:to_context_string)
+  end
+
+  def build_essays
+    return {} unless @membership
+
+    essays = {}
+    %i[why_join civic_issues grew_up civic_anger_story most_broken influential_leader].each do |field|
+      value = @membership.send(field)
+      essays[field] = value if value.present?
+    end
+    essays
+  end
+
+  def build_channel_prefs(stance)
+    @user.channel_preferences
+      .where(stance: stance)
+      .includes(:channel)
+      .map { |p| { name: p.channel.display_name, confidence: p.confidence } }
+  end
+
+  def build_recent_reads
+    @user.article_views
+      .engaged
+      .recent(14)
+      .includes(:post)
+      .map { |v| { title: v.post.title, days_ago: (Date.current - v.visited_at.to_date).to_i } }
+  end
+
+  def build_recent_replies
+    @user.digest_replies
+      .where(processing_status: "processed")
+      .order(created_at: :desc)
+      .limit(3)
+      .map { |r| { body: r.extracted_body || r.raw_body, date: r.created_at.strftime("%b %d") } }
+  end
+
+  # Enrich post catalog with per-user data
+  def enrich_posts
+    return @post_catalog if @post_catalog.blank?
+
+    read_post_ids = @user.article_views.pluck(:post_id).to_set
+    user_channel_names = @user.channel_preferences
+      .includes(:channel)
+      .map { |p| p.channel.display_name }
+      .to_set
+
+    @post_catalog.map do |post_data|
+      post_data = post_data.dup
+      post_id = post_data[:id] || post_data["id"]
+      post_channels = post_data[:channels] || post_data["channels"] || []
+
+      post_data[:user_has_read] = read_post_ids.include?(post_id)
+      post_data[:user_channel_match] = post_channels.select { |ch| user_channel_names.include?(ch) }
+      post_data
+    end
+  end
+end

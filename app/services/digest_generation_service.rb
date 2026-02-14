@@ -1,0 +1,132 @@
+class DigestGenerationService
+  include VerboseLogging
+
+  def generate!(frequency = "weekly", triggered_by = "manual", audience: "active", special_instructions: nil)
+    log "[DigestGenerationService].generate! - frequency=#{frequency} triggered_by=#{triggered_by} audience=#{audience}"
+
+    # 1. Precompute post catalog
+    post_catalog = build_post_catalog(frequency)
+    log "[DigestGenerationService].generate! - #{post_catalog.size} posts in catalog"
+
+    # 2. Create DigestRun
+    run = DigestRun.create!(
+      frequency: frequency,
+      status: "generating",
+      audience: audience,
+      special_instructions: special_instructions,
+      triggered_by: triggered_by,
+      post_catalog: post_catalog,
+      generation_started_at: Time.current
+    )
+
+    # 3. Find eligible users
+    users = eligible_users(frequency, audience)
+    run.update!(total_count: users.size)
+    log "[DigestGenerationService].generate! - #{users.size} eligible users"
+
+    if users.empty?
+      run.mark_ready_for_review!
+      return run
+    end
+
+    # 4. Bulk insert DigestEmail records
+    email_attrs = users.map do |user|
+      {
+        digest_run_id: run.id,
+        user_id: user.id,
+        status: "pending",
+        membership_status: user.membership&.status || "none",
+        user_context: {},
+        post_data: {},
+        created_at: Time.current,
+        updated_at: Time.current
+      }
+    end
+
+    DigestEmail.insert_all(email_attrs)
+
+    # 5. Fan out generation jobs
+    run.digest_emails.where(status: "pending").find_each do |email|
+      DigestEmailGenerationJob.perform_later(email.id)
+    end
+
+    log "[DigestGenerationService].generate! - queued #{users.size} generation jobs"
+    run
+  end
+
+  private
+
+  def build_post_catalog(frequency)
+    cutoff = frequency == "daily" ? 1.day.ago : 7.days.ago
+
+    # In development, anchor the window to the most recent post instead of now
+    if Rails.env.development?
+      latest = Post.published.maximum(:published_at)
+      if latest
+        window = frequency == "daily" ? 1.day : 7.days
+        cutoff = latest - window
+      end
+    end
+
+    posts = Post.published
+      .where("published_at > ?", cutoff)
+      .includes(:channels, :featured_content_media)
+      .order(view_count_7d: :desc)
+
+    # Production fallback: if still nothing, use most recent posts
+    if posts.none?
+      posts = Post.published
+        .includes(:channels, :featured_content_media)
+        .order(published_at: :desc)
+        .limit(20)
+      log "[DigestGenerationService].build_post_catalog - no posts in window, falling back to 20 most recent"
+    end
+
+    posts.map do |post|
+      {
+        id: post.id,
+        title: post.title,
+        tldr: post.tldr || post.subtitle,
+        url: post_url(post),
+        channels: post.channels.map(&:display_name),
+        view_count_7d: post.view_count_7d,
+        read_time_minutes: post.read_time_minutes,
+        published_at: post.published_at&.strftime("%b %d"),
+        featured_media_id: post.featured_content_media&.id,
+        featured_image_url: post.featured_content_media&.email_url
+      }
+    end
+  end
+
+  def eligible_users(frequency, audience)
+    scope = User.where(email_frequency: frequency)
+      .where.not(email_address: [nil, ""])
+
+    if audience == "active"
+      scope = scope.joins(:membership).where.not(memberships: { status: "rejected" })
+    else
+      # "all" audience - include users without membership
+      scope = scope.left_joins(:membership).where.not(memberships: { status: "rejected" }).or(
+        scope.left_joins(:membership).where(memberships: { id: nil })
+      )
+    end
+
+    # Filter out bounced emails
+    bounced_emails = EmailEvent.where(event_type: %w[bounced complained])
+      .select(:email_address).distinct.pluck(:email_address)
+
+    scope = scope.where.not(email_address: bounced_emails) if bounced_emails.any?
+
+    scope.distinct
+  end
+
+  def post_url(post)
+    Rails.application.routes.url_helpers.post_url(
+      post,
+      host: Rails.application.config.action_mailer.default_url_options&.dig(:host) || "garryslist.org",
+      protocol: "https"
+    )
+  rescue => e
+    "https://garryslist.org/posts/#{post.slug || post.id}"
+  end
+end
