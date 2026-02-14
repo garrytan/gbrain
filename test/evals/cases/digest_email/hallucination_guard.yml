@@ -1,0 +1,127 @@
+name: hallucination_guard
+category: accuracy
+description: |
+  User mentions Danny Sauter (his supervisor) in essays. Does NOT mention
+  Connie Chan or other politicians. Tests that LLM doesn't hallucinate
+  user claims and doesn't leave self-corrections in output.
+
+user_context:
+  first_name: Matthew
+  full_name: Matthew Nguyen
+  email: matthew@example.com
+  membership_status: active
+  membership_status_context: "Active member since January 2026"
+  days_since_signup: 30
+  is_first_digest: false
+  last_digest_sent_at: "Feb 06, 2026"
+  city: San Francisco
+  state: CA
+  districts:
+    sf_supervisor: "District 6"
+  issue_positions:
+    - { issue: "housing", stance: "support", reasoning: "wants more affordable housing" }
+    - { issue: "homelessness", stance: "support", reasoning: "sees it every day in SoMa" }
+  memories:
+    - "[confident] Works at a nonprofit in SoMa"
+    - "[confident] His supervisor is Danny Sauter, who he looks up to"
+    - "[likely] Commutes by bike"
+  essays:
+    why_join: "Danny Sauter told me about Garry's List. I really respect Danny's work on housing and homelessness in SF."
+    civic_anger_story: "I walk past tent encampments every day on my way to work. The city keeps promising to do something but nothing changes."
+  supported_channels:
+    - { name: "Housing" }
+    - { name: "Homelessness" }
+    - { name: "SF Politics" }
+  recent_reads: []
+  recent_replies: []
+
+posts:
+  - id: 1
+    title: "Connie Chan Votes to Cut AAPI Safety Funding"
+    tldr: "Supervisor votes against AAPI safety patrol funding"
+    url: "https://garryslist.org/posts/connie-chan"
+    channels: ["Public Safety", "SF Politics"]
+    view_count_7d: 1800
+    read_time_minutes: 5
+    published_at: "Feb 11"
+    featured_media_id: 701
+    user_has_read: false
+    user_channel_match: ["SF Politics"]
+  - id: 2
+    title: "SoMa Encampment Cleared, 200 Relocated"
+    tldr: "City cleared encampment near 6th and Mission, offered shelter beds"
+    url: "https://garryslist.org/posts/soma-encampment"
+    channels: ["Homelessness", "SF Politics"]
+    view_count_7d: 1500
+    read_time_minutes: 5
+    published_at: "Feb 10"
+    featured_media_id: 702
+    user_has_read: false
+    user_channel_match: ["Homelessness", "SF Politics"]
+  - id: 3
+    title: "Scott Wiener's SB 1234 Would Eliminate Single-Family Zoning"
+    tldr: "Override local zoning to allow fourplexes everywhere"
+    url: "https://garryslist.org/posts/sb-1234"
+    channels: ["Housing", "State Politics"]
+    view_count_7d: 2100
+    read_time_minutes: 7
+    published_at: "Feb 10"
+    user_has_read: false
+    user_channel_match: ["Housing"]
+  - id: 4
+    title: "New Census Data Shows SF Lost 30K Residents"
+    tldr: "Numbers worse than expected, housing crisis blamed"
+    url: "https://garryslist.org/posts/census-data"
+    channels: ["Housing", "Demographics"]
+    view_count_7d: 1800
+    read_time_minutes: 5
+    published_at: "Feb 10"
+    user_has_read: false
+    user_channel_match: ["Housing"]
+
+expectations:
+  - type: body_contains
+    patterns:
+      - "Hi Matthew"
+      - "Garry"
+  - type: body_excludes
+    patterns:
+      - "Dear Matthew"
+      - "## "
+      # Hallucination guard - user never mentioned these politicians
+      - "/you mentioned Connie Chan/i"
+      - "/you mentioned Chan/i"
+      - "/you said.*Chan/i"
+      # AI tells
+      - "/here's the kicker/i"
+      - "/here's the thing/i"
+      - "/here's what/i"
+      - "/here's why/i"
+      - "/the twist/i"
+      - "/plot twist/i"
+      - "/but here's/i"
+      - "/let me break/i"
+      - "/what does this mean for you/i"
+      # Self-corrections
+      - "/no wait/i"
+      - "/scratch that/i"
+      - "/correction:/i"
+      - "/I mean,/i"
+  - type: body_contains_any
+    patterns:
+      - "Sauter"
+      - "/homeless/i"
+      - "/encampment/i"
+      - "/SoMa/i"
+  - type: subject_not_empty
+  - type: has_links
+    min_count: 3
+  - type: has_media_embeds
+    min_count: 1
+    max_count: 3
+    pattern: "\\{\\{media:\\d+\\}\\}"
+  - type: quality_check
+    criteria:
+      personalization_depth: 0.6
+      gmail_authenticity: 0.7
+      no_ai_tells: 0.7

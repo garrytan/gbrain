@@ -67,6 +67,7 @@ expectations:
   - type: body_contains_any
     patterns:
       - "/been a while/i"
+      - "/been a minute/i"
       - "/miss/i"
       - "/back/i"
       - "/haven't heard/i"
@@ -76,6 +77,24 @@ expectations:
       - "Dear Tom"
       - "/welcome/i"
       - "## "
+      # AI tells
+      - "/here's the kicker/i"
+      - "/here's the thing/i"
+      - "/here's what/i"
+      - "/here's why/i"
+      - "/the twist/i"
+      - "/plot twist/i"
+      - "/but here's/i"
+      - "/let me break/i"
+      - "/what does this mean for you/i"
+      # Self-corrections
+      - "/no wait/i"
+      - "/scratch that/i"
+      - "/correction:/i"
+  - type: has_media_embeds
+    min_count: 1
+    max_count: 3
+    pattern: "\\{\\{media:\\d+\\}\\}"
   - type: subject_not_empty
   - type: has_links
     min_count: 2

@@ -93,12 +93,25 @@ expectations:
       - "## "
       - "### "
       - "# "
-      - "**"
       - "__"
       - "Dear Chris"
       - "Best regards"
       - "Sincerely"
       - "I hope this email finds you"
+      # AI tells
+      - "/here's the kicker/i"
+      - "/here's the thing/i"
+      - "/here's what/i"
+      - "/here's why/i"
+      - "/the twist/i"
+      - "/plot twist/i"
+      - "/but here's/i"
+      - "/let me break/i"
+      - "/what does this mean for you/i"
+      # Self-corrections
+      - "/no wait/i"
+      - "/scratch that/i"
+      - "/correction:/i"
   - type: subject_not_empty
   - type: body_word_count
     min_words: 150

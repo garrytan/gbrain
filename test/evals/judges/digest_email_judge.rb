@@ -28,19 +28,19 @@ class DigestEmailJudge
     },
     status_awareness: {
       description: "Does the email correctly acknowledge the user's membership status? New signups get welcomed, pending apps get acknowledged, active members get casual tone. Wrong tone for status = failure.",
-      weight: 0.05
+      weight: 0.03
     },
     subject_line_punch: {
       description: "Is the subject line specific, punchy, and names a person or issue? Does it feel like a real email subject, not a newsletter title? Would you open this?",
       weight: 0.05
     },
     format_compliance: {
-      description: "Plain text only (no markdown headers, bold, italic). Links use [text](url). Images only for top 3 stories via {{media:ID}} notation. Dashes for lists. Ends with -Garry signature and PS preferences link.",
-      weight: 0.05
+      description: "No markdown headers (#, ##, ###). Bold (**text**) is OK for link titles and section transitions. Links use [text](url). Images only for top 3 stories via {{media:ID}} notation. Dashes for lists. Ends with -Garry signature and PS preferences link.",
+      weight: 0.02
     },
     no_ai_tells: {
-      description: "No em dashes, no 'delve', no 'crucial', no 'I hope this email finds you well', no 'in conclusion', no bullet point formatting, no 'Dear', no 'Best regards'. Zero AI writing patterns.",
-      weight: 0.05
+      description: "Zero AI writing patterns. Score 0.0 if ANY of: 'here's the kicker', 'here's the thing', 'the twist?', 'plot twist', 'but here's', 'let me break this down', 'what does this mean for you?', em dashes, 'delve', 'crucial', 'I hope this email finds you well', 'in conclusion', 'Dear', 'Best regards', self-corrections like 'no wait' or 'actually, you'.",
+      weight: 0.10
     }
   }.freeze
 
@@ -199,15 +199,14 @@ class DigestEmailJudge
       - 0.0: "Newsletter" or "Weekly Update" style
 
       **8. format_compliance** (0.0-1.0):
-      - 1.0: Plain text, [link](url) format, {{media:ID}} for images, -Garry signature, PS link
+      - 1.0: No markdown headers (#). Bold (**) OK for link titles and transitions. [link](url) format, {{media:ID}} for images, -Garry signature, PS link
       - 0.5: Most formatting correct, minor issues
-      - 0.0: Uses markdown headers (#), bold (**), or other non-plain-text formatting
+      - 0.0: Uses markdown headers (#, ##, ###)
 
       **9. no_ai_tells** (0.0-1.0):
       - 1.0: No AI patterns detected
-      - 0.7: 1 minor AI pattern
-      - 0.4: Multiple AI vocabulary words or patterns
-      - 0.0: Obvious AI writing (em dashes, "delve", "crucial", corporate greeting)
+      - 0.5: 1 minor AI pattern
+      - 0.0: ANY of: "here's the kicker", "here's the thing", "the twist?", "plot twist", "but here's", "let me break this down", "what does this mean for you?", em dashes, "delve", "crucial", corporate greeting, self-corrections ("no wait", "actually, you", "scratch that")
 
       Respond with ONLY a JSON object:
       {"gmail_authenticity": X, "personalization_depth": X, "article_relevance": X, "voice_fidelity": X, "question_quality": X, "status_awareness": X, "subject_line_punch": X, "format_compliance": X, "no_ai_tells": X}

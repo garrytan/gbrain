@@ -113,6 +113,10 @@ class DigestEmailEvalRunner
 
   private
 
+  # Phrases that instantly mark an email as AI-generated (mirrors DigestWriterService)
+  BANNED_PHRASES = DigestWriterService::BANNED_PHRASES
+  MAX_RETRIES = DigestWriterService::MAX_RETRIES
+
   def generate_email
     cache_key = generate_cache_key
 
@@ -134,9 +138,16 @@ class DigestEmailEvalRunner
       preferences_url: preferences_url
     ).build
 
-    EvalLogger.llm_start("DigestEmailWriter (Haiku)", phase: "generation")
+    result = call_llm_with_retry(prompt)
 
-    # Call Haiku directly
+    write_cache(cache_key, result) if @cache_enabled
+
+    result
+  end
+
+  def call_llm_with_retry(prompt, attempt: 1)
+    EvalLogger.llm_start("DigestEmailWriter (Haiku)", phase: "generation#{attempt > 1 ? " retry #{attempt}" : ''}")
+
     adapter = AnthropicAdapter.new(model: AnthropicAdapter::MODEL_HAIKU)
 
     llm_start = Time.current
@@ -150,29 +161,33 @@ class DigestEmailEvalRunner
 
     EvalLogger.llm_complete("DigestEmailWriter (Haiku)", duration_s: llm_duration)
 
-    # Parse tool_use response
     parsed = parse_tool_response(response)
 
-    result = if parsed
-      {
-        subject: parsed["subject"],
-        body: parsed["body"],
-        input_tokens: extract_tokens(response, "input"),
-        output_tokens: extract_tokens(response, "output"),
-        llm_duration_ms: (llm_duration * 1000).round
-      }
-    else
+    unless parsed
       EvalLogger.step("ERROR: Failed to parse Haiku response")
-      {
-        subject: nil,
-        body: nil,
-        error: "Failed to parse LLM response"
-      }
+      return { subject: nil, body: nil, error: "Failed to parse LLM response" }
     end
 
-    write_cache(cache_key, result) if @cache_enabled
+    # Check for banned AI phrases and retry if found
+    violations = detect_banned_phrases(parsed["body"])
+    if violations.any? && attempt <= MAX_RETRIES
+      EvalLogger.step("Banned phrases detected: #{violations.join(', ')} (attempt #{attempt}/#{MAX_RETRIES + 1}, retrying)")
+      return call_llm_with_retry(prompt, attempt: attempt + 1)
+    end
 
-    result
+    {
+      subject: parsed["subject"],
+      body: parsed["body"],
+      input_tokens: extract_tokens(response, "input"),
+      output_tokens: extract_tokens(response, "output"),
+      llm_duration_ms: (llm_duration * 1000).round
+    }
+  end
+
+  def detect_banned_phrases(body)
+    return [] unless body.present?
+    downcased = body.downcase
+    BANNED_PHRASES.select { |phrase| downcased.include?(phrase) }
   end
 
   def parse_tool_response(response)
