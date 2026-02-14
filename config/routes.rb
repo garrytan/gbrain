@@ -115,6 +115,9 @@ Rails.application.routes.draw do
     root "dashboard#index"
     resources :organizations
     resources :users, only: %i[index show edit update] do
+      collection do
+        get :search
+      end
       member do
         post :impersonate
         get :summary
