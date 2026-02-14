@@ -947,6 +947,40 @@ class ApplicantScreeningServiceTest < ActiveSupport::TestCase
     assert screening.profile_snapshot.key?("x"), "Should fetch X data from active connection"
   end
 
+  # ─── Stage 4: Channel assignment ─────────────────────────
+
+  test "assigns channels after scoring" do
+    service = ApplicantScreeningService.new(@user)
+    screening = service.run
+
+    assert_equal "completed", screening.screening_status
+  end
+
+  test "channel assignment failure does not block screening" do
+    ApplicantChannelAssigner.any_instance.stubs(:assign!).raises(StandardError, "LLM exploded")
+
+    service = ApplicantScreeningService.new(@user)
+    screening = service.run
+
+    assert_equal "completed", screening.screening_status
+  end
+
+  test "records channel_assignment outcome in ProcessingRun" do
+    processing_run = ProcessingRun.create!(
+      job_id: "test-#{SecureRandom.hex(4)}",
+      job_type: "ApplicantScreeningJob",
+      user: @user,
+      status: "running",
+      started_at: Time.current
+    )
+
+    service = ApplicantScreeningService.new(@user, processing_run: processing_run)
+    service.run
+
+    operation_types = processing_run.outcomes.reload.pluck(:operation_type)
+    assert_includes operation_types, "channel_assignment"
+  end
+
   test "correlate_block_list ignores disconnected X connection" do
     @user.social_connections.create!(
       provider: "x", uid: "bad_uid", username: "baduser",

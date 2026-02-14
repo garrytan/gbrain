@@ -50,6 +50,18 @@ production:
     queue: low
     schedule: at 5am every day
 
+  # Reading behavior → channel preferences sync - daily at 2am
+  reading_channel_sync:
+    command: "ReadingChannelSyncService.new.sync_all; ReadingChannelSyncService.new.sync_digest_clicks"
+    schedule: at 2am every day
+
+  # Weekly digest generation - Saturday 9pm (Garry reviews Sunday morning)
+  weekly_digest_generation:
+    class: DigestGenerationJob
+    queue: low
+    args: ["weekly", "cron"]
+    schedule: at 9pm on Saturdays
+
   # RAG sync - daily maintenance at 4am (after db backup)
   # Uses bulk queue so it doesn't starve low-queue work (runs 30+ min)
   rag_sync_daily:
