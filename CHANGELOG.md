@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.20.4.0] - 2026-02-14
+
+### Added
+- **Email conversations tab on admin user page** — New "Emails" tab shows sent digest emails with reply threads, read/unread indicators (blue dot + highlight), mark read/unread toggle per reply, bulk "Mark all read" button, unread count badge on tab
+- **"sending" status for digest emails** — Intermediate status between approved and sent so UI correctly reflects queued-but-not-yet-delivered state on page reload
+- **Simulate Reply in digest reviewer** — Dev-only feature: textarea + button on sent emails to create test `DigestReply` records and trigger memory extraction pipeline
+
+### Fixed
+- **Approve & Send status mismatch** — `send_single` was saving status as "approved" but React showed "sent" optimistically. On reload, status reverted to "approved". Now uses "sending" status consistently across backend and frontend
+
 ## [0.20.3.0] - 2026-02-14
 
 ### Changed
