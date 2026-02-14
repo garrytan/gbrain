@@ -106,6 +106,34 @@ class Admin::DigestsControllerTest < ActionDispatch::IntegrationTest
     assert_equal "generating", data["status"]
   end
 
+  test "create with custom period dates" do
+    stub_digest_writer_response(subject: "Test", body: "Hi\n\n-Garry")
+
+    period_start = 14.days.ago.strftime("%Y-%m-%dT%H:%M")
+    period_end = 1.day.ago.strftime("%Y-%m-%dT%H:%M")
+
+    assert_difference "DigestRun.count", 1 do
+      post admin_digests_path, params: {
+        frequency: "weekly", audience: "active",
+        period_start: period_start, period_end: period_end
+      }
+    end
+
+    run = DigestRun.last
+    assert_not_nil run.period_start
+    assert_not_nil run.period_end
+    # Verify the custom dates were used (within a minute of what we sent)
+    assert_in_delta 14.days.ago.to_f, run.period_start.to_f, 60
+    assert_in_delta 1.day.ago.to_f, run.period_end.to_f, 60
+  end
+
+  test "index shows default period dates" do
+    get admin_digests_path
+    assert_response :success
+    assert_select "input[name='period_start']"
+    assert_select "input[name='period_end']"
+  end
+
   test "create with sample audience" do
     stub_digest_writer_response(subject: "Test", body: "Hi\n\n-Garry")
 

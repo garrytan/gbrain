@@ -24,6 +24,7 @@ interface DigestRun {
 
 interface EmailSummary {
   id: number;
+  user_id: number;
   user_name: string;
   user_email: string;
   status: string;
@@ -32,6 +33,7 @@ interface EmailSummary {
 
 interface EmailDetail {
   id: number;
+  user_id: number;
   user_name: string;
   user_email: string;
   status: string;
@@ -160,6 +162,9 @@ function digestBodyToPreviewHtml(body: string, media: EmbeddableMedia[]): string
 
   // 7. Convert **text** → <b>text</b>
   html = html.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
+
+  // 7b. Convert __text__ → <u>text</u> (section headers)
+  html = html.replace(/__([^_]+)__/g, '<u>$1</u>');
 
   // 8. Strip blank lines around <img> tags
   html = html.replace(/\n+(<img )/g, '\n$1');
@@ -724,7 +729,7 @@ function DigestReviewer({
             {/* Header */}
             <div style={{ fontSize: '13px', color: '#6b7280', marginBottom: '12px', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
               <div>
-                <div>To: {detail.user_email}</div>
+                <div>To: {detail.user_email} <a href={`/admin/users/${detail.user_id}`} target="_blank" rel="noopener noreferrer" style={{ fontSize: '12px', color: '#3b82f6', textDecoration: 'none', marginLeft: '6px' }}>[View User]</a></div>
                 <div>From: garry@garryslist.org</div>
               </div>
               {!isSent && (

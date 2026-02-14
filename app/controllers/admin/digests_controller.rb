@@ -3,6 +3,10 @@ class Admin::DigestsController < Admin::BaseController
 
   def index
     @digest_runs = DigestRun.recent.limit(20)
+
+    # Compute smart defaults for the generate dialog
+    @default_period_end = Time.current
+    @default_period_start = DigestGenerationService.default_period_start(@default_period_end)
   end
 
   def show
@@ -19,11 +23,17 @@ class Admin::DigestsController < Admin::BaseController
     audience = params[:audience] || "active"
     special_instructions = params[:special_instructions]
 
+    # Parse optional period overrides
+    period_start = params[:period_start].present? ? Time.zone.parse(params[:period_start]) : nil
+    period_end = params[:period_end].present? ? Time.zone.parse(params[:period_end]) : nil
+
     run = DigestGenerationService.new.generate!(
       frequency,
       "manual",
       audience: audience,
-      special_instructions: special_instructions
+      special_instructions: special_instructions,
+      period_start: period_start,
+      period_end: period_end
     )
 
     respond_to do |format|

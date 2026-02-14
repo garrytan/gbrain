@@ -12,8 +12,8 @@
     <table style="width: 100%; border-collapse: collapse;">
       <thead>
         <tr style="border-bottom: 1px solid var(--fog-dark); text-align: left;">
-          <th style="padding: 8px 12px; font-size: 12px; color: var(--hills); font-weight: 500;">Date</th>
-          <th style="padding: 8px 12px; font-size: 12px; color: var(--hills); font-weight: 500;">Frequency</th>
+          <th style="padding: 8px 12px; font-size: 12px; color: var(--hills); font-weight: 500;">Created</th>
+          <th style="padding: 8px 12px; font-size: 12px; color: var(--hills); font-weight: 500;">Post Period</th>
           <th style="padding: 8px 12px; font-size: 12px; color: var(--hills); font-weight: 500;">Status</th>
           <th style="padding: 8px 12px; font-size: 12px; color: var(--hills); font-weight: 500;">Users</th>
           <th style="padding: 8px 12px; font-size: 12px; color: var(--hills); font-weight: 500;">Progress</th>
@@ -25,7 +25,13 @@
         <% @digest_runs.each do |run| %>
           <tr style="border-bottom: 1px solid var(--fog-light);">
             <td style="padding: 10px 12px; font-size: 14px;"><%= run.created_at.strftime("%b %d, %Y %l:%M%P") %></td>
-            <td style="padding: 10px 12px; font-size: 14px;"><%= run.frequency.capitalize %></td>
+            <td style="padding: 10px 12px; font-size: 13px; color: var(--hills);">
+              <% if run.period_start && run.period_end %>
+                <%= run.period_start.strftime("%b %d") %> – <%= run.period_end.strftime("%b %d") %>
+              <% else %>
+                —
+              <% end %>
+            </td>
             <td style="padding: 10px 12px; font-size: 14px;">
               <span style="display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 12px; font-weight: 500;
                 background: <%= case run.status
@@ -73,12 +79,15 @@
   <div style="background: white; border-radius: 8px; padding: 24px; max-width: 480px; width: 100%;">
     <h2 style="font-size: 18px; font-weight: 600; margin-bottom: 16px;">Generate New Digest</h2>
     <%= form_with url: admin_digests_path, method: :post, local: true, html: { onsubmit: "var btn=this.querySelector('[data-generate-btn]'); btn.disabled=true; btn.querySelector('.btn-label').style.display='none'; btn.querySelector('.btn-spinner').style.display='inline-block';" } do |f| %>
+      <input type="hidden" name="frequency" value="weekly">
       <div style="margin-bottom: 12px;">
-        <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 4px;">Frequency</label>
-        <select name="frequency" style="width: 100%; padding: 8px; border: 1px solid var(--fog-dark); border-radius: 4px;">
-          <option value="weekly" selected>Weekly</option>
-          <option value="daily">Daily</option>
-        </select>
+        <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 4px;">Post period</label>
+        <p style="font-size: 12px; color: var(--hills); margin: 0 0 6px 0;">Which posts to include in this digest. Defaults pick up where the last sent digest left off.</p>
+        <div style="display: flex; gap: 8px; align-items: center;">
+          <input type="datetime-local" name="period_start" value="<%= @default_period_start.strftime('%Y-%m-%dT%H:%M') %>" style="flex: 1; padding: 8px; border: 1px solid var(--fog-dark); border-radius: 4px; font-size: 13px;">
+          <span style="font-size: 13px; color: var(--hills);">to</span>
+          <input type="datetime-local" name="period_end" value="<%= @default_period_end.strftime('%Y-%m-%dT%H:%M') %>" style="flex: 1; padding: 8px; border: 1px solid var(--fog-dark); border-radius: 4px; font-size: 13px;">
+        </div>
       </div>
       <div style="margin-bottom: 12px;">
         <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 4px;">Audience</label>

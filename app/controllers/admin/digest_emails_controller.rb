@@ -10,6 +10,7 @@ class Admin::DigestEmailsController < Admin::BaseController
     render json: emails.map { |e|
       {
         id: e.id,
+        user_id: e.user_id,
         user_name: e.user.name,
         user_email: e.user.email_address,
         status: e.status,
@@ -23,6 +24,7 @@ class Admin::DigestEmailsController < Admin::BaseController
   def show
     render json: {
       id: @digest_email.id,
+      user_id: @digest_email.user_id,
       user_name: @digest_email.user.name,
       user_email: @digest_email.user.email_address,
       status: @digest_email.status,
