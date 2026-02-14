@@ -28,6 +28,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Anthropic adapter streaming** - Rewritten to use `@client.messages.stream` API with proper multi-tool accumulation
 - **CLAUDE.md rake task template** - Added copy-pasteable rake task template with logger lambda, progress loop, and error handling patterns
 
+## [0.21.1.1] - 2026-02-14
+
+### Added
+- **Admin user search** - Realtime typeahead search on `/admin/users` to find users by name or email and jump to their detail page
+
 ## [0.21.1.0] - 2026-02-14
 
 ### Changed
