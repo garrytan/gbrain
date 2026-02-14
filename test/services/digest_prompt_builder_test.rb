@@ -29,15 +29,17 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
     ]
   end
 
-  test "builds system prompt with voice guide" do
+  test "builds system prompt with key sections" do
     builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
     result = builder.build
 
     system = result[:system]
     assert_includes system, "Garry Tan writing a weekly personal email"
-    assert_includes system, "Garry's Voice"
-    assert_includes system, "Don't Sound Like AI"
-    assert_includes system, "VOCABULARY"
+    assert_includes system, "## Structure"
+    assert_includes system, "## Example emails"
+    assert_includes system, "## Voice"
+    assert_includes system, "## Accuracy"
+    assert_includes system, "## Format"
   end
 
   test "system prompt includes structure guidelines" do
@@ -159,28 +161,19 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
     assert_includes result[:user_message], "First digest: yes"
   end
 
-  # --- Section 2: Anti-AI email context ---
+  # --- Section 2: Voice ban list ---
 
-  test "email context bans AI tells completely" do
+  test "voice section bans AI tells" do
     builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
     system = builder.build[:system]
 
-    assert_includes system, "Zero Tolerance Phrases"
     assert_includes system, "here's the kicker"
     assert_includes system, "here's the thing"
     assert_includes system, "plot twist"
     assert_includes system, "let me break this down"
     assert_includes system, "what does this mean for you?"
-  end
-
-  test "anti-ai guide with email context includes banned phrases list" do
-    builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
-    guide = builder.send(:dont_sound_like_ai_guide, context: :email)
-
-    assert_includes guide, "NEVER use ANY of these"
-    assert_includes guide, "here's the kicker"
-    assert_includes guide, "but here's"
-    assert_includes guide, "the bottom line"
+    assert_includes system, "the bottom line"
+    assert_includes system, "Em dashes"
   end
 
   test "custom preferences URL" do
@@ -199,7 +192,7 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
   test "top stories require links" do
     builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
     system = builder.build[:system]
-    assert_includes system, "MUST include a [Title](url) link"
+    assert_includes system, "MUST include a **[Title](url)**"
   end
 
   # --- Section 6: Tech deprioritization ---
@@ -262,5 +255,67 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
     builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
     system = builder.build[:system]
     assert_includes system, "verify it against the actual user context"
+  end
+
+  # --- Section 13: Subscriber pitch ---
+
+  test "includes membership pitch for no_membership users with apply_url" do
+    no_membership_context = @user_context.merge(membership_status: "no_membership")
+    builder = DigestPromptBuilder.new(
+      user_context: no_membership_context,
+      posts: @posts,
+      apply_url: "https://garryslist.org/membership"
+    )
+    system = builder.build[:system]
+
+    assert_includes system, "MEMBERSHIP PITCH"
+    assert_includes system, "political AI chatbot"
+    assert_includes system, "introducing-garry-s-list"
+    assert_includes system, "garryslist.org/membership"
+    refute_includes system, "FINISH APPLICATION"
+  end
+
+  test "includes finish application pitch for draft users with apply_url" do
+    draft_context = @user_context.merge(membership_status: "draft")
+    builder = DigestPromptBuilder.new(
+      user_context: draft_context,
+      posts: @posts,
+      apply_url: "https://garryslist.org/membership"
+    )
+    system = builder.build[:system]
+
+    assert_includes system, "FINISH APPLICATION PITCH"
+    assert_includes system, "finish your application"
+    assert_includes system, "better emails"
+    assert_includes system, "garryslist.org/membership"
+    refute_includes system, "MEMBERSHIP PITCH"
+  end
+
+  test "no membership pitch when apply_url is nil" do
+    builder = DigestPromptBuilder.new(
+      user_context: @user_context,
+      posts: @posts,
+      apply_url: nil
+    )
+    system = builder.build[:system]
+
+    refute_includes system, "MEMBERSHIP PITCH"
+    refute_includes system, "FINISH APPLICATION"
+  end
+
+  test "subscriber opener in structure for no-membership users" do
+    builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
+    system = builder.build[:system]
+
+    assert_includes system, "Subscriber with no membership"
+    assert_includes system, "Introducing Garry's List"
+  end
+
+  test "draft opener in structure mentions started application" do
+    builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
+    system = builder.build[:system]
+
+    assert_includes system, "Draft without TOS"
+    assert_includes system, "started their"
   end
 end
