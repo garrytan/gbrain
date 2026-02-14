@@ -3,6 +3,17 @@ class DigestWriterService
 
   FALLBACK_SUBJECT = "This week on Garry's List"
 
+  # Phrases that instantly mark an email as AI-generated.
+  # If detected in output, the email is regenerated (up to MAX_RETRIES times).
+  BANNED_PHRASES = [
+    "here's the kicker", "here's the thing", "here's what", "the twist", "plot twist",
+    "but here's", "let me break this down", "what does this mean for you",
+    "spoiler alert", "here's why", "here's what you need to know",
+    "make no mistake", "the bottom line", "can't stress this enough",
+    "\u2014" # em dash — instant AI tell in casual emails
+  ].freeze
+  MAX_RETRIES = 2
+
   def initialize(digest_email)
     @digest_email = digest_email
     @user = digest_email.user
@@ -49,7 +60,7 @@ class DigestWriterService
     run.post_catalog || []
   end
 
-  def call_llm(prompt)
+  def call_llm(prompt, attempt: 1)
     adapter = AnthropicAdapter.new(model: AnthropicAdapter::MODEL_HAIKU)
 
     start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
@@ -67,6 +78,13 @@ class DigestWriterService
     parsed = parse_response(response)
     return { error: "Failed to parse LLM response" } unless parsed
 
+    # Check for banned AI phrases and retry if found
+    violations = detect_banned_phrases(parsed["body"])
+    if violations.any? && attempt <= MAX_RETRIES
+      log "[DigestWriterService:#{@digest_email.id}].call_llm - banned phrases detected: #{violations.join(', ')} (attempt #{attempt}/#{MAX_RETRIES + 1}, retrying)"
+      return call_llm(prompt, attempt: attempt + 1)
+    end
+
     {
       subject: parsed["subject"],
       body: parsed["body"],
@@ -80,6 +98,12 @@ class DigestWriterService
   rescue StandardError => e
     log "[DigestWriterService:#{@digest_email.id}].generate! - LLM error: #{e.class} #{e.message}"
     { error: "#{e.class}: #{e.message}" }
+  end
+
+  def detect_banned_phrases(body)
+    return [] unless body.present?
+    downcased = body.downcase
+    BANNED_PHRASES.select { |phrase| downcased.include?(phrase) }
   end
 
   def parse_response(response)

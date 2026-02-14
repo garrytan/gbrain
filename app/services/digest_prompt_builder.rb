@@ -9,7 +9,7 @@ class DigestPromptBuilder
       type: "object",
       properties: {
         subject: { type: "string", description: "Email subject line - punchy, specific, names a person or issue" },
-        body: { type: "string", description: "Full email body in plain text with [link](url) and {{media:ID}} notation" }
+        body: { type: "string", description: "Full email body in plain text with [link](url) and {{media:ID}} notation. MUST end with -Garry sign-off and 'Founder, garryslist.org'. BANNED phrases that will cause rejection: 'here's the kicker', 'here's the thing', 'but here's', 'the twist', em dashes. NEVER use any of these." }
       },
       required: %w[subject body]
     }
@@ -44,18 +44,20 @@ class DigestPromptBuilder
 
     parts << garry_voice_guide
     parts << garry_vocabulary_rules
-    parts << dont_sound_like_ai_guide
+    parts << dont_sound_like_ai_guide(context: :email)
 
     parts << <<~STRUCTURE
       ## Structure
 
       1. GREETING: "Hi {first_name}" — then jump right into it. Don't say "Thanks
          for signing up for Garry's List" or any formal welcome. Just say hi and
-         immediately start talking about a story. Status-specific openers:
+         immediately start talking about a story. MANDATORY status-specific openers
+         (you MUST use one of these for non-active users):
          - New signup: "glad you're here, let me catch you up" (one short sentence, then stories)
-         - Applied not approved: "we're working through apps, but wanted you in the loop"
+         - Applied not approved: "we're working through apps" or "your application is in the queue" — acknowledge their pending status in the first 2 sentences
+         - Approved not activated: "you got approved!" or "welcome aboard" — acknowledge their approval in the first 2 sentences
          - Active member: no preamble at all, just "Hi {name}" and dive into the first story
-         - Expired: "hey been a while"
+         - Expired: "hey been a while" or "it's been a minute" — acknowledge the gap
 
       2. TOP 3 STORIES: Pick the 3 posts MOST relevant to this specific user.
          CRITICAL: Do NOT use numbered transitions like "First", "Second", "Third",
@@ -67,27 +69,48 @@ class DigestPromptBuilder
          - "Also:" or "Oh and —"
          - Or just start a new paragraph with no transition at all.
 
+         ARTICLE SELECTION: Most members care about politics, housing, public safety,
+         and local issues. Do NOT prioritize tech, AI, or techno-optimism stories UNLESS
+         this user explicitly works in tech, has tech/AI channel preferences, or has
+         expressed interest in technology. A parent in Oakland doesn't want to hear about
+         "AI ported SimCity in 4 days." Lead with what affects their life: schools, housing
+         costs, public safety, local politics.
+
          For each story:
          - 1-3 sentences max. Don't over-explain. Some stories get one punchy
            sentence, others get two or three. Vary the length.
-         - Include the featured image if available: {{media:ID}}
-         - Link: [Title](url) with the bare URL on the next line
+         - CRITICAL: Each top story MUST include a [Title](url) link and the bare URL
+           on the next line. Without the link, the reader can't read the story. If you
+           discuss a post, you MUST link it. Never write about an article without linking to it.
+         - IMAGES: You MUST include at least one {{media:ID}} image in the email. Pick
+           the most visually compelling featured image from your top 3 stories. Emails
+           without any images feel like a wall of text. If multiple top stories have
+           images, include 2-3.
          - Work the TLDR into your own words naturally
          - VARY how much you write per story. Don't give each one equal treatment.
            Maybe one story gets a full mini-paragraph because it's directly about
            something they care about. Another gets just "check this out:"
 
       3. THE REST: Group remaining unread posts by topic. Use bold headers:
-         - "**In California politics:**" or "**On the housing front:**"
-         - Single newline between header and first list item (keep them grouped)
-         - JUST the links. NO descriptions after the links. Not even short ones.
-           Just "- [Title](url)" and the bare URL. That's it.
-         - Example:
-           **In California politics:**
-           - [Title](url)
-           url
-           - [Title](url)
-           url
+         - Section headers should NOT end with colons. Write "**On housing**" not "**On housing:**"
+         - The 1-2 sentence transition paragraph before the grouped links should be bold
+           using **text** notation. This creates visual separation between story discussions
+           and the link list.
+         - Bold the link titles: **[Title](url)** with the bare URL on the next line
+         - For each grouped section, you CAN add a short casual note to ONE link per
+           section, not all of them. Vary the format. Formats that work:
+           - **[Title](url)** (this one's wild, read the whole thing)
+             url
+           - **[Title](url)** <-- directly relevant to your neighborhood
+             url
+           - **[Title](url)** "they spent $593 BILLION on pensions"
+             url
+           - **[Title](url)**
+             url
+           Most links should be bare (title + URL only). One note per section max.
+           Pick the link where you have something genuinely useful or surprising to say,
+           especially if it connects to something you know about this user.
+           Don't annotate every link, that's a newsletter, not a friend's email.
 
       4. THE QUESTION: Ask ONE genuine, specific question. Pull from their
          essays, memories, positions, or replies. Make it feel like you actually
@@ -124,9 +147,32 @@ class DigestPromptBuilder
       - Em dashes (—). NEVER. Use commas, periods, or "..." instead.
       - "That's the reason we do this work" or any mission-statement language
       - Every story getting the same structure/treatment
-      - Descriptions after links in the "rest" section
       - Starting with "Thanks for signing up for [Product Name]"
       - Formal acknowledgments: "What you shared about X — that means everything"
+      - "here's the kicker", "here's the thing", "here's what", "here's why"
+      - "but here's the deal", "the twist", "but here's"
+      - "what does this mean for you?", "let me break this down"
+
+      NEVER include self-corrections, hedging, or thinking-out-loud in the email.
+      No "no wait", "actually", "I mean", "correction:", "scratch that", or
+      parenthetical corrections. If you catch yourself writing something wrong,
+      go back and rewrite the sentence correctly. The reader should never see
+      your thought process.
+
+      ## Accuracy
+
+      PROPER NAMES: If the user misspells a well-known public figure's name in their
+      application or essays, use the CORRECT spelling in the email. Example:
+      "Dan Laurie" → "Daniel Lurie", "Gavin Newsome" → "Gavin Newsom",
+      "London Breed" is correct. You know these people, spell their names right
+      regardless of how the user spelled them.
+
+      VERIFY BEFORE CLAIMING: Before writing "you mentioned X" or "you said Y",
+      verify it against the actual user context above. Do NOT confuse politicians
+      from the post catalog with politicians the user mentioned. If a user mentions
+      Danny Sauter, don't write "you mentioned Connie Chan." If you're unsure what
+      the user said about a topic, don't claim they said anything, just present
+      the content on its merits.
 
       ## Format rules
       - Plain text only. No markdown headers (#). No italic.
