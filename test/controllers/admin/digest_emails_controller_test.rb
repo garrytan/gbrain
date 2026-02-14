@@ -81,14 +81,17 @@ class Admin::DigestEmailsControllerTest < ActionDispatch::IntegrationTest
   # Send Single
   # ============================================
 
-  test "send_single approves and queues email" do
+  test "send_single sets sending status and queues email" do
     email = digest_emails(:generated_email)
     DigestMailJob.expects(:perform_later).with(email.id).once
 
     post send_single_admin_digest_email_path(@run, email), as: :json
     assert_response :success
+    data = JSON.parse(response.body)
+    assert_equal "sending", data["status"]
     email.reload
-    assert_equal "approved", email.status
+    assert_equal "sending", email.status
+    assert_not_nil email.approved_at
   end
 
   # ============================================
@@ -124,6 +127,30 @@ class Admin::DigestEmailsControllerTest < ActionDispatch::IntegrationTest
     assert_nil email.final_subject
     assert_nil email.final_body
     assert_nil email.diff
+  end
+
+  # ============================================
+  # Simulate Reply (dev-only)
+  # ============================================
+
+  test "simulate_reply creates a digest reply" do
+    email = digest_emails(:sent_email)
+    run = email.digest_run
+    ProcessDigestReplyJob.expects(:perform_later).once
+
+    assert_difference "DigestReply.count", 1 do
+      post simulate_reply_admin_digest_email_path(run, email),
+        params: { body: "I love the housing coverage!" }, as: :json
+    end
+
+    assert_response :success
+    data = JSON.parse(response.body)
+    assert_equal "created", data["status"]
+
+    reply = DigestReply.last
+    assert_equal "I love the housing coverage!", reply.raw_body
+    assert_equal email.user, reply.user
+    assert_equal "pending", reply.processing_status
   end
 
   private

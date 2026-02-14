@@ -91,6 +91,7 @@ function statusIcon(status: string): string {
     case 'pending': return '\u25CB'; // open circle
     case 'generating': return '\u25D0'; // half circle
     case 'generated': return '\u25CB';
+    case 'sending': return '\u25D0'; // half circle (in progress)
     case 'skipped': return '\u2298'; // circle with line
     case 'sent': return '\u2713'; // checkmark
     case 'failed': return '\u2717'; // x mark
@@ -104,6 +105,7 @@ function statusColor(status: string): string {
     case 'pending': return '#6b7280';
     case 'generating': return '#d97706';
     case 'generated': return '#6b7280';
+    case 'sending': return '#d97706';
     case 'skipped': return '#9ca3af';
     case 'sent': return '#059669';
     case 'failed': return '#dc2626';
@@ -474,6 +476,8 @@ function DigestReviewer({
   const [editBody, setEditBody] = useState('');
   const bodyRef = useRef<HTMLTextAreaElement>(null);
   const bodyFocusedRef = useRef(false);
+  const [simulateReplyText, setSimulateReplyText] = useState('');
+  const [simulateReplyStatus, setSimulateReplyStatus] = useState<string | null>(null);
 
   // Update URL hash when selection changes
   useEffect(() => {
@@ -570,7 +574,7 @@ function DigestReviewer({
 
   const currentIndex = emails.findIndex(e => e.id === selectedId);
   const currentStatus = currentIndex >= 0 ? emails[currentIndex].status : null;
-  const isSent = currentStatus === 'sent';
+  const isSent = currentStatus === 'sent' || currentStatus === 'sending';
 
   const navigatePrev = () => {
     if (currentIndex > 0) setSelectedId(emails[currentIndex - 1].id);
@@ -637,7 +641,7 @@ function DigestReviewer({
       if (editSubject !== detail.generated_subject) body.final_subject = editSubject;
       if (editBody !== detail.generated_body) body.final_body = editBody;
       await apiFetch(emailUrl, csrfToken, { method: 'POST', body: JSON.stringify(body) });
-      updateEmailStatus(selectedId, 'sent', editSubject);
+      updateEmailStatus(selectedId, 'sending', editSubject);
     } finally {
       setLoadingAction(null);
     }
@@ -667,6 +671,21 @@ function DigestReviewer({
       setRun(prev => ({ ...prev, status: 'sending' }));
     } finally {
       setLoadingAction(null);
+    }
+  };
+
+  const handleSimulateReply = async () => {
+    if (!selectedId || !simulateReplyText.trim()) return;
+    setSimulateReplyStatus('sending');
+    try {
+      const emailUrl = emailsUrl.replace('.json', `/${selectedId}/simulate_reply.json`);
+      await apiFetch(emailUrl, csrfToken, { method: 'POST', body: JSON.stringify({ body: simulateReplyText }) });
+      setSimulateReplyStatus('sent');
+      setSimulateReplyText('');
+      setTimeout(() => setSimulateReplyStatus(null), 3000);
+    } catch {
+      setSimulateReplyStatus('error');
+      setTimeout(() => setSimulateReplyStatus(null), 3000);
     }
   };
 
@@ -808,6 +827,30 @@ function DigestReviewer({
                 Next {'\u25B6'}
               </button>
             </div>
+
+            {/* Simulate Reply (dev-only, for sent/sending emails) */}
+            {isSent && (
+              <div style={{ marginBottom: '16px', padding: '12px', background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: '6px' }}>
+                <div style={{ fontSize: '12px', fontWeight: 600, marginBottom: '6px', color: '#166534' }}>Simulate Reply</div>
+                <textarea
+                  value={simulateReplyText}
+                  onChange={e => setSimulateReplyText(e.target.value)}
+                  placeholder="Type a simulated reply from this user..."
+                  style={{ width: '100%', minHeight: '60px', padding: '8px', fontSize: '13px', border: '1px solid #d1d5db', borderRadius: '4px', resize: 'vertical', fontFamily: 'inherit' }}
+                />
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '6px' }}>
+                  <button
+                    onClick={handleSimulateReply}
+                    disabled={!simulateReplyText.trim() || simulateReplyStatus === 'sending'}
+                    style={{ padding: '4px 12px', fontSize: '12px', border: 'none', borderRadius: '4px', cursor: simulateReplyText.trim() && simulateReplyStatus !== 'sending' ? 'pointer' : 'default', background: '#166534', color: 'white', opacity: !simulateReplyText.trim() || simulateReplyStatus === 'sending' ? 0.5 : 1 }}
+                  >
+                    {simulateReplyStatus === 'sending' ? 'Sending...' : 'Send Reply'}
+                  </button>
+                  {simulateReplyStatus === 'sent' && <span style={{ fontSize: '12px', color: '#166534' }}>Reply created! Check user's Emails tab.</span>}
+                  {simulateReplyStatus === 'error' && <span style={{ fontSize: '12px', color: '#dc2626' }}>Failed to simulate reply</span>}
+                </div>
+              </div>
+            )}
 
             <EmbedsReference posts={embeddablePosts} media={embeddableMedia} />
             <UserContextPanel context={detail.user_context} />

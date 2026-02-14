@@ -4,7 +4,7 @@ class DigestMailJob < ApplicationJob
   def perform(digest_email_id)
     digest_email = DigestEmail.find_by(id: digest_email_id)
     return unless digest_email
-    return unless digest_email.status == "approved"
+    return unless digest_email.status.in?(%w[approved sending])
 
     DigestMailer.digest(digest_email).deliver_now
 

@@ -1,5 +1,5 @@
 class DigestEmail < ApplicationRecord
-  STATUSES = %w[pending generating generated approved sent skipped failed].freeze
+  STATUSES = %w[pending generating generated approved sending sent skipped failed].freeze
 
   belongs_to :digest_run
   belongs_to :user
