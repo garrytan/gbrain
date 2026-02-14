@@ -1199,6 +1199,114 @@ class ContentMediaTest < ActiveSupport::TestCase
     assert_equal({ resize_to_limit: [1200, 1200], quality: 80 }, transforms)
   end
 
+  # ─────────────────────────────────────────────────────────
+  # Email-Optimized Variants (350px, format-preserving)
+  # ─────────────────────────────────────────────────────────
+
+  test "email_variant_transforms returns 350px limit with quality 80 for JPEG" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/img.jpg"
+    )
+
+    media.file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.jpg")),
+      filename: "test.jpg",
+      content_type: "image/jpeg"
+    )
+
+    transforms = media.send(:email_variant_transforms)
+    assert_equal({ resize_to_limit: [350, 350], quality: 80 }, transforms)
+  end
+
+  test "email_variant_transforms returns quality 95 for PNG" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/img.png"
+    )
+
+    media.file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.png")),
+      filename: "test.png",
+      content_type: "image/png"
+    )
+
+    transforms = media.send(:email_variant_transforms)
+    assert_equal({ resize_to_limit: [350, 350], quality: 95 }, transforms)
+  end
+
+  test "email_url returns nil for non-photos" do
+    media = ContentMedia.new(media_type: :video)
+    assert_nil media.email_url
+  end
+
+  test "email_url returns nil without attached file" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/img.jpg"
+    )
+    assert_nil media.email_url
+  end
+
+  test "email_url returns cloudfront URL when enabled" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/img.jpg"
+    )
+
+    media.file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.jpg")),
+      filename: "test.jpg",
+      content_type: "image/jpeg"
+    )
+
+    if Post.cloudfront_enabled?
+      url = media.email_url
+      assert url.present?, "email_url should return a URL when cloudfront is enabled"
+      assert url.include?("cloudfront"), "email_url should include cloudfront domain"
+    else
+      skip "CloudFront not configured in test environment"
+    end
+  end
+
+  test "email_url delegates to thumbnail for videos" do
+    video = ContentMedia.create!(
+      content_source: @source,
+      media_type: :video,
+      position: 0,
+      original_url: "https://example.com/video.mp4"
+    )
+
+    thumbnail = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 1,
+      original_url: "https://example.com/thumb.jpg"
+    )
+
+    thumbnail.file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.jpg")),
+      filename: "thumb.jpg",
+      content_type: "image/jpeg"
+    )
+
+    video.update!(thumbnail: thumbnail)
+
+    if Post.cloudfront_enabled?
+      assert_equal thumbnail.email_url, video.email_url
+    else
+      skip "CloudFront not configured in test environment"
+    end
+  end
+
   test "web_url returns nil for non-photos" do
     media = ContentMedia.new(media_type: :video)
     assert_nil media.web_url

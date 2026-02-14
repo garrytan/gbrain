@@ -23,6 +23,8 @@ class User < ApplicationRecord
   has_many :channel_preferences, class_name: "UserChannelPreference", dependent: :destroy
   has_many :article_views, dependent: :destroy
   has_many :email_events, dependent: :destroy
+  has_many :digest_emails, dependent: :destroy
+  has_many :digest_replies, dependent: :destroy
 
   generates_token_for :magic_link, expires_in: 15.minutes
 
@@ -105,7 +107,24 @@ class User < ApplicationRecord
     political_profile || create_political_profile!
   end
 
+  # Returns the casual first name for greeting.
+  # Prefers Haiku-extracted first_name_extracted (handles cultural names,
+  # titles like "Dr.", compound names like "J. Robert Oppenheimer" → "Robert").
+  # Falls back to simple split on whitespace.
+  def first_name
+    first_name_extracted.presence || name.to_s.split.first
+  end
+
+  # Queue first name extraction when name changes
+  after_update :extract_first_name_if_name_changed
+
   private
+
+  def extract_first_name_if_name_changed
+    if saved_change_to_name? && name.present?
+      ExtractFirstNameJob.perform_later(id)
+    end
+  end
 
   def password_required?
     return false if provider.present?
