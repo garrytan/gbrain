@@ -9,7 +9,7 @@
 #
 class DigestRun < ApplicationRecord
   STATUSES = %w[pending generating ready_for_review sending sent failed].freeze
-  FREQUENCIES = %w[daily weekly].freeze
+  FREQUENCIES = %w[weekly].freeze
   AUDIENCES = %w[active all sample].freeze
 
   has_many :digest_emails, dependent: :destroy

@@ -55,12 +55,18 @@ production:
     command: "ReadingChannelSyncService.new.sync_all; ReadingChannelSyncService.new.sync_digest_clicks"
     schedule: at 2am every day
 
-  # Weekly digest generation - Saturday 9pm (Garry reviews Sunday morning)
+  # Weekly digest generation - Sunday midnight PT (Garry reviews Monday, sends Tuesday)
   weekly_digest_generation:
     class: DigestGenerationJob
     queue: low
     args: ["weekly", "cron"]
-    schedule: at 9pm on Saturdays
+    schedule: "0 8 * * 0 America/Los_Angeles"
+
+  # Weekly digest send - Tuesday 10am PT (auto-sends approved emails)
+  weekly_digest_send:
+    class: DigestSendJob
+    queue: low
+    schedule: "0 18 * * 2 America/Los_Angeles"
 
   # RAG sync - daily maintenance at 4am (after db backup)
   # Uses bulk queue so it doesn't starve low-queue work (runs 30+ min)

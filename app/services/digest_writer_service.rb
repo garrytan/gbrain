@@ -32,7 +32,8 @@ class DigestWriterService
     prompt = DigestPromptBuilder.new(
       user_context: context[:user_context],
       posts: context[:posts],
-      special_instructions: @digest_email.digest_run.special_instructions
+      special_instructions: @digest_email.digest_run.special_instructions,
+      apply_url: build_apply_url(context[:user_context])
     ).build
 
     # Store user context snapshot
@@ -88,6 +89,7 @@ class DigestWriterService
     {
       subject: parsed["subject"],
       body: parsed["body"],
+      personal_references: parsed["personal_references"],
       llm_prompt: full_prompt,
       llm_response: response.to_json,
       llm_model: AnthropicAdapter::MODEL_HAIKU,
@@ -118,7 +120,9 @@ class DigestWriterService
     body = input[:body] || input["body"]
     return nil if subject.blank? || body.blank?
 
-    { "subject" => subject, "body" => body }
+    personal_refs = input[:personal_references] || input["personal_references"] || {}
+
+    { "subject" => subject, "body" => body, "personal_references" => personal_refs }
   end
 
   def extract_tokens(response, type)
@@ -132,6 +136,7 @@ class DigestWriterService
       status: "generated",
       generated_subject: result[:subject],
       generated_body: result[:body],
+      personal_references: result[:personal_references] || {},
       llm_prompt: result[:llm_prompt],
       llm_response: result[:llm_response],
       llm_model: result[:llm_model],
@@ -142,6 +147,18 @@ class DigestWriterService
     )
 
     log "[DigestWriterService:#{@digest_email.id}].generate! - success, subject: #{result[:subject]}"
+  end
+
+  def build_apply_url(user_context)
+    # Show pitch for users who haven't started or completed an application:
+    # - no membership at all (legacy subscribers, users who never clicked apply)
+    # - draft membership without TOS (started but didn't submit)
+    # Returns the canonical display URL. The actual magic link is injected
+    # at send time by DigestMailerHelper#inject_magic_link_tags.
+    status = user_context[:membership_status]
+    return nil unless status == "no_membership" || (status == "draft" && @user.accepted_tos_at.nil?)
+
+    "https://garryslist.org/membership"
   end
 
   def handle_error(error, context, prompt)

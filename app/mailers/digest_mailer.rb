@@ -27,6 +27,7 @@ class DigestMailer < ApplicationMailer
 
     {
       apply: "#{base_url}?redirect_to=%2Fapply",
+      membership: "#{base_url}?redirect_to=%2Fmembership",
       account: "#{base_url}?redirect_to=%2Faccount"
     }
   end

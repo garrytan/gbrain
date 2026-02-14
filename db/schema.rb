@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_02_13_160039) do
+ActiveRecord::Schema[8.1].define(version: 2026_02_14_100000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "postgis"
@@ -432,6 +432,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_13_160039) do
     t.text "llm_response"
     t.string "membership_status"
     t.integer "output_tokens"
+    t.jsonb "personal_references", default: {}
     t.jsonb "post_data", default: {}
     t.datetime "sent_at"
     t.string "status", default: "pending", null: false
@@ -471,6 +472,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_13_160039) do
     t.integer "generated_count", default: 0
     t.datetime "generation_completed_at"
     t.datetime "generation_started_at"
+    t.datetime "period_end"
+    t.datetime "period_start"
     t.jsonb "post_catalog", default: []
     t.datetime "sent_at"
     t.integer "sent_count", default: 0

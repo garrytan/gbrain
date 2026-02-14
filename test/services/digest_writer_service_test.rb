@@ -133,6 +133,59 @@ class DigestWriterServiceTest < ActiveSupport::TestCase
     assert_equal "generated", @digest_email.status
   end
 
+  # ─── Section 3: build_apply_url ──────────────────────────
+
+  test "build_apply_url returns nil for active members" do
+    service = DigestWriterService.new(@digest_email)
+    user_context = { membership_status: "active" }
+
+    url = service.send(:build_apply_url, user_context)
+
+    assert_nil url
+  end
+
+  test "build_apply_url returns nil for applied members" do
+    service = DigestWriterService.new(@digest_email)
+    user_context = { membership_status: "applied" }
+
+    url = service.send(:build_apply_url, user_context)
+
+    assert_nil url
+  end
+
+  test "build_apply_url returns URL for no_membership users" do
+    service = DigestWriterService.new(@digest_email)
+    user_context = { membership_status: "no_membership" }
+
+    url = service.send(:build_apply_url, user_context)
+
+    assert_equal "https://garryslist.org/membership", url
+  end
+
+  test "build_apply_url returns URL for draft without TOS" do
+    user = @digest_email.user
+    user.update_columns(accepted_tos_at: nil)
+
+    service = DigestWriterService.new(@digest_email)
+    user_context = { membership_status: "draft" }
+
+    url = service.send(:build_apply_url, user_context)
+
+    assert_equal "https://garryslist.org/membership", url
+  end
+
+  test "build_apply_url returns nil for draft WITH TOS" do
+    user = @digest_email.user
+    assert_not_nil user.accepted_tos_at # fixture has TOS accepted
+
+    service = DigestWriterService.new(@digest_email)
+    user_context = { membership_status: "draft" }
+
+    url = service.send(:build_apply_url, user_context)
+
+    assert_nil url
+  end
+
   private
 
   def stub_digest_writer_response(subject:, body:)

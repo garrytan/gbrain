@@ -1,14 +1,30 @@
 class DigestGenerationService
   include VerboseLogging
 
-  def generate!(frequency = "weekly", triggered_by = "manual", audience: "active", special_instructions: nil)
+  # Compute the default period start for the next digest run.
+  # Public so the admin UI can display it as a default.
+  def self.default_period_start(period_end = Time.current)
+    last_run = DigestRun.where(status: "sent").order(period_end: :desc).first
+    if last_run&.period_end
+      last_run.period_end
+    else
+      period_end - 7.days
+    end
+  end
+
+  def generate!(frequency = "weekly", triggered_by = "manual", audience: "active", special_instructions: nil, period_start: nil, period_end: nil)
     log "[DigestGenerationService].generate! - frequency=#{frequency} triggered_by=#{triggered_by} audience=#{audience}"
 
-    # 1. Precompute post catalog
-    post_catalog = build_post_catalog(frequency)
+    # 1. Determine period (use overrides if provided)
+    period_end ||= Time.current
+    period_start ||= self.class.default_period_start(period_end)
+    log "[DigestGenerationService].generate! - period: #{period_start.strftime('%b %d %H:%M')} to #{period_end.strftime('%b %d %H:%M')}"
+
+    # 2. Precompute post catalog
+    post_catalog = build_post_catalog(period_start, period_end)
     log "[DigestGenerationService].generate! - #{post_catalog.size} posts in catalog"
 
-    # 2. Create DigestRun
+    # 3. Create DigestRun
     run = DigestRun.create!(
       frequency: frequency,
       status: "generating",
@@ -16,6 +32,8 @@ class DigestGenerationService
       special_instructions: special_instructions,
       triggered_by: triggered_by,
       post_catalog: post_catalog,
+      period_start: period_start,
+      period_end: period_end,
       generation_started_at: Time.current
     )
 
@@ -56,20 +74,22 @@ class DigestGenerationService
 
   private
 
-  def build_post_catalog(frequency)
-    cutoff = frequency == "daily" ? 1.day.ago : 7.days.ago
+  def determine_period_start(period_end)
+    self.class.default_period_start(period_end)
+  end
 
+  def build_post_catalog(period_start, period_end)
     # In development, anchor the window to the most recent post instead of now
     if Rails.env.development?
       latest = Post.published.maximum(:published_at)
       if latest
-        window = frequency == "daily" ? 1.day : 7.days
-        cutoff = latest - window
+        period_end = latest
+        period_start = latest - 7.days
       end
     end
 
     posts = Post.published
-      .where("published_at > ?", cutoff)
+      .where(published_at: period_start..period_end)
       .includes(:channels, :featured_content_media)
       .order(view_count_7d: :desc)
 
@@ -98,8 +118,8 @@ class DigestGenerationService
     end
   end
 
-  def eligible_users(frequency, audience)
-    scope = User.where(email_frequency: frequency)
+  def eligible_users(_frequency, audience)
+    scope = User.where(email_frequency: "weekly")
       .where.not(email_address: [nil, ""])
 
     if audience == "sample"

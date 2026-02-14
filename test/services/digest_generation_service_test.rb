@@ -141,6 +141,46 @@ class DigestGenerationServiceTest < ActiveSupport::TestCase
     assert_equal "sample", run.audience
   end
 
+  # ─── Section 6: Period tracking ──────────────────────────
+
+  test "stores period_start and period_end on run" do
+    service = DigestGenerationService.new
+    run = service.generate!("weekly", "manual")
+
+    assert_not_nil run.period_start
+    assert_not_nil run.period_end
+    assert run.period_start < run.period_end
+  end
+
+  test "determine_period_start uses last sent run period_end" do
+    # Clear any existing sent runs from fixtures
+    DigestRun.where(status: "sent").destroy_all
+
+    # Create a sent run with a known period_end
+    old_run = DigestRun.create!(
+      frequency: "weekly", status: "sent", triggered_by: "cron",
+      post_catalog: [], period_end: 3.days.ago
+    )
+
+    service = DigestGenerationService.new
+    run = service.generate!("weekly", "manual")
+
+    # period_start should match the old run's period_end
+    assert_in_delta old_run.period_end.to_f, run.period_start.to_f, 1.0
+  end
+
+  test "determine_period_start falls back to 7 days ago when no prior run" do
+    # Remove period_end from all sent runs
+    DigestRun.where(status: "sent").update_all(period_end: nil)
+
+    service = DigestGenerationService.new
+    run = service.generate!("weekly", "manual")
+
+    # period_start should be approximately 7 days before period_end
+    expected = run.period_end - 7.days
+    assert_in_delta expected.to_f, run.period_start.to_f, 5.0
+  end
+
   test "falls back to recent posts when none in date window" do
     # Make all posts older than 30 days, spread out so none are within 7 days of each other
     Post.published.update_all(published_at: 60.days.ago)

@@ -1,6 +1,6 @@
 class User < ApplicationRecord
   GARRY_TAN_EMAIL = "garry@garryslist.org".freeze
-  EMAIL_FREQUENCIES = %w[off daily weekly].freeze
+  EMAIL_FREQUENCIES = %w[off weekly].freeze
 
   has_secure_password validations: false
   has_one_attached :avatar
@@ -40,6 +40,7 @@ class User < ApplicationRecord
   scope :admins, -> { where(admin: true) }
   scope :verified, -> { joins(:membership).where(memberships: { status: "active" }) }
   scope :pending_review, -> { joins(:membership).where(memberships: { status: "applied" }) }
+  scope :legacy_subscribers, -> { where("signup_metadata->>'signup_source' = ?", "legacy_subscriber") }
 
   def self.garry_tan
     find_by(email_address: GARRY_TAN_EMAIL)

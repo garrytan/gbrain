@@ -71,7 +71,10 @@ class DigestContextBuilder
       districts: @user.districts,
 
       # Previous digest replies
-      recent_replies: build_recent_replies
+      recent_replies: build_recent_replies,
+
+      # Personalization history (what personal touches we already used)
+      personalization_history: build_personalization_history
     }.reject { |_k, v| v.nil? || (v.respond_to?(:empty?) && v.empty?) }
   end
 
@@ -150,6 +153,20 @@ class DigestContextBuilder
       .order(created_at: :desc)
       .limit(3)
       .map { |r| { body: r.extracted_body || r.raw_body, date: r.created_at.strftime("%b %d") } }
+  end
+
+  def build_personalization_history
+    @user.digest_emails
+      .where(status: "sent")
+      .where.not(personal_references: {})
+      .order(sent_at: :desc)
+      .limit(3)
+      .map do |email|
+        {
+          date: email.sent_at&.strftime("%b %d"),
+          references: email.personal_references
+        }
+      end
   end
 
   # Enrich post catalog with per-user data
