@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.21.0.0] - 2026-02-14
+
+### Added
+- **Full-text search** - Site-wide search using PostgreSQL tsvector/tsquery with GIN index. Navbar search bar with typeahead dropdown (300ms debounce, arrow key navigation). Full results page at `/search`. Searches published post titles, subtitles, and body content with weighted relevance ranking. Trigger-based tsvector keeps index in sync automatically. Switched to `structure.sql` schema format for Postgres trigger support in test databases.
+
 ## [0.20.2.0] - 2026-02-13
 
 ### Added
