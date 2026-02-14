@@ -78,6 +78,7 @@ Rails.application.routes.draw do
   resources :posts, only: %i[index show] do
     collection do
       get :drafts
+      get :feed, defaults: { format: :rss }
     end
     resources :comments, only: %i[create destroy]
   end
@@ -243,6 +244,20 @@ Rails.application.routes.draw do
           post :reset
           post :regenerate
         end
+      end
+    end
+
+    # Highlighter tool: OCR + AI highlighting for screenshots
+    resource :highlighter, only: [:show], controller: "highlighter" do
+      post :ocr, on: :member
+      post :analyze, on: :member
+      post :save_regions, on: :member
+      post :composite, on: :member
+    end
+    resources :highlight_sets, only: [], controller: "highlighter" do
+      member do
+        get "/", action: :show_highlight_set, as: ""
+        delete "/", action: :destroy_highlight_set
       end
     end
   end

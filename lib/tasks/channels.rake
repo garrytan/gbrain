@@ -107,11 +107,26 @@ namespace :channels do
     begin
       log.call "Log file: #{log_file}"
 
-      # Build channel reference
+      # Build channel reference grouped by type
       channels = Channel.active.real.order(:name)
-      channel_list = channels.map { |ch| "- `#{ch.name}`: #{ch.description || ch.display_name}" }.join("\n")
       channel_names_set = channels.pluck(:name).to_set
-      log.call "#{channels.count} active channels loaded"
+      grouped = channels.group_by(&:channel_type)
+
+      topic_types = %w[issue race proposition politician]
+      topic_channels = topic_types.flat_map { |t| grouped[t] || [] }
+      region_channels = grouped["region"] || []
+
+      channel_list = ""
+      if topic_channels.any?
+        channel_list += "**Topic channels (pick 1-3):**\n"
+        channel_list += topic_channels.map { |ch| "- `#{ch.name}`: #{ch.description || ch.display_name}" }.join("\n")
+      end
+      if region_channels.any?
+        channel_list += "\n\n**Region channels (pick 0-2 if geographically specific):**\n"
+        channel_list += region_channels.map { |ch| "- `#{ch.name}`: #{ch.description || ch.display_name}" }.join("\n")
+      end
+
+      log.call "#{channels.count} active channels loaded (#{topic_channels.count} topic, #{region_channels.count} region)"
 
       # Select posts to reclassify
       scope = Post.published
@@ -160,7 +175,7 @@ namespace :channels do
           old_channels = post.channels.pluck(:name).sort
 
           response = llm.chat(
-            system: "You are a content classifier. Classify the given post into 1-3 channels. Return ONLY a JSON array of channel name strings. Use exact names from the provided list.",
+            system: "You are a content classifier. Classify the given post into topic channels AND region channels. Return ONLY a JSON array of channel name strings. Use exact names from the provided list.",
             messages: [
               {
                 role: "user",
@@ -173,7 +188,7 @@ namespace :channels do
                   POST BODY:
                   #{body_text}
 
-                  Return a JSON array of 1-3 channel names that best describe this post. Example: ["housing", "transit"]
+                  Return a JSON array of 1-3 topic channel names plus 0-2 region channel names if the post is about a specific geographic area. Example: ["housing", "sf"]
                 PROMPT
               }
             ]

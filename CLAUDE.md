@@ -23,7 +23,7 @@ Garry's List is a 501(c)(4) civic engagement platform for the Bay Area and Calif
 - `ContentBundleItem` - Bundle membership with role (root, quoted, thread_item, linked_article, thread_context)
 - `XAccount` - Tracked X/Twitter accounts
 - `TweetLink` - Tweet→article relationships with sentiment
-- `Channel` - Classification ontology (issue, race, proposition, politician, system). "ignored" = non-political
+- `Channel` - Classification ontology (issue, race, proposition, politician, region, system). "ignored" = non-political
 - `XPost` - Cached tweets with `channel_id` FK
 
 ### Key Services
@@ -498,6 +498,13 @@ EVAL_VERBOSE=1 bin/test-lane --eval test/evals/applicant_affinity_eval_test.rb -
 
 ### Git Commits
 **NEVER commit or push without explicit user approval.** Always ask first, even if the user previously said "commit and push" in an earlier message. Each commit/push requires fresh confirmation.
+
+**Bisectable commits (MANDATORY):** Always break changes into small, logical commits that work with `git bisect`. This helps LLMs learn what happened and makes debugging easier.
+- Each commit = one coherent change (not one file — one logical unit)
+- A service and its test go in the same commit. A controller, its views, and test go together.
+- Commit order: infrastructure (migrations, config) → models/services → controllers/views → VERSION + CHANGELOG last
+- Each commit must be independently valid — no broken imports or missing dependencies
+- If the total diff is small (< 50 lines across < 4 files), a single commit is fine
 
 When a changeset exceeds 10 files, propose 2-4 logical commit boundaries before staging.
 

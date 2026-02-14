@@ -16,6 +16,11 @@ module ActiveSupport
     # Setup all fixtures in test/fixtures/*.yml for all tests in alphabetical order.
     fixtures :all
 
+    # ContentMedia uses self.table_name = "content_media" but
+    # "content_media".classify returns "ContentMedium" (not "ContentMedia").
+    # Without this mapping, Rails can't find the model class for content_media fixtures.
+    set_fixture_class content_media: ContentMedia
+
     # Add more helper methods to be used by all tests here...
 
     # Enable Rails caching with an in-memory store for cache integration tests
@@ -91,6 +96,13 @@ module ActiveSupport
         AnthropicAdapter.any_instance.stubs(:chat).returns({
           content: "Stubbed LLM response",
           tool_use: nil
+        })
+
+        # Stub Google Cloud Vision (OCR)
+        GoogleVisionService.any_instance.stubs(:detect_text).returns({
+          words: [{ text: "hello", bbox: { x: 0.1, y: 0.1, w: 0.1, h: 0.05 }, chars: [] }],
+          lanes: [{ y_top: 0.08, y_bottom: 0.17, word_indices: [0] }],
+          full_text: "hello"
         })
 
         # Stub embedding service (OpenAI)

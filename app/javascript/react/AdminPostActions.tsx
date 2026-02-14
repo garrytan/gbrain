@@ -24,6 +24,7 @@ interface Post {
   view_count_7d?: number;
   median_time_on_page?: number;
   median_time_on_page_7d?: number;
+  last_error?: { error_class: string; message: string } | null;
   edit_url: string;
   view_url: string;
   pin_url?: string;
@@ -294,6 +295,12 @@ function AdminPostRow({ post, context, csrfToken, onRemove, onUpdate }: AdminPos
             )}
           </>
         )}
+        {currentPost.generation_status === 'failed' && currentPost.last_error && (
+          <div className="text-xs text-red-600 mt-1 font-mono" style={{ maxWidth: '300px', wordBreak: 'break-all' }}>
+            <span className="font-semibold">{currentPost.last_error.error_class}:</span>{' '}
+            {currentPost.last_error.message}
+          </div>
+        )}
       </td>
       <td className="px-3 py-2.5 border-b border-fog align-top text-hills text-xs">
         {currentPost.view_count_7d !== undefined && currentPost.view_count_7d > 0 ? (
@@ -553,6 +560,14 @@ function AdminPostCard({ post, context, csrfToken, onRemove, onUpdate }: AdminPo
         </a>
         <div className="flex-shrink-0"><StatusBadge post={currentPost} /></div>
       </div>
+
+      {/* Error context for failed generation */}
+      {currentPost.generation_status === 'failed' && currentPost.last_error && (
+        <div className="text-xs text-red-600 mt-1 font-mono" style={{ wordBreak: 'break-all' }}>
+          <span className="font-semibold">{currentPost.last_error.error_class}:</span>{' '}
+          {currentPost.last_error.message}
+        </div>
+      )}
 
       {/* Row 2: Meta line — date · channels */}
       <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 mt-1 text-xs text-hills">

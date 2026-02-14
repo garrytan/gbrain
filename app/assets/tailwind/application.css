@@ -160,6 +160,14 @@
   font-weight: 600;
 }
 
+/* Safety net: constrain any video/iframe in prose content.
+   InlineMediaRenderer already applies max-height inline, but this catches
+   videos/iframes from other rendering paths (markdown, ActionText, etc.) */
+.prose video,
+.prose iframe {
+  max-height: 70vh;
+}
+
 @layer components {
   /* ═══════════════════════════════════════════════════════════════
      Admin Panel Base Styles

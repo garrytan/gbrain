@@ -1,0 +1,13 @@
+name: region_nyc_transit_gets_topic_not_region
+description: NYC policy tweet should classify as a topic channel, not nyc (region) - XPost classifier picks topic
+
+tweet:
+  author_username: garrytan
+  text: |
+    NYC just passed a law banning natural gas hookups in all new buildings. This is the kind of aggressive climate policy that California should be copying. Bold leadership from the city council.
+
+expectations:
+  - type: channel_not
+    channel: nyc
+  - type: channel_not
+    channel: ignored

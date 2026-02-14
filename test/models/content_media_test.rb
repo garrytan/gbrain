@@ -1581,4 +1581,98 @@ class ContentMediaTest < ActiveSupport::TestCase
 
     assert_equal "https://example.com/img.jpg", media.display_image_url
   end
+
+  # ─────────────────────────────────────────────────────────
+  # display_image_url with HighlightSet composited file
+  # ─────────────────────────────────────────────────────────
+
+  test "display_image_url returns composited CDN URL when highlight_set has composited_file" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/img.jpg"
+    )
+
+    hs = HighlightSet.create!(
+      content_media: media,
+      user: users(:admin_user),
+      active_regions: [{ laneIndex: 0, xStart: 0.1, xEnd: 0.5, yTop: 0.08, yBottom: 0.17 }]
+    )
+
+    # Attach a composited file
+    hs.composited_file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.jpg")),
+      filename: "composited.png",
+      content_type: "image/png"
+    )
+
+    url = media.display_image_url
+    assert url.present?
+    # Should go through CloudFront (Post.cloudfront_url)
+    assert_includes url, hs.composited_file.blob.key
+  end
+
+  test "display_image_url returns original when highlight_set has no composited_file" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/img.jpg"
+    )
+
+    HighlightSet.create!(
+      content_media: media,
+      user: users(:admin_user),
+      active_regions: []
+    )
+
+    # No composited_file attached — should fall through to original_url
+    assert_equal "https://example.com/img.jpg", media.display_image_url
+  end
+
+  test "display_image_url ignores highlight_set on video media" do
+    video = ContentMedia.create!(
+      content_source: @source,
+      media_type: :video,
+      position: 0,
+      original_url: "https://example.com/video.mp4",
+      metadata: { "preview_image_url" => "https://pbs.twimg.com/preview.jpg" }
+    )
+
+    hs = HighlightSet.create!(
+      content_media: video,
+      user: users(:admin_user),
+      active_regions: []
+    )
+    hs.composited_file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.jpg")),
+      filename: "composited.png",
+      content_type: "image/png"
+    )
+
+    # Video should use preview_image_url, not composited file (photo? guard)
+    assert_equal "https://pbs.twimg.com/preview.jpg", video.display_image_url
+  end
+
+  test "unique index prevents second HighlightSet for same ContentMedia" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/img.jpg"
+    )
+
+    HighlightSet.create!(
+      content_media: media,
+      user: users(:admin_user)
+    )
+
+    assert_raises(ActiveRecord::RecordNotUnique) do
+      HighlightSet.create!(
+        content_media: media,
+        user: users(:admin_user)
+      )
+    end
+  end
 end

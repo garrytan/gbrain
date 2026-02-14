@@ -318,8 +318,9 @@ module PostGenerationCore
           },
           channels: {
             type: "array",
-            description: "1-3 channel names this post belongs to. Use exact names from the provided list.",
-            items: { type: "string" }
+            description: "1-3 topic channel names plus 0-2 region channel names. Use exact names from the provided list.",
+            items: { type: "string" },
+            maxItems: 5
           },
           read_time_minutes: {
             type: "integer",

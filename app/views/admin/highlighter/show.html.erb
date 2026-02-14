@@ -1,0 +1,13 @@
+<% content_for(:title) { "Highlighter" } %>
+
+<div class="p-4 md:p-6">
+  <h1 class="text-2xl font-bold mb-4" style="font-family: 'Fraunces', Georgia, serif;">Highlighter</h1>
+
+  <div id="highlighter-root"
+       data-react-component="Highlighter"
+       <% if @highlight_set %>
+       data-highlight-set-id="<%= @highlight_set.id %>"
+       <% end %>
+       data-csrf-token="<%= form_authenticity_token %>">
+  </div>
+</div>

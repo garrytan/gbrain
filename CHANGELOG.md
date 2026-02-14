@@ -4,7 +4,7 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [0.20.0.1] - 2026-02-14
+## [0.20.2.0] - 2026-02-14
 
 ### Fixed
 - **Digest image rendering broken in emails** — `convert_inline_urls` was wrapping CDN URLs inside `<img src="...">` in `<a>` tags, destroying image tags. Added `(?<!src=")` lookbehind to skip URLs in src attributes
@@ -23,6 +23,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Tool schema reinforcement** — digest prompt `body` description now warns about banned phrases at tool-use time
 - **Eval parallelism reduced** — PARALLEL_WORKERS default 8→4 for API stability during Anthropic load spikes
 - **DigestReviewer hash deep-linking** — URL hash updates on email selection for direct linking to specific emails
+
+## [0.20.2.0] - 2026-02-13
+
+### Added
+- **RSS feed** - Public RSS 2.0 feed at `/posts/feed.rss` with autodiscovery link tag in layout; serves 25 most recent published articles with title, TLDR description, permaslug URLs, and author
+
+## [0.20.1.0] - 2026-02-13
+
+### Fixed
+- **Social auth cross-user conflict** - When two users connect the same X/LinkedIn account, the previous holder's connection is now soft-disconnected instead of silently failing with a unique index violation
+- **Video max-height constraint** - Added CSS safety net (`max-height: 70vh`) for videos and iframes in prose content, catching any rendering path that bypasses InlineMediaRenderer
+
+### Changed
+- **Better error display for failed posts** - Admin UI now shows full error class, message, and collapsible backtrace on the AI Logs tab; per-outcome errors on the Content Debug tab; and error summary on the generating_failed list page
+
+### Removed
+- **TweetIngestionJob dead code** - Deleted deprecated TweetIngestionJob and its tests; removed references from queue.rake and updated CLAUDE-EVOLUTION.md pipeline diagram
+
+## [0.20.0.1] - 2026-02-13
+
+### Added
+- **Highlighter modal save spinner** - Save & Composite button shows loading spinner and disables during save to prevent double-clicks
+
+### Fixed
+- **Dev mailer links use http** - Localhost mailer URLs now use `http://` instead of `https://` so letter_opener links work. `ApplicationMailer` reads protocol from immutable Rails config (parallel-test safe)
 
 ## [0.20.0.0] - 2026-02-13
 
@@ -46,6 +71,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - **Digest email eval suite** — LLM-as-judge evaluation with 11 test personas covering active members, new signups, expired members, etc.
   - **Cron scheduling** — weekly digest generation Saturday 9pm, daily reading sync at 2am
   - **Rake tasks** — `users:backfill_first_names`, `channels:backfill_users`
+- **Editor media action bar** - Icon bar on each media item in post editor: copy embed code (clipboard + toast), open highlighter modal (photos), video thumbnail selector (native video), set featured media (AJAX, no reload)
+- **Highlighter modal** - Opens existing Highlighter tool against a ContentMedia directly from the editor, no file upload needed. Save composites the highlighted image onto the HighlightSet
+- **Media detail dialog** - Click any media thumbnail in editor to see large preview + metadata (ID, type, source, dimensions, description) in a native `<dialog>`
+- **HighlightSet 1:1 with composited_file** - Refactored from 1:N to 1:1 (unique index). Composited images stored as ActiveStorage on HighlightSet instead of creating orphan ContentMedia records
+- **display_image_url shows highlights** - Photos with a composited highlight automatically display the highlighted version everywhere via CDN
+
+### Fixed
+- **Mailer https URL flake** - `ApplicationMailer#default_url_options` now explicitly merges `protocol: "https"`, preventing parallel test workers from polluting the protocol setting
+
+## [0.19.3.0] - 2026-02-12
+
+### Added
+- **Highlighter admin tool** - Non-destructive image highlighting at `/admin/highlighter`. Upload a screenshot, get word-level OCR via Google Cloud Vision, then use Claude AI to suggest scroll-stopping highlights or click-drag to select manually. Multiply-blend rendering for real highlighter-pen effect. Export composited images as new ContentMedia.
+- **Google Cloud Vision OCR service** - `GoogleVisionService` extracts word-level and character-level bounding boxes with normalized coordinates, grouped into horizontal text lanes for click-drag selection
+- **AI highlight analysis service** - `HighlightAnalysisService` uses Claude Sonnet with forced tool_choice to propose 2-4 distinct highlight strategies with different editorial angles
+- **Highlight compositor** - `HighlightCompositor` generates composited images using MiniMagick multiply-blend mode (dark text shows through, white paper gets colored)
+- **HighlightSet model** - Stores OCR cache, AI options, and active regions separately from the original image for non-destructive re-editing
+- **Cross-column highlight prevention** - Three-layer defense: structured word list with `||` column separators, prompt rules, and server-side post-processing to strip cross-column selections
+- **`ContentMedia.create_from_upload!`** - DRY extraction for creating ContentMedia from file uploads (used by both Highlighter and PostsController)
+
+## [0.19.2.0] - 2026-02-12
+
+### Added
+- **Region channels** - 13 geographic channels: SF Bay Area (catch-all), SF, Berkeley, Oakland, South Bay, Peninsula, East Bay, Los Angeles, San Diego, Sacramento, NYC, Seattle, Portland
+- **Region channel support in post generation** - PostPromptBuilder groups channels by type (topic vs region) with headers; posts can have 1-3 topic channels + 0-2 region channels (maxItems: 5)
+- **Regions section in admin post sidebar** - Separate multiselect for region channels on post edit/new pages
+- **Region-aware reclassify rake task** - `channels:reclassify` prompt updated to assign both topic and region channels using Haiku
+- **Classification eval cases for regions** - 3 new eval cases verifying region-related tweets get topic channels (not region channels) at XPost triage level
 
 ## [0.19.1.3] - 2026-02-12
 

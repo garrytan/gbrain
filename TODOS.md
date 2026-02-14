@@ -4,9 +4,6 @@ Tracked tasks and future work for Garry's List.
 
 ## P0: Blocking
 
-### Social Auth
-- [ ] **Same X/LinkedIn account can't connect to a new user** - `SocialConnection` has a unique index on `[provider, uid] WHERE disconnected_at IS NULL`. If user A connected an X account, user B trying to connect the same X account fails silently ("X authentication failed"). Fix: in `x_callback`/`linkedin_callback`, before `create!`, soft-disconnect any OTHER user's active connection with the same `provider + uid`. The most recent connection wins.
-
 ### Performance
 - [ ] **Homepage fragment caching with precompute job** - Homepage runs 8-10 DB queries per page load with zero caching. Implement Russian Doll fragment caching with a background precompute job. Invalidate on: new post created, post updated, post published/unpublished, post pinned/unpinned. Cache each column section independently. Precompute via `HomepageCacheJob` triggered by `after_commit` callbacks on Post.
 - [ ] **Post page caching** - Individual post pages should be fragment cached. Invalidate on: post content update, new comment added, comment deleted. Cache the post body and sidebar independently. High-traffic pages (linked from social media) need sub-10ms response times.
@@ -15,7 +12,6 @@ Tracked tasks and future work for Garry's List.
 
 ### Admin UI
 - [ ] **Copy buttons for prompt/response** - Add one-click copy buttons to the generation prompt and LLM response textareas in admin edit page
-- [ ] **Collapsible prompt/response sections** - They're big (800px tall), could collapse by default and expand on click
 - [ ] **Progress indicator for reingest** - Show what's happening during reingest (fetching tweets... crawling articles... regenerating...)
 - [ ] **Bulk actions on pending posts** - Approve/reject multiple posts at once from the pending queue
 - [ ] **Post preview** - See how the post will look on the public site before publishing
@@ -49,19 +45,19 @@ Tracked tasks and future work for Garry's List.
 
 ### Post Display
 - [x] **Featured image captions & credits** - DONE: Phase 1 outline now includes `featured_media_caption` with source attribution. Displayed via Post#image_caption.
-- [ ] **Video max-height constraint** - Add 70vh max-height to inline videos (like we did for images at 80vh) to prevent tall videos from taking over the viewport. Test case: http://localhost:3000/posts/california-s-juvenile-justice-reforms-created-this-chaos
+- [x] **Video max-height constraint** - DONE: Added 70vh max-height CSS safety net for `.prose video, .prose iframe`. InlineMediaRenderer already applies inline max-height.
 
 ### Technical Debt
 - [ ] **Replace OpenAI embeddings with ZeroEntropy** - OpenAI embedding API rate limits are breaking RAG search entirely (429 errors → silent nil → "No results found" for all queries). EmbeddingService retry logic is too short (max 8s) and doesn't respect Retry-After headers. Options: (1) ZeroEntropy ($50/mo, hybrid BM25+vector+reranking, managed infra), (2) Voyage AI (MongoDB-owned, similar pricing to OpenAI), (3) Local embeddings (Ollama + nomic-embed-text, free but slower). ZeroEntropy preferred for hybrid retrieval quality + no rate limits. Would require re-embedding all 12k+ chunks.
 - [x] **Duplicate video transcribe bug** - FIXED: Root cause was `video_transcribe_safely` calling `media.processing_transcription?` which didn't exist (should be `status_processing_transcription?` due to enum prefix). This caused errors to be swallowed, videos not marked complete, and same video re-queued each pass. Fixed by: (1) correcting method name, (2) making VideoTranscriber raise on error instead of returning `:error`, (3) ensuring all `*_safely` methods re-raise for proper ProcessingOutcome tracking.
-- [ ] **Cleanup TweetIngestionJob dead code** - ProcessJob is now the unified pipeline. TweetIngestionJob is deprecated but still has tests and documentation references. Tasks: delete TweetIngestionJob + tests, update CLAUDE.md pipeline docs, archive SPEEDING_UP_CONCURRENCY.md, update CLAUDE-EVOLUTION.md. Check all `grep TweetIngestionJob` results.
+- [x] **Cleanup TweetIngestionJob dead code** - DONE: Deleted job + tests, removed from queue.rake, updated CLAUDE-EVOLUTION.md pipeline diagram.
 - [ ] **API resilience & automatic recovery** - Multiple external APIs (X, Firecrawl, OpenAI Whisper, Anthropic Claude, S3) can fail at any point in the pipeline. Current state: adapter-level retry with exponential backoff, job-level retry (3 attempts), manual resync via BundleResyncJob. Consider: circuit breakers, automatic retry queue for failed items, better status tracking (which step failed), alerting on repeated failures.
 - [x] **Concurrency v3: Bundle completeness tracking** - DONE (v0.18.0): ParallelContentProcessor tracks completeness via collect_all_pending_work pattern
 - [x] **Concurrency v4: Defer URL crawling & media to parallel I/O** - DONE (v0.18.0): ThreadIngestionService creates placeholders, ParallelContentProcessor handles all I/O in parallel batches. 5-10x speedup on Step 1
 - [ ] **Investigate Elmendorf thread expansion** - Research why the full thread by @Elmendorf wasn't properly pulled down for http://localhost:3000/posts/sf-s-permitting-miracle-has-a-name-lurie - thread context may be incomplete
 - [x] **Quoted tweet media expansion** - FIXED: XPost.retrieve now detects incomplete expansion data and fetches full tweet from API to get media
 - [ ] **Unify ingest/reingest into one idempotent method** - Currently two separate code paths; consider merging into a single idempotent ingestion method that handles both fresh ingest and refresh
-- [ ] **Better error display for failed posts** - Show more context about why generation failed in admin UI
+- [x] **Better error display for failed posts** - DONE: Full error + backtrace on AI Logs tab, per-outcome errors on Content Debug tab, error summary on generating_failed list page.
 - [x] **Full URL processing consolidation** - DONE (v0.18.0): ThreadIngestionService.crawl_url deleted. All URL processing goes through UrlContentFetcher via ParallelContentProcessor.crawl_safely
 - [ ] **GIN index on ContentSource.metadata** - Add if tweet_media_pending queries become slow at scale (currently scanning <20 records per bundle)
 
@@ -93,7 +89,6 @@ Tracked tasks and future work for Garry's List.
 - [ ] **Full phase checkpointing** - Resume Phase 2 if Phase 1 succeeded (avoids re-running research on regeneration failures)
 - [ ] **Monitor for >200k token docs** - Build multi-step summarizer if docs exceeding token limit become frequent
 - [ ] **Dependency injection refactor** - Inject dependencies instead of direct instantiation in services for better testability
-- [ ] **Serve 300px thumbnail variants for post cards** - Post cards display images at ~300-400px CSS width but currently serve 1200px web variants. A `thumb_url` method using `cdn_variant_url` with `resize_to_limit: [300, 300]` would reduce card image payload by ~75%.
 - [ ] **Serve modern image formats (WebP/AVIF) with format negotiation** - WebP is ~30% smaller than JPEG at equivalent quality; AVIF is ~50% smaller. Requires browser `Accept` header detection or `<picture>` element with `<source>` fallbacks. Biggest remaining image optimization win after web variants.
 
 ## Future Work

@@ -255,6 +255,26 @@
               </div>
             </td>
           </tr>
+          <% failed_outcomes = run.outcomes.select { |o| o.outcome != "success" }.sort_by(&:started_at) %>
+          <% failed_outcomes.each do |outcome| %>
+            <tr style="background: #FEF2F2;">
+              <td class="pl-6 py-1.5 border-b border-fog text-xs" colspan="2">
+                <div class="flex items-center gap-1.5">
+                  <span class="<%= outcome.status_badge_class %> px-1.5 py-0.5 rounded text-[10px]"><%= outcome.outcome %></span>
+                  <span class="font-medium"><%= outcome.operation_type %></span>
+                  <% if outcome.service_name.present? %>
+                    <span class="admin-text-muted">(<%= outcome.service_name %>)</span>
+                  <% end %>
+                </div>
+              </td>
+              <td class="py-1.5 border-b border-fog text-xs font-mono text-red-700" colspan="3" style="word-break: break-all;">
+                <strong><%= outcome.error_class %>:</strong> <%= outcome.error_message&.truncate(300) %>
+              </td>
+              <td class="py-1.5 border-b border-fog text-xs admin-text-muted">
+                <%= outcome.duration_ms ? "#{(outcome.duration_ms / 1000.0).round(1)}s" : "-" %>
+              </td>
+            </tr>
+          <% end %>
         <% end %>
       </tbody>
     </table>

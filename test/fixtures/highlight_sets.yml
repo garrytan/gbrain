@@ -1,0 +1,14 @@
+# Highlight Sets fixtures
+
+basic_highlight_set:
+  content_media_id: <%= ActiveRecord::FixtureSet.identify(:california_forever_newspaper_ad) %>
+  user: admin_user
+  intent: "highlight the key statistics"
+  instructions: "focus on numbers"
+  post_context: "Writing about California Forever"
+  ocr_data: <%= { words: [{ text: "California", bbox: { x: 0.1, y: 0.1, w: 0.2, h: 0.05 }, chars: [] }, { text: "build", bbox: { x: 0.35, y: 0.1, w: 0.1, h: 0.05 }, chars: [] }], lanes: [{ y_top: 0.08, y_bottom: 0.17, word_indices: [0, 1] }], full_text: "California build" }.to_json %>
+  options: <%= [{ name: "Key Stats", description: "Numbers and data", word_indices: [0] }].to_json %>
+  active_option_index: 0
+  active_regions: <%= [{ laneIndex: 0, xStart: 0.1, xEnd: 0.3, yTop: 0.08, yBottom: 0.17 }].to_json %>
+  created_at: <%= 1.hour.ago %>
+  updated_at: <%= 1.hour.ago %>

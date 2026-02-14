@@ -284,6 +284,62 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_no_match generated_post.title, response.body
   end
 
+  test "generating_failed includes error data for failed posts" do
+    failed_post = Post.create!(
+      title: "Failed With Error",
+      status: "draft",
+      visibility: "public",
+      author: @admin,
+      generation_status: "failed"
+    )
+    run = ProcessingRun.create!(
+      post: failed_post,
+      job_type: "PostReingestJob",
+      job_id: SecureRandom.uuid,
+      status: "failed",
+      error_class: "PostGenerationService::GenerationError",
+      error_message: "LLM returned invalid JSON",
+      started_at: 5.minutes.ago,
+      completed_at: Time.current
+    )
+
+    get generating_failed_admin_posts_path
+
+    assert_response :success
+    # Error data should be in the React JSON
+    assert_match "PostGenerationService::GenerationError", response.body
+    assert_match "LLM returned invalid JSON", response.body
+  end
+
+  test "edit eager-loads processing run outcomes" do
+    post_with_bundle = create_post_with_bundle("Edit Outcomes Test")
+    run = ProcessingRun.create!(
+      post: post_with_bundle,
+      job_type: "PostReingestJob",
+      job_id: SecureRandom.uuid,
+      status: "failed",
+      error_class: "Timeout::Error",
+      error_message: "execution expired",
+      started_at: 5.minutes.ago,
+      completed_at: Time.current
+    )
+    run.outcomes.create!(
+      operation_type: "crawl",
+      outcome: "timeout",
+      error_class: "Timeout::Error",
+      error_message: "execution expired",
+      started_at: 5.minutes.ago,
+      completed_at: Time.current
+    )
+
+    get edit_admin_post_path(post_with_bundle)
+
+    assert_response :success
+    # Outcome error should appear in the Content Debug tab
+    assert_match "timeout", response.body
+    assert_match "crawl", response.body
+  end
+
   test "generating_failed requires admin" do
     sign_out_and_sign_in_as(users(:verified_user))
 
@@ -1185,6 +1241,52 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
 
     @new_post.reload
     assert_equal media.id, @new_post.featured_content_media_id
+  end
+
+  test "set_featured_media JSON returns success" do
+    source = ContentSource.create!(
+      source_type: :uploaded_image,
+      source_url: "upload://#{SecureRandom.uuid}",
+      crawl_status: :crawl_complete
+    )
+    media = source.content_media.create!(media_type: :photo, processing_status: :complete)
+    media.file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.jpg")),
+      filename: "test.jpg",
+      content_type: "image/jpeg"
+    )
+
+    post set_featured_media_admin_post_path(@new_post),
+      params: { media_id: media.id },
+      as: :json
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert json["success"]
+    assert_equal media.id, json["media_id"]
+
+    @new_post.reload
+    assert_equal media.id, @new_post.featured_content_media_id
+  end
+
+  test "set_featured_media JSON rejects non-displayable media" do
+    source = ContentSource.create!(
+      source_type: :tweet,
+      source_url: "https://twitter.com/test/status/456",
+      crawl_status: :crawl_complete
+    )
+    media = source.content_media.create!(
+      media_type: :video,
+      processing_status: :complete
+    )
+
+    post set_featured_media_admin_post_path(@new_post),
+      params: { media_id: media.id },
+      as: :json
+
+    assert_response :unprocessable_entity
+    json = JSON.parse(response.body)
+    assert json["error"].present?
   end
 
   test "set_featured_media rejects non-displayable media" do

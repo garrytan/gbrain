@@ -246,6 +246,52 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
     end
   end
 
+  # ─────────────────────────────────────────────────────────
+  # RSS Feed
+  # ─────────────────────────────────────────────────────────
+
+  test "feed returns RSS with published posts" do
+    get feed_posts_path(format: :rss)
+
+    assert_response :success
+    assert_equal "application/rss+xml; charset=utf-8", response.content_type
+    assert_includes response.body, @new_post.title
+    assert_includes response.body, @old_post.title
+  end
+
+  test "feed excludes draft and hidden posts" do
+    Post.create!(title: "Draft Invisible", status: "draft", visibility: "public", author: @admin)
+    Post.create!(title: "Hidden Invisible", status: "hidden", visibility: "public", author: @admin)
+
+    get feed_posts_path(format: :rss)
+
+    assert_response :success
+    assert_not_includes response.body, "Draft Invisible"
+    assert_not_includes response.body, "Hidden Invisible"
+  end
+
+  test "feed includes post URLs as guids" do
+    get feed_posts_path(format: :rss)
+
+    assert_response :success
+    assert_includes response.body, post_url(@new_post)
+  end
+
+  test "feed includes tldr as description" do
+    post_with_tldr = Post.create!(
+      title: "Post With TLDR",
+      status: "published",
+      visibility: "public",
+      author: @admin,
+      structured_content: { "tldr" => "This is the summary for RSS" }
+    )
+
+    get feed_posts_path(format: :rss)
+
+    assert_response :success
+    assert_includes response.body, "This is the summary for RSS"
+  end
+
   private
 
   def sign_in_as(user)

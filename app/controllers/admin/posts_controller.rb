@@ -24,6 +24,14 @@ class Admin::PostsController < Admin::BaseController
 
   def generating_failed
     @posts = Post.generating_or_failed.newest_first.includes(:author, :content_bundle, :channels)
+
+    # Preload the latest failed ProcessingRun error for each post
+    @post_errors = ProcessingRun.where(post_id: @posts.select(:id))
+      .where(status: "failed")
+      .order(created_at: :desc)
+      .select(:id, :post_id, :error_class, :error_message, :created_at)
+      .group_by(&:post_id)
+      .transform_values(&:first)
   end
 
   def published
@@ -118,8 +126,8 @@ class Admin::PostsController < Admin::BaseController
 
   def edit
     # @post already set by set_post before_action
-    # Eager load processing runs for the Content Debug tab
-    @processing_runs = @post.processing_runs.order(created_at: :desc)
+    # Eager load processing runs with outcomes for the Content Debug tab
+    @processing_runs = @post.processing_runs.includes(:outcomes).order(created_at: :desc)
   end
 
   def update
@@ -314,7 +322,10 @@ class Admin::PostsController < Admin::BaseController
     media = ContentMedia.find(params[:media_id])
 
     unless media.displayable_as_image?
-      redirect_to edit_admin_post_path(@post), alert: "Media is not displayable as image"
+      respond_to do |format|
+        format.json { render json: { error: "Media is not displayable as image" }, status: :unprocessable_entity }
+        format.html { redirect_to edit_admin_post_path(@post), alert: "Media is not displayable as image" }
+      end
       return
     end
 
@@ -326,9 +337,15 @@ class Admin::PostsController < Admin::BaseController
     @post.structured_content["featured_media_id"] = media.id
     @post.save!
 
-    redirect_to edit_admin_post_path(@post), notice: "Featured media updated"
+    respond_to do |format|
+      format.json { render json: { success: true, media_id: media.id } }
+      format.html { redirect_to edit_admin_post_path(@post), notice: "Featured media updated" }
+    end
   rescue ActiveRecord::RecordNotFound
-    redirect_to edit_admin_post_path(@post), alert: "Media not found"
+    respond_to do |format|
+      format.json { render json: { error: "Media not found" }, status: :not_found }
+      format.html { redirect_to edit_admin_post_path(@post), alert: "Media not found" }
+    end
   end
 
   def clear_featured_media

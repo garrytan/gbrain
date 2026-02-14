@@ -118,7 +118,15 @@ class ContentBundleFormatter
       item.content_source.content_media.each { |m| media << m unless media.include?(m) }
     end
 
-    media.compact.uniq(&:id)
+    result = media.compact.uniq(&:id)
+
+    # Eager load highlight_set + composited_file to avoid N+1 in display_image_url
+    ActiveRecord::Associations::Preloader.new(
+      records: result,
+      associations: { highlight_set: { composited_file_attachment: :blob } }
+    ).call
+
+    result
   end
 
   # Get all images across all sources in bundle (for image selection)

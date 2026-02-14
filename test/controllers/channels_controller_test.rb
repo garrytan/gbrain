@@ -96,6 +96,23 @@ class ChannelsControllerTest < ActionDispatch::IntegrationTest
     assert_no_match /Inactive Channel/, response.body
   end
 
+  test "index shows region channels with posts" do
+    sf_bay_area = channels(:sf_bay_area)
+
+    Post.create!(
+      title: "Bay Area Regional Post",
+      status: "published",
+      visibility: "public",
+      published_at: 1.day.ago,
+      author: @admin
+    ).tap { |p| p.channels << sf_bay_area }
+
+    get channels_path
+
+    assert_response :success
+    assert_match /SF Bay Area/, response.body
+  end
+
   test "index does not show system channels" do
     ignored = channels(:ignored)
 

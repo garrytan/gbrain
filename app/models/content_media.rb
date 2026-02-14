@@ -19,6 +19,9 @@ class ContentMedia < ApplicationRecord
   # RAG indexing: media with extracted_text can have content chunks
   has_many :content_chunks, dependent: :destroy
 
+  # Highlighting: non-destructive highlight overlay (1:1, unique index enforced)
+  has_one :highlight_set, dependent: :destroy
+
   # Deduplication: duplicates point to the original (which has the S3 file)
   belongs_to :duplicate_of, class_name: "ContentMedia", optional: true
   has_many :duplicates, class_name: "ContentMedia", foreign_key: :duplicate_of_id
@@ -34,6 +37,34 @@ class ContentMedia < ApplicationRecord
     attachable.variant :thumb, resize_to_limit: [300, 300]
     attachable.variant :ocr, resize_to_limit: [1500, 1500]  # Ensures <5MB for Claude API
     attachable.variant :og, resize_to_fill: [1200, 630], format: :jpeg, preprocessed: true
+  end
+
+  # Create a ContentMedia from an uploaded file (shared by PostsController and HighlighterController).
+  # Returns the created ContentMedia with file attached.
+  # Does NOT handle dedup, bundle linking, or job enqueuing — callers handle those.
+  def self.create_from_upload!(file:, uploaded_by:, title: nil, metadata: {})
+    source = ContentSource.create!(
+      source_type: :uploaded_image,
+      source_url: "upload://#{SecureRandom.uuid}",
+      title: title || file.original_filename,
+      crawl_status: :crawl_complete,
+      metadata: { "uploaded_by" => uploaded_by }.merge(metadata)
+    )
+
+    media_type = file.content_type.start_with?("video/") ? :video : :photo
+    media = source.content_media.create!(
+      media_type: media_type,
+      processing_status: :downloaded,
+      metadata: { "source" => "manual_upload" }
+    )
+
+    media.file.attach(
+      io: file.respond_to?(:tempfile) ? file.tempfile : file,
+      filename: file.original_filename,
+      content_type: file.content_type
+    )
+
+    media
   end
 
   # Size threshold for resizing before OCR (Claude API limit)
@@ -212,8 +243,12 @@ class ContentMedia < ApplicationRecord
 
   # Returns URL suitable for display (thumbnail for videos, original for photos)
   # Uses CDN (CloudFront) when available, falls back to original_url
+  # Photos with a composited highlight show the highlighted version everywhere.
   def display_image_url
-    if video? && thumbnail.present?
+    # Highlighted photos: show composited version (CDN URL)
+    if photo? && highlight_set&.composited_file&.attached?
+      Post.cloudfront_url(highlight_set.composited_file.blob.key)
+    elsif video? && thumbnail.present?
       thumbnail.display_image_url
     elsif video? && metadata&.dig("preview_image_url")
       # Fallback to metadata URL if thumbnail not yet downloaded

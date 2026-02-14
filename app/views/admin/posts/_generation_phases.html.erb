@@ -185,8 +185,23 @@ Reason: <%= @post.research_context["skip_outline_reason"] || "Simple content" %>
         <span style="font-size: 11px; color: var(--hills);"><%= processing_run.duration_seconds %>s</span>
       </div>
       <% if processing_run.error_message.present? %>
-        <div style="margin-bottom: 8px; padding: 8px; background: #FEE2E2; border-radius: 4px; font-family: monospace; font-size: 11px; color: #991B1B; word-break: break-all;">
-          <strong>Error:</strong> <%= processing_run.error_message.truncate(500) %>
+        <div style="margin-bottom: 8px; padding: 12px; background: #FEF2F2; border: 1px solid #FECACA; border-radius: 6px;">
+          <% if processing_run.error_class.present? %>
+            <div style="font-size: 12px; font-weight: 600; color: #991B1B; margin-bottom: 4px;">
+              <%= processing_run.error_class %>
+            </div>
+          <% end %>
+          <div style="font-family: monospace; font-size: 11px; color: #991B1B; word-break: break-all;">
+            <%= processing_run.error_message %>
+          </div>
+          <% if processing_run.error_backtrace.present? %>
+            <details style="margin-top: 8px;">
+              <summary style="cursor: pointer; font-size: 10px; color: #B91C1C; user-select: none;">
+                Show backtrace (<%= processing_run.error_backtrace.lines.count %> lines)
+              </summary>
+              <pre style="margin-top: 4px; font-size: 10px; color: #7F1D1D; white-space: pre-wrap; word-break: break-all; max-height: 300px; overflow-y: auto;"><%= processing_run.error_backtrace %></pre>
+            </details>
+          <% end %>
         </div>
       <% end %>
     </div>
