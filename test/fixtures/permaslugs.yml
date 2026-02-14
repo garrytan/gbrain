@@ -16,6 +16,16 @@ draft_post_permaslug:
   slug: draft-post
   primary: true
 
+rag_test_housing_permaslug:
+  post: rag_test_housing_post
+  slug: why-housing-matters
+  primary: true
+
+search_body_match_permaslug:
+  post: search_body_match_post
+  slug: future-bay-area-development
+  primary: true
+
 # Non-primary slug for testing slug resolution
 published_post_old_permaslug:
   post: published_post
