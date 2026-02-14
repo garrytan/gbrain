@@ -7,7 +7,6 @@ namespace :queue do
   TRACKED_JOB_TYPES = %w[
     ProcessJob
     PostReingestJob
-    TweetIngestionJob
     XIngestionJob
     BundleResyncJob
     PublicationSyncJob
@@ -533,7 +532,7 @@ namespace :queue do
     when "ProcessUploadedMediaJob" then "ContentMedia"
     when "ChunkContentJob", "ClassifyContentJob" then "ContentSource"
     when "BundleResyncJob", "EvaluatePostWorthinessJob", "GeneratePostFromBundleJob" then "Bundle"
-    when "XIngestionJob", "TweetIngestionJob" then "XAccount"
+    when "XIngestionJob" then "XAccount"
     when "PublicationSyncJob" then "Publication"
     else nil
     end
@@ -630,34 +629,6 @@ namespace :queue do
     when "PostRegenerationJob"
       post = Post.find_by(id: args[0])
       puts "    Post: #{post&.title.to_s.truncate(60)}" if post
-    when "TweetIngestionJob"
-      x_account_id, conversation_id, tweet_ids = args
-      x_account = XAccount.find_by(id: x_account_id)
-      puts "    Account: @#{x_account&.username}"
-      puts "    Conversation: #{conversation_id}"
-      puts "    Tweets: #{tweet_ids&.count || 0}"
-
-      # Show XPosts being processed
-      xposts = XPost.where(tweet_id: tweet_ids).limit(5)
-      xposts.each do |xp|
-        status = xp.content_bundle_id ? "✓ bundled" : "⋯ pending"
-        puts "      #{status} #{xp.text.to_s.truncate(50)}"
-      end
-      puts "      ... and #{tweet_ids.count - 5} more" if tweet_ids&.count.to_i > 5
-
-      # Show any videos being transcribed
-      videos = ContentMedia.needs_transcript
-        .joins(:content_source)
-        .where(content_sources: { conversation_id: conversation_id })
-      if videos.any?
-        puts "    Videos transcribing: #{videos.count}"
-      end
-
-      # Show ProcessingRun
-      run = ProcessingRun.where(job_type: "TweetIngestionJob").running.order(:created_at).last
-      if run
-        puts "    Run ##{run.id}: #{run.status} (#{run.outcomes.count} outcomes)"
-      end
     when "XIngestionJob"
       x_account_id = args[0]
       x_account = XAccount.find_by(id: x_account_id)
