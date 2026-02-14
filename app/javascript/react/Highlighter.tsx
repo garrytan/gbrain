@@ -45,7 +45,7 @@ interface HighlighterProps {
   contentMediaId?: number;
   mode?: 'standalone' | 'modal';
   csrfToken: string;
-  saveRef?: React.MutableRefObject<(() => void) | null>;
+  saveRef?: React.MutableRefObject<(() => Promise<void>) | null>;
 }
 
 // ─────────────────────────────────────────────────

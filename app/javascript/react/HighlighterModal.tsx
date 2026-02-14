@@ -11,7 +11,7 @@ interface HighlighterModalProps {
 function HighlighterModal({ mediaId, csrfToken, onClose }: HighlighterModalProps) {
   const [hasHighlights, setHasHighlights] = useState(false);
   const [saving, setSaving] = useState(false);
-  const saveRef = useRef<(() => void) | null>(null);
+  const saveRef = useRef<(() => Promise<void>) | null>(null);
 
   const handleBackdropClick = useCallback((e: React.MouseEvent) => {
     if (e.target === e.currentTarget) {
@@ -78,11 +78,26 @@ function HighlighterModal({ mediaId, csrfToken, onClose }: HighlighterModalProps
             Cancel
           </button>
           <button
-            onClick={() => saveRef.current?.()}
+            onClick={async () => {
+              setSaving(true);
+              try { await saveRef.current?.(); } finally { setSaving(false); }
+            }}
+            disabled={saving}
             className="px-4 py-2 text-sm rounded font-medium text-white"
-            style={{ background: '#B04A32' }}
+            style={{
+              background: saving ? '#9ca3af' : '#B04A32',
+              cursor: saving ? 'not-allowed' : 'pointer',
+            }}
           >
-            Save & Composite
+            {saving ? (
+              <span className="flex items-center gap-2">
+                <svg className="animate-spin h-4 w-4" viewBox="0 0 24 24" fill="none">
+                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+                </svg>
+                Saving…
+              </span>
+            ) : 'Save & Composite'}
           </button>
         </div>
       </div>

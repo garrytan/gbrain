@@ -16,6 +16,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Removed
 - **TweetIngestionJob dead code** - Deleted deprecated TweetIngestionJob and its tests; removed references from queue.rake and updated CLAUDE-EVOLUTION.md pipeline diagram
 
+## [0.20.0.1] - 2026-02-13
+
+### Added
+- **Highlighter modal save spinner** - Save & Composite button shows loading spinner and disables during save to prevent double-clicks
+
+### Fixed
+- **Dev mailer links use http** - Localhost mailer URLs now use `http://` instead of `https://` so letter_opener links work. `ApplicationMailer` reads protocol from immutable Rails config (parallel-test safe)
+
 ## [0.20.0.0] - 2026-02-13
 
 ### Added
