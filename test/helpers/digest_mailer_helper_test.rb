@@ -99,6 +99,24 @@ class DigestMailerHelperTest < ActionView::TestCase
     assert_includes result, "<b>Safety:</b>"
   end
 
+  test "converts underline notation to u tags" do
+    result = digest_body_to_html("__On housing__")
+    assert_includes result, "<u>On housing</u>"
+    refute_includes result, "__"
+  end
+
+  test "converts multiple underline sections" do
+    result = digest_body_to_html("__On housing__\nstuff\n\n__On safety__\nmore stuff")
+    assert_includes result, "<u>On housing</u>"
+    assert_includes result, "<u>On safety</u>"
+  end
+
+  test "text version strips underline markers" do
+    result = digest_body_to_text("__On housing__")
+    refute_includes result, "__"
+    assert_includes result, "On housing"
+  end
+
   test "converts bare URLs to clickable links at normal size" do
     result = digest_body_to_html("Check this out:\nhttps://garryslist.org/posts/test\nCool right?")
     assert_includes result, '<a href='

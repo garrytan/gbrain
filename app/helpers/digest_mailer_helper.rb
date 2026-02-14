@@ -1,5 +1,5 @@
 module DigestMailerHelper
-  # Converts digest body (plain text with {{media:ID}}, [text](url), and **bold** notation)
+  # Converts digest body (plain text with {{media:ID}}, [text](url), **bold**, and __underline__ notation)
   # into email-safe HTML that looks like a plain Gmail message.
   #
   # Pipeline:
@@ -9,6 +9,7 @@ module DigestMailerHelper
   # 4. Convert bare URLs (lines that are just a URL) → <a> tags (same font size)
   # 5. Convert inline URLs (URLs embedded in text) → <a> tags
   # 6. Convert **text** → <b>text</b>
+  # 6b. Convert __text__ → <u>text</u> (section headers)
   # 7. Strip blank lines around <img> tags
   # 8. Convert \n\n → <br><br> (paragraph breaks)
   # 9. Convert \n → <br> (line breaks)
@@ -43,6 +44,9 @@ module DigestMailerHelper
     # 7. Convert **text** → <b>text</b>
     html = convert_bold(html)
 
+    # 7b. Convert __text__ → <u>text</u> (section headers)
+    html = convert_underline(html)
+
     # 8. Strip blank lines around <img> tags (image margins handle spacing)
     html = html.gsub(/\n+(<img )/, "\n\\1")
     html = html.gsub(/(margin: 4px 0 2px 0;">)\n+/, "\\1\n")
@@ -64,8 +68,12 @@ module DigestMailerHelper
     text = text.gsub(/\s*—\s*/, ", ")
     text = text.gsub(/\{\{media:\d+\}\}\n?/, "")
     text = text.gsub(/\*\*([^*]+)\*\*/, '\1')
+    text = text.gsub(/__([^_]+)__/, '\1')
     if magic_link_urls[:apply].present?
       text = text.gsub(%r{https?://garryslist\.org/apply\b}, magic_link_urls[:apply])
+    end
+    if magic_link_urls[:membership].present?
+      text = text.gsub(%r{https?://garryslist\.org/membership\b}, magic_link_urls[:membership])
     end
     if magic_link_urls[:account].present?
       text = text.gsub(%r{https?://garryslist\.org/account\b}, magic_link_urls[:account])
@@ -106,6 +114,13 @@ module DigestMailerHelper
       end
     end
 
+    if magic_link_urls[:membership].present?
+      tracked = append_utm_params(magic_link_urls[:membership])
+      html = html.gsub(%r{https?://garryslist\.org/membership\b}) do
+        %(<a href="#{ERB::Util.html_escape(tracked)}" style="color: #1a73e8;">garryslist.org/membership</a>)
+      end
+    end
+
     if magic_link_urls[:account].present?
       tracked = append_utm_params(magic_link_urls[:account])
       html = html.gsub(%r{https?://garryslist\.org/account\b}) do
@@ -138,6 +153,12 @@ module DigestMailerHelper
   def convert_bold(html)
     html.gsub(/\*\*([^*]+)\*\*/) do
       %(<b>#{$1}</b>)
+    end
+  end
+
+  def convert_underline(html)
+    html.gsub(/__([^_]+)__/) do
+      %(<u>#{$1}</u>)
     end
   end
 
