@@ -4,6 +4,21 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.20.3.0] - 2026-02-14
+
+### Changed
+- **Digest prompt restructured** — Removed shared concerns (`GarryVoiceConcern`, `AntiAiWritingConcern`), self-contained prompt with new section ordering (identity → structure → examples → voice → accuracy → format). ~50% token reduction with 2 few-shot example emails for voice matching
+- **Section headers use underline notation** — Grouped topic headers (`__On housing__`) render as underlined text instead of bold, across prompt, Ruby helper (`<u>` tags), and React preview
+- **Draft membership pitch emphasizes personalization** — "If you finish your application, I can write better emails for you" instead of generic pitch
+- **Digest pipeline overhaul** — Weekly digest lifecycle with personal touch rotation tracking, subscriber pitch by membership status (draft/no_membership/active), `DigestSendJob` for batch sending, subscriber migration from EmailSubscriber to User preferences
+
+### Added
+- **[View User] link in digest reviewer** — Admin digest preview shows clickable link to user's admin page next to the To: email
+- **Underline conversion in rendering pipeline** — `__text__` → `<u>text</u>` in `DigestMailerHelper` and `DigestReviewer.tsx` preview
+- **5 new eval cases** — `format_compliance_check` (format rules), `draft_unfinished_application` (draft pitch), `personal_rotation` (history-aware personalization), `legacy_subscriber` (subscriber pitch), updated `new_signup_no_profile` with membership URL expectation
+- **Eval runner fixes** — `apply_url` passthrough to prompt builder, `personalization_history` symbolization for nested arrays
+- **Digest admin improvements** — Send controls, status tracking, batch operation UI in admin digest index
+
 ## [0.20.2.0] - 2026-02-14
 
 ### Fixed
