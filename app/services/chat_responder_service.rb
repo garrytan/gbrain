@@ -8,6 +8,7 @@ class ChatResponderService
     ChatTools::SetAddressTool,
     ChatTools::SetNameTool,
     ChatTools::SearchKnowledgeTool,
+    ChatTools::NewsExplorerTool,
     ChatTools::ElectionResultsTool,
     # User memory and profile tools
     ChatTools::UpdateProfileTool,
