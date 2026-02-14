@@ -116,6 +116,8 @@ Rails.application.routes.draw do
         post :impersonate
         get :summary
         post :clear_bounce
+        post :mark_replies_read
+        post :toggle_reply_read
       end
     end
     post "stop_impersonating", to: "users#stop_impersonating", as: :stop_impersonating
@@ -243,6 +245,7 @@ Rails.application.routes.draw do
           post :send_single
           post :reset
           post :regenerate
+          post :simulate_reply
         end
       end
     end

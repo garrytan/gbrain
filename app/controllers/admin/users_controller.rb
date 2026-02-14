@@ -43,6 +43,14 @@ class Admin::UsersController < Admin::BaseController
     @email_stats = EmailEvent.stats_for(@user.email_address)
     @email_log = EmailEvent.email_log_for(@user)
 
+    # Digest emails tab data
+    @digest_emails_with_replies = @user.digest_emails
+      .where(status: "sent")
+      .includes(:digest_replies)
+      .order(sent_at: :desc)
+      .limit(20)
+    @unread_reply_count = @user.digest_replies.unread.count
+
     # Membership application tab data
     @membership = @user.membership
     if @membership
@@ -56,6 +64,23 @@ class Admin::UsersController < Admin::BaseController
     @user = User.find(params[:id])
     EmailEvent.clear_bounce!(@user.email_address, cleared_by: current_user.email_address)
     redirect_to admin_user_path(@user), notice: "Bounce cleared for #{@user.email_address}"
+  end
+
+  def mark_replies_read
+    @user = User.find(params[:id])
+    count = @user.digest_replies.unread.update_all(admin_read_at: Time.current)
+    redirect_to admin_user_path(@user, tab: "emails"), notice: "Marked #{count} #{"reply".pluralize(count)} as read"
+  end
+
+  def toggle_reply_read
+    @user = User.find(params[:id])
+    reply = @user.digest_replies.find(params[:reply_id])
+    if reply.admin_read_at.present?
+      reply.update!(admin_read_at: nil)
+    else
+      reply.update!(admin_read_at: Time.current)
+    end
+    redirect_to admin_user_path(@user, tab: "emails")
   end
 
   def summary

@@ -25,6 +25,7 @@
   <% tabs = [
     { id: "overview", label: "Overview", active: current_tab == "overview" },
     { id: "activity", label: "Activity", active: current_tab == "activity", count: @user.article_views.engaged.count },
+    { id: "emails", label: "Emails", active: current_tab == "emails", count: @unread_reply_count > 0 ? @unread_reply_count : nil },
     { id: "application", label: "Application", active: current_tab == "application", disabled: @membership.nil? }
   ] %>
   <%= render "shared/tabs", tabs: tabs, size: "sm" %>
@@ -521,6 +522,85 @@
             </div>
           <% end %>
         </div>
+      </div>
+    </div>
+
+    <%# ═══════════════ Emails Tab ═══════════════ %>
+    <div class="tab-pane <%= 'active' if current_tab == 'emails' %>">
+      <div class="card p-4">
+        <div class="flex justify-between items-center mb-3">
+          <h2 class="text-sm font-semibold">Digest Email Conversations</h2>
+          <% if @unread_reply_count > 0 %>
+            <%= button_to "Mark all read", mark_replies_read_admin_user_path(@user), method: :post, class: "admin-btn admin-btn--secondary", style: "font-size: 11px; padding: 2px 8px;" %>
+          <% end %>
+        </div>
+
+        <% if @digest_emails_with_replies.empty? %>
+          <p class="text-light text-sm">No digest emails sent yet</p>
+        <% else %>
+          <div class="space-y-1">
+            <% @digest_emails_with_replies.each do |email| %>
+              <details class="chiclet">
+                <summary class="flex justify-between items-center cursor-pointer">
+                  <span>
+                    <span class="font-medium"><%= email.subject || "No subject" %></span>
+                    <% if email.digest_replies.any? %>
+                      <span class="ml-1 text-xs" style="color: #1565C0;"><%= email.digest_replies.size %> <%= "reply".pluralize(email.digest_replies.size) %></span>
+                      <% if email.digest_replies.any? { |r| r.admin_read_at.nil? } %>
+                        <span class="ml-1 inline-block" style="width: 8px; height: 8px; border-radius: 50%; background: #1565C0; vertical-align: middle;" title="Unread replies"></span>
+                      <% end %>
+                    <% end %>
+                  </span>
+                  <span class="text-light text-xs"><%= email.sent_at&.strftime("%d %b %H:%M") %></span>
+                </summary>
+                <div class="mt-2 text-xs space-y-2">
+                  <%# Sent email preview %>
+                  <div class="p-2 rounded" style="background: #F5F5F5;">
+                    <div class="text-muted mb-1">Sent</div>
+                    <div style="white-space: pre-wrap; word-break: break-word;"><%= email.body&.gsub(/\{\{media:\d+\}\}/, '')&.gsub(/\[([^\]]+)\]\([^)]+\)/, '\1')&.gsub(/\*\*([^*]+)\*\*/, '\1')&.gsub(/__([^_]+)__/, '\1')&.truncate(300) %></div>
+                  </div>
+
+                  <%# Replies %>
+                  <% email.digest_replies.order(received_at: :asc).each do |reply| %>
+                    <div class="p-2 rounded" style="background: <%= reply.admin_read_at.nil? ? '#E3F2FD' : '#FAFAFA' %>; border-left: 3px solid <%= reply.admin_read_at.nil? ? '#1565C0' : '#E0E0E0' %>;">
+                      <div class="flex justify-between items-center mb-1">
+                        <span>
+                          <% if reply.admin_read_at.nil? %>
+                            <span class="inline-block" style="width: 6px; height: 6px; border-radius: 50%; background: #1565C0; vertical-align: middle; margin-right: 4px;" title="Unread"></span>
+                          <% end %>
+                          <span class="text-muted">Reply from <%= reply.from_email %></span>
+                          <% case reply.processing_status %>
+                          <% when "processed" %>
+                            <span class="ml-1" style="color: #2E7D32; font-size: 10px;">processed</span>
+                          <% when "failed" %>
+                            <span class="ml-1" style="color: #C62828; font-size: 10px;">failed</span>
+                          <% when "pending" %>
+                            <span class="ml-1" style="color: #F57F17; font-size: 10px;">pending</span>
+                          <% end %>
+                        </span>
+                        <span class="flex items-center gap-2">
+                          <span class="text-light"><%= reply.received_at&.strftime("%d %b %H:%M") || reply.created_at.strftime("%d %b %H:%M") %></span>
+                          <%= button_to toggle_reply_read_admin_user_path(@user, reply_id: reply.id), method: :post, class: "inline", style: "background: none; border: none; padding: 0; cursor: pointer; font-size: 10px; color: #666;" do %>
+                            <%= reply.admin_read_at.present? ? "mark unread" : "mark read" %>
+                          <% end %>
+                        </span>
+                      </div>
+                      <div style="white-space: pre-wrap; word-break: break-word;"><%= (reply.extracted_body.presence || reply.raw_body).truncate(500) %></div>
+                      <% if reply.extracted_memories.present? && reply.extracted_memories.any? %>
+                        <div class="mt-1">
+                          <span class="text-muted">Memories:</span>
+                          <% reply.extracted_memories.each do |mem| %>
+                            <span class="inline-block px-1 rounded ml-1" style="background: #E8F5E9; font-size: 10px;"><%= mem["content"]&.truncate(60) %></span>
+                          <% end %>
+                        </div>
+                      <% end %>
+                    </div>
+                  <% end %>
+                </div>
+              </details>
+            <% end %>
+          </div>
+        <% end %>
       </div>
     </div>
 

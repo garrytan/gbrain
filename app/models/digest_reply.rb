@@ -9,6 +9,7 @@ class DigestReply < ApplicationRecord
 
   scope :pending, -> { where(processing_status: "pending") }
   scope :processed, -> { where(processing_status: "processed") }
+  scope :unread, -> { where(admin_read_at: nil) }
 
   def mark_processed!(memories = [])
     update!(processing_status: "processed", extracted_memories: memories)
