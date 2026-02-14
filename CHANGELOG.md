@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.20.2.0] - 2026-02-13
+
+### Added
+- **RSS feed** - Public RSS 2.0 feed at `/posts/feed.rss` with autodiscovery link tag in layout; serves 25 most recent published articles with title, TLDR description, permaslug URLs, and author
+
 ## [0.20.1.0] - 2026-02-13
 
 ### Fixed
