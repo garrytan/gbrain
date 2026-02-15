@@ -425,4 +425,48 @@ class ContentBundleFormatterTest < ActiveSupport::TestCase
     assert_includes image_ids, root_media.id, "root media should be in all_bundle_images"
     assert_includes image_ids, linked_media.id, "linked_article media should be in all_bundle_images"
   end
+
+  # ─────────────────────────────────────────────────────────
+  # Affinity in Tweet JSON
+  # ─────────────────────────────────────────────────────────
+
+  test "format_tweet_json includes source_affinity and label" do
+    @garry_tweet.update!(affinity_score: 80)
+
+    bundle = ContentBundle.create!(root_content_source: @garry_tweet, bundle_type: :single)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: @garry_tweet, position: 0, role: :root)
+
+    formatter = ContentBundleFormatter.new(bundle)
+    tweet_json = formatter.send(:format_tweet_json, @garry_tweet)
+
+    assert_equal 80, tweet_json[:source_affinity]
+    assert_equal "strongly aligned", tweet_json[:source_affinity_label]
+  end
+
+  test "format_tweet_json uses inherited affinity when no direct score" do
+    org = Organization.create!(name: "Test News Org", gl_affinity_score: -40)
+    @garry_tweet.update!(affinity_score: nil, organization: org)
+
+    bundle = ContentBundle.create!(root_content_source: @garry_tweet, bundle_type: :single)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: @garry_tweet, position: 0, role: :root)
+
+    formatter = ContentBundleFormatter.new(bundle)
+    tweet_json = formatter.send(:format_tweet_json, @garry_tweet)
+
+    assert_equal(-40, tweet_json[:source_affinity])
+    assert_equal "opposed", tweet_json[:source_affinity_label]
+  end
+
+  test "format_tweet_json defaults to 0/neutral when no affinity available" do
+    @garry_tweet.update!(affinity_score: nil, organization: nil, publication: nil)
+
+    bundle = ContentBundle.create!(root_content_source: @garry_tweet, bundle_type: :single)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: @garry_tweet, position: 0, role: :root)
+
+    formatter = ContentBundleFormatter.new(bundle)
+    tweet_json = formatter.send(:format_tweet_json, @garry_tweet)
+
+    assert_equal 0, tweet_json[:source_affinity]
+    assert_equal "neutral", tweet_json[:source_affinity_label]
+  end
 end

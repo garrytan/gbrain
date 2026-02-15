@@ -27,22 +27,85 @@ namespace :publications do
 
   desc "Sync a publication (crawl new articles)"
   task :sync, [ :slug ] => :environment do |t, args|
-    pub = Publication.find_by!(slug: args[:slug])
-    puts "Syncing #{pub.name}..."
-    PublicationSyncJob.perform_now(pub.id)
-    pub.reload
-    puts "Done. Total articles: #{pub.article_count}"
+    log_path = Rails.root.join("log/publication_sync.log")
+    log_file = File.open(log_path, "w")
+    log_file.sync = true
+
+    log = ->(msg) {
+      ts = Time.current.strftime("%H:%M:%S")
+      line = "[#{ts}] #{msg}"
+      puts line
+      log_file.puts(line)
+    }
+
+    begin
+      pub = Publication.find_by!(slug: args[:slug])
+      log.call "Syncing #{pub.name} (#{pub.slug})..."
+      log.call "Log file: #{log_path}"
+      PublicationSyncJob.perform_now(pub.id, logger: log)
+      pub.reload
+      log.call "Done. Total articles: #{pub.article_count}"
+    rescue => e
+      log.call "ERROR: #{e.class} - #{e.message}"
+      log.call e.backtrace&.first(5)&.join("\n")
+      raise
+    ensure
+      log_file.close
+    end
   end
 
-  desc "Sync all active publications"
+  desc "Sync all active publications (skips API-only pubs)"
   task sync_all: :environment do
-    Publication.active.find_each do |pub|
-      puts "Syncing #{pub.name}..."
-      PublicationSyncJob.perform_now(pub.id)
-      pub.reload
-      puts "  Done. Total articles: #{pub.article_count}"
+    log_path = Rails.root.join("log/publication_sync.log")
+    log_file = File.open(log_path, "w")
+    log_file.sync = true
+
+    log = ->(msg) {
+      ts = Time.current.strftime("%H:%M:%S")
+      line = "[#{ts}] #{msg}"
+      puts line
+      log_file.puts(line)
+    }
+
+    begin
+      pubs = Publication.active.where.not(scraper_type: "api").order(:name)
+      total = pubs.count
+
+      log.call "=" * 60
+      log.call "publications:sync_all started"
+      log.call "Log file: #{log_path}"
+      log.call "#{total} publications to sync (skipping API-only)"
+      log.call "=" * 60
+
+      pubs.each_with_index do |pub, index|
+        pct = ((index + 1).to_f / total * 100).round
+        log.call ""
+        log.call "-" * 60
+        log.call "[#{index + 1}/#{total}] (#{pct}%) #{pub.name} (#{pub.article_count || 0} existing articles)"
+        log.call "-" * 60
+
+        begin
+          PublicationSyncJob.perform_now(pub.id, logger: log)
+          pub.reload
+          log.call "  Done. Total articles: #{pub.article_count}"
+        rescue => e
+          log.call "  FAILED: #{e.class} - #{e.message}"
+          log.call e.backtrace&.first(3)&.join("\n  ")
+          # Continue with next publication
+        end
+      end
+
+      log.call ""
+      log.call "=" * 60
+      log.call "All publications synced."
+      log.call "=" * 60
+    rescue => e
+      log.call "FATAL: #{e.class} - #{e.message}"
+      log.call e.backtrace&.first(5)&.join("\n")
+      raise
+    ensure
+      log_file.close
     end
-    puts "All publications synced."
   end
 
   desc "List all publications"

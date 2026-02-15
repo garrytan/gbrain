@@ -643,14 +643,90 @@ PROD_DB=1 bin/rails console   # Interactive (careful!)
 
 **Log Format:** `[timestamp] [TaskName] [N/total] (pct%) ETA: Xm Ys - description`
 
-**MANDATORY Rake Task Requirements** (see [CLAUDE-EVOLUTION.md](docs/meta/CLAUDE-EVOLUTION.md#rake-task-logging-pattern-mandatory) for full code pattern):
+**MANDATORY Rake Task Template — copy this for every new rake task:**
+
+```ruby
+task my_task: :environment do
+  # 1. Log file setup (overwrites each run, auto-flush)
+  log_path = Rails.root.join("log/my_task.log")
+  log_file = File.open(log_path, "w")
+  log_file.sync = true
+
+  # 2. Logger lambda (tees to stdout + file with timestamps)
+  log = ->(msg) {
+    ts = Time.current.strftime("%H:%M:%S")
+    line = "[#{ts}] #{msg}"
+    puts line
+    log_file.puts(line)
+  }
+
+  begin
+    items = MyModel.where(...)
+    total = items.count
+
+    # 3. Header with separators and log path
+    log.call "=" * 60
+    log.call "my_task started"
+    log.call "Log file: #{log_path}"
+    log.call "#{total} items to process"
+    log.call "=" * 60
+
+    # 4. Progress loop with [N/total] (pct%) per item
+    items.each_with_index do |item, index|
+      pct = ((index + 1).to_f / total * 100).round
+      log.call ""
+      log.call "-" * 60
+      log.call "[#{index + 1}/#{total}] (#{pct}%) #{item.name}"
+      log.call "-" * 60
+
+      begin
+        # Pass logger to jobs so they log to same file
+        MyJob.perform_now(item.id, logger: log)
+      rescue => e
+        log.call "  FAILED: #{e.class} - #{e.message}"
+        log.call "  " + e.backtrace&.first(3)&.join("\n  ").to_s
+        # Continue with next item
+      end
+    end
+
+    log.call ""
+    log.call "=" * 60
+    log.call "my_task complete."
+    log.call "=" * 60
+  rescue => e
+    log.call "FATAL: #{e.class} - #{e.message}"
+    log.call e.backtrace&.first(5)&.join("\n")
+    raise
+  ensure
+    log_file.close
+  end
+end
+```
+
+**Jobs that receive the logger:**
+```ruby
+def perform(id, logger: nil)
+  @log = logger
+  log.call "  Starting work for #{id}"
+  # ...
+end
+
+private
+
+def log
+  @log ||= ->(msg) { Rails.logger.info("[MyJob] #{msg}") }
+end
+```
+
+**Key rules:**
 - MUST log to `log/<task_name>.log` (gitignored, overwrites each run)
-- MUST tee to both stdout AND file
-- MUST capture stderr (errors often go to stderr)
+- MUST tee to both stdout AND file via the logger lambda
 - MUST use `file.sync = true` for auto-flush
-- MUST have top-level begin/rescue with backtrace
 - MUST print log file path at start
-- Inner rescue blocks should log `e.class`, `e.message`, AND first 3 backtrace lines
+- MUST show `[N/total] (pct%)` for every item in a loop
+- MUST have top-level begin/rescue with backtrace
+- Inner rescue blocks: log `e.class`, `e.message`, AND first 3 backtrace lines, then continue
+- Pass the logger lambda to jobs/services so sub-operations log to the same output
 
 **Graceful Shutdown** (see [CLAUDE-EVOLUTION.md](docs/meta/CLAUDE-EVOLUTION.md#gracefulshutdown-service-pattern) for full code pattern):
 - Include `GracefulShutdown` concern

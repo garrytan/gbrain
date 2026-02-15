@@ -216,6 +216,11 @@ class ContentBundleFormatter
       }.compact
     end
 
+    # Add affinity context
+    affinity = source.affinity_score || source.inherited_affinity_score
+    tweet[:source_affinity] = affinity
+    tweet[:source_affinity_label] = ContentSource.affinity_label(affinity)
+
     # Add images if present
     images = source.content_media.photos
     if images.any?
