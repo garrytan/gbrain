@@ -122,12 +122,27 @@ class ContentSourceJudgeTest < ActiveSupport::TestCase
     assert_not_includes needing.pluck(:id), source.id
   end
 
-  test "sources_needing_chunks excludes sources not crawl_complete" do
+  test "sources_needing_chunks includes tweets with crawl_pending that have raw_content" do
+    # Tweets get raw_content directly from X API and never go through crawling,
+    # so they stay crawl_pending forever. They must still be included.
     source = ContentSource.create!(
-      source_url: "https://example.com/pending-#{SecureRandom.hex(4)}",
+      source_url: "https://x.com/test/status/pending-tweet-#{SecureRandom.hex(4)}",
+      source_type: :tweet,
+      crawl_status: :crawl_pending,
+      raw_content: "Tweet about housing policy in San Francisco",
+      garrylist_worthy: true
+    )
+
+    needing = ContentSourceJudge.sources_needing_chunks
+    assert_includes needing.pluck(:id), source.id
+  end
+
+  test "sources_needing_chunks excludes sources with empty raw_content" do
+    source = ContentSource.create!(
+      source_url: "https://example.com/empty-#{SecureRandom.hex(4)}",
       source_type: :article,
       crawl_status: :crawl_pending,
-      raw_content: "Content",
+      raw_content: "",
       garrylist_worthy: true
     )
 

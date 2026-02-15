@@ -8,21 +8,22 @@ class ChatTools::SearchKnowledgeToolTest < ActiveSupport::TestCase
     # Clear any existing cited sources
     ChatTools::SearchKnowledgeTool.clear_cited_sources!
 
-    # Create a test content source with chunks
+    # Create a test content source with chunks (article type to avoid blog_post publish filter)
     @source = ContentSource.create!(
-      source_type: :blog_post,
-      source_url: "garryslist://posts/test-123",
+      source_type: :article,
+      source_url: "https://example.com/test-housing-#{SecureRandom.hex(4)}",
       title: "Test Housing Policy Article",
       raw_content: "Housing policy in San Francisco is complex.",
+      garrylist_worthy: true,
       last_fetched_at: Time.current,
       last_embedded_at: Time.current
     )
 
-    # Create a chunk with embedding (using zeros for testing)
+    # Create a chunk with embedding (matches stubbed query embedding for cosine distance 0)
     @chunk = @source.content_chunks.create!(
       chunk_text: "San Francisco housing policy focuses on increasing supply and reducing barriers to building.",
       chunk_position: 0,
-      embedding: Array.new(1536, 0.0),
+      embedding: Array.new(1536, 0.1),
       token_count: 15,
       embedded_at: Time.current
     )

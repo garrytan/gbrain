@@ -35,6 +35,15 @@ module AppConstants
     CONFIG[:post_generation]
   end
 
+  # RAG search settings
+  def self.rag
+    CONFIG[:rag]
+  end
+
+  def self.rag_distance_threshold
+    rag[:distance_threshold]
+  end
+
   # RAG discovery
   def self.rag_discovery
     CONFIG[:rag_discovery]

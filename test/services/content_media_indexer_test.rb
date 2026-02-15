@@ -58,7 +58,7 @@ class ContentMediaIndexerTest < ActiveSupport::TestCase
     assert media.content_chunks.empty?
   end
 
-  test "index_one clears existing chunks before recreating" do
+  test "index_one skips already indexed media" do
     source = ContentSource.create!(
       source_url: "https://x.com/indexer-test/#{SecureRandom.hex(8)}",
       source_type: :tweet,
@@ -76,15 +76,14 @@ class ContentMediaIndexerTest < ActiveSupport::TestCase
     )
 
     @indexer.index_one(media)
-    first_count = media.content_chunks.count
     first_ids = media.content_chunks.pluck(:id)
+    assert first_ids.any?, "Should have chunks after first index"
 
+    # Second call should skip — chunks already exist
     @indexer.index_one(media)
-    second_count = media.content_chunks.count
     second_ids = media.content_chunks.pluck(:id)
 
-    assert_equal first_count, second_count, "Should not duplicate"
-    assert_empty first_ids & second_ids, "Should be new chunk records"
+    assert_equal first_ids, second_ids, "Should keep same chunks (skipped)"
   end
 
   test "index_all processes all worthy media with text" do

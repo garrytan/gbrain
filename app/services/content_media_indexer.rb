@@ -36,12 +36,13 @@ class ContentMediaIndexer
   def index_one(media)
     return if media.extracted_text.blank?
     return if media.content_source_id.nil?
+    return if media.content_chunks.any?  # Skip if already indexed
 
-    # Clear existing chunks for this media
+    # Clear existing chunks for this media (safety for re-index path)
     media.content_chunks.delete_all
 
     # Chunk text
-    chunks = chunk_text(media.extracted_text)
+    chunks = ContentChunk.chunk_text(media.extracted_text)
     return if chunks.empty?
 
     # Batch embed
@@ -68,22 +69,6 @@ class ContentMediaIndexer
                 .where(content_sources: { garrylist_worthy: true })
                 .where.not(extracted_text: [nil, ""])
                 .where.not(content_source_id: nil)
-  end
-
-  def chunk_text(text)
-    words = text.split
-    chunks = []
-    start_idx = 0
-    chunk_size = AppConstants.chunk_size
-    chunk_overlap = AppConstants.chunk_overlap
-
-    while start_idx < words.length
-      end_idx = [start_idx + chunk_size, words.length].min
-      chunks << words[start_idx...end_idx].join(" ")
-      start_idx += (chunk_size - chunk_overlap)
-    end
-
-    chunks
   end
 
   def log(message)
