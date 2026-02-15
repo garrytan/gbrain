@@ -7,7 +7,7 @@ const ESSAY_MIN_CHARS = 80
 export default class extends Controller {
   static targets = [
     "step", "progress", "prevButton", "nextButton", "submitButton",
-    "locationInput", "fullName", "tosCheckbox",
+    "locationInput", "fullName", "tosCheckbox", "navTos",
     // Civic issues targets
     "civicIssuesText", "civicIssuesCount",
     // Essay targets
@@ -31,6 +31,7 @@ export default class extends Controller {
     this.evaluationGeneration = 0  // incremented each next() call to discard stale results
     this.saveDraftTimer = null
     this.evaluating = false
+    this.tosAccepted = false
     this.restoreState()
     this.initAutocomplete()
     autosize(this.element.querySelectorAll("textarea"))
@@ -131,9 +132,9 @@ export default class extends Controller {
       formData.append("membership[civic_issues_list][]", cb.value)
     })
 
-    // TOS acceptance
-    const tosCheckbox = this.element.querySelector("[name='accept_tos']")
-    if (tosCheckbox?.checked) formData.append("accept_tos", "1")
+    // TOS acceptance — check all instances (step 0 + nav area)
+    const tosChecked = [...this.element.querySelectorAll("[name='accept_tos']")].some(cb => cb.checked)
+    if (tosChecked) formData.append("accept_tos", "1")
 
     // Essay fields
     for (const field of ["grew_up", "civic_anger_story", "most_broken", "influential_leader"]) {
@@ -187,6 +188,19 @@ export default class extends Controller {
     }
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)) } catch {}
     this.saveDraftToServer()
+    // Once TOS is checked, hide all TOS UI permanently for this session
+    if (!this.tosAccepted) {
+      const tosChecked = [...this.element.querySelectorAll("[name='accept_tos']")].some(cb => cb.checked)
+      if (tosChecked) {
+        this.tosAccepted = true
+        this.hideTosCheckboxes()
+      }
+    }
+  }
+
+  hideTosCheckboxes() {
+    if (this.hasNavTosTarget) this.navTosTarget.classList.add("hidden")
+    if (this.hasTosCheckboxTarget) this.tosCheckboxTarget.closest("div.mt-4")?.classList.add("hidden")
   }
 
   restoreFromStorage() {
@@ -736,6 +750,10 @@ export default class extends Controller {
     const visibleTextareas = this.stepTargets[index].querySelectorAll("textarea")
     if (visibleTextareas.length) autosize.update(visibleTextareas)
     if (index === this.totalValue - 1) this.populateReview()
+    // Show nav TOS checkbox on steps 1+ (step 0 has its own), but not if already accepted
+    if (this.hasNavTosTarget && !this.tosAccepted) {
+      this.navTosTarget.classList.toggle("hidden", index === 0)
+    }
     this.updateProgress()
     this.updateButtons()
     this.updateContinueState()
@@ -786,8 +804,9 @@ export default class extends Controller {
       }
     })
 
-    // TOS checkbox (not [required] but must be checked if present)
-    if (this.hasTosCheckboxTarget && !this.tosCheckboxTarget.checked) {
+    // TOS checkbox — check all instances (step 0 has one, nav area may have another)
+    const tosCheckboxes = this.element.querySelectorAll("[name='accept_tos']")
+    if (tosCheckboxes.length > 0 && ![...tosCheckboxes].some(cb => cb.checked)) {
       this.showContinueTooltip("Please accept the Terms of Service to continue.")
       valid = false
     }

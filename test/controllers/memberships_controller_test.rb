@@ -691,6 +691,45 @@ class MembershipsControllerTest < ActionDispatch::IntegrationTest
     assert_equal "applied", @user.reload.membership.status
   end
 
+  test "update with accept_tos persists accepted_tos_at on user" do
+    sign_in_as(@user)
+    @user.update!(accepted_tos_at: nil)
+    @user.create_membership!(status: "draft")
+
+    patch membership_path, params: {
+      accept_tos: "1",
+      membership: { location: "SF" },
+      current_step: 1
+    }, as: :json
+
+    assert_response :success
+    assert_not_nil @user.reload.accepted_tos_at
+  end
+
+  test "update without accept_tos does not set accepted_tos_at" do
+    sign_in_as(@user)
+    @user.update!(accepted_tos_at: nil)
+    @user.create_membership!(status: "draft")
+
+    patch membership_path, params: {
+      membership: { location: "SF" },
+      current_step: 1
+    }, as: :json
+
+    assert_response :success
+    assert_nil @user.reload.accepted_tos_at
+  end
+
+  test "show renders nav TOS checkbox for user without TOS on draft at step 1+" do
+    sign_in_as(@user)
+    @user.update!(accepted_tos_at: nil)
+    @user.create_membership!(status: "draft", current_step: 2)
+    get membership_path
+    assert_response :success
+    # Should have BOTH TOS checkboxes: step 0 (hidden) and nav area
+    assert_select "input[name='accept_tos']", count: 2
+  end
+
   # ─── Evaluate step tests ───────────────────────────────────
 
   test "evaluate_step returns JSON" do
