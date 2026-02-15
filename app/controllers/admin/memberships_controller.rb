@@ -175,7 +175,7 @@ class Admin::MembershipsController < Admin::BaseController
         flags: screening.flags
       } : nil,
       social_connections: user.social_connections.map { |sc|
-        { provider: sc.provider, username: sc.username, profile_url: sc.profile_url, verified: sc.verified? }
+        { provider: sc.provider, username: sc.username, profile_url: sc.profile_url, verified: sc.verified_at.present? }
       },
       welcome_email: welcome_email ? {
         id: welcome_email.id,
