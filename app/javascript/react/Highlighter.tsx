@@ -769,7 +769,7 @@ function Highlighter({ postContext: initialPostContext, highlightSetId: initialS
     });
     ro.observe(scrollContainer);
     return () => ro.disconnect();
-  }, []);
+  }, [imageUrl, imagePreview]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -799,7 +799,7 @@ function Highlighter({ postContext: initialPostContext, highlightSetId: initialS
     canvas.style.height = `${h}px`;
 
     setImageDimensions({ w, h });
-  }, [naturalDimensions, words]);
+  }, [naturalDimensions, words, containerWidth]);
 
   // ─────────────────────────────────────────────────
   // Render
