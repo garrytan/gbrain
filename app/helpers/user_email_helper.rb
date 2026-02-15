@@ -21,6 +21,10 @@ module UserEmailHelper
     # 0. Strip em dashes — LLMs love them, real people don't use them in casual emails
     html = html.gsub(/\s*—\s*/, ", ")
 
+    # 0b. Normalize bare garryslist.org URLs — LLM often outputs "garryslist.org/chat"
+    #     without https:// protocol, but downstream regexes require it
+    html = normalize_bare_domain_urls(html)
+
     # 1. Sanitize — allow only <img> tags (in case any HTML slipped in)
     html = sanitize(html, tags: %w[img], attributes: %w[src width alt])
 
@@ -66,6 +70,7 @@ module UserEmailHelper
 
     text = body.dup
     text = text.gsub(/\s*—\s*/, ", ")
+    text = normalize_bare_domain_urls(text)
     text = text.gsub(/\{\{media:\d+\}\}\n?/, "")
     text = text.gsub(/\*\*([^*]+)\*\*/, '\1')
     text = text.gsub(/__([^_]+)__/, '\1')
@@ -77,6 +82,9 @@ module UserEmailHelper
     end
     if magic_link_urls[:account].present?
       text = text.gsub(%r{https?://garryslist\.org/account\b}, magic_link_urls[:account])
+    end
+    if magic_link_urls[:chat].present?
+      text = text.gsub(%r{https?://garryslist\.org/chat\b}, magic_link_urls[:chat])
     end
     text.strip
   end
@@ -100,6 +108,14 @@ module UserEmailHelper
   end
 
   private
+
+  # Add https:// to bare garryslist.org URLs that lack a protocol prefix.
+  # LLMs often output "garryslist.org/chat" instead of "https://garryslist.org/chat".
+  def normalize_bare_domain_urls(text)
+    text.gsub(/(?<!\/)(?<!:\/\/)(?<!\w)garryslist\.org(\/\S*)?/) do |match|
+      "https://#{match}"
+    end
+  end
 
   def resolve_media_embeds(html)
     html.gsub(/\{\{media:(\d+)\}\}/) do
@@ -143,6 +159,13 @@ module UserEmailHelper
       tracked = append_utm_params(magic_link_urls[:account])
       html = html.gsub(%r{https?://garryslist\.org/account\b}) do
         %(<a href="#{ERB::Util.html_escape(tracked)}" style="color: #1a73e8;">garryslist.org/account</a>)
+      end
+    end
+
+    if magic_link_urls[:chat].present?
+      tracked = append_utm_params(magic_link_urls[:chat])
+      html = html.gsub(%r{https?://garryslist\.org/chat\b}) do
+        %(<a href="#{ERB::Util.html_escape(tracked)}" style="color: #1a73e8;">garryslist.org/chat</a>)
       end
     end
 

@@ -97,4 +97,101 @@ class UserEmailHelperTest < ActionView::TestCase
     assert_includes result, "magic_link/TOKEN?redirect_to=%2Fapply"
     assert_includes result, "magic_link/TOKEN?redirect_to=%2Faccount"
   end
+
+  # --- bare domain URL normalization ---
+
+  test "bare garryslist.org/chat gets https:// prefix and becomes clickable" do
+    result = body_to_html("Check out garryslist.org/chat for help")
+    assert_includes result, 'href="https://garryslist.org/chat'
+    assert_includes result, "garryslist.org/chat</a>"
+  end
+
+  test "bare garryslist.org/account gets https:// prefix and becomes clickable" do
+    result = body_to_html("Manage preferences at garryslist.org/account")
+    assert_includes result, 'href="https://garryslist.org/account'
+  end
+
+  test "bare garryslist.org/posts/slug gets https:// prefix and becomes clickable" do
+    result = body_to_html("Read this:\ngarryslist.org/posts/housing-crisis")
+    assert_includes result, 'href="https://garryslist.org/posts/housing-crisis'
+  end
+
+  test "already-prefixed https://garryslist.org URLs are not double-prefixed" do
+    result = body_to_html("Visit https://garryslist.org/chat today")
+    refute_includes result, "https://https://"
+    assert_includes result, 'href="https://garryslist.org/chat'
+  end
+
+  # --- /chat magic link ---
+
+  test "magic link replaces garryslist.org/chat with authenticated link" do
+    magic = { chat: "http://localhost:3179/auth/magic_link/TOKEN?redirect_to=%2Fchat" }
+    result = body_to_html("Try the chatbot at https://garryslist.org/chat", magic_link_urls: magic)
+    assert_includes result, "magic_link/TOKEN"
+    assert_includes result, 'garryslist.org/chat</a>'
+    # Should NOT have a bare https://garryslist.org/chat URL left
+    refute_match %r{https://garryslist\.org/chat(?!</a>)}, result
+  end
+
+  test "bare garryslist.org/chat with magic link gets normalized then authenticated" do
+    magic = { chat: "http://localhost:3179/auth/magic_link/TOKEN?redirect_to=%2Fchat" }
+    result = body_to_html("Try garryslist.org/chat today", magic_link_urls: magic)
+    assert_includes result, "magic_link/TOKEN"
+    assert_includes result, 'garryslist.org/chat</a>'
+  end
+
+  test "text version replaces bare garryslist.org/chat with magic link" do
+    magic = { chat: "http://localhost:3179/auth/magic_link/TOKEN?redirect_to=%2Fchat" }
+    result = body_to_text("Try garryslist.org/chat", magic_link_urls: magic)
+    assert_includes result, "magic_link/TOKEN?redirect_to=%2Fchat"
+    refute_includes result, "garryslist.org/chat"
+  end
+
+  # --- full welcome email pipeline (realistic LLM output) ---
+
+  test "realistic welcome email body renders all links correctly" do
+    magic = {
+      apply: "http://localhost/auth/magic_link/T?redirect_to=%2Fapply",
+      account: "http://localhost/auth/magic_link/T?redirect_to=%2Faccount",
+      chat: "http://localhost/auth/magic_link/T?redirect_to=%2Fchat"
+    }
+
+    # This is what the LLM actually outputs — bare domain URLs, no https://
+    body = <<~EMAIL
+      Hey Jane,
+
+      Your essay about ADU nightmares really hit home.
+
+      You've got access to an AI chatbot at garryslist.org/chat that knows Bay Area politics.
+
+      Check this out: **CAHSR Just Got Another $3.1B**
+      garryslist.org/posts/cahsr-funding
+
+      -Garry
+      Founder, garryslist.org
+
+      PS here's the link to change how often I email you: garryslist.org/account
+    EMAIL
+
+    html = body_to_html(body, magic_link_urls: magic)
+
+    # Chat link should be a magic link
+    assert_includes html, 'garryslist.org/chat</a>', "chat should be a clickable link"
+    assert_includes html, "magic_link/T?redirect_to=%2Fchat", "chat should use magic link URL"
+
+    # Account link should be a magic link
+    assert_includes html, 'garryslist.org/account</a>', "account should be a clickable link"
+    assert_includes html, "magic_link/T?redirect_to=%2Faccount", "account should use magic link URL"
+
+    # Article link should be a regular clickable link
+    assert_includes html, 'garryslist.org/posts/cahsr-funding</a>', "article URL should be clickable"
+
+    # Bold should render
+    assert_includes html, "<b>CAHSR Just Got Another $3.1B</b>"
+
+    # No bare unlinked garryslist.org URLs should remain
+    # (strip out all <a> tags, then check no garryslist.org URLs are left)
+    stripped = html.gsub(/<a [^>]*>.*?<\/a>/m, "")
+    refute_match %r{garryslist\.org/\w+}, stripped, "all garryslist.org URLs should be linked"
+  end
 end

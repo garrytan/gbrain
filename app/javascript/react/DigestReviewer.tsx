@@ -127,6 +127,9 @@ function digestBodyToPreviewHtml(body: string, media: EmbeddableMedia[]): string
   // 0. Strip em dashes
   html = html.replace(/\s*—\s*/g, ', ');
 
+  // 0b. Normalize bare garryslist.org URLs (without https://)
+  html = html.replace(/(?<!\/)(?<!\w)garryslist\.org(\/\S*)?/g, (match) => `https://${match}`);
+
   // 1. Sanitize — strip HTML tags (except we'll add our own)
   html = escapeHtml(html);
 
@@ -149,6 +152,8 @@ function digestBodyToPreviewHtml(body: string, media: EmbeddableMedia[]): string
     '<a href="https://garryslist.org/apply" style="color: #1a73e8;">garryslist.org/apply</a>');
   html = html.replace(/https?:\/\/garryslist\.org\/account\b/g,
     '<a href="https://garryslist.org/account" style="color: #1a73e8;">garryslist.org/account</a>');
+  html = html.replace(/https?:\/\/garryslist\.org\/chat\b/g,
+    '<a href="https://garryslist.org/chat" style="color: #1a73e8;">garryslist.org/chat</a>');
 
   // 5. Convert bare URLs → clickable <a> tags
   html = html.replace(/^(https?:\/\/\S+)$/gm, (url) => {
