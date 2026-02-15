@@ -585,6 +585,14 @@ PROD_DB=1 bin/rails console   # Interactive (careful!)
 
 ### UX Preferences
 - **Stay in context** - After actions (delete, approve, reject), redirect back to where user was. Use `redirect_back fallback_location:` or pass page/context params.
+- **Loading states for ALL server actions** - Every button/link that triggers a server roundtrip MUST:
+  1. Show a loading spinner or disabled state immediately on click
+  2. Disable the button to prevent double-submission
+  3. Show success/failure feedback when the response arrives (toast, status change, etc.)
+  4. For async/background jobs: poll or use Turbo Streams to show progress and final outcome
+  - This applies to: form submissions, approve/reject buttons, regenerate actions, send actions, delete actions — anything that hits the server
+  - Use optimistic UI where appropriate (update UI immediately, revert on failure)
+  - Never leave the user wondering "did it work?" — always confirm the outcome
 
 ### Rate Limits & External APIs
 - **Don't just accept constraints** - Upgrade tiers if math makes sense ($5k for 50 hours saved)
