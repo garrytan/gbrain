@@ -3,6 +3,9 @@
     <h1 class="text-xl font-semibold">Membership Applications</h1>
     <div class="flex gap-1 flex-wrap">
       <%= link_to "Applied", admin_memberships_path, class: "btn #{params[:status].blank? ? 'btn-tab-active' : 'btn-tab'}" %>
+      <% if params[:status].blank? %>
+        <%= link_to "Review Mode", review_admin_memberships_path, class: "btn btn-tab", style: "background: #059669; color: white;" %>
+      <% end %>
       <%= link_to "Draft", admin_memberships_path(status: "draft"), class: "btn #{params[:status] == 'draft' ? 'btn-tab-active' : 'btn-tab'}" %>
       <%= link_to "Approved", admin_memberships_path(status: "approved"), class: "btn #{params[:status] == 'approved' ? 'btn-tab-active' : 'btn-tab'}" %>
       <%= link_to "Active", admin_memberships_path(status: "active"), class: "btn #{params[:status] == 'active' ? 'btn-tab-active' : 'btn-tab'}" %>
