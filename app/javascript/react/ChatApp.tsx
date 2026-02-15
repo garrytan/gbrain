@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { createRoot } from 'react-dom/client';
 import { marked } from 'marked';
+import DOMPurify from 'dompurify';
 
 // ─── Types ──────────────────────────────────────────────────────
 
@@ -320,7 +321,8 @@ function Sidebar({
 
 function renderMarkdown(text: string): string {
   if (!text) return '';
-  return marked.parse(text, { async: false }) as string;
+  const html = marked.parse(text, { async: false }) as string;
+  return DOMPurify.sanitize(html);
 }
 
 // ─── Main ChatApp ───────────────────────────────────────────────

@@ -489,6 +489,27 @@ describe('ChatApp', () => {
     });
   });
 
+  describe('XSS sanitization', () => {
+    it('strips script tags from markdown content', async () => {
+      const xssMessage = {
+        id: 11,
+        role: 'assistant' as const,
+        content: 'Hello <script>alert("xss")</script> world',
+        created_at: '2026-01-01T00:00:01Z',
+        // No html property — forces client-side markdown rendering
+      };
+
+      const { ChatApp } = await import('../ChatApp');
+      const { container } = render(
+        <ChatApp {...defaultProps} messages={[xssMessage]} />
+      );
+
+      // Content should be rendered but script tag must be stripped
+      expect(screen.getByText(/Hello/)).toBeInTheDocument();
+      expect(container.querySelector('script')).toBeNull();
+    });
+  });
+
   describe('Delete conversation', () => {
     it('calls delete API and switches to next conversation', async () => {
       vi.mocked(fetch)
