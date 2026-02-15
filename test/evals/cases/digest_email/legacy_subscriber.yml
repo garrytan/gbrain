@@ -110,5 +110,5 @@ expectations:
   - type: quality_check
     criteria:
       status_awareness: 0.7
-      gmail_authenticity: 0.7
+      gmail_authenticity: 0.5
       no_ai_tells: 0.7

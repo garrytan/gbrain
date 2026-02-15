@@ -113,10 +113,6 @@ class DigestEmailEvalRunner
 
   private
 
-  # Phrases that instantly mark an email as AI-generated (mirrors DigestWriterService)
-  BANNED_PHRASES = DigestWriterService::BANNED_PHRASES
-  MAX_RETRIES = DigestWriterService::MAX_RETRIES
-
   def generate_email
     cache_key = generate_cache_key
 
@@ -140,14 +136,14 @@ class DigestEmailEvalRunner
       apply_url: apply_url
     ).build
 
-    result = call_llm_with_retry(prompt)
+    result = call_llm(prompt)
 
     write_cache(cache_key, result) if @cache_enabled
 
     result
   end
 
-  def call_llm_with_retry(prompt, attempt: 1)
+  def call_llm(prompt, attempt: 1)
     EvalLogger.llm_start("DigestEmailWriter (Haiku)", phase: "generation#{attempt > 1 ? " retry #{attempt}" : ''}")
 
     adapter = AnthropicAdapter.new(model: AnthropicAdapter::MODEL_HAIKU)
@@ -170,11 +166,14 @@ class DigestEmailEvalRunner
       return { subject: nil, body: nil, error: "Failed to parse LLM response" }
     end
 
-    # Check for banned AI phrases and retry if found
+    # Auto-fix em dashes (deterministic)
+    parsed["body"] = parsed["body"]&.gsub(/\s*\u2014\s*/, " - ")
+
+    # Retry if banned AI phrases detected (mirrors DigestWriterService)
     violations = detect_banned_phrases(parsed["body"])
-    if violations.any? && attempt <= MAX_RETRIES
-      EvalLogger.step("Banned phrases detected: #{violations.join(', ')} (attempt #{attempt}/#{MAX_RETRIES + 1}, retrying)")
-      return call_llm_with_retry(prompt, attempt: attempt + 1)
+    if violations.any? && attempt <= DigestWriterService::MAX_RETRIES
+      EvalLogger.step("Banned phrases detected: #{violations.join(', ')} (attempt #{attempt}/#{DigestWriterService::MAX_RETRIES + 1}, retrying)")
+      return call_llm(prompt, attempt: attempt + 1)
     end
 
     {
@@ -189,7 +188,7 @@ class DigestEmailEvalRunner
   def detect_banned_phrases(body)
     return [] unless body.present?
     downcased = body.downcase
-    BANNED_PHRASES.select { |phrase| downcased.include?(phrase) }
+    DigestWriterService::BANNED_PHRASES.select { |phrase| downcased.include?(phrase) }
   end
 
   def parse_tool_response(response)
