@@ -737,6 +737,39 @@ bin/rails rag:sync
 bin/rails runner "ContentIngestionService.new(ContentSource.find(ID)).ingest"
 ```
 
+### RAG Diagnostic Logging (RAG_DEBUG)
+
+When `rag:sync` reports sources as "already queued" but no jobs exist, or sources stay unchunked:
+
+```bash
+# Run rag:sync with full diagnostic logging
+RAG_DEBUG=1 bin/rails rag:sync
+```
+
+**What RAG_DEBUG logs at each level:**
+
+| Component | What it logs |
+|-----------|-------------|
+| `rag:sync` (Step 3) | SolidQueue BulkJob counts by state (ready/claimed/blocked/finished), sample details for first 5 "already queued" sources |
+| `ChunkContentJob` | Source state on entry (worthy, raw_content, chunks, content_hash), which code path taken |
+| `ContentIngestionService` | Every decision point: blank content, not worthy, unchanged hash, chunk/embed counts, success/failure |
+
+**Diagnosing "already queued" mystery:**
+```bash
+# Check if BulkJobs exist at all
+bin/rails runner "puts SolidQueue::Job.where(class_name: 'BulkJob').where('arguments LIKE ?', '%ChunkContentJob%').count"
+
+# Check for finished-but-not-purged jobs
+bin/rails runner "puts SolidQueue::Job.where(class_name: 'BulkJob').where.not(finished_at: nil).count"
+
+# Check sources with nil content_hash (never successfully processed)
+bin/rails runner "puts ContentSource.where(garrylist_worthy: true).where.not(raw_content: [nil, '']).where(content_hash: nil).count"
+```
+
+**Error propagation:** `ContentIngestionService#ingest` re-raises errors (doesn't swallow them). This means `ChunkContentJob` will be retried by SolidQueue on failure instead of silently succeeding with no chunks.
+
+**EmbeddingService warnings:** Always-on logging when `embed_batch` returns nil or empty results — these indicate data loss (chunks created without searchable embeddings).
+
 ### Bundles Not Building Correctly
 
 **Check relationships:**

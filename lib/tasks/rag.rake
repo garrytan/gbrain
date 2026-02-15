@@ -101,8 +101,20 @@ namespace :rag do
       total = sources_needing.count
       log.call "  #{total} worthy sources need chunking"
 
+      # RAG_DEBUG: Show SolidQueue state for BulkJob/ChunkContentJob
+      if ENV["RAG_DEBUG"]
+        bulk_jobs = SolidQueue::Job.where(class_name: "BulkJob").where("arguments LIKE ?", "%ChunkContentJob%")
+        ready_count = bulk_jobs.joins(:ready_execution).count
+        claimed_count = bulk_jobs.joins(:claimed_execution).count
+        blocked_count = bulk_jobs.joins(:blocked_execution).count
+        finished_count = bulk_jobs.where.not(finished_at: nil).count
+        total_bulk = bulk_jobs.count
+        log.call "  [RAG_DEBUG] BulkJob(ChunkContentJob) in SolidQueue: total=#{total_bulk} ready=#{ready_count} claimed=#{claimed_count} blocked=#{blocked_count} finished=#{finished_count}"
+      end
+
       queued = 0
       skipped = 0
+      debug_skipped_samples = []
       queue_start = Time.current
       sources_needing.find_each.with_index do |source, i|
         break if should_stop?
@@ -118,6 +130,29 @@ namespace :rag do
 
         if already_queued
           skipped += 1
+
+          # RAG_DEBUG: Log details for first 5 skipped sources
+          if ENV["RAG_DEBUG"] && debug_skipped_samples.size < 5
+            matching_job = SolidQueue::Job
+              .left_joins(:ready_execution, :claimed_execution, :blocked_execution)
+              .where(class_name: "BulkJob")
+              .where("arguments LIKE ?", "%ChunkContentJob%,#{source.id}]%")
+              .where("solid_queue_ready_executions.id IS NOT NULL OR solid_queue_claimed_executions.id IS NOT NULL OR solid_queue_blocked_executions.id IS NOT NULL")
+              .first
+            if matching_job
+              state = if matching_job.ready_execution.present?
+                "ready"
+              elsif matching_job.claimed_execution.present?
+                "claimed"
+              elsif matching_job.blocked_execution.present?
+                "blocked"
+              else
+                "unknown"
+              end
+              debug_skipped_samples << { source_id: source.id, job_id: matching_job.id, state: state, created_at: matching_job.created_at }
+            end
+          end
+
           next
         end
 
@@ -134,6 +169,14 @@ namespace :rag do
         end
 
         BulkJob.perform_later("ChunkContentJob", "ContentSource", source.id)
+      end
+
+      # RAG_DEBUG: Log skipped sample details and summary
+      if ENV["RAG_DEBUG"] && debug_skipped_samples.any?
+        log.call "  [RAG_DEBUG] Sample 'already queued' sources:"
+        debug_skipped_samples.each do |sample|
+          log.call "    ContentSource:#{sample[:source_id]} → Job##{sample[:job_id]} state=#{sample[:state]} created=#{sample[:created_at]}"
+        end
       end
 
       duration = (Time.current - step_start).round(1)

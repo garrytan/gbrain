@@ -19,32 +19,48 @@ class ContentIngestionService
     # 1. Fetch content if not present
     fetch_content if @source.raw_content.blank?
 
-    return false if @source.raw_content.blank?
+    if @source.raw_content.blank?
+      rag_debug "raw_content blank after fetch attempt, skipping"
+      return false
+    end
 
     # 2. Worthiness guard — only chunk content that's politically relevant
     if @source.respond_to?(:garrylist_worthy?) && !@source.garrylist_worthy?
+      rag_debug "not worthy (garrylist_worthy=#{@source.garrylist_worthy?}), skipping"
       return false
     end
 
     # 3. Content-hash change detection — skip if unchanged
     new_hash = Digest::SHA256.hexdigest(@source.raw_content)
     if @source.content_hash == new_hash && @source.content_chunks.any?
+      rag_debug "unchanged (hash=#{new_hash[0..7]}..., chunks=#{@source.content_chunks.count}), skipping"
       return true
     end
+
+    rag_debug "content changed or no chunks (old_hash=#{@source.content_hash&.slice(0, 8)}, new_hash=#{new_hash[0..7]}, chunks=#{@source.content_chunks.count})"
 
     # 4. Archive screenshot
     archive_screenshot
 
     # 5. Clear existing chunks (only after confirming content changed)
+    old_count = @source.content_chunks.count
     @source.content_chunks.destroy_all
+    rag_debug "destroyed #{old_count} old chunks" if old_count > 0
 
     # 6. Chunk and embed
     chunks = ContentChunk.chunk_text(@source.raw_content)
+    rag_debug "chunked into #{chunks.size} pieces (raw_content=#{@source.raw_content.length} chars)"
 
     # 7. Batch embed for efficiency
     embeddings = EmbeddingService.embed_batch(chunks)
+    rag_debug "embed_batch returned #{embeddings.size} embeddings"
+
+    if embeddings.empty? && chunks.any?
+      Rails.logger.error("[ContentIngestionService] #{source_tag} embed_batch returned EMPTY for #{chunks.size} chunks — source will have no searchable content")
+    end
 
     # 8. Create chunks with embeddings
+    created = 0
     chunks.each_with_index do |text, position|
       @source.content_chunks.create!(
         chunk_text: text,
@@ -53,13 +69,16 @@ class ContentIngestionService
         token_count: estimate_tokens(text),
         embedded_at: Time.current
       )
+      created += 1
     end
 
     @source.update!(content_hash: new_hash, last_embedded_at: Time.current)
+    rag_debug "success: #{created} chunks created, content_hash=#{new_hash[0..7]}..."
     true
   rescue => e
-    Rails.logger.error("ContentIngestionService error for #{@source.source_url}: #{e.message}")
-    false
+    Rails.logger.error("[ContentIngestionService] #{source_tag}: #{e.class}: #{e.message}")
+    Rails.logger.error(e.backtrace.first(5).join("\n")) if e.backtrace
+    raise # Let caller (ChunkContentJob) handle retry
   end
 
   # Class method to ingest multiple sources
@@ -71,6 +90,9 @@ class ContentIngestionService
       else
         results[:failed] += 1
       end
+    rescue => e
+      Rails.logger.error("[ContentIngestionService] ingest_all failed for #{source.class}##{source.id}: #{e.class}: #{e.message}")
+      results[:failed] += 1
     end
     results
   end
@@ -150,5 +172,14 @@ class ContentIngestionService
 
   def estimate_tokens(text)
     (text.length / 4.0).ceil
+  end
+
+  def source_tag
+    "#{@source.class.name}##{@source.id}"
+  end
+
+  def rag_debug(msg)
+    return unless ENV["RAG_DEBUG"]
+    Rails.logger.info("[ContentIngestionService] #{source_tag} #{msg}")
   end
 end
