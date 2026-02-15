@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.23.0.3] - 2026-02-14
+
+### Changed
+- **Rename `verified?` to `member?`** - `User#verified?` was misleading (sounds like email verification). Renamed to `member?` across models, controllers, views, services, and tests. `member?` returns true for both `approved` and `active` membership statuses
+- **Approved members get full access** - `member?` now accepts `approved` status (not just `active`), so approved members can access chat and comments before Stripe payment is wired up
+
 ## [0.23.0.2] - 2026-02-14
 
 ### Added
