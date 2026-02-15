@@ -390,6 +390,244 @@ describe('MembershipReviewer', () => {
     });
   });
 
+  it('keyboard approve after navigation sends correct membership ID and no stale body', async () => {
+    // Regression test for cross-person contamination bug:
+    // Navigating from person A to person B, then pressing 'a' should send
+    // the approve request to person B's endpoint, NOT with person A's body.
+    const twoWithEmails: MembershipData[] = [
+      {
+        ...mockMemberships[0], // Jane (id: 1)
+      },
+      {
+        id: 2,
+        user: {
+          id: 11,
+          name: 'Tom Park',
+          email: 'tom@example.com',
+          location: 'Berkeley, CA',
+          why_join: 'Looks interesting.',
+          civic_issues: null,
+          most_broken: null,
+          influential_leader: null,
+          grew_up: null,
+          civic_anger_story: null,
+        },
+        applied_at: '2026-02-02T12:00:00Z',
+        lifetime: false,
+        screening: null,
+        social_connections: [],
+        welcome_email: {
+          id: 200,
+          status: 'generated',
+          subject: "Welcome to Garry's List, Tom",
+          body: 'Tom, great to have you aboard.\n\n-Garry',
+          generated_subject: "Welcome to Garry's List, Tom",
+          generated_body: 'Tom, great to have you aboard.\n\n-Garry',
+          final_subject: null,
+          final_body: null,
+          edited: false,
+          diff: null,
+        },
+      },
+    ];
+
+    const twoFetch = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/review.json')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(twoWithEmails) });
+      }
+      if (url.includes('/approve')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'approved' }) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('fetch', twoFetch);
+
+    render(<MembershipReviewer {...defaultProps} />);
+
+    // Wait for Jane to load
+    await waitFor(() => {
+      expect(screen.getByText('Jane Chen')).toBeInTheDocument();
+      expect(screen.getByDisplayValue(/ADU nightmares/)).toBeInTheDocument();
+    });
+
+    // Navigate to Tom using arrow button
+    const nextBtn = screen.getAllByText('→').find(el => el.tagName === 'BUTTON')!;
+    fireEvent.click(nextBtn);
+
+    await waitFor(() => {
+      expect(screen.getByText('Tom Park')).toBeInTheDocument();
+      expect(screen.getByDisplayValue(/great to have you aboard/)).toBeInTheDocument();
+    });
+
+    // Press 'a' keyboard shortcut to approve Tom
+    fireEvent.keyDown(window, { key: 'a' });
+
+    await waitFor(() => {
+      const approveCalls = twoFetch.mock.calls.filter((c: any[]) =>
+        c[0]?.includes('/approve')
+      );
+      expect(approveCalls.length).toBe(1);
+
+      // Must hit Tom's endpoint (membership id 2), NOT Jane's (id 1)
+      expect(approveCalls[0][0]).toContain('/2/approve');
+
+      // Must NOT send Jane's body as final_body for Tom
+      const body = JSON.parse(approveCalls[0][1]?.body || '{}');
+      expect(body.send_welcome).toBe(true);
+      // Since Tom's body wasn't edited, final_body should be absent
+      expect(body.final_body).toBeUndefined();
+      // And definitely should NOT contain Jane's content
+      if (body.final_body) {
+        expect(body.final_body).not.toContain('ADU nightmares');
+      }
+    });
+  });
+
+  // ─── Email-ready gating tests ─────────────────────────────────
+
+  it('button shows "Waiting for email..." and is disabled when email is generating', async () => {
+    const generating: MembershipData[] = [{
+      ...mockMemberships[0],
+      welcome_email: { id: 101, status: 'generating', subject: null, body: null, generated_subject: null, generated_body: null, final_subject: null, final_body: null, edited: false, diff: null },
+    }];
+    const genFetch = vi.fn().mockImplementation(() =>
+      Promise.resolve({ ok: true, json: () => Promise.resolve(generating) })
+    );
+    vi.stubGlobal('fetch', genFetch);
+
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      const btn = screen.getByText(/Waiting for email/);
+      expect(btn).toBeInTheDocument();
+      expect(btn).toBeDisabled();
+    });
+  });
+
+  it('keyboard "a" does not fire approve when email is generating', async () => {
+    const generating: MembershipData[] = [{
+      ...mockMemberships[0],
+      welcome_email: { id: 101, status: 'generating', subject: null, body: null, generated_subject: null, generated_body: null, final_subject: null, final_body: null, edited: false, diff: null },
+    }];
+    const genFetch = vi.fn().mockImplementation(() =>
+      Promise.resolve({ ok: true, json: () => Promise.resolve(generating) })
+    );
+    vi.stubGlobal('fetch', genFetch);
+
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByText(/Waiting for email/)).toBeInTheDocument();
+    });
+
+    fireEvent.keyDown(window, { key: 'a' });
+
+    // Wait a tick to ensure no async approve fires
+    await new Promise(r => setTimeout(r, 50));
+
+    const approveCalls = genFetch.mock.calls.filter((c: any[]) =>
+      c[0]?.includes('/approve')
+    );
+    expect(approveCalls.length).toBe(0);
+  });
+
+  it('after approve, next person with generating email keeps button disabled', async () => {
+    // Person A: email ready. Person B: email generating.
+    const mixed: MembershipData[] = [
+      {
+        ...mockMemberships[0], // Jane, id:1, email ready
+      },
+      {
+        id: 2,
+        user: { id: 11, name: 'Tom Park', email: 'tom@example.com', location: 'Berkeley, CA', why_join: 'Looks interesting.', civic_issues: null, most_broken: null, influential_leader: null, grew_up: null, civic_anger_story: null },
+        applied_at: '2026-02-02T12:00:00Z',
+        lifetime: false,
+        screening: null,
+        social_connections: [],
+        welcome_email: { id: 201, status: 'generating', subject: null, body: null, generated_subject: null, generated_body: null, final_subject: null, final_body: null, edited: false, diff: null },
+      },
+    ];
+    const mixedFetch = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/review.json')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(mixed) });
+      }
+      if (url.includes('/approve')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'approved' }) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('fetch', mixedFetch);
+
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByText('Jane Chen')).toBeInTheDocument();
+      expect(screen.getByText(/\[a\] Approve & Send/)).toBeInTheDocument();
+    });
+
+    // Approve Jane (her email is ready)
+    fireEvent.click(screen.getByText(/\[a\] Approve & Send/));
+
+    // Tom becomes current — his email is still generating
+    await waitFor(() => {
+      expect(screen.getByText('Tom Park')).toBeInTheDocument();
+      const btn = screen.getByText(/Waiting for email/);
+      expect(btn).toBeDisabled();
+    });
+
+    // Keyboard 'a' should also be blocked for Tom
+    fireEvent.keyDown(window, { key: 'a' });
+    await new Promise(r => setTimeout(r, 50));
+    const approveCallsForTom = mixedFetch.mock.calls.filter((c: any[]) =>
+      c[0]?.includes('/2/approve')
+    );
+    expect(approveCallsForTom.length).toBe(0);
+  });
+
+  it('button re-enables when email generation completes via polling', async () => {
+    // Start with generating email; polling every 3s will pick up the change.
+    const generating: MembershipData[] = [{
+      ...mockMemberships[0],
+      welcome_email: { id: 101, status: 'generating', subject: null, body: null, generated_subject: null, generated_body: null, final_subject: null, final_body: null, edited: false, diff: null },
+    }];
+    const completedData: MembershipData[] = [{
+      ...mockMemberships[0],
+      welcome_email: {
+        id: 101, status: 'generated',
+        subject: "Welcome to Garry's List, Jane",
+        body: 'Hi Jane, welcome!\n\n-Garry',
+        generated_subject: "Welcome to Garry's List, Jane",
+        generated_body: 'Hi Jane, welcome!\n\n-Garry',
+        final_subject: null, final_body: null, edited: false, diff: null,
+      },
+    }];
+
+    let callCount = 0;
+    const pollingFetch = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/review.json')) {
+        callCount++;
+        // First call returns generating, subsequent calls return generated
+        const data = callCount <= 1 ? generating : completedData;
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(data) });
+      }
+      if (url.includes('/approve')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'approved' }) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('fetch', pollingFetch);
+
+    render(<MembershipReviewer {...defaultProps} />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Waiting for email/)).toBeInTheDocument();
+    });
+
+    // Wait for the 3-second polling interval to fire and update state
+    await waitFor(() => {
+      expect(screen.getByText(/\[a\] Approve & Send/)).toBeInTheDocument();
+      const btn = screen.getByText(/\[a\] Approve & Send/);
+      expect(btn).not.toBeDisabled();
+    }, { timeout: 8000 });
+  }, 10000);
+
   it('approve omits final_body when not edited', async () => {
     render(<MembershipReviewer {...defaultProps} />);
     await waitFor(() => {

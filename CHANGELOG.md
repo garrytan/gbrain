@@ -4,6 +4,19 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.23.1.1] - 2026-02-15
+
+### Added
+- **Personalized article selection** - Welcome emails now include 1-2 articles matched to each applicant's interests. Article pool expanded from 3 to 12 with 14-day window. Essay keywords mapped to channels with relevance annotations for the LLM
+- **Admin review flow** - Replaced approve/reject buttons on listings with "Review" link. Show page gets "Review to Approve" link to review mode. Grant Lifetime restricted to approved/active members
+- **Test applicant generator** - `test_applicants:generate` creates 10 diverse applicants with complete applications, screenings, and welcome emails queued. `test_applicants:cleanup` removes them
+- **Welcome email eval suite** - 12 eval cases (up from 4) covering public safety, education, tech, multi-issue, subscriber, late approval, and out-of-area scenarios with article_relevance evaluation
+
+### Fixed
+- **Welcome email race condition** - Disable approve button and keyboard shortcut until next applicant's email is fully generated. Prevents sending stale/empty content on rapid key presses
+- **Cross-person email contamination** - Server-side welcome_email_id ownership check and name verification. Client-side emailReadyRef prevents stale closure in keyboard handler
+- **Keyboard shortcut collision** - Added modifier key guard so Cmd+R (reload) no longer triggers regenerate. Removed regenerate keyboard shortcut entirely
+
 ## [0.23.1.0] - 2026-02-15
 
 ### Added

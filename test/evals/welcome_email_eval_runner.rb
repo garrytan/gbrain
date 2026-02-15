@@ -126,6 +126,8 @@ class WelcomeEmailEvalRunner
 
     applicant = @test_case["applicant"] || {}
     essays = applicant["essays"] || {}
+    has_membership = @test_case.fetch("has_membership", true)
+    membership_status = applicant["membership_status"] || "applied"
 
     # Build ephemeral objects
     user = User.new(
@@ -135,35 +137,49 @@ class WelcomeEmailEvalRunner
     )
     user.define_singleton_method(:first_name) { name.to_s.split.first }
 
-    membership = Membership.new(
-      user: user,
-      status: "applied",
-      why_join: essays["why_join"],
-      civic_issues: essays["civic_issues"],
-      grew_up: essays["grew_up"],
-      civic_anger_story: essays["civic_anger_story"],
-      most_broken: essays["most_broken"],
-      influential_leader: essays["influential_leader"]
-    )
-    membership.define_singleton_method(:location) { "#{applicant['city']}, #{applicant['state']}" }
+    membership = nil
+    screening = nil
 
-    screening = ApplicantScreening.new(
-      user: user,
-      affinity_score: applicant["affinity_score"] || 50,
-      affinity_reasoning: applicant["affinity_reasoning"] || "Strong alignment",
-      admin_summary: applicant["admin_summary"]
-    )
+    if has_membership
+      membership = Membership.new(
+        user: user,
+        status: membership_status,
+        why_join: essays["why_join"],
+        civic_issues: essays["civic_issues"],
+        grew_up: essays["grew_up"],
+        civic_anger_story: essays["civic_anger_story"],
+        most_broken: essays["most_broken"],
+        influential_leader: essays["influential_leader"]
+      )
+      membership.define_singleton_method(:location) { "#{applicant['city']}, #{applicant['state']}" }
+
+      # Support applied_at for delay testing
+      if applicant["applied_days_ago"]
+        applied_at = applicant["applied_days_ago"].days.ago
+        membership.define_singleton_method(:applied_at) { applied_at }
+      end
+
+      screening = ApplicantScreening.new(
+        user: user,
+        affinity_score: applicant["affinity_score"] || 50,
+        affinity_reasoning: applicant["affinity_reasoning"] || "Strong alignment",
+        admin_summary: applicant["admin_summary"]
+      )
+    end
 
     # Wire up associations
     user.define_singleton_method(:membership) { membership }
     user.define_singleton_method(:applicant_screening) { screening }
     user.define_singleton_method(:welcome_emails) { UserEmail.none }
 
-    # Build prompt directly (skip RAG for evals - deterministic)
+    # Articles from YAML (structured hashes, deterministic)
+    articles = (@test_case["articles"] || []).map { |a| a.transform_keys(&:to_sym) }
+
+    # Build prompt directly
     prompt = WelcomePromptBuilder.new(
       user: user,
       screening: screening,
-      articles: []  # No RAG in evals for determinism
+      articles: articles
     ).build
 
     EvalLogger.llm_start("WelcomeEmailGenerator", phase: "generation")
@@ -210,6 +226,8 @@ class WelcomeEmailEvalRunner
     input = {
       name: @test_case["name"],
       applicant: @test_case["applicant"],
+      articles: @test_case["articles"],
+      has_membership: @test_case.fetch("has_membership", true),
       prompt_sha: prompt_sha
     }
     Digest::SHA256.hexdigest(input.to_json)[0..15]
