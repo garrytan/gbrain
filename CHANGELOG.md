@@ -4,6 +4,18 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.22.0.1] - 2026-02-15
+
+### Fixed
+- **API key timing attack** - Replaced `==` with `ActiveSupport::SecurityUtils.secure_compare` for API key auth. Moved to `Api::BaseController` inheriting from `ActionController::API` (no CSRF/session by default)
+- **NewsExplorerTool search performance** - Replaced ILIKE queries with PostgreSQL full-text search (tsvector + GIN index) on content_sources, mirroring existing posts pattern
+
+### Added
+- **DigestWriterService test coverage** - Tests for banned phrase retry loop, build_apply_url seam between user record and context hash
+
+### Removed
+- **Dead `:email` context in AntiAiWritingConcern** - Nothing called `dont_sound_like_ai_guide(context: :email)`
+
 ## [0.22.0.0] - 2026-02-14
 
 ### Added
