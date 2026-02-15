@@ -1,6 +1,8 @@
 # Formats markdown with numbered citations
 # Handles [1], [2] style citations and renumbers them sequentially
 class CitationFormatter
+  include ApplicationHelper
+
   attr_reader :used_citation_numbers, :citation_display_map, :display_to_original
 
   def initialize
@@ -20,7 +22,7 @@ class CitationFormatter
     # "fact[1]." → "fact.[1]" and "fact[1][2]:" → "fact:[1][2]"
     processed_text = text.gsub(/((?:\[\d+\])+)([.:;?!])/, '\2\1')
 
-    html = render_markdown(processed_text)
+    html = markdown(processed_text)
 
     # Convert [n] to superscript links pointing to footnotes
     # Only convert if we have sources and the number is valid
@@ -53,29 +55,6 @@ class CitationFormatter
   end
 
   private
-
-  def render_markdown(text)
-    return "" if text.blank?
-
-    renderer = Redcarpet::Render::HTML.new(
-      hard_wrap: true,
-      link_attributes: { target: "_blank", rel: "noopener" }
-    )
-
-    markdown = Redcarpet::Markdown.new(renderer,
-      autolink: true,
-      tables: true,
-      fenced_code_blocks: true,
-      strikethrough: true,
-      superscript: true,
-      no_intra_emphasis: true,
-      lax_spacing: true
-    )
-
-    html = markdown.render(text)
-    # Apply SmartyPants for curly quotes
-    Redcarpet::Render::SmartyPants.render(html)
-  end
 
   def process_citations(html, sources)
     # First pass: find all used citations in order of appearance
