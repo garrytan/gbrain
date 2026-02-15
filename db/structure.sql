@@ -1028,6 +1028,147 @@ ALTER SEQUENCE public.cron_logs_id_seq OWNED BY public.cron_logs.id;
 
 
 --
+-- Name: digest_emails; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.digest_emails (
+    id bigint NOT NULL,
+    digest_run_id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    status character varying DEFAULT 'pending'::character varying NOT NULL,
+    generated_subject character varying,
+    generated_body text,
+    final_subject character varying,
+    final_body text,
+    diff text,
+    user_context jsonb DEFAULT '{}'::jsonb,
+    post_data jsonb DEFAULT '{}'::jsonb,
+    membership_status character varying,
+    llm_prompt text,
+    llm_response text,
+    llm_model character varying,
+    input_tokens integer,
+    output_tokens integer,
+    llm_duration_ms integer,
+    error_message character varying,
+    generated_at timestamp(6) without time zone,
+    approved_at timestamp(6) without time zone,
+    sent_at timestamp(6) without time zone,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    personal_references jsonb DEFAULT '{}'::jsonb
+);
+
+
+--
+-- Name: digest_emails_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.digest_emails_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: digest_emails_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.digest_emails_id_seq OWNED BY public.digest_emails.id;
+
+
+--
+-- Name: digest_replies; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.digest_replies (
+    id bigint NOT NULL,
+    digest_email_id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    raw_body text NOT NULL,
+    extracted_body text,
+    from_email character varying,
+    subject character varying,
+    message_id character varying,
+    in_reply_to character varying,
+    extracted_memories jsonb DEFAULT '[]'::jsonb,
+    processing_status character varying DEFAULT 'pending'::character varying,
+    received_at timestamp(6) without time zone,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    admin_read_at timestamp(6) without time zone
+);
+
+
+--
+-- Name: digest_replies_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.digest_replies_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: digest_replies_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.digest_replies_id_seq OWNED BY public.digest_replies.id;
+
+
+--
+-- Name: digest_runs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.digest_runs (
+    id bigint NOT NULL,
+    frequency character varying NOT NULL,
+    status character varying DEFAULT 'pending'::character varying NOT NULL,
+    audience character varying DEFAULT 'active'::character varying,
+    special_instructions text,
+    total_count integer DEFAULT 0,
+    generated_count integer DEFAULT 0,
+    approved_count integer DEFAULT 0,
+    sent_count integer DEFAULT 0,
+    skipped_count integer DEFAULT 0,
+    triggered_by character varying,
+    post_catalog jsonb DEFAULT '[]'::jsonb,
+    generation_started_at timestamp(6) without time zone,
+    generation_completed_at timestamp(6) without time zone,
+    approved_at timestamp(6) without time zone,
+    sent_at timestamp(6) without time zone,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    period_start timestamp(6) without time zone,
+    period_end timestamp(6) without time zone
+);
+
+
+--
+-- Name: digest_runs_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.digest_runs_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: digest_runs_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.digest_runs_id_seq OWNED BY public.digest_runs.id;
+
+
+--
 -- Name: districts; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2311,7 +2452,9 @@ CREATE TABLE public.users (
     zip_code character varying,
     accepted_tos_at timestamp(6) without time zone,
     email_verified_at timestamp(6) without time zone,
-    signup_metadata jsonb DEFAULT '{}'::jsonb
+    signup_metadata jsonb DEFAULT '{}'::jsonb,
+    last_digest_sent_at timestamp(6) without time zone,
+    first_name_extracted character varying
 );
 
 
@@ -2583,6 +2726,27 @@ ALTER TABLE ONLY public.crawl_runs ALTER COLUMN id SET DEFAULT nextval('public.c
 --
 
 ALTER TABLE ONLY public.cron_logs ALTER COLUMN id SET DEFAULT nextval('public.cron_logs_id_seq'::regclass);
+
+
+--
+-- Name: digest_emails id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.digest_emails ALTER COLUMN id SET DEFAULT nextval('public.digest_emails_id_seq'::regclass);
+
+
+--
+-- Name: digest_replies id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.digest_replies ALTER COLUMN id SET DEFAULT nextval('public.digest_replies_id_seq'::regclass);
+
+
+--
+-- Name: digest_runs id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.digest_runs ALTER COLUMN id SET DEFAULT nextval('public.digest_runs_id_seq'::regclass);
 
 
 --
@@ -3012,6 +3176,30 @@ ALTER TABLE ONLY public.crawl_runs
 
 ALTER TABLE ONLY public.cron_logs
     ADD CONSTRAINT cron_logs_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: digest_emails digest_emails_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.digest_emails
+    ADD CONSTRAINT digest_emails_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: digest_replies digest_replies_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.digest_replies
+    ADD CONSTRAINT digest_replies_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: digest_runs digest_runs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.digest_runs
+    ADD CONSTRAINT digest_runs_pkey PRIMARY KEY (id);
 
 
 --
@@ -3888,6 +4076,48 @@ CREATE INDEX index_cron_logs_on_task_key ON public.cron_logs USING btree (task_k
 --
 
 CREATE INDEX index_cron_logs_on_task_key_and_started_at ON public.cron_logs USING btree (task_key, started_at);
+
+
+--
+-- Name: index_digest_emails_on_digest_run_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_digest_emails_on_digest_run_id ON public.digest_emails USING btree (digest_run_id);
+
+
+--
+-- Name: index_digest_emails_on_digest_run_id_and_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_digest_emails_on_digest_run_id_and_user_id ON public.digest_emails USING btree (digest_run_id, user_id);
+
+
+--
+-- Name: index_digest_emails_on_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_digest_emails_on_user_id ON public.digest_emails USING btree (user_id);
+
+
+--
+-- Name: index_digest_replies_on_digest_email_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_digest_replies_on_digest_email_id ON public.digest_replies USING btree (digest_email_id);
+
+
+--
+-- Name: index_digest_replies_on_message_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_digest_replies_on_message_id ON public.digest_replies USING btree (message_id);
+
+
+--
+-- Name: index_digest_replies_on_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_digest_replies_on_user_id ON public.digest_replies USING btree (user_id);
 
 
 --
@@ -5177,6 +5407,14 @@ ALTER TABLE ONLY public.jurisdictions
 
 
 --
+-- Name: digest_replies fk_rails_745fbfbada; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.digest_replies
+    ADD CONSTRAINT fk_rails_745fbfbada FOREIGN KEY (digest_email_id) REFERENCES public.digest_emails(id);
+
+
+--
 -- Name: sessions fk_rails_758836b4f0; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5305,6 +5543,14 @@ ALTER TABLE ONLY public.article_crawls
 
 
 --
+-- Name: digest_emails fk_rails_bbf5d68d3e; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.digest_emails
+    ADD CONSTRAINT fk_rails_bbf5d68d3e FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+
+--
 -- Name: content_bundle_items fk_rails_bd7eaae60a; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5318,6 +5564,14 @@ ALTER TABLE ONLY public.content_bundle_items
 
 ALTER TABLE ONLY public.content_bundles
     ADD CONSTRAINT fk_rails_be967f39b8 FOREIGN KEY (root_content_source_id) REFERENCES public.content_sources(id);
+
+
+--
+-- Name: digest_replies fk_rails_c28a26a62e; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.digest_replies
+    ADD CONSTRAINT fk_rails_c28a26a62e FOREIGN KEY (user_id) REFERENCES public.users(id);
 
 
 --
@@ -5417,6 +5671,14 @@ ALTER TABLE ONLY public.x_posts
 
 
 --
+-- Name: digest_emails fk_rails_e990cb2563; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.digest_emails
+    ADD CONSTRAINT fk_rails_e990cb2563 FOREIGN KEY (digest_run_id) REFERENCES public.digest_runs(id);
+
+
+--
 -- Name: user_channel_preferences fk_rails_ef26e8572f; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5503,8 +5765,11 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260214225321'),
+('20260214100000'),
 ('20260214091004'),
 ('20260213160039'),
+('20260213080000'),
 ('20260212100000'),
 ('20260212080000'),
 ('20260212065355'),
