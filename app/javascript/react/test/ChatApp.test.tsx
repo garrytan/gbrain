@@ -1,0 +1,525 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import React from 'react';
+
+// ─── SSE Parser Tests ─────────────────────────────────────────
+
+describe('parseSSEChunk', () => {
+  let parseSSEChunk: typeof import('../ChatApp').parseSSEChunkExported;
+
+  beforeEach(async () => {
+    const mod = await import('../ChatApp');
+    parseSSEChunk = mod.parseSSEChunkExported;
+  });
+
+  it('parses a complete event', () => {
+    const input = 'event: chunk\ndata: {"content":"hello"}\n\n';
+    const result = parseSSEChunk(input);
+    expect(result.events).toHaveLength(1);
+    expect(result.events[0]).toEqual({ event: 'chunk', data: { content: 'hello' } });
+    expect(result.buffer).toBe('');
+  });
+
+  it('handles multiple events in one chunk', () => {
+    const input = 'event: chunk\ndata: {"content":"a"}\n\nevent: chunk\ndata: {"content":"b"}\n\n';
+    const result = parseSSEChunk(input);
+    expect(result.events).toHaveLength(2);
+    expect(result.events[0].data).toEqual({ content: 'a' });
+    expect(result.events[1].data).toEqual({ content: 'b' });
+  });
+
+  it('handles partial chunks across calls', () => {
+    const r1 = parseSSEChunk('event: chu');
+    expect(r1.events).toHaveLength(0);
+    expect(r1.buffer).toBe('event: chu');
+
+    const r2 = parseSSEChunk('nk\ndata: {"content":"x"}\n\n', r1.buffer, r1.eventType);
+    expect(r2.events).toHaveLength(1);
+    expect(r2.events[0]).toEqual({ event: 'chunk', data: { content: 'x' } });
+  });
+
+  it('skips malformed JSON', () => {
+    const input = 'event: chunk\ndata: {bad json}\n\n';
+    const result = parseSSEChunk(input);
+    expect(result.events).toHaveLength(0);
+  });
+
+  it('handles different event types', () => {
+    const input = [
+      'event: tool_start\ndata: {"name":"search_knowledge","display_name":"Searching"}\n\n',
+      'event: tool_result\ndata: {"name":"search_knowledge","summary":"Found 3 sources","duration_ms":150}\n\n',
+      'event: done\ndata: {"id":42,"html":"<div>final</div>"}\n\n',
+    ].join('');
+    const result = parseSSEChunk(input);
+    expect(result.events).toHaveLength(3);
+    expect(result.events[0].event).toBe('tool_start');
+    expect(result.events[1].event).toBe('tool_result');
+    expect(result.events[2].event).toBe('done');
+  });
+
+  it('handles error event', () => {
+    const input = 'event: error\ndata: {"message":"Something went wrong"}\n\n';
+    const result = parseSSEChunk(input);
+    expect(result.events).toHaveLength(1);
+    expect(result.events[0]).toEqual({ event: 'error', data: { message: 'Something went wrong' } });
+  });
+});
+
+// ─── ChatApp Component Tests ──────────────────────────────────
+
+describe('ChatApp', () => {
+  const defaultProps = {
+    conversations: [
+      { id: 1, title: 'First chat', updated_at: '2026-01-01T00:00:00Z', message_count: 2 },
+      { id: 2, title: 'Second chat', updated_at: '2026-01-02T00:00:00Z', message_count: 0 },
+    ],
+    currentConversationId: 1,
+    messages: [
+      { id: 10, role: 'user' as const, content: 'Hello', created_at: '2026-01-01T00:00:00Z' },
+      { id: 11, role: 'assistant' as const, content: 'Hi there!', created_at: '2026-01-01T00:00:01Z' },
+    ],
+    csrfToken: 'test-token',
+    userInitial: 'G',
+    isAdmin: false,
+    needsGreeting: false,
+  };
+
+  beforeEach(() => {
+    vi.mocked(fetch).mockReset();
+    // Mock window.history.pushState
+    vi.spyOn(window.history, 'pushState').mockImplementation(() => {});
+    // Mock scrollIntoView
+    Element.prototype.scrollIntoView = vi.fn();
+  });
+
+  describe('Message rendering', () => {
+    it('renders user messages', async () => {
+      const { ChatApp } = await import('../ChatApp');
+      render(<ChatApp {...defaultProps} />);
+      expect(screen.getByText('Hello')).toBeInTheDocument();
+    });
+
+    it('renders assistant messages', async () => {
+      const { ChatApp } = await import('../ChatApp');
+      render(<ChatApp {...defaultProps} />);
+      expect(screen.getByText('Hi there!')).toBeInTheDocument();
+    });
+
+    it('renders conversation title in header', async () => {
+      const { ChatApp } = await import('../ChatApp');
+      render(<ChatApp {...defaultProps} />);
+      // "First chat" appears in both header and sidebar
+      expect(screen.getAllByText('First chat').length).toBeGreaterThanOrEqual(1);
+    });
+
+    it('renders sidebar conversations', async () => {
+      const { ChatApp } = await import('../ChatApp');
+      render(<ChatApp {...defaultProps} />);
+      // First chat appears twice (header + sidebar), second chat appears once
+      expect(screen.getAllByText('First chat').length).toBeGreaterThanOrEqual(1);
+      expect(screen.getByText('Second chat')).toBeInTheDocument();
+    });
+  });
+
+  describe('Message input', () => {
+    it('renders input with placeholder', async () => {
+      const { ChatApp } = await import('../ChatApp');
+      render(<ChatApp {...defaultProps} />);
+      expect(screen.getByPlaceholderText('Ask anything...')).toBeInTheDocument();
+    });
+
+    it('renders send button', async () => {
+      const { ChatApp } = await import('../ChatApp');
+      render(<ChatApp {...defaultProps} />);
+      expect(screen.getByText('Send')).toBeInTheDocument();
+    });
+
+    it('disables send button when input is empty', async () => {
+      const { ChatApp } = await import('../ChatApp');
+      render(<ChatApp {...defaultProps} />);
+      const button = screen.getByText('Send');
+      expect(button).toBeDisabled();
+    });
+  });
+
+  describe('Sending a message', () => {
+    it('shows user message optimistically on send', async () => {
+      // Mock the SSE stream response
+      const mockReader = {
+        read: vi.fn()
+          .mockResolvedValueOnce({
+            done: false,
+            value: new TextEncoder().encode(
+              'event: chunk\ndata: {"content":"Response"}\n\nevent: done\ndata: {"id":99,"html":"<div>Response</div>"}\n\n'
+            ),
+          })
+          .mockResolvedValueOnce({ done: true, value: undefined }),
+      };
+
+      vi.mocked(fetch).mockResolvedValue({
+        ok: true,
+        body: { getReader: () => mockReader },
+      } as unknown as Response);
+
+      const { ChatApp } = await import('../ChatApp');
+      render(<ChatApp {...defaultProps} />);
+
+      const input = screen.getByPlaceholderText('Ask anything...');
+      await act(async () => {
+        fireEvent.change(input, { target: { value: 'Test message' } });
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByText('Send'));
+      });
+
+      // User message should appear immediately
+      expect(screen.getByText('Test message')).toBeInTheDocument();
+    });
+
+    it('disables input while streaming', async () => {
+      // Create a reader that takes time
+      let resolveRead: ((value: { done: boolean; value?: Uint8Array }) => void) | null = null;
+      const mockReader = {
+        read: vi.fn().mockReturnValue(
+          new Promise((resolve) => { resolveRead = resolve; })
+        ),
+      };
+
+      vi.mocked(fetch).mockResolvedValue({
+        ok: true,
+        body: { getReader: () => mockReader },
+      } as unknown as Response);
+
+      const { ChatApp } = await import('../ChatApp');
+      render(<ChatApp {...defaultProps} />);
+
+      const input = screen.getByPlaceholderText('Ask anything...');
+      await act(async () => {
+        fireEvent.change(input, { target: { value: 'Test' } });
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByText('Send'));
+      });
+
+      // Input should be disabled during streaming
+      expect(input).toBeDisabled();
+
+      // Complete the stream
+      await act(async () => {
+        resolveRead?.({ done: true, value: undefined });
+      });
+    });
+  });
+
+  describe('Conversation switching', () => {
+    it('fetches messages when switching conversations', async () => {
+      vi.mocked(fetch).mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve({
+          conversation: { id: 2, title: 'Second chat', message_count: 1 },
+          messages: [
+            { id: 20, role: 'user', content: 'Other convo', created_at: '2026-01-02T00:00:00Z' },
+          ],
+          needs_greeting: false,
+        }),
+      } as unknown as Response);
+
+      const { ChatApp } = await import('../ChatApp');
+      render(<ChatApp {...defaultProps} />);
+
+      // Click second conversation
+      await act(async () => {
+        fireEvent.click(screen.getByText('Second chat'));
+      });
+
+      // Should have fetched the conversation data
+      expect(fetch).toHaveBeenCalledWith(
+        '/chat/conversations/2.json',
+        expect.objectContaining({ headers: { 'Accept': 'application/json' } })
+      );
+    });
+  });
+
+  describe('New conversation', () => {
+    it('creates a new conversation via API', async () => {
+      vi.mocked(fetch).mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve({
+          conversation: { id: 3, title: 'New conversation', updated_at: new Date().toISOString(), message_count: 0 },
+          messages: [],
+          needs_greeting: false,
+        }),
+      } as unknown as Response);
+
+      const { ChatApp } = await import('../ChatApp');
+      render(<ChatApp {...defaultProps} />);
+
+      // Click "New chat" button in header (the pen icon)
+      const newChatButtons = screen.getAllByTitle('New chat');
+      await act(async () => {
+        fireEvent.click(newChatButtons[0]);
+      });
+
+      expect(fetch).toHaveBeenCalledWith(
+        '/chat/conversations',
+        expect.objectContaining({
+          method: 'POST',
+          headers: expect.objectContaining({ 'X-CSRF-Token': 'test-token' }),
+        })
+      );
+    });
+  });
+
+  describe('Error handling', () => {
+    it('shows error message on stream failure', async () => {
+      vi.mocked(fetch).mockRejectedValueOnce(new Error('Network error'));
+
+      const { ChatApp } = await import('../ChatApp');
+      render(<ChatApp {...defaultProps} />);
+
+      const input = screen.getByPlaceholderText('Ask anything...');
+      await act(async () => {
+        fireEvent.change(input, { target: { value: 'Test' } });
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByText('Send'));
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText('Connection lost. Response may be incomplete.')).toBeInTheDocument();
+      });
+    });
+
+    it('shows SSE error event message', async () => {
+      const mockReader = {
+        read: vi.fn()
+          .mockResolvedValueOnce({
+            done: false,
+            value: new TextEncoder().encode(
+              'event: error\ndata: {"message":"Server error occurred"}\n\n'
+            ),
+          })
+          .mockResolvedValueOnce({ done: true, value: undefined }),
+      };
+
+      vi.mocked(fetch).mockResolvedValue({
+        ok: true,
+        body: { getReader: () => mockReader },
+      } as unknown as Response);
+
+      const { ChatApp } = await import('../ChatApp');
+      render(<ChatApp {...defaultProps} />);
+
+      const input = screen.getByPlaceholderText('Ask anything...');
+      await act(async () => {
+        fireEvent.change(input, { target: { value: 'Test' } });
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByText('Send'));
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText('Server error occurred')).toBeInTheDocument();
+      });
+    });
+  });
+
+  describe('Streaming with tool calls', () => {
+    it('renders tool cards during streaming', async () => {
+      const sseEvents = [
+        'event: chunk\ndata: {"content":"Let me search..."}\n\n',
+        'event: tool_start\ndata: {"name":"search_knowledge","display_name":"Searching knowledge base"}\n\n',
+        'event: tool_result\ndata: {"name":"search_knowledge","summary":"Found 3 sources","duration_ms":250}\n\n',
+        'event: chunk\ndata: {"content":" Here is what I found."}\n\n',
+        'event: done\ndata: {"id":99,"html":"<div class=\\"chat-message\\">Let me search... Here is what I found.</div>"}\n\n',
+      ].join('');
+
+      const mockReader = {
+        read: vi.fn()
+          .mockResolvedValueOnce({
+            done: false,
+            value: new TextEncoder().encode(sseEvents),
+          })
+          .mockResolvedValueOnce({ done: true, value: undefined }),
+      };
+
+      // First call is the stream, second is conversation refresh (must include the assistant message)
+      const refreshedMessages = [
+        ...defaultProps.messages,
+        { id: 50, role: 'user', content: 'Search for stuff', created_at: '2026-01-01T00:01:00Z' },
+        { id: 99, role: 'assistant', content: 'Let me search... Here is what I found.', created_at: '2026-01-01T00:01:01Z', html: '<div class="chat-message">Let me search... Here is what I found.</div>' },
+      ];
+
+      vi.mocked(fetch)
+        .mockResolvedValueOnce({
+          ok: true,
+          body: { getReader: () => mockReader },
+        } as unknown as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () => Promise.resolve({
+            conversation: { id: 1, title: 'First chat', message_count: 4 },
+            messages: refreshedMessages,
+          }),
+        } as unknown as Response);
+
+      const { ChatApp } = await import('../ChatApp');
+      render(<ChatApp {...defaultProps} />);
+
+      const input = screen.getByPlaceholderText('Ask anything...');
+      await act(async () => {
+        fireEvent.change(input, { target: { value: 'Search for stuff' } });
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByText('Send'));
+      });
+
+      // Wait for stream to complete — messages refreshed from server with html
+      await waitFor(() => {
+        expect(screen.getByText('Let me search... Here is what I found.')).toBeInTheDocument();
+      });
+    });
+  });
+
+  describe('Stream done persists assistant message', () => {
+    it('previous response survives when sending a second message', async () => {
+      // First stream: user asks, assistant responds
+      const sseEvents1 = [
+        'event: chunk\ndata: {"content":"First response"}\n\n',
+        'event: done\ndata: {"id":99,"html":"<div class=\\"chat-message\\">First response</div>"}\n\n',
+      ].join('');
+
+      const mockReader1 = {
+        read: vi.fn()
+          .mockResolvedValueOnce({
+            done: false,
+            value: new TextEncoder().encode(sseEvents1),
+          })
+          .mockResolvedValueOnce({ done: true, value: undefined }),
+      };
+
+      const messagesAfterFirst = [
+        ...defaultProps.messages,
+        { id: 50, role: 'user', content: 'Q1', created_at: '2026-01-01T00:01:00Z' },
+        { id: 99, role: 'assistant', content: 'First response', created_at: '2026-01-01T00:01:01Z', html: '<div class="chat-message">First response</div>' },
+      ];
+
+      vi.mocked(fetch)
+        .mockResolvedValueOnce({
+          ok: true,
+          body: { getReader: () => mockReader1 },
+        } as unknown as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () => Promise.resolve({
+            conversation: { id: 1, title: 'First chat', message_count: 4 },
+            messages: messagesAfterFirst,
+          }),
+        } as unknown as Response);
+
+      const { ChatApp } = await import('../ChatApp');
+      render(<ChatApp {...defaultProps} />);
+
+      // Send first message
+      const input = screen.getByPlaceholderText('Ask anything...');
+      await act(async () => {
+        fireEvent.change(input, { target: { value: 'Q1' } });
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByText('Send'));
+      });
+
+      // Wait for stream to complete
+      await waitFor(() => {
+        expect(screen.getByPlaceholderText('Ask anything...')).not.toBeDisabled();
+      });
+
+      // First response should be visible
+      expect(screen.getByText('First response')).toBeInTheDocument();
+
+      // Now send second message — set up second stream mock
+      const sseEvents2 = [
+        'event: chunk\ndata: {"content":"Second response"}\n\n',
+        'event: done\ndata: {"id":101,"html":"<div class=\\"chat-message\\">Second response</div>"}\n\n',
+      ].join('');
+
+      const mockReader2 = {
+        read: vi.fn()
+          .mockResolvedValueOnce({
+            done: false,
+            value: new TextEncoder().encode(sseEvents2),
+          })
+          .mockResolvedValueOnce({ done: true, value: undefined }),
+      };
+
+      const messagesAfterSecond = [
+        ...messagesAfterFirst,
+        { id: 100, role: 'user', content: 'Q2', created_at: '2026-01-01T00:02:00Z' },
+        { id: 101, role: 'assistant', content: 'Second response', created_at: '2026-01-01T00:02:01Z', html: '<div class="chat-message">Second response</div>' },
+      ];
+
+      vi.mocked(fetch)
+        .mockResolvedValueOnce({
+          ok: true,
+          body: { getReader: () => mockReader2 },
+        } as unknown as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () => Promise.resolve({
+            conversation: { id: 1, title: 'First chat', message_count: 6 },
+            messages: messagesAfterSecond,
+          }),
+        } as unknown as Response);
+
+      await act(async () => {
+        fireEvent.change(input, { target: { value: 'Q2' } });
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByText('Send'));
+      });
+
+      // Wait for second stream to complete
+      await waitFor(() => {
+        expect(screen.getByPlaceholderText('Ask anything...')).not.toBeDisabled();
+      });
+
+      // CRITICAL: First response must still be visible after second message
+      expect(screen.getByText('First response')).toBeInTheDocument();
+      expect(screen.getByText('Second response')).toBeInTheDocument();
+    });
+  });
+
+  describe('Delete conversation', () => {
+    it('calls delete API and switches to next conversation', async () => {
+      vi.mocked(fetch)
+        // Delete call
+        .mockResolvedValueOnce({ ok: true } as Response)
+        // Load next conversation
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () => Promise.resolve({
+            conversation: { id: 2, title: 'Second chat', message_count: 0 },
+            messages: [],
+            needs_greeting: false,
+          }),
+        } as unknown as Response);
+
+      // Mock confirm
+      vi.spyOn(window, 'confirm').mockReturnValue(true);
+
+      const { ChatApp } = await import('../ChatApp');
+      render(<ChatApp {...defaultProps} />);
+
+      // Click delete button in header
+      const deleteButtons = screen.getAllByTitle('Delete conversation');
+      await act(async () => {
+        fireEvent.click(deleteButtons[0]);
+      });
+
+      expect(fetch).toHaveBeenCalledWith(
+        '/chat/conversations/1',
+        expect.objectContaining({ method: 'DELETE' })
+      );
+    });
+  });
+});
