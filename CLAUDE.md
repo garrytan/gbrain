@@ -111,7 +111,7 @@ Avoid unnecessary boxes - use spacing and contrast first.
 | `data_science/` | Project docs (code in `lib/tasks/`, `app/services/`) |
 | `MAINTENANCE.md` | Rake tasks, troubleshooting, recovery |
 
-**Seeds:** `seeds:export/import/upload/download`. RAG: `rag:rebuild` (idempotent). ContentChunks NOT exported.
+**Seeds:** `seeds:export/import/upload/download`. RAG: `rag:sync` (idempotent, queues BulkJobs). ContentChunks NOT exported.
 
 ## Architecture Decisions
 
