@@ -78,6 +78,14 @@ class ChatContextBuilder
     profile_context = build_profile_context
     parts << profile_context if profile_context.present?
 
+    # Application essays (from membership)
+    essays_context = build_essays_context
+    parts << essays_context if essays_context.present?
+
+    # Channel preferences (what issues they care about)
+    channel_prefs_context = build_channel_prefs_context
+    parts << channel_prefs_context if channel_prefs_context.present?
+
     parts.join("\n")
   end
 
@@ -138,6 +146,37 @@ class ChatContextBuilder
       parts << "\nSuggested question to ask (when natural): \"#{next_q}\""
     end
 
+    parts.join("\n")
+  end
+
+  # Application essays from membership — huge for personalization
+  def build_essays_context
+    membership = @user.membership
+    return nil unless membership
+
+    essays = {}
+    %i[why_join civic_issues grew_up civic_anger_story most_broken influential_leader].each do |field|
+      value = membership.send(field)
+      essays[field] = value if value.present?
+    end
+    return nil if essays.empty?
+
+    parts = ["\n## Application Essays"]
+    essays.each do |field, value|
+      parts << "#{field.to_s.titleize}: #{value}"
+    end
+    parts.join("\n")
+  end
+
+  # Channel preferences — what issues the user supports or opposes
+  def build_channel_prefs_context
+    supported = @user.channel_preferences.where(stance: "support").includes(:channel)
+    opposed = @user.channel_preferences.where(stance: "oppose").includes(:channel)
+    return nil if supported.empty? && opposed.empty?
+
+    parts = ["\n## Issue Preferences"]
+    parts << "Supports: #{supported.map { |p| p.channel.display_name }.join(', ')}" if supported.any?
+    parts << "Opposes: #{opposed.map { |p| p.channel.display_name }.join(', ')}" if opposed.any?
     parts.join("\n")
   end
 

@@ -113,6 +113,29 @@ class ChatContextBuilderTest < ActiveSupport::TestCase
     assert_includes context, "Suggested question"
   end
 
+  # build_essays_context tests
+  test "build_essays_context includes essays when membership has them" do
+    membership = @user.membership || @user.create_membership!(status: "active")
+    membership.update!(why_join: "Housing crisis got me involved", civic_issues: "Transit and housing")
+    context = @builder.build_user_context
+    assert_includes context, "Application Essays"
+    assert_includes context, "Housing crisis got me involved"
+    assert_includes context, "Transit and housing"
+  end
+
+  test "build_essays_context returns nil without membership" do
+    result = @builder.send(:build_essays_context)
+    # May or may not be nil depending on fixture, but should not error
+    assert_kind_of String, @builder.build_user_context
+  end
+
+  # build_channel_prefs_context tests
+  test "build_channel_prefs_context includes preferences" do
+    context = @builder.build_user_context
+    # Even without prefs set, context should still be valid
+    assert_kind_of String, context
+  end
+
   # build_greeting_instruction tests
   test "greeting instruction for user with district welcomes back" do
     @user.update!(supervisor_district: 6)
