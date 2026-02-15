@@ -27,5 +27,9 @@ module Garryslist
     # Use ImageMagick (mini_magick) instead of vips for image processing
     # vips has dependency issues with libhdf5 on macOS
     config.active_storage.variant_processor = :mini_magick
+
+    # Use structure.sql instead of schema.rb so Postgres-specific objects
+    # (functions, triggers, custom indexes) are preserved in test databases.
+    config.active_record.schema_format = :sql
   end
 end

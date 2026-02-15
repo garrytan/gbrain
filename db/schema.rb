@@ -793,6 +793,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_14_225321) do
     t.integer "pinned_position"
     t.datetime "published_at"
     t.jsonb "research_context"
+    t.tsvector "search_vector"
     t.string "status", default: "draft", null: false
     t.jsonb "structured_content", default: {}, null: false
     t.text "subtitle"
@@ -811,6 +812,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_14_225321) do
     t.index ["generation_status"], name: "index_posts_on_generation_status"
     t.index ["pinned"], name: "index_posts_on_pinned_unique", unique: true, where: "(pinned = true)"
     t.index ["pinned_position"], name: "index_posts_on_pinned_position", unique: true, where: "(pinned_position IS NOT NULL)"
+    t.index ["search_vector"], name: "index_posts_on_search_vector", using: :gin
     t.index ["status", "display_date"], name: "index_posts_on_status_and_display_date"
     t.index ["status", "published_at"], name: "index_posts_on_status_and_published_at"
     t.index ["status"], name: "index_posts_on_status"

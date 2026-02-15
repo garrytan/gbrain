@@ -28,6 +28,30 @@ draft_post:
   status: draft
   visibility: public
 
+# Search test: post with body content (title won't match "zoning", but body will)
+search_body_match_post:
+  title: "The Future of Bay Area Development"
+  subtitle: "Exploring zoning reform and neighborhood planning"
+  author: admin_user
+  status: published
+  visibility: public
+  published_at: <%= 3.days.ago %>
+  structured_content: <%= { "tldr" => "Bay Area cities are rethinking zoning to allow more housing.", "body" => "Zoning reform is sweeping across California municipalities. New legislation allows denser development near transit corridors.", "call_to_action" => "Contact your city council about zoning updates." }.to_json %>
+
+# Search test: archived post (should NOT appear in search)
+archived_post:
+  title: "Archived Housing Policy Discussion"
+  author: admin_user
+  status: archived
+  visibility: public
+
+# Search test: rejected post (should NOT appear in search)
+rejected_post:
+  title: "Rejected Housing Analysis"
+  author: admin_user
+  status: rejected
+  visibility: public
+
 # Post with multiple bundles for attribution tests
 multi_bundle_post:
   title: "Multi Bundle Test Post"

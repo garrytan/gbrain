@@ -4,53 +4,39 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [0.20.4.0] - 2026-02-14
+## [0.21.2.0] - 2026-02-14
 
 ### Added
 - **Email conversations tab on admin user page** — New "Emails" tab shows sent digest emails with reply threads, read/unread indicators (blue dot + highlight), mark read/unread toggle per reply, bulk "Mark all read" button, unread count badge on tab
 - **"sending" status for digest emails** — Intermediate status between approved and sent so UI correctly reflects queued-but-not-yet-delivered state on page reload
 - **Simulate Reply in digest reviewer** — Dev-only feature: textarea + button on sent emails to create test `DigestReply` records and trigger memory extraction pipeline
+- **Digest prompt restructured** — Removed shared concerns, self-contained prompt with new section ordering and 2 few-shot example emails for voice matching (~50% token reduction)
+- **Digest pipeline overhaul** — Weekly digest lifecycle with personal touch rotation tracking, subscriber pitch by membership status, `DigestSendJob` for batch sending, subscriber migration from EmailSubscriber to User preferences
+- **[View User] link in digest reviewer** — Admin digest preview shows clickable link to user's admin page next to the To: email
+- **Underline notation for section headers** — `__text__` → `<u>text</u>` in prompt, Ruby helper, and React preview
+- **5 new eval cases** — format_compliance_check, draft_unfinished_application, personal_rotation, legacy_subscriber, updated new_signup_no_profile
 
 ### Fixed
 - **Approve & Send status mismatch** — `send_single` was saving status as "approved" but React showed "sent" optimistically. On reload, status reverted to "approved". Now uses "sending" status consistently across backend and frontend
 
-## [0.20.3.0] - 2026-02-14
-
 ### Changed
-- **Digest prompt restructured** — Removed shared concerns (`GarryVoiceConcern`, `AntiAiWritingConcern`), self-contained prompt with new section ordering (identity → structure → examples → voice → accuracy → format). ~50% token reduction with 2 few-shot example emails for voice matching
-- **Section headers use underline notation** — Grouped topic headers (`__On housing__`) render as underlined text instead of bold, across prompt, Ruby helper (`<u>` tags), and React preview
 - **Draft membership pitch emphasizes personalization** — "If you finish your application, I can write better emails for you" instead of generic pitch
-- **Digest pipeline overhaul** — Weekly digest lifecycle with personal touch rotation tracking, subscriber pitch by membership status (draft/no_membership/active), `DigestSendJob` for batch sending, subscriber migration from EmailSubscriber to User preferences
+
+## [0.21.1.1] - 2026-02-14
 
 ### Added
-- **[View User] link in digest reviewer** — Admin digest preview shows clickable link to user's admin page next to the To: email
-- **Underline conversion in rendering pipeline** — `__text__` → `<u>text</u>` in `DigestMailerHelper` and `DigestReviewer.tsx` preview
-- **5 new eval cases** — `format_compliance_check` (format rules), `draft_unfinished_application` (draft pitch), `personal_rotation` (history-aware personalization), `legacy_subscriber` (subscriber pitch), updated `new_signup_no_profile` with membership URL expectation
-- **Eval runner fixes** — `apply_url` passthrough to prompt builder, `personalization_history` symbolization for nested arrays
-- **Digest admin improvements** — Send controls, status tracking, batch operation UI in admin digest index
+- **Admin user search** - Realtime typeahead search on `/admin/users` to find users by name or email and jump to their detail page
 
-## [0.20.2.0] - 2026-02-14
-
-### Fixed
-- **Digest image rendering broken in emails** — `convert_inline_urls` was wrapping CDN URLs inside `<img src="...">` in `<a>` tags, destroying image tags. Added `(?<!src=")` lookbehind to skip URLs in src attributes
-- **Digest preview huge gap after images** — DigestReviewer's blank-line-stripping regex looked for `&gt;` but img tags (injected after escapeHtml) have literal `>`. Fixed regex to match actual closing bracket
-- **AI tell contradiction in shared prompt** — `anti_ai_writing_concern.rb` base guide said "use [dramatic setups] sparingly" while email section said "NEVER". Model non-deterministically followed the permissive one. Fixed with `guide.sub()` that replaces permissive section with hard ban when `context == :email`
-- **Banned phrase retry logic** — `DigestWriterService` now detects 14 banned phrases (including em dashes) post-generation and auto-retries up to 2 times as a safety net when prompting alone fails
-
-### Added
-- **Magic link authentication for digest emails** — `MagicLinksController` with token-based auth so digest links auto-login users. Injects magic link tokens into `/account` and `/apply` URLs
-- **Pretty display text for magic links** — Magic link `<a>` tags show `garryslist.org/apply` and `garryslist.org/account` as display text instead of raw magic link URLs. Injection refactored from mailer into helper via `inject_magic_link_tags`
-- **Inline URL conversion in DigestReviewer** — Preview now converts inline URLs to clickable links, matching the email rendering pipeline
-- **3 new eval cases** — `hallucination_guard` (no fabricated user claims), `misspelled_names` (corrects "Dan Laurie" → "Daniel Lurie"), `non_tech_parent` (deprioritizes tech for non-tech users)
-- **Digest eval retry logic** — eval runner mirrors production banned-phrase retry, giving consistent eval/prod behavior
-- **Regression tests for img src protection** — 2 new tests verify inline URL conversion doesn't mangle `<img>` tags
-- **Magic link injection tests** — 4 new helper tests + 2 updated mailer tests for pretty display text rendering
+## [0.21.1.0] - 2026-02-14
 
 ### Changed
-- **Eval judge rebalanced** — `no_ai_tells` weight 0.05→0.10, `status_awareness` 0.05→0.03, `format_compliance` 0.05→0.02. Judge now lists specific banned phrases in criteria
-- **Tool schema reinforcement** — digest prompt `body` description now warns about banned phrases at tool-use time
-- **Eval parallelism reduced** — PARALLEL_WORKERS default 8→4 for API stability during Anthropic load spikes
-- **DigestReviewer hash deep-linking** — URL hash updates on email selection for direct linking to specific emails
+- **Highlighter export downloads image** - "Export as Image" in standalone mode now triggers a browser file download instead of just creating a ContentMedia record; uses a server-side streaming endpoint to bypass S3/CloudFront CORS
+- **Highlighter smart image scaling** - Canvas renders at fit-to-width by default, but ensures OCR text stays readable (minimum 11px median word height); scrolls when readability requires a larger scale; dynamically resizes with viewport via ResizeObserver
+
+## [0.21.0.0] - 2026-02-14
+
+### Added
+- **Full-text search** - Site-wide search using PostgreSQL tsvector/tsquery with GIN index. Navbar search bar with typeahead dropdown (300ms debounce, arrow key navigation). Full results page at `/search`. Searches published post titles, subtitles, and body content with weighted relevance ranking. Trigger-based tsvector keeps index in sync automatically. Switched to `structure.sql` schema format for Postgres trigger support in test databases.
 
 ## [0.20.2.0] - 2026-02-13
 
@@ -80,25 +66,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [0.20.0.0] - 2026-02-13
 
 ### Added
-- **Personalized Email Digest System** — AI-generated weekly email digests personalized per-user based on reading history, channel preferences, and membership status
-  - **DigestRun/DigestEmail/DigestReply models** — batch generation tracking, per-user email storage with LLM telemetry, inbound reply processing
-  - **User#first_name extraction** — LLM-based given name extraction from display_name for email greetings. Rake: `users:backfill_first_names`
-  - **ContentMedia#email_url** — CDN URLs for embedding images in digest emails
-  - **ReadingChannelSyncService** — syncs user reading behavior into channel preferences for digest personalization. Cron: daily at 2am
-  - **ApplicantChannelAssigner** — maps applicant interests to channels during screening
-  - **DigestContextBuilder** — assembles per-user context (reading history, channel preferences, recent posts)
-  - **DigestPromptBuilder** — constructs LLM prompts with anti-AI-writing rules and personalization context
-  - **DigestWriterService** — calls Claude Haiku to generate personalized email content
-  - **DigestGenerationService** — orchestrates batch generation across eligible users
-  - **DigestMailer** — HTML+text email rendering via Resend with `{{media:ID}}`, `**bold**`, and bare URL notation
-  - **DigestMailerHelper** — converts markdown body to email-safe HTML; strips markdown links, converts bare URLs, resolves media embeds
-  - **DigestSendService** — single and batch sending with status tracking
-  - **ProcessDigestReplyJob** — handles inbound reply webhooks from Resend
-  - **Admin UI** (`/admin/digests`) — create digest runs, review/edit individual emails with React DigestReviewer component
-  - **DigestReviewer React component** — side-by-side markdown editor + live HTML preview, per-email regenerate, approve & send, status polling, keyboard navigation
-  - **Digest email eval suite** — LLM-as-judge evaluation with 11 test personas covering active members, new signups, expired members, etc.
-  - **Cron scheduling** — weekly digest generation Saturday 9pm, daily reading sync at 2am
-  - **Rake tasks** — `users:backfill_first_names`, `channels:backfill_users`
 - **Editor media action bar** - Icon bar on each media item in post editor: copy embed code (clipboard + toast), open highlighter modal (photos), video thumbnail selector (native video), set featured media (AJAX, no reload)
 - **Highlighter modal** - Opens existing Highlighter tool against a ContentMedia directly from the editor, no file upload needed. Save composites the highlighted image onto the HighlightSet
 - **Media detail dialog** - Click any media thumbnail in editor to see large preview + metadata (ID, type, source, dimensions, description) in a native `<dialog>`

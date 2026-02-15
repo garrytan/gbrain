@@ -10,6 +10,23 @@
     </div>
   </div>
 
+  <%# User Search %>
+  <div data-controller="admin-user-search"
+       data-admin-user-search-url-value="<%= search_admin_users_path(format: :json) %>"
+       class="relative mb-4" style="max-width: 400px;">
+    <input type="text"
+           data-admin-user-search-target="input"
+           data-action="input->admin-user-search#onInput keydown->admin-user-search#onKeydown"
+           placeholder="Search users by name or email..."
+           autocomplete="off"
+           class="w-full text-sm"
+           style="padding: 8px 12px; border: 1px solid var(--fog-dark); border-radius: 4px; background: white; color: var(--earth-dark);">
+    <div data-admin-user-search-target="results"
+         class="hidden"
+         style="position: absolute; top: 100%; left: 0; right: 0; margin-top: 4px; background: white; border: 1px solid var(--fog-dark); border-radius: 4px; box-shadow: 0 4px 12px rgba(0,0,0,0.1); z-index: 50; max-height: 360px; overflow-y: auto;">
+    </div>
+  </div>
+
   <%# Desktop Table %>
   <div class="hidden md:block card">
     <table>

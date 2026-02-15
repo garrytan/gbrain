@@ -24,6 +24,28 @@ class Admin::UsersController < Admin::BaseController
     @bounced_emails = EmailEvent.currently_bounced_emails(emails)
   end
 
+  def search
+    query = params[:q].to_s.strip
+    return render json: { results: [] } if query.length < 2
+
+    users = User.includes(:membership)
+      .where("name ILIKE :q OR email_address ILIKE :q", q: "%#{query}%")
+      .order(created_at: :desc)
+      .limit(8)
+
+    render json: {
+      results: users.map { |u|
+        {
+          id: u.id,
+          name: u.name || "No name",
+          email: u.email_address,
+          membership_status: u.membership&.status,
+          url: admin_user_path(u)
+        }
+      }
+    }
+  end
+
   def show
     @user = User.find(params[:id])
     @recent_comments = @user.comments.includes(:post).order(created_at: :desc).limit(10)

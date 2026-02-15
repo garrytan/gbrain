@@ -303,6 +303,45 @@ class Admin::HighlighterControllerTest < ActionDispatch::IntegrationTest
   end
 
   # ─────────────────────────────────────────────────
+  # Download
+  # ─────────────────────────────────────────────────
+
+  test "download streams composited image as attachment" do
+    hs = highlight_sets(:basic_highlight_set)
+    png_data = create_test_png
+
+    # Attach a composited file
+    hs.composited_file.attach(
+      io: StringIO.new(png_data),
+      filename: "highlighted-#{hs.id}.png",
+      content_type: "image/png"
+    )
+
+    get download_admin_highlighter_path(highlight_set_id: hs.id)
+
+    assert_response :success
+    assert_equal "image/png", response.content_type
+    assert_match "attachment", response.headers["Content-Disposition"]
+    assert_match "highlighted-#{hs.id}.png", response.headers["Content-Disposition"]
+  end
+
+  test "download redirects when no composited file" do
+    hs = highlight_sets(:basic_highlight_set)
+    # Ensure no composited file attached
+    hs.composited_file.purge if hs.composited_file.attached?
+
+    get download_admin_highlighter_path(highlight_set_id: hs.id)
+
+    assert_response :redirect
+  end
+
+  test "download redirects for invalid highlight_set_id" do
+    get download_admin_highlighter_path(highlight_set_id: 999999)
+
+    assert_response :redirect
+  end
+
+  # ─────────────────────────────────────────────────
   # Destroy
   # ─────────────────────────────────────────────────
 

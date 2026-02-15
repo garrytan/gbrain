@@ -150,6 +150,23 @@ class Admin::HighlighterController < Admin::BaseController
     render json: { error: e.message }, status: :unprocessable_entity
   end
 
+  # GET /admin/highlighter/download?highlight_set_id=X
+  # Streams the composited image as a file download (avoids CORS issues with S3).
+  def download
+    highlight_set = HighlightSet.find(params[:highlight_set_id])
+
+    unless highlight_set.composited_file.attached?
+      return redirect_to admin_highlighter_path, alert: "No composited image to download"
+    end
+
+    send_data highlight_set.composited_file.download,
+      filename: "highlighted-#{highlight_set.id}.png",
+      type: "image/png",
+      disposition: "attachment"
+  rescue ActiveRecord::RecordNotFound
+    redirect_to admin_highlighter_path, alert: "Highlight set not found"
+  end
+
   # GET /admin/highlight_sets/:id
   # Load existing HighlightSet for re-editing.
   def show_highlight_set
