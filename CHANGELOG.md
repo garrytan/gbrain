@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.23.2.0] - 2026-02-15
+
+### Security
+- **DOMPurify sanitization** - ChatApp markdown rendering now sanitized with DOMPurify to prevent XSS from LLM-generated content
+
+### Changed
+- **MembershipReviewer Tailwind migration** - Converted 61 inline styles to Tailwind CSS classes for consistency with design system
+- **InboxQueue Tailwind migration** - Converted 36 inline styles to Tailwind CSS classes for consistency with design system
+
 ## [0.23.1.0] - 2026-02-15
 
 ### Added
