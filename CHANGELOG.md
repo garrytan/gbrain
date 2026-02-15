@@ -4,6 +4,32 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.23.0.0] - 2026-02-14
+
+### Security
+- **Force SSL in production** - Enabled `force_ssl` and `assume_ssl` in production config
+- **Content Security Policy** - Added report-only CSP header with allowlists for known domains (PostHog, Google Maps, YouTube, Twitter, CloudFront)
+- **Avatar content type validation** - User avatar uploads now validated to image/png, image/jpeg, image/gif, image/webp
+- **Markdown XSS sanitization** - All Redcarpet-rendered markdown now sanitized through Rails `sanitize()` before `.html_safe`. Strips `<script>`, `<iframe>`, event handlers (`onclick`, `onerror`). CitationFormatter shares the same sanitized `markdown()` method
+
+### Added
+- **CdnUrlService** - Extracted CloudFront URL generation from Post model into a shared service. All 6 call sites (ContentMedia, PdfHostedFile, admin) now use `CdnUrlService.url(key)`
+- **Auto-classify manual posts** - New `AutoClassifyPostJob` uses Haiku LLM to assign 1-3 channels when admins create posts without specifying channels
+- **15 new test files** - Controller tests (comments, feeds, home_chat, 7 admin controllers), mailer tests (magic_link, bounce_interceptor), job tests (db_backup, evaluate_post_worthiness, publication_analyze). 100 new test cases total
+- **Pagy pagination** - Activated Pagy gem for all paginated views (10 controllers, 10 views). Replaced ~200 lines of copy-pasted pagination HTML with `@pagy.series_nav`
+
+### Fixed
+- **22 bare rescue statements** - Changed `rescue` / `rescue => e` to `rescue StandardError => e` across 8 files
+- **SQL injection via LIKE wildcards** - Wrapped user input in `sanitize_sql_like()` in admin user search and channel matching
+- **N+1 queries** - Fixed channels index (SQL COUNT in SELECT instead of loading all posts) and pages feed (added `includes(:featured_content_media, :channels)`)
+
+### Removed
+- **Dead code cleanup** - Removed `ChannelClassificationService` (all no-ops), `ClassifyPostJob`, `ClassifyContentJob`, `members_only` scope/method, `classify_if_manual` callback, `donation_receipts` migration
+- **Ferrum gem** - Removed unused headless browser gem from Gemfile
+
+### Changed
+- **TODOS.md** - Added tech debt items: Candidate migration, default_scope removal, PostClassification inherited flag bug, god class decomposition suggestions
+
 ## [0.22.1.0] - 2026-02-14
 
 ### Fixed
