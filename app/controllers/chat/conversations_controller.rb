@@ -17,7 +17,7 @@ module Chat
       @messages = @conversation.chat_messages.by_created
 
       # Flag for lazy-loading greeting via JavaScript (skip for admins)
-      @needs_greeting = !current_user.admin? && @messages.empty?
+      @needs_greeting = !viewing_as_admin? && @messages.empty?
     end
 
     def show
@@ -25,7 +25,7 @@ module Chat
       @messages = @conversation.chat_messages.by_created
 
       # Flag for lazy-loading greeting via JavaScript (skip for admins)
-      @needs_greeting = !current_user.admin? && @messages.empty?
+      @needs_greeting = !viewing_as_admin? && @messages.empty?
     end
 
     def create

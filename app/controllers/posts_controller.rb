@@ -47,7 +47,7 @@ class PostsController < ApplicationController
     # draft, archived, rejected only accessible by admins
     if @post.nil?
       raise ActiveRecord::RecordNotFound, "Post not found"
-    elsif !@post.published? && !@post.hidden? && !current_user&.admin?
+    elsif !@post.published? && !@post.hidden? && !viewing_as_admin?
       raise ActiveRecord::RecordNotFound, "Post not found"
     end
 
@@ -57,7 +57,7 @@ class PostsController < ApplicationController
       return
     end
 
-    if current_user&.admin?
+    if viewing_as_admin?
       # Admin: full fresh render (admin bar + all content)
       preload_associations
       @comments = @post.comments.top_level.includes(:user, replies: :user).recent

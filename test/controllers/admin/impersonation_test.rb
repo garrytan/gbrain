@@ -119,6 +119,36 @@ class Admin::ImpersonationTest < ActionDispatch::IntegrationTest
   end
 
   # ─────────────────────────────────────────────────
+  # Account & Membership while impersonating
+  # ─────────────────────────────────────────────────
+
+  test "account page shows impersonated user data" do
+    post impersonate_admin_user_path(@regular_user)
+    get account_path
+    assert_response :success
+    # Should show the impersonated user's email, not the admin's
+    assert_match @regular_user.email_address, response.body
+    refute_match @admin.email_address, response.body
+  end
+
+  test "membership page accessible while impersonating" do
+    post impersonate_admin_user_path(@regular_user)
+    get membership_path
+    assert_response :success
+  end
+
+  # ─────────────────────────────────────────────────
+  # Post access while impersonating
+  # ─────────────────────────────────────────────────
+
+  test "draft post visible while impersonating" do
+    draft = posts(:draft_post)
+    post impersonate_admin_user_path(@regular_user)
+    get post_path(draft)
+    assert_response :success
+  end
+
+  # ─────────────────────────────────────────────────
   # Edge cases
   # ─────────────────────────────────────────────────
 
