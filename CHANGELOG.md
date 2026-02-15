@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.23.0.2] - 2026-02-14
+
+### Added
+- **Welcome email inline editing** - Admin can edit subject and body before approving. Live preview, edited badge, reset button. Edits bundled with approval (no separate save endpoint)
+- **Batch welcome email actions** - "Generate Ungenerated" and "Regenerate All" buttons with confirm dialogs and optimistic UI spinners
+- **Email magic links** - Welcome and digest emails use magic link URLs for CTAs. Shared UserEmailHelper builds URLs
+- **Race guard infrastructure** - WelcomeEmailGenerationJob uses `limits_concurrency` per user. Generator guards against duplicate generation. All callers create placeholder before queuing
+- **Welcome rake tasks** - `welcome:generate` and `welcome:regenerate` fan out through job queue instead of running LLM calls inline
+- **Corrections feedback loop** - Regenerated emails receive admin's previous edits as corrections in the prompt
+
 ## [0.23.0.1] - 2026-02-14
 
 ### Fixed
