@@ -170,7 +170,7 @@ namespace :test_applicants do
       applicants.each_with_index do |data, index|
         first = data[:name].split.first.downcase
         last = data[:name].split.last.downcase
-        email = "#{first}-#{last}-#{suffix}@garryslist.org"
+        email = "#{first}-#{last}-#{suffix}@garrylist.org"
 
         log.call ""
         log.call "─" * 60
@@ -237,7 +237,7 @@ namespace :test_applicants do
         log.call "    #{u[:name].ljust(20)} #{u[:email].ljust(45)} user:#{u[:user_id]} membership:#{u[:membership_id]}"
       end
       log.call ""
-      log.call "  All emails go to: garryslist.org wildcard forwarder"
+      log.call "  All emails go to: garrylist.org wildcard forwarder"
       log.call "  Welcome emails are queued — run workers to generate them."
       log.call "═" * 60
 
@@ -250,9 +250,9 @@ namespace :test_applicants do
     end
   end
 
-  desc "Delete all test applicants created by generate task (matches *@garryslist.org pattern)"
+  desc "Delete all test applicants created by generate task (matches *@garrylist.org pattern)"
   task cleanup: :environment do
-    users = User.where("email_address LIKE ?", "%-%-______@garryslist.org")
+    users = User.where("email_address LIKE ?", "%-%-______@garrylist.org")
     count = users.count
     if count == 0
       puts "No test applicants found."
