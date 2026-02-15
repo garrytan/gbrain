@@ -23,14 +23,19 @@ class Admin::MembershipsController < Admin::BaseController
   end
 
   def review
-    memberships = Membership.applied
-      .includes(user: [:applicant_screening, :social_connections])
-      .order(created_at: :desc)
+    respond_to do |format|
+      format.html # renders review.html.erb (React mount point)
+      format.json do
+        memberships = Membership.applied
+          .includes(user: [:applicant_screening, :social_connections])
+          .order(created_at: :desc)
 
-    user_ids = memberships.map(&:user_id)
-    welcome_emails = UserEmail.welcomes.where(user_id: user_ids).index_by(&:user_id)
+        user_ids = memberships.map(&:user_id)
+        welcome_emails = UserEmail.welcomes.where(user_id: user_ids).index_by(&:user_id)
 
-    render json: memberships.map { |m| serialize_for_review(m, welcome_emails[m.user_id]) }
+        render json: memberships.map { |m| serialize_for_review(m, welcome_emails[m.user_id]) }
+      end
+    end
   end
 
   def approve
