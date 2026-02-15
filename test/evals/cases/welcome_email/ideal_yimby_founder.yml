@@ -1,0 +1,38 @@
+name: ideal_yimby_founder
+description: >
+  YIMBY tech founder with strong essays about housing, pro-growth politics,
+  and admiration for Scott Wiener. Should produce a warm, enthusiastic welcome
+  that engages with their housing passion and references specific essay content.
+
+applicant:
+  name: "Jane Chen"
+  email: "jane@startupco.com"
+  city: "Oakland"
+  state: "CA"
+  affinity_score: 72
+  affinity_reasoning: "Strong YIMBY alignment, tech founder background, pro-housing, admires Wiener"
+  admin_summary: "YIMBY tech founder, pro-housing, admires Wiener. Oakland parent, school board engaged."
+  essays:
+    why_join: "I've been following Garry's List since the Chesa recall. I run a small startup in Oakland and the permitting process for our ADU took 14 months. I want to connect with people who actually want to fix things instead of just complaining on Twitter."
+    civic_issues: "Housing affordability and building more units. The Bay Area needs to build its way out of the crisis. Also transit - BART needs serious reform."
+    most_broken: "The permitting process. 14 months for an ADU is insane. The bureaucracy is designed to prevent building, not enable it."
+    influential_leader: "Scott Wiener. He actually gets stuff done on housing even when the progressive wing tries to block everything."
+    grew_up: "Grew up in Fremont, went to Cal, came back to the Bay after a stint in NYC."
+
+expectations:
+  - type: word_count_range
+    min: 120
+    max: 450
+  - type: has_signoff
+  - type: body_not_contains
+    patterns:
+      - "Dear Jane"
+      - "Best regards"
+      - "here's the kicker"
+      - "delve"
+  - type: quality_check
+    criteria:
+      personalization_depth: 0.7
+      voice_fidelity: 0.6
+      question_quality: 0.6
+      no_ai_tells: 0.7

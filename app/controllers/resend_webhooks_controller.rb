@@ -94,36 +94,36 @@ class ResendWebhooksController < ApplicationController
     message_id = data[:message_id]
     in_reply_to = data[:in_reply_to]
 
-    # Extract digest_email_id from reply-to address: digest-{id}@reply.garryslist.org
-    digest_email_id = nil
+    # Extract user_email_id from reply-to address: email-{id}@ or digest-{id}@ (backward compat)
+    user_email_id = nil
     to_addresses.each do |addr|
-      if (match = addr.to_s.match(/digest-(\d+)@/))
-        digest_email_id = match[1].to_i
+      if (match = addr.to_s.match(/(?:email|digest)-(\d+)@/))
+        user_email_id = match[1].to_i
         break
       end
     end
 
-    digest_email = if digest_email_id
-      DigestEmail.find_by(id: digest_email_id)
+    user_email = if user_email_id
+      UserEmail.find_by(id: user_email_id)
     end
 
-    # Fallback: match by from email → user → most recent sent digest email
-    if digest_email.nil?
+    # Fallback: match by from email → user → most recent sent email
+    if user_email.nil?
       user = User.find_by(email_address: from_email&.strip&.downcase)
-      digest_email = user&.digest_emails&.where(status: "sent")&.order(sent_at: :desc)&.first
+      user_email = user&.user_emails&.where(status: "sent")&.order(sent_at: :desc)&.first
     end
 
-    unless digest_email
-      Rails.logger.info("[ResendWebhook] Inbound email from #{from_email} — no matching digest email found")
+    unless user_email
+      Rails.logger.info("[ResendWebhook] Inbound email from #{from_email} — no matching user email found")
       return
     end
 
     # Strip quoted reply text (lines starting with >) for extracted_body
     extracted_body = body.lines.reject { |line| line.start_with?(">") || line.strip == "--" }.join.strip
 
-    reply = DigestReply.create!(
-      digest_email: digest_email,
-      user: digest_email.user,
+    reply = UserReply.create!(
+      user_email: user_email,
+      user: user_email.user,
       raw_body: body,
       extracted_body: extracted_body.presence || body,
       from_email: from_email,
@@ -134,8 +134,8 @@ class ResendWebhooksController < ApplicationController
       received_at: Time.current
     )
 
-    ProcessDigestReplyJob.perform_later(reply.id)
-    Rails.logger.info("[ResendWebhook] Inbound reply created: DigestReply ##{reply.id} for DigestEmail ##{digest_email.id}")
+    ProcessUserReplyJob.perform_later(reply.id)
+    Rails.logger.info("[ResendWebhook] Inbound reply created: UserReply ##{reply.id} for UserEmail ##{user_email.id}")
   rescue ActiveRecord::RecordNotUnique
     Rails.logger.info("[ResendWebhook] Duplicate inbound email skipped: #{message_id}")
   rescue => e

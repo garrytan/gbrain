@@ -1,0 +1,36 @@
+name: moderate_democrat
+description: >
+  Reform-minded moderate Democrat who cares about public safety and education.
+  Not a tech founder, not particularly YIMBY. Should produce a measured welcome
+  that finds common ground on pragmatism and reform.
+
+applicant:
+  name: "Marcus Washington"
+  email: "marcus.w@gmail.com"
+  city: "San Francisco"
+  state: "CA"
+  affinity_score: 45
+  affinity_reasoning: "Pragmatic moderate, reform-minded, cares about public safety"
+  admin_summary: "SF teacher, moderate Dem, pro-public safety, concerned about school quality."
+  essays:
+    why_join: "I'm a public school teacher in SF and I'm tired of the extremes on both sides. I want to support candidates who actually care about making schools better and keeping neighborhoods safe."
+    civic_issues: "Public education quality and public safety. My students deserve better and their parents deserve to feel safe walking home."
+    most_broken: "The school board. They spent time renaming schools while test scores dropped. Priorities are completely backwards."
+    influential_leader: "London Breed. Not perfect but she's trying to actually govern instead of just grandstanding."
+
+expectations:
+  - type: word_count_range
+    min: 120
+    max: 450
+  - type: has_signoff
+  - type: body_not_contains
+    patterns:
+      - "Dear Marcus"
+      - "furthermore"
+      - "comprehensive"
+  - type: quality_check
+    criteria:
+      personalization_depth: 0.6
+      voice_fidelity: 0.6
+      question_quality: 0.5
+      no_ai_tells: 0.7

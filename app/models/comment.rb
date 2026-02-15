@@ -22,7 +22,7 @@ class Comment < ApplicationRecord
   end
 
   def user_must_be_verified
-    unless user&.verified? || user&.admin?
+    unless user&.member? || user&.admin?
       errors.add(:base, "Only verified members can comment")
     end
   end

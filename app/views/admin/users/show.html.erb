@@ -4,7 +4,7 @@
     <h1 class="text-xl font-semibold">User Details</h1>
     <div class="flex items-center gap-2">
       <% unless @user.admin? %>
-        <%= button_to "Impersonate", impersonate_admin_user_path(@user), method: :post, class: "btn btn-primary" %>
+        <%= button_to "Impersonate", impersonate_admin_user_path(@user), method: :post, class: "btn btn-primary", data: { turbo_submits_with: "Impersonating...", turbo_confirm: "Impersonate this user? You'll be logged in as them." } %>
       <% end %>
       <%= link_to "Edit", edit_admin_user_path(@user), class: "btn btn-secondary" %>
     </div>
@@ -309,7 +309,7 @@
               <div class="mb-3 p-2 rounded" style="background: #FFEBEE;">
                 <div class="flex items-center justify-between">
                   <span class="text-xs" style="color: #C62828;">Email is currently bounced — deliveries are suppressed</span>
-                  <%= button_to "Clear Bounce", clear_bounce_admin_user_path(@user), method: :post, class: "admin-btn admin-btn--secondary", style: "font-size: 11px; padding: 2px 8px;" %>
+                  <%= button_to "Clear Bounce", clear_bounce_admin_user_path(@user), method: :post, class: "admin-btn admin-btn--secondary", style: "font-size: 11px; padding: 2px 8px;", data: { turbo_submits_with: "Clearing..." } %>
                 </div>
               </div>
             <% end %>
@@ -531,7 +531,7 @@
         <div class="flex justify-between items-center mb-3">
           <h2 class="text-sm font-semibold">Digest Email Conversations</h2>
           <% if @unread_reply_count > 0 %>
-            <%= button_to "Mark all read", mark_replies_read_admin_user_path(@user), method: :post, class: "admin-btn admin-btn--secondary", style: "font-size: 11px; padding: 2px 8px;" %>
+            <%= button_to "Mark all read", mark_replies_read_admin_user_path(@user), method: :post, class: "admin-btn admin-btn--secondary", style: "font-size: 11px; padding: 2px 8px;", data: { turbo_submits_with: "Marking..." } %>
           <% end %>
         </div>
 
@@ -544,9 +544,9 @@
                 <summary class="flex justify-between items-center cursor-pointer">
                   <span>
                     <span class="font-medium"><%= email.subject || "No subject" %></span>
-                    <% if email.digest_replies.any? %>
-                      <span class="ml-1 text-xs" style="color: #1565C0;"><%= email.digest_replies.size %> <%= "reply".pluralize(email.digest_replies.size) %></span>
-                      <% if email.digest_replies.any? { |r| r.admin_read_at.nil? } %>
+                    <% if email.user_replies.any? %>
+                      <span class="ml-1 text-xs" style="color: #1565C0;"><%= email.user_replies.size %> <%= "reply".pluralize(email.user_replies.size) %></span>
+                      <% if email.user_replies.any? { |r| r.admin_read_at.nil? } %>
                         <span class="ml-1 inline-block" style="width: 8px; height: 8px; border-radius: 50%; background: #1565C0; vertical-align: middle;" title="Unread replies"></span>
                       <% end %>
                     <% end %>
@@ -561,7 +561,7 @@
                   </div>
 
                   <%# Replies %>
-                  <% email.digest_replies.order(received_at: :asc).each do |reply| %>
+                  <% email.user_replies.order(received_at: :asc).each do |reply| %>
                     <div class="p-2 rounded" style="background: <%= reply.admin_read_at.nil? ? '#E3F2FD' : '#FAFAFA' %>; border-left: 3px solid <%= reply.admin_read_at.nil? ? '#1565C0' : '#E0E0E0' %>;">
                       <div class="flex justify-between items-center mb-1">
                         <span>

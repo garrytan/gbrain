@@ -27,7 +27,9 @@
               <%= form_with model: [:admin, flag], method: :patch do |f| %>
                 <%= f.hidden_field :enabled, value: !flag.enabled? %>
                 <%= f.submit flag.enabled? ? "Disable" : "Enable",
-                    class: "btn #{flag.enabled? ? 'btn-secondary' : 'btn-primary'} text-sm" %>
+                    class: "btn #{flag.enabled? ? 'btn-secondary' : 'btn-primary'} text-sm",
+                    data: { turbo_submits_with: flag.enabled? ? "Disabling..." : "Enabling...",
+                            turbo_confirm: "#{flag.enabled? ? 'Disable' : 'Enable'} #{flag.key}?" } %>
               <% end %>
             </td>
           </tr>

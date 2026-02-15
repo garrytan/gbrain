@@ -25,7 +25,7 @@ class ChatResponderService
     @conversation = conversation
     @user = conversation.user
     @user_message = user_message
-    @llm = LlmClient.new(adapter: AnthropicAdapter.for_user(@user))
+    @llm = LlmClient.new(adapter: AnthropicAdapter.for_channel(:chat))
     @context_builder = ChatContextBuilder.new(user: @user, conversation: @conversation)
     @tool_call_log = []
     @max_tokens = @user.admin? ? 8192 : nil  # nil = adapter default (4096)

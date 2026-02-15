@@ -3,7 +3,7 @@ require "test_helper"
 class DigestMailerTest < ActionMailer::TestCase
   setup do
     # Use generated_email — has generated_* but no final_* overrides
-    @digest_email = digest_emails(:generated_email)
+    @digest_email = user_emails(:generated_email)
   end
 
   test "sets correct recipients" do

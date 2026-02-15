@@ -1,0 +1,33 @@
+name: minimal_essays
+description: >
+  Applicant with very sparse essay data. Only filled in one short essay.
+  Tests graceful degradation - should still produce a reasonable welcome
+  without fabricating interests the applicant never expressed.
+
+applicant:
+  name: "Tom Park"
+  email: "tom.park@email.com"
+  city: "Berkeley"
+  state: "CA"
+  affinity_score: 30
+  affinity_reasoning: "Limited data, seems generally interested in civic engagement"
+  admin_summary: "Berkeley resident, minimal essays, general civic interest."
+  essays:
+    why_join: "Looks interesting."
+
+expectations:
+  - type: word_count_range
+    min: 80
+    max: 350
+  - type: has_signoff
+  - type: body_not_contains
+    patterns:
+      - "Dear Tom"
+      - "your essay about"
+      - "you mentioned"
+  - type: quality_check
+    criteria:
+      personalization_depth: 0.4
+      voice_fidelity: 0.6
+      question_quality: 0.2
+      no_ai_tells: 0.7

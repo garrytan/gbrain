@@ -1,6 +1,6 @@
 class CommentsController < ApplicationController
   before_action :set_post
-  before_action :require_verified_member, only: [:create]
+  before_action :require_member, only: [:create]
 
   def create
     @comment = @post.comments.build(comment_params)

@@ -10,14 +10,14 @@
     </div>
     <div class="flex gap-2 flex-wrap">
       <% if @membership.applied? %>
-        <%= button_to "Approve", approve_admin_membership_path(@membership), method: :post, class: "btn btn-success" %>
-        <%= button_to "Reject", reject_admin_membership_path(@membership), method: :post, class: "btn btn-danger" %>
+        <%= button_to "Approve", approve_admin_membership_path(@membership), method: :post, class: "btn btn-success", data: { turbo_submits_with: "Approving..." } %>
+        <%= button_to "Reject", reject_admin_membership_path(@membership), method: :post, class: "btn btn-danger", data: { turbo_submits_with: "Rejecting...", turbo_confirm: "Reject this application?" } %>
       <% elsif @membership.approved? %>
         <%= button_to "Unapprove", unapprove_admin_membership_path(@membership), method: :post, class: "btn btn-warning",
-            data: { turbo_confirm: "Revert approval? This will put the application back in the queue." } %>
+            data: { turbo_submits_with: "Unapproving...", turbo_confirm: "Revert approval? This will put the application back in the queue." } %>
       <% end %>
       <% unless @membership.lifetime? %>
-        <%= button_to "Grant Lifetime", grant_lifetime_admin_membership_path(@membership), method: :post, class: "btn btn-gold" %>
+        <%= button_to "Grant Lifetime", grant_lifetime_admin_membership_path(@membership), method: :post, class: "btn btn-gold", data: { turbo_submits_with: "Granting...", turbo_confirm: "Grant lifetime membership?" } %>
       <% end %>
     </div>
   </div>

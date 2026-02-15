@@ -69,13 +69,13 @@
     <% end %>
     <% if membership.applied? %>
       <div class="flex gap-2 ml-auto">
-        <%= button_to "Approve", approve_admin_membership_path(membership), method: :post, class: "btn btn-success" %>
-        <%= button_to "Reject", reject_admin_membership_path(membership), method: :post, class: "btn btn-danger" %>
+        <%= button_to "Approve", approve_admin_membership_path(membership), method: :post, class: "btn btn-success", data: { turbo_submits_with: "Approving..." } %>
+        <%= button_to "Reject", reject_admin_membership_path(membership), method: :post, class: "btn btn-danger", data: { turbo_submits_with: "Rejecting...", turbo_confirm: "Reject this application?" } %>
       </div>
     <% elsif membership.approved? %>
       <div class="flex gap-2 ml-auto">
         <%= button_to "Unapprove", unapprove_admin_membership_path(membership), method: :post, class: "btn btn-warning",
-            data: { turbo_confirm: "Revert approval? This will put the application back in the queue." } %>
+            data: { turbo_submits_with: "Unapproving...", turbo_confirm: "Revert approval? This will put the application back in the queue." } %>
       </div>
     <% end %>
   </div>
@@ -105,10 +105,10 @@
         <% x_conn = social_connections.find { |sc| sc.provider == "x" && sc.active? } %>
         <% li_conn = social_connections.find { |sc| sc.provider == "linkedin" && sc.active? } %>
         <% if x_conn %>
-          <%= button_to "Resync X", resync_x_admin_membership_path(membership), method: :post, class: "text-xs px-2 py-1 rounded border border-fog-dark text-hills hover:text-bridge" %>
+          <%= button_to "Resync X", resync_x_admin_membership_path(membership), method: :post, class: "text-xs px-2 py-1 rounded border border-fog-dark text-hills hover:text-bridge", data: { turbo_submits_with: "Syncing..." } %>
         <% end %>
         <% if li_conn %>
-          <%= button_to "Resync LinkedIn", resync_linkedin_admin_membership_path(membership), method: :post, class: "text-xs px-2 py-1 rounded border border-fog-dark text-hills hover:text-bridge" %>
+          <%= button_to "Resync LinkedIn", resync_linkedin_admin_membership_path(membership), method: :post, class: "text-xs px-2 py-1 rounded border border-fog-dark text-hills hover:text-bridge", data: { turbo_submits_with: "Syncing..." } %>
         <% end %>
       </div>
     </div>

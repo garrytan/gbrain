@@ -15,7 +15,7 @@ class DigestPersonalRotationTest < ActiveSupport::TestCase
     # Each email needs its own run (unique constraint on run_id + user_id)
     3.times do |i|
       run = DigestRun.create!(frequency: "weekly", status: "sent", triggered_by: "test")
-      DigestEmail.create!(
+      UserEmail.create!(
         digest_run: run,
         user: @user,
         status: "sent",
@@ -40,12 +40,12 @@ class DigestPersonalRotationTest < ActiveSupport::TestCase
   test "build_personalization_history skips emails without personal_references" do
     # One with references, one without (each needs own run)
     run1 = DigestRun.create!(frequency: "weekly", status: "sent", triggered_by: "test")
-    DigestEmail.create!(
+    UserEmail.create!(
       digest_run: run1, user: @user, status: "sent", sent_at: 1.week.ago,
       personal_references: { "essay_references" => ["civic_anger_story"] }
     )
     run2 = DigestRun.create!(frequency: "weekly", status: "sent", triggered_by: "test")
-    DigestEmail.create!(
+    UserEmail.create!(
       digest_run: run2, user: @user, status: "sent", sent_at: 2.weeks.ago,
       personal_references: {}
     )
@@ -59,7 +59,7 @@ class DigestPersonalRotationTest < ActiveSupport::TestCase
   test "build_personalization_history limits to 3 most recent" do
     5.times do |i|
       run = DigestRun.create!(frequency: "weekly", status: "sent", triggered_by: "test")
-      DigestEmail.create!(
+      UserEmail.create!(
         digest_run: run, user: @user, status: "sent", sent_at: (5 - i).weeks.ago,
         personal_references: { "essay_references" => ["essay_#{i}"] }
       )
@@ -133,7 +133,7 @@ class DigestPersonalRotationTest < ActiveSupport::TestCase
   # ─── Writer service stores personal_references ─────────────
 
   test "parse_response extracts personal_references from tool output" do
-    service = DigestWriterService.new(digest_emails(:generated_email))
+    service = DigestWriterService.new(user_emails(:generated_email))
 
     response = {
       tool_use: [{
@@ -149,7 +149,7 @@ class DigestPersonalRotationTest < ActiveSupport::TestCase
       }]
     }
 
-    parsed = service.send(:parse_response, response)
+    parsed = service.send(:parse_tool_response, response, fields: [:subject, :body, :personal_references])
 
     assert_equal "Test subject", parsed["subject"]
     assert_equal "Test body", parsed["body"]
