@@ -4,6 +4,18 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.22.0.2] - 2026-02-14
+
+### Fixed
+- **DB-backed impersonation** — Replaced ephemeral cookie session with `Session#impersonating_user_id` column. Impersonation now survives browser close, form submissions, and server restarts. Removed `viewing_as_admin?` — `current_user` IS the impersonated user, admin UI naturally hidden
+- **TOS checkbox propagation** — Nav-level TOS checkbox on membership form steps 1+ hides permanently once accepted and propagates to backend
+- **Session cookie collision after db:backup:restore** — Restored production sessions could match browser cookies, logging users in as the wrong person. Sessions now cleared after restore in development
+
+### Security
+- Impersonation only honored if session owner is admin; stale keys cleaned when confirmed non-admin
+- New login always creates fresh session without impersonation state
+- Non-admin with crafted session cannot impersonate (guard in `current_user`)
+
 ## [0.22.0.1] - 2026-02-14
 
 ### Fixed
