@@ -1,11 +1,26 @@
 # Generates a welcome email for a user asynchronously.
-# Queued after screening completes for applicants with affinity_score >= 0.
+# Callers should create a UserEmail(status: "generating") placeholder before queuing.
+# limits_concurrency ensures only one generation runs per user at a time.
+# The job also skips if the email is already past the generating state (race guard).
 class WelcomeEmailGenerationJob < ApplicationJob
   queue_as :low
 
-  def perform(user_id)
+  # Only one welcome email generation per user at a time.
+  # If a second job is queued for the same user, Solid Queue blocks it
+  # until the first completes — preventing double-generation.
+  limits_concurrency to: 1, key: ->(user_id, **) { "welcome_email_#{user_id}" }
+
+  def perform(user_id, corrections: nil)
     user = User.find(user_id)
-    WelcomeEmailGenerator.new(user).generate!
+
+    # Guard: if user already has a completed welcome email, skip
+    existing = user.welcome_emails.last
+    if existing && !%w[generating pending failed].include?(existing.status)
+      Rails.logger.info "[WelcomeEmailGenerationJob] User #{user_id} already has welcome email in '#{existing.status}' state, skipping"
+      return
+    end
+
+    WelcomeEmailGenerator.new(user, corrections: corrections).generate!
   rescue ActiveRecord::RecordNotFound
     Rails.logger.warn "[WelcomeEmailGenerationJob] User #{user_id} not found"
   end

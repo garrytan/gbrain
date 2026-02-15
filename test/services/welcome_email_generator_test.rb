@@ -81,4 +81,70 @@ class WelcomeEmailGeneratorTest < ActiveSupport::TestCase
 
     assert_empty articles
   end
+
+  test "skips generation if email already generated (race guard)" do
+    existing = UserEmail.create!(
+      user: @user,
+      email_type: "welcome",
+      status: "generated",
+      generated_subject: "Already done",
+      generated_body: "Already generated body",
+      generated_at: Time.current
+    )
+
+    # LLM should NOT be called
+    AnthropicAdapter.any_instance.expects(:chat).never
+
+    generator = WelcomeEmailGenerator.new(@user)
+    email = generator.generate!
+
+    assert_equal existing.id, email.id
+    assert_equal "generated", email.status
+    assert_equal "Already done", email.generated_subject
+  end
+
+  test "skips generation if email already sent (race guard)" do
+    existing = UserEmail.create!(
+      user: @user,
+      email_type: "welcome",
+      status: "sent",
+      generated_subject: "Sent",
+      generated_body: "Sent body",
+      generated_at: Time.current,
+      sent_at: Time.current
+    )
+
+    AnthropicAdapter.any_instance.expects(:chat).never
+
+    generator = WelcomeEmailGenerator.new(@user)
+    email = generator.generate!
+
+    assert_equal existing.id, email.id
+    assert_equal "sent", email.status
+  end
+
+  test "uses existing generating placeholder instead of creating new one" do
+    placeholder = UserEmail.create!(
+      user: @user,
+      email_type: "welcome",
+      status: "generating"
+    )
+
+    AnthropicAdapter.any_instance.stubs(:chat).returns({
+      content: "",
+      tool_use: [{
+        name: "write_welcome_email",
+        input: { subject: "Welcome!", body: "Hi\n\n-Garry" }
+      }],
+      usage: { input_tokens: 1000, output_tokens: 200 }
+    })
+
+    generator = WelcomeEmailGenerator.new(@user)
+    email = generator.generate!
+
+    # Should reuse the existing placeholder, not create a new record
+    assert_equal placeholder.id, email.id
+    assert_equal "generated", email.status
+    assert_equal 1, @user.welcome_emails.count
+  end
 end

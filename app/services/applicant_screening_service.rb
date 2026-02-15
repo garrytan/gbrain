@@ -25,6 +25,7 @@ class ApplicantScreeningService
 
     # Queue welcome email generation for non-negative applicants
     if @screening.affinity_score && @screening.affinity_score >= 0
+      UserEmail.create!(user: @user, email_type: "welcome", status: "generating")
       WelcomeEmailGenerationJob.perform_later(@user.id)
     end
 

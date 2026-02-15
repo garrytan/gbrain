@@ -8,18 +8,29 @@ class WelcomeEmailGenerator
   include LlmEmailWriter
   include GarryVoiceConcern
 
-  def initialize(user)
+  def initialize(user, corrections: nil)
     @user = user
     @screening = user.applicant_screening
     @membership = user.membership
+    @corrections = corrections
   end
 
   def generate!
+    email = find_or_create_email
+
+    # Guard: skip if email is already past generating state (another job completed it)
+    # Allow failed emails to be retried.
+    unless %w[generating pending failed].include?(email.status)
+      Rails.logger.info "[WelcomeEmailGenerator] User #{@user.id} email already #{email.status}, skipping"
+      return email
+    end
+
     articles = find_relevant_articles
     prompt = WelcomePromptBuilder.new(
       user: @user,
       screening: @screening,
-      articles: articles
+      articles: articles,
+      corrections: @corrections
     ).build
 
     result = call_email_llm(
@@ -31,12 +42,10 @@ class WelcomeEmailGenerator
 
     if result[:error] || result["error"]
       error_msg = result[:error] || result["error"]
-      email = find_or_create_email
       email.mark_failed!(error_msg)
       return email
     end
 
-    email = find_or_create_email
     email.mark_generated!(
       generated_subject: result["subject"],
       generated_body: result["body"],
