@@ -3,25 +3,48 @@ class ContentIngestionService
     @source = source
   end
 
+  # Ingest content for RAG search: chunk text and create embeddings.
+  #
+  # Flow:
+  #   ingest()
+  #     ├─ return false if raw_content blank
+  #     ├─ return false if NOT garrylist_worthy (worthiness guard)
+  #     ├─ compute new_hash = SHA256(raw_content)
+  #     ├─ if content_hash matches AND chunks exist → return true (skip)
+  #     ├─ destroy old chunks
+  #     ├─ chunk text → embed batch → create chunks
+  #     └─ update content_hash + last_embedded_at
+  #
   def ingest
     # 1. Fetch content if not present
     fetch_content if @source.raw_content.blank?
 
     return false if @source.raw_content.blank?
 
-    # 2. Archive screenshot
+    # 2. Worthiness guard — only chunk content that's politically relevant
+    if @source.respond_to?(:garrylist_worthy?) && !@source.garrylist_worthy?
+      return false
+    end
+
+    # 3. Content-hash change detection — skip if unchanged
+    new_hash = Digest::SHA256.hexdigest(@source.raw_content)
+    if @source.content_hash == new_hash && @source.content_chunks.any?
+      return true
+    end
+
+    # 4. Archive screenshot
     archive_screenshot
 
-    # 3. Clear existing chunks
+    # 5. Clear existing chunks (only after confirming content changed)
     @source.content_chunks.destroy_all
 
-    # 4. Chunk and embed
-    chunks = chunk_text(@source.raw_content)
+    # 6. Chunk and embed
+    chunks = ContentChunk.chunk_text(@source.raw_content)
 
-    # 5. Batch embed for efficiency
+    # 7. Batch embed for efficiency
     embeddings = EmbeddingService.embed_batch(chunks)
 
-    # 6. Create chunks with embeddings
+    # 8. Create chunks with embeddings
     chunks.each_with_index do |text, position|
       @source.content_chunks.create!(
         chunk_text: text,
@@ -32,7 +55,7 @@ class ContentIngestionService
       )
     end
 
-    @source.update!(last_embedded_at: Time.current)
+    @source.update!(content_hash: new_hash, last_embedded_at: Time.current)
     true
   rescue => e
     Rails.logger.error("ContentIngestionService error for #{@source.source_url}: #{e.message}")
@@ -65,20 +88,6 @@ class ContentIngestionService
   end
 
   private
-
-  def chunk_text(text)
-    words = text.split
-    chunks = []
-    start_idx = 0
-
-    while start_idx < words.length
-      end_idx = [start_idx + AppConstants.chunk_size, words.length].min
-      chunks << words[start_idx...end_idx].join(" ")
-      start_idx += (AppConstants.chunk_size - AppConstants.chunk_overlap)
-    end
-
-    chunks
-  end
 
   def fetch_content
     response = HTTP.follow.get(@source.source_url)

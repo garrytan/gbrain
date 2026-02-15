@@ -59,13 +59,14 @@ class ChunkContentJobTest < ActiveJob::TestCase
     assert source.last_embedded_at.present?, "Should set last_embedded_at"
   end
 
-  test "skips chunking when chunks already exist" do
+  test "calls ingest even when chunks exist (content_hash handles skip)" do
     source = ContentSource.create!(
       source_url: "https://example.com/has-chunks-#{SecureRandom.hex(4)}",
       source_type: :article,
       garrylist_worthy: true,
       crawl_status: :crawl_complete,
-      raw_content: "Content with existing chunks"
+      raw_content: "Content with existing chunks " * 50,
+      content_hash: Digest::SHA256.hexdigest("Content with existing chunks " * 50)
     )
     source.content_chunks.create!(
       chunk_text: "Existing chunk",
@@ -76,7 +77,8 @@ class ChunkContentJobTest < ActiveJob::TestCase
     )
     source.update!(last_embedded_at: Time.current)
 
-    ContentIngestionService.any_instance.expects(:ingest).never
+    # ingest IS called, but content_hash match means it skips internally
+    ContentIngestionService.any_instance.expects(:ingest).once.returns(true)
 
     ChunkContentJob.perform_now("ContentSource", source.id)
   end

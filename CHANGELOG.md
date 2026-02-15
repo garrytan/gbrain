@@ -4,6 +4,36 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.22.0.3] - 2026-02-14
+
+### Fixed
+- **BulkJob dedup not working** — `rag:sync` and `x:reingest` dedup checks only looked at `ready_execution` and `claimed_execution`, but BulkJob's `limits_concurrency` routes jobs to `blocked_execution`. Added `blocked_execution` to the join. Also tightened LIKE pattern from `%ID%` to `%,ID]%` to prevent false positives (ID 7777 matching job for 77777)
+- **7,167 worthy tweets missing from RAG** — `ContentSourceJudge.sources_needing_chunks` filtered on `crawl_status: :crawl_complete`, but tweets get content from X API and never crawl (stay `crawl_pending`). Fixed to filter on `raw_content` presence instead
+- **3,611 media items with extracted text never indexed** — `ContentMediaIndexer` was only called from deleted `rag:nuke`, never from `rag:sync`. Added `ChunkMediaJob` and Step 4 to `rag:sync`
+- **`search_garry_takes` polluted embedding** — appended "garrytan" to query string, distorting vector search. Now uses clean query with post-filter on author
+- **`search_garry_takes` broken fallback** — chained `.joins().where().search()` but `.search()` is a class method that starts fresh query, discarding the chain. Removed fallback entirely
+
+### Added
+- **Content-hash change detection** — `ContentIngestionService` now computes SHA256 of `raw_content` and skips re-embedding when content is unchanged
+- **Worthiness guard in ingestion** — `ContentIngestionService.ingest` returns false for non-worthy sources, preventing 10,796 nil-worthy sources from leaking into RAG
+- **`ChunkMediaJob`** — Thin wrapper around `ContentMediaIndexer.index_one` for BulkJob queuing
+- **RAG search distance threshold** — Configurable cosine distance cutoff (default 1.0, permissive) filters irrelevant results
+- **RAG search source dedup** — Multiple chunks from same source collapsed to closest match
+- **RAG search distance logging** — Logs distance distributions for threshold tuning
+- **`ContentChunk.chunk_text` class method** — DRY extraction from ContentIngestionService and ContentMediaIndexer
+- **`docs/RAG_LIFECYCLE.md`** — Lifecycle diagrams for the RAG sync pipeline
+
+### Changed
+- **`rag:sync` verbose logging** — File logging to `log/rag_sync.log`, millisecond timestamps, visual separators (`═══`/`───`), `[Model:ID]` tags on every item, progress with ETA, per-step and total duration, kill file support
+- **`rag:stats`/`rag:verify`/`rag:search`** — Same visual logging treatment with timestamps, separators, distance display
+- **Tweet log labels** — Show actual tweet text instead of generic "Tweet by @username"
+- **`rag:sync` rewrite** — Steps 3-4 now queue `BulkJob` instead of inline processing; deleted Steps 5 (stale re-chunking, replaced by content_hash) and 7 (orphan embedding, chunks created atomically with embeddings)
+- **`ChunkContentJob` simplified** — Removed `unless source.content_chunks.any?` guard; `content_hash` inside `ContentIngestionService` handles skip-if-unchanged
+- **CLAUDE.md** — Added complete rake task logging boilerplate with item-level `[Model:ID]` requirements, progress/ETA rules, and example output
+
+### Removed
+- **`rag:nuke` task** — Replaced by idempotent `rag:sync` with content-hash detection
+
 ## [0.22.0.2] - 2026-02-14
 
 ### Added

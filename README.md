@@ -24,7 +24,7 @@ bin/rails districts:import_all
 # Load content from S3
 bin/rails seeds:download
 bin/rails seeds:import
-bin/rails rag:rebuild  # Requires OPENAI_API_KEY
+bin/rails rag:sync  # Requires OPENAI_API_KEY
 
 # Start server (pick one)
 bin/dev                # Recommended: runs web + css + worker via foreman

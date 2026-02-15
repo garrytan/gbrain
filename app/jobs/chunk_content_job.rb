@@ -26,8 +26,8 @@ class ChunkContentJob < ApplicationJob
     return if source.respond_to?(:blog_post?) && source.blog_post?
 
     if source.respond_to?(:garrylist_worthy?) && source.garrylist_worthy? && source.raw_content.present?
-      # Add chunks if not already present
-      ContentIngestionService.new(source).ingest unless source.content_chunks.any?
+      # Always call ingest — content_hash inside handles skip-if-unchanged
+      ContentIngestionService.new(source).ingest
     else
       # Remove chunks if no longer worthy or no content
       if source.content_chunks.any?

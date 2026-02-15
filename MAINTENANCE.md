@@ -64,21 +64,21 @@ For full setup info: `bin/rails fly:setup`
 
 **Option 1: One-off machine** (recommended for batch jobs)
 ```bash
-fly machine run . -c "bin/rails rag:rebuild" --vm-size shared-cpu-2x
+fly machine run . -c "bin/rails rag:sync" --vm-size shared-cpu-2x
 ```
 
 **Option 2: tmux inside the machine**
 ```bash
 fly ssh console
 tmux new -s mytask
-bin/rails rag:rebuild
+bin/rails rag:sync
 # Ctrl+B, D to detach
 # Reconnect later: fly ssh console, then tmux attach -t mytask
 ```
 
 **Option 3: Background with nohup**
 ```bash
-fly ssh console -C "nohup bin/rails rag:rebuild > /tmp/rag.log 2>&1 &"
+fly ssh console -C "nohup bin/rails rag:sync > /tmp/rag.log 2>&1 &"
 fly ssh console -C "tail -100 /tmp/rag.log"  # check progress
 ```
 
@@ -509,7 +509,7 @@ bin/rails seeds:stats
 - Posts, PostClassifications
 
 **What's NOT exported (regenerate after import):**
-- ContentChunks (embeddings) - regenerate with `bin/rails rag:rebuild`
+- ContentChunks (embeddings) - regenerate with `bin/rails rag:sync`
 - Active Storage attachments - re-attached from S3 by `seeds:attach_media` and `seeds:attach_images`
 
 **Typical workflow for new deployment:**
@@ -532,12 +532,12 @@ bin/rails 'transcription:one[ID]'      # Single video for testing
 ### RAG (Embeddings)
 
 ```bash
-bin/rails rag:rebuild                  # Idempotent - syncs posts + generates all missing embeddings
+bin/rails rag:sync                  # Idempotent - syncs posts + generates all missing embeddings
 bin/rails rag:stats                    # Show RAG statistics
 bin/rails 'rag:search[query]'          # Test search
 ```
 
-`rag:rebuild` does two things:
+`rag:sync` does two things:
 1. Syncs all published Posts to RAG (creates ContentSources for them)
 2. Generates embeddings for any ContentSource missing chunks
 
@@ -731,7 +731,7 @@ bin/rails "twitter_archive:sample_classify[/path/to/archive,20]"
 **Fix:**
 ```bash
 # Rebuild all missing embeddings
-bin/rails rag:rebuild
+bin/rails rag:sync
 
 # Or re-ingest a single source
 bin/rails runner "ContentIngestionService.new(ContentSource.find(ID)).ingest"

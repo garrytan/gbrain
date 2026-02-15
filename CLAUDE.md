@@ -111,7 +111,7 @@ Avoid unnecessary boxes - use spacing and contrast first.
 | `data_science/` | Project docs (code in `lib/tasks/`, `app/services/`) |
 | `MAINTENANCE.md` | Rake tasks, troubleshooting, recovery |
 
-**Seeds:** `seeds:export/import/upload/download`. RAG: `rag:rebuild` (idempotent). ContentChunks NOT exported.
+**Seeds:** `seeds:export/import/upload/download`. RAG: `rag:sync` (idempotent, queues BulkJobs). ContentChunks NOT exported.
 
 ## Architecture Decisions
 
@@ -641,61 +641,87 @@ PROD_DB=1 bin/rails console   # Interactive (careful!)
 
 **Principles:** Interruptible, Re-runnable, Observable
 
-**Log Format:** `[timestamp] [TaskName] [N/total] (pct%) ETA: Xm Ys - description`
+**MANDATORY Rake Task Requirements:**
+- MUST log to `log/<task_name>.log` (gitignored, overwrites each run)
+- MUST tee to both stdout AND file via `log` lambda
+- MUST use `file.sync = true` for auto-flush
+- MUST have top-level `begin/rescue => e` with backtrace (`e.backtrace.first(5)`)
+- MUST print log file path at start
+- Inner rescue blocks: `e.class`, `e.message`, AND first 3 backtrace lines
+- MUST use millisecond timestamps: `[HH:MM:SS.mmm]`
+- MUST use visual separators: `═══` for task start/end, `───` for steps
+- MUST use status symbols: `▶` start, `✓` success, `✗` failure
+- MUST track duration per step AND total duration
+- Pass the logger lambda to jobs/services so sub-operations log to the same output
 
-**MANDATORY Rake Task Template — copy this for every new rake task:**
+**MANDATORY Item-Level Logging (every loop iteration):**
+- Every item MUST get a log line with `[Model:ID]` identifier
+- Loops MUST show progress: `[N/total] (pct%)`
+- Loops over >10 items MUST show ETA after first few iterations
+- Log first 10, then every 100th, then final item (avoid flooding on large sets)
+- Include identifying info: source_type, title truncated, slug, etc.
 
+**Complete rake task boilerplate** (see `x.rake`, `rag.rake` for real examples):
 ```ruby
-task my_task: :environment do
-  # 1. Log file setup (overwrites each run, auto-flush)
+task :my_task => :environment do
+  include GracefulShutdown
   log_path = Rails.root.join("log/my_task.log")
   log_file = File.open(log_path, "w")
   log_file.sync = true
-
-  # 2. Logger lambda (tees to stdout + file with timestamps)
   log = ->(msg) {
-    ts = Time.current.strftime("%H:%M:%S")
-    line = "[#{ts}] #{msg}"
+    line = "[#{Time.current.strftime('%H:%M:%S.%L')}] #{msg}"
     puts line
     log_file.puts(line)
   }
+  def kill_file_name; "my_task"; end
 
   begin
+    task_start = Time.current
+    log.call "═" * 60
+    log.call "▶ MY TASK"
+    log.call "  Log file: #{log_path}"
+    log.call "  Kill file: touch tmp/.kill.my_task"
+    log.call "═" * 60
+
+    # Each step
+    log.call ""
+    log.call "▶ Step 1: Description"
+    log.call "─" * 60
+    step_start = Time.current
+
     items = MyModel.where(...)
     total = items.count
+    log.call "  #{total} items to process"
 
-    # 3. Header with separators and log path
-    log.call "=" * 60
-    log.call "my_task started"
-    log.call "Log file: #{log_path}"
-    log.call "#{total} items to process"
-    log.call "=" * 60
+    processed = 0
+    items.find_each do |item|
+      break if should_stop?
+      processed += 1
 
-    # 4. Progress loop with [N/total] (pct%) per item
-    items.each_with_index do |item, index|
-      pct = ((index + 1).to_f / total * 100).round
-      log.call ""
-      log.call "-" * 60
-      log.call "[#{index + 1}/#{total}] (#{pct}%) #{item.name}"
-      log.call "-" * 60
-
-      begin
-        # Pass logger to jobs so they log to same file
-        MyJob.perform_now(item.id, logger: log)
-      rescue => e
-        log.call "  FAILED: #{e.class} - #{e.message}"
-        log.call "  " + e.backtrace&.first(3)&.join("\n  ").to_s
-        # Continue with next item
+      # Log first 10, every 100th, and last
+      if processed <= 10 || processed % 100 == 0 || processed == total
+        elapsed = Time.current - step_start
+        rate = processed > 0 ? (elapsed / processed) : 0
+        remaining = (total - processed) * rate
+        eta = remaining > 1 ? " ETA: #{(remaining / 60).to_i}m #{(remaining % 60).to_i}s" : ""
+        pct = total > 0 ? ((processed.to_f / total) * 100).round(1) : 0
+        log.call "  → [#{processed}/#{total}] (#{pct}%)#{eta} [MyModel:#{item.id}] #{item.name.to_s.truncate(50)}"
       end
+
+      do_work(item)
     end
 
+    duration = (Time.current - step_start).round(1)
+    log.call "✓ Step 1 complete: #{processed} processed (#{duration}s)"
+
+    total_duration = (Time.current - task_start).round(1)
     log.call ""
-    log.call "=" * 60
-    log.call "my_task complete."
-    log.call "=" * 60
+    log.call "═" * 60
+    log.call "✓ MY TASK COMPLETE (#{total_duration}s)"
+    log.call "═" * 60
   rescue => e
-    log.call "FATAL: #{e.class} - #{e.message}"
-    log.call e.backtrace&.first(5)&.join("\n")
+    log.call "✗ FATAL: #{e.class}: #{e.message}"
+    log.call e.backtrace.first(5).join("\n")
     raise
   ensure
     log_file.close
@@ -703,32 +729,26 @@ task my_task: :environment do
 end
 ```
 
-**Jobs that receive the logger:**
-```ruby
-def perform(id, logger: nil)
-  @log = logger
-  log.call "  Starting work for #{id}"
-  # ...
-end
-
-private
-
-def log
-  @log ||= ->(msg) { Rails.logger.info("[MyJob] #{msg}") }
-end
+**Example output:**
+```
+[14:32:01.234] ════════════════════════════════════════════════════════════
+[14:32:01.234] ▶ RAG SYNC
+[14:32:01.234]   Log file: /app/log/rag_sync.log
+[14:32:01.234]   Kill file: touch tmp/.kill.rag_sync
+[14:32:01.235] ════════════════════════════════════════════════════════════
+[14:32:01.240]
+[14:32:01.240] ▶ Step 3: Queue ChunkContentJob for worthy sources
+[14:32:01.240] ────────────────────────────────────────────────────────────
+[14:32:01.340]   7167 worthy sources need chunking
+[14:32:01.341]   → [1/7167] (0.0%) [ContentSource:123] tweet SF housing policy...
+[14:32:01.342]   → [2/7167] (0.0%) [ContentSource:456] article YIMBY victory...
+[14:32:01.350]   → [10/7167] (0.1%) [ContentSource:789] tweet Oakland school...
+[14:32:01.890]   → [100/7167] (1.4%) ETA: 1m 12s [ContentSource:1234] tweet Budget...
+[14:32:05.100]   → [7167/7167] (100.0%) [ContentSource:9999] article Final...
+[14:32:05.101] ✓ Step 3 complete: 7167 jobs queued (3.9s)
 ```
 
-**Key rules:**
-- MUST log to `log/<task_name>.log` (gitignored, overwrites each run)
-- MUST tee to both stdout AND file via the logger lambda
-- MUST use `file.sync = true` for auto-flush
-- MUST print log file path at start
-- MUST show `[N/total] (pct%)` for every item in a loop
-- MUST have top-level begin/rescue with backtrace
-- Inner rescue blocks: log `e.class`, `e.message`, AND first 3 backtrace lines, then continue
-- Pass the logger lambda to jobs/services so sub-operations log to the same output
-
-**Graceful Shutdown** (see [CLAUDE-EVOLUTION.md](docs/meta/CLAUDE-EVOLUTION.md#gracefulshutdown-service-pattern) for full code pattern):
+**Graceful Shutdown:**
 - Include `GracefulShutdown` concern
 - Define `kill_file_name` for a short, memorable name
 - Check `should_stop?` at start of each iteration
@@ -821,6 +841,7 @@ OUTPUT:
 | YouTube Transcript | `.kill.youtube` |
 | PDF Extraction | `.kill.pdf` |
 | URL Fetcher | `.kill.url_fetcher` |
+| RAG Sync | `.kill.rag_sync` |
 
 ## Testing
 
