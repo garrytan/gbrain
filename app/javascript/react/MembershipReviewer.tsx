@@ -10,12 +10,18 @@ interface SocialConnection {
   verified: boolean;
 }
 
+interface ScreeningFlag {
+  category: string;
+  severity: string;
+  detail: string;
+}
+
 interface Screening {
   affinity_score: number | null;
   affinity_reasoning: string | null;
   admin_summary: string | null;
   recommendation: string | null;
-  flags: string[] | null;
+  flags: ScreeningFlag[] | null;
 }
 
 interface WelcomeEmail {
@@ -181,11 +187,16 @@ function ApplicantPanel({ membership }: { membership: MembershipData }) {
       {/* Flags */}
       {screening?.flags && screening.flags.length > 0 && (
         <div style={{ marginBottom: '16px' }}>
-          {screening.flags.map((flag, i) => (
-            <span key={i} style={{ display: 'inline-block', fontSize: '11px', padding: '2px 6px', borderRadius: '3px', background: '#fef2f2', color: '#dc2626', marginRight: '4px', marginBottom: '2px' }}>
-              {flag}
-            </span>
-          ))}
+          {screening.flags.map((flag, i) => {
+            const isPositive = flag.severity === 'positive';
+            const bg = isPositive ? '#f0fdf4' : flag.severity === 'high' ? '#fef2f2' : '#fffbeb';
+            const color = isPositive ? '#059669' : flag.severity === 'high' ? '#dc2626' : '#d97706';
+            return (
+              <span key={i} style={{ display: 'inline-block', fontSize: '11px', padding: '2px 6px', borderRadius: '3px', background: bg, color, marginRight: '4px', marginBottom: '2px' }}>
+                {flag.detail || flag.category}
+              </span>
+            );
+          })}
         </div>
       )}
 
