@@ -4,6 +4,17 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.23.1.0] - 2026-02-15
+
+### Added
+- **React chat UI** - Replace broken Stimulus chat with React. SSE streaming with live markdown, client-side conversation switching (no page reloads), sidebar with new/delete conversations, tool cards with spinners, server HTML swap on stream completion for cards/tweets/citations
+- **Chat JSON API** - Conversations controller responds to JSON format for client-side navigation. Pre-renders assistant messages server-side with `messages_with_html()` for cards, tweets, citations
+- **Chat integration tests** - 22 Vitest tests covering SSE parser, message rendering, streaming lifecycle, conversation switching, error handling, and multi-message persistence
+
+### Changed
+- **Admin chat access** - `require_member` now allows admins without active membership to access chat
+- **Chat layout CSS** - Hide `<hr>` in chat messages, cap assistant responses at 80% width for visual separation from user messages
+
 ## [0.23.0.3] - 2026-02-14
 
 ### Changed
