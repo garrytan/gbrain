@@ -207,7 +207,7 @@ class UserContextBuilder
   def build_conversation_flags
     return nil unless @conversation
     parts = []
-    parts << "Verified member: #{@user.verified? ? 'Yes' : 'No'}"
+    parts << "Member: #{@user.member? ? 'Yes' : 'No'}"
     parts << "First conversation: #{@conversation.chat_messages.count <= 1 ? 'Yes' : 'No'}"
     parts.join("\n")
   end

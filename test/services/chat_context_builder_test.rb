@@ -35,9 +35,9 @@ class ChatContextBuilderTest < ActiveSupport::TestCase
     assert_includes context, "123 Main St"
   end
 
-  test "build_user_context includes verified status" do
+  test "build_user_context includes member status" do
     context = @builder.build_user_context
-    assert_includes context, "Verified member:"
+    assert_includes context, "Member:"
   end
 
   test "build_user_context includes first conversation indicator" do

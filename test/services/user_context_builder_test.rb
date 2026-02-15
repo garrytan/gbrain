@@ -63,7 +63,7 @@ class UserContextBuilderTest < ActiveSupport::TestCase
   test "chat channel includes conversation flags" do
     conversation = @user.chat_conversations.create!(title: "Test")
     ctx = UserContextBuilder.new(user: @user, channel: :chat, conversation: conversation).build
-    assert_includes ctx, "Verified member:"
+    assert_includes ctx, "Member:"
     assert_includes ctx, "First conversation:"
   end
 

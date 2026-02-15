@@ -54,8 +54,8 @@ class User < ApplicationRecord
     email_address == GARRY_TAN_EMAIL
   end
 
-  def verified?
-    membership&.active?
+  def member?
+    membership&.active? || membership&.approved?
   end
 
   def pending_review?
@@ -70,9 +70,6 @@ class User < ApplicationRecord
     EmailEvent.bounced?(email_address)
   end
 
-  def member?
-    verified?
-  end
 
   def membership_expired?
     membership&.expires_at.present? && membership.expires_at < Time.current

@@ -85,8 +85,8 @@ module Authentication
       end
     end
 
-    def require_verified_member
-      unless current_user&.verified?
+    def require_member
+      unless current_user&.member?
         redirect_to membership_path, alert: "You must be a member to access this content."
       end
     end

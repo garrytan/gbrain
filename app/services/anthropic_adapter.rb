@@ -15,7 +15,7 @@ class AnthropicAdapter
   end
 
   def self.for_user(user)
-    model = user&.verified? ? MODEL_OPUS : MODEL_SONNET
+    model = user&.member? ? MODEL_OPUS : MODEL_SONNET
     new(model: model)
   end
 

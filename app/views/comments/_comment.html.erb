@@ -4,7 +4,7 @@
       <span class="font-medium text-gray-900"><%= comment.user.name || comment.user.email_address %></span>
       <% if comment.user.lifetime_member? %>
         <span class="ml-2 inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-amber-50 text-amber-700">Lifetime Member</span>
-      <% elsif comment.user.verified? %>
+      <% elsif comment.user.member? %>
         <span class="ml-2 inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-green-100 text-green-800">Member</span>
       <% end %>
       <span class="mx-2 text-gray-300">&#8226;</span>

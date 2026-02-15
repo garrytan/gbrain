@@ -71,7 +71,7 @@ class ChatContextBuilder
       parts << "District: Not yet determined (ask for their address)"
     end
 
-    parts << "Verified member: #{@user.verified? ? 'Yes' : 'No'}"
+    parts << "Member: #{@user.member? ? 'Yes' : 'No'}"
     parts << "First conversation: #{(@conversation.message_count || 0) <= 1 ? 'Yes' : 'No'}"
 
     # Political profile context
