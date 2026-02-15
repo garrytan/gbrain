@@ -2002,7 +2002,10 @@ CREATE TABLE public.publications (
     source_type character varying NOT NULL,
     status integer DEFAULT 0,
     title_selector character varying,
-    updated_at timestamp(6) without time zone NOT NULL
+    updated_at timestamp(6) without time zone NOT NULL,
+    rss_url character varying,
+    scraper_type character varying DEFAULT 'firecrawl'::character varying,
+    max_articles_per_sync integer DEFAULT 50
 );
 
 
@@ -5766,8 +5769,10 @@ SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
 ('20260214225321'),
+('20260214213539'),
 ('20260214100000'),
 ('20260214091004'),
+('20260214085719'),
 ('20260213160039'),
 ('20260213080000'),
 ('20260212100000'),

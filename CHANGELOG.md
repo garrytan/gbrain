@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.22.0.1] - 2026-02-14
+
+### Fixed
+- **Admin impersonation broken across site** — Added `viewing_as_admin?` helper that checks real admin user. Chat, comments, and members-only content now accessible while impersonating. Impersonation banner shows on all layouts (main, chat, admin). Logout while impersonating stops impersonation instead of killing admin session. ActionCable respects impersonation. Graceful fallback if impersonated user is deleted mid-session
+
 ## [0.22.0.0] - 2026-02-14
 
 ### Added
