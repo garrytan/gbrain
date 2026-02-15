@@ -1,4 +1,4 @@
-class Admin::DigestEmailsController < Admin::BaseController
+class Admin::UserEmailsController < Admin::BaseController
   before_action :set_digest_run
   before_action :set_digest_email, only: [:show, :update, :approve, :skip, :send_single, :reset, :regenerate, :simulate_reply]
 
@@ -116,7 +116,7 @@ class Admin::DigestEmailsController < Admin::BaseController
       diff: nil,
       error_message: nil
     )
-    DigestEmailGenerationJob.perform_later(@digest_email.id)
+    UserEmailGenerationJob.perform_later(@digest_email.id)
 
     render json: { id: @digest_email.id, status: "pending" }
   end
@@ -132,8 +132,8 @@ class Admin::DigestEmailsController < Admin::BaseController
     body = params[:body].presence || "Thanks Garry, this is a simulated reply for testing."
     user = @digest_email.user
 
-    reply = DigestReply.create!(
-      digest_email: @digest_email,
+    reply = UserReply.create!(
+      user_email: @digest_email,
       user: user,
       raw_body: body,
       extracted_body: body,
@@ -145,7 +145,7 @@ class Admin::DigestEmailsController < Admin::BaseController
       received_at: Time.current
     )
 
-    ProcessDigestReplyJob.perform_later(reply.id)
+    ProcessUserReplyJob.perform_later(reply.id)
 
     render json: { id: reply.id, digest_email_id: @digest_email.id, status: "created" }
   end

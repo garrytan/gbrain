@@ -12,7 +12,9 @@ class DigestRun < ApplicationRecord
   FREQUENCIES = %w[weekly].freeze
   AUDIENCES = %w[active all sample].freeze
 
-  has_many :digest_emails, dependent: :destroy
+  has_many :user_emails, -> { where(email_type: "digest") }, dependent: :destroy
+  # Backward-compatible alias
+  alias_method :digest_emails, :user_emails
 
   validates :frequency, inclusion: { in: FREQUENCIES }
   validates :status, inclusion: { in: STATUSES }

@@ -159,8 +159,8 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
 
   # Inbound email (digest reply) tests
 
-  test "inbound email creates DigestReply from reply-to address" do
-    sent_email = digest_emails(:sent_email)
+  test "inbound email creates UserReply from reply-to address" do
+    sent_email = user_emails(:sent_email)
 
     payload = {
       type: "email.received",
@@ -173,13 +173,13 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
       }
     }
 
-    assert_difference "DigestReply.count", 1 do
+    assert_difference "UserReply.count", 1 do
       post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
     end
 
     assert_response :ok
 
-    reply = DigestReply.last
+    reply = UserReply.last
     assert_equal sent_email.id, reply.digest_email_id
     assert_equal sent_email.user_id, reply.user_id
     assert_equal "Great newsletter, thanks Garry!", reply.raw_body
@@ -188,7 +188,7 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "inbound email strips quoted text for extracted_body" do
-    sent_email = digest_emails(:sent_email)
+    sent_email = user_emails(:sent_email)
 
     payload = {
       type: "email.received",
@@ -204,13 +204,13 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
     post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
     assert_response :ok
 
-    reply = DigestReply.last
+    reply = UserReply.last
     assert_equal "I agree about housing!", reply.extracted_body
     assert_includes reply.raw_body, "> Hi Admin"
   end
 
   test "inbound email falls back to user lookup when no digest ID in address" do
-    sent_email = digest_emails(:sent_email)
+    sent_email = user_emails(:sent_email)
 
     payload = {
       type: "email.received",
@@ -223,12 +223,12 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
       }
     }
 
-    assert_difference "DigestReply.count", 1 do
+    assert_difference "UserReply.count", 1 do
       post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
     end
 
     assert_response :ok
-    reply = DigestReply.last
+    reply = UserReply.last
     assert_equal sent_email.id, reply.digest_email_id
   end
 
@@ -244,15 +244,15 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
       }
     }
 
-    assert_no_difference "DigestReply.count" do
+    assert_no_difference "UserReply.count" do
       post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
     end
 
     assert_response :ok
   end
 
-  test "inbound email queues ProcessDigestReplyJob" do
-    sent_email = digest_emails(:sent_email)
+  test "inbound email queues ProcessUserReplyJob" do
+    sent_email = user_emails(:sent_email)
 
     payload = {
       type: "email.received",
@@ -265,15 +265,15 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
       }
     }
 
-    ProcessDigestReplyJob.expects(:perform_later).once
+    ProcessUserReplyJob.expects(:perform_later).once
 
     post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
     assert_response :ok
   end
 
   test "inbound email skips duplicate by message_id" do
-    sent_email = digest_emails(:sent_email)
-    existing_message_id = digest_replies(:pending_reply).message_id
+    sent_email = user_emails(:sent_email)
+    existing_message_id = user_replies(:pending_reply).message_id
 
     payload = {
       type: "email.received",
@@ -286,7 +286,7 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
       }
     }
 
-    assert_no_difference "DigestReply.count" do
+    assert_no_difference "UserReply.count" do
       post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
     end
 

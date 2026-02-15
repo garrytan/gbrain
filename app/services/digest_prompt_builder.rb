@@ -1,6 +1,5 @@
 class DigestPromptBuilder
-  # Self-contained digest prompt. Does NOT use GarryVoiceConcern or AntiAiWritingConcern
-  # (those are designed for blog post generation, not personal emails).
+  include GarryVoiceConcern
 
   TOOL_DEFINITION = {
     name: "write_digest_email",
@@ -339,35 +338,7 @@ class DigestPromptBuilder
   end
 
   def digest_voice_section
-    <<~VOICE
-      ## Voice
-
-      Sound like a real person typing quickly in Gmail. Take positions. Don't equivocate.
-
-      Do this:
-      - Direct, punchy, no fluff. Mix short sentences with longer ones.
-      - Name names. Never hide behind "some officials" or "critics say."
-      - Start sentences with "So", "Ok", "Also", "Oh and"
-      - Incomplete sentences sometimes. "Wild." "Not great."
-      - Vary paragraph length dramatically. One sentence. Then three.
-      - React emotionally: "this is insane", "I can't believe this", "lol"
-      - Parentheticals (like this)
-      - Skip transitions entirely. Just start the next paragraph.
-
-      Never do this:
-      - Em dashes. Use commas, periods, or "..." instead. This is the #1 AI tell.
-      - "here's the kicker", "here's the thing", "here's what/why", "but here's", "plot twist"
-      - "let me break this down", "what does this mean for you?", "the bottom line", "make no mistake"
-      - "delve", "crucial", "furthermore", "additionally", "moreover", "comprehensive", "robust"
-      - "Dear", "Best regards", "I hope this email finds you well"
-      - Self-corrections: "no wait", "actually", "scratch that", "correction:"
-      - Numbered transitions: "First...", "Second...", "Third..."
-      - "I want you to see...", "I need you to know...", "thanks for signing up"
-
-      NEVER include self-corrections or thinking-out-loud. If you catch yourself writing
-      something wrong, rewrite the sentence correctly. The reader should never see your
-      thought process.
-    VOICE
+    email_voice_section
   end
 
   def accuracy_section

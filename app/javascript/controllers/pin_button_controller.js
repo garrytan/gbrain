@@ -6,6 +6,8 @@ export default class extends Controller {
   submit(event) {
     event.preventDefault()
     const form = this.element
+    const btn = form.querySelector('button[type="submit"], input[type="submit"]')
+    if (btn) { btn.disabled = true; btn.style.opacity = '0.5' }
     const token = form.querySelector('input[name="authenticity_token"]')?.value
 
     fetch(form.action, {
@@ -23,6 +25,8 @@ export default class extends Controller {
       }
     }).catch(() => {
       this.showFlash("Something went wrong", true)
+    }).finally(() => {
+      if (btn) { btn.disabled = false; btn.style.opacity = '' }
     })
   }
 

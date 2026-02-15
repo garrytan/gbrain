@@ -127,6 +127,9 @@ function digestBodyToPreviewHtml(body: string, media: EmbeddableMedia[]): string
   // 0. Strip em dashes
   html = html.replace(/\s*—\s*/g, ', ');
 
+  // 0b. Normalize bare garryslist.org URLs (without https://)
+  html = html.replace(/(?<!\/)(?<!\w)garryslist\.org(\/\S*)?/g, (match) => `https://${match}`);
+
   // 1. Sanitize — strip HTML tags (except we'll add our own)
   html = escapeHtml(html);
 
@@ -149,6 +152,8 @@ function digestBodyToPreviewHtml(body: string, media: EmbeddableMedia[]): string
     '<a href="https://garryslist.org/apply" style="color: #1a73e8;">garryslist.org/apply</a>');
   html = html.replace(/https?:\/\/garryslist\.org\/account\b/g,
     '<a href="https://garryslist.org/account" style="color: #1a73e8;">garryslist.org/account</a>');
+  html = html.replace(/https?:\/\/garryslist\.org\/chat\b/g,
+    '<a href="https://garryslist.org/chat" style="color: #1a73e8;">garryslist.org/chat</a>');
 
   // 5. Convert bare URLs → clickable <a> tags
   html = html.replace(/^(https?:\/\/\S+)$/gm, (url) => {
@@ -478,6 +483,12 @@ function DigestReviewer({
   const bodyFocusedRef = useRef(false);
   const [simulateReplyText, setSimulateReplyText] = useState('');
   const [simulateReplyStatus, setSimulateReplyStatus] = useState<string | null>(null);
+  const [actionToast, setActionToast] = useState<string | null>(null);
+
+  const showActionToast = (message: string) => {
+    setActionToast(message);
+    setTimeout(() => setActionToast(null), 2500);
+  };
 
   // Update URL hash when selection changes
   useEffect(() => {
@@ -611,6 +622,7 @@ function DigestReviewer({
       if (editBody !== detail.generated_body) body.final_body = editBody;
       await apiFetch(emailUrl, csrfToken, { method: 'POST', body: JSON.stringify(body) });
       updateEmailStatus(selectedId, 'approved', editSubject);
+      showActionToast('Approved');
       const next = findNextPending();
       if (next) setSelectedId(next);
     } finally {
@@ -625,6 +637,7 @@ function DigestReviewer({
       const emailUrl = emailsUrl.replace('.json', `/${selectedId}/skip.json`);
       await apiFetch(emailUrl, csrfToken, { method: 'POST' });
       updateEmailStatus(selectedId, 'skipped');
+      showActionToast('Skipped');
       const next = findNextPending();
       if (next) setSelectedId(next);
     } finally {
@@ -642,6 +655,7 @@ function DigestReviewer({
       if (editBody !== detail.generated_body) body.final_body = editBody;
       await apiFetch(emailUrl, csrfToken, { method: 'POST', body: JSON.stringify(body) });
       updateEmailStatus(selectedId, 'sending', editSubject);
+      showActionToast('Sending');
     } finally {
       setLoadingAction(null);
     }
@@ -693,7 +707,12 @@ function DigestReviewer({
   const pendingCount = emails.filter(e => ['pending', 'generated'].includes(e.status)).length;
 
   return (
-    <div style={{ display: 'flex', height: '100%', fontFamily: 'system-ui, -apple-system, sans-serif' }}>
+    <div style={{ display: 'flex', height: '100%', fontFamily: 'system-ui, -apple-system, sans-serif', position: 'relative' }}>
+      {actionToast && (
+        <div style={{ position: 'fixed', bottom: 20, right: 20, background: '#166534', color: 'white', padding: '10px 20px', borderRadius: 6, fontSize: 14, zIndex: 9999, display: 'flex', alignItems: 'center', gap: 8 }}>
+          <span style={{ fontSize: 16 }}>&#10003;</span> {actionToast}
+        </div>
+      )}
       {/* Left pane: user list */}
       <div style={{ width: '240px', borderRight: '1px solid var(--fog-dark, #d1d5db)', display: 'flex', flexDirection: 'column', background: 'var(--fog-light, #f9fafb)' }}>
         <div style={{ padding: '12px', borderBottom: '1px solid var(--fog-dark, #d1d5db)' }}>

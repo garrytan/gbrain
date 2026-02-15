@@ -2,7 +2,7 @@ module Chat
   class ConversationsController < ApplicationController
     layout "chat"
 
-    before_action :require_verified_member
+    before_action :require_member
     before_action :set_conversation, only: [:show, :destroy]
 
     def index

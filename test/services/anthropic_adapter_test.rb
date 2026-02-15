@@ -35,6 +35,18 @@ class AnthropicAdapterTest < ActiveSupport::TestCase
     assert_kind_of AnthropicAdapter, adapter
   end
 
+  test "for_channel returns adapter for each channel" do
+    %i[chat digest welcome response].each do |channel|
+      adapter = AnthropicAdapter.for_channel(channel)
+      assert_kind_of AnthropicAdapter, adapter
+    end
+  end
+
+  test "for_channel falls back to sonnet for unknown channel" do
+    adapter = AnthropicAdapter.for_channel(:unknown)
+    assert_equal AnthropicAdapter::MODEL_SONNET, adapter.model
+  end
+
   test "format_messages converts role to string" do
     adapter = AnthropicAdapter.new
     messages = [{ role: :user, content: "Hello" }]

@@ -1,11 +1,11 @@
 require "test_helper"
 
-class Admin::DigestEmailsControllerTest < ActionDispatch::IntegrationTest
+class Admin::UserEmailsControllerTest < ActionDispatch::IntegrationTest
   setup do
     @admin = users(:admin_user)
     sign_in_as(@admin)
     @run = digest_runs(:ready_for_review_run)
-    @email = digest_emails(:pending_email)
+    @email = user_emails(:pending_email)
   end
 
   # ============================================
@@ -26,7 +26,7 @@ class Admin::DigestEmailsControllerTest < ActionDispatch::IntegrationTest
   # ============================================
 
   test "show returns full email detail" do
-    email = digest_emails(:generated_email)
+    email = user_emails(:generated_email)
     get admin_digest_email_path(@run, email), as: :json
     assert_response :success
     data = JSON.parse(response.body)
@@ -40,7 +40,7 @@ class Admin::DigestEmailsControllerTest < ActionDispatch::IntegrationTest
   # ============================================
 
   test "update saves final subject and body" do
-    email = digest_emails(:generated_email)
+    email = user_emails(:generated_email)
     patch admin_digest_email_path(@run, email), params: {
       final_subject: "Edited subject",
       final_body: "Edited body"
@@ -56,7 +56,7 @@ class Admin::DigestEmailsControllerTest < ActionDispatch::IntegrationTest
   # ============================================
 
   test "approve marks email as approved" do
-    email = digest_emails(:generated_email)
+    email = user_emails(:generated_email)
     post approve_admin_digest_email_path(@run, email), as: :json
     assert_response :success
     data = JSON.parse(response.body)
@@ -82,7 +82,7 @@ class Admin::DigestEmailsControllerTest < ActionDispatch::IntegrationTest
   # ============================================
 
   test "send_single sets sending status and queues email" do
-    email = digest_emails(:generated_email)
+    email = user_emails(:generated_email)
     DigestMailJob.expects(:perform_later).with(email.id).once
 
     post send_single_admin_digest_email_path(@run, email), as: :json
@@ -99,8 +99,8 @@ class Admin::DigestEmailsControllerTest < ActionDispatch::IntegrationTest
   # ============================================
 
   test "regenerate resets email and enqueues generation job" do
-    email = digest_emails(:generated_email)
-    DigestEmailGenerationJob.expects(:perform_later).with(email.id).once
+    email = user_emails(:generated_email)
+    UserEmailGenerationJob.expects(:perform_later).with(email.id).once
 
     post regenerate_admin_digest_email_path(@run, email), as: :json
     assert_response :success
@@ -117,7 +117,7 @@ class Admin::DigestEmailsControllerTest < ActionDispatch::IntegrationTest
   # ============================================
 
   test "reset clears final fields" do
-    email = digest_emails(:approved_email)
+    email = user_emails(:approved_email)
     # Set up as belonging to the right run
     run = email.digest_run
 
@@ -134,11 +134,11 @@ class Admin::DigestEmailsControllerTest < ActionDispatch::IntegrationTest
   # ============================================
 
   test "simulate_reply creates a digest reply" do
-    email = digest_emails(:sent_email)
+    email = user_emails(:sent_email)
     run = email.digest_run
-    ProcessDigestReplyJob.expects(:perform_later).once
+    ProcessUserReplyJob.expects(:perform_later).once
 
-    assert_difference "DigestReply.count", 1 do
+    assert_difference "UserReply.count", 1 do
       post simulate_reply_admin_digest_email_path(run, email),
         params: { body: "I love the housing coverage!" }, as: :json
     end
@@ -147,7 +147,7 @@ class Admin::DigestEmailsControllerTest < ActionDispatch::IntegrationTest
     data = JSON.parse(response.body)
     assert_equal "created", data["status"]
 
-    reply = DigestReply.last
+    reply = UserReply.last
     assert_equal "I love the housing coverage!", reply.raw_body
     assert_equal email.user, reply.user
     assert_equal "pending", reply.processing_status

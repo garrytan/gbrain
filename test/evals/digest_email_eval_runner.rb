@@ -188,7 +188,7 @@ class DigestEmailEvalRunner
   def detect_banned_phrases(body)
     return [] unless body.present?
     downcased = body.downcase
-    DigestWriterService::BANNED_PHRASES.select { |phrase| downcased.include?(phrase) }
+    GarryVoiceConcern::BANNED_PHRASES.select { |phrase| downcased.include?(phrase) }
   end
 
   def parse_tool_response(response)

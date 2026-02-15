@@ -78,7 +78,7 @@ class Admin::DigestsController < Admin::BaseController
     @digest_run.update!(special_instructions: special_instructions) if special_instructions.present?
 
     emails.reload.find_each do |email|
-      DigestEmailGenerationJob.perform_later(email.id)
+      UserEmailGenerationJob.perform_later(email.id)
     end
 
     @digest_run.update!(

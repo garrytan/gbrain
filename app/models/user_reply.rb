@@ -1,0 +1,48 @@
+class UserReply < ApplicationRecord
+  self.table_name = "user_replies"
+
+  PROCESSING_STATUSES = %w[pending processed failed].freeze
+  INBOX_STATUSES = %w[pending needs_review responded skipped].freeze
+
+  belongs_to :user_email
+  belongs_to :user
+
+  # Backward-compat aliases for old DigestReply references
+  alias_method :digest_email, :user_email
+  alias_method :digest_email=, :user_email=
+
+  def digest_email_id
+    user_email_id
+  end
+
+  def digest_email_id=(val)
+    self.user_email_id = val
+  end
+  has_one :response_email, class_name: "UserEmail", foreign_key: :in_response_to_reply_id
+
+  validates :raw_body, presence: true
+  validates :processing_status, inclusion: { in: PROCESSING_STATUSES }
+  validates :inbox_status, inclusion: { in: INBOX_STATUSES }, allow_nil: true
+
+  scope :pending, -> { where(processing_status: "pending") }
+  scope :processed, -> { where(processing_status: "processed") }
+  scope :unread, -> { where(admin_read_at: nil) }
+  scope :needs_review, -> { where(inbox_status: "needs_review") }
+  scope :inbox_actionable, -> { needs_review.joins(:response_email) }
+
+  before_create :inherit_conversation_id
+
+  def mark_processed!(memories = [])
+    update!(processing_status: "processed", extracted_memories: memories)
+  end
+
+  def mark_failed!(error = nil)
+    update!(processing_status: "failed")
+  end
+
+  private
+
+  def inherit_conversation_id
+    self.conversation_id ||= user_email&.conversation_id
+  end
+end
