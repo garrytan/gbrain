@@ -87,10 +87,14 @@ class ResendWebhooksController < ApplicationController
   end
 
   def handle_inbound_email(data)
+    # Webhook payload only contains metadata — fetch full email content from Resend API
+    email_id = data[:email_id]
+    full_email = fetch_received_email(email_id) if email_id.present?
+
     from_email = data[:from]
     to_addresses = Array(data[:to])
     subject = data[:subject]
-    body = data[:text] || data[:html] || ""
+    body = full_email&.dig(:text).presence || full_email&.dig(:html).presence || data[:text].presence || data[:html].presence || ""
     message_id = data[:message_id]
     in_reply_to = data[:in_reply_to]
 
@@ -118,6 +122,12 @@ class ResendWebhooksController < ApplicationController
       return
     end
 
+    # If body is still empty after API fetch, use a placeholder so we don't lose the reply
+    if body.blank?
+      Rails.logger.warn("[ResendWebhook] Empty body for inbound email #{email_id} from #{from_email} — using placeholder")
+      body = "(no body content)"
+    end
+
     # Strip quoted reply text (lines starting with >) for extracted_body
     extracted_body = body.lines.reject { |line| line.start_with?(">") || line.strip == "--" }.join.strip
 
@@ -140,6 +150,7 @@ class ResendWebhooksController < ApplicationController
     Rails.logger.info("[ResendWebhook] Duplicate inbound email skipped: #{message_id}")
   rescue => e
     Rails.logger.error("[ResendWebhook] Inbound email error: #{e.class}: #{e.message}")
+    Sentry.capture_exception(e, extra: { from: data[:from], email_id: data[:email_id] }) if defined?(Sentry)
   end
 
   def extract_recipients(data)
@@ -150,6 +161,16 @@ class ResendWebhooksController < ApplicationController
     else
       []
     end
+  end
+
+  def fetch_received_email(email_id)
+    response = Resend::Emails::Receiving.get(email_id)
+    # Response may be a Hash with string or symbol keys depending on gem version
+    response = response.deep_symbolize_keys if response.is_a?(Hash)
+    response
+  rescue => e
+    Rails.logger.warn("[ResendWebhook] Failed to fetch received email #{email_id}: #{e.class}: #{e.message}")
+    nil
   end
 
   def extract_mailer_tag(data)
