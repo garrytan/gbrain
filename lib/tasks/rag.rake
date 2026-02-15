@@ -411,32 +411,68 @@ namespace :rag do
   # rag:search - Search RAG content
   # ============================================================
   desc "Search RAG content"
+  # Single-query search:  rails rag:search[housing]
+  # Multi-interest search: rails "rag:search[housing,schools,crime]"
+  # Scoped search:         scope=blog_post rails rag:search[housing]
+  # Combined:              scope=article rails "rag:search[housing,CEQA]"
   task :search, [:query] => :environment do |_t, args|
     unless args[:query].present?
       puts "Usage: rails rag:search[query]"
+      puts "  Multi-interest: rails \"rag:search[housing,schools,crime]\""
+      puts "  Scoped:         scope=blog_post rails rag:search[housing]"
       exit 1
     end
 
     log = ->(msg) { puts "[#{Time.current.strftime('%H:%M:%S.%L')}] #{msg}" }
 
+    interests = args[:query].split(",").map(&:strip)
+    scope_type = ENV["scope"]
+
+    source_scope = if scope_type.present?
+      ContentSource.where(source_type: scope_type)
+    end
+
     log.call "═" * 60
-    log.call "▶ RAG SEARCH: #{args[:query]}"
-    log.call "═" * 60
+    if interests.length > 1
+      log.call "▶ RAG MULTI-INTEREST SEARCH: #{interests.inspect}"
+      log.call "  Source scope: #{scope_type || 'all'}"
+      log.call "═" * 60
 
-    search_start = Time.current
-    results = ContentChunk.search(args[:query], limit: 5)
-    search_duration = ((Time.current - search_start) * 1000).round(0)
+      search_start = Time.current
+      results = ContentRelevanceService.search(interests: interests, limit: 10, source_scope: source_scope)
+      search_duration = ((Time.current - search_start) * 1000).round(0)
 
-    log.call "  #{results.size} results (#{search_duration}ms)"
-    log.call ""
+      log.call "  #{results.size} results via RRF merge (#{search_duration}ms)"
+      log.call ""
 
-    results.each_with_index do |chunk, i|
-      source = chunk.content_source
-      distance = chunk.respond_to?(:neighbor_distance) ? chunk.neighbor_distance&.round(4) : "?"
-      log.call "─" * 60
-      log.call "  #{i + 1}. [#{source.source_type}] #{source_label(source, 60)}"
-      log.call "     [ContentSource:#{source.id}] distance=#{distance}"
-      log.call "     #{chunk.chunk_text.to_s.truncate(150)}"
+      results.each_with_index do |chunk, i|
+        source = chunk.content_source
+        distance = chunk.respond_to?(:neighbor_distance) ? chunk.neighbor_distance&.round(4) : "?"
+        log.call "─" * 60
+        log.call "  #{i + 1}. [#{source.source_type}] #{source_label(source, 60)}"
+        log.call "     [ContentSource:#{source.id}] distance=#{distance}"
+        log.call "     #{chunk.chunk_text.to_s.truncate(150)}"
+      end
+    else
+      log.call "▶ RAG SEARCH: #{interests.first}"
+      log.call "  Source scope: #{scope_type || 'all'}"
+      log.call "═" * 60
+
+      search_start = Time.current
+      results = ContentChunk.search(interests.first, limit: 5, source_scope: source_scope)
+      search_duration = ((Time.current - search_start) * 1000).round(0)
+
+      log.call "  #{results.size} results (#{search_duration}ms)"
+      log.call ""
+
+      results.each_with_index do |chunk, i|
+        source = chunk.content_source
+        distance = chunk.respond_to?(:neighbor_distance) ? chunk.neighbor_distance&.round(4) : "?"
+        log.call "─" * 60
+        log.call "  #{i + 1}. [#{source.source_type}] #{source_label(source, 60)}"
+        log.call "     [ContentSource:#{source.id}] distance=#{distance}"
+        log.call "     #{chunk.chunk_text.to_s.truncate(150)}"
+      end
     end
 
     log.call ""

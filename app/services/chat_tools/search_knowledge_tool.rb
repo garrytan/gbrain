@@ -50,6 +50,15 @@ module ChatTools
           limit: {
             type: "integer",
             description: "Number of results to return (1-10, default 5)"
+          },
+          source_type: {
+            type: "string",
+            enum: %w[tweet article blog_post pdf_document youtube_video],
+            description: "Filter to specific content type (e.g., 'blog_post' for Garry's List articles, 'article' for news). Optional."
+          },
+          channel: {
+            type: "string",
+            description: "Filter to a topic channel (e.g., 'housing', 'crime', 'education'). Optional."
           }
         },
         required: ["query"]
@@ -59,10 +68,15 @@ module ChatTools
     def call(input)
       query = input["query"] || input[:query]
       limit = (input["limit"] || input[:limit] || 5).to_i.clamp(1, 10)
+      source_type = input["source_type"] || input[:source_type]
+      channel_name = input["channel"] || input[:channel]
 
       return "Please provide a search query." if query.blank?
 
-      chunks = ContentChunk.search(query, limit: limit, weight_by_affinity: true)
+      # Build source_scope from filters
+      source_scope = build_source_scope(source_type, channel_name)
+
+      chunks = ContentChunk.search(query, limit: limit, weight_by_affinity: true, source_scope: source_scope)
 
       if chunks.empty?
         return "No relevant content found in the knowledge base for: \"#{query}\""
@@ -133,6 +147,25 @@ module ChatTools
     end
 
     private
+
+    def build_source_scope(source_type, channel_name)
+      return nil if source_type.blank? && channel_name.blank?
+
+      scope = ContentSource.all
+      scope = scope.where(source_type: source_type) if source_type.present?
+
+      if channel_name.present?
+        channel = Channel.find_for_issue(channel_name)
+        if channel
+          channel_source_ids = XPost.where(channel_id: channel.id)
+            .where.not(content_source_id: nil)
+            .select(:content_source_id)
+          scope = scope.where(id: channel_source_ids)
+        end
+      end
+
+      scope
+    end
 
     def build_embed_hint(source, chunks = [])
       hints = []
