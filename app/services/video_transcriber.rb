@@ -249,12 +249,12 @@ class VideoTranscriber
       # Extract response body for better error messages
       error_body = begin
         e.response&.dig(:body)
-      rescue
+      rescue StandardError
         nil
       end
       headers = begin
         e.response&.dig(:headers)
-      rescue
+      rescue StandardError
         {}
       end
 
@@ -284,7 +284,7 @@ class VideoTranscriber
       status = e.response&.dig(:status) || 500
       error_body = begin
         e.response&.dig(:body)
-      rescue
+      rescue StandardError
         nil
       end
 

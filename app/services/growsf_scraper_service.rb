@@ -180,7 +180,7 @@ class GrowsfScraperService
       return nil unless match
 
       Date.new(match[1].to_i, match[2].to_i, match[3].to_i)
-    rescue
+    rescue StandardError
       nil
     end
 

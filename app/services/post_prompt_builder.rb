@@ -597,7 +597,7 @@ class PostPromptBuilder
         # Extract domain for attribution
         domain = begin
           URI.parse(article.source_url).host&.sub(/^www\./, "")
-        rescue
+        rescue StandardError
           nil
         end
 
@@ -778,7 +778,7 @@ class PostPromptBuilder
       source = item.content_source
       host = begin
         URI.parse(source.source_url).host
-      rescue
+      rescue StandardError
         "external"
       end
       links << {
@@ -794,7 +794,7 @@ class PostPromptBuilder
         linked = tl.linked_content
         host = begin
           URI.parse(linked.source_url).host
-        rescue
+        rescue StandardError
           "external"
         end
         links << {
@@ -1050,7 +1050,7 @@ class PostPromptBuilder
         width ||= media.file.metadata[:width]
         height ||= media.file.metadata[:height]
       end
-    rescue
+    rescue StandardError
       # S3 not configured
     end
 

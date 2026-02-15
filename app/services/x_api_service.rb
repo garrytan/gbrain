@@ -499,7 +499,7 @@ class XApiService
     else
       error_body = begin
         JSON.parse(response.body)
-      rescue
+      rescue StandardError
         { "error" => response.body }
       end
       raise ApiError.new("API error: #{response.code} - #{error_body}", response)

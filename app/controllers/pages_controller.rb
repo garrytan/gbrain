@@ -23,7 +23,7 @@ class PagesController < ApplicationController
       return
     end
 
-    @posts = Post.published.newest_first.limit(20)
+    @posts = Post.published.newest_first.includes(:featured_content_media, :channels).limit(20)
     if current_user&.admin?
       @pending_posts = Post.pending_review.newest_first.limit(5)
       @total_pending_count = Post.pending_review.count

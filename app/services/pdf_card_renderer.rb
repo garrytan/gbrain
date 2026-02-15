@@ -17,7 +17,7 @@ class PdfCardRenderer
       # Extract domain for attribution
       source_domain = begin
         URI.parse(url).host&.sub(/^www\./, "")
-      rescue
+      rescue StandardError
         nil
       end
 
@@ -75,7 +75,7 @@ class PdfCardRenderer
       escaped_url = ERB::Util.html_escape(url)
       domain = begin
         URI.parse(url).host&.sub(/^www\./, "")
-      rescue
+      rescue StandardError
         "PDF"
       end
 

@@ -15,11 +15,7 @@ class Admin::UsersController < Admin::BaseController
       end
     end
 
-    @page = (params[:page] || 1).to_i
-    @per_page = 20
-    @total_count = users.count
-    @total_pages = (@total_count / @per_page.to_f).ceil
-    @users = users.includes(:membership).offset((@page - 1) * @per_page).limit(@per_page)
+    @pagy, @users = pagy(users.includes(:membership), limit: 20)
 
     # Preload bounced emails for badge display
     emails = @users.map(&:email_address)
@@ -31,7 +27,7 @@ class Admin::UsersController < Admin::BaseController
     return render json: { results: [] } if query.length < 2
 
     users = User.includes(:membership)
-      .where("name ILIKE :q OR email_address ILIKE :q", q: "%#{query}%")
+      .where("name ILIKE :q OR email_address ILIKE :q", q: "%#{ActiveRecord::Base.sanitize_sql_like(query)}%")
       .order(created_at: :desc)
       .limit(8)
 

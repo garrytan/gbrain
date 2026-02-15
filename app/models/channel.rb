@@ -52,7 +52,8 @@ class Channel < ApplicationRecord
     return display if display
 
     # Try partial match on name or display_name
-    partial = where("LOWER(name) LIKE ? OR LOWER(display_name) LIKE ?", "%#{normalized}%", "%#{normalized}%").first
+    sanitized = sanitize_sql_like(normalized)
+    partial = where("LOWER(name) LIKE ? OR LOWER(display_name) LIKE ?", "%#{sanitized}%", "%#{sanitized}%").first
     return partial if partial
 
     # Try keyword matching (keywords is a jsonb array)

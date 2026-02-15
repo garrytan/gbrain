@@ -585,7 +585,7 @@ class PostResearchService
 
     domain = begin
       URI.parse(source.source_url).host&.sub(/^www\./, "")
-    rescue
+    rescue StandardError
       nil
     end
 
@@ -774,7 +774,7 @@ class PostResearchService
     else
       domain = begin
         URI.parse(source.source_url).host&.sub(/^www\./, "")
-      rescue
+      rescue StandardError
         nil
       end
       parts << "from #{domain}" if domain
