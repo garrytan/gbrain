@@ -4,6 +4,30 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.23.0.0] - 2026-02-14
+
+### Added
+- **Welcome email system** - AI-generated personalized welcome emails for new members. WelcomeEmailGenerator uses RAG to find relevant articles, WelcomePromptBuilder structures the prompt with GarryVoiceConcern voice rules. Emails respond to application essays, link articles, ask specific follow-up questions
+- **Response email pipeline** - ResponseGenerationService auto-drafts replies to member emails using conversation context and RAG. ResponsePromptBuilder tailors responses by reply type (thanks, question, disagreement)
+- **Inbox admin UI** - Three-column keyboard-driven React component (InboxQueue.tsx) for reviewing and approving AI-drafted responses. Keyboard shortcuts: j/k navigate, a approve, x skip, e edit, r regenerate
+- **MembershipReviewer.tsx** - React component for keyboard-driven membership approvals with preloaded data. Shows applicant info + welcome email preview side-by-side. Keyboard shortcuts: arrows/j/k navigate, a approve+send, s approve only, x reject
+- **UserEmail model** - Renamed from DigestEmail, now supports email_type (digest/welcome/response), conversation threading via conversation_id self-ref FK, sent_message_id for Gmail threading headers
+- **UserReply model** - Renamed from DigestReply, adds inbox_status (pending/needs_review/responded/skipped) for inbox queue management
+- **GarryVoiceConcern** - Single source of truth for Garry's voice across all channels. BANNED_PHRASES, BANNED_VOCABULARY, voice_dna, email_voice_section, chat_voice_section
+- **LlmEmailWriter concern** - Shared LLM call + parse + retry-on-banned-phrases for all email generators (digest, welcome, response)
+- **UserEmailHelper** - Unified email body formatting (body_to_html, body_to_text, build_magic_link_urls) replacing DigestMailerHelper
+- **UserContextBuilder** - Unified user context for all channels (chat, digest, welcome, response). All channels get identity, districts, political profile, essays, memories, channel prefs
+- **AnthropicAdapter.for_channel** - Admin-configurable model selection per channel via config/constants.yml
+- **Welcome email evals** - WelcomeEmailJudge + runner + 4 YAML cases (ideal_yimby_founder, moderate_democrat, apolitical_small_biz, minimal_essays)
+- **Conversation cycle integration test** - Full cycle: welcome generation, send, reply webhook, response generation, admin approve with correct threading
+- **Chat convergence** - Chat now gets application essays and channel preferences in user context for better personalization
+
+### Changed
+- **DigestEmail -> UserEmail** - Table and model rename with email_type column for multi-type support
+- **DigestReply -> UserReply** - Table and model rename with inbox_status for inbox queue
+- **Admin nav** - "Digests" renamed to "Batch Emails", added "Inbox [N]" with unread reply count badge
+- **Resend webhook** - reply-to regex extended to handle both `email-{id}@` and `digest-{id}@` patterns
+
 ## [0.22.0.1] - 2026-02-15
 
 ### Fixed
