@@ -489,6 +489,83 @@ describe('ChatApp', () => {
     });
   });
 
+  describe('Greeting on initial load', () => {
+    it('fetches and displays greeting for non-admin member with empty conversation', async () => {
+      const greetingMessage = {
+        id: 100,
+        role: 'assistant' as const,
+        content: 'Welcome to Garry\'s List! What\'s your address?',
+        created_at: '2026-01-01T00:00:01Z',
+        html: '<div class="chat-message">Welcome to Garry\'s List! What\'s your address?</div>',
+      };
+
+      // First call: POST greeting → 201 Created
+      // Second call: GET conversation.json → returns greeting message
+      vi.mocked(fetch)
+        .mockResolvedValueOnce({ ok: true, status: 201 } as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () => Promise.resolve({
+            conversation: { id: 1, title: 'New conversation', message_count: 1 },
+            messages: [greetingMessage],
+          }),
+        } as unknown as Response);
+
+      const { ChatApp } = await import('../ChatApp');
+      render(
+        <ChatApp
+          {...defaultProps}
+          messages={[]}
+          needsGreeting={true}
+          isAdmin={false}
+        />
+      );
+
+      // Greeting should appear after fetch completes
+      await waitFor(() => {
+        expect(screen.getByText(/Welcome to Garry's List/)).toBeInTheDocument();
+      });
+
+      // Verify the correct endpoints were called
+      expect(fetch).toHaveBeenCalledWith(
+        '/chat/conversations/1/messages/greeting',
+        expect.objectContaining({ method: 'POST' })
+      );
+      expect(fetch).toHaveBeenCalledWith(
+        '/chat/conversations/1.json',
+        expect.objectContaining({ headers: { 'Accept': 'application/json' } })
+      );
+    });
+
+    it('does not fetch greeting for admin users', async () => {
+      const { ChatApp } = await import('../ChatApp');
+      render(
+        <ChatApp
+          {...defaultProps}
+          messages={[]}
+          needsGreeting={false}
+          isAdmin={true}
+        />
+      );
+
+      // No fetch should be made for greeting
+      expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it('does not fetch greeting when conversation already has messages', async () => {
+      const { ChatApp } = await import('../ChatApp');
+      render(
+        <ChatApp
+          {...defaultProps}
+          needsGreeting={false}
+        />
+      );
+
+      // No fetch should be made — messages already exist
+      expect(fetch).not.toHaveBeenCalled();
+    });
+  });
+
   describe('XSS sanitization', () => {
     it('strips script tags from markdown content', async () => {
       const xssMessage = {
@@ -507,6 +584,44 @@ describe('ChatApp', () => {
       // Content should be rendered but script tag must be stripped
       expect(screen.getByText(/Hello/)).toBeInTheDocument();
       expect(container.querySelector('script')).toBeNull();
+    });
+  });
+
+  describe('Streaming embed processing', () => {
+    it('converts {{tweet:URL}} to twitter blockquote during streaming', async () => {
+      const msgWithEmbed = {
+        id: 11,
+        role: 'assistant' as const,
+        content: 'Check this out: {{tweet:https://x.com/user/status/123456}}',
+        created_at: '2026-01-01T00:00:01Z',
+      };
+
+      const { ChatApp } = await import('../ChatApp');
+      const { container } = render(
+        <ChatApp {...defaultProps} messages={[msgWithEmbed]} />
+      );
+
+      // Should render a twitter blockquote, not raw {{tweet:...}} text
+      expect(container.querySelector('blockquote.twitter-tweet')).not.toBeNull();
+      expect(container.textContent).not.toContain('{{tweet:');
+    });
+
+    it('converts {{card:URL}} to link during streaming', async () => {
+      const msgWithCard = {
+        id: 11,
+        role: 'assistant' as const,
+        content: 'Read this: {{card:https://example.com/article}}',
+        created_at: '2026-01-01T00:00:01Z',
+      };
+
+      const { ChatApp } = await import('../ChatApp');
+      const { container } = render(
+        <ChatApp {...defaultProps} messages={[msgWithCard]} />
+      );
+
+      expect(container.textContent).not.toContain('{{card:');
+      const link = container.querySelector('a[href="https://example.com/article"]');
+      expect(link).not.toBeNull();
     });
   });
 
