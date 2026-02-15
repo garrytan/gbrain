@@ -1,4 +1,4 @@
-  <% if current_user&.admin? %>
+  <% if viewing_as_admin? %>
     <div class="max-w-3xl">
       <%= render "admin/posts/admin_bar", post: @post %>
     </div>

@@ -42,7 +42,7 @@
 
     <%= stylesheet_link_tag :app, "data-turbo-track": "reload" %>
     <%= javascript_importmap_tags %>
-    <%= javascript_include_tag "AdminBar", "data-turbo-track": "reload", defer: true if current_user&.admin? && File.exist?(Rails.root.join("app/assets/builds/AdminBar.js")) %>
+    <%= javascript_include_tag "AdminBar", "data-turbo-track": "reload", defer: true if viewing_as_admin? && File.exist?(Rails.root.join("app/assets/builds/AdminBar.js")) %>
 
     <%# PostHog Analytics %>
     <script>

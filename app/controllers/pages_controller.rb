@@ -4,7 +4,7 @@ class PagesController < ApplicationController
 
   def home
     @wide_layout = true
-    if current_user&.admin?
+    if viewing_as_admin?
       load_homepage_content
     else
       cache_hit = true
@@ -24,7 +24,7 @@ class PagesController < ApplicationController
     end
 
     @posts = Post.published.newest_first.limit(20)
-    if current_user.admin?
+    if viewing_as_admin?
       @pending_posts = Post.pending_review.newest_first.limit(5)
       @total_pending_count = Post.pending_review.count
     else
@@ -33,7 +33,7 @@ class PagesController < ApplicationController
     end
     @conversation = current_user.chat_conversations.first_or_create!
     @messages = @conversation.chat_messages.by_created
-    @needs_greeting = @messages.empty?
+    @needs_greeting = !viewing_as_admin? && @messages.empty?
   end
 
   # Old chat-focused homepage preserved at /homepage2

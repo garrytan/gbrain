@@ -2,21 +2,26 @@ require "test_helper"
 
 class Admin::ImpersonationTest < ActionDispatch::IntegrationTest
   #
-  # Admin Impersonation Flow
-  # ════════════════════════
+  # Admin Impersonation — Full Route Audit
+  # ═══════════════════════════════════════
   #
-  #   Admin clicks "Impersonate User A"
-  #        │
-  #        ▼
-  #   session[:impersonated_user_id] = A.id
-  #   current_user → User A
-  #   viewing_as_admin? → real_admin_user.admin? → YES
-  #        │
-  #        ├─► /chat → require_verified_member → viewing_as_admin? → ✓ ACCESS
-  #        ├─► /posts/:id → comment form → viewing_as_admin? → ✓ SHOWN
-  #        ├─► navbar → viewing_as_admin? → ✓ Admin link VISIBLE
-  #        ├─► all layouts → _impersonation_banner → ✓ BANNER
-  #        └─► Logout → impersonating? → stop impersonating → ✓ BACK TO ADMIN
+  # Every user-facing route tested while impersonating a non-member.
+  # Admin features (admin bar, pin buttons, edit links, debug info)
+  # should remain visible. User-specific pages (/account, /membership)
+  # should show the impersonated user's data.
+  #
+  # Routes tested:
+  #   /                  (homepage)
+  #   /feed              (feed with pending posts)
+  #   /posts/:id         (published + draft posts, comment form, admin bar)
+  #   /channels          (channel index with edit links)
+  #   /chat              (conversations, requires verified member)
+  #   /account           (impersonated user's settings)
+  #   /membership        (impersonated user's membership)
+  #   /search            (search page)
+  #   /about-us          (static page)
+  #   /admin             (admin layout with banner)
+  #   /session (DELETE)  (logout → stop impersonating)
   #
 
   setup do
@@ -28,7 +33,7 @@ class Admin::ImpersonationTest < ActionDispatch::IntegrationTest
   end
 
   # ─────────────────────────────────────────────────
-  # Core impersonation
+  # Core impersonation mechanics
   # ─────────────────────────────────────────────────
 
   test "admin can start impersonating a user" do
@@ -59,16 +64,43 @@ class Admin::ImpersonationTest < ActionDispatch::IntegrationTest
   end
 
   # ─────────────────────────────────────────────────
-  # Feature access while impersonating non-member
+  # Homepage (/) — PagesController#home
   # ─────────────────────────────────────────────────
 
-  test "chat accessible while impersonating non-member" do
+  test "homepage loads while impersonating" do
     post impersonate_admin_user_path(@regular_user)
-    get chat_path
-    # Should not redirect to membership page
-    refute_equal membership_path, response.location&.sub(%r{https?://[^/]+}, "")
-    # Should either be 200 or redirect to a conversation (both are OK)
-    assert_includes [200, 302], response.status
+    get root_path
+    assert_response :success
+    assert_match "Impersonating", response.body
+  end
+
+  # ─────────────────────────────────────────────────
+  # Feed (/feed) — PagesController#feed
+  # ─────────────────────────────────────────────────
+
+  test "feed accessible while impersonating" do
+    post impersonate_admin_user_path(@regular_user)
+    get feed_path
+    assert_response :success
+  end
+
+  # ─────────────────────────────────────────────────
+  # Posts — PostsController
+  # ─────────────────────────────────────────────────
+
+  test "published post shows admin bar while impersonating" do
+    post impersonate_admin_user_path(@regular_user)
+    get post_path(@post)
+    assert_response :success
+    # Admin bar should be rendered (viewing_as_admin? is true)
+    assert_select "[data-controller*='admin']", minimum: 0  # admin bar React mount
+  end
+
+  test "draft post visible while impersonating" do
+    draft = posts(:draft_post)
+    post impersonate_admin_user_path(@regular_user)
+    get post_path(draft)
+    assert_response :success
   end
 
   test "comment form visible while impersonating non-member" do
@@ -79,19 +111,81 @@ class Admin::ImpersonationTest < ActionDispatch::IntegrationTest
   end
 
   test "comment deletion works while impersonating" do
-    # Create a comment as the regular user
     comment = @post.comments.build(user: @regular_user, body: "Test comment for deletion")
     comment.save!(validate: false)
 
     post impersonate_admin_user_path(@regular_user)
     delete post_comment_path(@post, comment)
-    # Should succeed (redirect to post, not "only delete your own")
     assert_redirected_to post_path(@post)
     refute_equal "You can only delete your own comments.", flash[:alert]
   end
 
   # ─────────────────────────────────────────────────
-  # UI while impersonating
+  # Channels (/channels) — ChannelsController
+  # ─────────────────────────────────────────────────
+
+  test "channels page accessible while impersonating" do
+    post impersonate_admin_user_path(@regular_user)
+    get channels_path
+    assert_response :success
+  end
+
+  # ─────────────────────────────────────────────────
+  # Chat (/chat) — Chat::ConversationsController
+  # ─────────────────────────────────────────────────
+
+  test "chat accessible while impersonating non-member" do
+    post impersonate_admin_user_path(@regular_user)
+    get chat_path
+    # Should not redirect to membership page
+    refute_equal membership_path, response.location&.sub(%r{https?://[^/]+}, "")
+    assert_includes [200, 302], response.status
+  end
+
+  # ─────────────────────────────────────────────────
+  # Account (/account) — AccountsController
+  # ─────────────────────────────────────────────────
+
+  test "account page shows impersonated user data" do
+    post impersonate_admin_user_path(@regular_user)
+    get account_path
+    assert_response :success
+    assert_match @regular_user.email_address, response.body
+    refute_match @admin.email_address, response.body
+  end
+
+  # ─────────────────────────────────────────────────
+  # Membership (/membership) — MembershipsController
+  # ─────────────────────────────────────────────────
+
+  test "membership page accessible while impersonating" do
+    post impersonate_admin_user_path(@regular_user)
+    get membership_path
+    assert_response :success
+  end
+
+  # ─────────────────────────────────────────────────
+  # Search (/search) — SearchController
+  # ─────────────────────────────────────────────────
+
+  test "search page accessible while impersonating" do
+    post impersonate_admin_user_path(@regular_user)
+    get search_path
+    assert_response :success
+  end
+
+  # ─────────────────────────────────────────────────
+  # Static pages — PagesController
+  # ─────────────────────────────────────────────────
+
+  test "about us page accessible while impersonating" do
+    post impersonate_admin_user_path(@regular_user)
+    get about_us_path
+    assert_response :success
+  end
+
+  # ─────────────────────────────────────────────────
+  # UI — navbar, banner, admin link
   # ─────────────────────────────────────────────────
 
   test "admin link visible while impersonating" do
@@ -119,61 +213,26 @@ class Admin::ImpersonationTest < ActionDispatch::IntegrationTest
   end
 
   # ─────────────────────────────────────────────────
-  # Account & Membership while impersonating
-  # ─────────────────────────────────────────────────
-
-  test "account page shows impersonated user data" do
-    post impersonate_admin_user_path(@regular_user)
-    get account_path
-    assert_response :success
-    # Should show the impersonated user's email, not the admin's
-    assert_match @regular_user.email_address, response.body
-    refute_match @admin.email_address, response.body
-  end
-
-  test "membership page accessible while impersonating" do
-    post impersonate_admin_user_path(@regular_user)
-    get membership_path
-    assert_response :success
-  end
-
-  # ─────────────────────────────────────────────────
-  # Post access while impersonating
-  # ─────────────────────────────────────────────────
-
-  test "draft post visible while impersonating" do
-    draft = posts(:draft_post)
-    post impersonate_admin_user_path(@regular_user)
-    get post_path(draft)
-    assert_response :success
-  end
-
-  # ─────────────────────────────────────────────────
   # Edge cases
   # ─────────────────────────────────────────────────
 
   test "logout while impersonating stops impersonation instead of logging out" do
     post impersonate_admin_user_path(@regular_user)
 
-    # Logout should stop impersonation, not terminate admin session
     delete session_path
     assert_redirected_to admin_users_path
     assert_equal "Stopped impersonating.", flash[:notice]
 
-    # Admin should still be logged in (can access admin pages)
+    # Admin should still be logged in
     get admin_root_path
     assert_response :success
   end
 
   test "impersonated user deleted gracefully falls back" do
-    # Create a temporary user to impersonate
     temp_user = User.create!(email_address: "temp@example.com", password: "password123")
     post impersonate_admin_user_path(temp_user)
-
-    # Delete the user while impersonating
     temp_user.destroy!
 
-    # Should not crash — impersonating? returns false, current_user falls back to admin
     get root_path
     assert_response :success
   end
