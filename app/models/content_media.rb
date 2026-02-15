@@ -247,7 +247,7 @@ class ContentMedia < ApplicationRecord
   def display_image_url
     # Highlighted photos: show composited version (CDN URL)
     if photo? && highlight_set&.composited_file&.attached?
-      Post.cloudfront_url(highlight_set.composited_file.blob.key)
+      CdnUrlService.url(highlight_set.composited_file.blob.key)
     elsif video? && thumbnail.present?
       thumbnail.display_image_url
     elsif video? && metadata&.dig("preview_image_url")
@@ -327,7 +327,7 @@ class ContentMedia < ApplicationRecord
   # Get CloudFront CDN URL (preferred for public content)
   def cdn_url
     return nil unless attached_file.attached?
-    Post.cloudfront_url(attached_file.blob.key)
+    CdnUrlService.url(attached_file.blob.key)
   end
 
   # Best available URL: CDN if configured, otherwise S3
@@ -484,7 +484,7 @@ class ContentMedia < ApplicationRecord
   #       ├── video? → delegate to thumbnail.send(delegate_method)
   #       ├── guard: photo? && attached? && cloudfront?
   #       ├── .variant(**transforms).processed
-  #       ├── Post.cloudfront_url(variant.key)
+  #       ├── CdnUrlService.url(variant.key)
   #       └── rescue InvariableError/FileNotFoundError → cdn_url
   #
   def cdn_variant_url(transforms, delegate_method:)
@@ -493,11 +493,11 @@ class ContentMedia < ApplicationRecord
     end
 
     return nil unless photo? && attached_file.attached?
-    return nil unless Post.cloudfront_enabled?
+    return nil unless CdnUrlService.enabled?
 
     begin
       variant = attached_file.variant(**transforms).processed
-      Post.cloudfront_url(variant.key)
+      CdnUrlService.url(variant.key)
     rescue ActiveStorage::InvariableError, ActiveStorage::FileNotFoundError
       cdn_url
     end

@@ -579,11 +579,11 @@ class ContentMediaTest < ActiveSupport::TestCase
     )
 
     # Mock cloudfront being disabled
-    Post.stubs(:cloudfront_enabled?).returns(false)
+    CdnUrlService.stubs(:enabled?).returns(false)
 
     assert_nil media.og_url
   ensure
-    Post.unstub(:cloudfront_enabled?)
+    CdnUrlService.unstub(:enabled?)
   end
 
   test "og_url returns cloudfront URL when enabled" do
@@ -601,7 +601,7 @@ class ContentMediaTest < ActiveSupport::TestCase
     )
 
     # If cloudfront is enabled (which it is in test credentials), og_url should return a CDN URL
-    if Post.cloudfront_enabled?
+    if CdnUrlService.enabled?
       url = media.og_url
       assert url.present?, "og_url should return a URL when cloudfront is enabled"
       assert url.include?("cloudfront"), "og_url should include cloudfront domain"
@@ -637,7 +637,7 @@ class ContentMediaTest < ActiveSupport::TestCase
     video.update!(thumbnail: thumbnail)
 
     # Video's og_url should delegate to thumbnail's og_url
-    if Post.cloudfront_enabled?
+    if CdnUrlService.enabled?
       video_og_url = video.og_url
       thumbnail_og_url = thumbnail.og_url
 
@@ -1268,7 +1268,7 @@ class ContentMediaTest < ActiveSupport::TestCase
       content_type: "image/jpeg"
     )
 
-    if Post.cloudfront_enabled?
+    if CdnUrlService.enabled?
       url = media.email_url
       assert url.present?, "email_url should return a URL when cloudfront is enabled"
       assert url.include?("cloudfront"), "email_url should include cloudfront domain"
@@ -1300,7 +1300,7 @@ class ContentMediaTest < ActiveSupport::TestCase
 
     video.update!(thumbnail: thumbnail)
 
-    if Post.cloudfront_enabled?
+    if CdnUrlService.enabled?
       assert_equal thumbnail.email_url, video.email_url
     else
       skip "CloudFront not configured in test environment"
@@ -1337,10 +1337,10 @@ class ContentMediaTest < ActiveSupport::TestCase
       content_type: "image/jpeg"
     )
 
-    Post.stubs(:cloudfront_enabled?).returns(false)
+    CdnUrlService.stubs(:enabled?).returns(false)
     assert_nil media.web_url
   ensure
-    Post.unstub(:cloudfront_enabled?)
+    CdnUrlService.unstub(:enabled?)
   end
 
   test "web_url returns cloudfront URL for JPEG photo" do
@@ -1357,7 +1357,7 @@ class ContentMediaTest < ActiveSupport::TestCase
       content_type: "image/jpeg"
     )
 
-    if Post.cloudfront_enabled?
+    if CdnUrlService.enabled?
       url = media.web_url
       assert url.present?, "web_url should return a URL when cloudfront is enabled"
       assert url.include?("cloudfront"), "web_url should include cloudfront domain"
@@ -1380,7 +1380,7 @@ class ContentMediaTest < ActiveSupport::TestCase
       content_type: "image/png"
     )
 
-    if Post.cloudfront_enabled?
+    if CdnUrlService.enabled?
       url = media.web_url
       assert url.present?, "web_url should return a URL for PNG when cloudfront is enabled"
       assert url.include?("cloudfront"), "web_url should include cloudfront domain"
@@ -1412,7 +1412,7 @@ class ContentMediaTest < ActiveSupport::TestCase
 
     video.update!(thumbnail: thumbnail)
 
-    if Post.cloudfront_enabled?
+    if CdnUrlService.enabled?
       video_web_url = video.web_url
       thumbnail_web_url = thumbnail.web_url
 
@@ -1448,7 +1448,7 @@ class ContentMediaTest < ActiveSupport::TestCase
       content_type: "image/jpeg"
     )
 
-    if Post.cloudfront_enabled?
+    if CdnUrlService.enabled?
       # Stub variant to raise InvariableError
       media.file.stubs(:variant).raises(ActiveStorage::InvariableError)
       result = media.web_url
@@ -1472,7 +1472,7 @@ class ContentMediaTest < ActiveSupport::TestCase
       content_type: "image/jpeg"
     )
 
-    if Post.cloudfront_enabled?
+    if CdnUrlService.enabled?
       # Stub variant to raise FileNotFoundError
       media.file.stubs(:variant).raises(ActiveStorage::FileNotFoundError)
       result = media.web_url
@@ -1500,7 +1500,7 @@ class ContentMediaTest < ActiveSupport::TestCase
       content_type: "image/jpeg"
     )
 
-    if Post.cloudfront_enabled?
+    if CdnUrlService.enabled?
       url = media.display_image_url
       assert url.present?
       # display_image_url should return the web_url (optimized variant)
@@ -1525,12 +1525,12 @@ class ContentMediaTest < ActiveSupport::TestCase
     )
 
     # Disable CloudFront so web_url returns nil
-    Post.stubs(:cloudfront_enabled?).returns(false)
+    CdnUrlService.stubs(:enabled?).returns(false)
     url = media.display_image_url
     assert url.present?
     assert_equal media.public_url, url
   ensure
-    Post.unstub(:cloudfront_enabled?)
+    CdnUrlService.unstub(:enabled?)
   end
 
   test "display_image_url returns thumbnail display_image_url for videos" do
@@ -1609,7 +1609,7 @@ class ContentMediaTest < ActiveSupport::TestCase
 
     url = media.display_image_url
     assert url.present?
-    # Should go through CloudFront (Post.cloudfront_url)
+    # Should go through CloudFront (CdnUrlService.url)
     assert_includes url, hs.composited_file.blob.key
   end
 

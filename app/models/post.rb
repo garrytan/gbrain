@@ -57,20 +57,6 @@ class Post < ApplicationRecord
     count
   end
 
-  # Class methods for CloudFront URL generation (shared across models)
-  def self.cloudfront_host
-    @cloudfront_host ||= Rails.application.credentials.dig(:aws, :cloudfront_host)
-  end
-
-  def self.cloudfront_enabled?
-    cloudfront_host.present?
-  end
-
-  def self.cloudfront_url(key)
-    return nil unless cloudfront_enabled?
-    "https://#{cloudfront_host}/#{key}"
-  end
-
   VISIBILITIES = %w[public].freeze
   STATUSES = %w[draft published archived rejected hidden].freeze
   GENERATION_STATUSES = %w[manual generating reingesting step_1_urls step_2_discovery step_3_parallel_io step_4_generation phase_1_research phase_2_write generated edited failed].freeze
@@ -90,7 +76,6 @@ class Post < ApplicationRecord
   # publicly_accessible: can view by direct URL (published or hidden)
   scope :publicly_accessible, -> { where(status: %w[published hidden]) }
   scope :public_posts, -> { where(visibility: "public") }
-  scope :members_only, -> { where(visibility: "members_only") }
   scope :pending_review, -> { where(generation_status: %w[generated edited], status: "draft") }
   scope :generating_or_failed, -> {
     where(generation_status: %w[generating reingesting step_1_urls step_2_discovery step_3_parallel_io step_4_generation phase_1_research phase_2_write failed])
@@ -108,7 +93,8 @@ class Post < ApplicationRecord
     where.not(featured_content_media_id: nil)
   }
 
-  after_create_commit :classify_if_manual, unless: :content_bundle
+  # Auto-classify manual posts (without content_bundle) into channels via LLM
+  after_create_commit :auto_classify_if_manual, unless: :content_bundle
 
   # Auto-create permaslug from title if none exists
   after_create :create_initial_permaslug
@@ -148,9 +134,6 @@ class Post < ApplicationRecord
     status == "hidden"
   end
 
-  def members_only?
-    false
-  end
 
   # ─────────────────────────────────────────────────────────
   # Featured Media (Hero) Helpers
@@ -474,9 +457,9 @@ class Post < ApplicationRecord
     Rails.logger.error("Post#remove_from_rag failed: #{e.message}")
   end
 
-  def classify_if_manual
+  def auto_classify_if_manual
     return if post_classifications.any?
-    ClassifyPostJob.perform_later(id)
+    AutoClassifyPostJob.perform_later(id)
   end
 
   def create_initial_permaslug
