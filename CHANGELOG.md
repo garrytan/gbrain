@@ -4,6 +4,14 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.22.0.2] - 2026-02-14
+
+### Added
+- **Cmd+K / Ctrl+K search shortcut** - Global keyboard shortcut opens navbar search from anywhere, with 7 Vitest tests
+
+### Changed
+- **TODOS.md cleanup** - Marked completed items: health check endpoint, copy buttons, error pages, Cmd+K shortcut. Cleared P0 section (all done)
+
 ## [0.22.0.1] - 2026-02-15
 
 ### Fixed

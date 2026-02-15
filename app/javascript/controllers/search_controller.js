@@ -3,7 +3,7 @@ import { Controller } from "@hotwired/stimulus"
 // Navbar search with typeahead dropdown.
 //
 // Flow:
-//   Click magnifying glass → input expands → type query
+//   Click magnifying glass (or Cmd+K / Ctrl+K) → input expands → type query
 //       │ (300ms debounce)
 //       ▼
 //   GET /search.json?q=...&typeahead=true → render dropdown
@@ -24,11 +24,26 @@ export default class extends Controller {
 
     this.boundClickOutside = this.clickOutside.bind(this)
     document.addEventListener("click", this.boundClickOutside)
+
+    this.boundHandleGlobalKeydown = this.handleGlobalKeydown.bind(this)
+    document.addEventListener("keydown", this.boundHandleGlobalKeydown)
   }
 
   disconnect() {
     document.removeEventListener("click", this.boundClickOutside)
+    document.removeEventListener("keydown", this.boundHandleGlobalKeydown)
     clearTimeout(this.debounceTimer)
+  }
+
+  handleGlobalKeydown(event) {
+    if ((event.metaKey || event.ctrlKey) && event.key === "k") {
+      event.preventDefault()
+      if (this.isOpen) {
+        this.inputTarget.focus()
+      } else {
+        this.open()
+      }
+    }
   }
 
   toggle(event) {
