@@ -23,6 +23,8 @@ Tracked tasks and future work for Garry's List.
 
 ### Admin UI
 - [x] **Copy buttons for prompt/response** - DONE: Inline `copyTextarea()` JS on all prompt/response textareas in AI Logs tab
+- [ ] **ProcessingRuns for email generation** - Wire up WelcomeEmailGenerationJob and DigestEmailGenerationJob to use ProcessingRuns with ProcessingOutcomes, so each generation step (build context, call LLM, format output) is tracked with duration and status. Would enable the admin UI to show real progress instead of just "generating..."
+- [ ] **Realtime updates (replace polling)** - Current admin UIs (MembershipReviewer, InboxQueue, AdminBar) poll for status changes. Need a realtime solution — evaluate ActionCable/AnyCable (WebSocket), Turbo Streams over SSE, or Mercure. Key use cases: welcome email generation progress, post generation/reingest status, digest approval workflow.
 - [ ] **Progress indicator for reingest** - Show what's happening during reingest (fetching tweets... crawling articles... regenerating...)
 - [ ] **Bulk actions on pending posts** - Approve/reject multiple posts at once from the pending queue
 - [ ] **Post preview** - See how the post will look on the public site before publishing
@@ -81,6 +83,7 @@ Tracked tasks and future work for Garry's List.
 - [ ] **Expand PostReingestJob tests** - Add tests for 4-step pipeline execution, graceful timeout handling, and status tracking
 
 ### Infrastructure
+- [ ] **Staging environment** - Set up a proper staging environment (separate Fly.io app + DB) for testing welcome emails, membership flows, and other user-facing features before production. Currently using `test_applicants:generate` with wildcard email forwarding as a stopgap.
 - [ ] **Soft delete infrastructure** - Add `deleted_at` to user-owned tables. Create SoftDeletable concern. Required for account deletion.
 - [ ] **Delete account feature** - Depends on soft delete. Add to account settings.
 - [ ] **Google OAuth setup** - Add production keys, test flow end-to-end
