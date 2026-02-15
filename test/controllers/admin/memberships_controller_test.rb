@@ -373,6 +373,69 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
   end
 
   # ============================================
+  # Review (JSON endpoint for React)
+  # ============================================
+
+  test "review returns JSON with applied memberships" do
+    get review_admin_memberships_path(format: :json)
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert_kind_of Array, data
+    assert data.any? { |m| m["id"] == @membership.id }
+
+    first = data.first
+    assert first.key?("user")
+    assert first["user"].key?("name")
+    assert first["user"].key?("email")
+  end
+
+  test "approve via JSON returns status" do
+    post approve_admin_membership_path(@membership), as: :json
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert_equal "approved", data["status"]
+    assert_equal "approved", @membership.reload.status
+  end
+
+  test "reject via JSON returns status" do
+    post reject_admin_membership_path(@membership), as: :json
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert_equal "rejected", data["status"]
+  end
+
+  # ============================================
+  # Regenerate Welcome
+  # ============================================
+
+  test "regenerate_welcome queues job" do
+    assert_enqueued_with(job: WelcomeEmailGenerationJob) do
+      post regenerate_welcome_admin_membership_path(@membership)
+    end
+    assert_redirected_to admin_membership_path(@membership)
+  end
+
+  test "approve with send_welcome sends welcome email" do
+    welcome = UserEmail.create!(
+      user: @user,
+      email_type: "welcome",
+      status: "generated",
+      generated_subject: "Welcome!",
+      generated_body: "Hi there",
+      generated_at: Time.current
+    )
+
+    post approve_admin_membership_path(@membership), params: { send_welcome: true }, as: :json
+    assert_response :success
+
+    welcome.reload
+    assert_equal "sending", welcome.status
+  end
+
+  # ============================================
   # Auth: non-admin cannot access
   # ============================================
 

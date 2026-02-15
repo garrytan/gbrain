@@ -22,16 +22,55 @@ class Admin::MembershipsController < Admin::BaseController
     @social_connections = @membership.user.social_connections.order(:provider, :created_at)
   end
 
+  def review
+    memberships = Membership.applied
+      .includes(user: [:applicant_screening, :social_connections])
+      .order(created_at: :desc)
+
+    user_ids = memberships.map(&:user_id)
+    welcome_emails = UserEmail.welcomes.where(user_id: user_ids).index_by(&:user_id)
+
+    render json: memberships.map { |m| serialize_for_review(m, welcome_emails[m.user_id]) }
+  end
+
   def approve
     @membership = Membership.find(params[:id])
     @membership.approve!
-    redirect_to admin_memberships_path, notice: "Application approved. Member can now activate."
+
+    if params[:send_welcome]
+      welcome = @membership.user.welcome_emails.last
+      if welcome && welcome.status == "generated"
+        UserMailer.welcome(welcome).deliver_later
+        welcome.mark_sending!
+      end
+    end
+
+    respond_to do |format|
+      format.html { redirect_to admin_memberships_path, notice: "Application approved. Member can now activate." }
+      format.json { render json: { status: "approved" } }
+    end
   end
 
   def reject
     @membership = Membership.find(params[:id])
     @membership.reject!
-    redirect_to admin_memberships_path, notice: "Application rejected."
+
+    respond_to do |format|
+      format.html { redirect_to admin_memberships_path, notice: "Application rejected." }
+      format.json { render json: { status: "rejected" } }
+    end
+  end
+
+  def regenerate_welcome
+    @membership = Membership.find(params[:id])
+    # Delete existing welcome email if any
+    @membership.user.welcome_emails.destroy_all
+    WelcomeEmailGenerationJob.perform_later(@membership.user.id)
+
+    respond_to do |format|
+      format.html { redirect_to admin_membership_path(@membership), notice: "Welcome email regenerating..." }
+      format.json { render json: { status: "regenerating" } }
+    end
   end
 
   def unapprove
@@ -104,5 +143,46 @@ class Admin::MembershipsController < Admin::BaseController
     redirect_to admin_membership_path(@membership), notice: "LinkedIn data resynced successfully."
   rescue => e
     redirect_to admin_membership_path(@membership), alert: "Resync failed: #{e.message.truncate(100)}"
+  end
+
+  private
+
+  def serialize_for_review(membership, welcome_email)
+    user = membership.user
+    screening = user.applicant_screening
+
+    {
+      id: membership.id,
+      user: {
+        id: user.id,
+        name: user.name,
+        email: user.email_address,
+        location: membership.location,
+        why_join: membership.why_join,
+        civic_issues: membership.civic_issues,
+        most_broken: membership.most_broken,
+        influential_leader: membership.influential_leader,
+        grew_up: membership.grew_up,
+        civic_anger_story: membership.civic_anger_story
+      },
+      applied_at: membership.applied_at&.iso8601,
+      lifetime: membership.lifetime?,
+      screening: screening ? {
+        affinity_score: screening.affinity_score,
+        affinity_reasoning: screening.affinity_reasoning,
+        admin_summary: screening.admin_summary,
+        recommendation: screening.recommendation,
+        flags: screening.flags
+      } : nil,
+      social_connections: user.social_connections.map { |sc|
+        { provider: sc.provider, username: sc.username, profile_url: sc.profile_url, verified: sc.verified? }
+      },
+      welcome_email: welcome_email ? {
+        id: welcome_email.id,
+        status: welcome_email.status,
+        subject: welcome_email.subject,
+        body: welcome_email.body
+      } : nil
+    }
   end
 end

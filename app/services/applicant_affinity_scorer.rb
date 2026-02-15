@@ -116,9 +116,13 @@ class ApplicantAffinityScorer
           type: "string",
           enum: %w[approve flag_for_review decline],
           description: "approve (score 30+), flag_for_review (0-29), decline (< 0)"
+        },
+        admin_summary: {
+          type: "string",
+          description: "200-character max summary for admin quick-glance. Format: 'Role/identity, key stance, key interest. Location detail.' e.g. 'YIMBY tech founder, pro-housing, admires Wiener. Oakland parent, school board engaged.'"
         }
       },
-      required: %w[affinity_score reasoning flags recommendation]
+      required: %w[affinity_score reasoning flags recommendation admin_summary]
     }
   }.freeze
 
@@ -156,7 +160,8 @@ class ApplicantAffinityScorer
       affinity_score: input[:affinity_score].to_i.clamp(-100, 100),
       reasoning: input[:reasoning],
       flags: input[:flags] || [],
-      recommendation: input[:recommendation]
+      recommendation: input[:recommendation],
+      admin_summary: input[:admin_summary]&.truncate(200)
     }
   rescue => e
     Rails.logger.error("[ApplicantAffinityScorer] Error: #{e.class} - #{e.message}")

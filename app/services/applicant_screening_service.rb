@@ -23,6 +23,11 @@ class ApplicantScreeningService
 
     AdminMailer.new_applicant_screened(@user).deliver_later
 
+    # Queue welcome email generation for non-negative applicants
+    if @screening.affinity_score && @screening.affinity_score >= 0
+      WelcomeEmailGenerationJob.perform_later(@user.id)
+    end
+
     Rails.logger.info("[ApplicantScreeningService] Completed for user ##{@user.id}, score: #{@screening.affinity_score}")
     @screening
   rescue => e
@@ -371,7 +376,8 @@ class ApplicantScreeningService
         @screening.update!(
           affinity_score: result[:affinity_score],
           affinity_reasoning: result[:reasoning],
-          flags: result[:flags]
+          flags: result[:flags],
+          admin_summary: result[:admin_summary]
         )
 
         result
