@@ -4,7 +4,7 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [0.22.0.3] - 2026-02-14
+## [0.22.1.0] - 2026-02-14
 
 ### Fixed
 - **DB-backed impersonation** — Replaced ephemeral cookie session with `Session#impersonating_user_id` column. Impersonation now survives browser close, form submissions, and server restarts. Removed `viewing_as_admin?` — `current_user` IS the impersonated user, admin UI naturally hidden
