@@ -1,8 +1,8 @@
 require "test_helper"
 
-class DigestEmailGenerationJobTest < ActiveSupport::TestCase
+class UserEmailGenerationJobTest < ActiveSupport::TestCase
   setup do
-    @digest_email = digest_emails(:pending_email)
+    @digest_email = user_emails(:pending_email)
     @run = @digest_email.digest_run
     @run.update!(post_catalog: [
       { id: 1, title: "Test", url: "https://garryslist.org/posts/test", channels: [] }
@@ -15,11 +15,11 @@ class DigestEmailGenerationJobTest < ActiveSupport::TestCase
   end
 
   test "uses bulk queue" do
-    assert_equal "bulk", DigestEmailGenerationJob.new.queue_name
+    assert_equal "bulk", UserEmailGenerationJob.new.queue_name
   end
 
   test "generates email and updates status" do
-    DigestEmailGenerationJob.perform_now(@digest_email.id)
+    UserEmailGenerationJob.perform_now(@digest_email.id)
 
     @digest_email.reload
     assert_equal "generated", @digest_email.status
@@ -27,14 +27,14 @@ class DigestEmailGenerationJobTest < ActiveSupport::TestCase
   end
 
   test "increments generated_count on run" do
-    DigestEmailGenerationJob.perform_now(@digest_email.id)
+    UserEmailGenerationJob.perform_now(@digest_email.id)
 
     @run.reload
     assert_equal 1, @run.generated_count
   end
 
   test "marks run ready_for_review when all complete" do
-    DigestEmailGenerationJob.perform_now(@digest_email.id)
+    UserEmailGenerationJob.perform_now(@digest_email.id)
 
     @run.reload
     assert_equal "ready_for_review", @run.status
@@ -42,14 +42,14 @@ class DigestEmailGenerationJobTest < ActiveSupport::TestCase
 
   test "does nothing for non-existent email" do
     assert_nothing_raised do
-      DigestEmailGenerationJob.perform_now(999_999)
+      UserEmailGenerationJob.perform_now(999_999)
     end
   end
 
   test "does nothing for already generated email" do
     @digest_email.update!(status: "generated")
 
-    DigestEmailGenerationJob.perform_now(@digest_email.id)
+    UserEmailGenerationJob.perform_now(@digest_email.id)
 
     @digest_email.reload
     assert_equal "generated", @digest_email.status
@@ -63,7 +63,7 @@ class DigestEmailGenerationJobTest < ActiveSupport::TestCase
       resend_email_id: "test_#{SecureRandom.hex(4)}"
     )
 
-    DigestEmailGenerationJob.perform_now(@digest_email.id)
+    UserEmailGenerationJob.perform_now(@digest_email.id)
 
     @digest_email.reload
     assert_equal "skipped", @digest_email.status
@@ -75,7 +75,7 @@ class DigestEmailGenerationJobTest < ActiveSupport::TestCase
   test "handles job failure gracefully" do
     DigestWriterService.any_instance.stubs(:generate!).raises(StandardError, "boom")
 
-    DigestEmailGenerationJob.perform_now(@digest_email.id)
+    UserEmailGenerationJob.perform_now(@digest_email.id)
 
     @digest_email.reload
     assert_equal "failed", @digest_email.status

@@ -24,8 +24,12 @@ class User < ApplicationRecord
   has_many :channel_preferences, class_name: "UserChannelPreference", dependent: :destroy
   has_many :article_views, dependent: :destroy
   has_many :email_events, dependent: :destroy
-  has_many :digest_emails, dependent: :destroy
-  has_many :digest_replies, dependent: :destroy
+  has_many :user_emails, dependent: :destroy
+  has_many :user_replies, dependent: :destroy
+  has_many :digest_emails, -> { where(email_type: "digest") }, class_name: "UserEmail"
+  has_many :welcome_emails, -> { where(email_type: "welcome") }, class_name: "UserEmail"
+  has_many :response_emails, -> { where(email_type: "response") }, class_name: "UserEmail"
+  has_many :digest_replies, class_name: "UserReply"
 
   generates_token_for :magic_link, expires_in: 15.minutes
   generates_token_for :digest_auth, expires_in: 7.days
@@ -51,8 +55,8 @@ class User < ApplicationRecord
     email_address == GARRY_TAN_EMAIL
   end
 
-  def verified?
-    membership&.active?
+  def member?
+    membership&.active? || membership&.approved?
   end
 
   def pending_review?
@@ -67,9 +71,6 @@ class User < ApplicationRecord
     EmailEvent.bounced?(email_address)
   end
 
-  def member?
-    verified?
-  end
 
   def membership_expired?
     membership&.expires_at.present? && membership.expires_at < Time.current

@@ -1,0 +1,33 @@
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <div class="mb-4">
+    <%= link_to "&larr; Back to Inbox".html_safe, admin_inbox_index_path, class: "link text-sm" %>
+  </div>
+
+  <div class="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 mb-6">
+    <div>
+      <h1 class="text-xl font-semibold"><%= @user.name || @user.email_address %></h1>
+      <p class="text-muted"><%= @user.email_address %></p>
+    </div>
+  </div>
+
+  <div class="card">
+    <% @thread.each do |message| %>
+      <div style="padding: 12px 16px; border-bottom: 1px solid var(--fog);">
+        <% if message.is_a?(UserEmail) %>
+          <div class="flex items-center gap-2 mb-1">
+            <span class="font-medium text-sm">Garry</span>
+            <span class="text-xs text-muted"><%= message.created_at.strftime("%b %d, %Y %I:%M %p") %></span>
+            <span class="badge badge-<%= message.email_type == 'welcome' ? 'info' : 'neutral' %>" style="font-size: 10px;"><%= message.email_type %></span>
+          </div>
+          <div class="text-sm" style="white-space: pre-wrap;"><%= message.body %></div>
+        <% elsif message.is_a?(UserReply) %>
+          <div class="flex items-center gap-2 mb-1">
+            <span class="font-medium text-sm"><%= @user.name || @user.email_address %></span>
+            <span class="text-xs text-muted"><%= message.created_at.strftime("%b %d, %Y %I:%M %p") %></span>
+          </div>
+          <div class="text-sm" style="white-space: pre-wrap;"><%= message.extracted_body || message.raw_body %></div>
+        <% end %>
+      </div>
+    <% end %>
+  </div>
+</div>

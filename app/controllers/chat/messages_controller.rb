@@ -4,7 +4,7 @@ module Chat
     include ActionController::Live
     include ActionView::RecordIdentifier  # For dom_id helper
 
-    before_action :require_verified_member
+    before_action :require_member
     before_action :set_conversation
 
     def create

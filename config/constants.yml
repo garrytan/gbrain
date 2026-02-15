@@ -119,6 +119,21 @@ default: &default
     haiku: "claude-haiku-4-5-20251001"
 
   # ===========================================================================
+  # LLM CHANNEL CONFIG - Model selection per channel
+  # ===========================================================================
+  # Used by: AnthropicAdapter.for_channel(channel)
+  #
+  # Each channel (chat, digest, welcome, response) can use a different model.
+  # Admin can tune per-channel without code changes.
+  # Default: Sonnet for all channels (thoughtful, personalized responses).
+  #
+  channels:
+    chat: "claude-sonnet-4-20250514"
+    digest: "claude-sonnet-4-20250514"
+    welcome: "claude-sonnet-4-20250514"
+    response: "claude-sonnet-4-20250514"
+
+  # ===========================================================================
   # POST GENERATION - Blog post generation pipeline settings
   # ===========================================================================
   # Used by: ContentSummarizer, PostResearchService, PostGenerationService

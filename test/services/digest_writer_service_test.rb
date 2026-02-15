@@ -8,7 +8,7 @@ class DigestWriterServiceTest < ActiveSupport::TestCase
         channels: ["Housing"], view_count_7d: 100, published_at: "Feb 10" }
     ])
 
-    @digest_email = digest_emails(:pending_email)
+    @digest_email = user_emails(:pending_email)
 
     # Stub LLM to return valid tool use response
     stub_digest_writer_response(
@@ -34,7 +34,7 @@ class DigestWriterServiceTest < ActiveSupport::TestCase
     service.generate!
 
     @digest_email.reload
-    assert_equal AnthropicAdapter::MODEL_HAIKU, @digest_email.llm_model
+    assert_equal AppConstants.channel_model(:digest), @digest_email.llm_model
     assert_not_nil @digest_email.llm_prompt
     assert_not_nil @digest_email.llm_response
     assert_not_nil @digest_email.llm_duration_ms

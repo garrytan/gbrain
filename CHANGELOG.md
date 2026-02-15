@@ -4,6 +4,44 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.23.1.0] - 2026-02-15
+
+### Added
+- **React chat UI** - Replace broken Stimulus chat with React. SSE streaming with live markdown, client-side conversation switching (no page reloads), sidebar with new/delete conversations, tool cards with spinners, server HTML swap on stream completion for cards/tweets/citations
+- **Chat JSON API** - Conversations controller responds to JSON format for client-side navigation. Pre-renders assistant messages server-side with `messages_with_html()` for cards, tweets, citations
+- **Chat integration tests** - 22 Vitest tests covering SSE parser, message rendering, streaming lifecycle, conversation switching, error handling, and multi-message persistence
+
+### Changed
+- **Admin chat access** - `require_member` now allows admins without active membership to access chat
+- **Chat layout CSS** - Hide `<hr>` in chat messages, cap assistant responses at 80% width for visual separation from user messages
+
+## [0.23.0.3] - 2026-02-14
+
+### Changed
+- **Rename `verified?` to `member?`** - `User#verified?` was misleading (sounds like email verification). Renamed to `member?` across models, controllers, views, services, and tests. `member?` returns true for both `approved` and `active` membership statuses
+- **Approved members get full access** - `member?` now accepts `approved` status (not just `active`), so approved members can access chat and comments before Stripe payment is wired up
+
+## [0.23.0.2] - 2026-02-14
+
+### Added
+- **Welcome email inline editing** - Admin can edit subject and body before approving. Live preview, edited badge, reset button. Edits bundled with approval (no separate save endpoint)
+- **Batch welcome email actions** - "Generate Ungenerated" and "Regenerate All" buttons with confirm dialogs and optimistic UI spinners
+- **Email magic links** - Welcome and digest emails use magic link URLs for CTAs. Shared UserEmailHelper builds URLs
+- **Race guard infrastructure** - WelcomeEmailGenerationJob uses `limits_concurrency` per user. Generator guards against duplicate generation. All callers create placeholder before queuing
+- **Welcome rake tasks** - `welcome:generate` and `welcome:regenerate` fan out through job queue instead of running LLM calls inline
+- **Corrections feedback loop** - Regenerated emails receive admin's previous edits as corrections in the prompt
+
+## [0.23.0.1] - 2026-02-14
+
+### Fixed
+- **Inbox controller confidence query** - `where(confidence: "high")` on numeric column returned nothing; changed to `high_confidence` scope
+- **Three production runtime bugs** - `verified?` undefined on SocialConnection, review action rendering raw JSON, screening flags rendered as `[object Object]` in React
+
+### Added
+- **JSON shape validation tests** - 8 Rails controller tests asserting exact structure of review and inbox JSON endpoints (flags as objects, social connections with verified boolean, welcome email, nil/empty edge cases)
+- **MembershipReviewer.test.tsx** - 17 Vitest tests covering loading, applicant data, score badge, flags rendering, social connections, essays, welcome email states, approve/reject API, navigation, empty/nil states
+- **InboxQueue.test.tsx** - 12 Vitest tests covering reply queue, user context panel, memories as strings, AI draft response, approve/skip API, empty/nil states
+
 ## [0.23.0.0] - 2026-02-14
 
 ### Security
@@ -13,6 +51,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Markdown XSS sanitization** - All Redcarpet-rendered markdown now sanitized through Rails `sanitize()` before `.html_safe`. Strips `<script>`, `<iframe>`, event handlers (`onclick`, `onerror`). CitationFormatter shares the same sanitized `markdown()` method
 
 ### Added
+- **Welcome email system** - AI-generated personalized welcome emails for new members. WelcomeEmailGenerator uses RAG to find relevant articles, WelcomePromptBuilder structures the prompt with GarryVoiceConcern voice rules. Emails respond to application essays, link articles, ask specific follow-up questions
+- **Response email pipeline** - ResponseGenerationService auto-drafts replies to member emails using conversation context and RAG. ResponsePromptBuilder tailors responses by reply type (thanks, question, disagreement)
+- **Inbox admin UI** - Three-column keyboard-driven React component (InboxQueue.tsx) for reviewing and approving AI-drafted responses. Keyboard shortcuts: j/k navigate, a approve, x skip, e edit, r regenerate
+- **MembershipReviewer.tsx** - React component for keyboard-driven membership approvals with preloaded data. Shows applicant info + welcome email preview side-by-side. Keyboard shortcuts: arrows/j/k navigate, a approve+send, s approve only, x reject
+- **UserEmail model** - Renamed from DigestEmail, now supports email_type (digest/welcome/response), conversation threading via conversation_id self-ref FK, sent_message_id for Gmail threading headers
+- **UserReply model** - Renamed from DigestReply, adds inbox_status (pending/needs_review/responded/skipped) for inbox queue management
+- **GarryVoiceConcern** - Single source of truth for Garry's voice across all channels. BANNED_PHRASES, BANNED_VOCABULARY, voice_dna, email_voice_section, chat_voice_section
+- **LlmEmailWriter concern** - Shared LLM call + parse + retry-on-banned-phrases for all email generators (digest, welcome, response)
+- **UserEmailHelper** - Unified email body formatting (body_to_html, body_to_text, build_magic_link_urls) replacing DigestMailerHelper
+- **UserContextBuilder** - Unified user context for all channels (chat, digest, welcome, response). All channels get identity, districts, political profile, essays, memories, channel prefs
+- **AnthropicAdapter.for_channel** - Admin-configurable model selection per channel via config/constants.yml
+- **Welcome email evals** - WelcomeEmailJudge + runner + 4 YAML cases (ideal_yimby_founder, moderate_democrat, apolitical_small_biz, minimal_essays)
+- **Conversation cycle integration test** - Full cycle: welcome generation, send, reply webhook, response generation, admin approve with correct threading
+- **Chat convergence** - Chat now gets application essays and channel preferences in user context for better personalization
 - **CdnUrlService** - Extracted CloudFront URL generation from Post model into a shared service. All 6 call sites (ContentMedia, PdfHostedFile, admin) now use `CdnUrlService.url(key)`
 - **Auto-classify manual posts** - New `AutoClassifyPostJob` uses Haiku LLM to assign 1-3 channels when admins create posts without specifying channels
 - **15 new test files** - Controller tests (comments, feeds, home_chat, 7 admin controllers), mailer tests (magic_link, bounce_interceptor), job tests (db_backup, evaluate_post_worthiness, publication_analyze). 100 new test cases total
@@ -28,6 +80,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Ferrum gem** - Removed unused headless browser gem from Gemfile
 
 ### Changed
+- **DigestEmail -> UserEmail** - Table and model rename with email_type column for multi-type support
+- **DigestReply -> UserReply** - Table and model rename with inbox_status for inbox queue
+- **Admin nav** - "Digests" renamed to "Batch Emails", added "Inbox [N]" with unread reply count badge
+- **Resend webhook** - reply-to regex extended to handle both `email-{id}@` and `digest-{id}@` patterns
 - **TODOS.md** - Added tech debt items: Candidate migration, default_scope removal, PostClassification inherited flag bug, god class decomposition suggestions
 
 ## [0.22.1.0] - 2026-02-14

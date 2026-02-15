@@ -114,8 +114,8 @@ class DigestContextBuilderTest < ActiveSupport::TestCase
   end
 
   test "includes recent digest replies" do
-    email = digest_emails(:approved_email)
-    DigestReply.create!(
+    email = user_emails(:approved_email)
+    UserReply.create!(
       digest_email: email,
       user: @user,
       raw_body: "Thanks for the update!",

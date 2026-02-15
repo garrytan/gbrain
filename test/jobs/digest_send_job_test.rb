@@ -26,7 +26,7 @@ class DigestSendJobTest < ActiveSupport::TestCase
 
   test "auto-approves generated emails before sending" do
     run = digest_runs(:ready_for_review_run)
-    generated_email = digest_emails(:generated_email)
+    generated_email = user_emails(:generated_email)
     assert_equal "generated", generated_email.status
 
     DigestSendService.any_instance.stubs(:send_approved!)

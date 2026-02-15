@@ -1,8 +1,8 @@
-class ProcessDigestReplyJob < ApplicationJob
+class ProcessUserReplyJob < ApplicationJob
   queue_as :low
 
-  def perform(digest_reply_id)
-    reply = DigestReply.find_by(id: digest_reply_id)
+  def perform(user_reply_id)
+    reply = UserReply.find_by(id: user_reply_id)
     return unless reply
     return unless reply.processing_status == "pending"
 
@@ -20,13 +20,16 @@ class ProcessDigestReplyJob < ApplicationJob
         category: memory_data["category"] || "personal",
         content: memory_data["content"],
         confidence: memory_data["confidence"] || 60,
-        source_context: "digest_reply:#{reply.id}"
+        source_context: "user_reply:#{reply.id}"
       )
     end
 
-    Rails.logger.info("[ProcessDigestReplyJob] Processed reply ##{digest_reply_id}: #{extracted.size} memories extracted")
+    # Queue AI response generation
+    GenerateResponseJob.perform_later(reply.id)
+
+    Rails.logger.info("[ProcessUserReplyJob] Processed reply ##{user_reply_id}: #{extracted.size} memories extracted")
   rescue => e
-    Rails.logger.error("[ProcessDigestReplyJob] Failed for reply ##{digest_reply_id}: #{e.class} - #{e.message}")
+    Rails.logger.error("[ProcessUserReplyJob] Failed for reply ##{user_reply_id}: #{e.class} - #{e.message}")
     reply&.update!(processing_status: "failed")
   end
 
@@ -58,7 +61,7 @@ class ProcessDigestReplyJob < ApplicationJob
 
     JSON.parse(match[0])
   rescue JSON::ParserError, StandardError => e
-    Rails.logger.warn("[ProcessDigestReplyJob] Memory extraction failed: #{e.message}")
+    Rails.logger.warn("[ProcessUserReplyJob] Memory extraction failed: #{e.message}")
     []
   end
 end

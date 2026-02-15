@@ -8,6 +8,19 @@ Tracked tasks and future work for Garry's List.
 
 ## In Progress
 
+### Welcome Members System
+- [ ] **JS tests for UI loading state fixes** - Add Vitest/Stimulus tests for all loading state changes: AdminBar.tsx (auto-dismiss errors after 5s in handleRegenerate/handleReingest), VideoThumbnailSelector.tsx (auto-dismiss errors after 5s in saveFrame), media_actions_controller.js (button disable + opacity during setFeatured fetch), pin_button_controller.js (button disable + opacity during submit fetch). Also test Turbo `data-turbo-submits-with` behavior on admin ERB views: memberships index/show, application_detail, feature_flags, users/show.
+- [x] **MembershipReviewer.tsx** - DONE (v0.23.0.0): Keyboard-driven membership review with preloaded data, optimistic updates, welcome email preview panel
+- [x] **InboxQueue.tsx** - DONE (v0.23.0.0): Three-column inbox queue with keyboard shortcuts, edit mode, user context panel
+- [x] **UserContextBuilder** - DONE (v0.23.0.0): Unified context builder for all channels. Chat gets essays + channel prefs
+- [x] **DigestMailerHelper → UserEmailHelper rename** - DONE (v0.23.0.0): Shared helper included by both DigestMailer and UserMailer
+- [x] **Welcome email evals** - DONE (v0.23.0.0): Judge + runner + 4 YAML cases
+- [x] **Integration test for full conversation cycle** - DONE (v0.23.0.0): Full cycle with correct threading headers
+- [ ] **Daily digests** - Move from weekly to daily email digests (P2). DigestRun already has `frequency` column. Need to add "daily", adjust content selection, ensure admin approval workflow is fast enough
+- [ ] **Custom batch emails** - Extend DigestRun with `targeting_criteria` JSONB for sending to cross-sections of users (P3)
+- [ ] **Auto-improving response prompts** - Analyze rewrites tab diffs and suggest prompt changes (P2)
+- [ ] **Confidence-based auto-send** - Auto-send simple replies that score >0.9 on eval criteria (P3). Blocked by response evals
+
 ### Admin UI
 - [x] **Copy buttons for prompt/response** - DONE: Inline `copyTextarea()` JS on all prompt/response textareas in AI Logs tab
 - [ ] **Progress indicator for reingest** - Show what's happening during reingest (fetching tweets... crawling articles... regenerating...)

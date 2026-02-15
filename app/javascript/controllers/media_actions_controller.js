@@ -69,6 +69,11 @@ export default class extends Controller {
     event.preventDefault()
     event.stopPropagation()
 
+    const btn = event.currentTarget
+    if (btn.disabled) return
+    btn.disabled = true
+    btn.style.opacity = '0.5'
+
     const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content || ''
 
     try {
@@ -112,6 +117,9 @@ export default class extends Controller {
       this._showToast("Featured media updated")
     } catch (e) {
       this._showToast("Network error", true)
+    } finally {
+      btn.disabled = false
+      btn.style.opacity = ''
     }
   }
 

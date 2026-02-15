@@ -1,5 +1,5 @@
 pending_reply:
-  digest_email: sent_email
+  user_email: sent_email
   user: admin_user
   raw_body: "Thanks Garry, I totally agree about the housing bill. I've been following Wiener's work for years."
   extracted_body: "Thanks Garry, I totally agree about the housing bill. I've been following Wiener's work for years."
@@ -8,10 +8,11 @@ pending_reply:
   message_id: "<abc123@mail.example.com>"
   in_reply_to: "<digest-sent_email@reply.garryslist.org>"
   processing_status: pending
+  inbox_status: pending
   received_at: <%= 5.days.ago.to_fs(:db) %>
 
 processed_reply:
-  digest_email: approved_email
+  user_email: approved_email
   user: verified_user
   raw_body: "Hey Garry, yes the safety situation in the Sunset has gotten worse. I've lived here 15 years and it's never been this bad.\n\n> Hi Verified - here's the latest"
   extracted_body: "Hey Garry, yes the safety situation in the Sunset has gotten worse. I've lived here 15 years and it's never been this bad."
@@ -20,6 +21,7 @@ processed_reply:
   message_id: "<def456@mail.example.com>"
   in_reply_to: "<digest-approved_email@reply.garryslist.org>"
   processing_status: processed
+  inbox_status: pending
   extracted_memories:
     - category: personal
       content: "Has lived in the Sunset for 15 years"

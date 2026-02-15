@@ -370,7 +370,8 @@ CREATE TABLE public.applicant_screenings (
     screened_at timestamp(6) without time zone,
     last_error text,
     created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL
+    updated_at timestamp(6) without time zone NOT NULL,
+    admin_summary text
 );
 
 
@@ -1055,100 +1056,6 @@ CREATE SEQUENCE public.cron_logs_id_seq
 --
 
 ALTER SEQUENCE public.cron_logs_id_seq OWNED BY public.cron_logs.id;
-
-
---
--- Name: digest_emails; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.digest_emails (
-    id bigint NOT NULL,
-    digest_run_id bigint NOT NULL,
-    user_id bigint NOT NULL,
-    status character varying DEFAULT 'pending'::character varying NOT NULL,
-    generated_subject character varying,
-    generated_body text,
-    final_subject character varying,
-    final_body text,
-    diff text,
-    user_context jsonb DEFAULT '{}'::jsonb,
-    post_data jsonb DEFAULT '{}'::jsonb,
-    membership_status character varying,
-    llm_prompt text,
-    llm_response text,
-    llm_model character varying,
-    input_tokens integer,
-    output_tokens integer,
-    llm_duration_ms integer,
-    error_message character varying,
-    generated_at timestamp(6) without time zone,
-    approved_at timestamp(6) without time zone,
-    sent_at timestamp(6) without time zone,
-    created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL,
-    personal_references jsonb DEFAULT '{}'::jsonb
-);
-
-
---
--- Name: digest_emails_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.digest_emails_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: digest_emails_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.digest_emails_id_seq OWNED BY public.digest_emails.id;
-
-
---
--- Name: digest_replies; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.digest_replies (
-    id bigint NOT NULL,
-    digest_email_id bigint NOT NULL,
-    user_id bigint NOT NULL,
-    raw_body text NOT NULL,
-    extracted_body text,
-    from_email character varying,
-    subject character varying,
-    message_id character varying,
-    in_reply_to character varying,
-    extracted_memories jsonb DEFAULT '[]'::jsonb,
-    processing_status character varying DEFAULT 'pending'::character varying,
-    received_at timestamp(6) without time zone,
-    created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL,
-    admin_read_at timestamp(6) without time zone
-);
-
-
---
--- Name: digest_replies_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.digest_replies_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: digest_replies_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.digest_replies_id_seq OWNED BY public.digest_replies.id;
 
 
 --
@@ -2298,6 +2205,62 @@ ALTER SEQUENCE public.user_channel_preferences_id_seq OWNED BY public.user_chann
 
 
 --
+-- Name: user_emails; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.user_emails (
+    id bigint NOT NULL,
+    digest_run_id bigint,
+    user_id bigint NOT NULL,
+    status character varying DEFAULT 'pending'::character varying NOT NULL,
+    generated_subject character varying,
+    generated_body text,
+    final_subject character varying,
+    final_body text,
+    diff text,
+    user_context jsonb DEFAULT '{}'::jsonb,
+    post_data jsonb DEFAULT '{}'::jsonb,
+    membership_status character varying,
+    llm_prompt text,
+    llm_response text,
+    llm_model character varying,
+    input_tokens integer,
+    output_tokens integer,
+    llm_duration_ms integer,
+    error_message character varying,
+    generated_at timestamp(6) without time zone,
+    approved_at timestamp(6) without time zone,
+    sent_at timestamp(6) without time zone,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    personal_references jsonb DEFAULT '{}'::jsonb,
+    email_type character varying DEFAULT 'digest'::character varying NOT NULL,
+    conversation_id bigint,
+    in_response_to_reply_id bigint,
+    sent_message_id character varying
+);
+
+
+--
+-- Name: user_emails_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.user_emails_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: user_emails_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.user_emails_id_seq OWNED BY public.user_emails.id;
+
+
+--
 -- Name: user_memories; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2414,6 +2377,50 @@ CREATE SEQUENCE public.user_political_profiles_id_seq
 --
 
 ALTER SEQUENCE public.user_political_profiles_id_seq OWNED BY public.user_political_profiles.id;
+
+
+--
+-- Name: user_replies; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.user_replies (
+    id bigint NOT NULL,
+    user_email_id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    raw_body text NOT NULL,
+    extracted_body text,
+    from_email character varying,
+    subject character varying,
+    message_id character varying,
+    in_reply_to character varying,
+    extracted_memories jsonb DEFAULT '[]'::jsonb,
+    processing_status character varying DEFAULT 'pending'::character varying,
+    received_at timestamp(6) without time zone,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    admin_read_at timestamp(6) without time zone,
+    conversation_id bigint,
+    inbox_status character varying DEFAULT 'pending'::character varying
+);
+
+
+--
+-- Name: user_replies_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.user_replies_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: user_replies_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.user_replies_id_seq OWNED BY public.user_replies.id;
 
 
 --
@@ -2728,20 +2735,6 @@ ALTER TABLE ONLY public.cron_logs ALTER COLUMN id SET DEFAULT nextval('public.cr
 
 
 --
--- Name: digest_emails id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.digest_emails ALTER COLUMN id SET DEFAULT nextval('public.digest_emails_id_seq'::regclass);
-
-
---
--- Name: digest_replies id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.digest_replies ALTER COLUMN id SET DEFAULT nextval('public.digest_replies_id_seq'::regclass);
-
-
---
 -- Name: digest_runs id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -2945,6 +2938,13 @@ ALTER TABLE ONLY public.user_channel_preferences ALTER COLUMN id SET DEFAULT nex
 
 
 --
+-- Name: user_emails id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.user_emails ALTER COLUMN id SET DEFAULT nextval('public.user_emails_id_seq'::regclass);
+
+
+--
 -- Name: user_memories id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -2963,6 +2963,13 @@ ALTER TABLE ONLY public.user_organization_matches ALTER COLUMN id SET DEFAULT ne
 --
 
 ALTER TABLE ONLY public.user_political_profiles ALTER COLUMN id SET DEFAULT nextval('public.user_political_profiles_id_seq'::regclass);
+
+
+--
+-- Name: user_replies id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.user_replies ALTER COLUMN id SET DEFAULT nextval('public.user_replies_id_seq'::regclass);
 
 
 --
@@ -3168,22 +3175,6 @@ ALTER TABLE ONLY public.crawl_runs
 
 ALTER TABLE ONLY public.cron_logs
     ADD CONSTRAINT cron_logs_pkey PRIMARY KEY (id);
-
-
---
--- Name: digest_emails digest_emails_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.digest_emails
-    ADD CONSTRAINT digest_emails_pkey PRIMARY KEY (id);
-
-
---
--- Name: digest_replies digest_replies_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.digest_replies
-    ADD CONSTRAINT digest_replies_pkey PRIMARY KEY (id);
 
 
 --
@@ -3427,6 +3418,14 @@ ALTER TABLE ONLY public.user_channel_preferences
 
 
 --
+-- Name: user_emails user_emails_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.user_emails
+    ADD CONSTRAINT user_emails_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: user_memories user_memories_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3448,6 +3447,14 @@ ALTER TABLE ONLY public.user_organization_matches
 
 ALTER TABLE ONLY public.user_political_profiles
     ADD CONSTRAINT user_political_profiles_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: user_replies user_replies_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.user_replies
+    ADD CONSTRAINT user_replies_pkey PRIMARY KEY (id);
 
 
 --
@@ -4070,48 +4077,6 @@ CREATE INDEX index_cron_logs_on_task_key_and_started_at ON public.cron_logs USIN
 
 
 --
--- Name: index_digest_emails_on_digest_run_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX index_digest_emails_on_digest_run_id ON public.digest_emails USING btree (digest_run_id);
-
-
---
--- Name: index_digest_emails_on_digest_run_id_and_user_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX index_digest_emails_on_digest_run_id_and_user_id ON public.digest_emails USING btree (digest_run_id, user_id);
-
-
---
--- Name: index_digest_emails_on_user_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX index_digest_emails_on_user_id ON public.digest_emails USING btree (user_id);
-
-
---
--- Name: index_digest_replies_on_digest_email_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX index_digest_replies_on_digest_email_id ON public.digest_replies USING btree (digest_email_id);
-
-
---
--- Name: index_digest_replies_on_message_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX index_digest_replies_on_message_id ON public.digest_replies USING btree (message_id);
-
-
---
--- Name: index_digest_replies_on_user_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX index_digest_replies_on_user_id ON public.digest_replies USING btree (user_id);
-
-
---
 -- Name: index_districts_on_boundary; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4319,6 +4284,13 @@ CREATE INDEX index_jurisdictions_on_parent_id ON public.jurisdictions USING btre
 --
 
 CREATE INDEX index_memberships_on_status ON public.memberships USING btree (status);
+
+
+--
+-- Name: index_memberships_on_status_and_created_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_memberships_on_status_and_created_at ON public.memberships USING btree (status, created_at DESC);
 
 
 --
@@ -4812,6 +4784,62 @@ CREATE UNIQUE INDEX index_user_channel_preferences_on_user_id_and_channel_id ON 
 
 
 --
+-- Name: index_user_emails_on_conversation_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_user_emails_on_conversation_id ON public.user_emails USING btree (conversation_id);
+
+
+--
+-- Name: index_user_emails_on_digest_run_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_user_emails_on_digest_run_id ON public.user_emails USING btree (digest_run_id);
+
+
+--
+-- Name: index_user_emails_on_digest_run_id_and_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_user_emails_on_digest_run_id_and_user_id ON public.user_emails USING btree (digest_run_id, user_id) WHERE (digest_run_id IS NOT NULL);
+
+
+--
+-- Name: index_user_emails_on_email_type; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_user_emails_on_email_type ON public.user_emails USING btree (email_type);
+
+
+--
+-- Name: index_user_emails_on_in_response_to_reply_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_user_emails_on_in_response_to_reply_id ON public.user_emails USING btree (in_response_to_reply_id);
+
+
+--
+-- Name: index_user_emails_on_sent_message_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_user_emails_on_sent_message_id ON public.user_emails USING btree (sent_message_id) WHERE (sent_message_id IS NOT NULL);
+
+
+--
+-- Name: index_user_emails_on_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_user_emails_on_user_id ON public.user_emails USING btree (user_id);
+
+
+--
+-- Name: index_user_emails_on_user_status_sent; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_user_emails_on_user_status_sent ON public.user_emails USING btree (user_id, status, sent_at DESC);
+
+
+--
 -- Name: index_user_memories_on_channel_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4900,6 +4928,41 @@ CREATE INDEX index_user_organization_matches_on_user_id_and_status ON public.use
 --
 
 CREATE UNIQUE INDEX index_user_political_profiles_on_user_id ON public.user_political_profiles USING btree (user_id);
+
+
+--
+-- Name: index_user_replies_on_conversation_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_user_replies_on_conversation_id ON public.user_replies USING btree (conversation_id);
+
+
+--
+-- Name: index_user_replies_on_inbox_status_and_created_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_user_replies_on_inbox_status_and_created_at ON public.user_replies USING btree (inbox_status, created_at DESC);
+
+
+--
+-- Name: index_user_replies_on_message_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_user_replies_on_message_id ON public.user_replies USING btree (message_id);
+
+
+--
+-- Name: index_user_replies_on_user_email_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_user_replies_on_user_email_id ON public.user_replies USING btree (user_email_id);
+
+
+--
+-- Name: index_user_replies_on_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_user_replies_on_user_id ON public.user_replies USING btree (user_id);
 
 
 --
@@ -5151,6 +5214,14 @@ ALTER TABLE ONLY public.districts
 
 
 --
+-- Name: user_emails fk_rails_164a616cfb; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.user_emails
+    ADD CONSTRAINT fk_rails_164a616cfb FOREIGN KEY (conversation_id) REFERENCES public.user_emails(id);
+
+
+--
 -- Name: processing_runs fk_rails_185eb3110c; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5311,6 +5382,14 @@ ALTER TABLE ONLY public.article_views
 
 
 --
+-- Name: user_emails fk_rails_4b3d3275aa; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.user_emails
+    ADD CONSTRAINT fk_rails_4b3d3275aa FOREIGN KEY (in_response_to_reply_id) REFERENCES public.user_replies(id);
+
+
+--
 -- Name: post_bundle_associations fk_rails_4c1e4e0a7d; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5383,11 +5462,11 @@ ALTER TABLE ONLY public.jurisdictions
 
 
 --
--- Name: digest_replies fk_rails_745fbfbada; Type: FK CONSTRAINT; Schema: public; Owner: -
+-- Name: user_replies fk_rails_745fbfbada; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.digest_replies
-    ADD CONSTRAINT fk_rails_745fbfbada FOREIGN KEY (digest_email_id) REFERENCES public.digest_emails(id);
+ALTER TABLE ONLY public.user_replies
+    ADD CONSTRAINT fk_rails_745fbfbada FOREIGN KEY (user_email_id) REFERENCES public.user_emails(id);
 
 
 --
@@ -5527,10 +5606,10 @@ ALTER TABLE ONLY public.article_crawls
 
 
 --
--- Name: digest_emails fk_rails_bbf5d68d3e; Type: FK CONSTRAINT; Schema: public; Owner: -
+-- Name: user_emails fk_rails_bbf5d68d3e; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.digest_emails
+ALTER TABLE ONLY public.user_emails
     ADD CONSTRAINT fk_rails_bbf5d68d3e FOREIGN KEY (user_id) REFERENCES public.users(id);
 
 
@@ -5543,6 +5622,14 @@ ALTER TABLE ONLY public.content_bundle_items
 
 
 --
+-- Name: user_replies fk_rails_be681bbeac; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.user_replies
+    ADD CONSTRAINT fk_rails_be681bbeac FOREIGN KEY (conversation_id) REFERENCES public.user_emails(id);
+
+
+--
 -- Name: content_bundles fk_rails_be967f39b8; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5551,10 +5638,10 @@ ALTER TABLE ONLY public.content_bundles
 
 
 --
--- Name: digest_replies fk_rails_c28a26a62e; Type: FK CONSTRAINT; Schema: public; Owner: -
+-- Name: user_replies fk_rails_c28a26a62e; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.digest_replies
+ALTER TABLE ONLY public.user_replies
     ADD CONSTRAINT fk_rails_c28a26a62e FOREIGN KEY (user_id) REFERENCES public.users(id);
 
 
@@ -5655,10 +5742,10 @@ ALTER TABLE ONLY public.x_posts
 
 
 --
--- Name: digest_emails fk_rails_e990cb2563; Type: FK CONSTRAINT; Schema: public; Owner: -
+-- Name: user_emails fk_rails_e990cb2563; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.digest_emails
+ALTER TABLE ONLY public.user_emails
     ADD CONSTRAINT fk_rails_e990cb2563 FOREIGN KEY (digest_run_id) REFERENCES public.digest_runs(id);
 
 
@@ -5751,6 +5838,7 @@ SET search_path TO "$user", public;
 INSERT INTO "schema_migrations" (version) VALUES
 ('20260215060447'),
 ('20260215035604'),
+('20260215000001'),
 ('20260214225321'),
 ('20260214213539'),
 ('20260214171057'),

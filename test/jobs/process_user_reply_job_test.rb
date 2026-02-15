@@ -1,8 +1,8 @@
 require "test_helper"
 
-class ProcessDigestReplyJobTest < ActiveSupport::TestCase
+class ProcessUserReplyJobTest < ActiveSupport::TestCase
   setup do
-    @reply = digest_replies(:pending_reply)
+    @reply = user_replies(:pending_reply)
     @user = @reply.user
   end
 
@@ -13,7 +13,7 @@ class ProcessDigestReplyJobTest < ActiveSupport::TestCase
     AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
 
     assert_difference "UserMemory.count", 2 do
-      ProcessDigestReplyJob.perform_now(@reply.id)
+      ProcessUserReplyJob.perform_now(@reply.id)
     end
 
     @reply.reload
@@ -22,7 +22,7 @@ class ProcessDigestReplyJobTest < ActiveSupport::TestCase
 
     memory = UserMemory.where(user: @user).order(:created_at).last
     assert_equal "fact", memory.memory_type
-    assert_includes memory.source_context, "digest_reply"
+    assert_includes memory.source_context, "user_reply"
   end
 
   test "sets processing_status to processed even with empty extraction" do
@@ -30,7 +30,7 @@ class ProcessDigestReplyJobTest < ActiveSupport::TestCase
     AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
 
     assert_no_difference "UserMemory.count" do
-      ProcessDigestReplyJob.perform_now(@reply.id)
+      ProcessUserReplyJob.perform_now(@reply.id)
     end
 
     @reply.reload
@@ -41,14 +41,14 @@ class ProcessDigestReplyJobTest < ActiveSupport::TestCase
   test "skips if reply not found" do
     AnthropicAdapter.any_instance.expects(:chat).never
 
-    ProcessDigestReplyJob.perform_now(999999)
+    ProcessUserReplyJob.perform_now(999999)
   end
 
   test "skips if reply is already processed" do
-    processed = digest_replies(:processed_reply)
+    processed = user_replies(:processed_reply)
     AnthropicAdapter.any_instance.expects(:chat).never
 
-    ProcessDigestReplyJob.perform_now(processed.id)
+    ProcessUserReplyJob.perform_now(processed.id)
   end
 
   test "marks reply as failed on database error during memory creation" do
@@ -58,7 +58,7 @@ class ProcessDigestReplyJobTest < ActiveSupport::TestCase
     AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
 
     # "invalid_category" is not in UserMemory::CATEGORIES, so create! will raise
-    ProcessDigestReplyJob.perform_now(@reply.id)
+    ProcessUserReplyJob.perform_now(@reply.id)
 
     @reply.reload
     assert_equal "failed", @reply.processing_status
@@ -69,7 +69,7 @@ class ProcessDigestReplyJobTest < ActiveSupport::TestCase
     AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
 
     assert_no_difference "UserMemory.count" do
-      ProcessDigestReplyJob.perform_now(@reply.id)
+      ProcessUserReplyJob.perform_now(@reply.id)
     end
 
     @reply.reload
@@ -84,7 +84,7 @@ class ProcessDigestReplyJobTest < ActiveSupport::TestCase
     AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
 
     assert_difference "UserMemory.count", 1 do
-      ProcessDigestReplyJob.perform_now(@reply.id)
+      ProcessUserReplyJob.perform_now(@reply.id)
     end
 
     memory = UserMemory.where(user: @user).order(:created_at).last
@@ -100,7 +100,7 @@ class ProcessDigestReplyJobTest < ActiveSupport::TestCase
     AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
 
     assert_difference "UserMemory.count", 1 do
-      ProcessDigestReplyJob.perform_now(@reply.id)
+      ProcessUserReplyJob.perform_now(@reply.id)
     end
 
     memory = UserMemory.where(user: @user).order(:created_at).last
@@ -111,7 +111,7 @@ class ProcessDigestReplyJobTest < ActiveSupport::TestCase
     AnthropicAdapter.any_instance.stubs(:chat).raises(StandardError.new("API down"))
 
     assert_no_difference "UserMemory.count" do
-      ProcessDigestReplyJob.perform_now(@reply.id)
+      ProcessUserReplyJob.perform_now(@reply.id)
     end
 
     @reply.reload

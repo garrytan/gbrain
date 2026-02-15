@@ -1,0 +1,811 @@
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { createRoot } from 'react-dom/client';
+import { marked } from 'marked';
+
+// ─── Types ──────────────────────────────────────────────────────
+
+interface Conversation {
+  id: number;
+  title: string | null;
+  updated_at: string;
+  message_count: number;
+}
+
+interface Message {
+  id: number;
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+  created_at: string;
+  metadata?: Record<string, unknown>;
+  cited_source_ids?: number[];
+  html?: string; // Server-rendered HTML (cards, tweets, citations)
+}
+
+interface ToolCard {
+  name: string;
+  displayName: string;
+  status: 'running' | 'done';
+  summary?: string;
+  durationMs?: number;
+}
+
+interface SSEParseResult {
+  events: Array<{ event: string; data: Record<string, unknown> }>;
+  buffer: string;
+  eventType: string | null;
+}
+
+interface ChatAppProps {
+  conversations: Conversation[];
+  currentConversationId: number;
+  messages: Message[];
+  csrfToken: string;
+  userInitial: string;
+  isAdmin: boolean;
+  needsGreeting: boolean;
+}
+
+// ─── SSE Parser (ported from chat_controller.js) ────────────────
+
+export function parseSSEChunk(
+  text: string,
+  buffer = '',
+  eventType: string | null = null
+): SSEParseResult {
+  buffer += text;
+  const lines = buffer.split('\n');
+  buffer = lines.pop() || '';
+  const events: SSEParseResult['events'] = [];
+
+  for (const line of lines) {
+    if (line.startsWith('event: ')) {
+      eventType = line.slice(7);
+    } else if (line.startsWith('data: ') && eventType) {
+      try {
+        events.push({ event: eventType, data: JSON.parse(line.slice(6)) });
+      } catch {
+        // skip malformed JSON
+      }
+      eventType = null;
+    }
+  }
+
+  return { events, buffer, eventType };
+}
+
+// ─── Spinner ────────────────────────────────────────────────────
+
+function Spinner({ className = 'w-4 h-4' }: { className?: string }) {
+  return (
+    <svg className={`animate-spin ${className}`} fill="none" viewBox="0 0 24 24">
+      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+    </svg>
+  );
+}
+
+// ─── Tool Card ──────────────────────────────────────────────────
+
+function ToolCardView({ tool }: { tool: ToolCard }) {
+  return (
+    <div className="text-xs text-hills mt-1 flex items-center gap-1">
+      {tool.status === 'running' ? (
+        <Spinner className="w-3 h-3" />
+      ) : (
+        <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M5 13l4 4L19 7" />
+        </svg>
+      )}
+      <span>{tool.displayName}</span>
+      {tool.durationMs != null && (
+        <span className="text-hills/60">{tool.durationMs}ms</span>
+      )}
+    </div>
+  );
+}
+
+// ─── Loading Dots ───────────────────────────────────────────────
+
+function LoadingDots() {
+  return (
+    <div className="flex gap-1.5 py-2">
+      <span className="w-2 h-2 bg-hills rounded-full animate-bounce" style={{ animationDelay: '0ms' }} />
+      <span className="w-2 h-2 bg-hills rounded-full animate-bounce" style={{ animationDelay: '150ms' }} />
+      <span className="w-2 h-2 bg-hills rounded-full animate-bounce" style={{ animationDelay: '300ms' }} />
+    </div>
+  );
+}
+
+// ─── User Message ───────────────────────────────────────────────
+
+function UserMessage({ content, initial }: { content: string; initial: string }) {
+  return (
+    <div className="flex justify-end">
+      <div className="max-w-[85%] bg-fog text-earth-dark rounded-2xl px-4 py-2">
+        <div className="chat-message">
+          {content.split('\n').map((line, i) => (
+            <div key={i}>{line || '\u00A0'}</div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── Assistant Message (server-rendered HTML) ───────────────────
+
+function AssistantMessage({ message, isAdmin }: { message: Message; isAdmin: boolean }) {
+  // Server-rendered HTML includes cards, tweets, citations, tool cards — use it directly
+  if (message.html) {
+    return <div dangerouslySetInnerHTML={{ __html: message.html }} />;
+  }
+
+  // Fallback: client-side markdown (should rarely happen)
+  return (
+    <div>
+      <div className="chat-message text-earth-dark"
+           dangerouslySetInnerHTML={{ __html: renderMarkdown(message.content) }} />
+    </div>
+  );
+}
+
+// ─── Streaming Message ──────────────────────────────────────────
+
+function StreamingMessage({ content, tools }: { content: string; tools: ToolCard[] }) {
+  return (
+    <div className="chat-message text-earth-dark streaming-message">
+      {content ? (
+        <div className="streaming-text"
+             dangerouslySetInnerHTML={{ __html: renderMarkdown(content) }} />
+      ) : null}
+      {tools.length > 0 && (
+        <div className="streaming-tools">
+          {tools.map((tool, i) => <ToolCardView key={i} tool={tool} />)}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─── Message Input ──────────────────────────────────────────────
+
+function MessageInput({
+  onSubmit,
+  disabled,
+}: {
+  onSubmit: (content: string) => void;
+  disabled: boolean;
+}) {
+  const [value, setValue] = useState('');
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  // Auto-resize textarea
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = Math.min(el.scrollHeight, 200) + 'px';
+  }, [value]);
+
+  // Focus on mount and when re-enabled
+  useEffect(() => {
+    if (!disabled) textareaRef.current?.focus();
+  }, [disabled]);
+
+  const handleSubmit = useCallback(() => {
+    const trimmed = value.trim();
+    if (!trimmed || disabled) return;
+    onSubmit(trimmed);
+    setValue('');
+  }, [value, disabled, onSubmit]);
+
+  const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      handleSubmit();
+    }
+  }, [handleSubmit]);
+
+  return (
+    <div className="border-t border-fog-dark p-3 sm:p-4 bg-white flex-shrink-0">
+      <div className="flex gap-2">
+        <textarea
+          ref={textareaRef}
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          onKeyDown={handleKeyDown}
+          placeholder="Ask anything..."
+          disabled={disabled}
+          rows={1}
+          className="flex-1 px-3 py-2 text-sm border border-fog-dark rounded-lg focus:outline-none focus:ring-2 focus:ring-bridge focus:border-transparent resize-none"
+          style={{ minHeight: '40px', maxHeight: '200px' }}
+          autoFocus
+        />
+        <button
+          onClick={handleSubmit}
+          disabled={disabled || !value.trim()}
+          className={`bg-bridge hover:bg-bridge-dark text-white px-4 py-2 rounded-lg text-sm font-medium transition-colors self-end ${
+            disabled || !value.trim() ? 'opacity-50 cursor-not-allowed' : ''
+          }`}
+        >
+          Send
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// ─── Sidebar ────────────────────────────────────────────────────
+
+function Sidebar({
+  conversations,
+  currentId,
+  onSelect,
+  onNew,
+  onDelete,
+  sidebarOpen,
+  onClose,
+}: {
+  conversations: Conversation[];
+  currentId: number;
+  onSelect: (id: number) => void;
+  onNew: () => void;
+  onDelete: (id: number) => void;
+  sidebarOpen: boolean;
+  onClose: () => void;
+}) {
+  return (
+    <>
+      {/* Mobile overlay */}
+      {sidebarOpen && (
+        <div onClick={onClose} className="fixed inset-0 bg-black/50 z-40 sm:hidden" />
+      )}
+
+      <div className={`
+        ${sidebarOpen ? 'flex' : 'hidden'} sm:flex fixed sm:relative inset-y-0 left-0 z-50 sm:z-auto
+        w-72 sm:w-64 bg-fog border-r border-fog-dark flex-col flex-shrink-0
+      `}>
+        {/* Header */}
+        <div className="px-3 py-2 border-b border-fog-dark flex-shrink-0 flex items-center gap-2">
+          <button onClick={onClose} className="sm:hidden p-2 -ml-1 text-hills hover:text-earth-dark">
+            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
+          <div className="flex-1 text-sm font-medium text-earth-dark sm:hidden">Conversations</div>
+          <button
+            onClick={onNew}
+            className="sm:flex-1 flex items-center justify-center gap-2 bg-bridge hover:bg-bridge-dark text-white px-3 py-2 rounded-lg text-sm font-medium transition-colors"
+          >
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 4v16m8-8H4" />
+            </svg>
+            <span className="hidden sm:inline">New Chat</span>
+          </button>
+        </div>
+
+        {/* Conversation list */}
+        <div className="flex-1 overflow-y-auto p-2 min-h-0">
+          {conversations.map((conv) => (
+            <div
+              key={conv.id}
+              className={`group flex items-center rounded-lg px-3 py-2 text-sm cursor-pointer mb-0.5 ${
+                conv.id === currentId
+                  ? 'bg-bridge/10 text-earth-dark font-medium'
+                  : 'text-hills hover:bg-fog-dark hover:text-earth-dark'
+              }`}
+              onClick={() => onSelect(conv.id)}
+            >
+              <span className="truncate flex-1">{conv.title || 'New conversation'}</span>
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (window.confirm('Delete this conversation?')) onDelete(conv.id);
+                }}
+                className="hidden group-hover:block p-1 text-hills hover:text-bridge flex-shrink-0"
+              >
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                </svg>
+              </button>
+            </div>
+          ))}
+        </div>
+      </div>
+    </>
+  );
+}
+
+// ─── Markdown helper ────────────────────────────────────────────
+
+function renderMarkdown(text: string): string {
+  if (!text) return '';
+  return marked.parse(text, { async: false }) as string;
+}
+
+// ─── Main ChatApp ───────────────────────────────────────────────
+//
+// Data flow:
+//   mount → initial state from data attributes
+//   user sends message → optimistic UI → POST /stream (SSE)
+//   SSE events: chunk → streaming markdown, tool_start/result → tool cards
+//   done event → swap streaming content with server-rendered HTML
+//   sidebar click → fetch JSON → update messages + currentId
+//   new chat → POST /create JSON → add to conversations, switch
+//   delete → DELETE JSON → remove from conversations, switch to next
+
+function ChatApp({
+  conversations: initialConversations,
+  currentConversationId: initialConversationId,
+  messages: initialMessages,
+  csrfToken,
+  userInitial,
+  isAdmin,
+  needsGreeting: initialNeedsGreeting,
+}: ChatAppProps) {
+  const [conversations, setConversations] = useState<Conversation[]>(initialConversations);
+  const [currentId, setCurrentId] = useState(initialConversationId);
+  const [messages, setMessages] = useState<Message[]>(initialMessages);
+  const [isStreaming, setIsStreaming] = useState(false);
+  const [streamingContent, setStreamingContent] = useState('');
+  const [streamingTools, setStreamingTools] = useState<ToolCard[]>([]);
+  const [doneHtml, setDoneHtml] = useState<string | null>(null);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const greetingFetchedRef = useRef(false);
+
+  // Auto-scroll to bottom
+  const scrollToBottom = useCallback(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, []);
+
+  useEffect(() => {
+    scrollToBottom();
+  }, [messages, streamingContent, doneHtml, scrollToBottom]);
+
+  // Fetch greeting for new conversations
+  useEffect(() => {
+    if (!initialNeedsGreeting || greetingFetchedRef.current) return;
+    greetingFetchedRef.current = true;
+
+    setIsStreaming(true);
+    fetch(`/chat/conversations/${currentId}/messages/greeting`, {
+      method: 'POST',
+      headers: {
+        'Accept': 'application/json',
+        'X-CSRF-Token': csrfToken,
+      },
+    })
+      .then((res) => res.ok ? fetch(`/chat/conversations/${currentId}.json`, {
+        headers: { 'Accept': 'application/json' },
+      }) : Promise.reject('Greeting failed'))
+      .then((res) => res.json())
+      .then((data) => {
+        setMessages(data.messages || []);
+        if (data.conversation?.title) {
+          setConversations((prev) =>
+            prev.map((c) => c.id === currentId ? { ...c, title: data.conversation.title } : c)
+          );
+        }
+      })
+      .catch((err) => console.error('Greeting error:', err))
+      .finally(() => setIsStreaming(false));
+  }, [initialNeedsGreeting, currentId, csrfToken]);
+
+  // ─── Send message via SSE stream ────────────────────────────
+
+  const sendMessage = useCallback(async (content: string) => {
+    // Abort any in-flight stream
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    // Optimistic UI: add user message
+    const tempUserMsg: Message = {
+      id: Date.now(),
+      role: 'user',
+      content,
+      created_at: new Date().toISOString(),
+    };
+    setMessages((prev) => [...prev, tempUserMsg]);
+    setIsStreaming(true);
+    setStreamingContent('');
+    setStreamingTools([]);
+    setDoneHtml(null);
+    setError(null);
+
+    try {
+      const response = await fetch(`/chat/conversations/${currentId}/messages/stream`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'X-CSRF-Token': csrfToken,
+        },
+        body: new URLSearchParams({ content }),
+        signal: controller.signal,
+      });
+
+      const reader = response.body?.getReader();
+      if (!reader) throw new Error('No stream reader');
+
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let eventType: string | null = null;
+      let accumulatedContent = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        const result = parseSSEChunk(decoder.decode(value, { stream: true }), buffer, eventType);
+        buffer = result.buffer;
+        eventType = result.eventType;
+
+        for (const { event, data } of result.events) {
+          switch (event) {
+            case 'chunk':
+              accumulatedContent += (data as { content: string }).content;
+              setStreamingContent(accumulatedContent);
+              break;
+
+            case 'tool_start':
+              setStreamingTools((prev) => [
+                ...prev,
+                {
+                  name: (data as { name: string }).name,
+                  displayName: (data as { display_name: string }).display_name || (data as { name: string }).name,
+                  status: 'running',
+                },
+              ]);
+              break;
+
+            case 'tool_result':
+              setStreamingTools((prev) =>
+                prev.map((t) =>
+                  t.name === (data as { name: string }).name
+                    ? {
+                        ...t,
+                        status: 'done' as const,
+                        summary: (data as { summary?: string }).summary,
+                        durationMs: (data as { duration_ms?: number }).duration_ms,
+                      }
+                    : t
+                )
+              );
+              break;
+
+            case 'done': {
+              const html = (data as { html?: string }).html;
+              if (html) {
+                setDoneHtml(html);
+              }
+              // Refresh conversation to get persisted messages (with server-rendered html) + updated title
+              try {
+                const convRes = await fetch(`/chat/conversations/${currentId}.json`, {
+                  headers: { 'Accept': 'application/json' },
+                });
+                const convData = await convRes.json();
+                if (convData.messages) {
+                  setMessages(convData.messages);
+                  setDoneHtml(null); // Messages array now has everything
+                }
+                if (convData.conversation?.title) {
+                  setConversations((prev) =>
+                    prev.map((c) =>
+                      c.id === currentId ? { ...c, title: convData.conversation.title, message_count: convData.conversation.message_count } : c
+                    )
+                  );
+                }
+              } catch {
+                // Non-critical: doneHtml is still showing as fallback
+              }
+              break;
+            }
+
+            case 'error':
+              setError((data as { message: string }).message);
+              break;
+          }
+        }
+      }
+
+      // Flush remaining buffer
+      const final = parseSSEChunk('\n', buffer, eventType);
+      for (const { event, data } of final.events) {
+        if (event === 'done' && (data as { html?: string }).html) {
+          setDoneHtml((data as { html: string }).html);
+        }
+      }
+    } catch (err) {
+      if ((err as Error).name !== 'AbortError') {
+        console.error('Stream error:', err);
+        setError('Connection lost. Response may be incomplete.');
+      }
+    } finally {
+      setIsStreaming(false);
+    }
+  }, [currentId, csrfToken]);
+
+  // ─── Conversation switching ─────────────────────────────────
+
+  const selectConversation = useCallback(async (id: number) => {
+    if (id === currentId) {
+      setSidebarOpen(false);
+      return;
+    }
+
+    // Abort any in-flight stream
+    abortRef.current?.abort();
+    setIsStreaming(false);
+    setStreamingContent('');
+    setStreamingTools([]);
+    setDoneHtml(null);
+    setError(null);
+
+    try {
+      const res = await fetch(`/chat/conversations/${id}.json`, {
+        headers: { 'Accept': 'application/json' },
+      });
+      const data = await res.json();
+      setCurrentId(id);
+      setMessages(data.messages || []);
+
+      // Update URL without page reload
+      window.history.pushState({}, '', `/chat/conversations/${id}`);
+    } catch (err) {
+      console.error('Failed to load conversation:', err);
+    }
+    setSidebarOpen(false);
+  }, [currentId]);
+
+  // ─── Create new conversation ────────────────────────────────
+
+  const createConversation = useCallback(async () => {
+    try {
+      const res = await fetch('/chat/conversations', {
+        method: 'POST',
+        headers: {
+          'Accept': 'application/json',
+          'X-CSRF-Token': csrfToken,
+        },
+      });
+      const data = await res.json();
+      const newConv = data.conversation;
+      setConversations((prev) => [newConv, ...prev]);
+      setCurrentId(newConv.id);
+      setMessages([]);
+      setStreamingContent('');
+      setStreamingTools([]);
+      setDoneHtml(null);
+      setError(null);
+      window.history.pushState({}, '', `/chat/conversations/${newConv.id}`);
+
+      // Fetch greeting for new conversation (non-admin)
+      if (data.needs_greeting) {
+        setIsStreaming(true);
+        fetch(`/chat/conversations/${newConv.id}/messages/greeting`, {
+          method: 'POST',
+          headers: { 'Accept': 'application/json', 'X-CSRF-Token': csrfToken },
+        })
+          .then(() => fetch(`/chat/conversations/${newConv.id}.json`, {
+            headers: { 'Accept': 'application/json' },
+          }))
+          .then((r) => r.json())
+          .then((d) => {
+            setMessages(d.messages || []);
+            if (d.conversation?.title) {
+              setConversations((prev) =>
+                prev.map((c) => c.id === newConv.id ? { ...c, title: d.conversation.title } : c)
+              );
+            }
+          })
+          .catch((err) => console.error('Greeting error:', err))
+          .finally(() => setIsStreaming(false));
+      }
+    } catch (err) {
+      console.error('Failed to create conversation:', err);
+    }
+    setSidebarOpen(false);
+  }, [csrfToken]);
+
+  // ─── Delete conversation ────────────────────────────────────
+
+  const deleteConversation = useCallback(async (id: number) => {
+    try {
+      await fetch(`/chat/conversations/${id}`, {
+        method: 'DELETE',
+        headers: {
+          'Accept': 'application/json',
+          'X-CSRF-Token': csrfToken,
+        },
+      });
+
+      const remaining = conversations.filter((c) => c.id !== id);
+      setConversations(remaining);
+
+      if (id === currentId) {
+        if (remaining.length > 0) {
+          selectConversation(remaining[0].id);
+        } else {
+          createConversation();
+        }
+      }
+    } catch (err) {
+      console.error('Failed to delete conversation:', err);
+    }
+  }, [conversations, currentId, csrfToken, selectConversation, createConversation]);
+
+  // ─── Cleanup on unmount ─────────────────────────────────────
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  // Handle browser back/forward
+  useEffect(() => {
+    const handlePopState = () => {
+      const match = window.location.pathname.match(/\/chat\/conversations\/(\d+)/);
+      if (match) {
+        selectConversation(parseInt(match[1], 10));
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [selectConversation]);
+
+  // Reload Twitter widgets when done HTML is set
+  useEffect(() => {
+    if (doneHtml && window.twttr?.widgets) {
+      setTimeout(() => window.twttr.widgets.load(), 100);
+    }
+  }, [doneHtml]);
+
+  // ─── Current conversation title ─────────────────────────────
+
+  const currentConv = conversations.find((c) => c.id === currentId);
+  const title = currentConv?.title || 'Your Political AI Agent';
+
+  // ─── Render ─────────────────────────────────────────────────
+
+  return (
+    <div className="flex h-full w-full overflow-hidden">
+      <Sidebar
+        conversations={conversations}
+        currentId={currentId}
+        onSelect={selectConversation}
+        onNew={createConversation}
+        onDelete={deleteConversation}
+        sidebarOpen={sidebarOpen}
+        onClose={() => setSidebarOpen(false)}
+      />
+
+      {/* Main chat area */}
+      <div className="flex-1 flex flex-col min-w-0 min-h-0">
+        {/* Header */}
+        <div className="px-3 sm:px-4 py-[3px] sm:py-2 border-b border-fog-dark flex items-center justify-between bg-white flex-shrink-0">
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => setSidebarOpen(true)}
+              className="sm:hidden p-2 -ml-2 text-hills hover:text-earth-dark translate-y-[2px]"
+              aria-label="Open conversations"
+            >
+              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M3 6h16M3 12h10" />
+              </svg>
+            </button>
+            <span className="text-sm font-medium text-earth-dark truncate max-w-[200px] sm:max-w-none translate-y-[1px] sm:translate-y-0">
+              {title}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1">
+            <button
+              onClick={createConversation}
+              className="p-2 text-hills hover:text-earth-dark"
+              title="New chat"
+            >
+              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+              </svg>
+            </button>
+            <button
+              onClick={() => {
+                if (window.confirm('Delete this conversation?')) deleteConversation(currentId);
+              }}
+              className="p-2 text-hills hover:text-bridge"
+              title="Delete conversation"
+            >
+              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        {/* Messages */}
+        <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4 min-h-0">
+          {messages.map((msg) => (
+            <div key={msg.id} className={msg.role === 'assistant' ? 'max-w-[80%]' : ''}>
+              {msg.role === 'user' ? (
+                <UserMessage content={msg.content} initial={userInitial} />
+              ) : (
+                <AssistantMessage message={msg} isAdmin={isAdmin} />
+              )}
+            </div>
+          ))}
+
+          {/* Streaming message */}
+          {isStreaming && (streamingContent || streamingTools.length > 0) && (
+            <div className="max-w-[80%]">
+              <StreamingMessage content={streamingContent} tools={streamingTools} />
+            </div>
+          )}
+
+          {/* Done HTML — replaces streaming content with server-rendered version */}
+          {doneHtml && !isStreaming && (
+            <div className="max-w-[80%]" dangerouslySetInnerHTML={{ __html: doneHtml }} />
+          )}
+
+          {/* Loading dots */}
+          {isStreaming && !streamingContent && streamingTools.length === 0 && (
+            <LoadingDots />
+          )}
+
+          {/* Error */}
+          {error && (
+            <div className="text-bridge text-sm bg-bridge/10 rounded p-2">
+              {error}
+            </div>
+          )}
+
+          <div ref={messagesEndRef} />
+        </div>
+
+        {/* Input */}
+        <MessageInput onSubmit={sendMessage} disabled={isStreaming} />
+      </div>
+    </div>
+  );
+}
+
+// ─── Mount ──────────────────────────────────────────────────────
+
+// Extend window for twttr
+declare global {
+  interface Window {
+    twttr?: { widgets: { load: (el?: HTMLElement) => void }; ready: (fn: () => void) => void };
+  }
+}
+
+function mountChatApp() {
+  document.querySelectorAll('[data-react-component="ChatApp"]').forEach((el) => {
+    if (el.hasAttribute('data-react-mounted')) return;
+    el.setAttribute('data-react-mounted', 'true');
+
+    const container = el as HTMLElement;
+    const props: ChatAppProps = {
+      conversations: JSON.parse(container.dataset.conversations || '[]'),
+      currentConversationId: parseInt(container.dataset.currentConversationId || '0', 10),
+      messages: JSON.parse(container.dataset.messages || '[]'),
+      csrfToken: container.dataset.csrfToken || '',
+      userInitial: container.dataset.userInitial || 'U',
+      isAdmin: container.dataset.isAdmin === 'true',
+      needsGreeting: container.dataset.needsGreeting === 'true',
+    };
+
+    const root = createRoot(container);
+    root.render(<ChatApp {...props} />);
+  });
+}
+
+document.addEventListener('DOMContentLoaded', mountChatApp);
+document.addEventListener('turbo:load', mountChatApp);
+document.addEventListener('turbo:render', mountChatApp);
+
+export { ChatApp, parseSSEChunk as parseSSEChunkExported };
+export type { ChatAppProps, Conversation, Message, ToolCard, SSEParseResult };

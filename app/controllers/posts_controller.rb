@@ -65,7 +65,7 @@ class PostsController < ApplicationController
       Rails.logger.info "[CACHE] Post show '#{@post.slug}' #{cache_hit ? 'HIT' : 'MISS'}"
       # Comments always loaded fresh (outside cache)
       @comments = @post.comments.top_level.includes(:user, replies: :user).recent
-      @comment = Comment.new if current_user&.verified?
+      @comment = Comment.new if current_user&.member?
     end
   end
 

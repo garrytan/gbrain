@@ -69,16 +69,21 @@ class UserTest < ActiveSupport::TestCase
     assert user.errors[:avatar].any?
   end
 
-  # ─── digest associations ────────────────────────────────────
+  # ─── email associations ─────────────────────────────────────
 
-  test "has_many digest_emails" do
+  test "has_many user_emails" do
     user = users(:verified_user)
-    assert_respond_to user, :digest_emails
+    assert_respond_to user, :user_emails
   end
 
-  test "has_many digest_replies" do
+  test "has_many user_replies" do
     user = users(:verified_user)
-    assert_respond_to user, :digest_replies
+    assert_respond_to user, :user_replies
+  end
+
+  test "has scoped digest_emails association" do
+    user = users(:verified_user)
+    assert_respond_to user, :digest_emails
   end
 
   # ─── digest_auth token ──────────────────────────────────────

@@ -24,7 +24,7 @@ class Admin::UsersControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "emails tab shows unread reply indicator" do
-    reply = digest_replies(:pending_reply)
+    reply = user_replies(:pending_reply)
     assert_nil reply.admin_read_at
     get admin_user_path(reply.user, tab: "emails")
     assert_response :success
@@ -38,7 +38,7 @@ class Admin::UsersControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "mark_replies_read marks all unread replies" do
-    reply = digest_replies(:pending_reply)
+    reply = user_replies(:pending_reply)
     assert_nil reply.admin_read_at
 
     post mark_replies_read_admin_user_path(@admin)
@@ -50,14 +50,14 @@ class Admin::UsersControllerTest < ActionDispatch::IntegrationTest
 
   test "mark_replies_read with no unread replies" do
     # Mark existing reply as read first
-    digest_replies(:pending_reply).update!(admin_read_at: Time.current)
+    user_replies(:pending_reply).update!(admin_read_at: Time.current)
 
     post mark_replies_read_admin_user_path(@admin)
     assert_redirected_to admin_user_path(@admin, tab: "emails")
   end
 
   test "toggle_reply_read marks unread reply as read" do
-    reply = digest_replies(:pending_reply)
+    reply = user_replies(:pending_reply)
     assert_nil reply.admin_read_at
 
     post toggle_reply_read_admin_user_path(@admin, reply_id: reply.id)
@@ -68,7 +68,7 @@ class Admin::UsersControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "toggle_reply_read marks read reply as unread" do
-    reply = digest_replies(:pending_reply)
+    reply = user_replies(:pending_reply)
     reply.update!(admin_read_at: Time.current)
 
     post toggle_reply_read_admin_user_path(@admin, reply_id: reply.id)

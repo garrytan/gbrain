@@ -45,10 +45,10 @@ class DigestGenerationServiceTest < ActiveSupport::TestCase
     assert_equal run.total_count, run.digest_emails.count
   end
 
-  test "fans out DigestEmailGenerationJob per email" do
+  test "fans out UserEmailGenerationJob per email" do
     service = DigestGenerationService.new
 
-    DigestEmailGenerationJob.expects(:perform_later).at_least_once
+    UserEmailGenerationJob.expects(:perform_later).at_least_once
 
     run = service.generate!("weekly", "manual")
 

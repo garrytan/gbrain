@@ -26,7 +26,7 @@ class DigestSendServiceTest < ActiveSupport::TestCase
   end
 
   test "send_single queues job for one email" do
-    email = digest_emails(:approved_email)
+    email = user_emails(:approved_email)
     service = DigestSendService.new
 
     DigestMailJob.expects(:perform_later).with(email.id).once

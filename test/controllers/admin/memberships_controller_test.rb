@@ -373,6 +373,418 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
   end
 
   # ============================================
+  # Review (JSON endpoint for React)
+  # ============================================
+
+  test "review HTML renders React mount point" do
+    get review_admin_memberships_path
+    assert_response :success
+    assert_select "[data-react-component='MembershipReviewer']"
+    assert_select "[data-review-url]"
+    assert_select "[data-csrf-token]"
+  end
+
+  test "review returns JSON with applied memberships" do
+    get review_admin_memberships_path(format: :json)
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert_kind_of Array, data
+    assert data.any? { |m| m["id"] == @membership.id }
+
+    first = data.first
+    assert first.key?("user")
+    assert first["user"].key?("name")
+    assert first["user"].key?("email")
+  end
+
+  test "review JSON includes complete screening with flags as objects" do
+    @user.create_applicant_screening!(
+      screening_status: "completed",
+      affinity_score: 55,
+      affinity_reasoning: "Strong YIMBY alignment",
+      admin_summary: "Tech founder, pro-housing, Oakland parent.",
+      flags: [
+        { "category" => "pro_housing", "severity" => "positive", "detail" => "Active YIMBY advocate" },
+        { "category" => "social_media", "severity" => "low", "detail" => "Limited online presence" }
+      ],
+      profile_snapshot: {}
+    )
+
+    get review_admin_memberships_path(format: :json)
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    entry = data.find { |m| m["id"] == @membership.id }
+    assert_not_nil entry
+
+    screening = entry["screening"]
+    assert_not_nil screening
+    assert_equal 55, screening["affinity_score"]
+    assert_equal "Strong YIMBY alignment", screening["affinity_reasoning"]
+    assert_equal "Tech founder, pro-housing, Oakland parent.", screening["admin_summary"]
+    assert_includes %w[approve flag_for_review decline], screening["recommendation"]
+
+    # Flags must be an array of objects with category/severity/detail
+    flags = screening["flags"]
+    assert_kind_of Array, flags
+    assert_equal 2, flags.length
+    flags.each do |flag|
+      assert_kind_of Hash, flag, "Each flag must be a Hash, not a String"
+      assert flag.key?("category"), "Flag missing 'category' key"
+      assert flag.key?("severity"), "Flag missing 'severity' key"
+      assert flag.key?("detail"), "Flag missing 'detail' key"
+      assert_kind_of String, flag["detail"], "Flag detail must be a string"
+    end
+    assert_equal "Active YIMBY advocate", flags[0]["detail"]
+  end
+
+  test "review JSON includes social connections with verified boolean" do
+    @user.social_connections.create!(provider: "x", uid: "x_123", username: "testuser", verified_at: Time.current)
+    @user.social_connections.create!(provider: "linkedin", uid: "li_456", username: "testlinkedin", verified_at: 2.days.ago)
+
+    get review_admin_memberships_path(format: :json)
+    data = JSON.parse(response.body)
+    entry = data.find { |m| m["id"] == @membership.id }
+
+    scs = entry["social_connections"]
+    assert_kind_of Array, scs
+    assert_equal 2, scs.length
+
+    scs.each do |sc|
+      assert sc.key?("provider"), "Missing 'provider' key"
+      assert sc.key?("username"), "Missing 'username' key"
+      assert sc.key?("profile_url"), "Missing 'profile_url' key"
+      assert sc.key?("verified"), "Missing 'verified' key"
+      assert_includes [true, false], sc["verified"], "'verified' must be boolean"
+    end
+
+    scs.each do |sc|
+      assert_equal true, sc["verified"], "All active social connections should be verified"
+    end
+  end
+
+  test "review JSON includes welcome email when present" do
+    UserEmail.create!(
+      user: @user,
+      email_type: "welcome",
+      status: "generated",
+      generated_subject: "Welcome to Garry's List!",
+      generated_body: "Hi there, great to have you.",
+      generated_at: Time.current
+    )
+
+    get review_admin_memberships_path(format: :json)
+    data = JSON.parse(response.body)
+    entry = data.find { |m| m["id"] == @membership.id }
+
+    we = entry["welcome_email"]
+    assert_not_nil we
+    assert we.key?("id")
+    assert_equal "generated", we["status"]
+    assert_equal "Welcome to Garry's List!", we["subject"]
+    assert_equal "Hi there, great to have you.", we["body"]
+  end
+
+  test "review JSON handles nil screening gracefully" do
+    get review_admin_memberships_path(format: :json)
+    data = JSON.parse(response.body)
+    entry = data.find { |m| m["id"] == @membership.id }
+    assert_nil entry["screening"]
+  end
+
+  test "review JSON handles empty flags gracefully" do
+    @user.create_applicant_screening!(
+      screening_status: "completed",
+      affinity_score: 30,
+      flags: [],
+      profile_snapshot: {}
+    )
+
+    get review_admin_memberships_path(format: :json)
+    data = JSON.parse(response.body)
+    entry = data.find { |m| m["id"] == @membership.id }
+    assert_equal [], entry["screening"]["flags"]
+  end
+
+  test "approve via JSON returns status" do
+    post approve_admin_membership_path(@membership), as: :json
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert_equal "approved", data["status"]
+    assert_equal "approved", @membership.reload.status
+  end
+
+  test "reject via JSON returns status" do
+    post reject_admin_membership_path(@membership), as: :json
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert_equal "rejected", data["status"]
+  end
+
+  # ============================================
+  # Regenerate Welcome
+  # ============================================
+
+  test "regenerate_welcome queues job" do
+    assert_enqueued_with(job: WelcomeEmailGenerationJob) do
+      post regenerate_welcome_admin_membership_path(@membership)
+    end
+    assert_redirected_to admin_membership_path(@membership)
+  end
+
+  test "approve with send_welcome sends welcome email" do
+    welcome = UserEmail.create!(
+      user: @user,
+      email_type: "welcome",
+      status: "generated",
+      generated_subject: "Welcome!",
+      generated_body: "Hi there",
+      generated_at: Time.current
+    )
+
+    post approve_admin_membership_path(@membership), params: { send_welcome: true }, as: :json
+    assert_response :success
+
+    welcome.reload
+    assert_equal "sending", welcome.status
+  end
+
+  test "approve with edits saves final_body and computes diff" do
+    welcome = UserEmail.create!(
+      user: @user,
+      email_type: "welcome",
+      status: "generated",
+      generated_subject: "Welcome!",
+      generated_body: "Hi there, welcome to the community.",
+      generated_at: Time.current
+    )
+
+    post approve_admin_membership_path(@membership), params: {
+      send_welcome: true,
+      final_subject: "Welcome, friend!",
+      final_body: "Hi there, welcome to our amazing community."
+    }, as: :json
+    assert_response :success
+
+    welcome.reload
+    assert_equal "sending", welcome.status
+    assert_equal "Welcome, friend!", welcome.final_subject
+    assert_equal "Hi there, welcome to our amazing community.", welcome.final_body
+    assert welcome.edited?
+    assert_not_nil welcome.diff
+  end
+
+  test "approve without edits leaves final_body nil" do
+    welcome = UserEmail.create!(
+      user: @user,
+      email_type: "welcome",
+      status: "generated",
+      generated_subject: "Welcome!",
+      generated_body: "Hi there",
+      generated_at: Time.current
+    )
+
+    post approve_admin_membership_path(@membership), params: { send_welcome: true }, as: :json
+    assert_response :success
+
+    welcome.reload
+    assert_nil welcome.final_body
+    assert_nil welcome.final_subject
+    assert_not welcome.edited?
+  end
+
+  test "review JSON includes edit fields for welcome email" do
+    UserEmail.create!(
+      user: @user,
+      email_type: "welcome",
+      status: "generated",
+      generated_subject: "Welcome!",
+      generated_body: "Hi there, great to have you.",
+      final_subject: "Welcome, friend!",
+      final_body: "Hi there, great to have you aboard.",
+      diff: "- great to have you.\n+ great to have you aboard.",
+      generated_at: Time.current
+    )
+
+    get review_admin_memberships_path(format: :json)
+    data = JSON.parse(response.body)
+    entry = data.find { |m| m["id"] == @membership.id }
+
+    we = entry["welcome_email"]
+    assert_not_nil we
+    assert_equal "Welcome!", we["generated_subject"]
+    assert_equal "Hi there, great to have you.", we["generated_body"]
+    assert_equal "Welcome, friend!", we["final_subject"]
+    assert_equal "Hi there, great to have you aboard.", we["final_body"]
+    assert_equal true, we["edited"]
+    assert_not_nil we["diff"]
+  end
+
+  test "regenerate_welcome after edit passes previous diff" do
+    welcome = UserEmail.create!(
+      user: @user,
+      email_type: "welcome",
+      status: "generated",
+      generated_subject: "Welcome!",
+      generated_body: "Hi there",
+      final_body: "Hi there, fixed.",
+      diff: "- Hi there\n+ Hi there, fixed.",
+      generated_at: Time.current
+    )
+
+    assert_enqueued_with(job: WelcomeEmailGenerationJob) do
+      post regenerate_welcome_admin_membership_path(@membership), as: :json
+    end
+    assert_response :success
+
+    # Verify corrections were passed to the job
+    job = enqueued_jobs.last
+    assert_equal "- Hi there\n+ Hi there, fixed.", job[:args].last["corrections"]
+  end
+
+  # ============================================
+  # Regenerate Welcome: placeholder creation
+  # ============================================
+
+  test "regenerate_welcome creates generating placeholder" do
+    post regenerate_welcome_admin_membership_path(@membership), as: :json
+    assert_response :success
+
+    email = @user.welcome_emails.last
+    assert_not_nil email
+    assert_equal "generating", email.status
+    assert_equal "welcome", email.email_type
+  end
+
+  test "regenerate_welcome preserves sent emails" do
+    sent = UserEmail.create!(
+      user: @user, email_type: "welcome", status: "sent",
+      generated_subject: "Sent", generated_body: "Already sent",
+      generated_at: Time.current, sent_at: Time.current
+    )
+
+    post regenerate_welcome_admin_membership_path(@membership), as: :json
+    assert_response :success
+
+    # Sent email preserved
+    assert UserEmail.exists?(sent.id)
+    # New generating placeholder created
+    assert_equal 2, @user.welcome_emails.count
+    assert_equal "generating", @user.welcome_emails.order(:created_at).last.status
+  end
+
+  # ============================================
+  # Batch Generate Welcome
+  # ============================================
+
+  test "batch_generate_welcome queues jobs for users without welcome emails" do
+    # Create a second applied user
+    user2 = User.create!(email_address: "batch2@example.com", password: "password123456")
+    user2.create_membership!(
+      status: "applied", location: "Oakland", why_join: "Civic", civic_issues: "Transit",
+      civic_engagement: "Voted", grew_up: "a" * 140, civic_anger_story: "a" * 140,
+      most_broken: "a" * 140, influential_leader: "a" * 140, applied_at: Time.current
+    )
+
+    assert_enqueued_jobs 2, only: WelcomeEmailGenerationJob do
+      post batch_generate_welcome_admin_memberships_path, as: :json
+    end
+
+    data = JSON.parse(response.body)
+    assert_equal 2, data["queued"]
+
+    # Both should have generating placeholders
+    assert_equal "generating", @user.welcome_emails.last.status
+    assert_equal "generating", user2.welcome_emails.last.status
+  end
+
+  test "batch_generate_welcome skips users who already have welcome emails" do
+    UserEmail.create!(
+      user: @user, email_type: "welcome", status: "generated",
+      generated_subject: "Exists", generated_body: "Already there",
+      generated_at: Time.current
+    )
+
+    assert_enqueued_jobs 0, only: WelcomeEmailGenerationJob do
+      post batch_generate_welcome_admin_memberships_path, as: :json
+    end
+
+    data = JSON.parse(response.body)
+    assert_equal 0, data["queued"]
+  end
+
+  test "batch_generate_welcome returns JSON with queued count" do
+    post batch_generate_welcome_admin_memberships_path, as: :json
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert data.key?("queued")
+    assert_kind_of Integer, data["queued"]
+  end
+
+  # ============================================
+  # Batch Regenerate Welcome
+  # ============================================
+
+  test "batch_regenerate_welcome queues jobs for all applied memberships" do
+    # Give user an existing welcome email
+    UserEmail.create!(
+      user: @user, email_type: "welcome", status: "generated",
+      generated_subject: "Old", generated_body: "Old body",
+      generated_at: Time.current
+    )
+
+    assert_enqueued_jobs 1, only: WelcomeEmailGenerationJob do
+      post batch_regenerate_welcome_admin_memberships_path, as: :json
+    end
+
+    data = JSON.parse(response.body)
+    assert_equal 1, data["queued"]
+
+    # Old email destroyed, new placeholder created
+    assert_equal 1, @user.welcome_emails.count
+    assert_equal "generating", @user.welcome_emails.last.status
+  end
+
+  test "batch_regenerate_welcome preserves sent emails" do
+    sent = UserEmail.create!(
+      user: @user, email_type: "welcome", status: "sent",
+      generated_subject: "Sent", generated_body: "Sent body",
+      generated_at: Time.current, sent_at: Time.current
+    )
+
+    post batch_regenerate_welcome_admin_memberships_path, as: :json
+    assert_response :success
+
+    # Sent email preserved
+    assert UserEmail.exists?(sent.id)
+    # New generating placeholder created alongside
+    emails = @user.welcome_emails.order(:created_at)
+    assert_equal 2, emails.count
+    assert_equal "sent", emails.first.status
+    assert_equal "generating", emails.last.status
+  end
+
+  test "batch_regenerate_welcome passes previous diff as corrections" do
+    UserEmail.create!(
+      user: @user, email_type: "welcome", status: "generated",
+      generated_subject: "Old", generated_body: "Old body",
+      final_body: "Edited body", diff: "- Old body\n+ Edited body",
+      generated_at: Time.current
+    )
+
+    assert_enqueued_with(job: WelcomeEmailGenerationJob) do
+      post batch_regenerate_welcome_admin_memberships_path, as: :json
+    end
+
+    job = enqueued_jobs.last
+    assert_equal "- Old body\n+ Edited body", job[:args].last["corrections"]
+  end
+
+  # ============================================
   # Auth: non-admin cannot access
   # ============================================
 

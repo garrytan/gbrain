@@ -2,7 +2,7 @@ require "test_helper"
 
 class DigestMailJobTest < ActiveSupport::TestCase
   setup do
-    @digest_email = digest_emails(:approved_email)
+    @digest_email = user_emails(:approved_email)
   end
 
   test "uses bulk queue" do
