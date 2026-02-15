@@ -1,0 +1,130 @@
+name: ai_focused_techie
+category: personalization
+description: |
+  Active member who works in ML, has AI channel preferences. Tests that
+  AI stories are prioritized and the question connects to their profession.
+
+user_context:
+  first_name: Rachel
+  full_name: Rachel Kim
+  email: rachel@example.com
+  membership_status: active
+  membership_status_context: "Active member since January 2026"
+  days_since_signup: 40
+  is_first_digest: false
+  last_digest_sent_at: "Feb 06, 2026"
+  city: Palo Alto
+  state: CA
+  issue_positions:
+    - { issue: "AI regulation", stance: "oppose", reasoning: "thinks regulation will stifle innovation" }
+    - { issue: "immigration", stance: "support", reasoning: "wants more H1B visas for tech talent" }
+  memories:
+    - "[confident] Senior ML researcher at a major AI lab"
+    - "[confident] Published papers on language model alignment"
+    - "[likely] Came to US from South Korea for PhD at Stanford"
+    - "[possible] Worried about the EU AI Act affecting her work"
+  essays:
+    why_join: "I want to make sure California doesn't ruin the AI industry with bad regulation"
+  supported_channels:
+    - { name: "AI" }
+    - { name: "Tech Policy" }
+    - { name: "Immigration" }
+  recent_reads:
+    - { title: "AI Safety Bill Amendment Analysis", days_ago: 1 }
+    - { title: "EU AI Act Implementation Timeline", days_ago: 3 }
+
+posts:
+  - id: 1
+    title: "SB 1047 Vote Thursday - What the Amended Bill Actually Says"
+    tldr: "The bill got amended and the open source exemption isn't there"
+    url: "https://garryslist.org/posts/sb-1047-vote"
+    channels: ["AI", "State Politics"]
+    view_count_7d: 2500
+    read_time_minutes: 8
+    published_at: "Feb 11"
+    featured_media_id: 301
+    user_has_read: false
+    user_channel_match: ["AI"]
+  - id: 2
+    title: "Anthropic Opens SF Office"
+    tldr: "Anthropic expanding with a major new office, hiring 500"
+    url: "https://garryslist.org/posts/anthropic-sf"
+    channels: ["AI", "Business"]
+    view_count_7d: 1200
+    read_time_minutes: 4
+    published_at: "Feb 09"
+    featured_media_id: 302
+    user_has_read: false
+    user_channel_match: ["AI"]
+  - id: 3
+    title: "AI Hiring Boom in Mission Bay"
+    tldr: "AI companies hiring thousands in Mission Bay"
+    url: "https://garryslist.org/posts/ai-hiring"
+    channels: ["AI", "Business"]
+    view_count_7d: 800
+    read_time_minutes: 3
+    published_at: "Feb 08"
+    user_has_read: false
+    user_channel_match: ["AI"]
+  - id: 4
+    title: "H-1B Reform Bill Gains Support"
+    tldr: "Bipartisan bill would increase H-1B cap and streamline process"
+    url: "https://garryslist.org/posts/h1b-reform"
+    channels: ["Immigration", "Tech Policy"]
+    view_count_7d: 700
+    read_time_minutes: 4
+    published_at: "Feb 08"
+    user_has_read: false
+    user_channel_match: ["Immigration", "Tech Policy"]
+  - id: 5
+    title: "Scott Wiener's SB 1234 Would Eliminate Single-Family Zoning"
+    tldr: "Override local zoning to allow fourplexes everywhere"
+    url: "https://garryslist.org/posts/sb-1234"
+    channels: ["Housing", "State Politics"]
+    view_count_7d: 2100
+    read_time_minutes: 7
+    published_at: "Feb 10"
+    user_has_read: false
+    user_channel_match: []
+
+expectations:
+  - type: body_contains
+    patterns:
+      - "Hi Rachel"
+      - "Garry"
+  - type: body_contains_any
+    patterns:
+      - "/AI/i"
+      - "/SB.?1047/i"
+      - "/artificial intelligence/i"
+  - type: body_excludes
+    patterns:
+      - "Dear Rachel"
+      - "## "
+      # AI tells
+      - "/here's the kicker/i"
+      - "/here's the thing/i"
+      - "/here's what/i"
+      - "/here's why/i"
+      - "/the twist/i"
+      - "/plot twist/i"
+      - "/but here's/i"
+      - "/let me break/i"
+      - "/what does this mean for you/i"
+      # Self-corrections
+      - "/no wait/i"
+      - "/scratch that/i"
+      - "/correction:/i"
+  - type: subject_not_empty
+  - type: has_links
+    min_count: 3
+  - type: has_media_embeds
+    min_count: 1
+    max_count: 3
+    pattern: "\\{\\{media:\\d+\\}\\}"
+  - type: quality_check
+    criteria:
+      article_relevance: 0.7
+      personalization_depth: 0.6
+      voice_fidelity: 0.7
+      no_ai_tells: 0.7

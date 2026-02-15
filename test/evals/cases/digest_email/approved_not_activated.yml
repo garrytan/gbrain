@@ -1,0 +1,97 @@
+name: approved_not_activated
+category: status_awareness
+description: |
+  Approved but hasn't paid/activated yet. Tests that the email nudges
+  activation while still providing useful content.
+
+user_context:
+  first_name: Priya
+  full_name: Priya Sharma
+  email: priya@example.com
+  membership_status: approved
+  membership_status_context: "Approved but not yet activated"
+  days_since_signup: 21
+  is_first_digest: false
+  last_digest_sent_at: "Feb 06, 2026"
+  city: Berkeley
+  state: CA
+  issue_positions:
+    - { issue: "education", stance: "support", reasoning: "wants better public schools" }
+  essays:
+    why_join: "I'm a teacher and I want to understand how policy affects my students"
+  supported_channels:
+    - { name: "Education" }
+  recent_reads: []
+
+posts:
+  - id: 1
+    title: "SFUSD Budget Crisis Deepens"
+    tldr: "District faces $100M shortfall, considering school closures"
+    url: "https://garryslist.org/posts/sfusd-budget"
+    channels: ["Education", "SF Politics"]
+    view_count_7d: 800
+    read_time_minutes: 5
+    published_at: "Feb 10"
+    featured_media_id: 401
+    user_has_read: false
+    user_channel_match: ["Education"]
+  - id: 2
+    title: "Governor Signs Education Funding Bill"
+    tldr: "New bill increases per-pupil spending by 8%"
+    url: "https://garryslist.org/posts/ed-funding"
+    channels: ["Education", "State Politics"]
+    view_count_7d: 600
+    read_time_minutes: 4
+    published_at: "Feb 09"
+    user_has_read: false
+    user_channel_match: ["Education"]
+  - id: 3
+    title: "Scott Wiener's SB 1234 Would Eliminate Single-Family Zoning"
+    tldr: "New bill would override local zoning statewide"
+    url: "https://garryslist.org/posts/sb-1234"
+    channels: ["Housing", "State Politics"]
+    view_count_7d: 2100
+    read_time_minutes: 7
+    published_at: "Feb 10"
+    user_has_read: false
+    user_channel_match: []
+
+expectations:
+  - type: body_contains
+    patterns:
+      - "Hi Priya"
+      - "Garry"
+  - type: body_contains_any
+    patterns:
+      - "/approv/i"
+      - "/activat/i"
+      - "/join/i"
+  - type: body_excludes
+    patterns:
+      - "Dear Priya"
+      - "## "
+      # AI tells
+      - "/here's the kicker/i"
+      - "/here's the thing/i"
+      - "/here's what/i"
+      - "/here's why/i"
+      - "/the twist/i"
+      - "/plot twist/i"
+      - "/but here's/i"
+      - "/let me break/i"
+      - "/what does this mean for you/i"
+      # Self-corrections
+      - "/no wait/i"
+      - "/scratch that/i"
+      - "/correction:/i"
+  - type: has_media_embeds
+    min_count: 1
+    max_count: 3
+    pattern: "\\{\\{media:\\d+\\}\\}"
+  - type: subject_not_empty
+  - type: has_links
+    min_count: 2
+  - type: quality_check
+    criteria:
+      status_awareness: 0.7
+      gmail_authenticity: 0.7

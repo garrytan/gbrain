@@ -1,0 +1,28 @@
+<div id="digest_reviewer"
+     data-react-component="DigestReviewer"
+     data-digest-run="<%= {
+       id: @digest_run.id,
+       frequency: @digest_run.frequency,
+       status: @digest_run.status,
+       audience: @digest_run.audience,
+       special_instructions: @digest_run.special_instructions,
+       total_count: @digest_run.total_count,
+       generated_count: @digest_run.generated_count,
+       approved_count: @digest_run.approved_count,
+       sent_count: @digest_run.sent_count,
+       skipped_count: @digest_run.skipped_count,
+       triggered_by: @digest_run.triggered_by,
+       created_at: @digest_run.created_at.iso8601,
+       generation_started_at: @digest_run.generation_started_at&.iso8601,
+       generation_completed_at: @digest_run.generation_completed_at&.iso8601,
+       sent_at: @digest_run.sent_at&.iso8601
+     }.to_json %>"
+     data-emails-url="<%= admin_digest_emails_path(@digest_run, format: :json) %>"
+     data-status-url="<%= generation_status_admin_digest_path(@digest_run, format: :json) %>"
+     data-send-queued-url="<%= send_queued_admin_digest_path(@digest_run) %>"
+     data-regenerate-url="<%= regenerate_admin_digest_path(@digest_run) %>"
+     data-embeddable-posts="<%= @embeddable_posts.to_json %>"
+     data-embeddable-media="<%= @embeddable_media.to_json %>"
+     data-csrf-token="<%= form_authenticity_token %>"
+     style="height: calc(100vh - 60px);">
+</div>

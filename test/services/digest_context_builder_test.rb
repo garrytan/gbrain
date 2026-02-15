@@ -1,0 +1,262 @@
+require "test_helper"
+
+class DigestContextBuilderTest < ActiveSupport::TestCase
+  setup do
+    @user = users(:verified_user)
+    @post_catalog = [
+      {
+        id: 1,
+        title: "Test Post",
+        tldr: "A test post",
+        url: "https://garryslist.org/posts/test",
+        channels: ["Housing & YIMBY"],
+        view_count_7d: 100,
+        published_at: "Feb 10"
+      },
+      {
+        id: 2,
+        title: "Safety Post",
+        tldr: "About safety",
+        url: "https://garryslist.org/posts/safety",
+        channels: ["Public Safety & Policing"],
+        view_count_7d: 50,
+        published_at: "Feb 11"
+      }
+    ]
+  end
+
+  test "builds user context with basic info" do
+    result = DigestContextBuilder.build(@user, @post_catalog)
+
+    assert_not_nil result
+    ctx = result[:user_context]
+
+    assert_equal @user.first_name, ctx[:first_name]
+    assert_equal @user.name, ctx[:full_name]
+    assert_equal @user.email_address, ctx[:email]
+    assert_equal "active", ctx[:membership_status]
+    assert_includes ctx[:membership_status_context], "Active member"
+  end
+
+  test "includes political profile when present" do
+    profile = @user.ensure_political_profile
+    profile.update!(
+      political_origin_story: "Got into politics after a housing fight",
+      political_goals: "More housing for everyone",
+      issue_positions: [{ "issue" => "housing", "stance" => "support" }],
+      admired_politicians: [{ "name" => "Scott Wiener" }]
+    )
+
+    result = DigestContextBuilder.build(@user, @post_catalog)
+    ctx = result[:user_context]
+
+    assert_equal "Got into politics after a housing fight", ctx[:political_origin_story]
+    assert_equal "More housing for everyone", ctx[:political_goals]
+    assert_equal 1, ctx[:issue_positions].size
+    assert_equal 1, ctx[:admired_politicians].size
+  end
+
+  test "includes memories" do
+    @user.memories.create!(
+      memory_type: "fact",
+      category: "personal",
+      content: "Lives in the Sunset district",
+      confidence: 80
+    )
+
+    result = DigestContextBuilder.build(@user, @post_catalog)
+    ctx = result[:user_context]
+
+    assert ctx[:memories].any? { |m| m.include?("Lives in the Sunset district") }
+  end
+
+  test "includes essays from membership" do
+    @user.membership.update_columns(
+      why_join: "I care about housing",
+      civic_issues: "Housing affordability"
+    )
+
+    result = DigestContextBuilder.build(@user, @post_catalog)
+    ctx = result[:user_context]
+
+    assert_equal "I care about housing", ctx[:essays][:why_join]
+    assert_equal "Housing affordability", ctx[:essays][:civic_issues]
+  end
+
+  test "includes channel preferences" do
+    UserChannelPreference.upsert_preference(
+      user: @user,
+      channel: channels(:housing),
+      stance: "support",
+      confidence: 80
+    )
+
+    result = DigestContextBuilder.build(@user, @post_catalog)
+    ctx = result[:user_context]
+
+    assert_equal 1, ctx[:supported_channels].size
+    assert_equal "Housing & YIMBY", ctx[:supported_channels].first[:name]
+  end
+
+  test "includes recent reads" do
+    post = posts(:published_post)
+    @user.article_views.create!(
+      post: post,
+      visited_at: 2.days.ago,
+      duration_seconds: 60
+    )
+
+    result = DigestContextBuilder.build(@user, @post_catalog)
+    ctx = result[:user_context]
+
+    assert_equal 1, ctx[:recent_reads].size
+    assert_equal post.title, ctx[:recent_reads].first[:title]
+  end
+
+  test "includes recent digest replies" do
+    email = digest_emails(:approved_email)
+    DigestReply.create!(
+      digest_email: email,
+      user: @user,
+      raw_body: "Thanks for the update!",
+      extracted_body: "Thanks for the update!",
+      processing_status: "processed"
+    )
+
+    result = DigestContextBuilder.build(@user, @post_catalog)
+    ctx = result[:user_context]
+
+    assert ctx[:recent_replies].size >= 1
+    assert ctx[:recent_replies].any? { |r| r[:body] == "Thanks for the update!" }
+  end
+
+  test "enriches posts with user reading data" do
+    # Create an article view for post ID 1
+    post = posts(:published_post)
+    @user.article_views.create!(
+      post: post,
+      visited_at: 1.day.ago,
+      duration_seconds: 45
+    )
+
+    catalog = [
+      { id: post.id, title: "Test", channels: ["Housing & YIMBY"] },
+      { id: 999, title: "Other", channels: ["Public Safety & Policing"] }
+    ]
+
+    result = DigestContextBuilder.build(@user, catalog)
+    posts = result[:posts]
+
+    read_post = posts.find { |p| p[:id] == post.id }
+    unread_post = posts.find { |p| p[:id] == 999 }
+
+    assert_equal true, read_post[:user_has_read]
+    assert_equal false, unread_post[:user_has_read]
+  end
+
+  test "enriches posts with channel match data" do
+    UserChannelPreference.upsert_preference(
+      user: @user,
+      channel: channels(:housing),
+      stance: "support",
+      confidence: 80
+    )
+
+    result = DigestContextBuilder.build(@user, @post_catalog)
+    posts = result[:posts]
+
+    housing_post = posts.find { |p| p[:title] == "Test Post" }
+    safety_post = posts.find { |p| p[:title] == "Safety Post" }
+
+    assert_includes housing_post[:user_channel_match], "Housing & YIMBY"
+    assert_empty safety_post[:user_channel_match]
+  end
+
+  test "returns nil for rejected users" do
+    @user.membership.update_columns(status: "rejected")
+
+    result = DigestContextBuilder.build(@user, @post_catalog)
+    assert_nil result
+  end
+
+  test "returns nil for bounced email" do
+    EmailEvent.create!(
+      email_address: @user.email_address,
+      event_type: "bounced",
+      resend_email_id: "test_#{SecureRandom.hex(4)}"
+    )
+
+    result = DigestContextBuilder.build(@user, @post_catalog)
+    assert_nil result
+  end
+
+  test "returns nil for user without email" do
+    @user.update_columns(email_address: "")
+
+    result = DigestContextBuilder.build(@user, @post_catalog)
+    assert_nil result
+  end
+
+  test "handles user with no membership" do
+    user = users(:one)
+    assert_nil user.membership
+
+    result = DigestContextBuilder.build(user, @post_catalog)
+
+    assert_not_nil result
+    ctx = result[:user_context]
+    assert_equal "no_membership", ctx[:membership_status]
+    assert_equal "No membership record", ctx[:membership_status_context]
+  end
+
+  test "membership status context for various statuses" do
+    builder = DigestContextBuilder.new(@user, [])
+
+    # Active
+    ctx = builder.send(:build_user_context)
+    assert_includes ctx[:membership_status_context], "Active member"
+
+    # Applied
+    @user.membership.update_columns(status: "applied")
+    ctx = DigestContextBuilder.new(@user.reload, []).send(:build_user_context)
+    assert_includes ctx[:membership_status_context], "pending review"
+
+    # Approved
+    @user.membership.update_columns(status: "approved")
+    ctx = DigestContextBuilder.new(@user.reload, []).send(:build_user_context)
+    assert_includes ctx[:membership_status_context], "not yet activated"
+  end
+
+  test "is_first_digest flag" do
+    # No digest sent yet
+    result = DigestContextBuilder.build(@user, @post_catalog)
+    assert_equal true, result[:user_context][:is_first_digest]
+
+    # After sending a digest
+    @user.update_columns(last_digest_sent_at: 1.week.ago)
+    result = DigestContextBuilder.build(@user.reload, @post_catalog)
+    assert_equal false, result[:user_context][:is_first_digest]
+  end
+
+  test "does not modify original post catalog" do
+    original_first = @post_catalog.first.dup
+    DigestContextBuilder.build(@user, @post_catalog)
+
+    assert_nil @post_catalog.first[:user_has_read]
+    assert_equal original_first, @post_catalog.first
+  end
+
+  test "handles empty post catalog" do
+    result = DigestContextBuilder.build(@user, [])
+
+    assert_not_nil result
+    assert_empty result[:posts]
+  end
+
+  test "handles nil post catalog" do
+    result = DigestContextBuilder.build(@user, nil)
+
+    assert_not_nil result
+    assert_nil result[:posts]
+  end
+end

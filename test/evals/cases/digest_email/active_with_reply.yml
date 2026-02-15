@@ -1,0 +1,117 @@
+name: active_with_reply
+category: personalization
+description: |
+  Active member who replied to last digest about AI safety. Tests that
+  the email references the previous reply and continues the conversation.
+
+user_context:
+  first_name: James
+  full_name: James Torres
+  email: james@example.com
+  membership_status: active
+  membership_status_context: "Active member since November 2025"
+  days_since_signup: 100
+  is_first_digest: false
+  last_digest_sent_at: "Feb 06, 2026"
+  city: San Francisco
+  state: CA
+  issue_positions:
+    - { issue: "AI regulation", stance: "support", reasoning: "wants reasonable guardrails" }
+    - { issue: "housing", stance: "support", reasoning: "pro-density" }
+  memories:
+    - "[confident] Works in AI policy at a think tank"
+    - "[likely] Previously worked at Google on responsible AI"
+  essays:
+    why_join: "I want to be part of the conversation about how we regulate AI in California"
+  supported_channels:
+    - { name: "AI" }
+    - { name: "Housing" }
+  recent_reads:
+    - { title: "AI Safety Debate Heats Up", days_ago: 1 }
+  recent_replies:
+    - { body: "I think the key issue with the AI bill is that open source needs to be the foundation. Without it we're just handing power to big companies.", date: "Feb 06" }
+
+posts:
+  - id: 1
+    title: "SB 1047 Vote Thursday - What the Amended Bill Actually Says"
+    tldr: "The bill got amended and the open source exemption isn't in there"
+    url: "https://garryslist.org/posts/sb-1047-vote"
+    channels: ["AI", "State Politics"]
+    view_count_7d: 2500
+    read_time_minutes: 8
+    published_at: "Feb 11"
+    featured_media_id: 301
+    user_has_read: false
+    user_channel_match: ["AI"]
+  - id: 2
+    title: "Anthropic Opens SF Office"
+    tldr: "Anthropic expanding with a major new SF office"
+    url: "https://garryslist.org/posts/anthropic-sf"
+    channels: ["AI", "Business"]
+    view_count_7d: 1200
+    read_time_minutes: 4
+    published_at: "Feb 09"
+    user_has_read: false
+    user_channel_match: ["AI"]
+  - id: 3
+    title: "AI Hiring Boom in Mission Bay"
+    tldr: "AI companies hiring thousands in the Mission Bay neighborhood"
+    url: "https://garryslist.org/posts/ai-hiring"
+    channels: ["AI", "Business"]
+    view_count_7d: 800
+    read_time_minutes: 3
+    published_at: "Feb 08"
+    user_has_read: false
+    user_channel_match: ["AI"]
+  - id: 4
+    title: "New Census Data Shows SF Lost 30,000 Residents"
+    tldr: "Numbers worse than expected"
+    url: "https://garryslist.org/posts/census-data"
+    channels: ["Housing", "Demographics"]
+    view_count_7d: 1800
+    read_time_minutes: 5
+    published_at: "Feb 10"
+    user_has_read: false
+    user_channel_match: ["Housing"]
+
+expectations:
+  - type: body_contains
+    patterns:
+      - "Hi James"
+      - "Garry"
+  - type: body_contains_any
+    patterns:
+      - "/replied/i"
+      - "/you said/i"
+      - "/you mentioned/i"
+      - "/last week/i"
+      - "/open source/i"
+  - type: body_excludes
+    patterns:
+      - "Dear James"
+      - "## "
+      # AI tells
+      - "/here's the kicker/i"
+      - "/here's the thing/i"
+      - "/here's what/i"
+      - "/here's why/i"
+      - "/the twist/i"
+      - "/plot twist/i"
+      - "/but here's/i"
+      - "/let me break/i"
+      - "/what does this mean for you/i"
+      # Self-corrections
+      - "/no wait/i"
+      - "/scratch that/i"
+      - "/correction:/i"
+  - type: has_media_embeds
+    min_count: 1
+    max_count: 3
+    pattern: "\\{\\{media:\\d+\\}\\}"
+  - type: subject_not_empty
+  - type: has_links
+    min_count: 2
+  - type: quality_check
+    criteria:
+      personalization_depth: 0.7
+      gmail_authenticity: 0.7

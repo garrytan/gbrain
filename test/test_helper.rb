@@ -45,6 +45,17 @@ module ActiveSupport
       count
     end
 
+    # Shared stub helper for digest writer tests
+    def stub_digest_writer_response(subject:, body:)
+      AnthropicAdapter.any_instance.stubs(:chat).returns({
+        tool_use: [{
+          name: "write_digest_email",
+          input: { subject: subject, body: body }
+        }],
+        usage: { input_tokens: 3500, output_tokens: 500 }
+      })
+    end
+
     # ─────────────────────────────────────────────────────────
     # Global stubs for external services
     # Tests should NEVER call real APIs unless explicitly testing integrations.

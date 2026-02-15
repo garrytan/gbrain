@@ -381,6 +381,13 @@ class ContentMedia < ApplicationRecord
     cdn_variant_url(web_variant_transforms, delegate_method: :web_url)
   end
 
+  # Get email-optimized variant URL (350px max, format-preserving compression)
+  # Returns CDN URL when CloudFront is configured
+  # For videos, delegates to thumbnail's email_url
+  def email_url
+    cdn_variant_url(email_variant_transforms, delegate_method: :email_url)
+  end
+
   # Pre-process and store a variant in S3
   # Returns the variant object
   def process_variant!(size)
@@ -503,6 +510,13 @@ class ContentMedia < ApplicationRecord
   def web_variant_transforms
     quality = (attached_file.content_type == "image/png") ? 95 : 80
     { resize_to_limit: [1200, 1200], quality: quality }
+  end
+
+  # Format-preserving email variant: 350px max dimension.
+  # PNG: quality 95 (zlib level 9), JPEG: quality 80
+  def email_variant_transforms
+    quality = (attached_file.content_type == "image/png") ? 95 : 80
+    { resize_to_limit: [350, 350], quality: quality }
   end
 
   # Generate a UUID for source_id if not provided (for non-Twitter media)

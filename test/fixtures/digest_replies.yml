@@ -1,0 +1,28 @@
+pending_reply:
+  digest_email: sent_email
+  user: admin_user
+  raw_body: "Thanks Garry, I totally agree about the housing bill. I've been following Wiener's work for years."
+  extracted_body: "Thanks Garry, I totally agree about the housing bill. I've been following Wiener's work for years."
+  from_email: admin@example.com
+  subject: "Re: This week on Garry's List"
+  message_id: "<abc123@mail.example.com>"
+  in_reply_to: "<digest-sent_email@reply.garryslist.org>"
+  processing_status: pending
+  received_at: <%= 5.days.ago.to_fs(:db) %>
+
+processed_reply:
+  digest_email: approved_email
+  user: verified_user
+  raw_body: "Hey Garry, yes the safety situation in the Sunset has gotten worse. I've lived here 15 years and it's never been this bad.\n\n> Hi Verified - here's the latest"
+  extracted_body: "Hey Garry, yes the safety situation in the Sunset has gotten worse. I've lived here 15 years and it's never been this bad."
+  from_email: verified@example.com
+  subject: "Re: Three attacks in the Sunset"
+  message_id: "<def456@mail.example.com>"
+  in_reply_to: "<digest-approved_email@reply.garryslist.org>"
+  processing_status: processed
+  extracted_memories:
+    - category: personal
+      content: "Has lived in the Sunset for 15 years"
+    - category: issue
+      content: "Feels safety situation in Sunset has gotten worse recently"
+  received_at: <%= 3.days.ago.to_fs(:db) %>

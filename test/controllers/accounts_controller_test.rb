@@ -69,10 +69,10 @@ class AccountsControllerTest < ActionDispatch::IntegrationTest
 
   test "update changes email frequency" do
     sign_in_as @user
-    patch account_path, params: { user: { email_frequency: "daily" } }
+    patch account_path, params: { user: { email_frequency: "off" } }
     assert_redirected_to account_path
     @user.reload
-    assert_equal "daily", @user.email_frequency
+    assert_equal "off", @user.email_frequency
   end
 
   test "update changes public profile setting" do

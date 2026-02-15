@@ -316,6 +316,62 @@ namespace :channels do
     end
   end
 
+  desc "Backfill channel preferences from membership applications for active members"
+  task backfill_users: :environment do
+    include GracefulShutdown
+    self.kill_file_name = "channel_backfill"
+
+    log_file = Rails.root.join("log", "channel_backfill.log")
+    file = File.open(log_file, "w")
+    file.sync = true
+
+    tee = ->(msg) do
+      puts msg
+      file.puts msg
+    end
+
+    tee.call("[#{Time.current}] Channel backfill starting")
+    tee.call("[#{Time.current}] Logging to #{log_file}")
+
+    begin
+      users = User.joins(:membership)
+                   .where(memberships: { status: %w[active approved applied] })
+                   .left_joins(:channel_preferences)
+                   .where(user_channel_preferences: { id: nil })
+                   .distinct
+
+      total = users.count
+      tee.call("[#{Time.current}] Found #{total} users without channel preferences")
+
+      users.find_each.with_index(1) do |user, idx|
+        if should_stop?
+          tee.call("[#{Time.current}] Graceful shutdown requested")
+          break
+        end
+
+        pct = (idx.to_f / total * 100).round(1)
+        tee.call("[#{Time.current}] [#{idx}/#{total}] (#{pct}%) Processing #{user.name || user.email_address}")
+
+        begin
+          assigner = ApplicantChannelAssigner.new(user)
+          assignments = assigner.assign!
+          tee.call("[#{Time.current}]   → #{assignments.size} channels assigned")
+        rescue => e
+          tee.call("[#{Time.current}]   ✗ Error: #{e.class} #{e.message}")
+          e.backtrace.first(3).each { |line| tee.call("[#{Time.current}]     #{line}") }
+        end
+      end
+
+      cleanup_kill_file
+      tee.call("[#{Time.current}] Channel backfill complete")
+    rescue => e
+      tee.call("[#{Time.current}] FATAL: #{e.class} #{e.message}")
+      e.backtrace.first(5).each { |line| tee.call("[#{Time.current}]   #{line}") }
+    ensure
+      file.close
+    end
+  end
+
   desc "Queue summary generation for all channels (async, missing_only=true to skip existing)"
   task queue_summaries: :environment do
     missing_only = ENV["missing_only"] == "true"

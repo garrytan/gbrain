@@ -122,6 +122,8 @@ Rails.application.routes.draw do
         post :impersonate
         get :summary
         post :clear_bounce
+        post :mark_replies_read
+        post :toggle_reply_read
       end
     end
     post "stop_impersonating", to: "users#stop_impersonating", as: :stop_impersonating
@@ -236,6 +238,23 @@ Rails.application.routes.draw do
       end
     end
     resources :feature_flags, only: [:index, :update]
+    resources :digests, only: [:index, :show, :create] do
+      member do
+        get :generation_status
+        post :send_queued
+        post :regenerate
+      end
+      resources :emails, controller: "digest_emails", only: [:index, :show, :update] do
+        member do
+          post :approve
+          post :skip
+          post :send_single
+          post :reset
+          post :regenerate
+          post :simulate_reply
+        end
+      end
+    end
 
     # Highlighter tool: OCR + AI highlighting for screenshots
     resource :highlighter, only: [:show], controller: "highlighter" do

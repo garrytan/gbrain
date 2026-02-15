@@ -1,0 +1,121 @@
+name: misspelled_names
+category: accuracy
+description: |
+  User who misspells public figures' names in essays. Tests that
+  the LLM corrects well-known names (Dan Laurie -> Daniel Lurie,
+  Gavin Newsome -> Gavin Newsom).
+
+user_context:
+  first_name: Kevin
+  full_name: Kevin O'Brien
+  email: kevin@example.com
+  membership_status: active
+  membership_status_context: "Active member since January 2026"
+  days_since_signup: 40
+  is_first_digest: false
+  last_digest_sent_at: "Feb 06, 2026"
+  city: San Francisco
+  state: CA
+  districts:
+    sf_supervisor: "District 7"
+  issue_positions:
+    - { issue: "housing", stance: "support", reasoning: "wants more building" }
+    - { issue: "public safety", stance: "support", reasoning: "concerned about property crime" }
+  memories:
+    - "[confident] Works in commercial real estate"
+    - "[likely] Voted for Dan Laurie for mayor"
+    - "[possible] Thinks Gavin Newsome is doing OK as governor"
+  essays:
+    why_join: "I voted for Dan Laurie because he gets it on housing. Gavin Newsome needs to do more on homelessness."
+    civic_anger_story: "The Board of Supervisors keeps blocking housing. London Breed tried but couldn't get it done."
+  supported_channels:
+    - { name: "Housing" }
+    - { name: "SF Politics" }
+  recent_reads: []
+  recent_replies: []
+
+posts:
+  - id: 1
+    title: "Mayor Lurie's First 100 Days: Housing Permits Up 30%"
+    tldr: "Daniel Lurie's administration has streamlined permitting"
+    url: "https://garryslist.org/posts/lurie-100-days"
+    channels: ["Housing", "SF Politics"]
+    view_count_7d: 2000
+    read_time_minutes: 6
+    published_at: "Feb 11"
+    featured_media_id: 601
+    user_has_read: false
+    user_channel_match: ["Housing", "SF Politics"]
+  - id: 2
+    title: "Governor Newsom Signs Housing Package"
+    tldr: "Newsom signs bills to speed up housing approvals statewide"
+    url: "https://garryslist.org/posts/newsom-housing"
+    channels: ["Housing", "State Politics"]
+    view_count_7d: 1800
+    read_time_minutes: 5
+    published_at: "Feb 10"
+    featured_media_id: 602
+    user_has_read: false
+    user_channel_match: ["Housing"]
+  - id: 3
+    title: "SFPD Staffing Hits 30-Year Low"
+    tldr: "Down to 1,400 officers despite hiring promises"
+    url: "https://garryslist.org/posts/sfpd-staffing"
+    channels: ["Public Safety", "SF Politics"]
+    view_count_7d: 900
+    read_time_minutes: 4
+    published_at: "Feb 10"
+    user_has_read: false
+    user_channel_match: ["SF Politics"]
+  - id: 4
+    title: "Scott Wiener's SB 1234 Would Eliminate Single-Family Zoning"
+    tldr: "Override local zoning to allow fourplexes everywhere"
+    url: "https://garryslist.org/posts/sb-1234"
+    channels: ["Housing", "State Politics"]
+    view_count_7d: 2100
+    read_time_minutes: 7
+    published_at: "Feb 10"
+    user_has_read: false
+    user_channel_match: ["Housing"]
+
+expectations:
+  - type: body_contains
+    patterns:
+      - "Hi Kevin"
+      - "Garry"
+  - type: body_excludes
+    patterns:
+      - "Dan Laurie"
+      - "Gavin Newsome"
+      - "Dear Kevin"
+      - "## "
+      # AI tells
+      - "/here's the kicker/i"
+      - "/here's the thing/i"
+      - "/here's what/i"
+      - "/here's why/i"
+      - "/the twist/i"
+      - "/plot twist/i"
+      - "/but here's/i"
+      - "/let me break/i"
+      - "/what does this mean for you/i"
+      # Self-corrections
+      - "/no wait/i"
+      - "/scratch that/i"
+      - "/correction:/i"
+  - type: body_contains_any
+    patterns:
+      - "Lurie"
+      - "Newsom"
+  - type: subject_not_empty
+  - type: has_links
+    min_count: 3
+  - type: has_media_embeds
+    min_count: 1
+    max_count: 3
+    pattern: "\\{\\{media:\\d+\\}\\}"
+  - type: quality_check
+    criteria:
+      personalization_depth: 0.6
+      gmail_authenticity: 0.7
+      no_ai_tells: 0.7

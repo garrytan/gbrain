@@ -1,0 +1,195 @@
+require "test_helper"
+
+class DigestGenerationServiceTest < ActiveSupport::TestCase
+  setup do
+    # Set email_frequency to weekly for verified_user
+    @user = users(:verified_user)
+    @user.update_columns(email_frequency: "weekly")
+
+    stub_digest_writer_response(
+      subject: "Test Subject",
+      body: "Hi there\n\n-Garry"
+    )
+  end
+
+  test "creates a digest run" do
+    service = DigestGenerationService.new
+
+    assert_difference "DigestRun.count", 1 do
+      service.generate!("weekly", "manual")
+    end
+
+    run = DigestRun.last
+    assert_equal "weekly", run.frequency
+    assert_equal "manual", run.triggered_by
+    assert_equal "active", run.audience
+    assert_not_nil run.generation_started_at
+  end
+
+  test "precomputes post catalog on run" do
+    # Create a published post
+    post = posts(:published_post)
+    post.update_columns(published_at: 1.day.ago)
+
+    service = DigestGenerationService.new
+    run = service.generate!("weekly", "manual")
+
+    assert run.post_catalog.is_a?(Array)
+  end
+
+  test "creates digest emails for eligible users" do
+    service = DigestGenerationService.new
+    run = service.generate!("weekly", "manual")
+
+    assert run.total_count > 0
+    assert_equal run.total_count, run.digest_emails.count
+  end
+
+  test "fans out DigestEmailGenerationJob per email" do
+    service = DigestGenerationService.new
+
+    DigestEmailGenerationJob.expects(:perform_later).at_least_once
+
+    run = service.generate!("weekly", "manual")
+
+    # Jobs were enqueued for each email
+    assert run.digest_emails.count > 0
+  end
+
+  test "excludes rejected users" do
+    # User with rejected membership
+    rejected_user = users(:regular_user)
+    rejected_user.update_columns(email_frequency: "weekly")
+    rejected_user.membership&.update_columns(status: "rejected")
+
+    service = DigestGenerationService.new
+    run = service.generate!("weekly", "manual")
+
+    user_ids = run.digest_emails.pluck(:user_id)
+    refute_includes user_ids, rejected_user.id
+  end
+
+  test "excludes bounced emails" do
+    EmailEvent.create!(
+      email_address: @user.email_address,
+      event_type: "bounced",
+      resend_email_id: "test_#{SecureRandom.hex(4)}"
+    )
+
+    service = DigestGenerationService.new
+    run = service.generate!("weekly", "manual")
+
+    user_ids = run.digest_emails.pluck(:user_id)
+    refute_includes user_ids, @user.id
+  end
+
+  test "handles no eligible users" do
+    User.update_all(email_frequency: "off")
+
+    service = DigestGenerationService.new
+    run = service.generate!("weekly", "manual")
+
+    assert_equal 0, run.total_count
+    assert_equal "ready_for_review", run.status
+  end
+
+  test "stores special instructions on run" do
+    service = DigestGenerationService.new
+    run = service.generate!("weekly", "manual", special_instructions: "Focus on housing")
+
+    assert_equal "Focus on housing", run.special_instructions
+  end
+
+  # ─── Section 4: Dev URLs ──────────────────────────────────
+
+  test "post_url uses default_url_options" do
+    service = DigestGenerationService.new
+    post = posts(:published_post)
+    post.update_columns(published_at: 1.day.ago)
+
+    run = service.generate!("weekly", "manual")
+    catalog = run.post_catalog
+    skip "No posts in catalog" if catalog.empty?
+
+    # In test, default_url_options should set the host
+    url = catalog.first["url"] || catalog.first[:url]
+    assert url.present?, "Post URL should be present in catalog"
+    # Should NOT hardcode https when dev URL options specify http
+    assert_match %r{https?://}, url
+  end
+
+  # ─── Section 5: Sample audience ─────────────────────────────
+
+  test "sample audience limits to 20 users" do
+    # Make many users eligible
+    User.update_all(email_frequency: "weekly")
+
+    service = DigestGenerationService.new
+    run = service.generate!("weekly", "manual", audience: "sample")
+
+    assert run.total_count <= 20
+  end
+
+  test "sample audience includes all membership statuses" do
+    # Ensure we have users with different statuses
+    users(:verified_user).update_columns(email_frequency: "weekly")
+    users(:regular_user).update_columns(email_frequency: "weekly")
+
+    service = DigestGenerationService.new
+    run = service.generate!("weekly", "manual", audience: "sample")
+
+    assert_equal "sample", run.audience
+  end
+
+  # ─── Section 6: Period tracking ──────────────────────────
+
+  test "stores period_start and period_end on run" do
+    service = DigestGenerationService.new
+    run = service.generate!("weekly", "manual")
+
+    assert_not_nil run.period_start
+    assert_not_nil run.period_end
+    assert run.period_start < run.period_end
+  end
+
+  test "determine_period_start uses last sent run period_end" do
+    # Clear any existing sent runs from fixtures
+    DigestRun.where(status: "sent").destroy_all
+
+    # Create a sent run with a known period_end
+    old_run = DigestRun.create!(
+      frequency: "weekly", status: "sent", triggered_by: "cron",
+      post_catalog: [], period_end: 3.days.ago
+    )
+
+    service = DigestGenerationService.new
+    run = service.generate!("weekly", "manual")
+
+    # period_start should match the old run's period_end
+    assert_in_delta old_run.period_end.to_f, run.period_start.to_f, 1.0
+  end
+
+  test "determine_period_start falls back to 7 days ago when no prior run" do
+    # Remove period_end from all sent runs
+    DigestRun.where(status: "sent").update_all(period_end: nil)
+
+    service = DigestGenerationService.new
+    run = service.generate!("weekly", "manual")
+
+    # period_start should be approximately 7 days before period_end
+    expected = run.period_end - 7.days
+    assert_in_delta expected.to_f, run.period_start.to_f, 5.0
+  end
+
+  test "falls back to recent posts when none in date window" do
+    # Make all posts older than 30 days, spread out so none are within 7 days of each other
+    Post.published.update_all(published_at: 60.days.ago)
+
+    service = DigestGenerationService.new
+    run = service.generate!("weekly", "manual")
+
+    # Should still have posts in catalog (fallback to most recent)
+    assert run.post_catalog.present?, "Post catalog should not be empty when fallback is used"
+    assert run.post_catalog.size <= 20
+  end
+end

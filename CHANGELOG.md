@@ -28,6 +28,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Anthropic adapter streaming** - Rewritten to use `@client.messages.stream` API with proper multi-tool accumulation
 - **CLAUDE.md rake task template** - Added copy-pasteable rake task template with logger lambda, progress loop, and error handling patterns
 
+## [0.21.2.0] - 2026-02-14
+
+### Added
+- **Email conversations tab on admin user page** — New "Emails" tab shows sent digest emails with reply threads, read/unread indicators (blue dot + highlight), mark read/unread toggle per reply, bulk "Mark all read" button, unread count badge on tab
+- **"sending" status for digest emails** — Intermediate status between approved and sent so UI correctly reflects queued-but-not-yet-delivered state on page reload
+- **Simulate Reply in digest reviewer** — Dev-only feature: textarea + button on sent emails to create test `DigestReply` records and trigger memory extraction pipeline
+- **Digest prompt restructured** — Removed shared concerns, self-contained prompt with new section ordering and 2 few-shot example emails for voice matching (~50% token reduction)
+- **Digest pipeline overhaul** — Weekly digest lifecycle with personal touch rotation tracking, subscriber pitch by membership status, `DigestSendJob` for batch sending, subscriber migration from EmailSubscriber to User preferences
+- **[View User] link in digest reviewer** — Admin digest preview shows clickable link to user's admin page next to the To: email
+- **Underline notation for section headers** — `__text__` → `<u>text</u>` in prompt, Ruby helper, and React preview
+- **5 new eval cases** — format_compliance_check, draft_unfinished_application, personal_rotation, legacy_subscriber, updated new_signup_no_profile
+
+### Fixed
+- **Approve & Send status mismatch** — `send_single` was saving status as "approved" but React showed "sent" optimistically. On reload, status reverted to "approved". Now uses "sending" status consistently across backend and frontend
+
+### Changed
+- **Draft membership pitch emphasizes personalization** — "If you finish your application, I can write better emails for you" instead of generic pitch
+
 ## [0.21.1.1] - 2026-02-14
 
 ### Added

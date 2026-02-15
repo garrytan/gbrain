@@ -36,7 +36,69 @@ class ReadingChannelSyncService
     results
   end
 
+  # Sync digest email click events → channel preferences
+  # Clicked links in digest emails signal strong interest (2x confidence boost)
+  def sync_digest_clicks
+    results = { created: 0, updated: 0, skipped: 0 }
+    log "[ReadingChannelSyncService].sync_digest_clicks - starting"
+
+    EmailEvent.where(event_type: "clicked")
+      .where("created_at > ?", LOOKBACK_DAYS.days.ago)
+      .where.not(clicked_url: nil)
+      .find_each do |event|
+        user = event.user || User.find_by(email_address: event.email_address)
+        next unless user
+
+        # Extract post slug from clicked URL
+        post = extract_post_from_url(event.clicked_url)
+        next unless post
+
+        post.channels.each do |channel|
+          next if channel.channel_type == "system"
+
+          existing = UserChannelPreference.find_by(user: user, channel_id: channel.id)
+
+          # Never overwrite explicit preferences
+          if existing && !existing.source.in?(%w[reading_behavior digest_click])
+            results[:skipped] += 1
+            next
+          end
+
+          # 2x confidence boost for click-through (80 base vs 40 for reads)
+          confidence = 80
+
+          if existing
+            existing.update!(confidence: [existing.confidence, confidence].max, reasoning: "Clicked digest link to '#{post.title}'")
+            results[:updated] += 1
+          else
+            UserChannelPreference.create!(
+              user: user,
+              channel_id: channel.id,
+              stance: "interested",
+              confidence: confidence,
+              source: "digest_click",
+              reasoning: "Clicked digest link to '#{post.title}'"
+            )
+            results[:created] += 1
+          end
+        end
+      end
+
+    log "[ReadingChannelSyncService].sync_digest_clicks - complete: #{results}"
+    results
+  end
+
   private
+
+  def extract_post_from_url(url)
+    return nil if url.blank?
+    uri = URI.parse(url)
+    return nil unless uri.host&.include?("garryslist")
+    slug = uri.path.split("/").last
+    Post.find_by_slug_or_permaslug(slug) if slug.present?
+  rescue URI::InvalidURIError
+    nil
+  end
 
   def sync_user(user, results)
     channel_stats = user.article_views
