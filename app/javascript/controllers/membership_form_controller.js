@@ -188,19 +188,11 @@ export default class extends Controller {
     }
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)) } catch {}
     this.saveDraftToServer()
-    // Once TOS is checked, hide all TOS UI permanently for this session
+    // Track TOS acceptance (UI hides on next step transition, not immediately)
     if (!this.tosAccepted) {
       const tosChecked = [...this.element.querySelectorAll("[name='accept_tos']")].some(cb => cb.checked)
-      if (tosChecked) {
-        this.tosAccepted = true
-        this.hideTosCheckboxes()
-      }
+      if (tosChecked) this.tosAccepted = true
     }
-  }
-
-  hideTosCheckboxes() {
-    if (this.hasNavTosTarget) this.navTosTarget.classList.add("hidden")
-    if (this.hasTosCheckboxTarget) this.tosCheckboxTarget.closest("div.mt-4")?.classList.add("hidden")
   }
 
   restoreFromStorage() {
@@ -750,9 +742,9 @@ export default class extends Controller {
     const visibleTextareas = this.stepTargets[index].querySelectorAll("textarea")
     if (visibleTextareas.length) autosize.update(visibleTextareas)
     if (index === this.totalValue - 1) this.populateReview()
-    // Show nav TOS checkbox on steps 1+ (step 0 has its own), but not if already accepted
-    if (this.hasNavTosTarget && !this.tosAccepted) {
-      this.navTosTarget.classList.toggle("hidden", index === 0)
+    // Show nav TOS checkbox on steps 1+ (step 0 has its own), hide once accepted
+    if (this.hasNavTosTarget) {
+      this.navTosTarget.classList.toggle("hidden", index === 0 || this.tosAccepted)
     }
     this.updateProgress()
     this.updateButtons()

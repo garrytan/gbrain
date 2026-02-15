@@ -1517,7 +1517,7 @@ describe("MembershipFormController", () => {
       expect(navTos.classList.contains("hidden")).toBe(true)
     })
 
-    it("hides nav TOS permanently after checking it on step 1", async () => {
+    it("nav TOS stays visible after checking, hides on next step transition", async () => {
       const el = await startApp(buildFormHTML({ showTos: true }))
       const controller = getController(el)
       const navTos = el.querySelector("[data-membership-form-target='navTos']")
@@ -1527,14 +1527,12 @@ describe("MembershipFormController", () => {
       controller.showStep(1)
       expect(navTos.classList.contains("hidden")).toBe(false)
 
-      // Check the nav TOS checkbox and trigger save
+      // Check the nav TOS checkbox and trigger save — should NOT hide yet
       navCheckbox.checked = true
       controller.saveToStorage()
+      expect(navTos.classList.contains("hidden")).toBe(false)
 
-      // Nav TOS should now be hidden
-      expect(navTos.classList.contains("hidden")).toBe(true)
-
-      // Move to step 2: nav TOS stays hidden (already accepted)
+      // Move to step 2: NOW nav TOS hides (accepted + step transition)
       controller.showStep(2)
       expect(navTos.classList.contains("hidden")).toBe(true)
 
