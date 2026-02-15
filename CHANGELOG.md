@@ -4,14 +4,22 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [0.22.0.3] - 2026-02-14
+## [0.22.1.0] - 2026-02-14
 
 ### Fixed
+- **DB-backed impersonation** — Replaced ephemeral cookie session with `Session#impersonating_user_id` column. Impersonation now survives browser close, form submissions, and server restarts. Removed `viewing_as_admin?` — `current_user` IS the impersonated user, admin UI naturally hidden
+- **TOS checkbox propagation** — Nav-level TOS checkbox on membership form steps 1+ hides on next step transition once accepted and propagates to backend
+- **Session cookie collision after db:backup:restore** — Restored production sessions could match browser cookies, logging users in as the wrong person. Sessions now cleared after restore in development
 - **BulkJob dedup not working** — `rag:sync` and `x:reingest` dedup checks only looked at `ready_execution` and `claimed_execution`, but BulkJob's `limits_concurrency` routes jobs to `blocked_execution`. Added `blocked_execution` to the join. Also tightened LIKE pattern from `%ID%` to `%,ID]%` to prevent false positives (ID 7777 matching job for 77777)
 - **7,167 worthy tweets missing from RAG** — `ContentSourceJudge.sources_needing_chunks` filtered on `crawl_status: :crawl_complete`, but tweets get content from X API and never crawl (stay `crawl_pending`). Fixed to filter on `raw_content` presence instead
 - **3,611 media items with extracted text never indexed** — `ContentMediaIndexer` was only called from deleted `rag:nuke`, never from `rag:sync`. Added `ChunkMediaJob` and Step 4 to `rag:sync`
 - **`search_garry_takes` polluted embedding** — appended "garrytan" to query string, distorting vector search. Now uses clean query with post-filter on author
 - **`search_garry_takes` broken fallback** — chained `.joins().where().search()` but `.search()` is a class method that starts fresh query, discarding the chain. Removed fallback entirely
+
+### Security
+- Impersonation only honored if session owner is admin; stale keys cleaned when confirmed non-admin
+- New login always creates fresh session without impersonation state
+- Non-admin with crafted session cannot impersonate (guard in `current_user`)
 
 ### Added
 - **Content-hash change detection** — `ContentIngestionService` now computes SHA256 of `raw_content` and skips re-embedding when content is unchanged

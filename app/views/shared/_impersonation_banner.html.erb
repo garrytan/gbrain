@@ -1,0 +1,9 @@
+<% if impersonating? %>
+  <div class="bg-amber-500 text-white px-4 py-2 text-center text-sm font-medium sticky top-0 z-[100]">
+    Impersonating <%= current_user.name || "User" %> (<%= current_user.email_address %>) (User Id: <%= current_user.id %>)
+    —
+    <%= link_to "Stop Impersonating", admin_stop_impersonating_path,
+        class: "underline hover:no-underline font-semibold",
+        data: { turbo_method: :post } %>
+  </div>
+<% end %>

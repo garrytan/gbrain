@@ -19,7 +19,7 @@ function resetStore() {
   for (const k of Object.keys(store)) delete store[k]
 }
 
-function buildFormHTML({ serverStep = null, checkedIssues = [], fieldValues = {}, showNameField = false } = {}) {
+function buildFormHTML({ serverStep = null, checkedIssues = [], fieldValues = {}, showNameField = false, showTos = false } = {}) {
   const serverStepAttr = serverStep !== null ? `data-server-step="${serverStep}"` : ""
   const issueLabels = ["Housing", "Public Safety", "Education", "Pro-Technology", "Taxes", "Transit"]
 
@@ -31,6 +31,7 @@ function buildFormHTML({ serverStep = null, checkedIssues = [], fieldValues = {}
       <div data-membership-form-target="step">
         ${showNameField ? `<input name="user[name]" data-membership-form-target="fullName" value="${fieldValues.full_name || ''}" required>` : ''}
         <input name="membership[location]" data-membership-form-target="locationInput" value="${fieldValues.location || ''}">
+        ${showTos ? `<div class="mt-4"><label><input type="checkbox" name="accept_tos" value="1" data-membership-form-target="tosCheckbox" data-action="change->membership-form#saveToStorage"> I accept the Terms of Service</label></div>` : ''}
       </div>
 
       <!-- Step 1: Civic Issues -->
@@ -87,6 +88,7 @@ function buildFormHTML({ serverStep = null, checkedIssues = [], fieldValues = {}
       </div>
 
       <div class="pt-4">
+        ${showTos ? `<div data-membership-form-target="navTos" class="hidden"><label><input type="checkbox" name="accept_tos" value="1" data-action="change->membership-form#saveToStorage"> I accept the Terms of Service</label></div>` : ''}
         <div class="flex items-center justify-between">
           <button type="button" data-membership-form-target="prevButton" data-action="click->membership-form#prev" class="hidden">Back</button>
           <button type="button" data-membership-form-target="nextButton" data-action="click->membership-form#next">Continue</button>
@@ -1494,6 +1496,83 @@ describe("MembershipFormController", () => {
       document.querySelector("[name='membership[location]']").value = "SF"
       const result2 = controller.validateCurrentStep()
       expect(result2).toBe(true)
+    })
+  })
+
+  describe("TOS checkbox behavior", () => {
+    it("shows nav TOS on step 1+ and hides on step 0", async () => {
+      const el = await startApp(buildFormHTML({ showTos: true }))
+      const controller = getController(el)
+      const navTos = el.querySelector("[data-membership-form-target='navTos']")
+
+      // Step 0: nav TOS hidden (step 0 has its own)
+      expect(navTos.classList.contains("hidden")).toBe(true)
+
+      // Move to step 1: nav TOS visible
+      controller.showStep(1)
+      expect(navTos.classList.contains("hidden")).toBe(false)
+
+      // Move back to step 0: nav TOS hidden again
+      controller.showStep(0)
+      expect(navTos.classList.contains("hidden")).toBe(true)
+    })
+
+    it("nav TOS stays visible after checking, hides on next step transition", async () => {
+      const el = await startApp(buildFormHTML({ showTos: true }))
+      const controller = getController(el)
+      const navTos = el.querySelector("[data-membership-form-target='navTos']")
+      const navCheckbox = navTos.querySelector("input[name='accept_tos']")
+
+      // Move to step 1
+      controller.showStep(1)
+      expect(navTos.classList.contains("hidden")).toBe(false)
+
+      // Check the nav TOS checkbox and trigger save — should NOT hide yet
+      navCheckbox.checked = true
+      controller.saveToStorage()
+      expect(navTos.classList.contains("hidden")).toBe(false)
+
+      // Move to step 2: NOW nav TOS hides (accepted + step transition)
+      controller.showStep(2)
+      expect(navTos.classList.contains("hidden")).toBe(true)
+
+      // Move to step 3: still hidden
+      controller.showStep(3)
+      expect(navTos.classList.contains("hidden")).toBe(true)
+    })
+
+    it("includes accept_tos in server save when nav checkbox is checked", async () => {
+      const el = await startApp(buildFormHTML({ showTos: true }))
+      const controller = getController(el)
+
+      // Move to step 1 and check nav TOS
+      controller.showStep(1)
+      const navCheckbox = el.querySelector("[data-membership-form-target='navTos'] input[name='accept_tos']")
+      navCheckbox.checked = true
+
+      // Call gatherFormData directly to test data collection (avoids debounce)
+      const formData = controller.gatherFormData()
+      expect(formData.get("accept_tos")).toBe("1")
+    })
+
+    it("includes accept_tos in server save when step 0 checkbox is checked", async () => {
+      const el = await startApp(buildFormHTML({ showTos: true }))
+      const controller = getController(el)
+
+      // Check step 0 TOS
+      const step0Checkbox = el.querySelector("[data-membership-form-target='tosCheckbox']")
+      step0Checkbox.checked = true
+
+      const formData = controller.gatherFormData()
+      expect(formData.get("accept_tos")).toBe("1")
+    })
+
+    it("does not include accept_tos when no checkbox is checked", async () => {
+      const el = await startApp(buildFormHTML({ showTos: true }))
+      const controller = getController(el)
+
+      const formData = controller.gatherFormData()
+      expect(formData.get("accept_tos")).toBeNull()
     })
   })
 

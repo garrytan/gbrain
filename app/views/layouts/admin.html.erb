@@ -349,6 +349,7 @@
 
       <!-- Main content -->
       <main class="admin-main md:ml-64 flex-1 min-h-screen pt-14 md:pt-0">
+        <%= render "shared/impersonation_banner" %>
         <% if flash[:alert] || flash[:notice] %>
           <div class="admin-bear-flash" id="bearFlash">
             <div class="admin-bear-bubble">

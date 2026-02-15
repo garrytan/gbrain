@@ -43,7 +43,7 @@
         <% if current_user.accepted_tos_at.blank? %>
           <div class="mt-4">
             <label class="flex items-start gap-2 cursor-pointer">
-              <input type="checkbox" name="accept_tos" value="1" data-membership-form-target="tosCheckbox" class="w-4 h-4 text-bridge border-fog-dark rounded focus:ring-bridge mt-0.5">
+              <input type="checkbox" name="accept_tos" value="1" data-membership-form-target="tosCheckbox" data-action="change->membership-form#saveToStorage" class="w-4 h-4 text-bridge border-fog-dark rounded focus:ring-bridge mt-0.5">
               <span class="text-sm text-earth">
                 I accept the <%= link_to "Terms of Service", terms_path, class: "text-bridge hover:text-bridge-dark", target: "_blank" %>
               </span>
@@ -265,6 +265,16 @@
 
       <%# Navigation buttons %>
       <div class="pt-4">
+        <% if current_user.accepted_tos_at.blank? %>
+          <div data-membership-form-target="navTos" class="hidden mb-4">
+            <label class="flex items-start gap-2 cursor-pointer">
+              <input type="checkbox" name="accept_tos" value="1" data-action="change->membership-form#saveToStorage" class="w-4 h-4 text-bridge border-fog-dark rounded focus:ring-bridge mt-0.5">
+              <span class="text-sm text-earth">
+                I accept the <%= link_to "Terms of Service", terms_path, class: "text-bridge hover:text-bridge-dark", target: "_blank" %>
+              </span>
+            </label>
+          </div>
+        <% end %>
         <div class="flex items-center justify-between">
           <button type="button" data-membership-form-target="prevButton" data-action="click->membership-form#prev" class="hidden text-earth hover:text-earth-dark text-sm font-medium">
             &larr; Back

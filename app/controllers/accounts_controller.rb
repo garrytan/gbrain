@@ -2,11 +2,11 @@ class AccountsController < ApplicationController
   before_action :require_authentication
 
   def show
-    @user = Current.user
+    @user = current_user
   end
 
   def update
-    @user = Current.user
+    @user = current_user
 
     if @user.update(account_params)
       redirect_to account_path, notice: "Settings saved."
@@ -16,7 +16,7 @@ class AccountsController < ApplicationController
   end
 
   def update_password
-    @user = Current.user
+    @user = current_user
 
     # If user already has a password, require current password to change it
     if @user.password_digest.present?
