@@ -4,14 +4,12 @@ Tracked tasks and future work for Garry's List.
 
 ## P0: Blocking
 
-### Performance
-- [ ] **Homepage fragment caching with precompute job** - Homepage runs 8-10 DB queries per page load with zero caching. Implement Russian Doll fragment caching with a background precompute job. Invalidate on: new post created, post updated, post published/unpublished, post pinned/unpinned. Cache each column section independently. Precompute via `HomepageCacheJob` triggered by `after_commit` callbacks on Post.
-- [ ] **Post page caching** - Individual post pages should be fragment cached. Invalidate on: post content update, new comment added, comment deleted. Cache the post body and sidebar independently. High-traffic pages (linked from social media) need sub-10ms response times.
+(None — all P0 items completed)
 
 ## In Progress
 
 ### Admin UI
-- [ ] **Copy buttons for prompt/response** - Add one-click copy buttons to the generation prompt and LLM response textareas in admin edit page
+- [x] **Copy buttons for prompt/response** - DONE: Inline `copyTextarea()` JS on all prompt/response textareas in AI Logs tab
 - [ ] **Progress indicator for reingest** - Show what's happening during reingest (fetching tweets... crawling articles... regenerating...)
 - [ ] **Bulk actions on pending posts** - Approve/reject multiple posts at once from the pending queue
 - [ ] **Post preview** - See how the post will look on the public site before publishing
@@ -75,14 +73,14 @@ Tracked tasks and future work for Garry's List.
 - [ ] **Google OAuth setup** - Add production keys, test flow end-to-end
 - [ ] **Email delivery (Resend)** - Config + DNS records for transactional email
 - [x] **Rate limiting** - rack-attack for chat API (20/min), signups (5/hr)
-- [ ] **Health check endpoint** - `GET /health` for Fly.io monitoring
-- [ ] **Error pages** - Styled 404.html and 500.html with bear logo
+- [x] **Health check endpoint** - DONE: `GET /health` with DB + Redis checks, Fly.io configured at `/up`
+- [x] **Error pages** - DONE: Branded static HTML in `public/` (400, 404, 422, 500)
 - [ ] **Favicon** - Generate from logo
 
 ### Search v2
 - [ ] **ContentSources full-text search** - Extend SearchService to search ContentSources (articles, tweets, PDFs) alongside Posts using a UNION query. Requires: new migration adding `search_vector` tsvector column + GIN index + trigger to `content_sources` table (same pattern as posts). Filter to `garrylist_worthy = true OR source_type = 'blog_post'`, exclude `uploaded_image`. Rank separately from Posts (lower weight). Returns mixed results with type badges. **Context:** v1 search (current) only searches published Posts. ContentSources contain the upstream source material (X threads, news articles, PDFs, YouTube transcripts) that feed into posts. Searching these surfaces content that may not have been turned into a post yet. **Depends on:** Search v1 (tsvector on posts) being shipped first.
 - [ ] **Trigram typo tolerance** - Add `pg_trgm` extension + GIN trigram index on `posts.title` (and `content_sources.title` if v2 sources are done). When tsvector returns <3 results, fall back to `similarity(title, query) > 0.3` to catch misspellings like "houing" → "housing". **Context:** tsvector stemming handles morphological variants (`houses`→`housing`) but not true typos. pg_trgm compares character n-grams so it catches transpositions, missing characters, etc. Low effort (one migration + ~15 lines in SearchService). **Depends on:** Search v1.
-- [ ] **Cmd+K keyboard shortcut** - Add global `Cmd+K` / `Ctrl+K` listener to open navbar search from anywhere. ~5 lines in the search Stimulus controller's `connect()` method. **Depends on:** Search v1 Stimulus controller.
+- [x] **Cmd+K keyboard shortcut** - DONE: Global `Cmd+K` / `Ctrl+K` listener in search_controller.js with 7 Vitest tests
 - [ ] **Search result highlighting** - Bold matched terms in search result snippets using `ts_headline()` Postgres function. Requires passing the tsquery to `ts_headline(content, query, 'StartSel=<mark>, StopSel=</mark>')` and rendering the result as safe HTML. **Context:** Improves scan-ability of results. Standard UX pattern (Google, Algolia all do this). **Depends on:** Search v1.
 - [ ] **Search analytics** - Track search queries (what users search for, click-through rates, zero-result queries). Store in a `search_queries` table with `query`, `result_count`, `clicked_result_id`, `user_id` (nullable), `created_at`. Use zero-result queries to identify content gaps. **Context:** Useful for understanding what users want to find. Can inform editorial priorities. **Depends on:** Search v1.
 - [ ] **Faceted search** - Add filters to search results page: by date range, by channel/topic, by content type (post vs source). Implement as query params (`/search?q=housing&channel=yimby&since=2026-01-01`). **Context:** Only valuable after content volume grows. Over-engineered for v1. **Depends on:** Search v1 + potentially ContentSources search.
