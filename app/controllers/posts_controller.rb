@@ -47,7 +47,7 @@ class PostsController < ApplicationController
     # draft, archived, rejected only accessible by admins
     if @post.nil?
       raise ActiveRecord::RecordNotFound, "Post not found"
-    elsif !@post.published? && !@post.hidden? && !viewing_as_admin?
+    elsif !@post.published? && !@post.hidden? && !current_user&.admin?
       raise ActiveRecord::RecordNotFound, "Post not found"
     end
 
@@ -57,7 +57,7 @@ class PostsController < ApplicationController
       return
     end
 
-    if viewing_as_admin?
+    if current_user&.admin?
       # Admin: full fresh render (admin bar + all content)
       preload_associations
       @comments = @post.comments.top_level.includes(:user, replies: :user).recent
@@ -73,7 +73,7 @@ class PostsController < ApplicationController
       Rails.logger.info "[CACHE] Post show '#{@post.slug}' #{cache_hit ? 'HIT' : 'MISS'}"
       # Comments always loaded fresh (outside cache)
       @comments = @post.comments.top_level.includes(:user, replies: :user).recent
-      @comment = Comment.new if current_user&.verified? || viewing_as_admin?
+      @comment = Comment.new if current_user&.verified?
     end
   end
 

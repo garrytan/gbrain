@@ -15,8 +15,8 @@ class SessionsController < ApplicationController
   end
 
   def destroy
-    if impersonating?
-      session.delete(:impersonated_user_id)
+    if Current.session&.impersonating_user_id.present?
+      Current.session.update!(impersonating_user_id: nil)
       redirect_to admin_users_path, notice: "Stopped impersonating."
     else
       terminate_session

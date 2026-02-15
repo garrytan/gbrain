@@ -58,7 +58,7 @@
   <section class="max-w-3xl border-t border-fog-dark pt-10" id="comments">
     <h2 class="font-display text-2xl text-earth-dark mb-8">Comments (<%= @post.comments.count %>)</h2>
 
-    <% if current_user&.verified? || viewing_as_admin? %>
+    <% if current_user&.verified? || current_user&.admin? %>
       <div id="comment_form" class="mb-8">
         <%= render "comments/form", post: @post, comment: @comment %>
       </div>

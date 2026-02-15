@@ -57,7 +57,7 @@
             </div>
           <% end %>
           <% if authenticated? && current_user %>
-            <% if viewing_as_admin? %>
+            <% if current_user&.admin? %>
               <%= link_to "Admin", admin_root_path, class: "hidden sm:inline text-earth hover:text-earth-dark text-sm font-medium" %>
             <% end %>
             <% if current_user.lifetime_member? %>
@@ -108,7 +108,7 @@
           <%= link_to "Search", search_path, class: "block py-3 text-earth-dark font-medium border-b border-fog" %>
         <% end %>
         <% if authenticated? %>
-          <% if viewing_as_admin? %>
+          <% if current_user&.admin? %>
             <%= link_to "Admin", admin_root_path, class: "block py-3 text-earth-dark font-medium border-b border-fog" %>
           <% end %>
           <% unless current_user.verified? %>

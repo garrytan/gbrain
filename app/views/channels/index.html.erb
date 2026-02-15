@@ -23,7 +23,7 @@
             </div>
             <div class="flex-shrink-0 text-right">
               <span class="text-sm text-hills"><%= posts_count %> <%= "post".pluralize(posts_count) %></span>
-              <% if viewing_as_admin? %>
+              <% if current_user&.admin? %>
                 <%= link_to "Edit", edit_admin_channel_path(channel), class: "ml-2 text-xs text-bridge hover:underline" %>
               <% end %>
             </div>

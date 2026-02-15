@@ -96,7 +96,7 @@ module Chat
     #   On error: error event emitted, input re-enabled client-side
     def stream
       user_message = params[:content]
-      is_admin = viewing_as_admin?
+      is_admin = current_user.admin?
 
       response.headers["Content-Type"] = "text/event-stream"
       response.headers["Cache-Control"] = "no-cache"

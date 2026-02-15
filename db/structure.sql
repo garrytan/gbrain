@@ -2094,7 +2094,8 @@ CREATE TABLE public.sessions (
     ip_address character varying,
     updated_at timestamp(6) without time zone NOT NULL,
     user_agent character varying,
-    user_id bigint NOT NULL
+    user_id bigint NOT NULL,
+    impersonating_user_id bigint
 );
 
 
@@ -5426,6 +5427,14 @@ ALTER TABLE ONLY public.sessions
 
 
 --
+-- Name: sessions fk_rails_7771cddb5b; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sessions
+    ADD CONSTRAINT fk_rails_7771cddb5b FOREIGN KEY (impersonating_user_id) REFERENCES public.users(id) ON DELETE SET NULL;
+
+
+--
 -- Name: stripe_payments fk_rails_78909a4d7b; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5768,6 +5777,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260215035604'),
 ('20260214225321'),
 ('20260214213539'),
 ('20260214100000'),
