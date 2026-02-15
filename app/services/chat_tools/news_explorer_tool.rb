@@ -61,10 +61,9 @@ module ChatTools
       end
 
       if topic.present?
-        # Search title + generated_summary only (NOT raw_content — too slow for ILIKE)
         scope = scope.where(
-          "content_sources.title ILIKE :q OR content_sources.generated_summary ILIKE :q",
-          q: "%#{topic}%"
+          "content_sources.search_vector @@ websearch_to_tsquery('english', ?)",
+          topic
         )
       end
 
