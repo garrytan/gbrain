@@ -220,6 +220,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Action failed');
+      setTimeout(() => setError(null), 5000);
     } finally {
       setLoading(null);
     }
@@ -251,6 +252,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Regenerate failed');
+      setTimeout(() => setError(null), 5000);
     } finally {
       setLoading(null);
     }
@@ -282,6 +284,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Reingest failed');
+      setTimeout(() => setError(null), 5000);
     } finally {
       setLoading(null);
     }

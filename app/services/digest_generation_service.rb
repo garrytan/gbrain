@@ -47,11 +47,12 @@ class DigestGenerationService
       return run
     end
 
-    # 4. Bulk insert DigestEmail records
+    # 4. Bulk insert UserEmail records (digest type)
     email_attrs = users.map do |user|
       {
         digest_run_id: run.id,
         user_id: user.id,
+        email_type: "digest",
         status: "pending",
         membership_status: user.membership&.status || "none",
         user_context: {},
@@ -61,11 +62,11 @@ class DigestGenerationService
       }
     end
 
-    DigestEmail.insert_all(email_attrs)
+    UserEmail.insert_all(email_attrs)
 
     # 5. Fan out generation jobs
-    run.digest_emails.where(status: "pending").find_each do |email|
-      DigestEmailGenerationJob.perform_later(email.id)
+    run.user_emails.where(status: "pending").find_each do |email|
+      UserEmailGenerationJob.perform_later(email.id)
     end
 
     log "[DigestGenerationService].generate! - queued #{users.size} generation jobs"

@@ -1,0 +1,124 @@
+class UserEmail < ApplicationRecord
+  self.table_name = "user_emails"
+
+  STATUSES = %w[pending generating generated approved sending sent skipped failed].freeze
+  EMAIL_TYPES = %w[digest welcome response].freeze
+
+  belongs_to :digest_run, optional: true
+  belongs_to :user
+  belongs_to :in_response_to_reply, class_name: "UserReply", optional: true
+  has_many :user_replies, dependent: :destroy
+  has_many :digest_replies, class_name: "UserReply", foreign_key: :user_email_id
+
+  validates :status, inclusion: { in: STATUSES }
+  validates :email_type, inclusion: { in: EMAIL_TYPES }
+  validates :digest_run, presence: true, if: -> { email_type == "digest" }
+
+  scope :by_status, ->(status) { where(status: status) }
+  scope :approved, -> { where(status: "approved") }
+  scope :pending_review, -> { where(status: "generated") }
+  scope :digests, -> { where(email_type: "digest") }
+  scope :welcomes, -> { where(email_type: "welcome") }
+  scope :responses, -> { where(email_type: "response") }
+
+  after_create :set_conversation_id
+
+  # Returns final subject if edited, otherwise generated subject
+  def subject
+    final_subject.presence || generated_subject
+  end
+
+  # Returns final body if edited, otherwise generated body
+  def body
+    final_body.presence || generated_body
+  end
+
+  # Has this email been edited from the original generation?
+  def edited?
+    final_body.present?
+  end
+
+  # Compute unified diff between generated and final text.
+  # Stores result in `diff` column.
+  def compute_diff!
+    return unless edited?
+
+    diff_text = Diffy::Diff.new(
+      generated_body.to_s,
+      final_body.to_s,
+      context: 3
+    ).to_s(:text)
+
+    update!(diff: diff_text)
+  end
+
+  def mark_generating!
+    update!(status: "generating")
+  end
+
+  def mark_generated!(attrs = {})
+    update!(attrs.merge(status: "generated", generated_at: Time.current))
+  end
+
+  def mark_approved!
+    update!(status: "approved", approved_at: Time.current)
+  end
+
+  def mark_sending!
+    update!(status: "sending")
+  end
+
+  def mark_sent!
+    update!(status: "sent", sent_at: Time.current)
+  end
+
+  def mark_skipped!
+    update!(status: "skipped")
+  end
+
+  def mark_failed!(error)
+    update!(status: "failed", error_message: error.to_s.truncate(1000))
+  end
+
+  # Reset edits back to generated text
+  def reset_to_generated!
+    update!(final_subject: nil, final_body: nil, diff: nil)
+  end
+
+  # Cost estimate for this email based on token counts and model
+  def estimated_cost
+    return nil unless input_tokens && output_tokens
+
+    input_rate, output_rate = case llm_model
+    when /haiku/
+      [0.25, 1.25]  # $/MTok
+    when /sonnet/
+      [3.0, 15.0]
+    when /opus/
+      [15.0, 75.0]
+    else
+      [3.0, 15.0]  # Default to Sonnet pricing
+    end
+
+    (input_tokens * input_rate / 1_000_000.0) + (output_tokens * output_rate / 1_000_000.0)
+  end
+
+  # Reply-to address for this email. Backward-compatible with old digest- prefix.
+  def reply_to_address
+    "email-#{id}@reply.garryslist.org"
+  end
+
+  # Get all messages in this conversation thread (emails + replies), sorted by time
+  def conversation_thread
+    root_id = conversation_id || id
+    emails = UserEmail.where(conversation_id: root_id).order(:created_at)
+    replies = UserReply.where(conversation_id: root_id).order(:created_at)
+    (emails + replies).sort_by(&:created_at)
+  end
+
+  private
+
+  def set_conversation_id
+    update_column(:conversation_id, id) if conversation_id.nil?
+  end
+end

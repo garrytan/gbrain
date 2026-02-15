@@ -70,10 +70,12 @@ function VideoThumbnailSelector({ videoUrl, mediaId, onClose }: VideoThumbnailSe
         window.location.reload();
       } else {
         setError(data.error || 'Failed to save thumbnail');
+        setTimeout(() => setError(null), 5000);
         setSaving(false);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Network error');
+      setTimeout(() => setError(null), 5000);
       setSaving(false);
     }
   }, [mediaId, currentTime]);

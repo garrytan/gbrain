@@ -51,8 +51,8 @@
                 <div class="flex items-center justify-end gap-2">
                   <%= link_to "View", admin_membership_path(membership), class: "link" %>
                   <% if membership.applied? %>
-                    <%= button_to "Approve", approve_admin_membership_path(membership), method: :post, class: "btn btn-success", style: "font-size: 11px; padding: 3px 8px;" %>
-                    <%= button_to "Reject", reject_admin_membership_path(membership), method: :post, class: "btn btn-danger", style: "font-size: 11px; padding: 3px 8px;" %>
+                    <%= button_to "Approve", approve_admin_membership_path(membership), method: :post, class: "btn btn-success", style: "font-size: 11px; padding: 3px 8px;", data: { turbo_submits_with: "Approving..." } %>
+                    <%= button_to "Reject", reject_admin_membership_path(membership), method: :post, class: "btn btn-danger", style: "font-size: 11px; padding: 3px 8px;", data: { turbo_submits_with: "Rejecting...", turbo_confirm: "Reject this application?" } %>
                   <% end %>
                 </div>
               </td>
@@ -75,8 +75,8 @@
             </div>
             <div class="flex gap-1 flex-shrink-0 items-center">
               <% if membership.applied? %>
-                <%= button_to "Approve", approve_admin_membership_path(membership), method: :post, class: "btn btn-success", style: "font-size: 11px; padding: 3px 8px;" %>
-                <%= button_to "Reject", reject_admin_membership_path(membership), method: :post, class: "btn btn-danger", style: "font-size: 11px; padding: 3px 8px;" %>
+                <%= button_to "Approve", approve_admin_membership_path(membership), method: :post, class: "btn btn-success", style: "font-size: 11px; padding: 3px 8px;", data: { turbo_submits_with: "Approving..." } %>
+                <%= button_to "Reject", reject_admin_membership_path(membership), method: :post, class: "btn btn-danger", style: "font-size: 11px; padding: 3px 8px;", data: { turbo_submits_with: "Rejecting...", turbo_confirm: "Reject this application?" } %>
               <% end %>
               <% if membership.lifetime? %>
                 <span class="badge badge-gold">Lifetime</span>

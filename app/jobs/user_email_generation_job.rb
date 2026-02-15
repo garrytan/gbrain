@@ -1,0 +1,31 @@
+class UserEmailGenerationJob < ApplicationJob
+  queue_as :bulk
+
+  def perform(user_email_id)
+    user_email = UserEmail.find_by(id: user_email_id)
+    return unless user_email
+    return unless user_email.status == "pending"
+
+    user_email.update!(status: "generating")
+
+    writer = DigestWriterService.new(user_email)
+    writer.generate!
+
+    run = user_email.digest_run
+    if user_email.reload.status == "skipped"
+      DigestRun.increment_counter(:skipped_count, run.id)
+    else
+      DigestRun.increment_counter(:generated_count, run.id)
+    end
+
+    # Check if run is complete
+    run.reload
+    if run.generation_complete?
+      run.mark_ready_for_review!
+    end
+  rescue => e
+    Rails.logger.error("[UserEmailGenerationJob] Failed for email ##{user_email_id}: #{e.class} - #{e.message}")
+    user_email&.update!(status: "failed", error_message: "#{e.class}: #{e.message}".truncate(500))
+    DigestRun.increment_counter(:skipped_count, user_email.digest_run_id) if user_email
+  end
+end

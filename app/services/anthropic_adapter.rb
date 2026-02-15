@@ -6,6 +6,8 @@ class AnthropicAdapter
   MAX_RETRIES = 3
   BASE_RETRY_DELAY = 5  # seconds
 
+  attr_reader :model
+
   def initialize(model: nil)
     @model = model || MODEL_SONNET
     api_key = Rails.application.credentials.anthropic&.fetch(:api_key, nil) || ENV["ANTHROPIC_API_KEY"]
@@ -14,6 +16,13 @@ class AnthropicAdapter
 
   def self.for_user(user)
     model = user&.verified? ? MODEL_OPUS : MODEL_SONNET
+    new(model: model)
+  end
+
+  # Select model based on channel config from constants.yml.
+  # Falls back to MODEL_SONNET if channel not configured.
+  def self.for_channel(channel)
+    model = AppConstants.channel_model(channel) || MODEL_SONNET
     new(model: model)
   end
 

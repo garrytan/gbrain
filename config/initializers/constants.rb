@@ -82,6 +82,15 @@ module AppConstants
     thread_ingestion[:max_quote_depth]
   end
 
+  # LLM channel config
+  def self.channels
+    CONFIG[:channels] || {}
+  end
+
+  def self.channel_model(channel)
+    channels[channel.to_sym]
+  end
+
   # Post generation convenience accessors
   def self.word_threshold_for_summary
     post_generation[:word_threshold_for_summary]

@@ -65,13 +65,13 @@ class Admin::UsersController < Admin::BaseController
     @email_stats = EmailEvent.stats_for(@user.email_address)
     @email_log = EmailEvent.email_log_for(@user)
 
-    # Digest emails tab data
-    @digest_emails_with_replies = @user.digest_emails
+    # Email conversations tab data
+    @digest_emails_with_replies = @user.user_emails
       .where(status: "sent")
-      .includes(:digest_replies)
+      .includes(:user_replies)
       .order(sent_at: :desc)
       .limit(20)
-    @unread_reply_count = @user.digest_replies.unread.count
+    @unread_reply_count = @user.user_replies.unread.count
 
     # Membership application tab data
     @membership = @user.membership
