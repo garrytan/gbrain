@@ -4,7 +4,7 @@ module Authentication
   included do
     before_action :set_current_session
     before_action :require_authentication
-    helper_method :authenticated?, :current_user, :impersonating?, :impersonated_user, :real_admin_user
+    helper_method :authenticated?, :current_user, :impersonating?, :impersonated_user, :real_admin_user, :viewing_as_admin?
   end
 
   class_methods do
@@ -32,8 +32,12 @@ module Authentication
       Current.session&.user
     end
 
+    def viewing_as_admin?
+      real_admin_user&.admin?
+    end
+
     def impersonating?
-      session[:impersonated_user_id].present? && real_admin_user&.admin?
+      session[:impersonated_user_id].present? && real_admin_user&.admin? && impersonated_user.present?
     end
 
     def impersonated_user
@@ -85,7 +89,7 @@ module Authentication
     end
 
     def require_verified_member
-      unless current_user&.verified? || current_user&.admin?
+      unless current_user&.verified? || viewing_as_admin?
         redirect_to membership_path, alert: "You must be a member to access this content."
       end
     end

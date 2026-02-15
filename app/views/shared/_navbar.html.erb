@@ -7,13 +7,7 @@
 <% wide ||= @wide_layout %>
 <% show_flash_bubble = local_assigns.fetch(:show_flash_bubble, !compact) %>
 
-<% if !compact && impersonating? %>
-  <div class="bg-amber-500 text-white px-4 py-2 text-center text-sm font-medium sticky top-0 z-[100]">
-    Impersonating <%= impersonated_user.name || "User" %> (<%= impersonated_user.email_address %>) (User Id: <%= impersonated_user.id %>)
-    —
-    <%= link_to "Stop Impersonating", admin_stop_impersonating_path, method: :post, class: "underline hover:no-underline font-semibold", data: { turbo_method: :post } %>
-  </div>
-<% end %>
+<%= render "shared/impersonation_banner" %>
 
 <nav class="bg-white <%= compact ? 'border-b border-fog-dark shrink-0' : 'sticky top-0 z-50 border-b border-fog-dark' %>" data-controller="mobile-menu">
   <div class="<%= compact ? 'px-3 py-1' : "#{wide ? 'max-w-7xl' : 'max-w-6xl'} mx-auto px-4 sm:px-6" %>">
@@ -63,7 +57,7 @@
             </div>
           <% end %>
           <% if authenticated? && current_user %>
-            <% if current_user.admin? %>
+            <% if viewing_as_admin? %>
               <%= link_to "Admin", admin_root_path, class: "hidden sm:inline text-earth hover:text-earth-dark text-sm font-medium" %>
             <% end %>
             <% if current_user.lifetime_member? %>
@@ -114,7 +108,7 @@
           <%= link_to "Search", search_path, class: "block py-3 text-earth-dark font-medium border-b border-fog" %>
         <% end %>
         <% if authenticated? %>
-          <% if current_user.admin? %>
+          <% if viewing_as_admin? %>
             <%= link_to "Admin", admin_root_path, class: "block py-3 text-earth-dark font-medium border-b border-fog" %>
           <% end %>
           <% unless current_user.verified? %>

@@ -22,7 +22,7 @@ class CommentsController < ApplicationController
   def destroy
     @comment = @post.comments.find(params[:id])
 
-    unless @comment.user == current_user || current_user&.admin?
+    unless @comment.user == current_user || viewing_as_admin?
       redirect_to post_path(@post), alert: "You can only delete your own comments."
       return
     end
