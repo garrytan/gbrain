@@ -1,0 +1,169 @@
+class Admin::DigestEmailsController < Admin::BaseController
+  before_action :set_digest_run
+  before_action :set_digest_email, only: [:show, :update, :approve, :skip, :send_single, :reset, :regenerate, :simulate_reply]
+
+  # GET /admin/digests/:digest_id/emails.json
+  # Lightweight summary for left pane
+  def index
+    emails = @digest_run.digest_emails.includes(:user).order(:id)
+
+    render json: emails.map { |e|
+      {
+        id: e.id,
+        user_id: e.user_id,
+        user_name: e.user.name,
+        user_email: e.user.email_address,
+        status: e.status,
+        subject: e.subject
+      }
+    }
+  end
+
+  # GET /admin/digests/:digest_id/emails/:id.json
+  # Full detail for selected email
+  def show
+    render json: {
+      id: @digest_email.id,
+      user_id: @digest_email.user_id,
+      user_name: @digest_email.user.name,
+      user_email: @digest_email.user.email_address,
+      status: @digest_email.status,
+      generated_subject: @digest_email.generated_subject,
+      generated_body: @digest_email.generated_body,
+      final_subject: @digest_email.final_subject,
+      final_body: @digest_email.final_body,
+      subject: @digest_email.subject,
+      body: @digest_email.body,
+      edited: @digest_email.edited?,
+      diff: @digest_email.diff,
+      user_context: @digest_email.user_context,
+      post_data: @digest_email.post_data,
+      membership_status: @digest_email.membership_status,
+      llm_prompt: @digest_email.llm_prompt,
+      llm_response: @digest_email.llm_response,
+      llm_model: @digest_email.llm_model,
+      input_tokens: @digest_email.input_tokens,
+      output_tokens: @digest_email.output_tokens,
+      llm_duration_ms: @digest_email.llm_duration_ms,
+      error_message: @digest_email.error_message,
+      generated_at: @digest_email.generated_at,
+      approved_at: @digest_email.approved_at,
+      sent_at: @digest_email.sent_at
+    }
+  end
+
+  # PATCH /admin/digests/:digest_id/emails/:id.json
+  # Edit subject/body
+  def update
+    if params[:final_subject].present? || params[:final_body].present?
+      @digest_email.update!(
+        final_subject: params[:final_subject],
+        final_body: params[:final_body]
+      )
+      @digest_email.compute_diff!
+    end
+
+    render json: { id: @digest_email.id, status: @digest_email.status, edited: @digest_email.edited? }
+  end
+
+  # POST /admin/digests/:digest_id/emails/:id/approve.json
+  def approve
+    if params[:final_subject].present? || params[:final_body].present?
+      @digest_email.update!(
+        final_subject: params[:final_subject],
+        final_body: params[:final_body]
+      )
+      @digest_email.compute_diff!
+    end
+
+    @digest_email.update!(status: "approved", approved_at: Time.current)
+    DigestRun.increment_counter(:approved_count, @digest_run.id)
+
+    render json: { id: @digest_email.id, status: "approved" }
+  end
+
+  # POST /admin/digests/:digest_id/emails/:id/skip.json
+  def skip
+    @digest_email.update!(status: "skipped")
+
+    render json: { id: @digest_email.id, status: "skipped" }
+  end
+
+  # POST /admin/digests/:digest_id/emails/:id/send_single.json
+  def send_single
+    if params[:final_subject].present? || params[:final_body].present?
+      @digest_email.update!(
+        final_subject: params[:final_subject],
+        final_body: params[:final_body]
+      )
+      @digest_email.compute_diff!
+    end
+
+    @digest_email.update!(status: "sending", approved_at: Time.current)
+    DigestSendService.new.send_single!(@digest_email)
+
+    render json: { id: @digest_email.id, status: "sending" }
+  end
+
+  # POST /admin/digests/:digest_id/emails/:id/regenerate.json
+  def regenerate
+    @digest_email.update!(
+      status: "pending",
+      generated_subject: nil,
+      generated_body: nil,
+      final_subject: nil,
+      final_body: nil,
+      diff: nil,
+      error_message: nil
+    )
+    DigestEmailGenerationJob.perform_later(@digest_email.id)
+
+    render json: { id: @digest_email.id, status: "pending" }
+  end
+
+  # POST /admin/digests/:digest_id/emails/:id/simulate_reply.json
+  # Dev-only: simulate a user replying to this digest email
+  def simulate_reply
+    unless Rails.env.local?
+      render json: { error: "Only available in development" }, status: :forbidden
+      return
+    end
+
+    body = params[:body].presence || "Thanks Garry, this is a simulated reply for testing."
+    user = @digest_email.user
+
+    reply = DigestReply.create!(
+      digest_email: @digest_email,
+      user: user,
+      raw_body: body,
+      extracted_body: body,
+      from_email: user.email_address,
+      subject: "Re: #{@digest_email.subject}",
+      message_id: "<sim-#{SecureRandom.hex(8)}@dev.garryslist.org>",
+      in_reply_to: "<digest-#{@digest_email.id}@reply.garryslist.org>",
+      processing_status: "pending",
+      received_at: Time.current
+    )
+
+    ProcessDigestReplyJob.perform_later(reply.id)
+
+    render json: { id: reply.id, digest_email_id: @digest_email.id, status: "created" }
+  end
+
+  # POST /admin/digests/:digest_id/emails/:id/reset.json
+  def reset
+    @digest_email.update!(final_subject: nil, final_body: nil, diff: nil)
+
+    render json: { id: @digest_email.id, status: @digest_email.status, edited: false }
+  end
+
+  private
+
+  def set_digest_run
+    @digest_run = DigestRun.find(params[:digest_id])
+  end
+
+  def set_digest_email
+    @digest_email = @digest_run.digest_emails.find(params[:id])
+  end
+end

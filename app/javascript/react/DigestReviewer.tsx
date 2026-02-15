@@ -1,0 +1,908 @@
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { createRoot } from 'react-dom/client';
+import autosize from 'autosize';
+
+// ─── Types ──────────────────────────────────────────────────────
+
+interface DigestRun {
+  id: number;
+  frequency: string;
+  status: string;
+  audience: string;
+  special_instructions: string | null;
+  total_count: number;
+  generated_count: number;
+  approved_count: number;
+  sent_count: number;
+  skipped_count: number;
+  triggered_by: string;
+  created_at: string;
+  generation_started_at: string | null;
+  generation_completed_at: string | null;
+  sent_at: string | null;
+}
+
+interface EmailSummary {
+  id: number;
+  user_id: number;
+  user_name: string;
+  user_email: string;
+  status: string;
+  subject: string | null;
+}
+
+interface EmailDetail {
+  id: number;
+  user_id: number;
+  user_name: string;
+  user_email: string;
+  status: string;
+  generated_subject: string | null;
+  generated_body: string | null;
+  final_subject: string | null;
+  final_body: string | null;
+  subject: string | null;
+  body: string | null;
+  edited: boolean;
+  diff: string | null;
+  user_context: Record<string, unknown>;
+  post_data: Record<string, unknown>;
+  membership_status: string | null;
+  llm_prompt: string | null;
+  llm_response: string | null;
+  llm_model: string | null;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  llm_duration_ms: number | null;
+  error_message: string | null;
+  generated_at: string | null;
+  approved_at: string | null;
+  sent_at: string | null;
+}
+
+interface EmbeddablePost {
+  id: number;
+  title: string;
+  url: string;
+}
+
+interface EmbeddableMedia {
+  id: number;
+  alt: string | null;
+  url: string;
+}
+
+interface DigestReviewerProps {
+  digestRun: DigestRun;
+  emailsUrl: string;
+  statusUrl: string;
+  sendQueuedUrl: string;
+  regenerateUrl: string;
+  embeddablePosts: EmbeddablePost[];
+  embeddableMedia: EmbeddableMedia[];
+  csrfToken: string;
+}
+
+// ─── Status Icons ───────────────────────────────────────────────
+
+function statusIcon(status: string): string {
+  switch (status) {
+    case 'approved': return '\u25CF'; // filled circle
+    case 'pending': return '\u25CB'; // open circle
+    case 'generating': return '\u25D0'; // half circle
+    case 'generated': return '\u25CB';
+    case 'sending': return '\u25D0'; // half circle (in progress)
+    case 'skipped': return '\u2298'; // circle with line
+    case 'sent': return '\u2713'; // checkmark
+    case 'failed': return '\u2717'; // x mark
+    default: return '\u25CB';
+  }
+}
+
+function statusColor(status: string): string {
+  switch (status) {
+    case 'approved': return '#2563eb';
+    case 'pending': return '#6b7280';
+    case 'generating': return '#d97706';
+    case 'generated': return '#6b7280';
+    case 'sending': return '#d97706';
+    case 'skipped': return '#9ca3af';
+    case 'sent': return '#059669';
+    case 'failed': return '#dc2626';
+    default: return '#6b7280';
+  }
+}
+
+// ─── Client-side email preview renderer ────────────────────────
+// Mirrors the Ruby digest_body_to_html pipeline for live preview
+
+function escapeHtml(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function digestBodyToPreviewHtml(body: string, media: EmbeddableMedia[]): string {
+  if (!body) return '';
+  let html = body;
+
+  // 0. Strip em dashes
+  html = html.replace(/\s*—\s*/g, ', ');
+
+  // 1. Sanitize — strip HTML tags (except we'll add our own)
+  html = escapeHtml(html);
+
+  // 2. Resolve {{media:ID}} → <img> tags
+  html = html.replace(/\{\{media:(\d+)\}\}/g, (_match, idStr) => {
+    const id = parseInt(idStr, 10);
+    const m = media.find(x => x.id === id);
+    if (m) {
+      return `<img src="${escapeHtml(m.url)}" width="350" style="max-width: 100%; height: auto; display: block; margin: 4px 0 2px 0;">`;
+    }
+    return '';
+  });
+
+  // 3. Strip [text](url) → plain text
+  html = html.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1');
+
+  // 4. Replace garryslist.org/apply and /account with pretty display text links
+  //    In the real email these link to magic link URLs; preview shows the display text
+  html = html.replace(/https?:\/\/garryslist\.org\/apply\b/g,
+    '<a href="https://garryslist.org/apply" style="color: #1a73e8;">garryslist.org/apply</a>');
+  html = html.replace(/https?:\/\/garryslist\.org\/account\b/g,
+    '<a href="https://garryslist.org/account" style="color: #1a73e8;">garryslist.org/account</a>');
+
+  // 5. Convert bare URLs → clickable <a> tags
+  html = html.replace(/^(https?:\/\/\S+)$/gm, (url) => {
+    return `<a href="${escapeHtml(url)}" style="color: #1a73e8;">${escapeHtml(url)}</a>`;
+  });
+
+  // 6. Convert inline URLs (not already inside an <a> tag) → clickable <a> tags
+  html = html.replace(/(?<!href=")(?<!src=")(https?:\/\/[^\s<]+)/g, (url) => {
+    // Skip if this URL is already wrapped in an <a> tag
+    if (html.includes(`>${url}</a>`)) return url;
+    return `<a href="${escapeHtml(url)}" style="color: #1a73e8;">${escapeHtml(url)}</a>`;
+  });
+
+  // 7. Convert **text** → <b>text</b>
+  html = html.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
+
+  // 7b. Convert __text__ → <u>text</u> (section headers)
+  html = html.replace(/__([^_]+)__/g, '<u>$1</u>');
+
+  // 8. Strip blank lines around <img> tags
+  html = html.replace(/\n+(<img )/g, '\n$1');
+  html = html.replace(/(margin: 4px 0 2px 0;">)\n+/g, '$1\n');
+
+  // 9-10. Convert newlines to <br> tags
+  html = html.replace(/\n\n/g, '<br><br>');
+  html = html.replace(/\n/g, '<br>');
+
+  return html;
+}
+
+// ─── API Helpers ────────────────────────────────────────────────
+
+function apiFetch(url: string, csrfToken: string, options: RequestInit = {}) {
+  return fetch(url, {
+    ...options,
+    headers: {
+      'Content-Type': 'application/json',
+      'X-CSRF-Token': csrfToken,
+      ...options.headers,
+    },
+  });
+}
+
+// ─── Sub-Components ─────────────────────────────────────────────
+
+function UserList({ emails, selectedId, onSelect }: {
+  emails: EmailSummary[];
+  selectedId: number | null;
+  onSelect: (id: number) => void;
+}) {
+  return (
+    <div style={{ overflowY: 'auto', flex: 1 }}>
+      {emails.map(e => (
+        <div
+          key={e.id}
+          onClick={() => onSelect(e.id)}
+          style={{
+            padding: '8px 12px',
+            cursor: 'pointer',
+            background: selectedId === e.id ? 'var(--bridge, #B04A32)' : 'transparent',
+            borderBottom: '1px solid var(--fog-light, #e5e7eb)',
+            fontSize: '13px',
+            color: selectedId === e.id ? 'white' : undefined,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <span style={{ color: selectedId === e.id ? 'rgba(255,255,255,0.8)' : statusColor(e.status), fontSize: '14px' }}>{statusIcon(e.status)}</span>
+            <span style={{ fontWeight: 500, color: selectedId === e.id ? 'white' : undefined }}>{e.user_name}</span>
+          </div>
+          <div style={{ color: selectedId === e.id ? 'rgba(255,255,255,0.7)' : '#9ca3af', fontSize: '11px', marginTop: '2px', paddingLeft: '20px' }}>
+            {e.user_email}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function CollapsibleSection({ title, defaultOpen = false, children }: {
+  title: string;
+  defaultOpen?: boolean;
+  children: React.ReactNode;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <div style={{ borderTop: '1px solid var(--fog-light, #e5e7eb)', marginTop: '12px' }}>
+      <button
+        onClick={() => setOpen(!open)}
+        style={{
+          width: '100%', textAlign: 'left', padding: '8px 0', border: 'none',
+          background: 'none', cursor: 'pointer', fontSize: '13px', fontWeight: 600,
+          color: 'var(--text-secondary, #6b7280)',
+        }}
+      >
+        {open ? '\u25BC' : '\u25B6'} {title}
+      </button>
+      {open && <div style={{ paddingBottom: '8px' }}>{children}</div>}
+    </div>
+  );
+}
+
+function UserContextPanel({ context }: { context: Record<string, unknown> }) {
+  if (!context || Object.keys(context).length === 0) return null;
+
+  const renderValue = (val: unknown): string => {
+    if (val === null || val === undefined) return '-';
+    if (typeof val === 'boolean') return val ? 'Yes' : 'No';
+    if (Array.isArray(val)) return val.map(v => typeof v === 'object' ? JSON.stringify(v) : String(v)).join(', ');
+    if (typeof val === 'object') return JSON.stringify(val, null, 2);
+    return String(val);
+  };
+
+  return (
+    <CollapsibleSection title="User Context">
+      <div style={{ fontSize: '12px', fontFamily: 'monospace' }}>
+        {Object.entries(context).map(([key, val]) => (
+          <div key={key} style={{ marginBottom: '4px' }}>
+            <span style={{ color: '#6b7280' }}>{key}:</span>{' '}
+            <span style={{ color: '#1f2937' }}>{renderValue(val)}</span>
+          </div>
+        ))}
+      </div>
+    </CollapsibleSection>
+  );
+}
+
+function DiffPanel({ diff }: { diff: string | null }) {
+  if (!diff) return null;
+  return (
+    <CollapsibleSection title="Diff (edited)">
+      <pre style={{
+        fontSize: '12px', fontFamily: 'monospace', whiteSpace: 'pre-wrap',
+        background: '#fafafa', padding: '8px', borderRadius: '4px', margin: 0,
+      }}>
+        {diff.split('\n').map((line, i) => (
+          <div key={i} style={{
+            color: line.startsWith('+') ? '#059669' : line.startsWith('-') ? '#dc2626' : '#374151',
+            background: line.startsWith('+') ? '#ecfdf5' : line.startsWith('-') ? '#fef2f2' : 'transparent',
+          }}>
+            {line}
+          </div>
+        ))}
+      </pre>
+    </CollapsibleSection>
+  );
+}
+
+function AiLogsPanel({ detail }: { detail: EmailDetail }) {
+  const [showPrompt, setShowPrompt] = useState(false);
+  const [showResponse, setShowResponse] = useState(false);
+
+  const cost = detail.input_tokens && detail.output_tokens
+    ? ((detail.input_tokens * 0.0008 + detail.output_tokens * 0.004) / 1000).toFixed(4)
+    : null;
+
+  return (
+    <CollapsibleSection title="AI Logs">
+      <div style={{ fontSize: '12px' }}>
+        <div style={{ display: 'flex', gap: '16px', marginBottom: '8px', color: '#6b7280' }}>
+          <span>Model: {detail.llm_model || '-'}</span>
+          <span>{detail.input_tokens || 0} in / {detail.output_tokens || 0} out</span>
+          {detail.llm_duration_ms && <span>{(detail.llm_duration_ms / 1000).toFixed(1)}s</span>}
+          {cost && <span>${cost}</span>}
+        </div>
+        {detail.llm_prompt && (
+          <div>
+            <button
+              onClick={() => setShowPrompt(!showPrompt)}
+              style={{ border: 'none', background: 'none', cursor: 'pointer', fontSize: '12px', color: '#2563eb', padding: 0 }}
+            >
+              {showPrompt ? '\u25BC' : '\u25B6'} Full Prompt
+            </button>
+            {showPrompt && (
+              <div style={{ position: 'relative' }}>
+                <button
+                  onClick={() => navigator.clipboard.writeText(detail.llm_prompt || '')}
+                  style={{ position: 'absolute', top: 4, right: 4, fontSize: '11px', padding: '2px 6px', border: '1px solid #d1d5db', borderRadius: '3px', background: 'white', cursor: 'pointer' }}
+                >
+                  Copy
+                </button>
+                <pre style={{ fontSize: '11px', fontFamily: 'monospace', whiteSpace: 'pre-wrap', background: '#f9fafb', padding: '8px', borderRadius: '4px', maxHeight: '300px', overflowY: 'auto', margin: '4px 0' }}>
+                  {detail.llm_prompt}
+                </pre>
+              </div>
+            )}
+          </div>
+        )}
+        {detail.llm_response && (
+          <div style={{ marginTop: '4px' }}>
+            <button
+              onClick={() => setShowResponse(!showResponse)}
+              style={{ border: 'none', background: 'none', cursor: 'pointer', fontSize: '12px', color: '#2563eb', padding: 0 }}
+            >
+              {showResponse ? '\u25BC' : '\u25B6'} Full Response
+            </button>
+            {showResponse && (
+              <div style={{ position: 'relative' }}>
+                <button
+                  onClick={() => navigator.clipboard.writeText(detail.llm_response || '')}
+                  style={{ position: 'absolute', top: 4, right: 4, fontSize: '11px', padding: '2px 6px', border: '1px solid #d1d5db', borderRadius: '3px', background: 'white', cursor: 'pointer' }}
+                >
+                  Copy
+                </button>
+                <pre style={{ fontSize: '11px', fontFamily: 'monospace', whiteSpace: 'pre-wrap', background: '#f9fafb', padding: '8px', borderRadius: '4px', maxHeight: '300px', overflowY: 'auto', margin: '4px 0' }}>
+                  {detail.llm_response}
+                </pre>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </CollapsibleSection>
+  );
+}
+
+function EmbedsReference({ posts, media }: { posts: EmbeddablePost[]; media: EmbeddableMedia[] }) {
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const copy = (text: string, id: string) => {
+    navigator.clipboard.writeText(text);
+    setCopiedId(id);
+    setTimeout(() => setCopiedId(null), 1500);
+  };
+
+  return (
+    <CollapsibleSection title="Embeds Reference">
+      <div style={{ fontSize: '12px' }}>
+        {posts.length > 0 && (
+          <div style={{ marginBottom: '8px' }}>
+            <div style={{ fontWeight: 600, marginBottom: '4px', color: '#6b7280' }}>Posts</div>
+            {posts.slice(0, 10).map(p => (
+              <div key={p.id} style={{ display: 'flex', alignItems: 'center', gap: '4px', marginBottom: '2px' }}>
+                <span style={{ color: '#374151', flex: 1 }}>{p.title}</span>
+                <button
+                  onClick={() => copy(`[${p.title}](${p.url})`, `post-${p.id}`)}
+                  style={{ fontSize: '11px', padding: '1px 4px', border: '1px solid #d1d5db', borderRadius: '3px', background: 'white', cursor: 'pointer', whiteSpace: 'nowrap' }}
+                >
+                  {copiedId === `post-${p.id}` ? 'Copied' : 'Copy link'}
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+        {media.length > 0 && (
+          <div>
+            <div style={{ fontWeight: 600, marginBottom: '4px', color: '#6b7280' }}>Media</div>
+            {media.slice(0, 10).map(m => (
+              <div key={m.id} style={{ display: 'flex', alignItems: 'center', gap: '4px', marginBottom: '2px' }}>
+                <span style={{ color: '#374151', flex: 1 }}>{`{{media:${m.id}}}`}</span>
+                <button
+                  onClick={() => copy(`{{media:${m.id}}}`, `media-${m.id}`)}
+                  style={{ fontSize: '11px', padding: '1px 4px', border: '1px solid #d1d5db', borderRadius: '3px', background: 'white', cursor: 'pointer', whiteSpace: 'nowrap' }}
+                >
+                  {copiedId === `media-${m.id}` ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </CollapsibleSection>
+  );
+}
+
+function GenerationProgress({ run, statusUrl, csrfToken, onComplete }: {
+  run: DigestRun;
+  statusUrl: string;
+  csrfToken: string;
+  onComplete: (run: DigestRun) => void;
+}) {
+  const [status, setStatus] = useState(run);
+  const intervalRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (status.status !== 'generating') return;
+    intervalRef.current = window.setInterval(async () => {
+      const res = await apiFetch(statusUrl, csrfToken);
+      const data = await res.json();
+      const updated = { ...status, ...data };
+      setStatus(updated);
+      if (data.status !== 'generating') {
+        if (intervalRef.current) clearInterval(intervalRef.current);
+        onComplete(updated);
+      }
+    }, 2000);
+    return () => { if (intervalRef.current) clearInterval(intervalRef.current); };
+  }, [status.status]);
+
+  const pct = status.total_count > 0
+    ? Math.round(((status.generated_count + status.skipped_count) / status.total_count) * 100)
+    : 0;
+
+  return (
+    <div style={{ padding: '16px', background: '#fffbeb', borderRadius: '6px', marginBottom: '16px' }}>
+      <div style={{ fontWeight: 600, marginBottom: '8px' }}>Generating emails...</div>
+      <div style={{ background: '#e5e7eb', borderRadius: '4px', height: '8px', marginBottom: '8px' }}>
+        <div style={{ background: '#d97706', borderRadius: '4px', height: '8px', width: `${pct}%`, transition: 'width 0.3s' }} />
+      </div>
+      <div style={{ fontSize: '13px', color: '#6b7280' }}>
+        {status.generated_count + status.skipped_count} / {status.total_count} ({pct}%)
+      </div>
+    </div>
+  );
+}
+
+// ─── Main Component ─────────────────────────────────────────────
+
+function DigestReviewer({
+  digestRun: initialRun,
+  emailsUrl,
+  statusUrl,
+  sendQueuedUrl,
+  regenerateUrl,
+  embeddablePosts,
+  embeddableMedia,
+  csrfToken,
+}: DigestReviewerProps) {
+  const [run, setRun] = useState<DigestRun>(initialRun);
+  const [emails, setEmails] = useState<EmailSummary[]>([]);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [detail, setDetail] = useState<EmailDetail | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [loadingAction, setLoadingAction] = useState<string | null>(null);
+  const [editSubject, setEditSubject] = useState('');
+  const [editBody, setEditBody] = useState('');
+  const bodyRef = useRef<HTMLTextAreaElement>(null);
+  const bodyFocusedRef = useRef(false);
+  const [simulateReplyText, setSimulateReplyText] = useState('');
+  const [simulateReplyStatus, setSimulateReplyStatus] = useState<string | null>(null);
+
+  // Update URL hash when selection changes
+  useEffect(() => {
+    if (selectedId) {
+      window.location.hash = `email-${selectedId}`;
+    }
+  }, [selectedId]);
+
+  // Read hash on mount to auto-select, and listen for hashchange
+  useEffect(() => {
+    const readHash = () => {
+      const match = window.location.hash.match(/^#email-(\d+)$/);
+      if (match) setSelectedId(Number(match[1]));
+    };
+    readHash();
+    window.addEventListener('hashchange', readHash);
+    return () => window.removeEventListener('hashchange', readHash);
+  }, []);
+
+  // Load email list (refetch when run status changes, e.g. generation completes)
+  useEffect(() => {
+    apiFetch(emailsUrl, csrfToken).then(r => r.json()).then(data => {
+      setEmails(data);
+      if (data.length > 0) {
+        // Only auto-select first email if no hash-based selection
+        setSelectedId(prev => prev ?? data[0].id);
+      }
+    });
+  }, [emailsUrl, run.status]);
+
+  // Load detail when selection or run status changes
+  useEffect(() => {
+    if (!selectedId) return;
+    setLoading(true);
+    const emailUrl = emailsUrl.replace('.json', `/${selectedId}.json`);
+    apiFetch(emailUrl, csrfToken).then(r => r.json()).then(data => {
+      setDetail(data);
+      setEditSubject(data.subject || '');
+      setEditBody(data.body || '');
+      setLoading(false);
+    });
+  }, [selectedId, run.status]);
+
+  // Poll for regeneration completion (status goes pending → generating → generated)
+  useEffect(() => {
+    if (!selectedId || !detail || (detail.status !== 'generating' && detail.status !== 'pending')) return;
+    const interval = setInterval(() => {
+      const emailUrl = emailsUrl.replace('.json', `/${selectedId}.json`);
+      apiFetch(emailUrl, csrfToken).then(r => r.json()).then(data => {
+        if (data.status !== 'generating' && data.status !== 'pending') {
+          setDetail(data);
+          setEditSubject(data.subject || '');
+          setEditBody(data.body || '');
+          updateEmailStatus(selectedId, data.status, data.subject);
+          clearInterval(interval);
+        }
+      });
+    }, 2000);
+    return () => clearInterval(interval);
+  }, [selectedId, detail?.status]);
+
+  // Autosize textarea
+  useEffect(() => {
+    if (bodyRef.current) autosize(bodyRef.current);
+    return () => { if (bodyRef.current) autosize.destroy(bodyRef.current); };
+  }, [detail?.id]);
+
+  // Update autosize when body changes
+  useEffect(() => {
+    if (bodyRef.current) autosize.update(bodyRef.current);
+  }, [editBody]);
+
+  // Keyboard navigation
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if (bodyFocusedRef.current) {
+        // Cmd/Ctrl+Enter: approve & queue even when editing
+        if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+          e.preventDefault();
+          handleApprove();
+        }
+        return;
+      }
+      if (e.key === 'ArrowLeft') navigatePrev();
+      if (e.key === 'ArrowRight') navigateNext();
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault();
+        handleApprove();
+      }
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, [emails, selectedId, editSubject, editBody]);
+
+  const currentIndex = emails.findIndex(e => e.id === selectedId);
+  const currentStatus = currentIndex >= 0 ? emails[currentIndex].status : null;
+  const isSent = currentStatus === 'sent' || currentStatus === 'sending';
+
+  const navigatePrev = () => {
+    if (currentIndex > 0) setSelectedId(emails[currentIndex - 1].id);
+  };
+
+  const navigateNext = () => {
+    if (currentIndex < emails.length - 1) setSelectedId(emails[currentIndex + 1].id);
+  };
+
+  const findNextPending = () => {
+    for (let i = currentIndex + 1; i < emails.length; i++) {
+      if (emails[i].status === 'pending' || emails[i].status === 'generated') return emails[i].id;
+    }
+    for (let i = 0; i < currentIndex; i++) {
+      if (emails[i].status === 'pending' || emails[i].status === 'generated') return emails[i].id;
+    }
+    return null;
+  };
+
+  const updateEmailStatus = (id: number, status: string, subject?: string) => {
+    setEmails(prev => prev.map(e => e.id === id ? { ...e, status, subject: subject || e.subject } : e));
+    if (status === 'approved') {
+      setRun(prev => ({ ...prev, approved_count: prev.approved_count + 1 }));
+    }
+  };
+
+  const handleApprove = async () => {
+    if (!selectedId || !detail || loadingAction) return;
+    setLoadingAction('approve');
+    try {
+      const emailUrl = emailsUrl.replace('.json', `/${selectedId}/approve.json`);
+      const body: Record<string, string> = {};
+      if (editSubject !== detail.generated_subject) body.final_subject = editSubject;
+      if (editBody !== detail.generated_body) body.final_body = editBody;
+      await apiFetch(emailUrl, csrfToken, { method: 'POST', body: JSON.stringify(body) });
+      updateEmailStatus(selectedId, 'approved', editSubject);
+      const next = findNextPending();
+      if (next) setSelectedId(next);
+    } finally {
+      setLoadingAction(null);
+    }
+  };
+
+  const handleSkip = async () => {
+    if (!selectedId || loadingAction) return;
+    setLoadingAction('skip');
+    try {
+      const emailUrl = emailsUrl.replace('.json', `/${selectedId}/skip.json`);
+      await apiFetch(emailUrl, csrfToken, { method: 'POST' });
+      updateEmailStatus(selectedId, 'skipped');
+      const next = findNextPending();
+      if (next) setSelectedId(next);
+    } finally {
+      setLoadingAction(null);
+    }
+  };
+
+  const handleSendSingle = async () => {
+    if (!selectedId || !detail || loadingAction) return;
+    setLoadingAction('send');
+    try {
+      const emailUrl = emailsUrl.replace('.json', `/${selectedId}/send_single.json`);
+      const body: Record<string, string> = {};
+      if (editSubject !== detail.generated_subject) body.final_subject = editSubject;
+      if (editBody !== detail.generated_body) body.final_body = editBody;
+      await apiFetch(emailUrl, csrfToken, { method: 'POST', body: JSON.stringify(body) });
+      updateEmailStatus(selectedId, 'sending', editSubject);
+    } finally {
+      setLoadingAction(null);
+    }
+  };
+
+
+  const handleRegenerate = async () => {
+    if (!selectedId || loadingAction) return;
+    setLoadingAction('regenerate');
+    try {
+      const emailUrl = emailsUrl.replace('.json', `/${selectedId}/regenerate.json`);
+      await apiFetch(emailUrl, csrfToken, { method: 'POST' });
+      updateEmailStatus(selectedId, 'pending');
+      setEditSubject('');
+      setEditBody('');
+      setDetail(prev => prev ? { ...prev, generated_subject: null, generated_body: null, final_subject: null, final_body: null, subject: '', body: '', diff: null, status: 'pending' } : prev);
+    } finally {
+      setLoadingAction(null);
+    }
+  };
+
+  const handleSendQueued = async () => {
+    if (!confirm(`Send ${run.approved_count} queued emails?`)) return;
+    setLoadingAction('sendQueued');
+    try {
+      await apiFetch(sendQueuedUrl, csrfToken, { method: 'POST' });
+      setRun(prev => ({ ...prev, status: 'sending' }));
+    } finally {
+      setLoadingAction(null);
+    }
+  };
+
+  const handleSimulateReply = async () => {
+    if (!selectedId || !simulateReplyText.trim()) return;
+    setSimulateReplyStatus('sending');
+    try {
+      const emailUrl = emailsUrl.replace('.json', `/${selectedId}/simulate_reply.json`);
+      await apiFetch(emailUrl, csrfToken, { method: 'POST', body: JSON.stringify({ body: simulateReplyText }) });
+      setSimulateReplyStatus('sent');
+      setSimulateReplyText('');
+      setTimeout(() => setSimulateReplyStatus(null), 3000);
+    } catch {
+      setSimulateReplyStatus('error');
+      setTimeout(() => setSimulateReplyStatus(null), 3000);
+    }
+  };
+
+  const approvedCount = emails.filter(e => e.status === 'approved').length;
+  const pendingCount = emails.filter(e => ['pending', 'generated'].includes(e.status)).length;
+
+  return (
+    <div style={{ display: 'flex', height: '100%', fontFamily: 'system-ui, -apple-system, sans-serif' }}>
+      {/* Left pane: user list */}
+      <div style={{ width: '240px', borderRight: '1px solid var(--fog-dark, #d1d5db)', display: 'flex', flexDirection: 'column', background: 'var(--fog-light, #f9fafb)' }}>
+        <div style={{ padding: '12px', borderBottom: '1px solid var(--fog-dark, #d1d5db)' }}>
+          <div style={{ fontSize: '14px', fontWeight: 600 }}>
+            {run.frequency.charAt(0).toUpperCase() + run.frequency.slice(1)} Digest
+          </div>
+          <div style={{ fontSize: '12px', color: '#6b7280', marginTop: '2px' }}>
+            {new Date(run.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+          </div>
+          <div style={{ fontSize: '11px', color: '#9ca3af', marginTop: '4px' }}>
+            {run.total_count} users | {approvedCount} queued | {pendingCount} to review
+          </div>
+        </div>
+        <UserList emails={emails} selectedId={selectedId} onSelect={setSelectedId} />
+      </div>
+
+      {/* Center pane: email editor */}
+      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+        {/* Top bar */}
+        <div style={{ padding: '8px 16px', borderBottom: '1px solid var(--fog-dark, #d1d5db)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: '#fafafa', flexShrink: 0 }}>
+          <div style={{ fontSize: '13px', color: '#6b7280' }}>
+            {approvedCount} queued | {emails.filter(e => e.status === 'skipped').length} skipped | {pendingCount} to review
+          </div>
+          <div style={{ display: 'flex', gap: '8px' }}>
+            <button
+              onClick={handleSendQueued}
+              disabled={approvedCount === 0 || loadingAction === 'sendQueued'}
+              style={{
+                padding: '6px 12px', fontSize: '13px', borderRadius: '4px', border: 'none',
+                cursor: approvedCount > 0 && loadingAction !== 'sendQueued' ? 'pointer' : 'default',
+                background: approvedCount > 0 ? '#059669' : '#d1d5db', color: 'white',
+                opacity: loadingAction === 'sendQueued' ? 0.6 : 1,
+              }}
+            >
+              {loadingAction === 'sendQueued' ? 'Sending...' : `Send All Queued (${approvedCount})`}
+            </button>
+          </div>
+        </div>
+
+        {/* Generation progress */}
+        {run.status === 'generating' && (
+          <div style={{ padding: '16px' }}>
+            <GenerationProgress run={run} statusUrl={statusUrl} csrfToken={csrfToken} onComplete={setRun} />
+          </div>
+        )}
+
+        {/* Email detail */}
+        {loading ? (
+          <div style={{ padding: '24px', color: '#9ca3af' }}>Loading...</div>
+        ) : detail ? (
+          <div style={{ flex: 1, overflow: 'auto', padding: '16px' }}>
+            {/* Header */}
+            <div style={{ fontSize: '13px', color: '#6b7280', marginBottom: '12px', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+              <div>
+                <div>To: {detail.user_email} <a href={`/admin/users/${detail.user_id}`} target="_blank" rel="noopener noreferrer" style={{ fontSize: '12px', color: '#3b82f6', textDecoration: 'none', marginLeft: '6px' }}>[View User]</a></div>
+                <div>From: garry@garryslist.org</div>
+              </div>
+              {!isSent && (
+                <button onClick={handleRegenerate} disabled={!!loadingAction} style={{ padding: '4px 10px', fontSize: '12px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: loadingAction ? 'default' : 'pointer', background: 'white', color: '#6b7280', opacity: loadingAction === 'regenerate' ? 0.6 : 1 }}>
+                  {loadingAction === 'regenerate' ? 'Regenerating...' : '\u21BB Regenerate'}
+                </button>
+              )}
+            </div>
+
+            {/* Subject */}
+            <div style={{ marginBottom: '12px' }}>
+              <label style={{ fontSize: '12px', color: '#6b7280', display: 'block', marginBottom: '2px' }}>Subject</label>
+              <input
+                type="text"
+                value={editSubject}
+                onChange={e => setEditSubject(e.target.value)}
+                style={{ width: '100%', padding: '8px', border: '1px solid #d1d5db', borderRadius: '4px', fontSize: '14px', boxSizing: 'border-box', background: 'white' }}
+              />
+            </div>
+
+            {/* Body: side-by-side editor + preview */}
+            <div style={{ display: 'flex', gap: '16px', marginBottom: '12px' }}>
+              {/* Markdown editor */}
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <label style={{ fontSize: '12px', color: '#6b7280', display: 'block', marginBottom: '2px' }}>Markdown</label>
+                <textarea
+                  ref={bodyRef}
+                  value={editBody}
+                  onChange={e => setEditBody(e.target.value)}
+                  onFocus={() => { bodyFocusedRef.current = true; }}
+                  onBlur={() => { bodyFocusedRef.current = false; }}
+                  style={{
+                    width: '100%', padding: '8px', border: '1px solid #d1d5db', borderRadius: '4px',
+                    fontSize: '14px', fontFamily: 'Arial, Helvetica, sans-serif', lineHeight: '1.5',
+                    resize: 'none', minHeight: '200px', boxSizing: 'border-box', background: 'white',
+                  }}
+                />
+              </div>
+              {/* Rendered preview */}
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <label style={{ fontSize: '12px', color: '#6b7280', display: 'block', marginBottom: '2px' }}>Preview</label>
+                <div
+                  style={{
+                    padding: '8px', border: '1px solid #d1d5db', borderRadius: '4px',
+                    fontSize: '14px', fontFamily: 'Arial, Helvetica, sans-serif', lineHeight: '1.5',
+                    minHeight: '200px', background: 'white', overflowWrap: 'break-word', color: '#222',
+                  }}
+                  dangerouslySetInnerHTML={{ __html: digestBodyToPreviewHtml(editBody, embeddableMedia) }}
+                />
+              </div>
+            </div>
+
+            {/* Error */}
+            {detail.error_message && (
+              <div style={{ background: '#fef2f2', border: '1px solid #fecaca', borderRadius: '4px', padding: '8px', fontSize: '13px', color: '#dc2626', marginBottom: '12px' }}>
+                {detail.error_message}
+              </div>
+            )}
+
+            {/* Actions */}
+            <div style={{ display: 'flex', gap: '8px', marginBottom: '16px', flexWrap: 'wrap' }}>
+              <button onClick={navigatePrev} disabled={currentIndex <= 0 || !!loadingAction} style={{ padding: '6px 12px', fontSize: '13px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: currentIndex > 0 && !loadingAction ? 'pointer' : 'default', background: 'white', opacity: loadingAction ? 0.6 : 1 }}>
+                {'\u25C0'} Prev
+              </button>
+              <button onClick={handleSkip} disabled={!!loadingAction} style={{ padding: '6px 12px', fontSize: '13px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: loadingAction ? 'default' : 'pointer', background: 'white', opacity: loadingAction === 'skip' ? 0.6 : 1 }}>
+                {loadingAction === 'skip' ? 'Skipping...' : 'Skip'}
+              </button>
+              <button onClick={handleApprove} disabled={!!loadingAction} style={{ padding: '6px 12px', fontSize: '13px', border: 'none', borderRadius: '4px', cursor: loadingAction ? 'default' : 'pointer', background: '#2563eb', color: 'white', opacity: loadingAction === 'approve' ? 0.6 : 1 }}>
+                {loadingAction === 'approve' ? 'Approving...' : <>Approve & Queue {'\u25B6'}</>}
+              </button>
+              <button onClick={handleSendSingle} disabled={isSent || !!loadingAction} style={{ padding: '6px 12px', fontSize: '13px', border: 'none', borderRadius: '4px', cursor: isSent || loadingAction ? 'default' : 'pointer', background: isSent ? '#9ca3af' : '#059669', color: 'white', opacity: loadingAction === 'send' ? 0.6 : 1 }}>
+                {isSent ? 'Sent' : loadingAction === 'send' ? 'Sending...' : 'Approve & Send'}
+              </button>
+
+              <button onClick={navigateNext} disabled={currentIndex >= emails.length - 1 || !!loadingAction} style={{ padding: '6px 12px', fontSize: '13px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: currentIndex < emails.length - 1 && !loadingAction ? 'pointer' : 'default', background: 'white', opacity: loadingAction ? 0.6 : 1 }}>
+                Next {'\u25B6'}
+              </button>
+            </div>
+
+            {/* Simulate Reply (dev-only, for sent/sending emails) */}
+            {isSent && (
+              <div style={{ marginBottom: '16px', padding: '12px', background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: '6px' }}>
+                <div style={{ fontSize: '12px', fontWeight: 600, marginBottom: '6px', color: '#166534' }}>Simulate Reply</div>
+                <textarea
+                  value={simulateReplyText}
+                  onChange={e => setSimulateReplyText(e.target.value)}
+                  placeholder="Type a simulated reply from this user..."
+                  style={{ width: '100%', minHeight: '60px', padding: '8px', fontSize: '13px', border: '1px solid #d1d5db', borderRadius: '4px', resize: 'vertical', fontFamily: 'inherit' }}
+                />
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '6px' }}>
+                  <button
+                    onClick={handleSimulateReply}
+                    disabled={!simulateReplyText.trim() || simulateReplyStatus === 'sending'}
+                    style={{ padding: '4px 12px', fontSize: '12px', border: 'none', borderRadius: '4px', cursor: simulateReplyText.trim() && simulateReplyStatus !== 'sending' ? 'pointer' : 'default', background: '#166534', color: 'white', opacity: !simulateReplyText.trim() || simulateReplyStatus === 'sending' ? 0.5 : 1 }}
+                  >
+                    {simulateReplyStatus === 'sending' ? 'Sending...' : 'Send Reply'}
+                  </button>
+                  {simulateReplyStatus === 'sent' && <span style={{ fontSize: '12px', color: '#166534' }}>Reply created! Check user's Emails tab.</span>}
+                  {simulateReplyStatus === 'error' && <span style={{ fontSize: '12px', color: '#dc2626' }}>Failed to simulate reply</span>}
+                </div>
+              </div>
+            )}
+
+            <EmbedsReference posts={embeddablePosts} media={embeddableMedia} />
+            <UserContextPanel context={detail.user_context} />
+            <DiffPanel diff={detail.diff} />
+            <AiLogsPanel detail={detail} />
+          </div>
+        ) : (
+          <div style={{ padding: '24px', color: '#9ca3af' }}>Select a user to review their email</div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ─── Mount ──────────────────────────────────────────────────────
+
+function mountDigestReviewer(elementId: string) {
+  const el = document.getElementById(elementId);
+  if (!el) return;
+
+  const props: DigestReviewerProps = {
+    digestRun: JSON.parse(el.dataset.digestRun || '{}'),
+    emailsUrl: el.dataset.emailsUrl || '',
+    statusUrl: el.dataset.statusUrl || '',
+    sendQueuedUrl: el.dataset.sendQueuedUrl || '',
+    regenerateUrl: el.dataset.regenerateUrl || '',
+    embeddablePosts: JSON.parse(el.dataset.embeddablePosts || '[]'),
+    embeddableMedia: JSON.parse(el.dataset.embeddableMedia || '[]'),
+    csrfToken: el.dataset.csrfToken || '',
+  };
+
+  const root = createRoot(el);
+  root.render(<DigestReviewer {...props} />);
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  document.querySelectorAll('[data-react-component="DigestReviewer"]').forEach((el) => {
+    if (el.id && !el.hasAttribute('data-react-mounted')) {
+      el.setAttribute('data-react-mounted', 'true');
+      mountDigestReviewer(el.id);
+    }
+  });
+});
+
+document.addEventListener('turbo:load', () => {
+  document.querySelectorAll('[data-react-component="DigestReviewer"]').forEach((el) => {
+    if (el.id && !el.hasAttribute('data-react-mounted')) {
+      el.setAttribute('data-react-mounted', 'true');
+      mountDigestReviewer(el.id);
+    }
+  });
+});
+
+export { DigestReviewer, mountDigestReviewer };
+export type { DigestReviewerProps, DigestRun, EmailSummary, EmailDetail };

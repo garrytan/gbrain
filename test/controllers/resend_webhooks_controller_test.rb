@@ -157,6 +157,142 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
     assert_equal "msg_abc_xyz", EmailEvent.last.webhook_id
   end
 
+  # Inbound email (digest reply) tests
+
+  test "inbound email creates DigestReply from reply-to address" do
+    sent_email = digest_emails(:sent_email)
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: sent_email.user.email_address,
+        to: ["digest-#{sent_email.id}@reply.garryslist.org"],
+        subject: "Re: This week on Garry's List",
+        text: "Great newsletter, thanks Garry!",
+        message_id: "<inbound-test-1@mail.example.com>"
+      }
+    }
+
+    assert_difference "DigestReply.count", 1 do
+      post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    end
+
+    assert_response :ok
+
+    reply = DigestReply.last
+    assert_equal sent_email.id, reply.digest_email_id
+    assert_equal sent_email.user_id, reply.user_id
+    assert_equal "Great newsletter, thanks Garry!", reply.raw_body
+    assert_equal "pending", reply.processing_status
+    assert_equal "<inbound-test-1@mail.example.com>", reply.message_id
+  end
+
+  test "inbound email strips quoted text for extracted_body" do
+    sent_email = digest_emails(:sent_email)
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: sent_email.user.email_address,
+        to: ["digest-#{sent_email.id}@reply.garryslist.org"],
+        subject: "Re: This week on Garry's List",
+        text: "I agree about housing!\n\n> Hi Admin - weekly roundup.\n> -Garry",
+        message_id: "<inbound-test-2@mail.example.com>"
+      }
+    }
+
+    post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    assert_response :ok
+
+    reply = DigestReply.last
+    assert_equal "I agree about housing!", reply.extracted_body
+    assert_includes reply.raw_body, "> Hi Admin"
+  end
+
+  test "inbound email falls back to user lookup when no digest ID in address" do
+    sent_email = digest_emails(:sent_email)
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: sent_email.user.email_address,
+        to: ["hello@reply.garryslist.org"],
+        subject: "Re: Newsletter",
+        text: "Loved the article!",
+        message_id: "<inbound-test-3@mail.example.com>"
+      }
+    }
+
+    assert_difference "DigestReply.count", 1 do
+      post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    end
+
+    assert_response :ok
+    reply = DigestReply.last
+    assert_equal sent_email.id, reply.digest_email_id
+  end
+
+  test "inbound email returns ok when no matching digest email found" do
+    payload = {
+      type: "email.received",
+      data: {
+        from: "stranger@example.com",
+        to: ["digest-999999@reply.garryslist.org"],
+        subject: "Hello",
+        text: "Who is this?",
+        message_id: "<inbound-test-4@mail.example.com>"
+      }
+    }
+
+    assert_no_difference "DigestReply.count" do
+      post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    end
+
+    assert_response :ok
+  end
+
+  test "inbound email queues ProcessDigestReplyJob" do
+    sent_email = digest_emails(:sent_email)
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: sent_email.user.email_address,
+        to: ["digest-#{sent_email.id}@reply.garryslist.org"],
+        subject: "Re: Newsletter",
+        text: "I love this!",
+        message_id: "<inbound-test-5@mail.example.com>"
+      }
+    }
+
+    ProcessDigestReplyJob.expects(:perform_later).once
+
+    post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    assert_response :ok
+  end
+
+  test "inbound email skips duplicate by message_id" do
+    sent_email = digest_emails(:sent_email)
+    existing_message_id = digest_replies(:pending_reply).message_id
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: sent_email.user.email_address,
+        to: ["digest-#{sent_email.id}@reply.garryslist.org"],
+        subject: "Re: Newsletter",
+        text: "Duplicate!",
+        message_id: existing_message_id
+      }
+    }
+
+    assert_no_difference "DigestReply.count" do
+      post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    end
+
+    assert_response :ok
+  end
+
   test "infrastructure errors are reported to Sentry but return ok" do
     payload = {
       type: "email.sent",

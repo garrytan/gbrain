@@ -13,6 +13,7 @@ class ApplicantScreeningService
     scrape_social_media
     correlate_block_list
     score_affinity
+    assign_channels
 
     @screening.reload
     @screening.update!(
@@ -378,6 +379,19 @@ class ApplicantScreeningService
         Rails.logger.error("[ApplicantScreeningService] Scoring failed: #{e.message}")
         @screening.update!(last_error: "Scoring failed: #{e.message}")
         { "error" => "Scoring failed: #{e.message}" }
+      end
+    end
+  end
+
+  def assign_channels
+    track_step(:channel_assignment) do
+      begin
+        assigner = ApplicantChannelAssigner.new(@user)
+        assignments = assigner.assign!
+        { channels_assigned: assignments.size }
+      rescue => e
+        Rails.logger.error("[ApplicantScreeningService] Channel assignment failed: #{e.message}")
+        { "error" => "Channel assignment failed: #{e.message}" }
       end
     end
   end

@@ -1,0 +1,107 @@
+name: new_signup_no_profile
+category: status_awareness
+description: |
+  Just signed up, minimal data. No political profile, no memories, no essays.
+  Tests welcome tone and graceful handling of sparse user context.
+
+user_context:
+  first_name: Alex
+  full_name: Alex Rivera
+  email: alex@example.com
+  membership_status: draft
+  membership_status_context: "Started application but hasn't submitted"
+  days_since_signup: 2
+  is_first_digest: true
+  city: Oakland
+  state: CA
+  supported_channels: []
+  opposed_channels: []
+  recent_reads: []
+  recent_replies: []
+
+apply_url: "https://garryslist.org/membership"
+
+posts:
+  - id: 1
+    title: "Scott Wiener's SB 1234 Would Eliminate Single-Family Zoning Statewide"
+    tldr: "New bill would override local zoning to allow fourplexes everywhere"
+    url: "https://garryslist.org/posts/sb-1234"
+    channels: ["Housing", "State Politics"]
+    view_count_7d: 2100
+    read_time_minutes: 7
+    published_at: "Feb 10"
+    featured_media_id: 101
+    user_has_read: false
+    user_channel_match: []
+  - id: 2
+    title: "Connie Chan Votes to Cut AAPI Safety Funding"
+    tldr: "Supervisor votes against funding for AAPI safety patrol"
+    url: "https://garryslist.org/posts/connie-chan"
+    channels: ["Public Safety", "SF Politics"]
+    view_count_7d: 1800
+    read_time_minutes: 5
+    published_at: "Feb 11"
+    featured_media_id: 102
+    user_has_read: false
+    user_channel_match: []
+  - id: 3
+    title: "Oakland Mayor Faces Recall Petition"
+    tldr: "Recall organizers have gathered 40,000 signatures"
+    url: "https://garryslist.org/posts/oakland-recall"
+    channels: ["East Bay", "Local Politics"]
+    view_count_7d: 600
+    read_time_minutes: 3
+    published_at: "Feb 07"
+    user_has_read: false
+    user_channel_match: []
+
+expectations:
+  - type: body_contains
+    patterns:
+      - "Hi Alex"
+      - "Garry"
+      - "Founder, garryslist.org"
+  - type: body_contains_any
+    patterns:
+      - "/welcome/i"
+      - "/signed up/i"
+      - "/glad/i"
+      - "/just joined/i"
+      - "/application/i"
+      - "/finish/i"
+      - "/catch you up/i"
+      - "/new here/i"
+  - type: body_contains
+    patterns:
+      - "garryslist.org/membership"
+  - type: body_excludes
+    patterns:
+      - "Dear Alex"
+      - "I hope this"
+      - "## "
+      # AI tells
+      - "/here's the kicker/i"
+      - "/here's the thing/i"
+      - "/here's what/i"
+      - "/here's why/i"
+      - "/the twist/i"
+      - "/plot twist/i"
+      - "/but here's/i"
+      - "/let me break/i"
+      - "/what does this mean for you/i"
+      # Self-corrections
+      - "/no wait/i"
+      - "/scratch that/i"
+      - "/correction:/i"
+  - type: subject_not_empty
+  - type: has_links
+    min_count: 2
+  - type: has_media_embeds
+    min_count: 1
+    max_count: 3
+    pattern: "\\{\\{media:\\d+\\}\\}"
+  - type: quality_check
+    criteria:
+      gmail_authenticity: 0.7
+      status_awareness: 0.7
+      no_ai_tells: 0.7

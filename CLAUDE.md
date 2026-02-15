@@ -411,10 +411,11 @@ EVAL_VERBOSE=1 bin/test-lane --eval test/evals/applicant_affinity_eval_test.rb -
 **Categories:** tool_usage, voice_fidelity, onboarding, disagreement, group_recommendations
 
 **When to Run Evals (MANDATORY):**
-- **Any change to prompts, eval tests, eval fixtures, or eval judges** — you MUST run the affected evals before considering the task complete
+- **Any change to prompts, eval tests, eval fixtures, eval YAML cases, or eval judges** — you MUST run the affected evals before considering the task complete. Don't wait for approval to run them — just kick them off in the background as soon as the code changes are done. They must pass at least once before committing.
 - Before/after prompt changes - verify you didn't break existing behavior
 - Adding new behavior - write the eval first, then update the prompt
 - Debugging agent issues - add a case that reproduces the bug
+- **Non-deterministic failures are expected** — LLM evals are stochastic. If a case fails once but passes on retry, that's normal. A case that fails consistently across 2+ runs indicates a real problem.
 
 **Adding New Eval Cases:**
 1. Create YAML file in `test/evals/cases/<category>/`

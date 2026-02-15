@@ -1,0 +1,54 @@
+pending_run:
+  frequency: weekly
+  status: pending
+  audience: active
+  total_count: 0
+  generated_count: 0
+  approved_count: 0
+  sent_count: 0
+  skipped_count: 0
+  triggered_by: manual
+  post_catalog: []
+
+generating_run:
+  frequency: weekly
+  status: generating
+  audience: active
+  total_count: 3
+  generated_count: 1
+  approved_count: 0
+  sent_count: 0
+  skipped_count: 0
+  triggered_by: manual
+  post_catalog: '[{"id":1,"title":"Test Post","tldr":"A test","url":"https://garryslist.org/posts/test"}]'
+  generation_started_at: <%= 1.hour.ago.to_fs(:db) %>
+
+ready_for_review_run:
+  frequency: weekly
+  status: ready_for_review
+  audience: active
+  total_count: 2
+  generated_count: 2
+  approved_count: 0
+  sent_count: 0
+  skipped_count: 0
+  triggered_by: manual
+  post_catalog: '[{"id":1,"title":"Test Post","tldr":"A test","url":"https://garryslist.org/posts/test"}]'
+  generation_started_at: <%= 2.hours.ago.to_fs(:db) %>
+  generation_completed_at: <%= 1.hour.ago.to_fs(:db) %>
+
+sent_run:
+  frequency: weekly
+  status: sent
+  audience: active
+  total_count: 2
+  generated_count: 2
+  approved_count: 2
+  sent_count: 2
+  skipped_count: 0
+  triggered_by: cron
+  post_catalog: '[{"id":1,"title":"Old Post","tldr":"Old news","url":"https://garryslist.org/posts/old"}]'
+  generation_started_at: <%= 1.week.ago.to_fs(:db) %>
+  generation_completed_at: <%= 1.week.ago.to_fs(:db) %>
+  approved_at: <%= 6.days.ago.to_fs(:db) %>
+  sent_at: <%= 6.days.ago.to_fs(:db) %>

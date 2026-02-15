@@ -91,6 +91,7 @@ group :test do
   gem "mocha"
 end
 gem "redcarpet"
+gem "diffy"                  # Unified diff generation for digest email edits
 gem "csv"
 gem 'aws-sdk-s3'
 gem "stripe"

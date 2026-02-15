@@ -1,0 +1,200 @@
+require "test_helper"
+
+class DigestWriterServiceTest < ActiveSupport::TestCase
+  setup do
+    @run = digest_runs(:ready_for_review_run)
+    @run.update!(post_catalog: [
+      { id: 1, title: "Test Post", tldr: "About testing", url: "https://garryslist.org/posts/test",
+        channels: ["Housing"], view_count_7d: 100, published_at: "Feb 10" }
+    ])
+
+    @digest_email = digest_emails(:pending_email)
+
+    # Stub LLM to return valid tool use response
+    stub_digest_writer_response(
+      subject: "Housing bill drops this week",
+      body: "Hi Verified - here's what's happening.\n\n[Test Post](https://garryslist.org/posts/test)\n\n-Garry\nFounder, garryslist.org"
+    )
+  end
+
+  test "generates email with subject and body from LLM" do
+    service = DigestWriterService.new(@digest_email)
+    service.generate!
+
+    @digest_email.reload
+    assert_equal "generated", @digest_email.status
+    assert_equal "Housing bill drops this week", @digest_email.generated_subject
+    assert_includes @digest_email.generated_body, "Hi Verified"
+    assert_includes @digest_email.generated_body, "-Garry"
+    assert_not_nil @digest_email.generated_at
+  end
+
+  test "stores LLM debug fields" do
+    service = DigestWriterService.new(@digest_email)
+    service.generate!
+
+    @digest_email.reload
+    assert_equal AnthropicAdapter::MODEL_HAIKU, @digest_email.llm_model
+    assert_not_nil @digest_email.llm_prompt
+    assert_not_nil @digest_email.llm_response
+    assert_not_nil @digest_email.llm_duration_ms
+  end
+
+  test "stores user context snapshot" do
+    service = DigestWriterService.new(@digest_email)
+    service.generate!
+
+    @digest_email.reload
+    assert_not_nil @digest_email.user_context
+    assert_equal "active", @digest_email.membership_status
+  end
+
+  test "falls back to static email on LLM failure" do
+    AnthropicAdapter.any_instance.stubs(:chat).raises(StandardError, "API down")
+
+    service = DigestWriterService.new(@digest_email)
+    service.generate!
+
+    @digest_email.reload
+    assert_equal "generated", @digest_email.status
+    assert_equal "This week on Garry's List", @digest_email.generated_subject
+    assert_includes @digest_email.generated_body, "Hi Verified"
+    assert_includes @digest_email.generated_body, "-Garry"
+    assert_includes @digest_email.error_message, "API down"
+  end
+
+  test "falls back to static email on malformed response" do
+    AnthropicAdapter.any_instance.stubs(:chat).returns({
+      content: "I can't generate this",
+      tool_use: nil
+    })
+
+    service = DigestWriterService.new(@digest_email)
+    service.generate!
+
+    @digest_email.reload
+    assert_equal "generated", @digest_email.status
+    assert_equal "This week on Garry's List", @digest_email.generated_subject
+    assert_includes @digest_email.error_message, "Failed to parse"
+  end
+
+  test "skips email for ineligible user" do
+    # Create a bounced email event
+    EmailEvent.create!(
+      email_address: @digest_email.user.email_address,
+      event_type: "bounced",
+      resend_email_id: "test_#{SecureRandom.hex(4)}"
+    )
+
+    service = DigestWriterService.new(@digest_email)
+    service.generate!
+
+    @digest_email.reload
+    assert_equal "skipped", @digest_email.status
+  end
+
+  test "includes post catalog from digest run" do
+    called_with_messages = nil
+    AnthropicAdapter.any_instance.stubs(:chat).with do |args|
+      called_with_messages = args[:messages]
+      true
+    end.returns({
+      tool_use: [{
+        name: "write_digest_email",
+        input: { subject: "Test", body: "Test body" }
+      }]
+    })
+
+    service = DigestWriterService.new(@digest_email)
+    service.generate!
+
+    assert_not_nil called_with_messages
+    user_msg = called_with_messages.first[:content]
+    assert_includes user_msg, "Test Post"
+  end
+
+  test "fallback email includes post links" do
+    AnthropicAdapter.any_instance.stubs(:chat).raises(StandardError, "fail")
+
+    service = DigestWriterService.new(@digest_email)
+    service.generate!
+
+    @digest_email.reload
+    assert_includes @digest_email.generated_body, "[Test Post](https://garryslist.org/posts/test)"
+  end
+
+  test "handles empty post catalog" do
+    @run.update!(post_catalog: [])
+
+    service = DigestWriterService.new(@digest_email)
+    service.generate!
+
+    @digest_email.reload
+    assert_equal "generated", @digest_email.status
+  end
+
+  # ─── Section 3: build_apply_url ──────────────────────────
+
+  test "build_apply_url returns nil for active members" do
+    service = DigestWriterService.new(@digest_email)
+    user_context = { membership_status: "active" }
+
+    url = service.send(:build_apply_url, user_context)
+
+    assert_nil url
+  end
+
+  test "build_apply_url returns nil for applied members" do
+    service = DigestWriterService.new(@digest_email)
+    user_context = { membership_status: "applied" }
+
+    url = service.send(:build_apply_url, user_context)
+
+    assert_nil url
+  end
+
+  test "build_apply_url returns URL for no_membership users" do
+    service = DigestWriterService.new(@digest_email)
+    user_context = { membership_status: "no_membership" }
+
+    url = service.send(:build_apply_url, user_context)
+
+    assert_equal "https://garryslist.org/membership", url
+  end
+
+  test "build_apply_url returns URL for draft without TOS" do
+    user = @digest_email.user
+    user.update_columns(accepted_tos_at: nil)
+
+    service = DigestWriterService.new(@digest_email)
+    user_context = { membership_status: "draft" }
+
+    url = service.send(:build_apply_url, user_context)
+
+    assert_equal "https://garryslist.org/membership", url
+  end
+
+  test "build_apply_url returns nil for draft WITH TOS" do
+    user = @digest_email.user
+    assert_not_nil user.accepted_tos_at # fixture has TOS accepted
+
+    service = DigestWriterService.new(@digest_email)
+    user_context = { membership_status: "draft" }
+
+    url = service.send(:build_apply_url, user_context)
+
+    assert_nil url
+  end
+
+  private
+
+  def stub_digest_writer_response(subject:, body:)
+    AnthropicAdapter.any_instance.stubs(:chat).returns({
+      tool_use: [{
+        name: "write_digest_email",
+        input: { subject: subject, body: body }
+      }],
+      usage: { input_tokens: 3500, output_tokens: 500 }
+    })
+  end
+end

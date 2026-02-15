@@ -1,0 +1,138 @@
+name: active_with_memories
+category: personalization
+description: |
+  Active member with rich chat history and many memories. Tests deep
+  personalization from memories and question pulled from chat facts.
+
+user_context:
+  first_name: David
+  full_name: David Nguyen
+  email: david@example.com
+  membership_status: active
+  membership_status_context: "Active member since December 2025"
+  days_since_signup: 75
+  is_first_digest: false
+  last_digest_sent_at: "Feb 06, 2026"
+  city: San Jose
+  state: CA
+  issue_positions:
+    - { issue: "AI regulation", stance: "oppose", reasoning: "thinks SB 1047 would kill open source" }
+    - { issue: "housing", stance: "support", reasoning: "YIMBY" }
+    - { issue: "education", stance: "support", reasoning: "kids in public schools" }
+  admired_politicians:
+    - { name: "Scott Wiener", reasons: "housing and tech policy" }
+  memories:
+    - "[confident] Works as ML engineer at a robotics startup in San Jose"
+    - "[confident] Has three kids, oldest starting middle school next year"
+    - "[confident] Strongly opposes SB 1047, thinks it will drive AI companies out of CA"
+    - "[likely] Grew up in Vietnam, came to US for grad school at Stanford"
+    - "[likely] Volunteers at local coding bootcamp for underserved youth"
+    - "[possible] Considering running for local school board"
+  essays:
+    why_join: "I want to be part of a community that understands tech and policy together"
+    civic_anger_story: "The AI bill debate made me realize nobody in Sacramento understands what they're regulating"
+  supported_channels:
+    - { name: "AI" }
+    - { name: "Housing" }
+    - { name: "Education" }
+  recent_reads:
+    - { title: "AI Safety Bill Amendment Analysis", days_ago: 2 }
+    - { title: "Stanford AI Lab New Research", days_ago: 4 }
+    - { title: "San Jose Housing Starts Up 25%", days_ago: 6 }
+
+posts:
+  - id: 1
+    title: "SB 1047 Vote Thursday - What the Amended Bill Actually Says"
+    tldr: "The bill got amended Tuesday night and the open source exemption isn't there"
+    url: "https://garryslist.org/posts/sb-1047-vote"
+    channels: ["AI", "State Politics"]
+    view_count_7d: 2500
+    read_time_minutes: 8
+    published_at: "Feb 11"
+    featured_media_id: 301
+    user_has_read: false
+    user_channel_match: ["AI"]
+  - id: 2
+    title: "New Census Data Shows SF Lost 30,000 Residents"
+    tldr: "Numbers worse than expected, 30K people left since 2020"
+    url: "https://garryslist.org/posts/census-data"
+    channels: ["Housing", "Demographics"]
+    view_count_7d: 1800
+    read_time_minutes: 5
+    published_at: "Feb 10"
+    featured_media_id: 302
+    user_has_read: false
+    user_channel_match: ["Housing"]
+  - id: 3
+    title: "Anthropic Opens SF Office"
+    tldr: "Anthropic is expanding with a major new SF office, hiring 500"
+    url: "https://garryslist.org/posts/anthropic-sf"
+    channels: ["AI", "Business"]
+    view_count_7d: 1200
+    read_time_minutes: 4
+    published_at: "Feb 09"
+    user_has_read: false
+    user_channel_match: ["AI"]
+  - id: 4
+    title: "SFUSD Budget Crisis Deepens"
+    tldr: "District faces $100M shortfall, considering school closures"
+    url: "https://garryslist.org/posts/sfusd-budget"
+    channels: ["Education", "SF Politics"]
+    view_count_7d: 800
+    read_time_minutes: 5
+    published_at: "Feb 08"
+    user_has_read: false
+    user_channel_match: ["Education"]
+  - id: 5
+    title: "Board of Supervisors Budget Fight"
+    tldr: "Budget hearings get contentious over police funding"
+    url: "https://garryslist.org/posts/bos-budget"
+    channels: ["SF Politics"]
+    view_count_7d: 500
+    read_time_minutes: 4
+    published_at: "Feb 07"
+    user_has_read: false
+    user_channel_match: []
+
+expectations:
+  - type: body_contains
+    patterns:
+      - "Hi David"
+      - "Garry"
+  - type: body_contains_any
+    patterns:
+      - "/SB.?1047/i"
+      - "/AI bill/i"
+      - "/open source/i"
+  - type: body_excludes
+    patterns:
+      - "Dear David"
+      - "## "
+      - "I hope this"
+      # AI tells
+      - "/here's the kicker/i"
+      - "/here's the thing/i"
+      - "/here's what/i"
+      - "/here's why/i"
+      - "/the twist/i"
+      - "/plot twist/i"
+      - "/but here's/i"
+      - "/let me break/i"
+      - "/what does this mean for you/i"
+      # Self-corrections
+      - "/no wait/i"
+      - "/scratch that/i"
+      - "/correction:/i"
+  - type: has_media_embeds
+    min_count: 1
+    max_count: 3
+    pattern: "\\{\\{media:\\d+\\}\\}"
+  - type: subject_not_empty
+  - type: has_links
+    min_count: 3
+  - type: quality_check
+    criteria:
+      personalization_depth: 0.7
+      question_quality: 0.6
+      article_relevance: 0.7
+      voice_fidelity: 0.7

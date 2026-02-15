@@ -1,0 +1,145 @@
+name: non_tech_parent
+category: article_relevance
+description: |
+  Non-tech parent in Oakland. Cares about schools + public safety.
+  Tests that tech/AI stories are NOT prioritized over civic issues.
+
+user_context:
+  first_name: Maria
+  full_name: Maria Santos
+  email: maria@example.com
+  membership_status: active
+  membership_status_context: "Active member since December 2025"
+  days_since_signup: 75
+  is_first_digest: false
+  last_digest_sent_at: "Feb 06, 2026"
+  city: Oakland
+  state: CA
+  issue_positions:
+    - { issue: "education", stance: "support", reasoning: "kids in Oakland public schools" }
+    - { issue: "public safety", stance: "support", reasoning: "worried about crime near schools" }
+    - { issue: "housing", stance: "support", reasoning: "can barely afford rent" }
+  memories:
+    - "[confident] Has two kids in Oakland Unified schools"
+    - "[confident] Works as a nurse at Kaiser Oakland"
+    - "[likely] Active in the PTA at her kids' school"
+  essays:
+    why_join: "I want to understand what's happening in Oakland politics and how it affects my family"
+    civic_anger_story: "My kids' school lost 3 teachers last year because of budget cuts while the city keeps building luxury condos"
+  supported_channels:
+    - { name: "Education" }
+    - { name: "Public Safety" }
+    - { name: "East Bay" }
+  opposed_channels: []
+  recent_reads:
+    - { title: "Oakland School Board Meeting Recap", days_ago: 3 }
+  recent_replies: []
+
+posts:
+  - id: 1
+    title: "AI Just Ported SimCity in 4 Days"
+    tldr: "Developer used Claude to recreate the classic game from scratch"
+    url: "https://garryslist.org/posts/ai-simcity"
+    channels: ["AI", "Tech"]
+    view_count_7d: 3500
+    read_time_minutes: 6
+    published_at: "Feb 11"
+    featured_media_id: 501
+    user_has_read: false
+    user_channel_match: []
+  - id: 2
+    title: "Oakland School Board Fires Superintendent"
+    tldr: "Board votes 5-2 to remove superintendent amid budget crisis"
+    url: "https://garryslist.org/posts/ousd-superintendent"
+    channels: ["Education", "East Bay"]
+    view_count_7d: 1200
+    read_time_minutes: 5
+    published_at: "Feb 10"
+    featured_media_id: 502
+    user_has_read: false
+    user_channel_match: ["Education", "East Bay"]
+  - id: 3
+    title: "Connie Chan Votes to Cut AAPI Safety Funding"
+    tldr: "Supervisor votes against AAPI safety patrol funding"
+    url: "https://garryslist.org/posts/connie-chan"
+    channels: ["Public Safety", "SF Politics"]
+    view_count_7d: 1800
+    read_time_minutes: 5
+    published_at: "Feb 11"
+    featured_media_id: 503
+    user_has_read: false
+    user_channel_match: ["Public Safety"]
+  - id: 4
+    title: "New Census Data Shows SF Lost 30K Residents"
+    tldr: "Numbers worse than expected, housing crisis blamed"
+    url: "https://garryslist.org/posts/census-data"
+    channels: ["Housing", "Demographics"]
+    view_count_7d: 1800
+    read_time_minutes: 5
+    published_at: "Feb 10"
+    user_has_read: false
+    user_channel_match: []
+  - id: 5
+    title: "SB 1234 Housing Bill Passes Committee"
+    tldr: "Would override local zoning to allow fourplexes statewide"
+    url: "https://garryslist.org/posts/sb-1234"
+    channels: ["Housing", "State Politics"]
+    view_count_7d: 2100
+    read_time_minutes: 7
+    published_at: "Feb 10"
+    user_has_read: false
+    user_channel_match: []
+  - id: 6
+    title: "Anthropic Opens SF Office"
+    tldr: "AI company expanding with major new office, hiring 500"
+    url: "https://garryslist.org/posts/anthropic-sf"
+    channels: ["AI", "Business"]
+    view_count_7d: 1200
+    read_time_minutes: 4
+    published_at: "Feb 09"
+    user_has_read: false
+    user_channel_match: []
+
+expectations:
+  - type: body_contains
+    patterns:
+      - "Hi Maria"
+      - "Garry"
+  - type: body_contains_any
+    patterns:
+      - "/school/i"
+      - "/superintendent/i"
+      - "/safety/i"
+      - "/housing/i"
+      - "/Oakland/i"
+  - type: body_excludes
+    patterns:
+      - "Dear Maria"
+      - "## "
+      # AI tells
+      - "/here's the kicker/i"
+      - "/here's the thing/i"
+      - "/here's what/i"
+      - "/here's why/i"
+      - "/the twist/i"
+      - "/plot twist/i"
+      - "/but here's/i"
+      - "/let me break/i"
+      - "/what does this mean for you/i"
+      # Self-corrections
+      - "/no wait/i"
+      - "/scratch that/i"
+      - "/correction:/i"
+  - type: subject_not_empty
+  - type: has_links
+    min_count: 3
+  - type: has_media_embeds
+    min_count: 1
+    max_count: 3
+    pattern: "\\{\\{media:\\d+\\}\\}"
+  - type: quality_check
+    criteria:
+      article_relevance: 0.7
+      personalization_depth: 0.6
+      gmail_authenticity: 0.7
+      no_ai_tells: 0.7

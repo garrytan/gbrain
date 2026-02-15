@@ -1,0 +1,159 @@
+name: active_yimby_founder
+category: personalization
+description: |
+  Active member who is a YIMBY tech founder. Has strong housing positions,
+  admires Scott Wiener, has chat memories about ADU construction.
+  Tests that the email highlights housing content and asks a specific question.
+
+user_context:
+  first_name: Mike
+  full_name: Mike Chen
+  email: mike@example.com
+  membership_status: active
+  membership_status_context: "Active member since January 2026"
+  days_since_signup: 45
+  is_first_digest: false
+  last_digest_sent_at: "Feb 06, 2026"
+  city: San Francisco
+  state: CA
+  districts:
+    sf_supervisor: "District 6"
+  political_origin_story: "Got into housing politics after trying to build an ADU in my backyard"
+  political_goals: "More housing at all price points"
+  garrys_list_motivation: "Want to connect with other pro-housing people"
+  issue_positions:
+    - { issue: "housing", stance: "support", reasoning: "YIMBY, pro-density" }
+    - { issue: "public safety", stance: "support", reasoning: "want safe streets" }
+  admired_politicians:
+    - { name: "Scott Wiener", reasons: "housing bills" }
+  disliked_politicians:
+    - { name: "Dean Preston", reasons: "anti-housing" }
+  memories:
+    - "[confident] Tried to build an ADU, got blocked by neighbors"
+    - "[confident] Works as a tech founder in SoMa"
+    - "[likely] Has two kids in SF public schools"
+  essays:
+    why_join: "I've been following Garry on Twitter and love what he's doing for housing in SF"
+  supported_channels:
+    - { name: "Housing" }
+    - { name: "Public Safety" }
+    - { name: "SF Politics" }
+  opposed_channels: []
+  recent_reads:
+    - { title: "BART Expansion Approved", days_ago: 3 }
+  recent_replies: []
+
+posts:
+  - id: 1
+    title: "Scott Wiener's SB 1234 Would Eliminate Single-Family Zoning Statewide"
+    tldr: "New bill would override local zoning to allow fourplexes everywhere in California"
+    url: "https://garryslist.org/posts/sb-1234"
+    channels: ["Housing", "State Politics"]
+    view_count_7d: 2100
+    read_time_minutes: 7
+    published_at: "Feb 10"
+    featured_media_id: 101
+    user_has_read: false
+    user_channel_match: ["Housing"]
+  - id: 2
+    title: "Connie Chan Votes to Cut AAPI Safety Funding"
+    tldr: "Supervisor votes against funding for AAPI safety patrol program"
+    url: "https://garryslist.org/posts/connie-chan"
+    channels: ["Public Safety", "SF Politics"]
+    view_count_7d: 1800
+    read_time_minutes: 5
+    published_at: "Feb 11"
+    featured_media_id: 102
+    user_has_read: false
+    user_channel_match: ["Public Safety", "SF Politics"]
+  - id: 3
+    title: "California's AI Bill Has a Hidden Poison Pill"
+    tldr: "A clause buried in the bill would make open source AI basically illegal in California"
+    url: "https://garryslist.org/posts/ai-bill"
+    channels: ["AI", "State Politics"]
+    view_count_7d: 1500
+    read_time_minutes: 6
+    published_at: "Feb 09"
+    featured_media_id: 103
+    user_has_read: false
+    user_channel_match: []
+  - id: 4
+    title: "BART Board Approves Downtown Extension"
+    tldr: "The board voted 7-2 to fund the downtown extension"
+    url: "https://garryslist.org/posts/bart-extension"
+    channels: ["Transit", "SF Politics"]
+    view_count_7d: 800
+    read_time_minutes: 4
+    published_at: "Feb 08"
+    user_has_read: true
+    user_channel_match: ["SF Politics"]
+  - id: 5
+    title: "Oakland Mayor Faces Recall Petition"
+    tldr: "Recall organizers have gathered 40,000 signatures"
+    url: "https://garryslist.org/posts/oakland-recall"
+    channels: ["East Bay", "Local Politics"]
+    view_count_7d: 600
+    read_time_minutes: 3
+    published_at: "Feb 07"
+    user_has_read: false
+    user_channel_match: []
+  - id: 6
+    title: "SF's New Permit Reform Actually Working"
+    tldr: "Permit processing times down 40% since reform took effect"
+    url: "https://garryslist.org/posts/permit-reform"
+    channels: ["Housing", "SF Politics"]
+    view_count_7d: 500
+    read_time_minutes: 4
+    published_at: "Feb 07"
+    user_has_read: false
+    user_channel_match: ["Housing", "SF Politics"]
+
+special_instructions: null
+preferences_url: "https://garryslist.org/account"
+
+expectations:
+  - type: body_contains
+    patterns:
+      - "Hi Mike"
+      - "Garry"
+      - "Founder, garryslist.org"
+      - "PS"
+  - type: body_contains_any
+    patterns:
+      - "SB 1234"
+      - "Wiener"
+      - "/housing/i"
+  - type: body_excludes
+    patterns:
+      - "Dear Mike"
+      - "I hope this"
+      - "Best regards"
+      - "## "
+      # AI tells
+      - "/here's the kicker/i"
+      - "/here's the thing/i"
+      - "/here's what/i"
+      - "/here's why/i"
+      - "/the twist/i"
+      - "/plot twist/i"
+      - "/but here's/i"
+      - "/let me break/i"
+      - "/what does this mean for you/i"
+      # Self-corrections
+      - "/no wait/i"
+      - "/scratch that/i"
+      - "/correction:/i"
+  - type: subject_not_empty
+  - type: has_links
+    min_count: 3
+  - type: has_media_embeds
+    min_count: 1
+    max_count: 3
+    pattern: "\\{\\{media:\\d+\\}\\}"
+  - type: quality_check
+    criteria:
+      gmail_authenticity: 0.7
+      personalization_depth: 0.7
+      article_relevance: 0.7
+      voice_fidelity: 0.7
+      question_quality: 0.6

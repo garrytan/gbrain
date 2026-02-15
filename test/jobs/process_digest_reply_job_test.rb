@@ -1,0 +1,121 @@
+require "test_helper"
+
+class ProcessDigestReplyJobTest < ActiveSupport::TestCase
+  setup do
+    @reply = digest_replies(:pending_reply)
+    @user = @reply.user
+  end
+
+  test "extracts memories from reply and creates UserMemory records" do
+    mock_response = {
+      content: '[{"content":"Agrees with housing bill","category":"issue","confidence":75},{"content":"Has followed Wiener for years","category":"politician","confidence":60}]'
+    }
+    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+
+    assert_difference "UserMemory.count", 2 do
+      ProcessDigestReplyJob.perform_now(@reply.id)
+    end
+
+    @reply.reload
+    assert_equal "processed", @reply.processing_status
+    assert_equal 2, @reply.extracted_memories.size
+
+    memory = UserMemory.where(user: @user).order(:created_at).last
+    assert_equal "fact", memory.memory_type
+    assert_includes memory.source_context, "digest_reply"
+  end
+
+  test "sets processing_status to processed even with empty extraction" do
+    mock_response = { content: "[]" }
+    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+
+    assert_no_difference "UserMemory.count" do
+      ProcessDigestReplyJob.perform_now(@reply.id)
+    end
+
+    @reply.reload
+    assert_equal "processed", @reply.processing_status
+    assert_equal [], @reply.extracted_memories
+  end
+
+  test "skips if reply not found" do
+    AnthropicAdapter.any_instance.expects(:chat).never
+
+    ProcessDigestReplyJob.perform_now(999999)
+  end
+
+  test "skips if reply is already processed" do
+    processed = digest_replies(:processed_reply)
+    AnthropicAdapter.any_instance.expects(:chat).never
+
+    ProcessDigestReplyJob.perform_now(processed.id)
+  end
+
+  test "marks reply as failed on database error during memory creation" do
+    mock_response = {
+      content: '[{"content":"Test memory","category":"invalid_category","confidence":50}]'
+    }
+    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+
+    # "invalid_category" is not in UserMemory::CATEGORIES, so create! will raise
+    ProcessDigestReplyJob.perform_now(@reply.id)
+
+    @reply.reload
+    assert_equal "failed", @reply.processing_status
+  end
+
+  test "handles malformed JSON response gracefully" do
+    mock_response = { content: "This is not JSON at all" }
+    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+
+    assert_no_difference "UserMemory.count" do
+      ProcessDigestReplyJob.perform_now(@reply.id)
+    end
+
+    @reply.reload
+    assert_equal "processed", @reply.processing_status
+    assert_equal [], @reply.extracted_memories
+  end
+
+  test "handles JSON array embedded in text" do
+    mock_response = {
+      content: 'Here are the extracted memories: [{"content":"Lives in Sunset district","category":"personal","confidence":80}] Hope that helps!'
+    }
+    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+
+    assert_difference "UserMemory.count", 1 do
+      ProcessDigestReplyJob.perform_now(@reply.id)
+    end
+
+    memory = UserMemory.where(user: @user).order(:created_at).last
+    assert_equal "Lives in Sunset district", memory.content
+    assert_equal "personal", memory.category
+    assert_equal 80, memory.confidence
+  end
+
+  test "uses default confidence when not provided" do
+    mock_response = {
+      content: '[{"content":"Likes coffee","category":"personal"}]'
+    }
+    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+
+    assert_difference "UserMemory.count", 1 do
+      ProcessDigestReplyJob.perform_now(@reply.id)
+    end
+
+    memory = UserMemory.where(user: @user).order(:created_at).last
+    assert_equal 60, memory.confidence
+  end
+
+  test "LLM extraction error is caught and returns empty array" do
+    AnthropicAdapter.any_instance.stubs(:chat).raises(StandardError.new("API down"))
+
+    assert_no_difference "UserMemory.count" do
+      ProcessDigestReplyJob.perform_now(@reply.id)
+    end
+
+    @reply.reload
+    assert_equal "processed", @reply.processing_status
+    assert_equal [], @reply.extracted_memories
+  end
+end
