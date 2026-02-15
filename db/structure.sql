@@ -67,6 +67,84 @@ SET default_tablespace = '';
 SET default_table_access_method = heap;
 
 --
+-- Name: content_sources; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.content_sources (
+    id bigint NOT NULL,
+    affinity_reasoning text,
+    affinity_score integer,
+    author character varying,
+    body_images_processed_at timestamp(6) without time zone,
+    classified_at timestamp(6) without time zone,
+    clean_content text,
+    content_hash character varying,
+    conversation_id character varying,
+    crawl_status character varying DEFAULT 'pending'::character varying NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    error_count integer DEFAULT 0 NOT NULL,
+    error_metadata jsonb DEFAULT '{}'::jsonb,
+    in_reply_to_tweet_id character varying,
+    last_attempted_at timestamp(6) without time zone,
+    last_embedded_at timestamp(6) without time zone,
+    last_error text,
+    last_fetched_at timestamp(6) without time zone,
+    metadata jsonb DEFAULT '{}'::jsonb,
+    organization_id bigint,
+    parent_content_source_id bigint,
+    publication_id bigint,
+    published_at timestamp(6) without time zone,
+    raw_content text,
+    relationship_type character varying,
+    scored_at timestamp(6) without time zone,
+    source_type character varying NOT NULL,
+    source_url character varying NOT NULL,
+    thread_position integer,
+    title character varying,
+    updated_at timestamp(6) without time zone NOT NULL,
+    pdf_page_count integer,
+    pdf_extraction_method character varying,
+    generated_summary text,
+    word_count integer,
+    extraction_status character varying DEFAULT 'pending'::character varying,
+    pdf_hosted_file_id bigint,
+    garrylist_worthy boolean,
+    author_expertise character varying,
+    publication_type character varying,
+    search_vector tsvector
+);
+
+
+--
+-- Name: content_sources_build_search_vector(public.content_sources); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.content_sources_build_search_vector(cs public.content_sources) RETURNS tsvector
+    LANGUAGE plpgsql IMMUTABLE
+    AS $$
+BEGIN
+  RETURN
+    setweight(to_tsvector('english', coalesce(cs.title, '')), 'A') ||
+    setweight(to_tsvector('english', coalesce(cs.generated_summary, '')), 'B');
+END
+$$;
+
+
+--
+-- Name: content_sources_search_vector_trigger(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.content_sources_search_vector_trigger() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  NEW.search_vector := content_sources_build_search_vector(NEW);
+  RETURN NEW;
+END
+$$;
+
+
+--
 -- Name: posts; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -881,54 +959,6 @@ CREATE SEQUENCE public.content_media_id_seq
 --
 
 ALTER SEQUENCE public.content_media_id_seq OWNED BY public.content_media.id;
-
-
---
--- Name: content_sources; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.content_sources (
-    id bigint NOT NULL,
-    affinity_reasoning text,
-    affinity_score integer,
-    author character varying,
-    body_images_processed_at timestamp(6) without time zone,
-    classified_at timestamp(6) without time zone,
-    clean_content text,
-    content_hash character varying,
-    conversation_id character varying,
-    crawl_status character varying DEFAULT 'pending'::character varying NOT NULL,
-    created_at timestamp(6) without time zone NOT NULL,
-    error_count integer DEFAULT 0 NOT NULL,
-    error_metadata jsonb DEFAULT '{}'::jsonb,
-    in_reply_to_tweet_id character varying,
-    last_attempted_at timestamp(6) without time zone,
-    last_embedded_at timestamp(6) without time zone,
-    last_error text,
-    last_fetched_at timestamp(6) without time zone,
-    metadata jsonb DEFAULT '{}'::jsonb,
-    organization_id bigint,
-    parent_content_source_id bigint,
-    publication_id bigint,
-    published_at timestamp(6) without time zone,
-    raw_content text,
-    relationship_type character varying,
-    scored_at timestamp(6) without time zone,
-    source_type character varying NOT NULL,
-    source_url character varying NOT NULL,
-    thread_position integer,
-    title character varying,
-    updated_at timestamp(6) without time zone NOT NULL,
-    pdf_page_count integer,
-    pdf_extraction_method character varying,
-    generated_summary text,
-    word_count integer,
-    extraction_status character varying DEFAULT 'pending'::character varying,
-    pdf_hosted_file_id bigint,
-    garrylist_worthy boolean,
-    author_expertise character varying,
-    publication_type character varying
-);
 
 
 --
@@ -4034,6 +4064,13 @@ CREATE INDEX index_content_sources_on_publication_id_and_created_at ON public.co
 
 
 --
+-- Name: index_content_sources_on_search_vector; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_content_sources_on_search_vector ON public.content_sources USING gin (search_vector);
+
+
+--
 -- Name: index_content_sources_on_source_type; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -5084,6 +5121,13 @@ CREATE INDEX index_x_posts_on_x_account_id_and_tweeted_at ON public.x_posts USIN
 
 
 --
+-- Name: content_sources content_sources_search_vector_update; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER content_sources_search_vector_update BEFORE INSERT OR UPDATE OF title, generated_summary ON public.content_sources FOR EACH ROW EXECUTE FUNCTION public.content_sources_search_vector_trigger();
+
+
+--
 -- Name: posts posts_search_vector_update; Type: TRIGGER; Schema: public; Owner: -
 --
 
@@ -5780,6 +5824,7 @@ INSERT INTO "schema_migrations" (version) VALUES
 ('20260215035604'),
 ('20260214225321'),
 ('20260214213539'),
+('20260214171057'),
 ('20260214100000'),
 ('20260214091004'),
 ('20260214085719'),

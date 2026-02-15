@@ -14,7 +14,7 @@ class ContentIngestionServiceTest < ActiveSupport::TestCase
     service = ContentIngestionService.new(@source)
     text = (1..500).map { |i| "word#{i}" }.join(" ")
 
-    chunks = service.send(:chunk_text, text)
+    chunks = ContentChunk.chunk_text(text)
 
     assert chunks.length > 1, "Should create multiple chunks for 500 words"
     chunks.each do |chunk|
@@ -27,7 +27,7 @@ class ContentIngestionServiceTest < ActiveSupport::TestCase
     service = ContentIngestionService.new(@source)
     text = "This is a short piece of text"
 
-    chunks = service.send(:chunk_text, text)
+    chunks = ContentChunk.chunk_text(text)
 
     assert_equal 1, chunks.length
     assert_equal text, chunks.first
@@ -39,7 +39,7 @@ class ContentIngestionServiceTest < ActiveSupport::TestCase
     words = (1..600).map { |i| "word#{i}" }
     text = words.join(" ")
 
-    chunks = service.send(:chunk_text, text)
+    chunks = ContentChunk.chunk_text(text)
 
     # With overlap, consecutive chunks should share some words
     assert chunks.length >= 2, "Need at least 2 chunks to test overlap"
@@ -95,5 +95,98 @@ class ContentIngestionServiceTest < ActiveSupport::TestCase
 
   test "ingest_url class method exists" do
     assert_respond_to ContentIngestionService, :ingest_url
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Ingest behavior tests
+  # ─────────────────────────────────────────────────────────
+
+  test "ingest creates chunks with embeddings for worthy source" do
+    source = ContentSource.create!(
+      source_url: "https://x.com/test/ingest-#{SecureRandom.hex(4)}",
+      source_type: :tweet,
+      raw_content: "Political content about housing policy in SF " * 50,
+      garrylist_worthy: true
+    )
+
+    result = ContentIngestionService.new(source).ingest
+
+    assert result, "ingest should return true"
+    assert source.content_chunks.any?, "Should have chunks"
+    assert source.reload.last_embedded_at.present?, "Should have embedded timestamp"
+    assert source.content_hash.present?, "Should have content_hash set"
+  end
+
+  test "ingest skips unchanged content by hash" do
+    source = ContentSource.create!(
+      source_url: "https://x.com/test/hash-skip-#{SecureRandom.hex(4)}",
+      source_type: :tweet,
+      raw_content: "Content that stays the same " * 50,
+      garrylist_worthy: true
+    )
+
+    # First ingest — creates chunks
+    ContentIngestionService.new(source).ingest
+    first_chunk_ids = source.content_chunks.pluck(:id)
+    assert first_chunk_ids.any?, "Should have chunks after first ingest"
+
+    # Second ingest — same content, should skip (chunks unchanged)
+    result = ContentIngestionService.new(source.reload).ingest
+    assert result, "Should return true (skip is success)"
+    assert_equal first_chunk_ids, source.content_chunks.pluck(:id), "Chunk IDs should be unchanged"
+  end
+
+  test "ingest rechunks when content changes" do
+    source = ContentSource.create!(
+      source_url: "https://x.com/test/hash-change-#{SecureRandom.hex(4)}",
+      source_type: :tweet,
+      raw_content: "Original content " * 50,
+      garrylist_worthy: true
+    )
+
+    # First ingest
+    ContentIngestionService.new(source).ingest
+    first_chunk_ids = source.content_chunks.pluck(:id)
+    first_hash = source.reload.content_hash
+
+    # Change content
+    source.update!(raw_content: "Updated content about a new topic " * 50)
+
+    # Second ingest — should re-chunk
+    ContentIngestionService.new(source.reload).ingest
+    second_chunk_ids = source.content_chunks.pluck(:id)
+    second_hash = source.reload.content_hash
+
+    assert_not_equal first_hash, second_hash, "Hash should change"
+    assert_empty first_chunk_ids & second_chunk_ids, "Should have new chunk records"
+  end
+
+  test "ingest rejects non-worthy source" do
+    source = ContentSource.create!(
+      source_url: "https://x.com/test/unworthy-#{SecureRandom.hex(4)}",
+      source_type: :tweet,
+      raw_content: "Not politically relevant content " * 50,
+      garrylist_worthy: false
+    )
+
+    result = ContentIngestionService.new(source).ingest
+
+    assert_not result, "Should return false for non-worthy source"
+    assert source.content_chunks.empty?, "Should have no chunks"
+  end
+
+  test "ingest returns false when no content" do
+    source = ContentSource.create!(
+      source_url: "https://x.com/test/no-content-#{SecureRandom.hex(4)}",
+      source_type: :tweet,
+      raw_content: nil,
+      garrylist_worthy: true
+    )
+
+    # Stub fetch_content to not actually make HTTP calls
+    ContentIngestionService.any_instance.stubs(:fetch_content)
+
+    result = ContentIngestionService.new(source).ingest
+    assert_not result, "Should return false with no content"
   end
 end

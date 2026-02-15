@@ -170,6 +170,39 @@ class PostResearchServiceTest < ActiveSupport::TestCase
     assert_includes result, "No prior Garry takes found"
   end
 
+  test "search_garry_takes uses clean query without garrytan appended" do
+    # The old bug: query had "garrytan" appended, polluting the embedding
+    ContentChunk.expects(:search).with("housing policy", has_key(:limit)).returns([])
+
+    result = @service.send(:execute_search_garry_takes, { "query" => "housing policy" })
+    assert_includes result, "No prior Garry takes found"
+  end
+
+  test "search_garry_takes filters to only garrytan tweets" do
+    garry_source = content_sources(:garry_tweet)
+    other_source = content_sources(:growsf_article)
+
+    garry_chunk = stub(
+      content_source: garry_source,
+      content_source_id: garry_source.id,
+      chunk_text: "YIMBY forever"
+    )
+    other_chunk = stub(
+      content_source: other_source,
+      content_source_id: other_source.id,
+      chunk_text: "GrowSF article about housing"
+    )
+
+    ContentChunk.stubs(:search).returns([garry_chunk, other_chunk])
+    @service.instance_variable_set(:@bundle_source_ids, Set.new)
+
+    result = @service.send(:execute_search_garry_takes, { "query" => "YIMBY" })
+
+    # Should include garry's tweet but not the article
+    assert_includes result, "@garrytan"
+    assert_not_includes result, "GrowSF"
+  end
+
   test "search tools require query parameter" do
     result = @service.send(:execute_search_knowledge, {})
     assert_includes result, "Please provide a search query"

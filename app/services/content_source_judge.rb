@@ -23,13 +23,14 @@ class ContentSourceJudge
       ContentSource.where(garrylist_worthy: true)
     end
 
-    # Sources needing chunks: worthy, crawl complete, has content, no chunks yet
+    # Sources needing chunks: worthy, has content, no chunks yet.
+    # Uses raw_content presence (not crawl_status) because tweets get
+    # raw_content directly from X API without going through the crawl pipeline.
     def sources_needing_chunks
       ContentSource
         .where(garrylist_worthy: true)
         .where.not(source_type: :blog_post)
-        .where(crawl_status: :crawl_complete)
-        .where.not(raw_content: nil)
+        .where.not(raw_content: [nil, ""])
         .left_joins(:content_chunks)
         .where(content_chunks: { id: nil })
         .distinct

@@ -33,7 +33,7 @@ namespace :seeds do
 
     # Step 6: Rebuild RAG embeddings
     puts "Step 6/6: Rebuilding RAG embeddings..."
-    Rake::Task["rag:rebuild"].invoke
+    Rake::Task["rag:sync"].invoke
     puts ""
 
     puts "=" * 60
@@ -476,7 +476,7 @@ namespace :seeds do
     puts ""
     puts "Import complete!"
     puts ""
-    puts "NEXT STEP: bin/rails rag:rebuild"
+    puts "NEXT STEP: bin/rails rag:sync"
   end
 
   desc "Show seed file sizes"

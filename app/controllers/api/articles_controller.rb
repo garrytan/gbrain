@@ -1,11 +1,4 @@
-class Api::ArticlesController < ApplicationController
-  allow_unauthenticated_access
-  skip_before_action :require_invite_or_login
-  skip_before_action :verify_authenticity_token
-
-  before_action :authenticate_api_key!
-  before_action :check_rate_limit!
-
+class Api::ArticlesController < Api::BaseController
   # POST /api/articles
   # Accept article submissions from OpenClaw or other trusted clients
   def create
@@ -47,28 +40,5 @@ class Api::ArticlesController < ApplicationController
     render json: { status: "already_exists", content_source_id: existing&.id }, status: :ok
   rescue ActiveRecord::RecordInvalid => e
     render json: { status: "error", message: e.message }, status: :unprocessable_entity
-  end
-
-  private
-
-  def authenticate_api_key!
-    api_key = Rails.application.credentials.dig(:api, :article_submission_key)
-    return render_unauthorized unless api_key.present?
-
-    token = request.headers["Authorization"]&.sub(/^Bearer\s+/, "")
-    render_unauthorized unless token == api_key
-  end
-
-  def render_unauthorized
-    render json: { status: "error", message: "Unauthorized" }, status: :unauthorized
-  end
-
-  def check_rate_limit!
-    key = "api_articles_rate:#{request.remote_ip}"
-    count = Rails.cache.increment(key, 1, expires_in: 1.minute, initial: 0)
-
-    if count.to_i > 60
-      render json: { status: "error", message: "Rate limit exceeded (60 req/min)" }, status: :too_many_requests
-    end
   end
 end

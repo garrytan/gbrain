@@ -213,11 +213,12 @@ namespace :x do
           # Check if already queued AND runnable (has ready or claimed execution)
           # This ignores failed/orphaned jobs that are stuck in the jobs table
           # Check both BulkJob (wrapping PostReingestJob) and direct PostReingestJob
+          # BulkJob uses limits_concurrency → jobs land in blocked_execution, not ready
           already_queued = SolidQueue::Job
-            .left_joins(:ready_execution, :claimed_execution)
+            .left_joins(:ready_execution, :claimed_execution, :blocked_execution)
             .where(class_name: %w[PostReingestJob BulkJob])
-            .where("arguments LIKE ?", "%#{post.id}%")
-            .where("solid_queue_ready_executions.id IS NOT NULL OR solid_queue_claimed_executions.id IS NOT NULL")
+            .where("arguments LIKE ?", "%,#{post.id}]%")
+            .where("solid_queue_ready_executions.id IS NOT NULL OR solid_queue_claimed_executions.id IS NOT NULL OR solid_queue_blocked_executions.id IS NOT NULL")
             .exists?
 
           # Check if actively reingesting (not stuck)

@@ -1124,27 +1124,15 @@ class PostResearchService
 
     return "Please provide a search query." if query.blank?
 
-    # Search specifically in Garry's tweets
-    garry_query = "#{query} garrytan"
-    chunks = ContentChunk.search(garry_query, limit: limit * 2)
+    # Clean query — no "garrytan" appended, that pollutes the embedding
+    chunks = ContentChunk.search(query, limit: limit * 3)
 
-    # Filter to only Garry's tweets
+    # Post-filter to only Garry's tweets
     garry_chunks = chunks.select do |chunk|
       source = chunk.content_source
       source.source_type == "tweet" &&
         source.metadata&.dig("author_username")&.downcase == "garrytan"
     end.first(limit)
-
-    if garry_chunks.empty?
-      # Try broader search
-      garry_chunks = ContentChunk
-        .joins(:content_source)
-        .where(content_sources: { source_type: "tweet" })
-        .search(query, limit: limit)
-        .select do |chunk|
-          chunk.content_source.metadata&.dig("author_username")&.downcase == "garrytan"
-        end.first(limit)
-    end
 
     if garry_chunks.empty?
       return "No prior Garry takes found for: \"#{query}\""
