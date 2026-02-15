@@ -9,7 +9,7 @@
 module AntiAiWritingConcern
   extend ActiveSupport::Concern
 
-  def dont_sound_like_ai_guide(context: :default)
+  def dont_sound_like_ai_guide
     guide = <<~GUIDE
       ## Don't Sound Like AI
 
@@ -150,46 +150,6 @@ module AntiAiWritingConcern
       - Be specific about feelings - not "concerning" but "there's something infuriating about..."
       - Let some mess in - tangents, asides feel human
     GUIDE
-
-    if context == :email
-      # Override permissive "use sparingly" with hard ban for emails.
-      # The base guide says "You may only use..." which gives the model permission
-      # to generate these phrases. For emails, we need a complete ban.
-      guide = guide.sub(
-        /\*\*Dramatic Setups \(use sparingly\):\*\*\n.*?connective tissue\./m,
-        "**Dramatic Setups: COMPLETELY BANNED in emails.**\n" \
-        "NEVER use: \"Here's the kicker\", \"Here's the thing\", \"The twist?\", " \
-        "\"Plot twist\", \"Spoiler alert\", \"But here's\", \"Enter [noun]\". " \
-        "These instantly make an email sound like AI. NO exceptions."
-      )
-
-      guide += <<~EMAIL_GUIDE
-
-        ### EMAIL-SPECIFIC: Zero Tolerance Phrases
-
-        In personal emails, the following phrases are NEVER acceptable. They instantly
-        make an email feel like a newsletter or AI output, not a friend writing:
-
-        NEVER use ANY of these:
-        - "here's the kicker"
-        - "here's the thing"
-        - "here's what" (e.g. "here's what's wild", "here's what happened")
-        - "here's why" (e.g. "here's why this matters", "here's why it works")
-        - "the twist?" / "plot twist"
-        - "spoiler alert"
-        - "but here's" (as a dramatic opener)
-        - "let me break this down"
-        - "what does this mean for you?"
-        - "that said"
-        - "make no mistake"
-        - "the bottom line"
-        - "think about it"
-        - "can't stress this enough"
-
-        These phrases are AI-generated connective tissue. A real person writing a casual
-        email to a friend would NEVER use them. Just write naturally.
-      EMAIL_GUIDE
-    end
 
     guide
   end
