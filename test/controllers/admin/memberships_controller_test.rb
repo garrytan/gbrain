@@ -376,6 +376,14 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
   # Review (JSON endpoint for React)
   # ============================================
 
+  test "review HTML renders React mount point" do
+    get review_admin_memberships_path
+    assert_response :success
+    assert_select "[data-react-component='MembershipReviewer']"
+    assert_select "[data-review-url]"
+    assert_select "[data-csrf-token]"
+  end
+
   test "review returns JSON with applied memberships" do
     get review_admin_memberships_path(format: :json)
     assert_response :success
@@ -388,6 +396,115 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     assert first.key?("user")
     assert first["user"].key?("name")
     assert first["user"].key?("email")
+  end
+
+  test "review JSON includes complete screening with flags as objects" do
+    @user.create_applicant_screening!(
+      screening_status: "completed",
+      affinity_score: 55,
+      affinity_reasoning: "Strong YIMBY alignment",
+      admin_summary: "Tech founder, pro-housing, Oakland parent.",
+      flags: [
+        { "category" => "pro_housing", "severity" => "positive", "detail" => "Active YIMBY advocate" },
+        { "category" => "social_media", "severity" => "low", "detail" => "Limited online presence" }
+      ],
+      profile_snapshot: {}
+    )
+
+    get review_admin_memberships_path(format: :json)
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    entry = data.find { |m| m["id"] == @membership.id }
+    assert_not_nil entry
+
+    screening = entry["screening"]
+    assert_not_nil screening
+    assert_equal 55, screening["affinity_score"]
+    assert_equal "Strong YIMBY alignment", screening["affinity_reasoning"]
+    assert_equal "Tech founder, pro-housing, Oakland parent.", screening["admin_summary"]
+    assert_includes %w[approve flag_for_review decline], screening["recommendation"]
+
+    # Flags must be an array of objects with category/severity/detail
+    flags = screening["flags"]
+    assert_kind_of Array, flags
+    assert_equal 2, flags.length
+    flags.each do |flag|
+      assert_kind_of Hash, flag, "Each flag must be a Hash, not a String"
+      assert flag.key?("category"), "Flag missing 'category' key"
+      assert flag.key?("severity"), "Flag missing 'severity' key"
+      assert flag.key?("detail"), "Flag missing 'detail' key"
+      assert_kind_of String, flag["detail"], "Flag detail must be a string"
+    end
+    assert_equal "Active YIMBY advocate", flags[0]["detail"]
+  end
+
+  test "review JSON includes social connections with verified boolean" do
+    @user.social_connections.create!(provider: "x", uid: "x_123", username: "testuser", verified_at: Time.current)
+    @user.social_connections.create!(provider: "linkedin", uid: "li_456", username: "testlinkedin", verified_at: 2.days.ago)
+
+    get review_admin_memberships_path(format: :json)
+    data = JSON.parse(response.body)
+    entry = data.find { |m| m["id"] == @membership.id }
+
+    scs = entry["social_connections"]
+    assert_kind_of Array, scs
+    assert_equal 2, scs.length
+
+    scs.each do |sc|
+      assert sc.key?("provider"), "Missing 'provider' key"
+      assert sc.key?("username"), "Missing 'username' key"
+      assert sc.key?("profile_url"), "Missing 'profile_url' key"
+      assert sc.key?("verified"), "Missing 'verified' key"
+      assert_includes [true, false], sc["verified"], "'verified' must be boolean"
+    end
+
+    scs.each do |sc|
+      assert_equal true, sc["verified"], "All active social connections should be verified"
+    end
+  end
+
+  test "review JSON includes welcome email when present" do
+    UserEmail.create!(
+      user: @user,
+      email_type: "welcome",
+      status: "generated",
+      generated_subject: "Welcome to Garry's List!",
+      generated_body: "Hi there, great to have you.",
+      generated_at: Time.current
+    )
+
+    get review_admin_memberships_path(format: :json)
+    data = JSON.parse(response.body)
+    entry = data.find { |m| m["id"] == @membership.id }
+
+    we = entry["welcome_email"]
+    assert_not_nil we
+    assert we.key?("id")
+    assert_equal "generated", we["status"]
+    assert_equal "Welcome to Garry's List!", we["subject"]
+    assert_equal "Hi there, great to have you.", we["body"]
+  end
+
+  test "review JSON handles nil screening gracefully" do
+    get review_admin_memberships_path(format: :json)
+    data = JSON.parse(response.body)
+    entry = data.find { |m| m["id"] == @membership.id }
+    assert_nil entry["screening"]
+  end
+
+  test "review JSON handles empty flags gracefully" do
+    @user.create_applicant_screening!(
+      screening_status: "completed",
+      affinity_score: 30,
+      flags: [],
+      profile_snapshot: {}
+    )
+
+    get review_admin_memberships_path(format: :json)
+    data = JSON.parse(response.body)
+    entry = data.find { |m| m["id"] == @membership.id }
+    assert_equal [], entry["screening"]["flags"]
   end
 
   test "approve via JSON returns status" do

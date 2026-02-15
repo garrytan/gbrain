@@ -48,7 +48,7 @@ class Admin::InboxController < Admin::BaseController
         social_connections: user.social_connections.map { |sc|
           { provider: sc.provider, username: sc.username, profile_url: sc.profile_url }
         },
-        memories: user.memories.active.where(confidence: "high").order(created_at: :desc).limit(5).map { |m|
+        memories: user.memories.active.high_confidence.order(created_at: :desc).limit(5).map { |m|
           { category: m.category, content: m.content }
         },
         membership_status: user.membership&.status,
