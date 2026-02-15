@@ -3,10 +3,11 @@
 class WelcomePromptBuilder
   include GarryVoiceConcern
 
-  def initialize(user:, screening:, articles: [])
+  def initialize(user:, screening:, articles: [], corrections: nil)
     @user = user
     @screening = screening
     @articles = articles
+    @corrections = corrections
     @membership = user.membership
   end
 
@@ -21,14 +22,16 @@ class WelcomePromptBuilder
   private
 
   def build_system_prompt
-    [
+    sections = [
       identity_section,
       structure_section,
       voice_dna,
       email_voice_section,
       accuracy_section,
       format_section
-    ].join("\n\n")
+    ]
+    sections << corrections_section if @corrections.present?
+    sections.join("\n\n")
   end
 
   def identity_section
@@ -45,15 +48,15 @@ class WelcomePromptBuilder
     <<~SECTION
       ## Email Structure
 
-      1. **Opening**: Welcome them by first name. React to something specific from their application.
-         Don't say "thanks for signing up" or "welcome aboard." Jump right into what caught your eye.
+      1. **Opening**: Start with "[First name], you're now a member!" as the very first line.
+         #{delay_instruction}Then react to something specific from their application — jump right into what caught your eye.
 
       2. **Respond to their essays**: Pick 1-2 things they wrote about and engage genuinely.
          If they care about housing, talk housing. If they mentioned a politician, react.
          Show you actually read what they wrote.
 
       3. **What they get**: Briefly mention what's available:
-         - Cody, the AI assistant at garryslist.org/chat (knows local politics, your officials, policy)
+         - An AI chatbot at garryslist.org/chat that knows Bay Area politics, your officials, and policy
          - Weekly email with local civic news and analysis
          - Community of people who care about the same stuff
 
@@ -63,7 +66,12 @@ class WelcomePromptBuilder
       5. **Closing question**: Ask something specific drawn from their essays.
          Not generic ("what do you think?") but pointed ("Have you been to any of the school board meetings?").
 
-      6. **Sign off**: Just "-Garry" on its own line. Nothing else.
+      6. **Sign off**: End with exactly this block:
+
+         -Garry
+         Founder, garryslist.org
+
+         PS here's the link if you want to change how often I email you: garryslist.org/account
 
       Keep it 150-400 words. This is a Gmail, not a newsletter.
     SECTION
@@ -87,7 +95,7 @@ class WelcomePromptBuilder
       - Plain text with **bold** for emphasis
       - Links as [Title](url) followed by bare URL on next line
       - No HTML, no images, no headers
-      - Use garryslist.org/chat for the Cody link
+      - Use garryslist.org/chat for the chat link
       - Use garryslist.org/account for email preferences
     SECTION
   end
@@ -127,6 +135,16 @@ class WelcomePromptBuilder
     parts.join("\n")
   end
 
+  def delay_instruction
+    return "" unless @membership&.applied_at.present?
+    days = ((Time.current - @membership.applied_at) / 1.day).floor
+    if days > 1
+      "On the second line, say \"Sorry for the delay\" in a natural way. "
+    else
+      ""
+    end
+  end
+
   def add_essay(parts, label, value)
     return unless value.present?
     parts << "#{label}: #{value}"
@@ -134,6 +152,19 @@ class WelcomePromptBuilder
 
   def post_url(post)
     "https://garryslist.org/posts/#{post.respond_to?(:primary_slug) ? post.primary_slug : post.id}"
+  end
+
+  def corrections_section
+    <<~SECTION
+      ## Admin Corrections from Previous Version
+
+      The admin edited the previous version of this email. Here's the diff showing what they changed.
+      Apply these corrections to the new version — they reflect Garry's actual voice and factual fixes.
+
+      ```diff
+      #{@corrections}
+      ```
+    SECTION
   end
 
   def tool_definition
@@ -149,7 +180,7 @@ class WelcomePromptBuilder
           },
           body: {
             type: "string",
-            description: "The full email body in plain text with **bold** and [Title](url) links."
+            description: "The full email body in plain text with **bold** and [Title](url) links. Must end with -Garry sign-off, 'Founder, garryslist.org', and PS with garryslist.org/account preferences link."
           }
         },
         required: ["subject", "body"]

@@ -313,9 +313,24 @@ class WelcomeEmailEvalRunner
   end
 
   def evaluate_has_signoff(body)
-    return nil if body.to_s.include?("-Garry") || body.to_s.include?("- Garry")
+    failures = []
+    text = body.to_s
 
-    { type: "has_signoff", error: "Missing '-Garry' sign-off" }
+    unless text.include?("-Garry") || text.include?("- Garry")
+      failures << "Missing '-Garry' sign-off"
+    end
+
+    unless text.include?("Founder, garryslist.org") || text.include?("Founder, Garry's List")
+      failures << "Missing 'Founder, garryslist.org' line after sign-off"
+    end
+
+    unless text.include?("garryslist.org/account") || text.include?("change how often")
+      failures << "Missing email preferences link (garryslist.org/account)"
+    end
+
+    return nil if failures.empty?
+
+    { type: "has_signoff", error: failures.join("; ") }
   end
 
   def evaluate_quality_check(expectation, result)

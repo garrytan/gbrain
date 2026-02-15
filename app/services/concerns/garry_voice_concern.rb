@@ -108,7 +108,7 @@ module GarryVoiceConcern
     VOICE
   end
 
-  # Chat-specific voice rules for the Cody AI assistant.
+  # Chat-specific voice rules for the AI chat assistant.
   # Supplements voice_dna with chat-specific behaviors.
   def chat_voice_section
     <<~CHAT

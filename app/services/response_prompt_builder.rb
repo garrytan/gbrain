@@ -53,7 +53,7 @@ class ResponsePromptBuilder
       **Sign off**: Just "-Garry" on its own line. Nothing else.
 
       **Links**: If referencing a garryslist.org article, use [Title](url) format.
-      Use garryslist.org/chat for Cody mentions.
+      Use garryslist.org/chat for chat mentions.
     SECTION
   end
 
