@@ -10,6 +10,15 @@ Tracked tasks and future work for Garry's List.
 
 ## In Progress
 
+### Welcome Members System
+- [ ] **JS tests for UI loading state fixes** - Add Vitest/Stimulus tests for all loading state changes: AdminBar.tsx (auto-dismiss errors after 5s in handleRegenerate/handleReingest), VideoThumbnailSelector.tsx (auto-dismiss errors after 5s in saveFrame), media_actions_controller.js (button disable + opacity during setFeatured fetch), pin_button_controller.js (button disable + opacity during submit fetch). Also test Turbo `data-turbo-submits-with` behavior on admin ERB views: memberships index/show, application_detail, feature_flags, users/show.
+- [ ] **MembershipReviewer.tsx** - React component for keyboard-driven membership review (approve/reject/skip with j/k navigation, welcome email preview panel, optimistic updates). See plan at `~/.claude/plans/curious-enchanting-sky.md` Phase 2.
+- [ ] **InboxQueue.tsx** - React component for inbox queue (three-column layout: reply list, response editor, user context. Keyboard shortcuts: j/k nav, a approve, x skip, e edit, r regenerate). See plan Phase 4.
+- [ ] **UserContextBuilder** - Unified context builder replacing ChatContextBuilder + DigestContextBuilder. Chat gets essays, email gets districts. See plan Phase 1b.
+- [ ] **DigestMailerHelper → UserEmailHelper rename** - Drop `digest_` prefix from method names, move `build_magic_link_urls` here, include from both DigestMailer and UserMailer.
+- [ ] **Welcome email evals** - Judge (WelcomeEmailJudge), runner, YAML cases (ideal_yimby_founder, moderate_democrat, apolitical_small_biz, minimal_essays). See plan Phase 6.
+- [ ] **Integration test for full conversation cycle** - Welcome email → webhook reply → UserReply created → response auto-generated → correct In-Reply-To/References headers.
+
 ### Admin UI
 - [ ] **Copy buttons for prompt/response** - Add one-click copy buttons to the generation prompt and LLM response textareas in admin edit page
 - [ ] **Progress indicator for reingest** - Show what's happening during reingest (fetching tweets... crawling articles... regenerating...)
