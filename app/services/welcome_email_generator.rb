@@ -67,39 +67,26 @@ class WelcomeEmailGenerator
     )
   end
 
-  # Find articles relevant to the user's interests via RAG.
-  # Uses ContentChunk.search with queries built from the user's essays.
+  # Find top recent posts the user hasn't read yet, ranked by 7-day views.
+  # Same approach as digest emails: most-read stories first, skip already-read.
   def find_relevant_articles
-    queries = build_search_queries
-    return [] if queries.empty?
+    read_post_ids = @user.article_views.pluck(:post_id)
 
-    post_ids = Set.new
-    posts = []
+    posts = Post.published
+      .where(published_at: 7.days.ago..)
+      .where.not(id: read_post_ids)
+      .order(view_count_7d: :desc)
+      .limit(3)
 
-    queries.each do |query|
-      break if posts.size >= 2
-
-      results = ContentChunk.search(query, limit: 5, weight_by_affinity: false)
-      results.each do |chunk|
-        post = chunk.content_source&.post
-        next unless post&.published?
-        next if post_ids.include?(post.id)
-        post_ids.add(post.id)
-        posts << post
-        break if posts.size >= 2
-      end
-    rescue => e
-      Rails.logger.warn "[WelcomeEmailGenerator] RAG search failed for '#{query}': #{e.message}"
+    # Fallback: if no posts in last 7 days, expand to 30 days
+    if posts.empty?
+      posts = Post.published
+        .where(published_at: 30.days.ago..)
+        .where.not(id: read_post_ids)
+        .order(view_count_7d: :desc)
+        .limit(3)
     end
 
-    posts
-  end
-
-  def build_search_queries
-    queries = []
-    queries << @membership.civic_issues if @membership&.civic_issues.present?
-    queries << @membership.most_broken if @membership&.most_broken.present?
-    queries << @membership.influential_leader if @membership&.influential_leader.present?
-    queries.first(3)
+    posts.to_a
   end
 end

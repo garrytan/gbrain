@@ -29,4 +29,5 @@ expectations:
     criteria:
       personalization_depth: 0.4
       voice_fidelity: 0.6
+      question_quality: 0.2
       no_ai_tells: 0.7

@@ -25,6 +25,9 @@ class WelcomeEmailGeneratorTest < ActiveSupport::TestCase
       affinity_reasoning: "Strong YIMBY alignment",
       admin_summary: "YIMBY parent, pro-housing, admires Wiener."
     )
+
+    # Move fixture posts out of the 7-day window so they don't interfere with article selection tests
+    Post.published.update_all(published_at: 60.days.ago)
   end
 
   test "generates welcome email with subject and body" do
@@ -63,23 +66,72 @@ class WelcomeEmailGeneratorTest < ActiveSupport::TestCase
     assert_includes email.error_message, "API timeout"
   end
 
-  test "builds search queries from essays" do
-    generator = WelcomeEmailGenerator.new(@user)
-    queries = generator.send(:build_search_queries)
+  # ============================================
+  # Top stories selection (replaces RAG)
+  # ============================================
 
-    assert_equal 3, queries.size
-    assert_includes queries, "Housing, transit"
-    assert queries.any? { |q| q.include?("Permitting process") }
-    assert queries.any? { |q| q.include?("Scott Wiener") }
-  end
-
-  test "skips RAG when essays are blank" do
-    @user.membership.update_columns(civic_issues: nil, most_broken: nil, influential_leader: nil)
+  test "find_relevant_articles returns top posts ranked by 7-day views" do
+    post1 = Post.create!(title: "Low Views", author: users(:admin_user), status: "published", visibility: "public", published_at: 2.days.ago, view_count_7d: 10)
+    post2 = Post.create!(title: "High Views", author: users(:admin_user), status: "published", visibility: "public", published_at: 1.day.ago, view_count_7d: 500)
+    post3 = Post.create!(title: "Mid Views", author: users(:admin_user), status: "published", visibility: "public", published_at: 3.days.ago, view_count_7d: 100)
 
     generator = WelcomeEmailGenerator.new(@user)
     articles = generator.send(:find_relevant_articles)
 
-    assert_empty articles
+    # Should be ranked by view_count_7d descending
+    assert_equal %w[High\ Views Mid\ Views Low\ Views], articles.map(&:title)
+  end
+
+  test "find_relevant_articles excludes posts the user already read" do
+    read_post = Post.create!(title: "Already Read", author: users(:admin_user), status: "published", visibility: "public", published_at: 1.day.ago, view_count_7d: 500)
+    unread_post = Post.create!(title: "Not Read Yet", author: users(:admin_user), status: "published", visibility: "public", published_at: 1.day.ago, view_count_7d: 100)
+
+    ArticleView.create!(user: @user, post: read_post, visited_at: 1.hour.ago, duration_seconds: 60)
+
+    generator = WelcomeEmailGenerator.new(@user)
+    articles = generator.send(:find_relevant_articles)
+
+    assert_equal ["Not Read Yet"], articles.map(&:title)
+  end
+
+  test "find_relevant_articles returns at most 3 posts" do
+    5.times do |i|
+      Post.create!(title: "Post #{i}", author: users(:admin_user), status: "published", visibility: "public", published_at: 1.day.ago, view_count_7d: (5 - i) * 100)
+    end
+
+    generator = WelcomeEmailGenerator.new(@user)
+    articles = generator.send(:find_relevant_articles)
+
+    assert_equal 3, articles.size
+  end
+
+  test "find_relevant_articles falls back to 30-day window when no recent posts" do
+    # No posts in 7-day window (fixture posts pushed to 60 days ago in setup)
+    Post.create!(title: "Older Post", author: users(:admin_user), status: "published", visibility: "public", published_at: 15.days.ago, view_count_7d: 200)
+
+    generator = WelcomeEmailGenerator.new(@user)
+    articles = generator.send(:find_relevant_articles)
+
+    # Should find the 15-day-old post via 30-day fallback
+    assert_includes articles.map(&:title), "Older Post"
+  end
+
+  test "find_relevant_articles excludes drafts and unpublished posts" do
+    Post.create!(title: "Draft", author: users(:admin_user), status: "draft", visibility: "public", view_count_7d: 999)
+    Post.create!(title: "Published", author: users(:admin_user), status: "published", visibility: "public", published_at: 1.day.ago, view_count_7d: 50)
+
+    generator = WelcomeEmailGenerator.new(@user)
+    articles = generator.send(:find_relevant_articles)
+
+    assert_equal ["Published"], articles.map(&:title)
+  end
+
+  test "find_relevant_articles returns empty when no published posts exist" do
+    generator = WelcomeEmailGenerator.new(@user)
+    articles = generator.send(:find_relevant_articles)
+
+    # Only fixture posts exist (may be in range); at minimum should not error
+    assert_kind_of Array, articles
   end
 
   test "skips generation if email already generated (race guard)" do

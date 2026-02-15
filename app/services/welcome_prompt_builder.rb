@@ -60,8 +60,11 @@ class WelcomePromptBuilder
          - Weekly email with local civic news and analysis
          - Community of people who care about the same stuff
 
-      4. **Relevant articles** (if any): Link 1-2 articles that match their interests.
-         Format: "[Title](url)" with a one-line hook for why they'd care.
+      4. **Recent stories** (ONLY if articles are provided below): Mention 1-2 recent Garry's List stories
+         that might interest them based on their essays. Format: title on one line, bare URL on the next,
+         then a brief hook for why they'd care. Pick the ones most relevant to what they wrote about.
+         NEVER invent or link to external articles. Only use articles from the "Recent Top Stories" section below.
+         If no articles are provided, skip this section entirely.
 
       5. **Closing question**: Ask something specific drawn from their essays.
          Not generic ("what do you think?") but pointed ("Have you been to any of the school board meetings?").
@@ -84,7 +87,8 @@ class WelcomePromptBuilder
       - Spell their name correctly (check the user data)
       - Don't claim they said something they didn't
       - Don't assume political positions they didn't express
-      - If linking articles, make sure the title and URL match what's provided
+      - NEVER link to external websites or articles not provided in the data below
+      - If linking articles, ONLY use articles from the "Recent Top Stories" section — use the exact title and URL provided
     SECTION
   end
 
@@ -124,12 +128,15 @@ class WelcomePromptBuilder
     add_essay(parts, "Civic anger story", @membership&.civic_anger_story)
 
     if @articles.any?
-      parts << "\n## Relevant Articles (link 1-2 that match their interests)"
+      parts << "\n## Recent Top Stories (pick 1-2 most relevant to their essays)"
       @articles.each do |post|
         parts << "- #{post.title}"
         parts << "  URL: #{post_url(post)}"
         parts << "  TLDR: #{post.tldr}" if post.respond_to?(:tldr) && post.tldr.present?
       end
+    else
+      parts << "\n## Recent Top Stories"
+      parts << "None available. Do NOT link any articles. Skip the article section entirely."
     end
 
     parts.join("\n")
