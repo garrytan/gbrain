@@ -43,10 +43,40 @@ class Admin::MembershipsController < Admin::BaseController
     @membership.approve!
 
     if params[:send_welcome]
-      welcome = @membership.user.welcome_emails.last
+      # Use explicit welcome_email_id when provided (prevents cross-person bugs from stale UI state).
+      # Falls back to .last for backward compatibility with non-React callers.
+      welcome = if params[:welcome_email_id].present?
+        @membership.user.welcome_emails.find_by(id: params[:welcome_email_id])
+      else
+        @membership.user.welcome_emails.last
+      end
+
+      # Ownership check: the welcome email must belong to this membership's user.
+      # Scoping via @membership.user.welcome_emails already enforces this, but log if
+      # the client sent an ID that didn't match (indicates a client-side bug).
+      if params[:welcome_email_id].present? && welcome.nil?
+        Rails.logger.error "[MembershipsController#approve] BLOCKED: welcome_email_id=#{params[:welcome_email_id]} not found for user #{@membership.user_id}. Possible cross-person contamination."
+        respond_to do |format|
+          format.html { redirect_to admin_membership_path(@membership), alert: "Welcome email not found for this applicant." }
+          format.json { render json: { error: "Welcome email #{params[:welcome_email_id]} does not belong to this applicant" }, status: :unprocessable_entity }
+        end
+        return
+      end
+
       if welcome && welcome.status == "generated"
         # Save edits if provided
         if params[:final_body].present?
+          # Safety check: reject final_body if it doesn't contain the user's first name.
+          # Prevents stale-closure bug where one applicant's email body gets sent to another.
+          first_name = @membership.user.first_name
+          unless params[:final_body].include?(first_name)
+            Rails.logger.error "[MembershipsController#approve] BLOCKED: final_body does not contain '#{first_name}' for user #{@membership.user_id}. Likely cross-person contamination."
+            respond_to do |format|
+              format.html { redirect_to admin_membership_path(@membership), alert: "Welcome email body doesn't match this applicant. Please regenerate." }
+              format.json { render json: { error: "Email body mismatch — does not contain applicant name '#{first_name}'" }, status: :unprocessable_entity }
+            end
+            return
+          end
           welcome.update!(final_subject: params[:final_subject], final_body: params[:final_body])
           welcome.compute_diff!
         end
