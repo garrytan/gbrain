@@ -2,6 +2,7 @@ class DigestMailer < ApplicationMailer
   layout false # No standard mailer layout — digest looks like plain Gmail
 
   helper DigestMailerHelper
+  include UserEmailHelper
 
   def digest(digest_email)
     @digest_email = digest_email
@@ -17,18 +18,5 @@ class DigestMailer < ApplicationMailer
       format.html
       format.text
     end
-  end
-
-  private
-
-  def build_magic_link_urls(user)
-    token = user.generate_token_for(:digest_auth)
-    base_url = magic_link_token_url(token: token)
-
-    {
-      apply: "#{base_url}?redirect_to=%2Fapply",
-      membership: "#{base_url}?redirect_to=%2Fmembership",
-      account: "#{base_url}?redirect_to=%2Faccount"
-    }
   end
 end
