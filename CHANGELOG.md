@@ -4,6 +4,17 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.23.0.1] - 2026-02-14
+
+### Fixed
+- **Inbox controller confidence query** - `where(confidence: "high")` on numeric column returned nothing; changed to `high_confidence` scope
+- **Three production runtime bugs** - `verified?` undefined on SocialConnection, review action rendering raw JSON, screening flags rendered as `[object Object]` in React
+
+### Added
+- **JSON shape validation tests** - 8 Rails controller tests asserting exact structure of review and inbox JSON endpoints (flags as objects, social connections with verified boolean, welcome email, nil/empty edge cases)
+- **MembershipReviewer.test.tsx** - 17 Vitest tests covering loading, applicant data, score badge, flags rendering, social connections, essays, welcome email states, approve/reject API, navigation, empty/nil states
+- **InboxQueue.test.tsx** - 12 Vitest tests covering reply queue, user context panel, memories as strings, AI draft response, approve/skip API, empty/nil states
+
 ## [0.23.0.0] - 2026-02-14
 
 ### Added
