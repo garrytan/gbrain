@@ -45,6 +45,11 @@ class Admin::MembershipsController < Admin::BaseController
     if params[:send_welcome]
       welcome = @membership.user.welcome_emails.last
       if welcome && welcome.status == "generated"
+        # Save edits if provided
+        if params[:final_body].present?
+          welcome.update!(final_subject: params[:final_subject], final_body: params[:final_body])
+          welcome.compute_diff!
+        end
         UserMailer.welcome(welcome).deliver_later
         welcome.mark_sending!
       end
@@ -68,14 +73,46 @@ class Admin::MembershipsController < Admin::BaseController
 
   def regenerate_welcome
     @membership = Membership.find(params[:id])
-    # Delete existing welcome email if any
-    @membership.user.welcome_emails.destroy_all
-    WelcomeEmailGenerationJob.perform_later(@membership.user.id)
+    user = @membership.user
+
+    # Capture previous corrections (diff) before destroying
+    previous_diff = user.welcome_emails.last&.diff
+
+    # Delete existing unsent welcome emails, create placeholder, queue job
+    user.welcome_emails.where.not(status: "sent").destroy_all
+    UserEmail.create!(user: user, email_type: "welcome", status: "generating")
+    WelcomeEmailGenerationJob.perform_later(user.id, corrections: previous_diff)
 
     respond_to do |format|
       format.html { redirect_to admin_membership_path(@membership), notice: "Welcome email regenerating..." }
       format.json { render json: { status: "regenerating" } }
     end
+  end
+
+  def batch_generate_welcome
+    memberships = Membership.applied.includes(:user)
+    user_ids = memberships.map(&:user_id)
+    existing_user_ids = UserEmail.welcomes.where(user_id: user_ids).pluck(:user_id)
+    missing = memberships.reject { |m| existing_user_ids.include?(m.user_id) }
+
+    missing.each do |m|
+      UserEmail.create!(user: m.user, email_type: "welcome", status: "generating")
+      WelcomeEmailGenerationJob.perform_later(m.user_id)
+    end
+    render json: { queued: missing.size }
+  end
+
+  def batch_regenerate_welcome
+    memberships = Membership.applied.includes(:user)
+
+    memberships.each do |m|
+      previous_diff = m.user.welcome_emails.last&.diff
+      m.user.welcome_emails.where.not(status: "sent").destroy_all
+      UserEmail.create!(user: m.user, email_type: "welcome", status: "generating")
+      WelcomeEmailGenerationJob.perform_later(m.user_id, corrections: previous_diff)
+    end
+
+    render json: { queued: memberships.size }
   end
 
   def unapprove
@@ -186,7 +223,13 @@ class Admin::MembershipsController < Admin::BaseController
         id: welcome_email.id,
         status: welcome_email.status,
         subject: welcome_email.subject,
-        body: welcome_email.body
+        body: welcome_email.body,
+        generated_subject: welcome_email.generated_subject,
+        generated_body: welcome_email.generated_body,
+        final_subject: welcome_email.final_subject,
+        final_body: welcome_email.final_body,
+        edited: welcome_email.edited?,
+        diff: welcome_email.diff
       } : nil
     }
   end

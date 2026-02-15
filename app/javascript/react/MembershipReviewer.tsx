@@ -29,6 +29,12 @@ interface WelcomeEmail {
   status: string;
   subject: string | null;
   body: string | null;
+  generated_subject: string | null;
+  generated_body: string | null;
+  final_subject: string | null;
+  final_body: string | null;
+  edited: boolean;
+  diff: string | null;
 }
 
 interface ApplicantUser {
@@ -110,8 +116,15 @@ function bodyToPreviewHtml(body: string): string {
   if (!body) return '';
   let html = escapeHtml(body);
   html = html.replace(/\s*—\s*/g, ', ');
+  // Normalize bare garryslist.org URLs (without https://) so link conversion works
+  html = html.replace(/(?<!\/)(?<!\w)garryslist\.org(\/\S*)?/g, (match) => `https://${match}`);
   html = html.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1');
+  // Bare URLs on their own line → clickable links
   html = html.replace(/^(https?:\/\/\S+)$/gm, (url) =>
+    `<a href="${escapeHtml(url)}" style="color: #1a73e8;">${escapeHtml(url)}</a>`
+  );
+  // Inline URLs → clickable links
+  html = html.replace(/(?<!href=")(?<!>)(https?:\/\/[^\s<]+)/g, (url) =>
     `<a href="${escapeHtml(url)}" style="color: #1a73e8;">${escapeHtml(url)}</a>`
   );
   html = html.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
@@ -229,11 +242,38 @@ function ApplicantPanel({ membership }: { membership: MembershipData }) {
   );
 }
 
-function WelcomeEmailPanel({ welcomeEmail, onRegenerate, loadingAction }: {
+function WelcomeEmailEditor({ welcomeEmail, onRegenerate, loadingAction, editSubject, editBody, onEditSubject, onEditBody, onResetEdits }: {
   welcomeEmail: WelcomeEmail | null;
   onRegenerate: () => void;
   loadingAction: string | null;
+  editSubject: string;
+  editBody: string;
+  onEditSubject: (val: string) => void;
+  onEditBody: (val: string) => void;
+  onResetEdits: () => void;
 }) {
+  const bodyRef = useRef<HTMLTextAreaElement>(null);
+  const [generatingElapsed, setGeneratingElapsed] = useState(0);
+
+  // Auto-grow textarea
+  useEffect(() => {
+    if (bodyRef.current) {
+      bodyRef.current.style.height = 'auto';
+      bodyRef.current.style.height = bodyRef.current.scrollHeight + 'px';
+    }
+  }, [editBody]);
+
+  // Track how long we've been showing the generating spinner
+  useEffect(() => {
+    if (!welcomeEmail || (welcomeEmail.status !== 'generating' && welcomeEmail.status !== 'pending')) {
+      setGeneratingElapsed(0);
+      return;
+    }
+    setGeneratingElapsed(0);
+    const timer = window.setInterval(() => setGeneratingElapsed(prev => prev + 1), 1000);
+    return () => clearInterval(timer);
+  }, [welcomeEmail?.id, welcomeEmail?.status]);
+
   if (!welcomeEmail) {
     return (
       <div style={{ padding: '24px', textAlign: 'center', color: '#9ca3af' }}>
@@ -255,34 +295,99 @@ function WelcomeEmailPanel({ welcomeEmail, onRegenerate, loadingAction }: {
         <div style={{ fontSize: '14px', color: '#d97706', marginBottom: '8px' }}>Generating welcome email...</div>
         <div style={{ width: '40px', height: '40px', border: '3px solid #e5e7eb', borderTopColor: '#d97706', borderRadius: '50%', animation: 'spin 1s linear infinite', margin: '0 auto' }} />
         <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
+        {generatingElapsed > 30 && (
+          <div style={{ marginTop: '16px' }}>
+            <div style={{ fontSize: '12px', color: '#9ca3af', marginBottom: '8px' }}>Taking longer than expected</div>
+            <button
+              onClick={onRegenerate}
+              disabled={!!loadingAction}
+              style={{ padding: '4px 10px', fontSize: '12px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: 'pointer', background: 'white', color: '#6b7280' }}
+            >
+              {loadingAction === 'regenerate' ? 'Regenerating...' : 'Try Again'}
+            </button>
+          </div>
+        )}
       </div>
     );
   }
 
+  const isEdited = editSubject !== (welcomeEmail.generated_subject || '') || editBody !== (welcomeEmail.generated_body || '');
+
   return (
-    <div style={{ padding: '16px', overflowY: 'auto', flex: 1 }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-        <div style={{ fontSize: '13px', fontWeight: 600, color: '#6b7280' }}>Welcome Email Preview</div>
-        <button
-          onClick={onRegenerate}
-          disabled={!!loadingAction}
-          style={{
-            padding: '4px 10px', fontSize: '12px', border: '1px solid #d1d5db', borderRadius: '4px',
-            cursor: loadingAction ? 'default' : 'pointer', background: 'white', color: '#6b7280',
-            opacity: loadingAction === 'regenerate' ? 0.6 : 1,
-          }}
-        >
-          {loadingAction === 'regenerate' ? 'Regenerating...' : '\u21BB Regenerate'}
-        </button>
+    <div style={{ padding: '12px', overflowY: 'auto', flex: 1, display: 'flex', flexDirection: 'column', gap: '8px' }}>
+      {/* Header with badges and actions */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+          {isEdited && (
+            <span style={{ fontSize: '11px', background: '#dbeafe', color: '#1d4ed8', padding: '1px 6px', borderRadius: '3px', fontWeight: 600 }}>Edited</span>
+          )}
+        </div>
+        <div style={{ display: 'flex', gap: '4px' }}>
+          {isEdited && (
+            <button
+              onClick={onResetEdits}
+              style={{ padding: '3px 8px', fontSize: '11px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: 'pointer', background: 'white', color: '#6b7280' }}
+            >
+              Reset
+            </button>
+          )}
+          <button
+            onClick={onRegenerate}
+            disabled={!!loadingAction}
+            style={{
+              padding: '3px 8px', fontSize: '11px', border: '1px solid #d1d5db', borderRadius: '4px',
+              cursor: loadingAction ? 'default' : 'pointer', background: 'white', color: '#6b7280',
+              opacity: loadingAction === 'regenerate' ? 0.6 : 1,
+            }}
+          >
+            {loadingAction === 'regenerate' ? 'Regenerating...' : '\u21BB Regenerate'}
+          </button>
+        </div>
       </div>
-      {welcomeEmail.subject && (
+
+      {/* Subject input */}
+      <div>
+        <label style={{ fontSize: '11px', color: '#6b7280', display: 'block', marginBottom: '2px' }}>Subject</label>
+        <input
+          type="text"
+          value={editSubject}
+          onChange={e => onEditSubject(e.target.value)}
+          style={{ width: '100%', padding: '6px 8px', border: '1px solid #d1d5db', borderRadius: '4px', fontSize: '13px', boxSizing: 'border-box', background: 'white' }}
+        />
+      </div>
+
+      {/* Body textarea */}
+      <div style={{ flex: 1, display: 'flex', flexDirection: 'column' }}>
+        <label style={{ fontSize: '11px', color: '#6b7280', display: 'block', marginBottom: '2px' }}>Body</label>
+        <textarea
+          ref={bodyRef}
+          value={editBody}
+          onChange={e => onEditBody(e.target.value)}
+          style={{
+            width: '100%', padding: '8px', border: '1px solid #d1d5db', borderRadius: '4px',
+            fontSize: '13px', fontFamily: 'Arial, Helvetica, sans-serif', lineHeight: '1.5',
+            resize: 'none', minHeight: '300px', boxSizing: 'border-box', background: 'white', flex: 1,
+          }}
+        />
+      </div>
+    </div>
+  );
+}
+
+function WelcomeEmailPreview({ editSubject, editBody }: { editSubject: string; editBody: string }) {
+  return (
+    <div style={{ padding: '12px', overflowY: 'auto', flex: 1 }}>
+      {editSubject && (
         <div style={{ fontSize: '14px', fontWeight: 600, marginBottom: '12px', color: '#1f2937' }}>
-          {welcomeEmail.subject}
+          {editSubject}
         </div>
       )}
       <div
-        style={{ fontSize: '14px', fontFamily: 'Arial, Helvetica, sans-serif', lineHeight: '1.5', color: '#222' }}
-        dangerouslySetInnerHTML={{ __html: bodyToPreviewHtml(welcomeEmail.body || '') }}
+        style={{
+          fontSize: '14px', fontFamily: 'Arial, Helvetica, sans-serif', lineHeight: '1.5',
+          color: '#222', overflowWrap: 'break-word',
+        }}
+        dangerouslySetInnerHTML={{ __html: bodyToPreviewHtml(editBody) }}
       />
     </div>
   );
@@ -296,6 +401,8 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
   const [loading, setLoading] = useState(true);
   const [loadingAction, setLoadingAction] = useState<string | null>(null);
   const [actionToast, setActionToast] = useState<string | null>(null);
+  const [editSubject, setEditSubject] = useState('');
+  const [editBody, setEditBody] = useState('');
   const pollingRef = useRef<number | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -303,14 +410,41 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
     setTimeout(() => setActionToast(null), 2500);
   }, []);
 
+  // Update URL hash when navigating (creates history entries for back/forward)
+  useEffect(() => {
+    const current = memberships[currentIndex];
+    if (current) {
+      window.location.hash = `m${current.id}`;
+    }
+  }, [currentIndex, memberships]);
+
+  // Read hash on mount + listen for back/forward navigation
+  useEffect(() => {
+    const readHash = () => {
+      const match = window.location.hash.match(/^#m(\d+)$/);
+      if (match) {
+        const id = Number(match[1]);
+        setCurrentIndex(prev => {
+          const idx = memberships.findIndex(m => m.id === id);
+          return idx >= 0 ? idx : prev;
+        });
+      }
+    };
+    window.addEventListener('hashchange', readHash);
+    return () => window.removeEventListener('hashchange', readHash);
+  }, [memberships]);
+
   // Load all applied memberships
   useEffect(() => {
     apiFetch(reviewUrl, csrfToken)
       .then(r => r.json())
       .then((data: MembershipData[]) => {
         setMemberships(data);
-        if (initialId) {
-          const idx = data.findIndex(m => m.id === initialId);
+        // Restore position: check initialId prop, then URL hash
+        const hashId = window.location.hash.match(/^#m(\d+)$/)?.[1];
+        const targetId = initialId || (hashId ? Number(hashId) : null);
+        if (targetId) {
+          const idx = data.findIndex(m => m.id === targetId);
           if (idx >= 0) setCurrentIndex(idx);
         }
         setLoading(false);
@@ -318,6 +452,17 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
   }, [reviewUrl]);
 
   const current = memberships[currentIndex];
+
+  // Sync edit state when current applicant changes
+  useEffect(() => {
+    if (current?.welcome_email) {
+      setEditSubject(current.welcome_email.final_subject || current.welcome_email.generated_subject || '');
+      setEditBody(current.welcome_email.final_body || current.welcome_email.generated_body || '');
+    } else {
+      setEditSubject('');
+      setEditBody('');
+    }
+  }, [current?.id, current?.welcome_email?.id, current?.welcome_email?.status]);
 
   // Poll for welcome email generation
   useEffect(() => {
@@ -338,6 +483,12 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
 
     return () => { if (pollingRef.current) clearInterval(pollingRef.current); };
   }, [current?.id, current?.welcome_email?.status]);
+
+  const handleResetEdits = useCallback(() => {
+    if (!current?.welcome_email) return;
+    setEditSubject(current.welcome_email.generated_subject || '');
+    setEditBody(current.welcome_email.generated_body || '');
+  }, [current]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -397,13 +548,21 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
 
     try {
       const url = reviewUrl.replace('/review.json', `/${id}/approve.json`);
-      await apiFetch(url, csrfToken, { method: 'POST', body: JSON.stringify({ send_welcome: true }) });
+      const body: Record<string, any> = { send_welcome: true };
+      // Include edits if body was changed from generated
+      if (current.welcome_email && editBody !== (current.welcome_email.generated_body || '')) {
+        body.final_body = editBody;
+      }
+      if (current.welcome_email && editSubject !== (current.welcome_email.generated_subject || '')) {
+        body.final_subject = editSubject;
+      }
+      await apiFetch(url, csrfToken, { method: 'POST', body: JSON.stringify(body) });
     } catch {
       showToast('Error approving');
     } finally {
       setLoadingAction(null);
     }
-  }, [current, loadingAction, reviewUrl, csrfToken]);
+  }, [current, loadingAction, reviewUrl, csrfToken, editSubject, editBody]);
 
   const handleApproveOnly = useCallback(async () => {
     if (!current || loadingAction) return;
@@ -448,15 +607,65 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
       await apiFetch(url, csrfToken, { method: 'POST' });
       setMemberships(prev => prev.map(m =>
         m.id === current.id
-          ? { ...m, welcome_email: { id: 0, status: 'generating', subject: null, body: null } }
+          ? { ...m, welcome_email: { id: 0, status: 'generating', subject: null, body: null, generated_subject: null, generated_body: null, final_subject: null, final_body: null, edited: false, diff: null } }
           : m
       ));
+      setEditSubject('');
+      setEditBody('');
     } catch {
       showToast('Error regenerating');
     } finally {
       setLoadingAction(null);
     }
   }, [current, loadingAction, reviewUrl, csrfToken]);
+
+  const ungeneratedCount = memberships.filter(m => !m.welcome_email).length;
+  const totalCount = memberships.length;
+
+  const handleBatchGenerate = useCallback(async () => {
+    if (loadingAction) return;
+    if (!confirm(`Generate welcome emails for ${ungeneratedCount} applicants who don't have one yet?`)) return;
+    setLoadingAction('batch_generate');
+    try {
+      const url = reviewUrl.replace('/review.json', '/batch_generate_welcome.json');
+      const res = await apiFetch(url, csrfToken, { method: 'POST' });
+      const data = await res.json();
+      showToast(`Queued ${data.queued} welcome emails`);
+      // Optimistically set generating state for memberships without welcome emails
+      setMemberships(prev => prev.map(m =>
+        !m.welcome_email
+          ? { ...m, welcome_email: { id: 0, status: 'generating', subject: null, body: null, generated_subject: null, generated_body: null, final_subject: null, final_body: null, edited: false, diff: null } }
+          : m
+      ));
+    } catch {
+      showToast('Error starting batch generate');
+    } finally {
+      setLoadingAction(null);
+    }
+  }, [loadingAction, ungeneratedCount, reviewUrl, csrfToken]);
+
+  const handleBatchRegenerate = useCallback(async () => {
+    if (loadingAction) return;
+    if (!confirm(`Regenerate ALL ${totalCount} welcome emails? This will replace any existing drafts.`)) return;
+    setLoadingAction('batch_regenerate');
+    try {
+      const url = reviewUrl.replace('/review.json', '/batch_regenerate_welcome.json');
+      const res = await apiFetch(url, csrfToken, { method: 'POST' });
+      const data = await res.json();
+      showToast(`Queued ${data.queued} welcome emails`);
+      // Set all to generating state
+      setMemberships(prev => prev.map(m => ({
+        ...m,
+        welcome_email: { id: 0, status: 'generating', subject: null, body: null, generated_subject: null, generated_body: null, final_subject: null, final_body: null, edited: false, diff: null },
+      })));
+      setEditSubject('');
+      setEditBody('');
+    } catch {
+      showToast('Error starting batch regenerate');
+    } finally {
+      setLoadingAction(null);
+    }
+  }, [loadingAction, totalCount, reviewUrl, csrfToken]);
 
   if (loading) {
     return <div style={{ padding: '24px', color: '#9ca3af', textAlign: 'center' }}>Loading applications...</div>;
@@ -472,7 +681,37 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
   }
 
   return (
-    <div style={{ display: 'flex', height: 'calc(100vh - 140px)', fontFamily: 'system-ui, -apple-system, sans-serif', position: 'relative' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', height: 'calc(100vh - 140px)', fontFamily: 'system-ui, -apple-system, sans-serif', position: 'relative' }}>
+      {/* Batch actions bar */}
+      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', padding: '8px 12px', borderBottom: '1px solid #e5e7eb', background: '#fafafa', flexShrink: 0 }}>
+        {ungeneratedCount > 0 && (
+          <button
+            onClick={handleBatchGenerate}
+            disabled={!!loadingAction}
+            style={{
+              padding: '5px 12px', fontSize: '12px', border: '1px solid #d1d5db', borderRadius: '4px',
+              cursor: loadingAction ? 'default' : 'pointer', background: 'white', fontWeight: 500,
+              opacity: loadingAction === 'batch_generate' ? 0.6 : 1,
+            }}
+          >
+            {loadingAction === 'batch_generate' ? 'Generating...' : `Generate Ungenerated (${ungeneratedCount})`}
+          </button>
+        )}
+        <button
+          onClick={handleBatchRegenerate}
+          disabled={!!loadingAction}
+          style={{
+            padding: '5px 12px', fontSize: '12px', border: '1px solid #d1d5db', borderRadius: '4px',
+            cursor: loadingAction ? 'default' : 'pointer', background: 'white', fontWeight: 500,
+            opacity: loadingAction === 'batch_regenerate' ? 0.6 : 1,
+          }}
+        >
+          {loadingAction === 'batch_regenerate' ? 'Regenerating...' : `Regenerate All (${totalCount})`}
+        </button>
+      </div>
+
+      {/* 3-column layout */}
+      <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
       {/* Toast */}
       {actionToast && (
         <div style={{ position: 'fixed', bottom: 20, right: 20, background: '#166534', color: 'white', padding: '10px 20px', borderRadius: 6, fontSize: 14, zIndex: 9999, display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -480,27 +719,27 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
         </div>
       )}
 
-      {/* Left: Applicant detail (60%) */}
-      <div style={{ flex: '0 0 60%', borderRight: '1px solid #d1d5db', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+      {/* Left: Applicant detail (1/3) */}
+      <div style={{ flex: 1, borderRight: '1px solid #d1d5db', display: 'flex', flexDirection: 'column', overflow: 'hidden', minWidth: 0 }}>
         {/* Top bar */}
-        <div style={{ padding: '8px 16px', borderBottom: '1px solid #e5e7eb', display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: '#fafafa', flexShrink: 0 }}>
+        <div style={{ padding: '8px 12px', borderBottom: '1px solid #e5e7eb', display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: '#fafafa', flexShrink: 0 }}>
           <div style={{ fontSize: '13px', color: '#6b7280' }}>
             {currentIndex + 1} of {memberships.length} applied
           </div>
-          <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+          <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
             <button
               onClick={() => setCurrentIndex(prev => Math.max(0, prev - 1))}
               disabled={currentIndex <= 0}
-              style={{ padding: '4px 8px', fontSize: '12px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: currentIndex > 0 ? 'pointer' : 'default', background: 'white', opacity: currentIndex <= 0 ? 0.4 : 1 }}
+              style={{ padding: '3px 6px', fontSize: '11px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: currentIndex > 0 ? 'pointer' : 'default', background: 'white', opacity: currentIndex <= 0 ? 0.4 : 1 }}
             >
-              ← Prev
+              ←
             </button>
             <button
               onClick={() => setCurrentIndex(prev => Math.min(memberships.length - 1, prev + 1))}
               disabled={currentIndex >= memberships.length - 1}
-              style={{ padding: '4px 8px', fontSize: '12px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: currentIndex < memberships.length - 1 ? 'pointer' : 'default', background: 'white', opacity: currentIndex >= memberships.length - 1 ? 0.4 : 1 }}
+              style={{ padding: '3px 6px', fontSize: '11px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: currentIndex < memberships.length - 1 ? 'pointer' : 'default', background: 'white', opacity: currentIndex >= memberships.length - 1 ? 0.4 : 1 }}
             >
-              Next →
+              →
             </button>
           </div>
         </div>
@@ -508,44 +747,62 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
         <ApplicantPanel membership={current} />
 
         {/* Action bar */}
-        <div style={{ padding: '10px 16px', borderTop: '1px solid #e5e7eb', display: 'flex', gap: '8px', alignItems: 'center', background: '#fafafa', flexShrink: 0 }}>
+        <div style={{ padding: '8px 12px', borderTop: '1px solid #e5e7eb', display: 'flex', gap: '6px', alignItems: 'center', background: '#fafafa', flexShrink: 0, flexWrap: 'wrap' }}>
           <button
             onClick={handleApproveAndSend}
             disabled={!!loadingAction}
-            style={{ padding: '6px 14px', fontSize: '13px', border: 'none', borderRadius: '4px', cursor: loadingAction ? 'default' : 'pointer', background: '#059669', color: 'white', fontWeight: 500 }}
+            style={{ padding: '5px 10px', fontSize: '12px', border: 'none', borderRadius: '4px', cursor: loadingAction ? 'default' : 'pointer', background: '#059669', color: 'white', fontWeight: 500 }}
           >
-            [a] Approve & Send Welcome
+            [a] Approve & Send
           </button>
           <button
             onClick={handleApproveOnly}
             disabled={!!loadingAction}
-            style={{ padding: '6px 14px', fontSize: '13px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: loadingAction ? 'default' : 'pointer', background: 'white', fontWeight: 500 }}
+            style={{ padding: '5px 10px', fontSize: '12px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: loadingAction ? 'default' : 'pointer', background: 'white', fontWeight: 500 }}
           >
-            [s] Approve Only
+            [s] Approve
           </button>
           <button
             onClick={handleReject}
             disabled={!!loadingAction}
-            style={{ padding: '6px 14px', fontSize: '13px', border: 'none', borderRadius: '4px', cursor: loadingAction ? 'default' : 'pointer', background: '#dc2626', color: 'white', fontWeight: 500 }}
+            style={{ padding: '5px 10px', fontSize: '12px', border: 'none', borderRadius: '4px', cursor: loadingAction ? 'default' : 'pointer', background: '#dc2626', color: 'white', fontWeight: 500 }}
           >
             [x] Reject
           </button>
-          <div style={{ flex: 1 }} />
-          <span style={{ fontSize: '11px', color: '#9ca3af' }}>← → navigate | a approve+send | s approve | x reject | r regenerate</span>
         </div>
       </div>
 
-      {/* Right: Welcome email preview (40%) */}
-      <div style={{ flex: '0 0 40%', display: 'flex', flexDirection: 'column', overflow: 'hidden', background: '#fafafa' }}>
-        <div style={{ padding: '8px 16px', borderBottom: '1px solid #e5e7eb', fontSize: '13px', fontWeight: 600, color: '#6b7280', flexShrink: 0 }}>
-          Welcome Email
+      {/* Center: Welcome email editor (1/3) */}
+      <div style={{ flex: 1, borderRight: '1px solid #d1d5db', display: 'flex', flexDirection: 'column', overflow: 'hidden', minWidth: 0 }}>
+        <div style={{ padding: '8px 12px', borderBottom: '1px solid #e5e7eb', fontSize: '13px', fontWeight: 600, color: '#6b7280', flexShrink: 0 }}>
+          Markdown
         </div>
-        <WelcomeEmailPanel
+        <WelcomeEmailEditor
           welcomeEmail={current.welcome_email}
           onRegenerate={handleRegenerateWelcome}
           loadingAction={loadingAction}
+          editSubject={editSubject}
+          editBody={editBody}
+          onEditSubject={setEditSubject}
+          onEditBody={setEditBody}
+          onResetEdits={handleResetEdits}
         />
       </div>
+
+      {/* Right: Welcome email preview (1/3) */}
+      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden', minWidth: 0 }}>
+        <div style={{ padding: '8px 12px', borderBottom: '1px solid #e5e7eb', fontSize: '13px', fontWeight: 600, color: '#6b7280', flexShrink: 0 }}>
+          Preview
+        </div>
+        {current.welcome_email && current.welcome_email.status !== 'generating' && current.welcome_email.status !== 'pending' ? (
+          <WelcomeEmailPreview editSubject={editSubject} editBody={editBody} />
+        ) : (
+          <div style={{ padding: '24px', textAlign: 'center', color: '#9ca3af', fontSize: '13px' }}>
+            {current.welcome_email ? 'Generating...' : 'No email to preview'}
+          </div>
+        )}
+      </div>
+      </div>{/* end 3-column layout */}
     </div>
   );
 }

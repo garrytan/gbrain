@@ -166,6 +166,8 @@ Rails.application.routes.draw do
     resources :memberships, only: %i[index show] do
       collection do
         get :review
+        post :batch_generate_welcome
+        post :batch_regenerate_welcome
       end
       member do
         post :approve

@@ -43,6 +43,12 @@ const mockMemberships: MembershipData[] = [
       status: 'generated',
       subject: "Welcome to Garry's List, Jane",
       body: 'Hi Jane,\n\nYour essay about ADU nightmares really resonated.\n\n-Garry',
+      generated_subject: "Welcome to Garry's List, Jane",
+      generated_body: 'Hi Jane,\n\nYour essay about ADU nightmares really resonated.\n\n-Garry',
+      final_subject: null,
+      final_body: null,
+      edited: false,
+      diff: null,
     },
   },
   {
@@ -100,6 +106,8 @@ describe('MembershipReviewer', () => {
   beforeEach(() => {
     fetchMock = createFetchMock();
     vi.stubGlobal('fetch', fetchMock);
+    // Clear URL hash so tests don't bleed state into each other
+    window.location.hash = '';
   });
 
   afterEach(() => {
@@ -166,11 +174,18 @@ describe('MembershipReviewer', () => {
     });
   });
 
-  it('renders welcome email preview when present', async () => {
+  it('renders editable textarea when welcome email exists', async () => {
     render(<MembershipReviewer {...defaultProps} />);
     await waitFor(() => {
-      expect(screen.getByText("Welcome to Garry's List, Jane")).toBeInTheDocument();
-      expect(screen.getByText(/ADU nightmares/)).toBeInTheDocument();
+      // Subject input should be present
+      const subjectInput = screen.getByDisplayValue("Welcome to Garry's List, Jane");
+      expect(subjectInput).toBeInTheDocument();
+      expect(subjectInput.tagName).toBe('INPUT');
+
+      // Body textarea should be present
+      const bodyTextarea = screen.getByDisplayValue(/ADU nightmares/);
+      expect(bodyTextarea).toBeInTheDocument();
+      expect(bodyTextarea.tagName).toBe('TEXTAREA');
     });
   });
 
@@ -189,7 +204,7 @@ describe('MembershipReviewer', () => {
   it('renders generating spinner when welcome email is generating', async () => {
     const generating = [{
       ...mockMemberships[0],
-      welcome_email: { id: 0, status: 'generating', subject: null, body: null },
+      welcome_email: { id: 0, status: 'generating', subject: null, body: null, generated_subject: null, generated_body: null, final_subject: null, final_body: null, edited: false, diff: null },
     }];
     const genMock = vi.fn().mockImplementation(() =>
       Promise.resolve({ ok: true, json: () => Promise.resolve(generating) })
@@ -205,10 +220,10 @@ describe('MembershipReviewer', () => {
   it('approve & send calls API with send_welcome', async () => {
     render(<MembershipReviewer {...defaultProps} />);
     await waitFor(() => {
-      expect(screen.getByText(/Approve & Send Welcome/)).toBeInTheDocument();
+      expect(screen.getByText(/Approve & Send/)).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByText(/Approve & Send Welcome/));
+    fireEvent.click(screen.getByText(/Approve & Send/));
 
     await waitFor(() => {
       const approveCalls = fetchMock.mock.calls.filter((c: any[]) =>
@@ -243,13 +258,16 @@ describe('MembershipReviewer', () => {
       expect(screen.getByText('1 of 2 applied')).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByText('Next →'));
+    // Compact nav buttons: just → and ←
+    const nextBtn = screen.getAllByText('→').find(el => el.tagName === 'BUTTON')!;
+    fireEvent.click(nextBtn);
     await waitFor(() => {
       expect(screen.getByText('Tom Park')).toBeInTheDocument();
       expect(screen.getByText('2 of 2 applied')).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByText('← Prev'));
+    const prevBtn = screen.getAllByText('←').find(el => el.tagName === 'BUTTON')!;
+    fireEvent.click(prevBtn);
     await waitFor(() => {
       expect(screen.getByText('Jane Chen')).toBeInTheDocument();
       expect(screen.getByText('1 of 2 applied')).toBeInTheDocument();
@@ -275,7 +293,7 @@ describe('MembershipReviewer', () => {
       expect(screen.getByText('1 of 2 applied')).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByText(/Approve & Send Welcome/));
+    fireEvent.click(screen.getByText(/Approve & Send/));
 
     await waitFor(() => {
       // After approving Jane, Tom should be shown and count should decrease
@@ -287,8 +305,9 @@ describe('MembershipReviewer', () => {
   it('renders action bar with keyboard shortcut hints', async () => {
     render(<MembershipReviewer {...defaultProps} />);
     await waitFor(() => {
-      expect(screen.getByText(/← → navigate/)).toBeInTheDocument();
-      expect(screen.getByText(/a approve\+send/)).toBeInTheDocument();
+      expect(screen.getByText(/\[a\] Approve & Send/)).toBeInTheDocument();
+      expect(screen.getByText(/\[s\] Approve/)).toBeInTheDocument();
+      expect(screen.getByText(/\[x\] Reject/)).toBeInTheDocument();
     });
   });
 
@@ -304,6 +323,90 @@ describe('MembershipReviewer', () => {
       // Should NOT crash — no score badge, no flags, no admin summary
       const container = document.body;
       expect(container.textContent).not.toContain('undefined');
+    });
+  });
+
+  it('shows edited badge when content differs from generated', async () => {
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByDisplayValue(/ADU nightmares/)).toBeInTheDocument();
+    });
+
+    // Edit the body
+    const bodyTextarea = screen.getByDisplayValue(/ADU nightmares/);
+    fireEvent.change(bodyTextarea, { target: { value: 'Edited content here' } });
+
+    await waitFor(() => {
+      expect(screen.getByText('Edited')).toBeInTheDocument();
+    });
+  });
+
+  it('reset button reverts to generated content', async () => {
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByDisplayValue(/ADU nightmares/)).toBeInTheDocument();
+    });
+
+    // Edit the body
+    const bodyTextarea = screen.getByDisplayValue(/ADU nightmares/);
+    fireEvent.change(bodyTextarea, { target: { value: 'Edited content' } });
+
+    await waitFor(() => {
+      expect(screen.getByText('Edited')).toBeInTheDocument();
+      expect(screen.getByText('Reset')).toBeInTheDocument();
+    });
+
+    // Click Reset
+    fireEvent.click(screen.getByText('Reset'));
+
+    await waitFor(() => {
+      // Should revert to original
+      expect(screen.getByDisplayValue(/ADU nightmares/)).toBeInTheDocument();
+      expect(screen.queryByText('Edited')).not.toBeInTheDocument();
+    });
+  });
+
+  it('approve sends final_body when edited', async () => {
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByDisplayValue(/ADU nightmares/)).toBeInTheDocument();
+    });
+
+    // Edit the body
+    const bodyTextarea = screen.getByDisplayValue(/ADU nightmares/);
+    fireEvent.change(bodyTextarea, { target: { value: 'Fixed body content' } });
+
+    // Click approve
+    fireEvent.click(screen.getByText(/Approve & Send/));
+
+    await waitFor(() => {
+      const approveCalls = fetchMock.mock.calls.filter((c: any[]) =>
+        c[0]?.includes('/approve')
+      );
+      expect(approveCalls.length).toBe(1);
+      const body = JSON.parse(approveCalls[0][1]?.body || '{}');
+      expect(body.send_welcome).toBe(true);
+      expect(body.final_body).toBe('Fixed body content');
+    });
+  });
+
+  it('approve omits final_body when not edited', async () => {
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByDisplayValue(/ADU nightmares/)).toBeInTheDocument();
+    });
+
+    // Click approve without editing
+    fireEvent.click(screen.getByText(/Approve & Send/));
+
+    await waitFor(() => {
+      const approveCalls = fetchMock.mock.calls.filter((c: any[]) =>
+        c[0]?.includes('/approve')
+      );
+      expect(approveCalls.length).toBe(1);
+      const body = JSON.parse(approveCalls[0][1]?.body || '{}');
+      expect(body.send_welcome).toBe(true);
+      expect(body.final_body).toBeUndefined();
     });
   });
 });

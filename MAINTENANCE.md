@@ -252,6 +252,60 @@ EVAL_VERBOSE=1 bin/test-lane --eval test/evals/digest_email_eval_test.rb 2>&1 | 
 EVAL_VERBOSE=1 bin/test-lane --eval test/evals/digest_email_eval_test.rb -n /active_yimby/ 2>&1 | tee /tmp/digest_eval.txt &
 ```
 
+## Welcome Emails
+
+Personalized AI-generated welcome emails sent to newly approved members.
+
+### Rake Tasks
+
+```bash
+# Generate welcome emails for applied members who don't have one yet (safe, idempotent)
+bin/rails welcome:generate
+
+# Regenerate ALL welcome emails for applied members (deletes unsent, re-generates)
+bin/rails welcome:regenerate
+```
+
+**When to use:**
+- `welcome:generate` — After approving new members, or to backfill missing emails
+- `welcome:regenerate` — After changing the welcome prompt (regenerates all unsent emails)
+
+**Logs:** `log/welcome_generate.log`, `log/welcome_regenerate.log`
+
+### Admin UI
+
+Manage welcome emails in the Membership Reviewer (`/admin/memberships/review`):
+1. **Review** — See applicant info + welcome email preview side-by-side
+2. **Generate** — Click "Generate Welcome Email" for applicants without one
+3. **Regenerate** — Click regenerate button to re-run LLM for a single applicant
+4. **Approve & Send** — Approve membership + send welcome email in one action
+
+### Pipeline
+
+```
+WelcomeEmailGenerator.new(user).generate!
+    ↓
+Find relevant articles via RAG (civic_issues, most_broken, influential_leader)
+    ↓
+WelcomePromptBuilder — system prompt with voice rules, user essays, articles
+    ↓
+LlmEmailWriter — Claude call with forced tool use, banned phrase retry
+    ↓
+UserEmail (email_type: "welcome", status: "generated")
+    ↓
+Admin approves → UserMailer#welcome → Resend API
+```
+
+### Eval Suite
+
+```bash
+# Run welcome email evals (real LLM calls, costs money)
+EVAL_VERBOSE=1 bin/test-lane --eval test/evals/welcome_email_eval_test.rb 2>&1 | tee /tmp/welcome_eval.txt &
+
+# Single test case
+EVAL_VERBOSE=1 bin/test-lane --eval test/evals/welcome_email_eval_test.rb -n /ideal_yimby/ 2>&1 | tee /tmp/welcome_eval.txt &
+```
+
 ## Rake Tasks
 
 ### X (Twitter) Sync
