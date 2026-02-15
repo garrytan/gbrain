@@ -6,9 +6,9 @@ published_post_permaslug:
   slug: published-test-post
   primary: true
 
-members_only_permaslug:
-  post: members_only_post
-  slug: members-only-post
+secondary_permaslug:
+  post: secondary_post
+  slug: secondary-post
   primary: true
 
 draft_post_permaslug:

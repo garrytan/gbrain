@@ -4,7 +4,7 @@ class PermaslugTest < ActiveSupport::TestCase
   test "slug must be unique" do
     existing = permaslugs(:published_post_permaslug)
     new_permaslug = Permaslug.new(
-      post: posts(:members_only_post),
+      post: posts(:secondary_post),
       slug: existing.slug,
       primary: false
     )
@@ -58,7 +58,7 @@ class PermaslugTest < ActiveSupport::TestCase
     # Try to insert directly, bypassing validation
     assert_raises(ActiveRecord::RecordNotUnique) do
       Permaslug.connection.execute(
-        "INSERT INTO permaslugs (post_id, slug, \"primary\", created_at, updated_at) VALUES (#{posts(:members_only_post).id}, '#{existing.slug}', false, NOW(), NOW())"
+        "INSERT INTO permaslugs (post_id, slug, \"primary\", created_at, updated_at) VALUES (#{posts(:secondary_post).id}, '#{existing.slug}', false, NOW(), NOW())"
       )
     end
   end
