@@ -164,6 +164,9 @@ Rails.application.routes.draw do
       end
     end
     resources :memberships, only: %i[index show] do
+      collection do
+        get :review
+      end
       member do
         post :approve
         post :reject
@@ -171,6 +174,7 @@ Rails.application.routes.draw do
         post :grant_lifetime
         post :resync_x
         post :resync_linkedin
+        post :regenerate_welcome
       end
     end
     resources :team_members
@@ -244,7 +248,7 @@ Rails.application.routes.draw do
         post :send_queued
         post :regenerate
       end
-      resources :emails, controller: "digest_emails", only: [:index, :show, :update] do
+      resources :emails, controller: "user_emails", only: [:index, :show, :update] do
         member do
           post :approve
           post :skip
@@ -253,6 +257,20 @@ Rails.application.routes.draw do
           post :regenerate
           post :simulate_reply
         end
+      end
+    end
+
+    # Inbox: keyboard-driven email conversation management
+    resources :inbox, only: [:index, :show], controller: "inbox" do
+      collection do
+        get :rewrites
+      end
+    end
+    resources :inbox_responses, only: [:show, :update] do
+      member do
+        post :approve
+        post :skip
+        post :regenerate
       end
     end
 

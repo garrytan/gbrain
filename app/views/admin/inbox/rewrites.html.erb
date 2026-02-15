@@ -1,0 +1,38 @@
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
+    <h1 class="text-xl font-semibold">Rewrites</h1>
+    <div class="flex gap-1 flex-wrap">
+      <%= link_to "Needs Review", admin_inbox_index_path, class: "btn btn-tab" %>
+      <%= link_to "Rewrites", rewrites_admin_inbox_index_path, class: "btn btn-tab-active" %>
+    </div>
+  </div>
+
+  <% if @rewrites.empty? %>
+    <div class="card p-8 text-center">
+      <p class="text-light">No edited responses yet. Rewrites will appear here after you edit AI drafts in the inbox.</p>
+    </div>
+  <% else %>
+    <div class="card">
+      <table>
+        <thead>
+          <tr>
+            <th>Date</th>
+            <th>User</th>
+            <th>AI Draft</th>
+            <th>Final Version</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @rewrites.each do |email| %>
+            <tr>
+              <td class="text-muted"><%= email.updated_at.strftime("%d %b") %></td>
+              <td class="font-medium"><%= email.user.name || email.user.email_address %></td>
+              <td class="text-muted" style="max-width: 250px;"><%= email.generated_body&.truncate(80) %></td>
+              <td style="max-width: 250px;"><%= email.final_body&.truncate(80) %></td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+  <% end %>
+</div>
