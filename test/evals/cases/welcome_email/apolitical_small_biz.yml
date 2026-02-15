@@ -1,0 +1,36 @@
+name: apolitical_small_biz
+description: >
+  Small business owner with minimal political identity. Cares about
+  practical issues (permits, taxes) but doesn't identify with any
+  political movement. Should produce an accessible, non-political welcome
+  that meets them where they are.
+
+applicant:
+  name: "Rosa Delgado"
+  email: "rosa@bayareabakery.com"
+  city: "San Jose"
+  state: "CA"
+  affinity_score: 35
+  affinity_reasoning: "Small business owner, practical concerns, no strong political alignment"
+  admin_summary: "San Jose bakery owner, frustrated with business regs, no political identity."
+  essays:
+    why_join: "A friend recommended it. I own a bakery and the regulations are killing small businesses. I don't really follow politics but I want things to work better."
+    civic_issues: "Business permits and regulations. It took me 6 months to get a simple sign permit. Also parking is terrible for my customers."
+    most_broken: "The city bureaucracy. Everything takes forever and nobody seems to care."
+
+expectations:
+  - type: word_count_range
+    min: 100
+    max: 400
+  - type: has_signoff
+  - type: body_not_contains
+    patterns:
+      - "Dear Rosa"
+      - "YIMBY"
+      - "progressive"
+      - "conservative"
+  - type: quality_check
+    criteria:
+      personalization_depth: 0.6
+      voice_fidelity: 0.6
+      no_ai_tells: 0.7
