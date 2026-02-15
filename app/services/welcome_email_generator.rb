@@ -67,26 +67,44 @@ class WelcomeEmailGenerator
     )
   end
 
-  # Find top recent posts the user hasn't read yet, ranked by 7-day views.
-  # Same approach as digest emails: most-read stories first, skip already-read.
+  # Find recent posts as structured hashes with channel metadata.
+  # Returns a pool of 12 articles so the LLM can pick the most relevant
+  # based on the user's essay topics and interests.
+  #
+  #   [{title:, url:, tldr:, channels: ["Housing", "State Legislation"]}, ...]
+  #
   def find_relevant_articles
     read_post_ids = @user.article_views.pluck(:post_id)
 
     posts = Post.published
-      .where(published_at: 7.days.ago..)
+      .where(published_at: 14.days.ago..)
       .where.not(id: read_post_ids)
+      .includes(:channels)
       .order(view_count_7d: :desc)
-      .limit(3)
+      .limit(12)
 
-    # Fallback: if no posts in last 7 days, expand to 30 days
+    # Fallback: if no posts in last 14 days, expand to 30 days
     if posts.empty?
       posts = Post.published
         .where(published_at: 30.days.ago..)
         .where.not(id: read_post_ids)
+        .includes(:channels)
         .order(view_count_7d: :desc)
-        .limit(3)
+        .limit(12)
     end
 
-    posts.to_a
+    posts.map do |post|
+      {
+        title: post.title,
+        url: article_url(post),
+        tldr: post.tldr,
+        channels: post.channels.map(&:display_name)
+      }
+    end
+  end
+
+  def article_url(post)
+    slug = post.respond_to?(:primary_slug) ? post.primary_slug : (post.slug || post.id)
+    "https://garryslist.org/posts/#{slug}"
   end
 end
