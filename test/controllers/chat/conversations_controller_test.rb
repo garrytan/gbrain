@@ -26,7 +26,7 @@ module Chat
       get chat_conversations_path
 
       assert_response :success
-      assert_select "span", text: "Your Political AI Agent"
+      assert_select "div[data-react-component='ChatApp']"
     end
 
     test "show displays conversation" do
@@ -83,16 +83,70 @@ module Chat
       assert_response :not_found
     end
 
-    test "chat header shows hamburger and new chat icon" do
+    test "chat page mounts React app with data attributes" do
       conv = @user.chat_conversations.create!(title: "Test")
 
       get chat_conversation_path(conv)
 
       assert_response :success
-      # Hamburger button
-      assert_select "button[aria-label='Open conversations']"
-      # New chat icon link
-      assert_select "a[title='New chat']"
+      assert_select "div[data-react-component='ChatApp']" do
+        assert_select "[data-current-conversation-id='#{conv.id}']"
+        assert_select "[data-csrf-token]"
+      end
+    end
+
+    # --- JSON format tests (React client-side fetching) ---
+
+    test "show.json returns conversation and messages" do
+      conv = @user.chat_conversations.create!(title: "JSON Test")
+      conv.chat_messages.create!(role: "user", content: "Hello")
+      conv.chat_messages.create!(role: "assistant", content: "Hi there!")
+
+      get chat_conversation_path(conv, format: :json)
+
+      assert_response :success
+      json = JSON.parse(response.body)
+      assert_equal conv.id, json["conversation"]["id"]
+      assert_equal "JSON Test", json["conversation"]["title"]
+      assert_equal 2, json["messages"].length
+      assert_equal "user", json["messages"][0]["role"]
+      assert_equal "Hello", json["messages"][0]["content"]
+    end
+
+    test "create.json returns new conversation" do
+      assert_difference "@user.chat_conversations.count", 1 do
+        post chat_conversations_path(format: :json)
+      end
+
+      assert_response :success
+      json = JSON.parse(response.body)
+      assert json["conversation"]["id"].present?
+      assert_equal [], json["messages"]
+    end
+
+    test "destroy.json returns no content" do
+      conv = @user.chat_conversations.create!(title: "To Delete JSON")
+
+      delete chat_conversation_path(conv, format: :json)
+
+      assert_response :no_content
+      conv.reload
+      assert conv.user_deleted_at.present?
+    end
+
+    # --- Admin auth test ---
+
+    test "admin without active membership can access chat" do
+      admin = users(:admin_user)
+      # Remove membership to test admin bypass
+      admin.membership&.update!(status: :expired)
+      sign_in_as(admin)
+
+      conv = admin.chat_conversations.create!(title: "Admin Chat")
+      get chat_conversation_path(conv)
+
+      assert_response :success
+      assert_select "div[data-react-component='ChatApp']"
     end
 
     test "requires authentication" do

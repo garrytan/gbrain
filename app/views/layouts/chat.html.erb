@@ -8,8 +8,6 @@
     <meta name="mobile-web-app-capable" content="yes">
     <%= csrf_meta_tags %>
     <%= csp_meta_tag %>
-    <meta name="turbo-visit-control" content="reload">
-
     <%= yield :head %>
 
     <link rel="icon" href="/icon.png" type="image/png">
@@ -22,6 +20,7 @@
 
     <%= stylesheet_link_tag :app, "data-turbo-track": "reload" %>
     <%= javascript_importmap_tags %>
+    <%= javascript_include_tag "ChatApp", defer: true %>
     <!-- Twitter Embedded Tweets -->
     <script>
       window.twttr = (function(d, s, id) {
@@ -54,6 +53,7 @@
       .chat-message p, .chat-message ul, .chat-message ol, .chat-message li { margin-top: 0.25rem; margin-bottom: 0.25rem; }
       .chat-message > *:first-child { margin-top: 0; }
       .chat-message > *:last-child { margin-bottom: 0; }
+      .chat-message hr { display: none; }
 
       /* Desktop: larger text */
       @media (min-width: 640px) {

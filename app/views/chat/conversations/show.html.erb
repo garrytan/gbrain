@@ -1,84 +1,11 @@
-<div class="flex h-full w-full overflow-hidden" data-controller="chat sidebar" data-chat-conversation-id-value="<%= @conversation.id %>" data-chat-needs-greeting-value="<%= @needs_greeting ? 'true' : 'false' %>" data-chat-admin-value="<%= current_user.admin? %>">
-  <!-- Mobile conversation drawer overlay -->
-  <div data-sidebar-target="overlay" data-action="click->sidebar#close" class="hidden fixed inset-0 bg-black/50 z-40"></div>
-
-  <!-- Conversation drawer - slides in from left -->
-  <div data-sidebar-target="menu" class="hidden fixed sm:relative inset-y-0 left-0 z-50 sm:z-auto w-72 sm:w-64 bg-fog border-r border-fog-dark flex-col flex-shrink-0 sm:flex">
-    <div class="px-3 py-2 border-b border-fog-dark flex-shrink-0 flex items-center gap-2">
-      <!-- Close button (mobile only) -->
-      <button type="button" data-action="click->sidebar#close" class="sm:hidden p-2 -ml-1 text-hills hover:text-earth-dark">
-        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
-        </svg>
-      </button>
-      <div class="flex-1 text-sm font-medium text-earth-dark sm:hidden">Conversations</div>
-      <!-- New chat button in drawer -->
-      <%= link_to chat_conversations_path, data: { turbo_method: :post }, class: "sm:flex-1 flex items-center justify-center gap-2 bg-bridge hover:bg-bridge-dark text-white px-3 py-2 rounded-lg text-sm font-medium transition-colors" do %>
-        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/>
-        </svg>
-        <span class="hidden sm:inline">New Chat</span>
-      <% end %>
-    </div>
-
-    <div class="flex-1 overflow-y-auto p-2 min-h-0">
-      <% @conversations.each do |conv| %>
-        <%= render partial: "chat/conversations/conversation_item", locals: { conversation: conv, current: @conversation } %>
-      <% end %>
-    </div>
-  </div>
-
-  <!-- Main chat area -->
-  <div class="flex-1 flex flex-col min-w-0 min-h-0">
-    <!-- Chat header -->
-    <div class="px-3 sm:px-4 py-[3px] sm:py-2 border-b border-fog-dark flex items-center justify-between bg-white flex-shrink-0">
-      <div class="flex items-center gap-2">
-        <!-- Sidebar toggle (mobile only - sidebar visible on desktop) -->
-        <button type="button" data-action="click->sidebar#toggle" class="sm:hidden p-2 -ml-2 text-hills hover:text-earth-dark translate-y-[2px]" aria-label="Open conversations">
-          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M3 6h16M3 12h10"/>
-          </svg>
-        </button>
-        <span class="text-sm font-medium text-earth-dark truncate max-w-[200px] sm:max-w-none translate-y-[1px] sm:translate-y-0"><%= @conversation.title || "Your Political AI Agent" %></span>
-      </div>
-
-      <div class="flex items-center gap-1">
-        <!-- New chat icon -->
-        <%= link_to chat_conversations_path, data: { turbo_method: :post }, class: "p-2 text-hills hover:text-earth-dark", title: "New chat" do %>
-          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/>
-          </svg>
-        <% end %>
-        <!-- Delete conversation -->
-        <%= link_to chat_conversation_path(@conversation), data: { turbo_method: :delete, turbo_confirm: "Delete this conversation?" }, class: "p-2 text-hills hover:text-bridge", title: "Delete conversation" do %>
-          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/>
-          </svg>
-        <% end %>
-      </div>
-    </div>
-
-    <!-- Messages -->
-    <div id="messages_<%= @conversation.id %>" class="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4 min-h-0" data-chat-target="messages">
-      <% @messages.each do |message| %>
-        <%= render partial: "chat/messages/message", locals: { message: message } %>
-      <% end %>
-
-      <!-- Loading indicator -->
-      <div id="loading" class="<%= @needs_greeting ? '' : 'hidden' %>" data-chat-target="loading">
-        <div class="flex gap-1.5 py-2">
-          <span class="w-2 h-2 bg-hills rounded-full animate-bounce" style="animation-delay: 0ms"></span>
-          <span class="w-2 h-2 bg-hills rounded-full animate-bounce" style="animation-delay: 150ms"></span>
-          <span class="w-2 h-2 bg-hills rounded-full animate-bounce" style="animation-delay: 300ms"></span>
-        </div>
-      </div>
-    </div>
-
-    <!-- Input -->
-    <div class="border-t border-fog-dark p-3 sm:p-4 bg-white flex-shrink-0">
-      <div id="message_form_<%= @conversation.id %>">
-        <%= render partial: "chat/messages/form", locals: { conversation: @conversation } %>
-      </div>
-    </div>
-  </div>
+<div id="chat-app"
+     class="h-full"
+     data-react-component="ChatApp"
+     data-conversations="<%= @conversations.to_json(only: [:id, :title, :updated_at, :message_count]) %>"
+     data-current-conversation-id="<%= @conversation.id %>"
+     data-messages="<%= @messages_json.to_json %>"
+     data-csrf-token="<%= form_authenticity_token %>"
+     data-user-initial="<%= current_user.name&.first&.upcase || 'U' %>"
+     data-is-admin="<%= current_user.admin? %>"
+     data-needs-greeting="<%= @needs_greeting %>">
 </div>
