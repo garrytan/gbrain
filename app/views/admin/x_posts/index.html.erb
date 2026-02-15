@@ -3,7 +3,7 @@
   <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
     <div>
       <h1 class="text-xl font-semibold">XPosts Pipeline</h1>
-      <p class="text-muted text-sm"><%= @total_count %> tweets total</p>
+      <p class="text-muted text-sm"><%= @pagy.count %> tweets total</p>
     </div>
   </div>
 
@@ -169,17 +169,8 @@
       </table>
     </div>
 
-    <%# Pagination %>
-    <% if @total_pages > 1 %>
-      <div class="mt-4 flex items-center justify-center gap-2">
-        <% if @page > 1 %>
-          <%= link_to "Previous", admin_x_posts_path(page: @page - 1, step: params[:step], worthy: params[:worthy], has_post: params[:has_post], tweet_type: params[:tweet_type]), class: "btn btn-secondary" %>
-        <% end %>
-        <span class="text-muted px-3">Page <%= @page %> of <%= @total_pages %></span>
-        <% if @page < @total_pages %>
-          <%= link_to "Next", admin_x_posts_path(page: @page + 1, step: params[:step], worthy: params[:worthy], has_post: params[:has_post], tweet_type: params[:tweet_type]), class: "btn btn-secondary" %>
-        <% end %>
-      </div>
+    <% if @pagy.pages > 1 %>
+      <div class="mt-4"><%== @pagy.series_nav %></div>
     <% end %>
   <% else %>
     <div class="card p-4">

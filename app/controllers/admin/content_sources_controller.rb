@@ -4,11 +4,7 @@ class Admin::ContentSourcesController < Admin::BaseController
     sources = ContentSource.includes(:content_chunks).order(updated_at: :desc)
     sources = sources.by_type(@source_type) if @source_type.present?
 
-    @page = (params[:page] || 1).to_i
-    @per_page = 25
-    @total_count = sources.count
-    @total_pages = (@total_count / @per_page.to_f).ceil
-    @content_sources = sources.offset((@page - 1) * @per_page).limit(@per_page)
+    @pagy, @content_sources = pagy(sources, limit: 25)
 
     # Stats for the header
     @stats = {

@@ -38,7 +38,6 @@ gem "tiktoken_ruby"         # Token counting for budget management
 gem "neighbor"              # pgvector Rails integration
 gem "activerecord-postgis-adapter"  # PostGIS support for district boundaries
 gem "http"                  # For fetching screenshots
-gem "ferrum"                # Headless Chrome for JS-rendered pages
 gem "firecrawl"             # Web scraping API for publication crawler
 
 # Windows does not include zoneinfo files, so bundle the tzinfo-data gem

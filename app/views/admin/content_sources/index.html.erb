@@ -86,20 +86,7 @@
     </table>
   </div>
 
-  <%# Pagination %>
-  <% if @total_pages > 1 %>
-    <div class="pagination">
-      <span class="text-muted text-xs">
-        Showing <%= (@page - 1) * @per_page + 1 %> to <%= [(@page * @per_page), @total_count].min %> of <%= @total_count %> sources
-      </span>
-      <div class="flex gap-2">
-        <% if @page > 1 %>
-          <%= link_to "← Previous", admin_content_sources_path(page: @page - 1, type: @source_type) %>
-        <% end %>
-        <% if @page < @total_pages %>
-          <%= link_to "Next →", admin_content_sources_path(page: @page + 1, type: @source_type) %>
-        <% end %>
-      </div>
-    </div>
+  <% if @pagy.pages > 1 %>
+    <%== @pagy.series_nav %>
   <% end %>
 </div>

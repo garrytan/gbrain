@@ -27,16 +27,8 @@
       <% end %>
     </div>
 
-    <% if @total_pages > 1 %>
-      <div class="mt-10 flex items-center justify-center gap-2">
-        <% if @page > 1 %>
-          <%= link_to "← Previous", posts_path(page: @page - 1, filter: params[:filter]), class: "px-4 py-2 text-sm font-medium text-earth bg-fog hover:bg-fog-dark rounded transition-colors" %>
-        <% end %>
-        <span class="px-4 py-2 text-sm text-hills">Page <%= @page %> of <%= @total_pages %></span>
-        <% if @page < @total_pages %>
-          <%= link_to "Next →", posts_path(page: @page + 1, filter: params[:filter]), class: "px-4 py-2 text-sm font-medium text-earth bg-fog hover:bg-fog-dark rounded transition-colors" %>
-        <% end %>
-      </div>
+    <% if @pagy.pages > 1 %>
+      <div class="mt-10"><%== @pagy.series_nav %></div>
     <% end %>
   <% end %>
 </div>

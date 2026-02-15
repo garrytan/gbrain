@@ -3,11 +3,7 @@ class Admin::PostsController < Admin::BaseController
 
   def index
     posts = Post.newest_first.includes(:author)
-    @page = (params[:page] || 1).to_i
-    @per_page = 20
-    @total_count = posts.count
-    @total_pages = (@total_count / @per_page.to_f).ceil
-    @posts = posts.offset((@page - 1) * @per_page).limit(@per_page)
+    @pagy, @posts = pagy(posts, limit: 20)
   end
 
   def pending
@@ -36,11 +32,7 @@ class Admin::PostsController < Admin::BaseController
 
   def published
     posts = Post.publicly_accessible.newest_first.includes(:author, :channels)
-    @page = (params[:page] || 1).to_i
-    @per_page = 20
-    @total_count = posts.count
-    @total_pages = (@total_count / @per_page.to_f).ceil
-    @posts = posts.offset((@page - 1) * @per_page).limit(@per_page)
+    @pagy, @posts = pagy(posts, limit: 20)
   end
 
   def sync_garry
@@ -613,7 +605,7 @@ class Admin::PostsController < Admin::BaseController
   def post_json_full(post)
     meta = begin
       JSON.parse(post.generation_response).dig("meta") if post.generation_response.present?
-    rescue
+    rescue StandardError
       nil
     end
 

@@ -36,11 +36,7 @@ class Admin::XPostsController < Admin::BaseController
                               '[{"type":"retweeted"}]', '[{"type":"quoted"}]', '[{"type":"replied_to"}]')
     end
 
-    @page = (params[:page] || 1).to_i
-    @per_page = 30
-    @total_count = x_posts.count
-    @total_pages = (@total_count / @per_page.to_f).ceil
-    @x_posts = x_posts.offset((@page - 1) * @per_page).limit(@per_page)
+    @pagy, @x_posts = pagy(x_posts, limit: 30)
 
     # Stats for sidebar
     @step_counts = XPost.group(:processing_step).count

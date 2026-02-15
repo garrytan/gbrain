@@ -15,16 +15,7 @@
     ></div>
   </div>
 
-  <%# Pagination %>
-  <% if @total_pages > 1 %>
-    <div class="pagination">
-      <% if @page > 1 %>
-        <%= link_to "← Previous", admin_posts_path(page: @page - 1) %>
-      <% end %>
-      <span class="text-muted">Page <%= @page %> of <%= @total_pages %></span>
-      <% if @page < @total_pages %>
-        <%= link_to "Next →", admin_posts_path(page: @page + 1) %>
-      <% end %>
-    </div>
+  <% if @pagy.pages > 1 %>
+    <%== @pagy.series_nav %>
   <% end %>
 </div>
