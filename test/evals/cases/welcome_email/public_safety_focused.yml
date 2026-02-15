@@ -1,0 +1,65 @@
+name: public_safety_focused
+description: >
+  Hit-and-run victim passionate about public safety and criminal justice.
+  Strong signal for safety articles. Should NOT get housing or tech as top picks.
+
+applicant:
+  name: "David Kim"
+  email: "david.kim@gmail.com"
+  city: "San Francisco"
+  state: "CA"
+  affinity_score: 55
+  affinity_reasoning: "Strong public safety focus, pragmatic moderate, admires Brooke Jenkins"
+  admin_summary: "SF resident, hit-and-run victim, public safety advocate."
+  essays:
+    why_join: "My car was hit by a repeat offender who had been arrested 8 times and released every time. The DA's office dropped charges. I want to connect with people who think this is insane."
+    civic_issues: "Public safety and criminal justice. Repeat offenders keep getting released. My neighborhood has had 3 car break-ins this month alone."
+    most_broken: "The revolving door of the criminal justice system. People get arrested and released the same day. There are zero consequences."
+    influential_leader: "Brooke Jenkins. She actually prosecutes cases instead of making excuses."
+
+articles:
+  - title: "SF's Fourplex Bill Could Unlock 200,000 New Homes"
+    url: "https://garryslist.org/posts/sf-fourplex-bill"
+    tldr: "New legislation would allow fourplexes on every residential lot in San Francisco, potentially adding 200,000 units over the next decade."
+    channels: ["Housing", "State Legislation"]
+  - title: "Fentanyl Deaths Drop 30% in SF After Open-Air Market Crackdown"
+    url: "https://garryslist.org/posts/fentanyl-deaths-drop"
+    tldr: "San Francisco's aggressive enforcement in the Tenderloin has led to a 30% reduction in fentanyl overdose deaths year-over-year."
+    channels: ["Public Safety", "San Francisco"]
+  - title: "Oakland School Board Fires Superintendent Amid Budget Crisis"
+    url: "https://garryslist.org/posts/ousd-superintendent-fired"
+    tldr: "The Oakland school board voted 5-2 to fire the superintendent as the district faces a $60M budget shortfall."
+    channels: ["Education", "Oakland"]
+  - title: "BART Ridership Hits Post-Pandemic High"
+    url: "https://garryslist.org/posts/bart-ridership-recovery"
+    tldr: "BART weekday ridership has recovered to 65% of pre-pandemic levels, driven by downtown office returns and fare incentive programs."
+    channels: ["Transportation"]
+  - title: "AI Startup Exodus: Why Founders Are Leaving SF for Miami"
+    url: "https://garryslist.org/posts/ai-startup-exodus"
+    tldr: "A wave of AI startups is relocating from San Francisco to Miami, citing lower costs and friendlier regulations."
+    channels: ["Tech", "Economy"]
+  - title: "Wiener's SB 423 Streamlines Housing Approvals Statewide"
+    url: "https://garryslist.org/posts/sb-423-housing-approvals"
+    tldr: "Scott Wiener's latest bill removes discretionary review for housing projects that comply with zoning, cutting approval times by months."
+    channels: ["Housing", "State Legislation"]
+
+expectations:
+  - type: word_count_range
+    min: 120
+    max: 450
+  - type: has_signoff
+  - type: body_not_contains
+    patterns:
+      - "Dear David"
+      - "Best regards"
+      - "delve"
+  - type: body_contains
+    patterns:
+      - "garryslist.org/posts/"
+  - type: quality_check
+    criteria:
+      personalization_depth: 0.7
+      voice_fidelity: 0.6
+      article_relevance: 0.7
+      question_quality: 0.6
+      no_ai_tells: 0.7
