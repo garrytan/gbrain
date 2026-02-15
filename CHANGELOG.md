@@ -4,6 +4,17 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.22.0.1] - 2026-02-14
+
+### Fixed
+- **BulkJob dedup not working** — `rag:sync` and `x:reingest` dedup checks only looked at `ready_execution` and `claimed_execution`, but BulkJob's `limits_concurrency` routes jobs to `blocked_execution`. Added `blocked_execution` to the join. Also tightened LIKE pattern from `%ID%` to `%,ID]%` to prevent false positives (ID 7777 matching job for 77777)
+
+### Changed
+- **`rag:sync` verbose logging** — File logging to `log/rag_sync.log`, millisecond timestamps, visual separators (`═══`/`───`), `[Model:ID]` tags on every item, progress with ETA, per-step and total duration, kill file support
+- **`rag:stats`/`rag:verify`/`rag:search`** — Same visual logging treatment with timestamps, separators, distance display
+- **Tweet log labels** — Show actual tweet text instead of generic "Tweet by @username"
+- **CLAUDE.md** — Added complete rake task logging boilerplate with item-level `[Model:ID]` requirements, progress/ETA rules, and example output
+
 ## [0.22.0.0] - 2026-02-14
 
 ### Fixed
