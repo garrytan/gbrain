@@ -47,6 +47,10 @@ class EmbeddingService
         response["data"].sort_by { |d| d["index"] }.map { |d| d["embedding"] }
       end
 
+      if result.nil? || result.empty?
+        Rails.logger.warn("[EmbeddingService] embed_batch returned #{result.nil? ? 'nil' : 'empty'} for #{cleaned_texts.size} texts — these chunks will have NO embeddings")
+      end
+
       result || []
     end
 

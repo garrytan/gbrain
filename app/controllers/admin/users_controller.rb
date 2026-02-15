@@ -1,4 +1,6 @@
 class Admin::UsersController < Admin::BaseController
+  skip_before_action :require_admin, only: [:stop_impersonating]
+
   def index
     users = User.order(created_at: :desc)
 
@@ -137,18 +139,22 @@ class Admin::UsersController < Admin::BaseController
   def impersonate
     @user = User.find(params[:id])
 
-    # Don't allow impersonating other admins
     if @user.admin?
       redirect_to admin_user_path(@user), alert: "Cannot impersonate admin users."
       return
     end
 
-    session[:impersonated_user_id] = @user.id
+    Current.session.update!(impersonating_user_id: @user.id)
     redirect_to root_path, notice: "Now impersonating #{@user.name || @user.email_address}"
   end
 
   def stop_impersonating
-    session.delete(:impersonated_user_id)
+    unless Current.session&.impersonating_user_id.present?
+      redirect_to root_path
+      return
+    end
+
+    Current.session.update!(impersonating_user_id: nil)
     redirect_to admin_users_path, notice: "Stopped impersonating."
   end
 

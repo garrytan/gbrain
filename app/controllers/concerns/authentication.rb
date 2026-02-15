@@ -4,7 +4,7 @@ module Authentication
   included do
     before_action :set_current_session
     before_action :require_authentication
-    helper_method :authenticated?, :current_user, :impersonating?, :impersonated_user, :real_admin_user
+    helper_method :authenticated?, :current_user, :impersonating?
   end
 
   class_methods do
@@ -19,25 +19,27 @@ module Authentication
     end
 
     def current_user
-      # If impersonating, return the impersonated user
-      if impersonating?
-        impersonated_user
+      # When impersonating, returns the impersonated user.
+      # Impersonation state is stored on the Session record (DB-backed),
+      # so it survives browser restarts unlike cookie-based session data.
+      # Safety: only honor impersonation if the real session owner is an admin.
+      @current_user ||= if Current.session&.impersonating_user_id && Current.session.user&.admin?
+        User.find_by(id: Current.session.impersonating_user_id).tap do |user|
+          unless user # impersonated user was deleted — clear and fall back
+            Current.session.update!(impersonating_user_id: nil)
+          end
+        end || Current.session.user
       else
+        # Clean stale impersonation if session owner lost admin
+        if Current.session&.impersonating_user_id && Current.session.user && !Current.session.user.admin?
+          Current.session.update!(impersonating_user_id: nil)
+        end
         Current.session&.user
       end
     end
 
-    def real_admin_user
-      # Always returns the actual logged-in admin, even when impersonating
-      Current.session&.user
-    end
-
     def impersonating?
-      session[:impersonated_user_id].present? && real_admin_user&.admin?
-    end
-
-    def impersonated_user
-      @impersonated_user ||= User.find_by(id: session[:impersonated_user_id]) if session[:impersonated_user_id]
+      Current.session&.impersonating_user_id.present?
     end
 
     def set_current_session
@@ -66,9 +68,9 @@ module Authentication
     end
 
     def start_new_session_for(user)
-      user.sessions.create!(user_agent: request.user_agent, ip_address: request.remote_ip).tap do |session|
-        Current.session = session
-        cookies.signed.permanent[:session_id] = { value: session.id, httponly: true, same_site: :lax }
+      user.sessions.create!(user_agent: request.user_agent, ip_address: request.remote_ip).tap do |new_session|
+        Current.session = new_session
+        cookies.signed.permanent[:session_id] = { value: new_session.id, httponly: true, same_site: :lax }
       end
     end
 
@@ -78,14 +80,13 @@ module Authentication
     end
 
     def require_admin
-      # Use real_admin_user so admins can access admin pages even while impersonating
-      unless real_admin_user&.admin?
+      unless current_user&.admin?
         redirect_to root_path, alert: "You are not authorized to access this page."
       end
     end
 
     def require_verified_member
-      unless current_user&.verified? || current_user&.admin?
+      unless current_user&.verified?
         redirect_to membership_path, alert: "You must be a member to access this content."
       end
     end

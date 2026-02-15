@@ -49,6 +49,52 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Admin nav** - "Digests" renamed to "Batch Emails", added "Inbox [N]" with unread reply count badge
 - **Resend webhook** - reply-to regex extended to handle both `email-{id}@` and `digest-{id}@` patterns
 
+## [0.22.1.0] - 2026-02-14
+
+### Fixed
+- **DB-backed impersonation** — Replaced ephemeral cookie session with `Session#impersonating_user_id` column. Impersonation now survives browser close, form submissions, and server restarts. Removed `viewing_as_admin?` — `current_user` IS the impersonated user, admin UI naturally hidden
+- **TOS checkbox propagation** — Nav-level TOS checkbox on membership form steps 1+ hides on next step transition once accepted and propagates to backend
+- **Session cookie collision after db:backup:restore** — Restored production sessions could match browser cookies, logging users in as the wrong person. Sessions now cleared after restore in development
+- **BulkJob dedup not working** — `rag:sync` and `x:reingest` dedup checks only looked at `ready_execution` and `claimed_execution`, but BulkJob's `limits_concurrency` routes jobs to `blocked_execution`. Added `blocked_execution` to the join. Also tightened LIKE pattern from `%ID%` to `%,ID]%` to prevent false positives (ID 7777 matching job for 77777)
+- **7,167 worthy tweets missing from RAG** — `ContentSourceJudge.sources_needing_chunks` filtered on `crawl_status: :crawl_complete`, but tweets get content from X API and never crawl (stay `crawl_pending`). Fixed to filter on `raw_content` presence instead
+- **3,611 media items with extracted text never indexed** — `ContentMediaIndexer` was only called from deleted `rag:nuke`, never from `rag:sync`. Added `ChunkMediaJob` and Step 4 to `rag:sync`
+- **`search_garry_takes` polluted embedding** — appended "garrytan" to query string, distorting vector search. Now uses clean query with post-filter on author
+- **`search_garry_takes` broken fallback** — chained `.joins().where().search()` but `.search()` is a class method that starts fresh query, discarding the chain. Removed fallback entirely
+
+### Security
+- Impersonation only honored if session owner is admin; stale keys cleaned when confirmed non-admin
+- New login always creates fresh session without impersonation state
+- Non-admin with crafted session cannot impersonate (guard in `current_user`)
+
+### Added
+- **Content-hash change detection** — `ContentIngestionService` now computes SHA256 of `raw_content` and skips re-embedding when content is unchanged
+- **Worthiness guard in ingestion** — `ContentIngestionService.ingest` returns false for non-worthy sources, preventing 10,796 nil-worthy sources from leaking into RAG
+- **`ChunkMediaJob`** — Thin wrapper around `ContentMediaIndexer.index_one` for BulkJob queuing
+- **RAG search distance threshold** — Configurable cosine distance cutoff (default 1.0, permissive) filters irrelevant results
+- **RAG search source dedup** — Multiple chunks from same source collapsed to closest match
+- **RAG search distance logging** — Logs distance distributions for threshold tuning
+- **`ContentChunk.chunk_text` class method** — DRY extraction from ContentIngestionService and ContentMediaIndexer
+- **`docs/RAG_LIFECYCLE.md`** — Lifecycle diagrams for the RAG sync pipeline
+
+### Changed
+- **`rag:sync` verbose logging** — File logging to `log/rag_sync.log`, millisecond timestamps, visual separators (`═══`/`───`), `[Model:ID]` tags on every item, progress with ETA, per-step and total duration, kill file support
+- **`rag:stats`/`rag:verify`/`rag:search`** — Same visual logging treatment with timestamps, separators, distance display
+- **Tweet log labels** — Show actual tweet text instead of generic "Tweet by @username"
+- **`rag:sync` rewrite** — Steps 3-4 now queue `BulkJob` instead of inline processing; deleted Steps 5 (stale re-chunking, replaced by content_hash) and 7 (orphan embedding, chunks created atomically with embeddings)
+- **`ChunkContentJob` simplified** — Removed `unless source.content_chunks.any?` guard; `content_hash` inside `ContentIngestionService` handles skip-if-unchanged
+- **CLAUDE.md** — Added complete rake task logging boilerplate with item-level `[Model:ID]` requirements, progress/ETA rules, and example output
+
+### Removed
+- **`rag:nuke` task** — Replaced by idempotent `rag:sync` with content-hash detection
+
+## [0.22.0.2] - 2026-02-14
+
+### Added
+- **Cmd+K / Ctrl+K search shortcut** - Global keyboard shortcut opens navbar search from anywhere, with 7 Vitest tests
+
+### Changed
+- **TODOS.md cleanup** - Marked completed items: health check endpoint, copy buttons, error pages, Cmd+K shortcut. Cleared P0 section (all done)
+
 ## [0.22.0.1] - 2026-02-15
 
 ### Fixed

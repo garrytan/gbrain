@@ -15,7 +15,12 @@ class SessionsController < ApplicationController
   end
 
   def destroy
-    terminate_session
-    redirect_back fallback_location: root_path, status: :see_other
+    if Current.session&.impersonating_user_id.present?
+      Current.session.update!(impersonating_user_id: nil)
+      redirect_to admin_users_path, notice: "Stopped impersonating."
+    else
+      terminate_session
+      redirect_back fallback_location: root_path, status: :see_other
+    end
   end
 end

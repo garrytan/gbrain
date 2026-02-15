@@ -304,6 +304,15 @@ namespace :db do
       else
         puts "WARNING: pg_restore reported errors (this is often normal for ownership/privilege warnings)"
       end
+
+      # Clear production sessions to prevent cookie collisions in dev.
+      # Without this, a browser's session_id cookie can match a production
+      # session belonging to a different user (e.g., you reload and suddenly
+      # you're logged in as someone else).
+      unless Rails.env.production?
+        cleared = Session.clear_after_restore!
+        puts "[#{Time.current.strftime('%H:%M:%S')}] Cleared #{cleared} sessions (prevents cookie collisions with restored sessions)"
+      end
     end
 
     private
