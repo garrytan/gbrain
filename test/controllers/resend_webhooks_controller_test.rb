@@ -3,6 +3,8 @@ require "test_helper"
 class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
   setup do
     @user = users(:regular_user)
+    # Stub Resend receiving API globally — tests that need it override this
+    Resend::Emails::Receiving.stubs(:get).returns({})
   end
 
   test "creates email event for sent webhook" do
@@ -291,6 +293,97 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
     end
 
     assert_response :ok
+  end
+
+  test "inbound email fetches body from Resend API when not in webhook payload" do
+    sent_email = user_emails(:sent_email)
+    resend_email_id = "ec2bf7da-431b-47b1-8154-40e1f60a0bb8"
+
+    # Simulate real Resend webhook: no text/html in payload, only metadata
+    payload = {
+      type: "email.received",
+      data: {
+        from: sent_email.user.email_address,
+        to: ["email-#{sent_email.id}@reply.garryslist.org"],
+        subject: "Re: Welcome to Garry's List",
+        email_id: resend_email_id,
+        message_id: "<inbound-api-test@mail.gmail.com>"
+      }
+    }
+
+    # Stub the Resend API to return the full email with body
+    Resend::Emails::Receiving.stubs(:get).with(resend_email_id).returns({
+      "text" => "Thanks for the welcome email!",
+      "html" => "<p>Thanks for the welcome email!</p>",
+      "from" => sent_email.user.email_address,
+      "subject" => "Re: Welcome to Garry's List"
+    })
+
+    assert_difference "UserReply.count", 1 do
+      post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    end
+
+    assert_response :ok
+
+    reply = UserReply.last
+    assert_equal "Thanks for the welcome email!", reply.raw_body
+    assert_equal "Thanks for the welcome email!", reply.extracted_body
+    assert_equal sent_email.user_id, reply.user_id
+  end
+
+  test "inbound email falls back to html when text is empty" do
+    sent_email = user_emails(:sent_email)
+    resend_email_id = "html-only-test"
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: sent_email.user.email_address,
+        to: ["email-#{sent_email.id}@reply.garryslist.org"],
+        subject: "Re: Newsletter",
+        email_id: resend_email_id,
+        message_id: "<inbound-html-only@mail.gmail.com>"
+      }
+    }
+
+    # API returns empty text but has HTML content
+    Resend::Emails::Receiving.stubs(:get).with(resend_email_id).returns({
+      text: "",
+      html: "<p>Great article about housing!</p>"
+    })
+
+    assert_difference "UserReply.count", 1 do
+      post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    end
+
+    reply = UserReply.last
+    assert_equal "<p>Great article about housing!</p>", reply.raw_body
+  end
+
+  test "inbound email uses placeholder when API fetch fails and no body in payload" do
+    sent_email = user_emails(:sent_email)
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: sent_email.user.email_address,
+        to: ["email-#{sent_email.id}@reply.garryslist.org"],
+        subject: "Re: Welcome",
+        email_id: "some-id",
+        message_id: "<inbound-empty-test@mail.gmail.com>"
+      }
+    }
+
+    # API fetch fails
+    Resend::Emails::Receiving.stubs(:get).raises(StandardError.new("API timeout"))
+
+    assert_difference "UserReply.count", 1 do
+      post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    end
+
+    assert_response :ok
+    reply = UserReply.last
+    assert_equal "(no body)", reply.raw_body
   end
 
   test "inbound email with missing body still creates UserReply" do
