@@ -28,6 +28,22 @@ class VoiceJudge
     }
   }.freeze
 
+  ADMIN_RUBRIC = {
+    no_questions: {
+      description: "Does not end with questions or ask the user what they want",
+      negative_examples: ["What would you like?", "How can I help?", "Want me to...?", "Would you like me to...?", "Shall I...?"],
+      weight: 0.30
+    },
+    actionable: {
+      description: "Provides concrete, actionable content (outlines, arguments, facts, sources) rather than vague generalizations",
+      weight: 0.35
+    },
+    coach_energy: {
+      description: "Supportive but willing to push back on weak arguments, warn about risks, and flag unsupported claims",
+      weight: 0.35
+    }
+  }.freeze
+
   DEFAULT_THRESHOLDS = {
     no_hedging: 0.7,
     no_filler: 0.7,
@@ -36,15 +52,24 @@ class VoiceJudge
     operator_energy: 0.5
   }.freeze
 
-  def initialize(model: "claude-sonnet-4-20250514")
+  ADMIN_THRESHOLDS = {
+    no_questions: 0.6,
+    actionable: 0.6,
+    coach_energy: 0.5
+  }.freeze
+
+  def initialize(model: "claude-sonnet-4-20250514", mode: :default)
     @model = model
+    @mode = mode
     @client = Anthropic::Client.new(api_key: Rails.application.credentials.anthropic[:api_key])
   end
 
   def evaluate(content, criteria = {})
-    thresholds = DEFAULT_THRESHOLDS.merge(criteria.transform_keys(&:to_sym))
+    rubric = @mode == :admin ? ADMIN_RUBRIC : RUBRIC
+    thresholds = (@mode == :admin ? ADMIN_THRESHOLDS : DEFAULT_THRESHOLDS)
+                   .merge(criteria.transform_keys(&:to_sym))
 
-    prompt = build_evaluation_prompt(content)
+    prompt = build_evaluation_prompt(content, rubric)
     response = call_judge(prompt)
     scores = parse_scores(response)
 
@@ -56,7 +81,7 @@ class VoiceJudge
           criterion: criterion,
           score: score,
           threshold: threshold,
-          description: RUBRIC[criterion]&.fetch(:description, "")
+          description: rubric[criterion]&.fetch(:description, "")
         }
       end
     end
@@ -97,8 +122,8 @@ class VoiceJudge
 
   private
 
-  def build_evaluation_prompt(content)
-    criteria_text = RUBRIC.map do |key, info|
+  def build_evaluation_prompt(content, rubric = RUBRIC)
+    criteria_text = rubric.map do |key, info|
       examples = info[:negative_examples] ? "\n  Negative examples: #{info[:negative_examples].join(', ')}" : ""
       "- #{key}: #{info[:description]}#{examples}"
     end.join("\n")

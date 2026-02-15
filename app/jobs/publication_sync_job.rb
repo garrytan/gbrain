@@ -1,5 +1,6 @@
 class PublicationSyncJob < ApplicationJob
   include ProcessingRunnable
+  include IngestLoggable
 
   queue_as :low
 
@@ -8,9 +9,19 @@ class PublicationSyncJob < ApplicationJob
     "PublicationSyncJob(Publication##{publication_id})"
   end
 
-  def perform(publication_id)
+  # logger: optional lambda for stdout/file logging (passed from rake tasks)
+  def perform(publication_id, logger: nil)
     publication = Publication.find(publication_id)
     return unless publication.ready_to_crawl?
+
+    @log = logger  # nil is fine — log() method has default
+    @job_id = job_id
+    @current_step = "start"
+
+    log.call "Starting sync for #{publication.name} (#{publication.slug})"
+    log.call "  Root URL: #{publication.root_url}"
+    log.call "  URL filter: #{publication.url_filter_pattern || 'none'}"
+    ilog("Starting sync for #{publication.name} (#{publication.slug})", step: "start")
 
     # Start tracking (no single target - tracks multiple URLs)
     start_processing_run!
@@ -23,20 +34,30 @@ class PublicationSyncJob < ApplicationJob
 
     begin
       # Step 1: Discover all URLs (1 credit)
-      Rails.logger.info "[PublicationSyncJob] Discovering URLs for #{publication.name}..."
-      all_urls = with_outcome(:crawl, service_name: "firecrawl_discover") do
-        FirecrawlService.discover_urls(
-          publication.root_url,
-          limit: 1000,
-          url_filter: publication.url_filter_pattern
-        )
+      @current_step = "discover"
+      log.call "  Step 1: Discovering URLs..."
+      discover_start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+      all_urls = with_timing("Discover URLs for #{publication.name}", step: "discover") do
+        with_outcome(:crawl, service_name: "firecrawl_discover") do
+          FirecrawlService.discover_urls(
+            publication.root_url,
+            limit: 1000,
+            url_filter: publication.url_filter_pattern
+          )
+        end
       end
 
+      discover_ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - discover_start) * 1000).round
+      log.call "  Step 1: Discovered #{all_urls.count} URLs (#{discover_ms}ms)"
+
       # Step 2: Filter to only NEW URLs (saves credits!)
+      @current_step = "filter"
       new_urls = FirecrawlService.filter_new_urls(all_urls)
       skipped_count = all_urls.count - new_urls.count
 
-      Rails.logger.info "[PublicationSyncJob] Found #{all_urls.count} URLs, #{new_urls.count} new, #{skipped_count} skipped"
+      log.call "  Step 2: #{new_urls.count} new, #{skipped_count} already exist"
+      ilog("#{all_urls.count} discovered, #{new_urls.count} new, #{skipped_count} skipped", step: "filter")
 
       crawl_run.update!(
         status: :crawling,
@@ -52,6 +73,8 @@ class PublicationSyncJob < ApplicationJob
 
       # Step 3: Scrape only new URLs
       if new_urls.any?
+        log.call "  Step 3: Scraping #{new_urls.count} new articles..."
+
         # Create ArticleCrawl records upfront
         new_urls.each do |url|
           crawl_run.article_crawls.create!(url: url, status: :pending)
@@ -63,15 +86,20 @@ class PublicationSyncJob < ApplicationJob
         else
           scrape_individually(publication, crawl_run, new_urls)
         end
+      else
+        log.call "  Step 3: No new articles to scrape"
       end
 
       crawl_run.mark_completed!
-      Rails.logger.info "[PublicationSyncJob] Completed sync for #{publication.name}"
+      @current_step = "complete"
+      log.call "  Complete: #{all_urls.count} discovered, #{new_urls.count} new"
+      ilog("Complete: #{all_urls.count} discovered, #{new_urls.count} new", step: "complete")
       complete_processing_run!(final_step: "complete: #{all_urls.count} discovered, #{new_urls.count} new")
 
     rescue => e
       Sentry.capture_exception(e, extra: { publication_id: publication.id, publication_name: publication.name })
-      Rails.logger.error "[PublicationSyncJob] Failed for #{publication.name}: #{e.message}"
+      log.call "  FAILED: #{e.class} - #{e.message}"
+      ilog("Failed: #{e.class} - #{e.message}", level: :error, step: "failed")
       crawl_run.mark_failed!(e.message)
       fail_processing_run!(error: e, final_step: "failed")
       raise
@@ -80,31 +108,55 @@ class PublicationSyncJob < ApplicationJob
 
   private
 
-  def scrape_batch(publication, crawl_run, urls)
-    Rails.logger.info "[PublicationSyncJob] Batch scraping #{urls.count} URLs..."
+  def log
+    @log ||= ->(msg) { Rails.logger.info("[PublicationSyncJob] #{msg}") }
+  end
 
-    FirecrawlService.batch_scrape(urls) do |article_data|
+  def scrape_batch(publication, crawl_run, urls)
+    @current_step = "scrape"
+    ilog("Batch scraping #{urls.count} URLs", step: "scrape")
+
+    scraped = 0
+    failed = 0
+    on_error = ->(url, e) {
+      failed += 1
+      log.call "    [#{scraped + failed}/#{urls.count}] FAILED: #{url} — #{e.message}"
+      article_crawl = crawl_run.article_crawls.find_by(url: url)
+      article_crawl&.update_status!(:failed, error: e.message)
+      crawl_run.increment_processed!(:failed)
+    }
+
+    FirecrawlService.batch_scrape(urls, on_error: on_error) do |article_data|
+      scraped += 1
+      log.call "    [#{scraped + failed}/#{urls.count}] Scraped: #{article_data[:title]&.truncate(60)}"
       process_article(publication, crawl_run, article_data)
     end
+    log.call "  Step 3 complete: #{scraped} scraped, #{failed} failed"
   end
 
   def scrape_individually(publication, crawl_run, urls)
-    Rails.logger.info "[PublicationSyncJob] Individually scraping #{urls.count} URLs..."
+    @current_step = "scrape"
+    ilog("Individually scraping #{urls.count} URLs", step: "scrape")
 
     urls.each_with_index do |url, index|
       article_crawl = crawl_run.article_crawls.find_by(url: url)
       article_crawl&.update_status!(:fetching)
+
+      log.call "    [#{index + 1}/#{urls.count}] Scraping: #{url}"
 
       begin
         start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         article_data = FirecrawlService.scrape(url)
         duration_ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time) * 1000).round(1)
         record_success(operation_type: :crawl, duration_ms: duration_ms, service_name: "firecrawl")
+
+        log.call "    [#{index + 1}/#{urls.count}] Scraped: #{article_data[:title]&.truncate(60)} (#{duration_ms}ms)"
         process_article(publication, crawl_run, article_data)
       rescue => e
         duration_ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time) * 1000).round(1) rescue 0
         Sentry.capture_exception(e, level: :warning, extra: { url: url })
-        Rails.logger.error "[PublicationSyncJob] Failed to scrape #{url}: #{e.message}"
+        log.call "    [#{index + 1}/#{urls.count}] FAILED: #{e.class} - #{e.message}"
+        ilog("Failed to scrape #{url}: #{e.message}", level: :error, step: "scrape")
         article_crawl&.update_status!(:failed, error: e.message)
         crawl_run.increment_processed!(:failed)
         record_failure(operation_type: :crawl, error: e, duration_ms: duration_ms, service_name: "firecrawl")
@@ -174,18 +226,19 @@ class PublicationSyncJob < ApplicationJob
           AffinityScoreAgent.new(source).score!
         rescue => e
           Sentry.capture_exception(e, level: :warning, extra: { url: url, source_id: source.id })
-          Rails.logger.warn "[PublicationSyncJob] Failed to score #{url}: #{e.message}"
+          log.call "      Affinity scoring failed: #{e.message}"
         end
       end
 
       article_crawl.update_status!(:completed)
       crawl_run.increment_processed!(:success)
 
-      Rails.logger.info "[PublicationSyncJob] Processed: #{article_data[:title]}"
+      ilog("Processed: #{article_data[:title]}", step: "process")
 
     rescue => e
       Sentry.capture_exception(e, level: :warning, extra: { url: url })
-      Rails.logger.error "[PublicationSyncJob] Failed to process #{url}: #{e.message}"
+      log.call "      Process failed: #{e.class} - #{e.message}"
+      ilog("Failed to process #{url}: #{e.message}", level: :error, step: "process")
       article_crawl.update_status!(:failed, error: e.message)
       crawl_run.increment_processed!(:failed)
     end

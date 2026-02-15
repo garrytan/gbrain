@@ -133,7 +133,32 @@ class DigestWriterServiceTest < ActiveSupport::TestCase
     assert_equal "generated", @digest_email.status
   end
 
-  # ─── Section 3: build_apply_url ──────────────────────────
+  # ─── Section 3: Output sanitization ──────────────────────
+
+  test "retries when banned phrases detected" do
+    call_count = 0
+    AnthropicAdapter.any_instance.stubs(:chat).with do |_args|
+      call_count += 1
+      true
+    end.returns({
+      tool_use: [{
+        name: "write_digest_email",
+        input: { subject: "Test subject", body: "Hi there, here's the kicker about housing.\n\n-Garry\nFounder, garryslist.org" }
+      }],
+      usage: { input_tokens: 3500, output_tokens: 500 }
+    })
+
+    service = DigestWriterService.new(@digest_email)
+    service.generate!
+
+    @digest_email.reload
+    assert_equal "generated", @digest_email.status
+    assert_equal 3, call_count, "Expected LLM to be called 3 times (original + 2 retries)"
+    # After all retries still has the phrase, it gets stored anyway
+    assert_includes @digest_email.generated_body, "here's the kicker"
+  end
+
+  # ─── Section 4: build_apply_url ──────────────────────────
 
   test "build_apply_url returns nil for active members" do
     service = DigestWriterService.new(@digest_email)
@@ -183,6 +208,22 @@ class DigestWriterServiceTest < ActiveSupport::TestCase
 
     url = service.send(:build_apply_url, user_context)
 
+    assert_nil url
+  end
+
+  test "build_apply_url uses context status not user membership status" do
+    # User is active but context says draft (simulates seam disagreement)
+    user = @digest_email.user
+    user.update_columns(accepted_tos_at: nil)
+
+    service = DigestWriterService.new(@digest_email)
+    user_context = { membership_status: "draft" }
+
+    url = service.send(:build_apply_url, user_context)
+    assert_equal "https://garryslist.org/membership", url
+
+    # Same user, context says active — should NOT show apply URL
+    url = service.send(:build_apply_url, { membership_status: "active" })
     assert_nil url
   end
 

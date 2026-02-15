@@ -4,20 +4,10 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [0.22.0.1] - 2026-02-14
+## [0.22.0.3] - 2026-02-14
 
 ### Fixed
 - **BulkJob dedup not working** — `rag:sync` and `x:reingest` dedup checks only looked at `ready_execution` and `claimed_execution`, but BulkJob's `limits_concurrency` routes jobs to `blocked_execution`. Added `blocked_execution` to the join. Also tightened LIKE pattern from `%ID%` to `%,ID]%` to prevent false positives (ID 7777 matching job for 77777)
-
-### Changed
-- **`rag:sync` verbose logging** — File logging to `log/rag_sync.log`, millisecond timestamps, visual separators (`═══`/`───`), `[Model:ID]` tags on every item, progress with ETA, per-step and total duration, kill file support
-- **`rag:stats`/`rag:verify`/`rag:search`** — Same visual logging treatment with timestamps, separators, distance display
-- **Tweet log labels** — Show actual tweet text instead of generic "Tweet by @username"
-- **CLAUDE.md** — Added complete rake task logging boilerplate with item-level `[Model:ID]` requirements, progress/ETA rules, and example output
-
-## [0.22.0.0] - 2026-02-14
-
-### Fixed
 - **7,167 worthy tweets missing from RAG** — `ContentSourceJudge.sources_needing_chunks` filtered on `crawl_status: :crawl_complete`, but tweets get content from X API and never crawl (stay `crawl_pending`). Fixed to filter on `raw_content` presence instead
 - **3,611 media items with extracted text never indexed** — `ContentMediaIndexer` was only called from deleted `rag:nuke`, never from `rag:sync`. Added `ChunkMediaJob` and Step 4 to `rag:sync`
 - **`search_garry_takes` polluted embedding** — appended "garrytan" to query string, distorting vector search. Now uses clean query with post-filter on author
@@ -34,11 +24,59 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`docs/RAG_LIFECYCLE.md`** — Lifecycle diagrams for the RAG sync pipeline
 
 ### Changed
+- **`rag:sync` verbose logging** — File logging to `log/rag_sync.log`, millisecond timestamps, visual separators (`═══`/`───`), `[Model:ID]` tags on every item, progress with ETA, per-step and total duration, kill file support
+- **`rag:stats`/`rag:verify`/`rag:search`** — Same visual logging treatment with timestamps, separators, distance display
+- **Tweet log labels** — Show actual tweet text instead of generic "Tweet by @username"
 - **`rag:sync` rewrite** — Steps 3-4 now queue `BulkJob` instead of inline processing; deleted Steps 5 (stale re-chunking, replaced by content_hash) and 7 (orphan embedding, chunks created atomically with embeddings)
 - **`ChunkContentJob` simplified** — Removed `unless source.content_chunks.any?` guard; `content_hash` inside `ContentIngestionService` handles skip-if-unchanged
+- **CLAUDE.md** — Added complete rake task logging boilerplate with item-level `[Model:ID]` requirements, progress/ETA rules, and example output
 
 ### Removed
 - **`rag:nuke` task** — Replaced by idempotent `rag:sync` with content-hash detection
+
+## [0.22.0.2] - 2026-02-14
+
+### Added
+- **Cmd+K / Ctrl+K search shortcut** - Global keyboard shortcut opens navbar search from anywhere, with 7 Vitest tests
+
+### Changed
+- **TODOS.md cleanup** - Marked completed items: health check endpoint, copy buttons, error pages, Cmd+K shortcut. Cleared P0 section (all done)
+
+## [0.22.0.1] - 2026-02-15
+
+### Fixed
+- **API key timing attack** - Replaced `==` with `ActiveSupport::SecurityUtils.secure_compare` for API key auth. Moved to `Api::BaseController` inheriting from `ActionController::API` (no CSRF/session by default)
+- **NewsExplorerTool search performance** - Replaced ILIKE queries with PostgreSQL full-text search (tsvector + GIN index) on content_sources, mirroring existing posts pattern
+
+### Added
+- **DigestWriterService test coverage** - Tests for banned phrase retry loop, build_apply_url seam between user record and context hash
+
+### Removed
+- **Dead `:email` context in AntiAiWritingConcern** - Nothing called `dont_sound_like_ai_guide(context: :email)`
+
+## [0.22.0.0] - 2026-02-14
+
+### Added
+- **Live streaming chat** - Chat responses now stream token-by-token via SSE instead of showing bouncing dots then full response. Streaming markdown rendered in real-time via `marked` library. Tool calls show progress cards with name and duration
+- **Admin mode personality** - Admin users get a separate system prompt tuned for content creation, research, and political analysis. No onboarding, no profile questions, direct and actionable
+- **Admin power features** - 8192 max tokens (vs 4096), 10 tool iterations (vs 5), tool input/output details visible during streaming, skip greeting on new conversations
+- **Publication sync deep logging** - Per-article progress logging for batch scrapes (`[N/total] Scraped: title`). IngestLoggable + file logging (`log/publication_sync.log`). Error callback for batch failures
+- **News publication infrastructure** - Article submission API, publication sync job with Firecrawl discovery/scraping, crawl run progress tracking
+- **Tool call metadata** - Each message stores tool_call_log (name, input, duration_ms, result_length) in metadata. Saved messages show collapsible tool cards
+- **Admin eval suite** - 4 eval cases for admin mode (content creation, connections, guardrails, aggressive tool use) + VoiceJudge `mode: :admin` with admin-specific rubric
+- **SSE parser unit tests** - Extracted `parseSSEChunk()` as testable function with 9 Vitest tests covering chunk boundary splits, buffer flushing, and malformed JSON
+
+### Fixed
+- **SSE chunk boundary bug** - `eventType` variable was reset inside the read loop, causing the "done" event (with rendered HTML) to be silently dropped when TCP split it across chunks. Moved outside the loop so state persists
+- **Duplicate publications** - Migration merges 4 duplicate publication pairs (hyphenated vs unhyphenated slugs) created by conflicting seed files. Content and crawl runs reassigned to canonical publication
+- **Publication affinity scores** - Mission Local corrected to -50, 48 Hills to -99. Voice of San Diego added with affinity 15
+- **Content source linking** - Seeds now link ContentSources to publications by URL domain match instead of source_type match
+- **Seed file cleanup** - Deleted `news_publications.rb` (source of duplicate publications), fixed GrowSF source_types
+
+### Changed
+- **Chat JS controller** - Replaced Turbo Streams submit path with ReadableStream SSE parser. Streaming messages replaced with server-rendered HTML on completion for citation support
+- **Anthropic adapter streaming** - Rewritten to use `@client.messages.stream` API with proper multi-tool accumulation
+- **CLAUDE.md rake task template** - Added copy-pasteable rake task template with logger lambda, progress loop, and error handling patterns
 
 ## [0.21.2.0] - 2026-02-14
 

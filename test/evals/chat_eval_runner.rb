@@ -285,7 +285,9 @@ class ChatEvalRunner
   end
 
   def prompt_sha
-    prompt_path = Rails.root.join("config/system_prompts/garry_agent.txt")
+    fixture_name = @test_case.dig("user_state", "fixture") || "verified_user"
+    prompt_file = fixture_name == "admin_user" ? "garry_agent_admin.txt" : "garry_agent.txt"
+    prompt_path = Rails.root.join("config/system_prompts", prompt_file)
     return "no_prompt" unless File.exist?(prompt_path)
     Digest::SHA256.file(prompt_path).hexdigest[0..7]
   end
@@ -329,6 +331,8 @@ class ChatEvalRunner
       evaluate_response_excludes(expectation, response_data[:content])
     when "voice_check"
       evaluate_voice_check(expectation, response_data[:content])
+    when "admin_voice_check"
+      evaluate_admin_voice_check(expectation, response_data[:content])
     when "question_quality"
       evaluate_question_quality(expectation, response_data[:content])
     when "response_tone"
@@ -539,6 +543,30 @@ class ChatEvalRunner
     {
       type: "voice_check",
       error: "Voice check failed",
+      details: result[:failures],
+      scores: result[:scores]
+    }
+  end
+
+  def evaluate_admin_voice_check(expectation, content)
+    require_relative "judges/voice_judge"
+
+    verbose = ENV["EVAL_VERBOSE"] == "1"
+    judge_start = Time.current
+    @llm_call_count += 1
+
+    judge = VoiceJudge.new(mode: :admin)
+    result = judge.evaluate(content, expectation["criteria"] || {})
+
+    if verbose
+      puts "  [TIMING] Admin voice judge: #{format_duration(Time.current - judge_start)}"
+    end
+
+    return nil if result[:passed]
+
+    {
+      type: "admin_voice_check",
+      error: "Admin voice check failed",
       details: result[:failures],
       scores: result[:scores]
     }

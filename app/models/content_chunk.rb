@@ -47,7 +47,7 @@ class ContentChunk < ApplicationRecord
     fetch_limit = (weight_by_affinity ? limit * 3 : limit) * 3
 
     chunks = nearest_neighbors(:embedding, query_embedding, distance: "cosine")
-      .includes(:content_source)
+      .includes(content_source: [:organization, { publication: :organization }])
       .limit(fetch_limit)
 
     results = chunks.to_a

@@ -99,4 +99,82 @@ class PublicationSyncJobTest < ActiveJob::TestCase
     assert_equal "Race Condition Article", existing.title
   end
 
+  test "creates IngestLog records during sync" do
+    # Stub discover to return 1 URL
+    FirecrawlService.stubs(:discover_urls).returns(["https://example.com/blog/article-1"])
+    FirecrawlService.stubs(:filter_new_urls).returns(["https://example.com/blog/article-1"])
+    FirecrawlService.stubs(:scrape).returns({
+      url: "https://example.com/blog/article-1",
+      title: "Test Article",
+      content: "Some content",
+      author: "Author",
+      published_at: Time.current,
+      metadata: {}
+    })
+    ContentIngestionService.any_instance.stubs(:ingest).returns(true)
+
+    before_count = IngestLog.count
+    PublicationSyncJob.perform_now(@publication.id)
+    assert IngestLog.count > before_count, "Expected IngestLog records to be created"
+  end
+
+  test "IngestLog records include correct step progression" do
+    FirecrawlService.stubs(:discover_urls).returns([])
+    FirecrawlService.stubs(:filter_new_urls).returns([])
+
+    PublicationSyncJob.perform_now(@publication.id)
+
+    logs = IngestLog.order(:created_at)
+    steps = logs.pluck(:step).compact
+    assert_includes steps, "start"
+    assert_includes steps, "discover"
+    assert_includes steps, "complete"
+  end
+
+  test "ProcessingRun created and completed" do
+    FirecrawlService.stubs(:discover_urls).returns([])
+    FirecrawlService.stubs(:filter_new_urls).returns([])
+
+    assert_difference "ProcessingRun.count", 1 do
+      PublicationSyncJob.perform_now(@publication.id)
+    end
+
+    run = ProcessingRun.last
+    assert_equal "complete", run.status
+  end
+
+  test "full sync: discover, filter, scrape, process, complete" do
+    urls = ["https://example.com/blog/new-article"]
+    FirecrawlService.stubs(:discover_urls).returns(urls)
+    FirecrawlService.stubs(:filter_new_urls).returns(urls)
+    FirecrawlService.stubs(:scrape).returns({
+      url: urls.first,
+      title: "Full Sync Article",
+      content: "Article content here",
+      author: "Test Author",
+      published_at: Time.current,
+      metadata: {}
+    })
+    ContentIngestionService.any_instance.stubs(:ingest).returns(true)
+
+    PublicationSyncJob.perform_now(@publication.id)
+
+    # Verify crawl run completed
+    crawl_run = @publication.crawl_runs.last
+    assert_equal "completed", crawl_run.status
+
+    # Verify article was created
+    source = ContentSource.find_by(source_url: urls.first)
+    assert_not_nil source
+    assert_equal "Full Sync Article", source.title
+    assert_equal @publication.id, source.publication_id
+
+    # Verify IngestLog has full step progression
+    steps = IngestLog.pluck(:step).compact.uniq
+    assert_includes steps, "start"
+    assert_includes steps, "discover"
+    assert_includes steps, "filter"
+    assert_includes steps, "complete"
+  end
+
 end

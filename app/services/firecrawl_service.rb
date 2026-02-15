@@ -29,10 +29,17 @@ class FirecrawlService
   end
 
   class << self
+    SCRAPE_TIMEOUT = 60  # seconds per scrape request
+    MAP_TIMEOUT = 90     # seconds for URL discovery (can be slow for large sites)
+    OPEN_TIMEOUT = 15    # seconds to establish connection
+
     # Discover all URLs on a site using Map endpoint (1 credit total)
     def discover_urls(root_url, limit: 1000, url_filter: nil)
       request = Firecrawl::MapRequest.new(api_key: api_key)
-      response = request.submit(root_url, { limit: limit })
+      response = request.submit(root_url, { limit: limit }) do |req|
+        req.options.timeout = MAP_TIMEOUT
+        req.options.open_timeout = OPEN_TIMEOUT
+      end
 
       unless response.success? && response.result.success?
         error_msg = response.result.respond_to?(:error_description) ? response.result.error_description : "Unknown error"
@@ -69,7 +76,10 @@ class FirecrawlService
         only_main_content true
       end
 
-      response = request.submit(url, options)
+      response = request.submit(url, options) do |req|
+        req.options.timeout = SCRAPE_TIMEOUT
+        req.options.open_timeout = OPEN_TIMEOUT
+      end
 
       unless response.success? && response.result.success?
         error_msg = response.result.respond_to?(:error_description) ? response.result.error_description : "Unknown error"
@@ -144,7 +154,8 @@ class FirecrawlService
 
     # Batch scrape multiple URLs
     # Note: For now, we'll scrape individually since batch requires polling
-    def batch_scrape(urls, &block)
+    # Yields each successful result. Pass on_error: proc to handle failures.
+    def batch_scrape(urls, on_error: nil, &block)
       return [] if urls.empty?
 
       all_results = []
@@ -155,7 +166,7 @@ class FirecrawlService
           yield(result) if block_given?
         rescue Error => e
           Rails.logger.error "[FirecrawlService] Failed to scrape #{url}: #{e.message}"
-          # Continue with next URL
+          on_error&.call(url, e)
         end
 
         # Small delay between requests to be nice to the API

@@ -42,6 +42,13 @@ class ProcessJobTest < ActiveSupport::TestCase
     PostGenerationService.any_instance.stubs(:generate!).returns(
       Post.create!(title: "Generated Post", status: :draft, author: User.garry_tan, generation_status: :generated)
     )
+
+    # Stub article post-processing services called inside crawl_safely
+    # These are irrelevant to parallel I/O mechanics and can cause
+    # non-deterministic side effects with concurrent threads
+    ContentIngestionService.any_instance.stubs(:ingest).returns(true)
+    ContentMediaProcessor.stubs(:process).returns(0)
+    AffinityScoreAgent.any_instance.stubs(:score!).returns({ score: 0, reasoning: "test" })
   end
 
   test "job class loads without error" do
@@ -436,11 +443,10 @@ class ProcessJobTest < ActiveSupport::TestCase
     processed_threads = Concurrent::Array.new
 
     # Stub UrlContentFetcher to track thread IDs and simulate work
-    UrlContentFetcher.stubs(:fetch).with do |url, **_opts|
+    UrlContentFetcher.stubs(:fetch).with do |url, **opts|
       processed_threads << Thread.current.object_id
       # Simulate completing the crawl
-      article = ContentSource.find_by(source_url: url)
-      article.update!(crawl_status: :crawl_complete, raw_content: "Crawled content")
+      opts[:source].update!(crawl_status: :crawl_complete, raw_content: "Crawled content")
       true
     end
 
@@ -486,10 +492,10 @@ class ProcessJobTest < ActiveSupport::TestCase
     ContentBundleItem.create!(content_bundle: @mock_bundle, content_source: fail_article, role: :linked_article, position: 2)
 
     # Stub: success for first URL, failure for second
-    UrlContentFetcher.stubs(:fetch).with do |url, **_opts|
-      article = ContentSource.find_by(source_url: url)
+    UrlContentFetcher.stubs(:fetch).with do |url, **opts|
+      source = opts[:source]
       if url.include?("success")
-        article.update!(crawl_status: :crawl_complete, raw_content: "Success content")
+        source.update!(crawl_status: :crawl_complete, raw_content: "Success content")
       else
         raise StandardError, "Network error"
       end
@@ -542,12 +548,12 @@ class ProcessJobTest < ActiveSupport::TestCase
     pass_count = 0
 
     # On first crawl, create a new PDF source that also needs processing
-    UrlContentFetcher.stubs(:fetch).with do |url, **_opts|
-      source = ContentSource.find_by(source_url: url)
+    UrlContentFetcher.stubs(:fetch).with do |url, **opts|
+      src = opts[:source]
       pass_count += 1
 
       if url.include?("article-with-pdf")
-        source.update!(crawl_status: :crawl_complete, raw_content: "Article with PDF")
+        src.update!(crawl_status: :crawl_complete, raw_content: "Article with PDF")
         # Simulate discovering a PDF link during crawl
         pdf = ContentSource.create!(
           source_url: "https://example.com/discovered.pdf",
@@ -561,7 +567,7 @@ class ProcessJobTest < ActiveSupport::TestCase
           position: 2
         )
       elsif url.include?(".pdf")
-        source.update!(crawl_status: :crawl_complete, raw_content: "PDF content")
+        src.update!(crawl_status: :crawl_complete, raw_content: "PDF content")
       end
       true
     end
@@ -606,10 +612,10 @@ class ProcessJobTest < ActiveSupport::TestCase
     # Track batch sizes
     batch_timestamps = Concurrent::Array.new
 
-    UrlContentFetcher.stubs(:fetch).with do |url, **_opts|
+    UrlContentFetcher.stubs(:fetch).with do |url, **opts|
       batch_timestamps << Time.current.to_f
-      article = ContentSource.find_by(source_url: url)
-      article.update!(crawl_status: :crawl_complete, raw_content: "Batch content")
+      source = opts[:source]
+      source.update!(crawl_status: :crawl_complete, raw_content: "Batch content")
       sleep(0.01)  # Small delay to spread timestamps
       true
     end

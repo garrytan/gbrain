@@ -119,42 +119,56 @@ class AnthropicAdapter
 
   def stream_response(params, &block)
     full_content = ""
-    tool_use = nil
+    tool_uses = []
+    current_tool_input = ""
+    current_tool_id = nil
+    current_tool_name = nil
     metadata = { model: @model }
     start_time = Time.current
 
-    @client.messages.create(**params.merge(stream: true)) do |event|
+    stream = @client.messages.stream(**params)
+    stream.each do |event|
       case event.type
-      when "content_block_delta"
-        if event.delta.type == "text_delta"
-          text = event.delta.text
-          full_content += text
-          block.call({ type: :text, content: text })
-        elsif event.delta.type == "input_json_delta"
-          # Tool input streaming
-          block.call({ type: :tool_input, content: event.delta.partial_json })
-        end
-      when "content_block_start"
-        if event.content_block.type == "tool_use"
-          tool_use = {
-            id: event.content_block.id,
-            name: event.content_block.name,
-            input: ""
+      when :text
+        full_content += event.text
+        block.call({ type: :text, content: event.text })
+      when :input_json
+        current_tool_input += event.partial_json.to_s
+        block.call({ type: :tool_input, content: event.partial_json })
+      when :content_block_stop
+        # Tool use block finished — parse our accumulated input JSON
+        if current_tool_id.present?
+          parsed_input = current_tool_input.present? ? JSON.parse(current_tool_input) : {}
+          tool_uses << {
+            id: current_tool_id,
+            name: current_tool_name,
+            input: parsed_input
           }
-          block.call({ type: :tool_start, name: event.content_block.name })
+          current_tool_id = nil
+          current_tool_name = nil
+          current_tool_input = ""
         end
-      when "message_delta"
-        metadata[:stop_reason] = event.delta.stop_reason
-      when "message_start"
+      when :message_stop
+        metadata[:stop_reason] = event.message.stop_reason
         metadata[:input_tokens] = event.message.usage&.input_tokens
-      when "message_stop"
+        metadata[:output_tokens] = event.message.usage&.output_tokens
         metadata[:latency_ms] = ((Time.current - start_time) * 1000).round
+      else
+        # content_block_start — capture tool use id/name for input accumulation
+        if event.respond_to?(:type) && event.type == :content_block_start && event.respond_to?(:content_block)
+          if event.content_block.type == :tool_use
+            current_tool_id = event.content_block.id
+            current_tool_name = event.content_block.name
+            current_tool_input = ""
+            block.call({ type: :tool_start, name: event.content_block.name })
+          end
+        end
       end
     end
 
     {
       content: full_content,
-      tool_use: tool_use,
+      tool_use: tool_uses.presence,
       metadata: metadata
     }
   end

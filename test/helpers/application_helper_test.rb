@@ -1059,4 +1059,17 @@ class ApplicationHelperTest < ActionView::TestCase
     refute_includes result, "{{youtube:"
     refute_includes result, "{{pdf:"
   end
+
+  # tool_display_name tests
+  test "tool_display_name returns friendly name for known tools" do
+    assert_equal "Searching knowledge base", tool_display_name("search_knowledge")
+    assert_equal "Browsing news", tool_display_name("browse_news")
+    assert_equal "Looking up candidate", tool_display_name("lookup_candidate")
+    assert_equal "Saving to memory", tool_display_name("save_memory")
+    assert_equal "Checking endorsements", tool_display_name("get_endorsements")
+  end
+
+  test "tool_display_name falls back to humanize for unknown tools" do
+    assert_equal "Some custom tool", tool_display_name("some_custom_tool")
+  end
 end

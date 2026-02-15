@@ -652,6 +652,7 @@ PROD_DB=1 bin/rails console   # Interactive (careful!)
 - MUST use visual separators: `═══` for task start/end, `───` for steps
 - MUST use status symbols: `▶` start, `✓` success, `✗` failure
 - MUST track duration per step AND total duration
+- Pass the logger lambda to jobs/services so sub-operations log to the same output
 
 **MANDATORY Item-Level Logging (every loop iteration):**
 - Every item MUST get a log line with `[Model:ID]` identifier

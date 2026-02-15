@@ -8,6 +8,7 @@ class ChatResponderService
     ChatTools::SetAddressTool,
     ChatTools::SetNameTool,
     ChatTools::SearchKnowledgeTool,
+    ChatTools::NewsExplorerTool,
     ChatTools::ElectionResultsTool,
     # User memory and profile tools
     ChatTools::UpdateProfileTool,
@@ -18,6 +19,7 @@ class ChatResponderService
   ].freeze
 
   MAX_TOOL_ITERATIONS = 5
+  MAX_TOOL_ITERATIONS_ADMIN = 10
 
   def initialize(conversation:, user_message:)
     @conversation = conversation
@@ -25,6 +27,8 @@ class ChatResponderService
     @user_message = user_message
     @llm = LlmClient.new(adapter: AnthropicAdapter.for_user(@user))
     @context_builder = ChatContextBuilder.new(user: @user, conversation: @conversation)
+    @tool_call_log = []
+    @max_tokens = @user.admin? ? 8192 : nil  # nil = adapter default (4096)
   end
 
   def call(stream: false, &block)
@@ -45,9 +49,12 @@ class ChatResponderService
     ChatTools::SearchKnowledgeTool.clear_cited_sources!
 
     # Save assistant response with cited sources
+    metadata = response[:metadata] || {}
+    metadata[:tool_calls] = @tool_call_log if @tool_call_log.any?
+
     @conversation.add_assistant_message(
       response[:content],
-      metadata: response[:metadata],
+      metadata: metadata,
       cited_source_ids: cited_source_ids
     )
 
@@ -114,13 +121,20 @@ class ChatResponderService
 
   def build_system_prompt
     prompt = load_system_prompt
-    prompt += "\n\n## User Context\n"
-    prompt += @context_builder.build_user_context
+    if @user.admin?
+      prompt += "\n\n## Context\n"
+      prompt += "Current date: #{Time.current.strftime('%B %d, %Y')}\n"
+      prompt += "Current time: #{Time.current.strftime('%I:%M %p %Z')}\n"
+    else
+      prompt += "\n\n## User Context\n"
+      prompt += @context_builder.build_user_context
+    end
     prompt
   end
 
   def load_system_prompt
-    prompt_path = Rails.root.join("config", "system_prompts", "garry_agent.txt")
+    filename = @user.admin? ? "garry_agent_admin.txt" : "garry_agent.txt"
+    prompt_path = Rails.root.join("config", "system_prompts", filename)
     if File.exist?(prompt_path)
       File.read(prompt_path)
     else
@@ -166,19 +180,21 @@ class ChatResponderService
 
   def get_response_with_tools(messages, stream:, &block)
     iterations = 0
+    max_iterations = @user.admin? ? MAX_TOOL_ITERATIONS_ADMIN : MAX_TOOL_ITERATIONS
     current_messages = messages.dup
     final_response = nil
     accumulated_content = ""  # Accumulate text across iterations
 
     loop do
       iterations += 1
-      break if iterations > MAX_TOOL_ITERATIONS
+      break if iterations > max_iterations
 
       response = if stream && block_given?
         @llm.chat(
           messages: current_messages,
           system: build_system_prompt,
           tools: tool_definitions,
+          max_tokens: @max_tokens,
           stream: true,
           &block
         )
@@ -187,6 +203,7 @@ class ChatResponderService
           messages: current_messages,
           system: build_system_prompt,
           tools: tool_definitions,
+          max_tokens: @max_tokens,
           stream: false
         )
       end
@@ -196,7 +213,7 @@ class ChatResponderService
 
       # Check if we need to handle tool calls
       if response[:tool_use].present?
-        tool_results = handle_tool_calls(response[:tool_use])
+        tool_results = handle_tool_calls(response[:tool_use], &block)
 
         # Build assistant content with both text and tool_use blocks
         assistant_content = []
@@ -256,19 +273,32 @@ class ChatResponderService
     end
   end
 
-  def handle_tool_calls(tool_uses)
+  def handle_tool_calls(tool_uses, &block)
     tool_uses = [tool_uses] unless tool_uses.is_a?(Array)
 
     tool_uses.map do |tool_use|
       tool_class = TOOLS.find { |t| t.name == tool_use[:name] }
 
-      if tool_class
-        tool = tool_class.new(user: @user)
-        result = tool.call(tool_use[:input] || {})
-        { id: tool_use[:id], name: tool_use[:name], result: result }
+      block&.call({ type: :tool_execute, name: tool_use[:name], input: tool_use[:input] })
+
+      start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      result = if tool_class
+        tool_class.new(user: @user).call(tool_use[:input] || {})
       else
-        { id: tool_use[:id], name: tool_use[:name], result: "Unknown tool: #{tool_use[:name]}" }
+        "Unknown tool: #{tool_use[:name]}"
       end
+      duration_ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time) * 1000).round
+
+      @tool_call_log << {
+        name: tool_use[:name],
+        input: tool_use[:input],
+        duration_ms: duration_ms,
+        result_length: result.to_s.length
+      }
+
+      block&.call({ type: :tool_result, name: tool_use[:name], result: result, duration_ms: duration_ms })
+
+      { id: tool_use[:id], name: tool_use[:name], result: result }
     end
   end
 

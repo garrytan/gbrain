@@ -60,11 +60,6 @@ puts "\n=== Loading X Accounts ==="
 x_accounts_seed = Rails.root.join("db/seeds/x_accounts.rb")
 load x_accounts_seed if File.exist?(x_accounts_seed)
 
-# Load news publications
-puts "\n=== Loading News Publications ==="
-news_pubs_seed = Rails.root.join("db/seeds/news_publications.rb")
-load news_pubs_seed if File.exist?(news_pubs_seed)
-
 puts "\n=== Seeding Complete ==="
 puts "Channels: #{Channel.count}"
 puts "Jurisdictions: #{Jurisdiction.count}"
