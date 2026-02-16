@@ -88,11 +88,27 @@ fly secrets set \
 # 5. Optional: Sentry
 fly secrets set SENTRY_DSN="<prod-dsn>" --app garryslist-staging
 
-# 6. First deploy
+# 6. IMPORTANT: Deploy secrets before first app deploy
+#    fly secrets set only "stages" secrets — they aren't available
+#    to the app until deployed. The first bin/deploy-staging will fail
+#    with db:prepare errors if secrets aren't deployed first.
+fly secrets deploy --app garryslist-staging
+
+# 7. First deploy
 bin/deploy-staging
 ```
 
 **Google OAuth:** Add `https://garryslist-staging.fly.dev/auth/google/callback` to authorized redirect URIs in Google Cloud Console.
+
+**PostGIS:** The Postgres cluster must use a PostGIS-enabled image (e.g. `flyio/postgres-flex-postgis`). Standard `postgres-flex` will crash on `CREATE EXTENSION postgis` in `db/structure.sql`. If `db:prepare` fails at an early line of `structure.sql`, check this first.
+
+### Staging Troubleshooting
+
+**Secrets showing as "Staged":** `fly secrets set` stages secrets but doesn't deploy them. Run `fly secrets deploy --app garryslist-staging` to make them available. Check with `fly secrets list --app garryslist-staging`.
+
+**`db:prepare` fails with "server closed the connection":** Usually means secrets aren't deployed (no `DATABASE_URL`) or Postgres VM is out of memory. Check `fly secrets list`, and if the Postgres VM is too small, scale it: `fly scale vm shared-cpu-1x --memory 1024 --app garryslist-staging-db`.
+
+**Fly API EOF errors:** Transient. Wait a minute and retry the command.
 
 ### Staging Operations
 
