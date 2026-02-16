@@ -4,6 +4,18 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.23.3.0] - 2026-02-15
+
+### Fixed
+- **Pagy pagination** - Fix broken pagination across all admin/public views (`@pagy.pages` → `@pagy.last` for Pagy v43), add CSS for `series-nav` markup
+
+### Added
+- **Staging environment** - `RAILS_ENV=staging` on Fly.io (`garryslist-staging.fly.dev`) with email redirect to `garry@garryslist.org`, separate Postgres, shared S3/credentials, deploy scripts (`bin/deploy-staging`, `bin/deploy-prod`)
+- **Pagination view tests** - 14 tests covering all 10 paginated views
+
+### Changed
+- **Hardcoded env checks → AppConstants** - `is_internal_url?`, `default_url_host`, Rack::Attack now use `AppConstants.site_host` instead of `Rails.env.production?` checks, making them staging-aware
+
 ## [0.23.2.0] - 2026-02-15
 
 ### Security
