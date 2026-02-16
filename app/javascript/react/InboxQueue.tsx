@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
+import { apiFetch, scoreColor, timeAgo } from './shared/helpers';
 
 // ─── Types ──────────────────────────────────────────────────────
 
@@ -42,41 +43,6 @@ interface ReplyData {
 interface InboxQueueProps {
   inboxUrl: string;
   csrfToken: string;
-}
-
-// ─── Helpers ────────────────────────────────────────────────────
-
-function apiFetch(url: string, csrfToken: string, options: RequestInit = {}) {
-  return fetch(url, {
-    ...options,
-    headers: {
-      'Content-Type': 'application/json',
-      'X-CSRF-Token': csrfToken,
-      ...options.headers,
-    },
-  });
-}
-
-function scoreColor(score: number | null): string {
-  if (score == null) return '#6b7280';
-  if (score >= 50) return '#059669';
-  if (score >= 20) return '#2563eb';
-  if (score >= 0) return '#d97706';
-  return '#dc2626';
-}
-
-function timeAgo(dateStr: string | null): string {
-  if (!dateStr) return '';
-  const d = new Date(dateStr);
-  const now = new Date();
-  const diff = now.getTime() - d.getTime();
-  const hours = Math.floor(diff / (1000 * 60 * 60));
-  if (hours < 1) return 'just now';
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.floor(hours / 24);
-  if (days === 1) return '1d ago';
-  if (days < 7) return `${days}d ago`;
-  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 }
 
 // ─── Sub-Components ─────────────────────────────────────────────
