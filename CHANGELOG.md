@@ -4,6 +4,14 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.23.3.0] - 2026-02-15
+
+### Fixed
+- **ResponseGenerationService RAG scope** — Email reply suggestions now scoped to blog posts only (was searching entire corpus including tweets/PDFs)
+
+### Added
+- **WelcomeEmailGenerator personalized articles** — Welcome emails now rank articles by user interests via ContentRelevanceService (same as digest emails). Personalized posts first, trending fills remaining slots, graceful fallback on error
+
 ## [0.23.2.0] - 2026-02-15
 
 ### Added
