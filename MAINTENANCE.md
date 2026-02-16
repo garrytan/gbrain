@@ -73,45 +73,93 @@ Run these once to create the staging infrastructure:
 fly apps create garryslist-staging
 
 # 2. Create staging Managed Postgres with PostGIS
-#    Must be Managed (fly mpg) — unmanaged postgres-flex doesn't include PostGIS.
-#    PostGIS is required by db/structure.sql (CREATE EXTENSION postgis).
+#    IMPORTANT: Use a plan with enough RAM for pg_restore of prod backup.
+#    The "basic" plan (256MB) will OOM. Use "starter" (2GB) or higher.
+#    Must use --enable-postgis-support (required by db/structure.sql).
+#    Must use --pg-major-version 17 (structure.sql has v17-only features).
 fly mpg create --name garryslist-staging-db \
-  --region sjc --plan single-node \
+  --region sjc \
   --enable-postgis-support \
   --pg-major-version 17
+# Select "Starter" plan or higher when prompted (NOT basic/development).
 
 # 3. Attach DB (auto-sets DATABASE_URL)
-fly mpg attach garryslist-staging-db --app garryslist-staging
+#    IMPORTANT: Use cluster ID, not name — name lookup is broken.
+#    Get the cluster ID from: fly mpg list
+fly mpg attach <CLUSTER_ID> --app garryslist-staging
 
-# 4. Set secrets
+# 4. Create additional databases for SolidCache/Queue/Cable
+#    Managed Postgres doesn't let the app user CREATE DATABASE,
+#    so these must be created manually via fly mpg.
+fly mpg databases create <CLUSTER_ID> --name garryslist_cache_staging
+fly mpg databases create <CLUSTER_ID> --name garryslist_queue_staging
+fly mpg databases create <CLUSTER_ID> --name garryslist_cable_staging
+
+# 5. Set secrets (ALWAYS use --app to avoid hitting production!)
 fly secrets set \
   RAILS_MASTER_KEY="$(cat config/credentials/production.key)" \
   --app garryslist-staging
 
-# 5. Optional: Sentry
+# 6. Optional: Sentry
 fly secrets set SENTRY_DSN="<prod-dsn>" --app garryslist-staging
 
-# 6. IMPORTANT: Deploy secrets before first app deploy
-#    fly secrets set only "stages" secrets — they aren't available
-#    to the app until deployed. The first bin/deploy-staging will fail
-#    with db:prepare errors if secrets aren't deployed first.
-fly secrets deploy --app garryslist-staging
-
 # 7. First deploy
+#    bin/release auto-detects empty DB and restores latest prod backup.
+#    Staged secrets are picked up automatically on first deploy
+#    (no need for fly secrets deploy).
 bin/deploy-staging
 ```
 
 **Google OAuth:** Add `https://garryslist-staging.fly.dev/auth/google/callback` to authorized redirect URIs in Google Cloud Console.
 
-**PostGIS:** Must use Managed Postgres (`fly mpg`) with `--enable-postgis-support`. Unmanaged `postgres-flex` does NOT include PostGIS and will crash on `CREATE EXTENSION postgis` in `db/structure.sql`.
-
 ### Staging Troubleshooting
 
-**Secrets showing as "Staged":** `fly secrets set` stages secrets but doesn't deploy them. Run `fly secrets deploy --app garryslist-staging` to make them available. Check with `fly secrets list --app garryslist-staging`.
+**`fly mpg attach` fails with "not found":** Name lookup is broken for Managed Postgres. Always use the cluster ID instead of the name. Get it from `fly mpg list`.
 
-**`db:prepare` fails with "server closed the connection":** Usually means secrets aren't deployed (no `DATABASE_URL`) or Postgres VM is out of memory. Check `fly secrets list`, and if the Postgres VM is too small, scale it: `fly scale vm shared-cpu-1x --memory 1024 --app garryslist-staging-db`.
+**`fly secrets` hits production instead of staging:** `fly secrets` without `--app` defaults to `fly.toml` which is production. ALWAYS pass `--app garryslist-staging`.
+
+**Postgres OOM during first deploy:** The `bin/release` script restores a production backup on first deploy. If the Managed Postgres plan is too small (basic = 256MB), it will OOM. Destroy the cluster and recreate with a bigger plan (starter = 2GB). Use cluster ID for all commands: `fly mpg destroy <CLUSTER_ID>`.
+
+**`permission denied to create database` (garryslist_cache_staging):** Managed Postgres doesn't grant CREATE DATABASE to app users. Create the extra databases manually: `fly mpg databases create <CLUSTER_ID> --name garryslist_cache_staging` (also queue and cable).
+
+**`SolidCable` NoMethodError / `connects_to` for nil:** Missing `staging` section in `config/cable.yml` (also check `queue.yml` and `cache.yml`).
+
+**`schema "pgbouncer" already exists` or `must be owner of extension postgis`:** Managed Postgres pre-creates pgbouncer schema and postgis extension. The `bin/release` script avoids this by restoring a prod backup (via `pg_restore` which continues past errors) instead of running `db:prepare` with `structure.sql`.
+
+**Secrets showing as "Staged":** `fly secrets set` stages secrets but doesn't deploy them. On first deploy, staged secrets are picked up automatically. For subsequent changes: `fly secrets deploy --app garryslist-staging`.
+
+**pg_restore shows errors but restore completes:** Expected. pg_restore continues past errors (FK ordering, pre-existing extensions). As long as "Restore complete!" appears, the DB is usable. Run `db:migrate` to apply any pending migrations.
 
 **Fly API EOF errors:** Transient. Wait a minute and retry the command.
+
+### Recreating Staging Postgres (if needed)
+
+If the staging DB needs to be recreated (OOM, corruption, etc.):
+
+```bash
+# 1. Detach from app
+fly mpg detach <OLD_CLUSTER_ID> --app garryslist-staging
+
+# 2. Destroy old cluster
+fly mpg destroy <OLD_CLUSTER_ID>
+
+# 3. Create new cluster (select Starter or higher plan)
+fly mpg create --name garryslist-staging-db \
+  --region sjc \
+  --enable-postgis-support \
+  --pg-major-version 17
+
+# 4. Attach new cluster (use NEW cluster ID from fly mpg list)
+fly mpg attach <NEW_CLUSTER_ID> --app garryslist-staging
+
+# 5. Create extra databases
+fly mpg databases create <NEW_CLUSTER_ID> --name garryslist_cache_staging
+fly mpg databases create <NEW_CLUSTER_ID> --name garryslist_queue_staging
+fly mpg databases create <NEW_CLUSTER_ID> --name garryslist_cable_staging
+
+# 6. Deploy (bin/release auto-restores prod backup)
+bin/deploy-staging
+```
 
 ### Staging Operations
 
