@@ -14,7 +14,7 @@ SET row_security = off;
 -- Name: pgbouncer; Type: SCHEMA; Schema: -; Owner: -
 --
 
-CREATE SCHEMA pgbouncer;
+CREATE SCHEMA IF NOT EXISTS pgbouncer;
 
 
 --
