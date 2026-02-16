@@ -14,34 +14,49 @@ interface Memory {
   content: string;
 }
 
-interface ResponseEmail {
+interface UserContext {
   id: number;
-  body: string | null;
-  generated_body: string | null;
-  final_body: string | null;
-  status: string;
-}
-
-interface ReplyData {
-  id: number;
-  user_id: number;
-  user_name: string;
-  user_email: string;
-  subject: string | null;
-  body: string | null;
-  received_at: string | null;
-  inbox_status: string;
+  name: string;
+  email: string;
   affinity_score: number | null;
   admin_summary: string | null;
+  membership_status: string | null;
   social_connections: SocialConnection[];
   memories: Memory[];
-  membership_status: string | null;
-  response: ResponseEmail | null;
+}
+
+interface Message {
+  direction: 'outbound' | 'inbound' | 'draft';
+  from?: string;
+  to?: string[];
+  cc?: string[];
+  subject?: string | null;
+  body: string | null;
+  html_body?: string | null;
+  timestamp?: string;
+  email_type?: string;
+  inbox_status?: string;
+  reply_id?: number;
+  // draft fields
+  generated_body?: string | null;
+  final_body?: string | null;
+  status?: string;
+  response_id?: number;
+}
+
+interface Conversation {
+  conversation_id: number;
+  user: UserContext;
+  latest_at: string | null;
+  subject: string | null;
+  has_needs_review: boolean;
+  messages: Message[];
 }
 
 interface InboxQueueProps {
   inboxUrl: string;
   csrfToken: string;
+  filter?: string;
 }
 
 // ─── Helpers ────────────────────────────────────────────────────
@@ -79,106 +94,259 @@ function timeAgo(dateStr: string | null): string {
   return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 }
 
+function formatDate(dateStr: string | null): string {
+  if (!dateStr) return '';
+  return new Date(dateStr).toLocaleDateString('en-US', {
+    month: 'short', day: 'numeric', year: 'numeric',
+    hour: 'numeric', minute: '2-digit',
+  });
+}
+
+/** Find the last inbound message's from_email for display in conversation list */
+function conversationSender(conv: Conversation): string {
+  const inbound = conv.messages.filter(m => m.direction === 'inbound');
+  if (inbound.length > 0) return inbound[inbound.length - 1].from || 'Unknown';
+  return conv.user.email;
+}
+
+/** Get the draft for the latest needs_review reply */
+function getActiveDraft(conv: Conversation): Message | null {
+  // Find the last draft message
+  const drafts = conv.messages.filter(m => m.direction === 'draft');
+  return drafts.length > 0 ? drafts[drafts.length - 1] : null;
+}
+
+/** Get the latest needs_review reply's response_id */
+function getActiveResponseId(conv: Conversation): number | null {
+  const draft = getActiveDraft(conv);
+  return draft?.response_id || null;
+}
+
 // ─── Sub-Components ─────────────────────────────────────────────
 
-function ReplyList({ replies, selectedId, onSelect }: {
-  replies: ReplyData[];
+function ConversationList({ conversations, selectedId, onSelect }: {
+  conversations: Conversation[];
   selectedId: number | null;
   onSelect: (id: number) => void;
 }) {
   return (
-    <div className="overflow-y-auto flex-1">
-      {replies.length === 0 && (
-        <div className="p-6 text-center text-gray-400 text-sm">
+    <div style={{ overflowY: 'auto', flex: 1 }}>
+      {conversations.length === 0 && (
+        <div style={{ padding: '24px', textAlign: 'center', color: '#9ca3af', fontSize: '13px' }}>
           Inbox zero!
         </div>
       )}
-      {replies.map(r => (
-        <div
-          key={r.id}
-          onClick={() => onSelect(r.id)}
-          className={`px-3 py-2.5 cursor-pointer text-sm ${selectedId === r.id ? 'text-white' : ''}`}
-          style={{
-            background: selectedId === r.id ? 'var(--bridge, #B04A32)' : 'transparent',
-            borderBottom: '1px solid var(--fog-light, #e5e7eb)',
-          }}
-        >
-          <div className="flex justify-between items-center">
-            <span className="font-medium">{r.user_name}</span>
-            <span className={`text-xs ${selectedId === r.id ? 'text-white/70' : 'text-gray-400'}`}>
-              {timeAgo(r.received_at)}
-            </span>
+      {conversations.map(conv => {
+        const isSelected = selectedId === conv.conversation_id;
+        const sender = conversationSender(conv);
+        const preview = conv.messages.filter(m => m.direction === 'inbound').pop()?.body;
+        return (
+          <div
+            key={conv.conversation_id}
+            onClick={() => onSelect(conv.conversation_id)}
+            style={{
+              padding: '10px 12px',
+              cursor: 'pointer',
+              background: isSelected ? 'var(--bridge, #B04A32)' : 'transparent',
+              borderBottom: '1px solid var(--fog-light, #e5e7eb)',
+              fontSize: '13px',
+              color: isSelected ? 'white' : undefined,
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '160px' }}>
+                {sender}
+              </span>
+              <span style={{ fontSize: '11px', color: isSelected ? 'rgba(255,255,255,0.7)' : '#9ca3af', flexShrink: 0 }}>
+                {timeAgo(conv.latest_at)}
+              </span>
+            </div>
+            {conv.subject && (
+              <div style={{
+                fontSize: '12px', marginTop: '2px', fontWeight: 500,
+                color: isSelected ? 'rgba(255,255,255,0.9)' : '#374151',
+                overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+              }}>
+                {conv.subject}
+              </div>
+            )}
+            <div style={{
+              fontSize: '12px', marginTop: '2px',
+              color: isSelected ? 'rgba(255,255,255,0.7)' : '#6b7280',
+              overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+            }}>
+              {preview?.substring(0, 80) || '(no body)'}
+            </div>
+            {conv.has_needs_review && !isSelected && (
+              <span style={{
+                display: 'inline-block', marginTop: '3px',
+                fontSize: '10px', padding: '1px 5px', borderRadius: '3px',
+                background: '#fef2f2', color: '#dc2626', fontWeight: 600,
+              }}>
+                needs review
+              </span>
+            )}
           </div>
-          <div className={`text-xs mt-0.5 overflow-hidden text-ellipsis whitespace-nowrap ${selectedId === r.id ? 'text-white/80' : 'text-gray-500'}`}>
-            {r.body?.substring(0, 80) || '(no body)'}
-          </div>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }
 
-function UserContextPanel({ reply }: { reply: ReplyData }) {
+function EmailHeader({ msg }: { msg: Message }) {
+  if (msg.direction === 'draft') return null;
+
+  const labelStyle: React.CSSProperties = { color: '#9ca3af', minWidth: '52px', flexShrink: 0 };
+  const valueStyle: React.CSSProperties = { color: '#374151' };
+  const rowStyle: React.CSSProperties = { display: 'flex', gap: '4px', fontSize: '12px', lineHeight: '1.6' };
+
   return (
-    <div className="overflow-y-auto flex-1 p-4">
-      {/* User header */}
-      <div className="mb-3">
-        <div className="text-sm font-semibold">{reply.user_name}</div>
-        <div className="text-xs text-gray-500">{reply.user_email}</div>
+    <div style={{ marginBottom: '8px' }}>
+      <div style={rowStyle}>
+        <span style={labelStyle}>From:</span>
+        <span style={valueStyle}>{msg.from}</span>
+      </div>
+      {msg.to && msg.to.length > 0 && (
+        <div style={rowStyle}>
+          <span style={labelStyle}>To:</span>
+          <span style={valueStyle}>{msg.to.join(', ')}</span>
+        </div>
+      )}
+      {msg.cc && msg.cc.length > 0 && (
+        <div style={rowStyle}>
+          <span style={labelStyle}>CC:</span>
+          <span style={valueStyle}>{msg.cc.join(', ')}</span>
+        </div>
+      )}
+      {msg.subject && (
+        <div style={rowStyle}>
+          <span style={labelStyle}>Subject:</span>
+          <span style={valueStyle}>{msg.subject}</span>
+        </div>
+      )}
+      <div style={rowStyle}>
+        <span style={labelStyle}>Date:</span>
+        <span style={valueStyle}>{formatDate(msg.timestamp || null)}</span>
+      </div>
+    </div>
+  );
+}
+
+function ThreadView({ conv, editing, editBody, onEditBodyChange, textareaRef }: {
+  conv: Conversation;
+  editing: boolean;
+  editBody: string;
+  onEditBodyChange: (v: string) => void;
+  textareaRef: React.RefObject<HTMLTextAreaElement | null>;
+}) {
+  return (
+    <div style={{ overflowY: 'auto', flex: 1, padding: '16px' }}>
+      {conv.messages.map((msg, i) => {
+        if (msg.direction === 'draft') {
+          const draftBody = msg.body || msg.generated_body || '(no draft yet)';
+          return (
+            <div key={`draft-${i}`} style={{ marginBottom: '16px' }}>
+              <div style={{
+                fontSize: '12px', fontWeight: 600, color: '#6b7280', marginBottom: '8px',
+                borderTop: '2px dashed #d1d5db', paddingTop: '12px',
+              }}>
+                AI Draft
+                {msg.status === 'generating' && <span style={{ color: '#d97706' }}> (generating...)</span>}
+              </div>
+              {editing ? (
+                <textarea
+                  ref={textareaRef}
+                  value={editBody}
+                  onChange={e => onEditBodyChange(e.target.value)}
+                  style={{
+                    width: '100%', minHeight: '200px', padding: '8px', border: '1px solid #2563eb', borderRadius: '4px',
+                    fontSize: '14px', fontFamily: 'Arial, Helvetica, sans-serif', lineHeight: '1.5',
+                    resize: 'vertical', boxSizing: 'border-box',
+                  }}
+                />
+              ) : (
+                <div style={{ fontSize: '14px', fontFamily: 'Arial, Helvetica, sans-serif', lineHeight: '1.5', color: '#222', whiteSpace: 'pre-wrap' }}>
+                  {draftBody}
+                </div>
+              )}
+            </div>
+          );
+        }
+
+        const isInbound = msg.direction === 'inbound';
+        return (
+          <div key={`msg-${i}`} style={{ marginBottom: '16px' }}>
+            {i > 0 && <hr style={{ border: 'none', borderTop: '1px solid #e5e7eb', margin: '0 0 12px 0' }} />}
+            <EmailHeader msg={msg} />
+            <div style={{
+              fontSize: '14px', lineHeight: '1.5', color: '#1f2937', whiteSpace: 'pre-wrap',
+              borderLeft: isInbound ? '3px solid var(--bridge, #B04A32)' : '3px solid #d1d5db',
+              paddingLeft: '12px',
+            }}>
+              {msg.body}
+            </div>
+          </div>
+        );
+      })}
+
+      {conv.messages.filter(m => m.direction === 'draft').length === 0 && conv.has_needs_review && (
+        <div style={{ fontSize: '13px', color: '#9ca3af', textAlign: 'center', padding: '24px', borderTop: '2px dashed #d1d5db', marginTop: '16px' }}>
+          No AI draft generated yet
+        </div>
+      )}
+    </div>
+  );
+}
+
+function UserContextPanel({ user }: { user: UserContext }) {
+  return (
+    <div style={{ overflowY: 'auto', flex: 1, padding: '16px' }}>
+      <div style={{ marginBottom: '12px' }}>
+        <div style={{ fontSize: '15px', fontWeight: 600 }}>{user.name}</div>
+        <div style={{ fontSize: '12px', color: '#6b7280' }}>{user.email}</div>
       </div>
 
-      {/* Score + membership */}
-      <div className="flex gap-2 mb-3 flex-wrap">
-        {reply.affinity_score != null && (
-          <span
-            className="text-xs px-2 py-0.5 rounded font-semibold"
-            style={{
-              background: scoreColor(reply.affinity_score) + '18',
-              color: scoreColor(reply.affinity_score),
-            }}
-          >
-            Score: {reply.affinity_score}
+      <div style={{ display: 'flex', gap: '8px', marginBottom: '12px', flexWrap: 'wrap' }}>
+        {user.affinity_score != null && (
+          <span style={{
+            fontSize: '12px', padding: '2px 8px', borderRadius: '3px',
+            background: scoreColor(user.affinity_score) + '18',
+            color: scoreColor(user.affinity_score), fontWeight: 600,
+          }}>
+            Score: {user.affinity_score}
           </span>
         )}
-        {reply.membership_status && (
-          <span className="text-xs px-2 py-0.5 rounded bg-gray-100 text-gray-500">
-            {reply.membership_status}
+        {user.membership_status && (
+          <span style={{ fontSize: '12px', padding: '2px 8px', borderRadius: '3px', background: '#f3f4f6', color: '#6b7280' }}>
+            {user.membership_status}
           </span>
         )}
       </div>
 
-      {/* Social links */}
-      {reply.social_connections.length > 0 && (
-        <div className="flex gap-1.5 mb-3 flex-wrap">
-          {reply.social_connections.map((sc, i) => (
-            <a
-              key={i}
-              href={sc.profile_url || '#'}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-xs text-blue-600 no-underline"
-            >
+      {user.social_connections.length > 0 && (
+        <div style={{ display: 'flex', gap: '6px', marginBottom: '12px', flexWrap: 'wrap' }}>
+          {user.social_connections.map((sc, i) => (
+            <a key={i} href={sc.profile_url || '#'} target="_blank" rel="noopener noreferrer"
+              style={{ fontSize: '12px', color: '#2563eb', textDecoration: 'none' }}>
               {sc.provider === 'x' ? `@${sc.username}` : sc.provider}
             </a>
           ))}
         </div>
       )}
 
-      {/* Admin summary */}
-      {reply.admin_summary && (
-        <div className="text-xs text-gray-700 italic mb-3 p-2 bg-gray-50 rounded">
-          {reply.admin_summary}
+      {user.admin_summary && (
+        <div style={{ fontSize: '12px', color: '#374151', fontStyle: 'italic', marginBottom: '12px', padding: '8px', background: '#f9fafb', borderRadius: '4px' }}>
+          {user.admin_summary}
         </div>
       )}
 
-      {/* Recent memories */}
-      {reply.memories.length > 0 && (
-        <div className="border-t border-gray-200 pt-2.5">
-          <div className="text-xs font-semibold text-gray-500 mb-1.5">Recent Memories</div>
-          {reply.memories.map((m, i) => (
-            <div key={i} className="text-xs mb-1 flex gap-1.5">
-              <span className="text-gray-400 shrink-0">{m.category}:</span>
-              <span className="text-gray-700">{m.content}</span>
+      {user.memories.length > 0 && (
+        <div style={{ borderTop: '1px solid #e5e7eb', paddingTop: '10px' }}>
+          <div style={{ fontSize: '12px', fontWeight: 600, color: '#6b7280', marginBottom: '6px' }}>Recent Memories</div>
+          {user.memories.map((m, i) => (
+            <div key={i} style={{ fontSize: '12px', marginBottom: '4px', display: 'flex', gap: '6px' }}>
+              <span style={{ color: '#9ca3af', flexShrink: 0 }}>{m.category}:</span>
+              <span style={{ color: '#374151' }}>{m.content}</span>
             </div>
           ))}
         </div>
@@ -189,8 +357,8 @@ function UserContextPanel({ reply }: { reply: ReplyData }) {
 
 // ─── Main Component ─────────────────────────────────────────────
 
-function InboxQueue({ inboxUrl, csrfToken }: InboxQueueProps) {
-  const [replies, setReplies] = useState<ReplyData[]>([]);
+function InboxQueue({ inboxUrl, csrfToken, filter }: InboxQueueProps) {
+  const [conversations, setConversations] = useState<Conversation[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadingAction, setLoadingAction] = useState<string | null>(null);
@@ -204,25 +372,28 @@ function InboxQueue({ inboxUrl, csrfToken }: InboxQueueProps) {
     setTimeout(() => setActionToast(null), 2500);
   }, []);
 
-  // Load replies
+  // Load conversations
   useEffect(() => {
     apiFetch(inboxUrl, csrfToken)
       .then(r => r.json())
-      .then((data: ReplyData[]) => {
-        setReplies(data);
-        if (data.length > 0) setSelectedId(data[0].id);
+      .then((data: Conversation[]) => {
+        setConversations(data);
+        if (data.length > 0) setSelectedId(data[0].conversation_id);
         setLoading(false);
       });
   }, [inboxUrl]);
 
-  const selected = replies.find(r => r.id === selectedId) || null;
-  const selectedIndex = replies.findIndex(r => r.id === selectedId);
+  const selected = conversations.find(c => c.conversation_id === selectedId) || null;
+  const selectedIndex = conversations.findIndex(c => c.conversation_id === selectedId);
 
   // When selected changes, reset edit state
   useEffect(() => {
     setEditing(false);
-    if (selected?.response) {
-      setEditBody(selected.response.body || selected.response.generated_body || '');
+    if (selected) {
+      const draft = getActiveDraft(selected);
+      if (draft) {
+        setEditBody(draft.body || draft.generated_body || '');
+      }
     }
   }, [selectedId]);
 
@@ -233,89 +404,33 @@ function InboxQueue({ inboxUrl, csrfToken }: InboxQueueProps) {
     }
   }, [editing]);
 
-  // Keyboard shortcuts
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if (loadingAction) return;
-
-      // When editing, only handle Escape and Cmd+Enter
-      if (editing) {
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          setEditing(false);
-        }
-        if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-          e.preventDefault();
-          handleApprove();
-        }
-        return;
-      }
-
-      const target = e.target as HTMLElement;
-      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT') return;
-
-      switch (e.key) {
-        case 'j':
-        case 'ArrowDown':
-          e.preventDefault();
-          if (selectedIndex < replies.length - 1) {
-            setSelectedId(replies[selectedIndex + 1].id);
-          }
-          break;
-        case 'k':
-        case 'ArrowUp':
-          e.preventDefault();
-          if (selectedIndex > 0) {
-            setSelectedId(replies[selectedIndex - 1].id);
-          }
-          break;
-        case 'a':
-          e.preventDefault();
-          handleApprove();
-          break;
-        case 'x':
-          e.preventDefault();
-          handleSkip();
-          break;
-        case 'e':
-          e.preventDefault();
-          if (selected?.response) setEditing(true);
-          break;
-        case 'r':
-          e.preventDefault();
-          handleRegenerate();
-          break;
-      }
-    };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  }, [replies, selectedIndex, editing, loadingAction, selected]);
-
-  const removeAndAdvance = useCallback((replyId: number) => {
-    setReplies(prev => {
-      const next = prev.filter(r => r.id !== replyId);
+  const removeAndAdvance = useCallback((convId: number) => {
+    setConversations(prev => {
+      const next = prev.filter(c => c.conversation_id !== convId);
       if (next.length === 0) {
         setSelectedId(null);
       } else {
-        const idx = prev.findIndex(r => r.id === replyId);
+        const idx = prev.findIndex(c => c.conversation_id === convId);
         const newIdx = Math.min(idx, next.length - 1);
-        setSelectedId(next[newIdx].id);
+        setSelectedId(next[newIdx].conversation_id);
       }
       return next;
     });
   }, []);
 
   const handleApprove = useCallback(async () => {
-    if (!selected?.response || loadingAction) return;
-    const responseId = selected.response.id;
-    const replyId = selected.id;
+    if (!selected || loadingAction) return;
+    const responseId = getActiveResponseId(selected);
+    if (!responseId) return;
+    const convId = selected.conversation_id;
     setLoadingAction('approve');
     showToast('Approved & sending');
-    removeAndAdvance(replyId);
+    removeAndAdvance(convId);
 
     try {
       const body: Record<string, string> = {};
-      if (editing && editBody !== selected.response.generated_body) {
+      const draft = getActiveDraft(selected);
+      if (editing && draft && editBody !== draft.generated_body) {
         body.final_body = editBody;
       }
       await apiFetch(`/admin/inbox_responses/${responseId}/approve.json`, csrfToken, {
@@ -331,11 +446,11 @@ function InboxQueue({ inboxUrl, csrfToken }: InboxQueueProps) {
 
   const handleSkip = useCallback(async () => {
     if (!selected || loadingAction) return;
-    const responseId = selected.response?.id || selected.id;
-    const replyId = selected.id;
+    const responseId = getActiveResponseId(selected) || selected.conversation_id;
+    const convId = selected.conversation_id;
     setLoadingAction('skip');
     showToast('Skipped');
-    removeAndAdvance(replyId);
+    removeAndAdvance(convId);
 
     try {
       await apiFetch(`/admin/inbox_responses/${responseId}/skip.json`, csrfToken, { method: 'POST' });
@@ -347,17 +462,23 @@ function InboxQueue({ inboxUrl, csrfToken }: InboxQueueProps) {
   }, [selected, loadingAction, csrfToken]);
 
   const handleRegenerate = useCallback(async () => {
-    if (!selected?.response || loadingAction) return;
+    if (!selected || loadingAction) return;
+    const responseId = getActiveResponseId(selected);
+    if (!responseId) return;
     setLoadingAction('regenerate');
 
     try {
-      await apiFetch(`/admin/inbox_responses/${selected.response.id}/regenerate.json`, csrfToken, { method: 'POST' });
-      // Update the reply to show generating state
-      setReplies(prev => prev.map(r =>
-        r.id === selected.id
-          ? { ...r, response: { ...r.response!, status: 'generating', body: null, generated_body: null, final_body: null } }
-          : r
-      ));
+      await apiFetch(`/admin/inbox_responses/${responseId}/regenerate.json`, csrfToken, { method: 'POST' });
+      // Update conversation to show generating state
+      setConversations(prev => prev.map(c => {
+        if (c.conversation_id !== selected.conversation_id) return c;
+        return {
+          ...c,
+          messages: c.messages.map(m =>
+            m.direction === 'draft' ? { ...m, status: 'generating', body: null, generated_body: null, final_body: null } : m
+          ),
+        };
+      }));
       showToast('Regenerating...');
     } catch {
       showToast('Error regenerating');
@@ -366,139 +487,168 @@ function InboxQueue({ inboxUrl, csrfToken }: InboxQueueProps) {
     }
   }, [selected, loadingAction, csrfToken]);
 
+  // Keyboard shortcuts
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if (loadingAction) return;
+
+      if (editing) {
+        if (e.key === 'Escape') { e.preventDefault(); setEditing(false); }
+        if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); handleApprove(); }
+        return;
+      }
+
+      const target = e.target as HTMLElement;
+      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT') return;
+
+      const hasDraft = selected ? !!getActiveDraft(selected) : false;
+
+      switch (e.key) {
+        case 'j':
+        case 'ArrowDown':
+          e.preventDefault();
+          if (selectedIndex < conversations.length - 1) setSelectedId(conversations[selectedIndex + 1].conversation_id);
+          break;
+        case 'k':
+        case 'ArrowUp':
+          e.preventDefault();
+          if (selectedIndex > 0) setSelectedId(conversations[selectedIndex - 1].conversation_id);
+          break;
+        case 'a':
+          e.preventDefault();
+          handleApprove();
+          break;
+        case 'x':
+          e.preventDefault();
+          handleSkip();
+          break;
+        case 'e':
+          e.preventDefault();
+          if (hasDraft) setEditing(true);
+          break;
+        case 'r':
+          e.preventDefault();
+          handleRegenerate();
+          break;
+      }
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, [conversations, selectedIndex, editing, loadingAction, selected]);
+
   if (loading) {
-    return <div className="p-6 text-gray-400 text-center">Loading inbox...</div>;
+    return <div style={{ padding: '24px', color: '#9ca3af', textAlign: 'center' }}>Loading inbox...</div>;
   }
 
-  if (replies.length === 0) {
+  if (conversations.length === 0) {
     return (
-      <div className="p-12 text-center">
-        <div className="text-base text-gray-500 mb-2">Inbox zero!</div>
-        <div className="text-sm text-gray-400">No replies need review.</div>
+      <div style={{ padding: '48px', textAlign: 'center' }}>
+        <div style={{ fontSize: '16px', color: '#6b7280', marginBottom: '8px' }}>Inbox zero!</div>
+        <div style={{ fontSize: '13px', color: '#9ca3af' }}>
+          {filter === 'all' ? 'No conversations yet.' : 'No replies need review.'}
+        </div>
       </div>
     );
   }
 
+  const hasDraft = selected ? !!getActiveDraft(selected) : false;
+  const showActions = selected?.has_needs_review;
+
   return (
-    <div className="flex h-[calc(100vh-200px)] font-sans relative">
+    <div style={{ display: 'flex', height: 'calc(100vh - 200px)', fontFamily: 'system-ui, -apple-system, sans-serif', position: 'relative' }}>
       {/* Toast */}
       {actionToast && (
-        <div className="fixed bottom-5 right-5 bg-green-800 text-white px-5 py-2.5 rounded-md text-sm z-[9999] flex items-center gap-2">
-          <span className="text-base">&#10003;</span> {actionToast}
+        <div style={{ position: 'fixed', bottom: 20, right: 20, background: '#166534', color: 'white', padding: '10px 20px', borderRadius: 6, fontSize: 14, zIndex: 9999, display: 'flex', alignItems: 'center', gap: 8 }}>
+          <span style={{ fontSize: 16 }}>&#10003;</span> {actionToast}
         </div>
       )}
 
-      {/* Left: Reply queue */}
-      <div className="w-60 border-r flex flex-col shrink-0" style={{ borderColor: 'var(--fog-dark, #d1d5db)', background: 'var(--fog-light, #f9fafb)' }}>
-        <div className="px-3 py-2.5 text-sm font-semibold text-gray-500" style={{ borderBottom: '1px solid var(--fog-dark, #d1d5db)' }}>
-          {replies.length} {replies.length === 1 ? 'reply' : 'replies'} to review
+      {/* Left: Conversation list */}
+      <div style={{ width: '260px', borderRight: '1px solid var(--fog-dark, #d1d5db)', display: 'flex', flexDirection: 'column', background: 'var(--fog-light, #f9fafb)', flexShrink: 0 }}>
+        <div style={{ padding: '10px 12px', borderBottom: '1px solid var(--fog-dark, #d1d5db)', fontSize: '13px', fontWeight: 600, color: '#6b7280' }}>
+          {conversations.length} {conversations.length === 1 ? 'conversation' : 'conversations'}
         </div>
-        <ReplyList replies={replies} selectedId={selectedId} onSelect={setSelectedId} />
+        <ConversationList conversations={conversations} selectedId={selectedId} onSelect={setSelectedId} />
       </div>
 
-      {/* Center: Response editor */}
-      <div className="flex-1 flex flex-col overflow-hidden min-w-0">
+      {/* Center: Thread view */}
+      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden', minWidth: 0 }}>
         {selected ? (
           <>
-            {/* Reply header + body */}
-            <div className="p-4 border-b border-gray-200 shrink-0">
-              <div className="text-xs text-gray-500 mb-1.5">
-                From: {selected.user_name} ({selected.user_email})
-                {selected.subject && <span> · {selected.subject}</span>}
-              </div>
-              <div className="text-sm text-gray-800 leading-normal max-h-[120px] overflow-y-auto">
-                {selected.body}
-              </div>
-            </div>
+            <ThreadView
+              conv={selected}
+              editing={editing}
+              editBody={editBody}
+              onEditBodyChange={setEditBody}
+              textareaRef={textareaRef}
+            />
 
-            {/* AI draft / editor */}
-            <div className="flex-1 overflow-auto p-4">
-              {selected.response ? (
-                <>
-                  <div className="text-xs font-semibold text-gray-500 mb-2">
-                    AI Draft
-                    {selected.response.status === 'generating' && <span className="text-amber-600"> (generating...)</span>}
-                  </div>
-                  {editing ? (
-                    <textarea
-                      ref={textareaRef}
-                      value={editBody}
-                      onChange={e => setEditBody(e.target.value)}
-                      className="w-full min-h-[200px] p-2 border border-blue-600 rounded text-sm font-sans leading-normal resize-y"
-                    />
-                  ) : (
-                    <div className="text-sm font-sans leading-normal text-gray-900 whitespace-pre-wrap">
-                      {selected.response.body || selected.response.generated_body || '(no draft yet)'}
-                    </div>
-                  )}
-                </>
-              ) : (
-                <div className="text-sm text-gray-400 text-center p-6">
-                  No AI draft generated yet
-                </div>
-              )}
-            </div>
-
-            {/* Action bar */}
-            <div className="px-4 py-2.5 border-t border-gray-200 flex gap-2 items-center bg-gray-50 shrink-0">
-              <button
-                onClick={handleApprove}
-                disabled={!selected.response || !!loadingAction}
-                className={`px-3.5 py-1.5 text-sm border-0 rounded text-white font-medium ${selected.response && !loadingAction ? 'cursor-pointer bg-emerald-600' : 'cursor-default bg-gray-300'}`}
-              >
-                [a] Approve & Send
-              </button>
-              <button
-                onClick={handleSkip}
-                disabled={!!loadingAction}
-                className={`px-3.5 py-1.5 text-sm border border-gray-300 rounded bg-white font-medium ${loadingAction ? 'cursor-default' : 'cursor-pointer'}`}
-              >
-                [x] Skip
-              </button>
-              {selected.response && !editing && (
+            {/* Action bar - only when there's a needs_review reply */}
+            {showActions && (
+              <div style={{ padding: '10px 16px', borderTop: '1px solid #e5e7eb', display: 'flex', gap: '8px', alignItems: 'center', background: '#fafafa', flexShrink: 0 }}>
                 <button
-                  onClick={() => setEditing(true)}
-                  className="px-3.5 py-1.5 text-sm border border-gray-300 rounded cursor-pointer bg-white font-medium"
+                  onClick={handleApprove}
+                  disabled={!hasDraft || !!loadingAction}
+                  style={{
+                    padding: '6px 14px', fontSize: '13px', border: 'none', borderRadius: '4px',
+                    cursor: hasDraft && !loadingAction ? 'pointer' : 'default',
+                    background: hasDraft ? '#059669' : '#d1d5db', color: 'white', fontWeight: 500,
+                  }}
                 >
-                  [e] Edit
+                  [a] Approve & Send
                 </button>
-              )}
-              {editing && (
                 <button
-                  onClick={() => setEditing(false)}
-                  className="px-3.5 py-1.5 text-sm border border-gray-300 rounded cursor-pointer bg-white font-medium"
-                >
-                  Esc Cancel
-                </button>
-              )}
-              {selected.response && (
-                <button
-                  onClick={handleRegenerate}
+                  onClick={handleSkip}
                   disabled={!!loadingAction}
-                  className={`px-3.5 py-1.5 text-sm border border-gray-300 rounded bg-white font-medium ${loadingAction ? 'cursor-default' : 'cursor-pointer'}`}
+                  style={{ padding: '6px 14px', fontSize: '13px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: loadingAction ? 'default' : 'pointer', background: 'white', fontWeight: 500 }}
                 >
-                  [r] Regenerate
+                  [x] Skip
                 </button>
-              )}
-              <div className="flex-1" />
-              <span className="text-xs text-gray-400">j/k nav | a approve | x skip | e edit | r regen</span>
-            </div>
+                {hasDraft && !editing && (
+                  <button
+                    onClick={() => setEditing(true)}
+                    style={{ padding: '6px 14px', fontSize: '13px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: 'pointer', background: 'white', fontWeight: 500 }}
+                  >
+                    [e] Edit
+                  </button>
+                )}
+                {editing && (
+                  <button
+                    onClick={() => setEditing(false)}
+                    style={{ padding: '6px 14px', fontSize: '13px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: 'pointer', background: 'white', fontWeight: 500 }}
+                  >
+                    Esc Cancel
+                  </button>
+                )}
+                {hasDraft && (
+                  <button
+                    onClick={handleRegenerate}
+                    disabled={!!loadingAction}
+                    style={{ padding: '6px 14px', fontSize: '13px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: loadingAction ? 'default' : 'pointer', background: 'white', fontWeight: 500 }}
+                  >
+                    [r] Regenerate
+                  </button>
+                )}
+                <div style={{ flex: 1 }} />
+                <span style={{ fontSize: '11px', color: '#9ca3af' }}>j/k nav | a approve | x skip | e edit | r regen</span>
+              </div>
+            )}
           </>
         ) : (
-          <div className="p-6 text-gray-400 text-center">Select a reply to review</div>
+          <div style={{ padding: '24px', color: '#9ca3af', textAlign: 'center' }}>Select a conversation to review</div>
         )}
       </div>
 
       {/* Right: User context */}
-      <div className="w-[280px] border-l flex flex-col overflow-hidden shrink-0" style={{ borderColor: 'var(--fog-dark, #d1d5db)', background: 'var(--fog-light, #f9fafb)' }}>
-        <div className="px-3 py-2.5 text-sm font-semibold text-gray-500" style={{ borderBottom: '1px solid var(--fog-dark, #d1d5db)' }}>
+      <div style={{ width: '280px', borderLeft: '1px solid var(--fog-dark, #d1d5db)', display: 'flex', flexDirection: 'column', overflow: 'hidden', background: 'var(--fog-light, #f9fafb)', flexShrink: 0 }}>
+        <div style={{ padding: '10px 12px', borderBottom: '1px solid var(--fog-dark, #d1d5db)', fontSize: '13px', fontWeight: 600, color: '#6b7280' }}>
           User Context
         </div>
         {selected ? (
-          <UserContextPanel reply={selected} />
+          <UserContextPanel user={selected.user} />
         ) : (
-          <div className="p-6 text-gray-400 text-sm text-center">
-            Select a reply
+          <div style={{ padding: '24px', color: '#9ca3af', fontSize: '13px', textAlign: 'center' }}>
+            Select a conversation
           </div>
         )}
       </div>
@@ -516,6 +666,7 @@ function mountInboxQueue(el: Element) {
   const props: InboxQueueProps = {
     inboxUrl: htmlEl.dataset.inboxUrl || '',
     csrfToken: document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '',
+    filter: htmlEl.dataset.filter || 'needs_review',
   };
 
   const root = createRoot(el);
@@ -530,4 +681,4 @@ document.addEventListener('DOMContentLoaded', initInboxQueue);
 document.addEventListener('turbo:load', initInboxQueue);
 
 export { InboxQueue, mountInboxQueue };
-export type { InboxQueueProps, ReplyData };
+export type { InboxQueueProps, Conversation, Message, UserContext };

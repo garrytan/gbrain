@@ -4,6 +4,18 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.23.11.0] - 2026-02-17
+
+### Added
+- **Inbox threaded conversations** — Inbox now groups emails and replies by conversation_id, showing full email thread context (outbound welcome/digest, inbound reply, AI draft) instead of isolated replies
+- **Email headers in inbox** — Each message shows From, To, CC, Subject, and Date headers so admins can see who actually sent a reply
+- **"All" inbox tab** — New filter tab shows all conversations with replies, not just those needing review
+- **Email metadata storage** — Inbound emails now store `to_addresses`, `cc_addresses`, and `html_body` from the Resend API for full header fidelity
+
+### Fixed
+- **Inbox sender display** — Shows the actual sender (e.g., garry@ycombinator.com) instead of the recipient's name
+- **Double "Inbox zero" bug** — Removed ERB empty state that duplicated React's empty state
+
 ## [0.23.10.0] - 2026-02-17
 
 ### Fixed
