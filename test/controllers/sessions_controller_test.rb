@@ -22,6 +22,27 @@ class SessionsControllerTest < ActionDispatch::IntegrationTest
     assert_nil cookies[:session_id]
   end
 
+  test "create redirects blocked user to blocked page" do
+    blocked = users(:blocked_user)
+    post session_path, params: { email_address: blocked.email_address, password: "password" }
+
+    assert_redirected_to blocked_path
+    assert_nil cookies[:session_id]
+  end
+
+  test "blocked user with active session is logged out on next request" do
+    user = users(:regular_user)
+    sign_in_as(user)
+    session_record = Current.session
+
+    # Simulate blocking while session is active
+    user.update!(blocked_at: Time.current, blocked_by: users(:admin_user))
+
+    get root_path
+    # Session should be destroyed from DB
+    assert_not Session.exists?(session_record.id)
+  end
+
   test "destroy" do
     sign_in_as(User.take)
 

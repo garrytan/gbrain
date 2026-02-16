@@ -34,6 +34,15 @@ class MagicLinksControllerTest < ActionDispatch::IntegrationTest
     assert_redirected_to magic_link_sent_path
   end
 
+  test "create does not send magic link to blocked user" do
+    blocked = users(:blocked_user)
+    assert_no_enqueued_emails do
+      post magic_link_path, params: { email_address: blocked.email_address }
+    end
+    # Still redirects to sent page (no enumeration)
+    assert_redirected_to magic_link_sent_path
+  end
+
   # ─── GET /auth/magic_link/sent ────────────────────────────────
 
   test "sent page renders successfully" do
@@ -63,6 +72,17 @@ class MagicLinksControllerTest < ActionDispatch::IntegrationTest
 
     assert_redirected_to root_url
     assert Session.where(user: @passwordless_user).exists?
+  end
+
+  test "show redirects blocked user to blocked page" do
+    blocked = users(:blocked_user)
+    token = blocked.generate_token_for(:magic_link)
+
+    assert_no_difference "Session.count" do
+      get magic_link_token_path(token: token)
+    end
+
+    assert_redirected_to blocked_path
   end
 
   test "show rejects expired token" do
@@ -136,6 +156,20 @@ class MagicLinksControllerTest < ActionDispatch::IntegrationTest
     json = JSON.parse(response.body)
     assert_equal "magic_link", json["method"]
     assert_equal false, json["created"]
+  end
+
+  test "check_email does not send magic link to blocked user" do
+    # Block a passwordless user so check_email takes the magic_link path
+    user = users(:passwordless_user)
+    user.update!(blocked_at: Time.current, blocked_by: users(:admin_user))
+
+    assert_no_enqueued_emails do
+      post check_email_path, params: { email_address: user.email_address }, as: :json
+    end
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert_equal "magic_link", json["method"]
   end
 
   test "check_email does not create user for blank email" do

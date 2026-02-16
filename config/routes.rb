@@ -42,6 +42,7 @@ Rails.application.routes.draw do
   post "invite", to: "invite_codes#create", as: :invite
   delete "invite", to: "invite_codes#destroy", as: :forget_invite
   post "article-join", to: "applications#quick_start", as: :article_join
+  get "blocked", to: "pages#blocked"
   get "terms", to: "pages#terms"
   get "privacy", to: "pages#privacy"
   get "privacy/state", to: "pages#state_privacy", as: :state_privacy
@@ -119,6 +120,8 @@ Rails.application.routes.draw do
       end
       member do
         post :impersonate
+        post :block
+        post :unblock
         get :summary
         post :clear_bounce
         post :mark_replies_read

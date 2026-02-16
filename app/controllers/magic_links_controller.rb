@@ -18,7 +18,7 @@ class MagicLinksController < ApplicationController
       user = new_user if new_user.save
     end
 
-    if user
+    if user && !user.blocked?
       token = user.generate_token_for(:magic_link)
       MagicLinkMailer.login_link(user, token).deliver_later
     end
@@ -36,6 +36,11 @@ class MagicLinksController < ApplicationController
   def show
     user = User.find_by_token_for(:magic_link, params[:token]) ||
            User.find_by_token_for(:digest_auth, params[:token])
+
+    if user&.blocked?
+      redirect_to blocked_path
+      return
+    end
 
     if user
       user.update!(email_verified_at: Time.current) if user.email_verified_at.blank?
@@ -68,7 +73,7 @@ class MagicLinksController < ApplicationController
         end
       end
 
-      if user
+      if user && !user.blocked?
         token = user.generate_token_for(:magic_link)
         MagicLinkMailer.login_link(user, token).deliver_later
       end
