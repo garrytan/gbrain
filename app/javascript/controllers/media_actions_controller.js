@@ -146,11 +146,14 @@ export default class extends Controller {
     event.stopPropagation()
 
     if (this.hasDialogTarget) {
+      // Bind backdrop-close listener once (avoid accumulating duplicates)
+      if (!this._dialogBackdropBound) {
+        this.dialogTarget.addEventListener('click', (e) => {
+          if (e.target === this.dialogTarget) this.dialogTarget.close()
+        })
+        this._dialogBackdropBound = true
+      }
       this.dialogTarget.showModal()
-      // Click backdrop to close
-      this.dialogTarget.addEventListener('click', (e) => {
-        if (e.target === this.dialogTarget) this.dialogTarget.close()
-      }, { once: false })
     }
   }
 

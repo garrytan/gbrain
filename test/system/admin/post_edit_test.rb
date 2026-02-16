@@ -87,4 +87,17 @@ class Admin::PostEditTest < ApplicationSystemTestCase
     assert_equal 1, all(".tab--active").count
     assert_selector ".tab--active", text: "AI Logs"
   end
+
+  test "editor buttons are accessible at mobile viewport" do
+    sign_in(@admin)
+    page.driver.browser.manage.window.resize_to(375, 812)
+    visit_post_edit
+
+    # Topbar buttons should be visible
+    assert_selector ".editor-topbar .topbar-btn", minimum: 2
+
+    # Save button should be visible and clickable
+    save_btn = find("button[data-action='click->editor-toolbar#save']")
+    assert save_btn.visible?
+  end
 end
