@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -e
+
+# Custom release command for Fly.io Managed Postgres.
+#
+# Problem: db:migrate and db:prepare both load structure.sql on a fresh database.
+# Managed Postgres pre-creates pgbouncer schema, postgis extension, and get_auth
+# function — structure.sql tries to recreate these and fails with permission errors.
+#
+# Fix: Create schema_migrations table first so Rails skips structure.sql loading
+# and runs migration files directly. Migrations use enable_extension (IF NOT EXISTS)
+# which works fine with Managed Postgres.
+
+bin/rails runner "
+  unless ActiveRecord::Base.connection.table_exists?(:schema_migrations)
+    puts '[release] Fresh database detected — creating schema_migrations to skip structure.sql'
+    ActiveRecord::SchemaMigration.create_table
+    ActiveRecord::InternalMetadata.create_table
+  end
+"
+
+bin/rails db:migrate
