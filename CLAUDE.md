@@ -484,6 +484,23 @@ EVAL_VERBOSE=1 bin/test-lane --eval test/evals/applicant_affinity_eval_test.rb -
 - Use `define_singleton_method` for fixture data mocks
 - Error tests: `Service.unstub(:method); Service.stubs(:method).raises(Error)`
 
+### PG Approval Score (Writing Quality Driver)
+
+The `pg_approval` eval criterion scores generated posts on a "Would Paul Graham approve?" scale (0.0-1.0), judged by **Opus** (not Sonnet). It evaluates clarity of THINKING, not temperature — strong activist rhetoric is fine when it illuminates; it's bad when it substitutes for argument. Dual purpose:
+1. **Quality gate** — threshold 0.5, catches corporate/AI slop
+2. **Improvement driver** — the Opus judge writes a 2-4 sentence critique from PG's perspective before scoring. Use this critique to identify specific writing patterns to fix in the prompt.
+
+**Score guide:** 0.25 = AI slop/pablum, 0.5 = good idea bad presentation, 0.75 = he'd favorite it, 0.85 = Altman/Collison tier, 1.0 = PG banger.
+
+**Improvement workflow:**
+1. Run eval → read PG critique in output (`[PG CRITIQUE]` line)
+2. Identify specific patterns the critique calls out
+3. Add anti-patterns to `AntiAiWritingConcern` with BAD/GOOD examples
+4. Re-run eval → compare score and read new critique
+5. Repeat until score plateaus
+
+The critique is the most valuable output — it tells you exactly what to fix next.
+
 ## Working Style with Garry
 
 ### Communication

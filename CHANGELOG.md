@@ -4,6 +4,17 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.23.2.0] - 2026-02-15
+
+### Added
+- **Plain Rhetoric writing rules** - Comprehensive prose quality guide in AntiAiWritingConcern: plain words over fancy, signpost headers, name mechanisms not villains, earn every adjective, cut redundant sentences, add frames don't aggregate facts
+- **PG Approval eval criterion** - Opus-as-Paul-Graham LLM judge scores generated posts on clarity of thinking (0.0-1.0). Separate from Sonnet structural judge. Produces plain-spoken critique that drives prompt improvements
+- **plain_rhetoric eval criterion** - Sonnet judge scores prose flow, rhythm, and absence of AI patterns like contrast pivots and theatrical announcements
+
+### Changed
+- **Outline-to-prose instruction** - Phase 2 now prioritizes density over coverage: merge weak sections, drop redundant headers, every paragraph must add something new
+- **sounds_like_garry handling** - Changed from "MUST USE PROMINENTLY" to "CAPTURE THE ENERGY" — restate ideas in plain words, don't paste as thesis statements
+
 ## [0.23.1.1] - 2026-02-15
 
 ### Added
