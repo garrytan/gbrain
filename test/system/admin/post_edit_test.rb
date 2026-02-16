@@ -60,8 +60,8 @@ class Admin::PostEditTest < ApplicationSystemTestCase
     fill_in "Title", with: new_title
     click_button "Update Post"
 
-    # Should redirect to post show page after successful update
-    # The flash may or may not be visible, but the title should be updated
+    # Should redirect back to edit page after successful update
+    # The title should be visible in the form and top bar
     assert_text new_title
   end
 

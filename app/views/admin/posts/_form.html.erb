@@ -115,7 +115,7 @@
             </div>
           </div>
         </div>
-        <%= form.text_area :body, value: post.body, rows: 12, class: "form-input", style: "font-family: monospace; min-height: 200px; overflow: hidden;", name: "post[structured_content][body]", data: { controller: "autoresize" } %>
+        <%= form.text_area :body, value: post.body, rows: 12, class: "form-input", id: "post-body-textarea", style: "font-family: monospace; min-height: 200px; overflow: hidden;", name: "post[structured_content][body]", data: { controller: "autoresize embed-expander" } %>
         <p class="form-hint">Full post content in markdown format</p>
         <style>
           .embed-syntax-tooltip {

@@ -116,8 +116,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     }
 
     @new_post.reload
-    # Redirect goes to the public post page (not admin)
-    assert_redirected_to post_path(@new_post)
+    assert_redirected_to edit_admin_post_path(@new_post)
     assert_equal "Updated Title", @new_post.title
     assert_equal "updated-title", @new_post.slug
   end
@@ -131,8 +130,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
       post: { title: @new_post.title, slug: "some-custom-slug" }
     }
 
-    # Redirect goes to public post page
-    assert_redirected_to post_path(@new_post)
+    assert_redirected_to edit_admin_post_path(@new_post)
     @new_post.reload
     # Slug should NOT have changed (slug param is not permitted)
     assert_equal original_slug, @new_post.slug
@@ -930,7 +928,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
       post: { title: @new_post.title, channel_ids: [ housing.id, public_safety.id ] }
     }
 
-    assert_redirected_to post_path(@new_post)
+    assert_redirected_to edit_admin_post_path(@new_post)
     @new_post.reload
     assert_includes @new_post.channel_ids, housing.id
     assert_includes @new_post.channel_ids, public_safety.id
@@ -944,7 +942,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
       post: { title: @new_post.title, channel_ids: [ "" ] }
     }
 
-    assert_redirected_to post_path(@new_post)
+    assert_redirected_to edit_admin_post_path(@new_post)
     @new_post.reload
     assert_empty @new_post.channels
   end
@@ -957,7 +955,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
       post: { title: @new_post.title }
     }
 
-    assert_redirected_to post_path(@new_post)
+    assert_redirected_to edit_admin_post_path(@new_post)
     @new_post.reload
     # Channels should remain since channel_ids wasn't submitted
     assert_includes @new_post.channel_ids, housing.id
@@ -1477,6 +1475,165 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_enqueued_with(job: PostReingestJob) do
       post generate_from_urls_admin_posts_path, params: { prompt: prompt }
     end
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Preview endpoint tests
+  # ─────────────────────────────────────────────────────────
+
+  test "preview renders post body without nav" do
+    @new_post.update!(structured_content: { "body" => "Hello **world**" })
+
+    get preview_admin_post_path(@new_post)
+
+    assert_response :success
+    # Should use preview layout (no admin sidebar/nav)
+    assert_no_match "admin-sidebar", response.body
+  end
+
+  test "preview requires admin authentication" do
+    sign_out_and_sign_in_as(users(:verified_user))
+
+    get preview_admin_post_path(@new_post)
+
+    assert_response :redirect
+  end
+
+  test "preview works for draft posts" do
+    assert_equal "draft", @new_post.status
+
+    get preview_admin_post_path(@new_post)
+
+    assert_response :success
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Rendered media endpoint tests
+  # ─────────────────────────────────────────────────────────
+
+  test "rendered_media returns HTML for valid media" do
+    post_with_bundle = create_post_with_bundle("Rendered Media Test")
+    bundle = post_with_bundle.content_bundle
+    source = bundle.root_content_source
+
+    # Ensure source is linked via content_bundle_items (required by rendered_media validation)
+    bundle.content_bundle_items.create!(content_source: source, role: :root, position: 0)
+
+    media = source.content_media.create!(
+      media_type: :photo,
+      processing_status: :complete,
+      metadata: { "source" => "manual_upload" }
+    )
+    media.file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.jpg")),
+      filename: "test.jpg",
+      content_type: "image/jpeg"
+    )
+
+    get rendered_media_admin_post_path(post_with_bundle, media_id: media.id)
+
+    assert_response :success
+    assert_match "media-actions", response.body
+  end
+
+  test "rendered_media returns 404 for media not in post bundle" do
+    post_with_bundle = create_post_with_bundle("Rendered Media 404 Test")
+
+    # Create media on a different source not in the bundle
+    other_source = ContentSource.create!(
+      source_type: :uploaded_image,
+      source_url: "upload://#{SecureRandom.uuid}",
+      crawl_status: :crawl_complete
+    )
+    other_media = other_source.content_media.create!(
+      media_type: :photo,
+      processing_status: :complete
+    )
+
+    get rendered_media_admin_post_path(post_with_bundle, media_id: other_media.id)
+
+    assert_response :not_found
+  end
+
+  test "rendered_media returns 404 for post without bundle" do
+    get rendered_media_admin_post_path(@new_post, media_id: 99999)
+
+    assert_response :not_found
+  end
+
+  test "rendered_media requires admin authentication" do
+    sign_out_and_sign_in_as(users(:verified_user))
+    post_with_bundle = create_post_with_bundle("Rendered Media Auth Test")
+
+    get rendered_media_admin_post_path(post_with_bundle, media_id: 1)
+
+    assert_response :redirect
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # AJAX save tests
+  # ─────────────────────────────────────────────────────────
+
+  test "update via AJAX returns head ok" do
+    patch admin_post_path(@new_post), params: {
+      post: { title: "AJAX Updated Title" }
+    }, headers: { "X-Requested-With" => "XMLHttpRequest" }
+
+    assert_response :ok
+    @new_post.reload
+    assert_equal "AJAX Updated Title", @new_post.title
+  end
+
+  test "update via AJAX returns errors on failure" do
+    Post.any_instance.stubs(:update).returns(false)
+    Post.any_instance.stubs(:errors).returns(
+      ActiveModel::Errors.new(Post.new).tap { |e| e.add(:base, "test error") }
+    )
+
+    patch admin_post_path(@new_post), params: {
+      post: { title: "" }
+    }, headers: { "X-Requested-With" => "XMLHttpRequest" }
+
+    assert_response :unprocessable_entity
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # PDF Upload tests
+  # ─────────────────────────────────────────────────────────
+
+  test "upload_media accepts application/pdf" do
+    assert_difference "ContentMedia.count", 1 do
+      post upload_media_admin_post_path(@new_post),
+        params: { file: fixture_file_upload("test_image.jpg", "application/pdf") },
+        headers: { "Accept" => "application/json" }
+    end
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert json["id"].present?
+
+    media = ContentMedia.find(json["id"])
+    assert_equal "pdf_page", media.media_type
+  end
+
+  test "upload_media creates pdf_document ContentSource for PDF" do
+    post upload_media_admin_post_path(@new_post),
+      params: { file: fixture_file_upload("test_image.jpg", "application/pdf") },
+      headers: { "Accept" => "application/json" }
+
+    assert_response :success
+    media = ContentMedia.find(JSON.parse(response.body)["id"])
+    assert_equal "pdf_document", media.content_source.source_type
+  end
+
+  test "upload_media enqueues ProcessUploadedPdfJob for PDF" do
+    assert_enqueued_with(job: ProcessUploadedPdfJob) do
+      post upload_media_admin_post_path(@new_post),
+        params: { file: fixture_file_upload("test_image.jpg", "application/pdf") },
+        headers: { "Accept" => "application/json" }
+    end
+
+    assert_response :success
   end
 
   # ─────────────────────────────────────────────────────────

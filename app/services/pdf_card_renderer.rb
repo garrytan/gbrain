@@ -52,6 +52,18 @@ class PdfCardRenderer
       meta_parts << source_domain if source_domain.present?
       meta_line = meta_parts.join(" · ")
 
+      # Show inline iframe viewer for CDN-hosted PDFs
+      is_hosted = url.present? && (url.include?("cloudfront.net") || url.include?("amazonaws.com"))
+      iframe_html = if is_hosted
+        <<~IFRAME
+          <div class="mt-3">
+            <iframe src="#{escaped_url}" sandbox="allow-same-origin allow-scripts" style="width: 100%; height: 600px; border: 1px solid #e5e7eb; border-radius: 6px;"></iframe>
+          </div>
+        IFRAME
+      else
+        ""
+      end
+
       <<~HTML
         <figure class="my-6">
           <a href="#{escaped_url}" target="_blank" rel="noopener" class="block border border-gray-200 rounded-lg p-4 hover:bg-gray-50 transition-colors no-underline">
@@ -67,6 +79,7 @@ class PdfCardRenderer
               </div>
             </div>
           </a>
+          #{iframe_html}
         </figure>
       HTML
     end

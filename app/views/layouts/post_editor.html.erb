@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <title>Edit: <%= @post&.title&.truncate(60) || "New Post" %> - Admin</title>
+    <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+    <%= csrf_meta_tags %>
+    <%= csp_meta_tag %>
+
+    <link rel="icon" href="/icon.png" type="image/png">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,600;1,9..144,400&family=Source+Sans+3:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
+    <%= stylesheet_link_tag :app, "data-turbo-track": "reload" %>
+    <%= javascript_importmap_tags %>
+    <%= javascript_include_tag "AdminPostActions", "data-turbo-track": "reload", defer: true if File.exist?(Rails.root.join("app/assets/builds/AdminPostActions.js")) %>
+    <%= javascript_include_tag "AdminBar", "data-turbo-track": "reload", defer: true if File.exist?(Rails.root.join("app/assets/builds/AdminBar.js")) %>
+    <%= javascript_include_tag "VideoThumbnailSelector", "data-turbo-track": "reload", defer: true if File.exist?(Rails.root.join("app/assets/builds/VideoThumbnailSelector.js")) %>
+    <%= javascript_include_tag "Highlighter", "data-turbo-track": "reload", defer: true if File.exist?(Rails.root.join("app/assets/builds/Highlighter.js")) %>
+    <%= javascript_include_tag "HighlighterModal", "data-turbo-track": "reload", defer: true if File.exist?(Rails.root.join("app/assets/builds/HighlighterModal.js")) %>
+
+    <style>
+      /* ═══ Design Tokens (shared with admin layout) ═══ */
+      :root {
+        --bridge: #B04A32; --bridge-dark: #8A3A28;
+        --fog: #E2DFDA; --fog-dark: #C9C5C0;
+        --water: #9E9A94; --earth-dark: #2F2C27;
+        --earth-mid: #4A4840; --hills: #7A7570;
+      }
+
+      /* ═══ Admin Panel — Base (shared) ═══ */
+      .admin-panel { background: var(--fog); font-family: 'Source Sans 3', -apple-system, sans-serif; font-size: 13px; line-height: 1.5; color: var(--earth-mid); }
+      .admin-panel h1, .admin-panel h2, .admin-panel h3 { font-family: 'Fraunces', Georgia, serif; color: var(--earth-dark); }
+
+      /* ═══ Cards ═══ */
+      .admin-panel .card { background: white; border: 1px solid var(--fog-dark); border-radius: 6px; overflow: hidden; }
+
+      /* ═══ Text ═══ */
+      .admin-panel .text-primary { color: var(--earth-dark); }
+      .admin-panel .text-muted { color: var(--hills); }
+      .admin-panel .text-success { color: #2E7D32; }
+      .admin-panel .text-danger { color: #C62828; }
+
+      /* ═══ Buttons ═══ */
+      .admin-panel .btn { display: inline-flex; align-items: center; justify-content: center; padding: 6px 12px; font-size: 12px; font-weight: 500; border-radius: 4px; border: 1px solid transparent; cursor: pointer; transition: all 0.15s; line-height: 1.4; }
+      .admin-panel .btn-primary { background: var(--bridge); color: white; border-color: var(--bridge); }
+      .admin-panel .btn-primary:hover { background: var(--bridge-dark); border-color: var(--bridge-dark); }
+      .admin-panel .btn-secondary { background: var(--fog); color: var(--earth-mid); border-color: var(--fog-dark); }
+      .admin-panel .btn-secondary:hover { background: var(--fog-dark); }
+      .admin-panel .btn-success { background: #2E7D32; color: white; border-color: #2E7D32; }
+      .admin-panel .btn-success:hover { background: #1B5E20; border-color: #1B5E20; }
+      .admin-panel .btn-danger { background: #C62828; color: white; border-color: #C62828; }
+      .admin-panel .btn-danger:hover { background: #B71C1C; border-color: #B71C1C; }
+
+      /* ═══ Badges ═══ */
+      .admin-panel .badge { display: inline-block; padding: 3px 8px; font-size: 11px; font-weight: 500; border-radius: 3px; }
+      .admin-panel .badge-success { background: #E8F5E9; color: #2E7D32; }
+      .admin-panel .badge-warning { background: #FFF3E0; color: #E65100; }
+      .admin-panel .badge-danger { background: #FFEBEE; color: #C62828; }
+      .admin-panel .badge-info { background: #E3F2FD; color: #1565C0; }
+      .admin-panel .badge-neutral { background: var(--fog); color: var(--earth-mid); }
+
+      /* ═══ Links ═══ */
+      .admin-panel a.link { color: var(--bridge); }
+      .admin-panel a.link:hover { color: var(--bridge-dark); }
+
+      /* ═══ Misc ═══ */
+      .admin-panel select { padding: 6px 10px; font-size: 12px; border: 1px solid var(--fog-dark); border-radius: 4px; background: white; }
+
+      /* ═══ Editor Top Bar ═══ */
+      .editor-topbar {
+        position: sticky; top: 0; z-index: 40;
+        background: var(--earth-dark);
+        color: white;
+        font-family: 'Source Sans 3', -apple-system, sans-serif;
+        padding: 0 16px;
+        height: 48px;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+      }
+      .editor-topbar a { color: var(--fog-dark); text-decoration: none; font-size: 13px; transition: color 0.15s; }
+      .editor-topbar a:hover { color: white; }
+      .editor-topbar .post-title { font-family: 'Fraunces', Georgia, serif; font-size: 14px; color: white; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .editor-topbar .topbar-btn {
+        display: inline-flex; align-items: center; gap: 5px;
+        padding: 5px 10px; font-size: 12px; font-weight: 500;
+        border-radius: 4px; border: 1px solid transparent;
+        cursor: pointer; transition: all 0.15s;
+        font-family: 'Source Sans 3', -apple-system, sans-serif;
+      }
+      .editor-topbar .topbar-btn-primary { background: var(--bridge); color: white; border-color: var(--bridge); }
+      .editor-topbar .topbar-btn-primary:hover { background: var(--bridge-dark); }
+      .editor-topbar .topbar-btn-primary:disabled { opacity: 0.6; cursor: not-allowed; }
+      .editor-topbar .topbar-btn-secondary { background: transparent; color: var(--fog-dark); border-color: var(--earth-mid); }
+      .editor-topbar .topbar-btn-secondary:hover { color: white; border-color: var(--fog-dark); }
+      .editor-topbar .topbar-btn-secondary.active { background: var(--earth-mid); color: white; }
+      .editor-topbar .dirty-dot { display: none; width: 6px; height: 6px; border-radius: 50%; background: #F59E0B; }
+      .editor-topbar .dirty-dot.visible { display: inline-block; }
+
+      /* ═══ Editor Layout (split pane) ═══ */
+      .editor-layout-wrap {
+        display: grid;
+        grid-template-columns: 1fr;
+        min-height: calc(100vh - 48px);
+      }
+      .editor-layout-wrap.preview-active {
+        grid-template-columns: 1fr 1fr;
+      }
+      .editor-pane {
+        overflow-y: auto;
+        padding: 16px;
+      }
+      .preview-pane {
+        display: none;
+        border-left: 1px solid var(--fog-dark);
+        overflow: hidden;
+      }
+      .editor-layout-wrap.preview-active .preview-pane {
+        display: block;
+      }
+      .preview-pane iframe {
+        width: 100%;
+        height: calc(100vh - 48px);
+        border: none;
+      }
+
+      /* ═══ Mobile preview overlay ═══ */
+      .preview-overlay {
+        display: none;
+        position: fixed;
+        inset: 0;
+        z-index: 50;
+        background: white;
+      }
+      .preview-overlay.active {
+        display: flex;
+        flex-direction: column;
+      }
+      .preview-overlay-bar {
+        background: var(--earth-dark);
+        color: white;
+        padding: 0 16px;
+        height: 48px;
+        display: flex;
+        align-items: center;
+        font-family: 'Source Sans 3', -apple-system, sans-serif;
+        font-size: 13px;
+        flex-shrink: 0;
+      }
+      .preview-overlay-bar a { color: var(--fog-dark); text-decoration: none; }
+      .preview-overlay-bar a:hover { color: white; }
+      .preview-overlay iframe { flex: 1; border: none; width: 100%; }
+
+      /* ═══ Flash toast ═══ */
+      .editor-toast {
+        position: fixed; bottom: 20px; right: 20px; z-index: 9999;
+        padding: 10px 18px; border-radius: 6px;
+        font-family: 'Source Sans 3', -apple-system, sans-serif;
+        font-size: 13px; color: white;
+        transition: opacity 0.3s;
+        pointer-events: none;
+      }
+      .editor-toast.success { background: #166534; }
+      .editor-toast.error { background: #991b1b; }
+
+      /* ═══ Responsive ═══ */
+      @media (max-width: 767px) {
+        .editor-layout-wrap.preview-active {
+          grid-template-columns: 1fr;
+        }
+        .editor-layout-wrap.preview-active .preview-pane {
+          display: none;
+        }
+      }
+    </style>
+  </head>
+
+  <body class="min-h-screen" style="background: var(--fog);">
+    <div data-controller="editor-toolbar"
+         data-editor-toolbar-preview-url-value="<%= @post ? preview_admin_post_path(@post) : '' %>"
+         data-editor-toolbar-post-id-value="<%= @post&.id %>">
+
+      <%# ═══ Top Bar ═══ %>
+      <div class="editor-topbar">
+        <%= link_to admin_posts_path do %>
+          <svg style="width: 16px; height: 16px; vertical-align: middle; margin-right: 2px;" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/></svg>
+          Posts
+        <% end %>
+
+        <div class="post-title"><%= @post&.title&.truncate(80) || "New Post" %></div>
+
+        <span class="dirty-dot" data-editor-toolbar-target="dirtyDot" title="Unsaved changes"></span>
+
+        <button type="button" class="topbar-btn topbar-btn-primary"
+                data-editor-toolbar-target="saveBtn"
+                data-action="click->editor-toolbar#save">
+          <svg style="width: 14px; height: 14px;" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
+          Save
+        </button>
+
+        <button type="button" class="topbar-btn topbar-btn-secondary"
+                data-editor-toolbar-target="previewToggle"
+                data-action="click->editor-toolbar#togglePreview">
+          <svg style="width: 14px; height: 14px;" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
+          Preview
+        </button>
+
+        <%= link_to post_path(@post), target: "_blank", class: "topbar-btn topbar-btn-secondary", title: "View published post" do %>
+          <svg style="width: 14px; height: 14px;" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/></svg>
+        <% end %>
+      </div>
+
+      <%# ═══ Flash Messages (inline toast style) ═══ %>
+      <% if flash[:alert] || flash[:notice] %>
+        <div class="editor-toast <%= flash[:alert] ? 'error' : 'success' %>" id="editorFlash">
+          <%= flash[:alert] || flash[:notice] %>
+        </div>
+        <script>setTimeout(function(){ var el = document.getElementById('editorFlash'); if(el) { el.style.opacity='0'; setTimeout(function(){ el.remove(); }, 300); } }, 3000);</script>
+      <% end %>
+
+      <%# ═══ Split Pane Layout ═══ %>
+      <div class="editor-layout-wrap" data-editor-toolbar-target="layoutWrap">
+        <div class="editor-pane" data-editor-toolbar-target="editorPane">
+          <div class="admin-panel">
+            <%= yield %>
+          </div>
+        </div>
+        <div class="preview-pane" data-editor-toolbar-target="previewPane">
+          <iframe data-editor-toolbar-target="previewFrame" sandbox="allow-same-origin allow-scripts allow-popups"></iframe>
+        </div>
+      </div>
+
+      <%# ═══ Mobile Preview Overlay ═══ %>
+      <div class="preview-overlay" data-editor-toolbar-target="mobileOverlay">
+        <div class="preview-overlay-bar">
+          <a href="#" data-action="click->editor-toolbar#closeMobilePreview">
+            <svg style="width: 16px; height: 16px; vertical-align: middle; margin-right: 4px;" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/></svg>
+            Back to Editor
+          </a>
+        </div>
+        <iframe data-editor-toolbar-target="mobilePreviewFrame" sandbox="allow-same-origin allow-scripts allow-popups"></iframe>
+      </div>
+    </div>
+  </body>
+</html>
