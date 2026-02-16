@@ -92,4 +92,11 @@ expectations:
       - closing
       - featured_media_id
 
+  # == quality_check ==
+  - type: quality_check
+    criteria:
+      voice_fidelity: 0.7
+      plain_rhetoric: 0.6
+      pg_approval: 0.5
+
   - type: outline_has_featured_media

@@ -72,6 +72,11 @@ class ResendWebhooksController < ApplicationController
         user_id: user&.id
       )
 
+      # Mark UserEmail as sent when we get the delivery confirmation
+      if short_type == "sent" && user && mailer_class&.start_with?("UserMailer_")
+        mark_user_email_sent(user, mailer_class)
+      end
+
       Rails.logger.info("[ResendWebhook] #{short_type} for #{email}#{user ? " (user ##{user.id})" : ""}")
     end
   rescue ActiveRecord::RecordNotUnique
@@ -98,6 +103,11 @@ class ResendWebhooksController < ApplicationController
     message_id = data[:message_id]
     in_reply_to = data[:in_reply_to]
 
+    Rails.logger.info("[ResendWebhook] Inbound email from #{from_email} to #{to_addresses.join(", ")} subject=#{subject.inspect}")
+
+    # Handle missing body (Resend replay/some webhooks omit text/html)
+    body = "(no body)" if body.blank?
+
     # Extract user_email_id from reply-to address: email-{id}@ or digest-{id}@ (backward compat)
     user_email_id = nil
     to_addresses.each do |addr|
@@ -111,21 +121,15 @@ class ResendWebhooksController < ApplicationController
       UserEmail.find_by(id: user_email_id)
     end
 
-    # Fallback: match by from email → user → most recent sent email
+    # Fallback: match by from email → user → most recent sent/sending email
     if user_email.nil?
       user = User.find_by(email_address: from_email&.strip&.downcase)
-      user_email = user&.user_emails&.where(status: "sent")&.order(sent_at: :desc)&.first
+      user_email = user&.user_emails&.where(status: %w[sent sending])&.order(created_at: :desc)&.first
     end
 
     unless user_email
-      Rails.logger.info("[ResendWebhook] Inbound email from #{from_email} — no matching user email found")
+      Rails.logger.info("[ResendWebhook] Inbound email from #{from_email} — no matching user email found (user_email_id=#{user_email_id.inspect})")
       return
-    end
-
-    # If body is still empty after API fetch, use a placeholder so we don't lose the reply
-    if body.blank?
-      Rails.logger.warn("[ResendWebhook] Empty body for inbound email #{email_id} from #{from_email} — using placeholder")
-      body = "(no body content)"
     end
 
     # Strip quoted reply text (lines starting with >) for extracted_body
@@ -145,12 +149,32 @@ class ResendWebhooksController < ApplicationController
     )
 
     ProcessUserReplyJob.perform_later(reply.id)
-    Rails.logger.info("[ResendWebhook] Inbound reply created: UserReply ##{reply.id} for UserEmail ##{user_email.id}")
+    Rails.logger.info("[ResendWebhook] Inbound reply created: UserReply ##{reply.id} for UserEmail ##{user_email.id} from #{from_email}")
   rescue ActiveRecord::RecordNotUnique
     Rails.logger.info("[ResendWebhook] Duplicate inbound email skipped: #{message_id}")
   rescue => e
     Rails.logger.error("[ResendWebhook] Inbound email error: #{e.class}: #{e.message}")
+    Rails.logger.error(e.backtrace.first(3).join("\n")) if e.backtrace
     Sentry.capture_exception(e, extra: { from: data[:from], email_id: data[:email_id] }) if defined?(Sentry)
+  end
+
+  def mark_user_email_sent(user, mailer_class)
+    email_type = case mailer_class
+    when "UserMailer_welcome" then "welcome"
+    when "UserMailer_response" then "response"
+    end
+    return unless email_type
+
+    sending_email = user.user_emails
+      .where(email_type: email_type, status: "sending")
+      .order(created_at: :desc)
+      .first
+    return unless sending_email
+
+    sending_email.mark_sent!
+    Rails.logger.info("[ResendWebhook] Marked UserEmail ##{sending_email.id} (#{email_type}) as sent for user ##{user.id}")
+  rescue => e
+    Rails.logger.warn("[ResendWebhook] Failed to mark UserEmail sent: #{e.message}")
   end
 
   def extract_recipients(data)

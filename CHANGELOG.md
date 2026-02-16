@@ -11,10 +11,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 - **WelcomeEmailGenerator personalized articles** — Welcome emails now rank articles by user interests via ContentRelevanceService (same as digest emails). Personalized posts first, trending fills remaining slots, graceful fallback on error
-
-## [0.23.2.0] - 2026-02-15
-
-### Added
 - **ContentRelevanceService** — Multi-interest RAG search with Reciprocal Rank Fusion (RRF) scoring, channel graph expansion, and bundle sibling expansion. Entry points: `.search(interests:)` and `.for_user(user)` for personalized retrieval
 - **Scoped vector search** — `ContentChunk.search` accepts `source_scope:` (ActiveRecord relation) to constrain search to specific source types, channels, or arbitrary filters. Also accepts `embedding:` to skip redundant API calls
 - **Channel.find_for_issue embedding: param** — Avoids re-embedding when caller already has a pre-computed vector
@@ -22,6 +18,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **PostResearchService prompting overhaul** — Knowledge base inventory, multi-angle search protocol, enriched result format with publication/date metadata, scoped `search_garry_takes` directly to @garrytan tweets
 - **DigestContextBuilder relevance scoring** — Personalized article ranking via ContentRelevanceService, enriches post catalog with per-user `relevance_score`
 - **Multi-interest rag:search** — Rake task supports comma-separated interests and `scope=` env var
+
+## [0.23.2.0] - 2026-02-15
+
+### Added
+- **Plain Rhetoric writing rules** - Comprehensive prose quality guide in AntiAiWritingConcern: plain words over fancy, signpost headers, name mechanisms not villains, earn every adjective, cut redundant sentences, add frames don't aggregate facts
+- **PG Approval eval criterion** - Opus-as-Paul-Graham LLM judge scores generated posts on clarity of thinking (0.0-1.0). Separate from Sonnet structural judge. Produces plain-spoken critique that drives prompt improvements
+- **plain_rhetoric eval criterion** - Sonnet judge scores prose flow, rhythm, and absence of AI patterns like contrast pivots and theatrical announcements
+
+### Changed
+- **Outline-to-prose instruction** - Phase 2 now prioritizes density over coverage: merge weak sections, drop redundant headers, every paragraph must add something new
+- **sounds_like_garry handling** - Changed from "MUST USE PROMINENTLY" to "CAPTURE THE ENERGY" — restate ideas in plain words, don't paste as thesis statements
+
+### Fixed
+- **Inbound email webhooks silently failing** - `email.received` webhooks from Resend with missing body text (e.g. replayed webhooks) caused `raw_body` validation failure, silently swallowed by rescue. Now defaults to `"(no body)"` so UserReply is always created
+- **Welcome emails stuck in "sending" forever** - `mark_sent!` was never called after `deliver_later`. Now triggered by `email.sent` webhook when mailer tag is `UserMailer_welcome` or `UserMailer_response`
+- **Inbound email fallback too restrictive** - Fallback user lookup only searched for `status: "sent"` emails, missing welcome emails stuck in "sending". Now searches both `sent` and `sending`
 
 ## [0.23.1.1] - 2026-02-15
 

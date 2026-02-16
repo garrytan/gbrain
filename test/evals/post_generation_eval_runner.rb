@@ -154,6 +154,7 @@ class PostGenerationEvalRunner
     # Close persistent log with result summary
     EvalLogger.step("Title: #{post&.title}")
     EvalLogger.step("Judge scores: #{@judge_scores}") if @judge_scores
+    EvalLogger.step("PG Critique: #{@pg_critique}") if @pg_critique
     EvalLogger.close_persistent_log(passed: result.passed, failures: result.failures)
 
     result
@@ -961,6 +962,11 @@ class PostGenerationEvalRunner
 
     result = judge.evaluate(post, prompt, criteria)
     @judge_scores = result[:scores]
+    @pg_critique = result[:pg_critique]
+
+    if @pg_critique.present?
+      puts "\n    [PG CRITIQUE] #{@pg_critique}\n"
+    end
 
     return nil if result[:passed]
 

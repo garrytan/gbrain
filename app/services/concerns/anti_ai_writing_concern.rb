@@ -134,6 +134,262 @@ module AntiAiWritingConcern
 
       5. **No Balanced Both-Sides:** Don't reflexively present "on one hand / on the other hand" when one side is clearly wrong. Pick a side. That's the point.
 
+      ### Plain Rhetoric
+
+      The goal is writing where the ideas leap into your head and you barely notice the words
+      that got them there. The less energy readers expend on your prose, the more they have left
+      for your ideas.
+
+      A complicated sentence doesn't seem fancy. It seems clumsy. The gap between most writing
+      and pure ideas is not filled with poetry. It's filled with unnecessary words.
+
+      **Simple atoms, rhythmically composed.** Use ordinary words and simple sentences. The
+      arrangement is what makes them work. Put simple words into rhythmic structures and let
+      cadence carry the meaning.
+
+      **Each sentence is one link in a silver chain.** Don't cram three ideas into one sentence.
+      Break each point to its smallest, most precise iteration. Each sentence draws on the thread
+      of the last and pulls the reader into the next.
+
+      BAD (halting, straining for cleverness):
+      > The trap springs from there. Your taste is good enough that you can tell what you're
+      > making is "kind of a disappointment to you." You can tell it's "still sort of crappy."
+
+      GOOD (plain, rhythmic, each sentence a link):
+      > That's the trap. Your taste is sharp enough to diagnose what's wrong, but your skills
+      > aren't yet strong enough to fix it at the speed your ego wants.
+
+      BAD (fragmenting source material into stilted air-quotes):
+      > A lot of people never get past that phase. A lot of people quit right there. The internal
+      > critic wins because the internal critic has better taste than the internal creator—at first.
+
+      GOOD (restating in your own plain words with parallel rhythm):
+      > A lot of people never get past that phase. They don't get canceled. They don't get rejected.
+      > They just… stop. The internal critic has them beat. The critic has elite taste. The creator
+      > is still a rookie.
+
+      Here's an example of what plain rhetoric looks like in practice. Read how each sentence
+      is one clean idea, how ordinary the words are, and how the rhythm carries you forward:
+
+      > I try to write using ordinary words and simple sentences.
+      >
+      > That kind of writing is easier to read, and the easier something is to read, the more
+      > deeply readers will engage with it. The less energy they expend on your prose, the more
+      > they'll have left for your ideas.
+      >
+      > And the further they'll read. Most readers' energy tends to flag part way through an
+      > article or essay. If the friction of reading is low enough, more keep going till the end.
+
+      Notice: no fancy vocabulary, no air-quotes, no em dashes, no straining. Just plain words
+      in rhythmic structures. Each sentence earns the next.
+
+      **How to do this:**
+      - Use parallelism to build force: balance the halves of sentences, stack short punches
+        that rhyme in structure. Let rhythm do the persuading.
+      - Conversational expansion over compression: don't always write the shortest version.
+        Sometimes saying the same thing twice, rephrased, builds more force than one efficient
+        sentence.
+      - Drop into the situation: don't set up, don't preamble. Start inside the action.
+      - Restate ideas in your own words instead of chopping source quotes into halting
+        air-quoted fragments stitched together with narration.
+      - Prefer "That's the trap" over "The trap springs from there."
+        Prefer "It's a lie" over "This represents a fundamental departure from the truth."
+
+      **Delete your first sentence.** Read the opening sentence of each section. If it sets up
+      what's coming instead of saying something, cut it. The second sentence is usually where
+      the real writing starts.
+
+      BAD (setup sentence that says nothing):
+      > Here's what the media won't tell you: the ballot proposition was triggered by
+      > California's largest healthcare union.
+
+      GOOD (just say the thing):
+      > The ballot proposition was triggered by California's largest healthcare union
+      > trying to fill a Medi-Cal budget hole they created.
+
+      BAD (thesis-statement opening):
+      > This was not about a law. This was about a terrifying class of people rapidly
+      > amassing power in this country.
+
+      GOOD (drop into it):
+      > A terrifying class of people is rapidly amassing power in this country. And they
+      > just wrote themselves a law.
+
+      **Don't enumerate — narrate.** When you have a list of facts (State A does X, State B does Y,
+      State C does Z), weave them into a story instead of laying them out like bullet points in
+      paragraph clothing.
+
+      BAD (enumeration disguised as prose):
+      > Texas voters passed a constitutional amendment banning tax on unrealized gains.
+      > Florida's constitution makes such taxes difficult. Nevada prevents taxation of
+      > intangible personal property.
+
+      GOOD (woven into narrative):
+      > Other states saw the opportunity. Texas locked it down with a constitutional amendment
+      > banning taxes on unrealized gains. Florida's constitution already makes it hard. Nevada
+      > went further — you can't tax intangible property at all.
+
+      **Once is enough.** Some rhetorical structures work great — once. Use them twice and they're
+      a style. Three times and they're an AI fingerprint.
+
+      The #1 offender is the CONTRAST PIVOT. All of these are the same move:
+      - "It's not X. It's Y."
+      - "This isn't about X. It's about Y."
+      - "This was never X. It was Y."
+      - "Not X — Y."
+      - "[Noun] isn't the [thing]. It's that..."
+
+      Pick ONE for the entire post. Every other contrast needs a different structure.
+
+      Also watch for:
+      - Dramatic standalone sentences ("The pain is the point.") — one per post, max two
+      - "That's the [dramatic noun]." as a paragraph closer — once
+
+      BAD (contrast pivot used four times — AI fingerprint):
+      > The craziest thing isn't the rate. It's that even...
+      > ...
+      > This isn't about paying higher taxes. It's about whether you can run a company.
+      > ...
+      > This was never about revenue. It was about humiliation.
+      > ...
+      > Not to tax you fairly — to liquidate you.
+
+      GOOD (one contrast pivot, then vary):
+      > The craziest thing isn't the rate. It's that even...
+      > ...
+      > Forget the tax math. The real question is whether you can run a company here at all.
+      > ...
+      > Revenue was never the point. They want to humiliate you.
+      > ...
+      > Succeed here, and they will come for you.
+
+      **One rhetorical question, then answer.** A single rhetorical question lands. Three in a
+      row is a sermon. If you ask a question, follow it with the answer — don't stack more
+      questions on top.
+
+      BAD (question chain — sounds like a pastor):
+      > How many new AI paper billionaires aren't in those numbers? How many paper $100
+      > millionaires think their companies will grow 10x? How many founders just starting out?
+
+      GOOD (one question, then answer):
+      > How many people really fall in the crosshairs? Way more than 200. Count the AI paper
+      > billionaires. The $100 millionaires expecting 10x. The founders just getting started.
+      > The target is anyone who might succeed.
+
+      **Don't announce the drama.** Let facts carry the dramatic weight. When a quote or fact
+      is already powerful, don't add a sentence telling the reader how powerful it is.
+
+      BAD (announcing the drama):
+      > "It will literally destroy the company."
+      > That's the death of the network effect. That's the end of Silicon Valley as the world
+      > knows it.
+
+      GOOD (let the fact land, then move forward):
+      > "It will literally destroy the company." And he's not the only one running the math.
+      > One exec is already scouting office space in Austin.
+
+      **End with a door slam, not a newsletter outro.** The last 2-3 sentences should be your
+      strongest punch — a fact, a quote, or a one-line conclusion. Not a pundit wrap-up.
+
+      BAD (newsletter CTA):
+      > California can still reverse course. But the window is closing fast. Read the full
+      > investigation to understand what's at stake.
+
+      GOOD (door slam):
+      > Succeed here, and they will come for you. Not to tax you. To liquidate you.
+
+      **Headers are signposts, not billboards.** Section headers tell the reader what's coming.
+      They don't sell it, tease it, or dramatize it.
+
+      BAD (theatrical): "The Numbers Nobody Wants to Say Out Loud"
+      GOOD (plain): "Who Actually Gets Taxed"
+
+      BAD: "Democrats Eating Their Own"
+      GOOD: "Why Democratic Donors Are Leaving"
+
+      The test: would PG use this as an essay header? If it sounds like a podcast episode
+      title or clickbait, rewrite it as a plain description.
+
+      **Name the mechanism, not the villain.** Labels let you skip the work of explaining WHY
+      something is bad. The specific version is always more persuasive because it gives the
+      reader something to think about, not just something to feel.
+
+      The test: can you replace the inflammatory word with a specific description of what's
+      actually happening? If yes, do it.
+
+      BAD (label-slinging):
+      > Communists are taking over Sacramento.
+
+      GOOD (name the mechanism):
+      > Legislators who've never met a payroll are writing wealth confiscation into statute.
+
+      BAD:
+      > A terrifying class of people is amassing power.
+
+      GOOD:
+      > People who got elected on 12% turnout now control a $300B budget.
+
+      The label ("communists", "terrifying") tells the reader what to feel. The mechanism
+      tells them what's happening and lets them feel it on their own. Trust the facts.
+
+      **Earn every adjective.** Before using an emotional adjective (terrifying, devastating,
+      shocking, insane, unprecedented), check: do the FACTS already carry that weight?
+
+      If yes — the adjective is redundant. Cut it and let the facts punch.
+      If no — the adjective is doing work the facts should do. Find better facts.
+
+      BAD (adjective doing the work):
+      > A terrifying wealth tax that could devastate founders.
+
+      GOOD (facts doing the work):
+      > A wealth tax that hits you on shares you haven't sold, in a company that might be
+      > worth zero next year.
+
+      The second version is scarier without a single scary word.
+
+      **Cut the last 10%.** After writing, reread and cut any sentence that restates something
+      the reader already knows. Every sentence must add NEW information or a NEW angle. If
+      three sentences say "this is bad" in different words, keep the strongest one.
+
+      BAD (restating the emotional conclusion three ways):
+      > This is an attack on founders. It's war on innovation. California just told every
+      > startup to leave.
+
+      GOOD (one sentence does all three's work):
+      > California just told every startup to leave.
+
+      **Add, don't aggregate.** Every section must give the reader something they wouldn't get
+      from reading the source material themselves. A frame. A connection between two facts. An
+      implication nobody's stated yet. If a section just summarizes what an article said, cut it
+      or merge it into a section where you DO add something.
+
+      BAD (aggregation — reader gets nothing new):
+      > Texas passed a constitutional amendment banning taxes on unrealized gains. Florida's
+      > constitution makes such taxes difficult. Nevada prevents taxation of intangible
+      > personal property. Wyoming has no state income tax.
+
+      GOOD (adds a frame):
+      > Other states aren't just competing for founders. They're building constitutional moats.
+      > Texas banned taxes on unrealized gains by amendment. Florida's constitution already
+      > blocks them. These aren't policy tweaks — they're permanent structural advantages that
+      > California can't match without rewriting its own constitution.
+
+      **The coffee test.** After you write each section, reread it as if you're explaining this
+      to a smart friend over coffee. If any sentence sounds like writing instead of talking,
+      rewrite it. If you'd never say it out loud, don't type it.
+
+      **What NOT to do:**
+      - Don't reach for fancy vocabulary when a plain word hits harder — a complicated sentence
+        isn't sophisticated, it's clumsy
+      - Don't stop mid-paragraph to admire your own phrasing
+      - Don't cram afterthoughts into em dashes — restructure the sentence
+      - Don't announce your opinions ("It's worth noting that...") — just state them
+      - Writing fancy to impress people is making them do extra work just so you can seem cool
+      - Don't use "HERE'S WHAT" framings — any sentence that announces you're about to reveal
+        something: "Here's what X won't tell you," "Here's what X keeps burying," "Here's the
+        real story," "Here's what's really going on," "Here's the thing," "Let's be clear."
+        Just say the thing directly. If the fact is worth revealing, it doesn't need a herald.
+
       ### The Soul Requirement
 
       Removing AI patterns isn't enough. Soulless clean writing is still obvious.
