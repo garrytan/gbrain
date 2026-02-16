@@ -4,10 +4,13 @@ class ApplicationSystemTestCase < ActionDispatch::SystemTestCase
   driven_by :selenium, using: :headless_chrome, screen_size: [1400, 1400]
 
   # Sign in as a user for system tests
+  # Two-step login: email first → Continue → password → Sign in
   def sign_in(user)
-    # For Rails 8 built-in auth, we need to go through the login form
     visit new_session_path
     fill_in "Email", with: user.email_address
+    click_button "Continue"
+
+    assert_selector "input[type='password']", wait: 5
     fill_in "Password", with: "password"  # Standard fixture password
     click_button "Sign in"
 
