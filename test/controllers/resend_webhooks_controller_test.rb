@@ -383,7 +383,98 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
 
     assert_response :ok
     reply = UserReply.last
-    assert_equal "(no body content)", reply.raw_body
+    assert_equal "(no body)", reply.raw_body
+  end
+
+  test "inbound email with missing body still creates UserReply" do
+    sent_email = user_emails(:sent_email)
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: sent_email.user.email_address,
+        to: ["email-#{sent_email.id}@reply.garryslist.org"],
+        subject: "Re: This week on Garry's List",
+        message_id: "<inbound-no-body@mail.example.com>"
+        # Note: no text or html fields — simulates Resend replay
+      }
+    }
+
+    assert_difference "UserReply.count", 1 do
+      post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    end
+
+    assert_response :ok
+    reply = UserReply.last
+    assert_equal "(no body)", reply.raw_body
+    assert_equal sent_email.id, reply.user_email_id
+  end
+
+  test "inbound email fallback finds sending welcome emails" do
+    sending_welcome = user_emails(:sending_welcome_email)
+    user = sending_welcome.user
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: user.email_address,
+        to: ["hello@reply.garryslist.org"],
+        subject: "Re: Welcome",
+        text: "Thanks for the welcome!",
+        message_id: "<inbound-fallback-sending@mail.example.com>"
+      }
+    }
+
+    assert_difference "UserReply.count", 1 do
+      post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    end
+
+    assert_response :ok
+    reply = UserReply.last
+    assert_equal sending_welcome.id, reply.user_email_id
+  end
+
+  test "email.sent webhook marks UserEmail as sent for welcome emails" do
+    sending_welcome = user_emails(:sending_welcome_email)
+    user = sending_welcome.user
+
+    payload = {
+      type: "email.sent",
+      data: {
+        to: [user.email_address],
+        email_id: "re_welcome_sent_1",
+        subject: "Welcome to Garry's List",
+        tags: { mailer: "UserMailer_welcome" }
+      }
+    }
+
+    post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    assert_response :ok
+
+    sending_welcome.reload
+    assert_equal "sent", sending_welcome.status
+    assert_not_nil sending_welcome.sent_at
+  end
+
+  test "email.sent webhook does not mark sent for non-UserMailer emails" do
+    sending_welcome = user_emails(:sending_welcome_email)
+    user = sending_welcome.user
+
+    payload = {
+      type: "email.sent",
+      data: {
+        to: [user.email_address],
+        email_id: "re_magic_link_1",
+        subject: "Sign in to Garry's List",
+        tags: { mailer: "MagicLinkMailer_login_link" }
+      }
+    }
+
+    post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    assert_response :ok
+
+    sending_welcome.reload
+    assert_equal "sending", sending_welcome.status
   end
 
   test "infrastructure errors are reported to Sentry but return ok" do

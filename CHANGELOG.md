@@ -4,6 +4,13 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.23.2.0] - 2026-02-15
+
+### Fixed
+- **Inbound email webhooks silently failing** - `email.received` webhooks from Resend with missing body text (e.g. replayed webhooks) caused `raw_body` validation failure, silently swallowed by rescue. Now defaults to `"(no body)"` so UserReply is always created
+- **Welcome emails stuck in "sending" forever** - `mark_sent!` was never called after `deliver_later`. Now triggered by `email.sent` webhook when mailer tag is `UserMailer_welcome` or `UserMailer_response`
+- **Inbound email fallback too restrictive** - Fallback user lookup only searched for `status: "sent"` emails, missing welcome emails stuck in "sending". Now searches both `sent` and `sending`
+
 ## [0.23.1.1] - 2026-02-15
 
 ### Added
