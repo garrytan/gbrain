@@ -146,6 +146,11 @@ class ResendWebhooksController < ApplicationController
       return
     end
 
+    if user_email.user&.blocked?
+      Rails.logger.info("[ResendWebhook] Inbound email from #{from_email} dropped — user is blocked")
+      return
+    end
+
     # Strip quoted reply text (lines starting with >) for extracted_body
     extracted_body = body.lines.reject { |line| line.start_with?(">") || line.strip == "--" }.join.strip
 
