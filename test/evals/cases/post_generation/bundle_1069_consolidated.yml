@@ -55,3 +55,5 @@ expectations:
       attribution_accuracy: 0.5
       voice_fidelity: 0.8
       valid_structure: 0.9
+      plain_rhetoric: 0.6
+      pg_approval: 0.5
