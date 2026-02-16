@@ -242,4 +242,19 @@ describe("Scroll Sync — section-interpolated (editor_toolbar_controller)", () 
     expect(ctrl._scrollSyncHandler).not.toBeNull()
     expect(iframeSpy).not.toHaveBeenCalled()
   })
+
+  // ─── Test 13: Mobile preview opens overlay, not split pane ───
+  it("opens mobile overlay when viewport < 768px", () => {
+    const { ctrl, layoutWrap } = createController({ previewActive: false })
+    // Stub _loadPreview since iframe src won't work in test
+    ctrl._loadPreview = vi.fn()
+    vi.stubGlobal("innerWidth", 375)
+
+    ctrl.togglePreview()
+
+    expect(ctrl.mobileOverlayTarget.classList.contains("active")).toBe(true)
+    expect(layoutWrap.classList.contains("preview-active")).toBe(false)
+
+    vi.unstubAllGlobals()
+  })
 })

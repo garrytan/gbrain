@@ -98,11 +98,18 @@
       .editor-topbar .dirty-dot.visible { display: inline-block; }
 
       /* ═══ Editor Layout (split pane) ═══ */
+      /* position:fixed eliminates the dual-scroll problem on iOS Safari.
+         100vh on iOS = largest viewport (URL bar hidden), which creates a
+         scrollable body underneath the editor — swallowing touch events. */
+      html, body { height: 100%; overflow: hidden; }
       .editor-layout-wrap {
         display: grid;
         grid-template-columns: 1fr;
-        height: calc(100vh - 48px);
-        margin-top: 48px;
+        position: fixed;
+        top: 48px;
+        left: 0;
+        right: 0;
+        bottom: 0;
       }
       .editor-layout-wrap.preview-active {
         grid-template-columns: 1fr 1fr;
@@ -176,7 +183,7 @@
     </style>
   </head>
 
-  <body class="min-h-screen" style="background: var(--fog);">
+  <body style="background: var(--fog);">
     <div data-controller="editor-toolbar"
          data-editor-toolbar-preview-url-value="<%= @post ? preview_admin_post_path(@post) : '' %>"
          data-editor-toolbar-post-id-value="<%= @post&.id %>">
