@@ -139,9 +139,9 @@ function UserList({ emails, selectedId, onSelect }: {
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
             <span style={{ color: selectedId === e.id ? 'rgba(255,255,255,0.8)' : statusColor(e.status), fontSize: '14px' }}>{statusIcon(e.status)}</span>
-            <span style={{ fontWeight: 500, color: selectedId === e.id ? 'white' : undefined }}>{e.user_name}</span>
+            <span style={{ fontWeight: 500, color: selectedId === e.id ? 'white' : undefined, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '180px', display: 'inline-block' }}>{e.user_name}</span>
           </div>
-          <div style={{ color: selectedId === e.id ? 'rgba(255,255,255,0.7)' : '#9ca3af', fontSize: '11px', marginTop: '2px', paddingLeft: '20px' }}>
+          <div style={{ color: selectedId === e.id ? 'rgba(255,255,255,0.7)' : '#9ca3af', fontSize: '11px', marginTop: '2px', paddingLeft: '20px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {e.user_email}
           </div>
         </div>
@@ -179,14 +179,16 @@ function UserContextPanel({ context }: { context: Record<string, unknown> }) {
   const renderValue = (val: unknown): string => {
     if (val === null || val === undefined) return '-';
     if (typeof val === 'boolean') return val ? 'Yes' : 'No';
-    if (Array.isArray(val)) return val.map(v => typeof v === 'object' ? JSON.stringify(v) : String(v)).join(', ');
-    if (typeof val === 'object') return JSON.stringify(val, null, 2);
-    return String(val);
+    const str = Array.isArray(val)
+      ? val.map(v => typeof v === 'object' ? JSON.stringify(v) : String(v)).join(', ')
+      : typeof val === 'object' ? JSON.stringify(val, null, 2)
+      : String(val);
+    return str.length > 200 ? str.slice(0, 200) + '…' : str;
   };
 
   return (
     <CollapsibleSection title="User Context">
-      <div style={{ fontSize: '12px', fontFamily: 'monospace' }}>
+      <div style={{ fontSize: '12px', fontFamily: 'monospace', wordBreak: 'break-all', overflow: 'hidden' }}>
         {Object.entries(context).map(([key, val]) => (
           <div key={key} style={{ marginBottom: '4px' }}>
             <span style={{ color: '#6b7280' }}>{key}:</span>{' '}
@@ -383,9 +385,9 @@ function DigestUserContextPanel({ detail }: { detail: EmailDetail }) {
   return (
     <div style={{ padding: '12px' }}>
       {/* User header */}
-      <div style={{ marginBottom: '10px' }}>
-        <div style={{ fontSize: '14px', fontWeight: 600 }}>{detail.user_name}</div>
-        <div style={{ fontSize: '12px', color: '#6b7280' }}>{detail.user_email}</div>
+      <div style={{ marginBottom: '10px', overflow: 'hidden' }}>
+        <div style={{ fontSize: '14px', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{detail.user_name}</div>
+        <div style={{ fontSize: '12px', color: '#6b7280', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{detail.user_email}</div>
       </div>
 
       {/* Score + membership */}

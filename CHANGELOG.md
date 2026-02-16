@@ -151,6 +151,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Welcome emails stuck in "sending" forever** - `mark_sent!` was never called after `deliver_later`. Now triggered by `email.sent` webhook when mailer tag is `UserMailer_welcome` or `UserMailer_response`
 - **Inbound email fallback too restrictive** - Fallback user lookup only searched for `status: "sent"` emails, missing welcome emails stuck in "sending". Now searches both `sent` and `sending`
 
+## [0.23.2.0] - 2026-02-15
+
+### Added
+- **DigestReviewer three-pane layout** - Redesigned digest reviewer with left (user list), center (editor), right (user context + panels) matching InboxQueue's UX. Moved Embeds, Diff, AI Logs to collapsible right panel
+- **Keyboard shortcuts for DigestReviewer** - j/k navigate, a approve, x skip, e focus editor, r regenerate, Esc blur, Cmd+Enter approve from editor. Status bar shows available shortcuts
+- **User context in digest review** - Right panel shows affinity score badge, social links, admin summary, and recent memories for the selected user
+- **Optimistic advance** - Approve/skip immediately advances to next pending email with rollback on API failure
+- **Debounced preview** - Markdown preview updates with 150ms debounce for smooth editing
+- **Self-improvement loop** - ResponsePromptBuilder includes up to 5 recent edited response examples as few-shot learning for AI draft generation
+- **Shared helpers** - Extracted `apiFetch`, `scoreColor`, `timeAgo`, `escapeHtml`, `digestBodyToPreviewHtml` from InboxQueue + DigestReviewer into shared module with 19 unit tests
+
+### Changed
+- **User context API** - DigestEmail show endpoint now includes affinity_score, admin_summary, social_connections, and memories
+
 ## [0.23.1.1] - 2026-02-15
 
 ### Added
