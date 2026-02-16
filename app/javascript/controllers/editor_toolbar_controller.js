@@ -1,7 +1,7 @@
 import { Controller } from "@hotwired/stimulus"
 
-// Editor toolbar controller — manages save, preview toggle, dirty tracking
-// for the post editor layout.
+// Editor toolbar controller — manages save, preview toggle, dirty tracking,
+// and live preview (debounced auto-save + iframe refresh with scroll preservation).
 //
 // Targets:
 //   saveBtn        - Save button in top bar
@@ -29,17 +29,22 @@ export default class extends Controller {
   connect() {
     this._dirty = false
     this._saving = false
+    this._debounceTimer = null
+    this._previewScrollY = 0
+    this._scrollSyncHandler = null
+    this._scrollSyncRAF = null
 
     // Keyboard shortcut: Cmd+S / Ctrl+S
     this._keyHandler = this._handleKeydown.bind(this)
     document.addEventListener("keydown", this._keyHandler)
 
-    // Track form changes for dirty state
-    this._inputHandler = this._markDirty.bind(this)
-    const form = this._form()
-    if (form) {
-      form.addEventListener("input", this._inputHandler)
-      form.addEventListener("change", this._inputHandler)
+    // Track form changes for dirty state + debounced auto-save
+    // Listen on editor pane (not just form) because Title/Subtitle are outside the form tag
+    this._inputHandler = this._onInput.bind(this)
+    const pane = this.editorPaneTarget
+    if (pane) {
+      pane.addEventListener("input", this._inputHandler)
+      pane.addEventListener("change", this._inputHandler)
     }
 
     // Warn on navigate away with unsaved changes
@@ -58,10 +63,12 @@ export default class extends Controller {
   disconnect() {
     document.removeEventListener("keydown", this._keyHandler)
     window.removeEventListener("beforeunload", this._beforeUnloadHandler)
-    const form = this._form()
-    if (form) {
-      form.removeEventListener("input", this._inputHandler)
-      form.removeEventListener("change", this._inputHandler)
+    if (this._debounceTimer) clearTimeout(this._debounceTimer)
+    this._stopScrollSync()
+    const pane = this.editorPaneTarget
+    if (pane) {
+      pane.removeEventListener("input", this._inputHandler)
+      pane.removeEventListener("change", this._inputHandler)
     }
   }
 
@@ -123,6 +130,9 @@ export default class extends Controller {
 
     if (isActive) {
       this._loadPreview(this.previewFrameTarget)
+      this._startScrollSync()
+    } else {
+      this._stopScrollSync()
     }
 
     localStorage.setItem("editor-preview-open", isActive ? "1" : "0")
@@ -146,6 +156,11 @@ export default class extends Controller {
     return this.editorPaneTarget?.querySelector("form#post-form")
   }
 
+  _onInput() {
+    this._markDirty()
+    this._scheduleAutoSave()
+  }
+
   _markDirty() {
     if (!this._dirty) {
       this._dirty = true
@@ -158,11 +173,27 @@ export default class extends Controller {
     this.dirtyDotTarget.classList.remove("visible")
   }
 
+  _scheduleAutoSave() {
+    if (!this._isPreviewVisible()) return
+    if (this._debounceTimer) clearTimeout(this._debounceTimer)
+    this._debounceTimer = setTimeout(() => {
+      if (this._dirty && !this._saving) this.save()
+    }, 1500)
+  }
+
+  _isPreviewVisible() {
+    return (
+      this.layoutWrapTarget.classList.contains("preview-active") ||
+      this.mobileOverlayTarget.classList.contains("active")
+    )
+  }
+
   _restorePreviewState() {
     if (window.innerWidth >= 768 && localStorage.getItem("editor-preview-open") === "1") {
       this.layoutWrapTarget.classList.add("preview-active")
       this.previewToggleTarget.classList.add("active")
       this._loadPreview(this.previewFrameTarget)
+      this._startScrollSync()
     }
   }
 
@@ -172,13 +203,49 @@ export default class extends Controller {
     }
   }
 
+  _capturePreviewScroll(iframe) {
+    try {
+      const doc = iframe.contentDocument || iframe.contentWindow?.document
+      if (doc) {
+        this._previewScrollY = doc.documentElement.scrollTop || doc.body.scrollTop || 0
+      }
+    } catch (_) {
+      // cross-origin — can't access, leave at 0
+    }
+  }
+
+  _restorePreviewScroll(iframe) {
+    const scrollY = this._previewScrollY
+    if (!scrollY) return
+
+    const restore = () => {
+      try {
+        const doc = iframe.contentDocument || iframe.contentWindow?.document
+        if (doc) {
+          doc.documentElement.scrollTop = scrollY
+          doc.body.scrollTop = scrollY
+        }
+      } catch (_) {}
+    }
+
+    // Restore once on load, then again after a short delay for late-loading content (embeds, images)
+    iframe.addEventListener("load", () => {
+      restore()
+      setTimeout(restore, 300)
+    }, { once: true })
+  }
+
   _refreshPreview() {
     // Desktop
     if (this.layoutWrapTarget.classList.contains("preview-active") && this.previewFrameTarget) {
+      this._capturePreviewScroll(this.previewFrameTarget)
+      this._restorePreviewScroll(this.previewFrameTarget)
       this.previewFrameTarget.src = this.previewUrlValue
     }
     // Mobile overlay (if visible)
     if (this.mobileOverlayTarget.classList.contains("active") && this.mobilePreviewFrameTarget) {
+      this._capturePreviewScroll(this.mobilePreviewFrameTarget)
+      this._restorePreviewScroll(this.mobilePreviewFrameTarget)
       this.mobilePreviewFrameTarget.src = this.previewUrlValue
     }
   }
@@ -197,5 +264,85 @@ export default class extends Controller {
       toast.style.opacity = "0"
       setTimeout(() => toast.remove(), 300)
     }, 2000)
+  }
+
+  // ─── Scroll Sync (editor → preview, proportional) ───
+
+  _startScrollSync() {
+    if (!this._isPreviewVisible()) return
+    this._stopScrollSync()
+
+    this._scrollSyncHandler = () => {
+      if (this._scrollSyncRAF) return
+      this._scrollSyncRAF = requestAnimationFrame(() => {
+        this._syncPreviewScroll()
+        this._scrollSyncRAF = null
+      })
+    }
+    this.editorPaneTarget.addEventListener("scroll", this._scrollSyncHandler, { passive: true })
+  }
+
+  _stopScrollSync() {
+    if (this._scrollSyncHandler) {
+      this.editorPaneTarget.removeEventListener("scroll", this._scrollSyncHandler)
+      this._scrollSyncHandler = null
+    }
+    if (this._scrollSyncRAF) {
+      cancelAnimationFrame(this._scrollSyncRAF)
+      this._scrollSyncRAF = null
+    }
+  }
+
+  _syncPreviewScroll() {
+    try {
+      const editor = this.editorPaneTarget
+      const maxEditor = editor.scrollHeight - editor.clientHeight
+      if (maxEditor <= 0) return
+
+      const iframe = this.previewFrameTarget
+      const doc = iframe.contentDocument || iframe.contentWindow?.document
+      if (!doc) return
+
+      const maxPreview = doc.documentElement.scrollHeight - doc.documentElement.clientHeight
+      if (maxPreview <= 0) return
+
+      const anchors = this._scrollAnchors(editor, doc, maxEditor, maxPreview)
+      const pos = editor.scrollTop
+
+      // Find segment and interpolate
+      for (let i = 0; i < anchors.length - 1; i++) {
+        if (pos <= anchors[i + 1][0]) {
+          const [e0, p0] = anchors[i]
+          const [e1, p1] = anchors[i + 1]
+          const t = e1 > e0 ? (pos - e0) / (e1 - e0) : 0
+          doc.documentElement.scrollTop = p0 + t * (p1 - p0)
+          return
+        }
+      }
+
+      doc.documentElement.scrollTop = maxPreview
+    } catch (_) {
+      // cross-origin — can't access iframe
+    }
+  }
+
+  _scrollAnchors(editor, previewDoc, maxEditor, maxPreview) {
+    const anchors = [[0, 0]]
+    const editorRect = editor.getBoundingClientRect()
+    const sections = editor.querySelectorAll("[data-scroll-sync-section]")
+
+    for (const el of sections) {
+      const name = el.getAttribute("data-scroll-sync-section")
+      const previewEl = previewDoc.querySelector(`[data-preview-section="${name}"]`)
+      if (!previewEl) continue
+
+      const ey = el.getBoundingClientRect().top - editorRect.top + editor.scrollTop
+      const py = previewEl.getBoundingClientRect().top + previewDoc.documentElement.scrollTop
+
+      anchors.push([ey, py])
+    }
+
+    anchors.push([maxEditor, maxPreview])
+    return anchors
   }
 }

@@ -4,7 +4,7 @@
     </div>
   <% end %>
 
-  <header class="max-w-3xl mb-4">
+  <header class="max-w-3xl mb-4" data-preview-section="header">
     <% if @post.channels.any? %>
       <div class="flex flex-wrap items-center gap-2 mb-2">
         <% @post.channels.each_with_index do |channel, i| %>
@@ -68,7 +68,7 @@
         nil
       end
     %>
-    <figure class="flex items-end gap-6 mb-2.5 lg:mb-8">
+    <figure class="flex items-end gap-6 mb-2.5 lg:mb-8" data-preview-section="hero">
       <div class="flex-1 max-w-3xl">
         <% if @post.hero_youtube? %>
           <%# YouTube iframe embed %>
@@ -124,18 +124,18 @@
   <% if @post.structured_content.present? && @post.body.present? %>
     <%# Structured content from generated posts %>
     <% if @post.tldr.present? %>
-      <div class="max-w-3xl bg-fog border-l-4 border-bridge p-6 mb-8">
+      <div class="max-w-3xl bg-fog border-l-4 border-bridge p-6 mb-8" data-preview-section="tldr">
         <p class="font-semibold text-earth-dark mb-1">TL;DR</p>
         <div class="text-earth text-lg leading-relaxed [&>p]:m-0"><%= markdown(@post.tldr) %></div>
       </div>
     <% end %>
 
-    <div class="prose max-w-3xl mb-8">
+    <div class="prose max-w-3xl mb-8" data-preview-section="body">
       <%= markdown_with_embeds(@post.body, post: @post) %>
     </div>
 
     <% if @post.has_call_to_action? %>
-      <div class="max-w-3xl bg-bridge/10 border border-bridge/20 rounded-lg p-6 mb-8">
+      <div class="max-w-3xl bg-bridge/10 border border-bridge/20 rounded-lg p-6 mb-8" data-preview-section="cta">
         <p class="font-semibold text-bridge mb-2">Take Action</p>
         <p class="text-earth-dark text-lg mb-3"><%= @post.call_to_action["text"] %></p>
         <% if @post.call_to_action["deadline"].present? %>

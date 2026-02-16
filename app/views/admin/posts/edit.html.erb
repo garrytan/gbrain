@@ -59,11 +59,27 @@
       .preview-active .edit-layout .edit-right { order: 2; position: static; }
     </style>
     <div class="edit-layout">
-      <%# ═══ LEFT COLUMN: Media Gallery → Form (appears second on mobile) ═══ %>
+      <%# ═══ LEFT COLUMN: Title → Media → Form (appears second on mobile) ═══ %>
       <div class="edit-left">
+        <%# Title + Subtitle (extracted from form for scroll sync ordering) %>
+        <div class="admin-card" style="padding: 20px;" data-scroll-sync-section="header">
+          <div style="margin-bottom: 16px;">
+            <label for="post_title" class="form-label" style="display: block; font-size: 12px; font-weight: 500; color: var(--hills, #7A7570); margin-bottom: 4px;">Title</label>
+            <input type="text" name="post[title]" id="post_title" value="<%= @post.title %>" form="post-form"
+                   class="form-input" style="width: 100%; padding: 8px 10px; font-size: 13px; border: 1px solid var(--fog-dark, #C9C5C0); border-radius: 4px; background: white; color: var(--earth-dark, #2F2C27); font-family: 'Source Sans 3', -apple-system, sans-serif;">
+          </div>
+          <div>
+            <label for="post_subtitle" class="form-label" style="display: block; font-size: 12px; font-weight: 500; color: var(--hills, #7A7570); margin-bottom: 4px;">Subtitle</label>
+            <textarea name="post[subtitle]" id="post_subtitle" rows="2" form="post-form"
+                      placeholder="A brief summary or deck that appears below the headline"
+                      class="form-input" data-controller="autoresize"
+                      style="width: 100%; padding: 8px 10px; font-size: 13px; border: 1px solid var(--fog-dark, #C9C5C0); border-radius: 4px; background: white; color: var(--earth-dark, #2F2C27); font-family: 'Source Sans 3', -apple-system, sans-serif; overflow: hidden;"><%= @post.subtitle %></textarea>
+          </div>
+        </div>
+
         <%# Media Gallery %>
         <% all_media = @post.content_bundle.present? ? ContentBundleFormatter.new(@post.content_bundle).all_bundle_media : [] %>
-        <div class="admin-card"
+        <div class="admin-card" data-scroll-sync-section="hero"
              data-controller="image-upload"
              data-image-upload-url-value="<%= upload_media_admin_post_path(@post) %>"
              data-image-upload-status-url-value="<%= media_status_admin_post_path(@post, media_id: "MEDIA_ID") %>"

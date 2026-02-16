@@ -77,25 +77,15 @@
       </div>
     <% end %>
 
-    <div style="margin-bottom: 16px;">
-      <%= form.label :title, class: "form-label" %>
-      <%= form.text_field :title, class: "form-input" %>
-    </div>
-
-    <div style="margin-bottom: 16px;">
-      <%= form.label :subtitle, class: "form-label" %>
-      <%= form.text_area :subtitle, rows: 2, placeholder: "A brief summary or deck that appears below the headline", class: "form-input", data: { controller: "autoresize" } %>
-    </div>
-
     <% if post.content_bundle.present? || post.structured_content.present? %>
       <%# Structured content fields for generated posts %>
-      <div style="margin-bottom: 16px;">
+      <div style="margin-bottom: 16px;" data-scroll-sync-section="tldr">
         <%= form.label :tldr, "TLDR", class: "form-label" %>
         <%= form.text_area :tldr, value: post.tldr, rows: 2, class: "form-input", name: "post[structured_content][tldr]", data: { controller: "autoresize" } %>
         <p class="form-hint">1-2 sentence summary shown at the top of the post</p>
       </div>
 
-      <div style="margin-bottom: 16px; position: relative;">
+      <div style="margin-bottom: 16px; position: relative;" data-scroll-sync-section="body">
         <div style="display: flex; justify-content: space-between; align-items: center;">
           <%= form.label :body, "Body (Markdown)", class: "form-label" %>
           <div style="position: relative; display: inline-block;">
@@ -144,7 +134,7 @@
         </style>
       </div>
 
-      <div style="margin-bottom: 16px; padding: 12px; background: var(--fog); border-radius: 4px;">
+      <div style="margin-bottom: 16px; padding: 12px; background: var(--fog); border-radius: 4px;" data-scroll-sync-section="cta">
         <div class="form-label" style="margin-bottom: 8px;">Call to Action (Optional)</div>
         <div style="display: grid; grid-template-columns: 1fr 2fr; gap: 12px;">
           <div>
