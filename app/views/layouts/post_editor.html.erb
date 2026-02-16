@@ -68,7 +68,7 @@
 
       /* ═══ Editor Top Bar ═══ */
       .editor-topbar {
-        position: sticky; top: 0; z-index: 40;
+        position: fixed; top: 0; left: 0; right: 0; z-index: 40;
         background: var(--earth-dark);
         color: white;
         font-family: 'Source Sans 3', -apple-system, sans-serif;
@@ -78,7 +78,7 @@
         align-items: center;
         gap: 12px;
       }
-      .editor-topbar a { color: var(--fog-dark); text-decoration: none; font-size: 13px; transition: color 0.15s; }
+      .editor-topbar a { color: var(--fog-dark); text-decoration: none; font-size: 13px; transition: color 0.15s; display: inline-flex; align-items: center; white-space: nowrap; }
       .editor-topbar a:hover { color: white; }
       .editor-topbar .post-title { font-family: 'Fraunces', Georgia, serif; font-size: 14px; color: white; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .editor-topbar .topbar-btn {
@@ -101,7 +101,8 @@
       .editor-layout-wrap {
         display: grid;
         grid-template-columns: 1fr;
-        min-height: calc(100vh - 48px);
+        height: calc(100vh - 48px);
+        margin-top: 48px;
       }
       .editor-layout-wrap.preview-active {
         grid-template-columns: 1fr 1fr;
@@ -120,7 +121,7 @@
       }
       .preview-pane iframe {
         width: 100%;
-        height: calc(100vh - 48px);
+        height: 100%;
         border: none;
       }
 

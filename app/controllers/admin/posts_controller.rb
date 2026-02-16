@@ -1,5 +1,5 @@
 class Admin::PostsController < Admin::BaseController
-  layout "post_editor", only: [ :edit, :update ]
+  layout -> { action_name.in?(%w[edit update]) ? "post_editor" : "admin" }
 
   before_action :set_post, only: [ :show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :hide, :unhide, :pin, :unpin, :pinned_positions, :regenerate, :reingest, :generation_status, :set_featured_media, :clear_featured_media, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision, :upload_media, :media_status, :generate_image_concepts, :concept_generation_status, :generate_image, :render_media_card, :preview, :rendered_media ]
 

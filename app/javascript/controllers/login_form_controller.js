@@ -117,6 +117,7 @@ export default class extends Controller {
 
   // localStorage rate limiting: max 2 account creates per browser per 24h
   isAccountCreateRateLimited() {
+    if (window.location.hostname === "localhost") return false
     const recent = this.recentAccountCreates()
     return recent.length >= MAX_CREATES_PER_DAY
   }

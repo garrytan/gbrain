@@ -970,6 +970,55 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
   end
 
   # ─────────────────────────────────────────────────────────
+  # Layout tests — admin pages must use admin layout, never public navbar
+  # ─────────────────────────────────────────────────────────
+
+  test "index uses admin layout with sidebar, not public navbar" do
+    get admin_posts_path
+    assert_response :success
+    assert_match "admin-sidebar", response.body, "Index should have admin sidebar"
+    assert_no_match %r{<nav.*Feed.*Issues.*Your Political AI}m, response.body, "Index should NOT have public navbar"
+  end
+
+  test "pending uses admin layout with sidebar, not public navbar" do
+    get pending_admin_posts_path
+    assert_response :success
+    assert_match "admin-sidebar", response.body, "Pending should have admin sidebar"
+    assert_no_match %r{<nav.*Feed.*Issues.*Your Political AI}m, response.body, "Pending should NOT have public navbar"
+  end
+
+  test "archived uses admin layout with sidebar" do
+    get archived_admin_posts_path
+    assert_response :success
+    assert_match "admin-sidebar", response.body, "Archived should have admin sidebar"
+  end
+
+  test "rejected uses admin layout with sidebar" do
+    get rejected_admin_posts_path
+    assert_response :success
+    assert_match "admin-sidebar", response.body, "Rejected should have admin sidebar"
+  end
+
+  test "generating_failed uses admin layout with sidebar" do
+    get generating_failed_admin_posts_path
+    assert_response :success
+    assert_match "admin-sidebar", response.body, "Generating/Failed should have admin sidebar"
+  end
+
+  test "edit uses post_editor layout with top bar, not admin sidebar" do
+    get edit_admin_post_path(@new_post)
+    assert_response :success
+    assert_match "editor-topbar", response.body, "Edit should have editor top bar"
+    assert_no_match "admin-sidebar", response.body, "Edit should NOT have admin sidebar"
+  end
+
+  test "edit top bar has back link to posts list" do
+    get edit_admin_post_path(@new_post)
+    assert_response :success
+    assert_match admin_posts_path, response.body, "Edit top bar should link back to posts list"
+  end
+
+  # ─────────────────────────────────────────────────────────
   # Access control tests
   # ─────────────────────────────────────────────────────────
 
