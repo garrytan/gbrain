@@ -35,6 +35,46 @@ class Admin::UserEmailsControllerTest < ActionDispatch::IntegrationTest
     assert data.key?("llm_model")
   end
 
+  test "show includes user context fields" do
+    email = user_emails(:generated_email)
+    user = email.user
+
+    # Create screening data for the user
+    ApplicantScreening.create!(user: user, screening_status: "completed", affinity_score: 72, admin_summary: "YIMBY founder, pro-housing")
+
+    # Create a social connection
+    SocialConnection.create!(user: user, provider: "x", username: "testuser", profile_url: "https://x.com/testuser", uid: "sc_test_123", verified_at: Time.current)
+
+    # Create a memory
+    UserMemory.create!(user: user, memory_type: "fact", category: "issue", content: "Supports housing reform", confidence: 85, reinforcement_count: 1, last_reinforced_at: Time.current)
+
+    get admin_digest_email_path(@run, email), as: :json
+    assert_response :success
+    data = JSON.parse(response.body)
+
+    assert_equal 72, data["affinity_score"]
+    assert_equal "YIMBY founder, pro-housing", data["admin_summary"]
+    assert_kind_of Array, data["social_connections"]
+    assert_equal 1, data["social_connections"].length
+    assert_equal "x", data["social_connections"][0]["provider"]
+    assert_equal "testuser", data["social_connections"][0]["username"]
+    assert_kind_of Array, data["memories"]
+    assert data["memories"].any? { |m| m["category"] == "issue" && m["content"] == "Supports housing reform" }
+  end
+
+  test "show returns nil scores and empty arrays when user has no context data" do
+    email = user_emails(:generated_email)
+    get admin_digest_email_path(@run, email), as: :json
+    assert_response :success
+    data = JSON.parse(response.body)
+
+    # No screening exists for this user by default
+    assert_nil data["affinity_score"]
+    assert_nil data["admin_summary"]
+    assert_kind_of Array, data["social_connections"]
+    assert_kind_of Array, data["memories"]
+  end
+
   # ============================================
   # Update (edit subject/body)
   # ============================================
