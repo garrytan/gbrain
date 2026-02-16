@@ -1,6 +1,8 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { createRoot } from 'react-dom/client';
 import autosize from 'autosize';
+import { apiFetch, scoreColor, escapeHtml, digestBodyToPreviewHtml } from './shared/helpers';
+import type { EmbeddableMedia } from './shared/helpers';
 
 // ─── Types ──────────────────────────────────────────────────────
 
@@ -48,6 +50,10 @@ interface EmailDetail {
   user_context: Record<string, unknown>;
   post_data: Record<string, unknown>;
   membership_status: string | null;
+  affinity_score: number | null;
+  admin_summary: string | null;
+  social_connections: { provider: string; username: string | null; profile_url: string | null }[];
+  memories: { category: string; content: string }[];
   llm_prompt: string | null;
   llm_response: string | null;
   llm_model: string | null;
@@ -63,12 +69,6 @@ interface EmailDetail {
 interface EmbeddablePost {
   id: number;
   title: string;
-  url: string;
-}
-
-interface EmbeddableMedia {
-  id: number;
-  alt: string | null;
   url: string;
 }
 
@@ -113,89 +113,7 @@ function statusColor(status: string): string {
   }
 }
 
-// ─── Client-side email preview renderer ────────────────────────
-// Mirrors the Ruby digest_body_to_html pipeline for live preview
-
-function escapeHtml(text: string): string {
-  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-}
-
-function digestBodyToPreviewHtml(body: string, media: EmbeddableMedia[]): string {
-  if (!body) return '';
-  let html = body;
-
-  // 0. Strip em dashes
-  html = html.replace(/\s*—\s*/g, ', ');
-
-  // 0b. Normalize bare garryslist.org URLs (without https://)
-  html = html.replace(/(?<!\/)(?<!\w)garryslist\.org(\/\S*)?/g, (match) => `https://${match}`);
-
-  // 1. Sanitize — strip HTML tags (except we'll add our own)
-  html = escapeHtml(html);
-
-  // 2. Resolve {{media:ID}} → <img> tags
-  html = html.replace(/\{\{media:(\d+)\}\}/g, (_match, idStr) => {
-    const id = parseInt(idStr, 10);
-    const m = media.find(x => x.id === id);
-    if (m) {
-      return `<img src="${escapeHtml(m.url)}" width="350" style="max-width: 100%; height: auto; display: block; margin: 4px 0 2px 0;">`;
-    }
-    return '';
-  });
-
-  // 3. Strip [text](url) → plain text
-  html = html.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1');
-
-  // 4. Replace garryslist.org/apply and /account with pretty display text links
-  //    In the real email these link to magic link URLs; preview shows the display text
-  html = html.replace(/https?:\/\/garryslist\.org\/apply\b/g,
-    '<a href="https://garryslist.org/apply" style="color: #1a73e8;">garryslist.org/apply</a>');
-  html = html.replace(/https?:\/\/garryslist\.org\/account\b/g,
-    '<a href="https://garryslist.org/account" style="color: #1a73e8;">garryslist.org/account</a>');
-  html = html.replace(/https?:\/\/garryslist\.org\/chat\b/g,
-    '<a href="https://garryslist.org/chat" style="color: #1a73e8;">garryslist.org/chat</a>');
-
-  // 5. Convert bare URLs → clickable <a> tags
-  html = html.replace(/^(https?:\/\/\S+)$/gm, (url) => {
-    return `<a href="${escapeHtml(url)}" style="color: #1a73e8;">${escapeHtml(url)}</a>`;
-  });
-
-  // 6. Convert inline URLs (not already inside an <a> tag) → clickable <a> tags
-  html = html.replace(/(?<!href=")(?<!src=")(https?:\/\/[^\s<]+)/g, (url) => {
-    // Skip if this URL is already wrapped in an <a> tag
-    if (html.includes(`>${url}</a>`)) return url;
-    return `<a href="${escapeHtml(url)}" style="color: #1a73e8;">${escapeHtml(url)}</a>`;
-  });
-
-  // 7. Convert **text** → <b>text</b>
-  html = html.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
-
-  // 7b. Convert __text__ → <u>text</u> (section headers)
-  html = html.replace(/__([^_]+)__/g, '<u>$1</u>');
-
-  // 8. Strip blank lines around <img> tags
-  html = html.replace(/\n+(<img )/g, '\n$1');
-  html = html.replace(/(margin: 4px 0 2px 0;">)\n+/g, '$1\n');
-
-  // 9-10. Convert newlines to <br> tags
-  html = html.replace(/\n\n/g, '<br><br>');
-  html = html.replace(/\n/g, '<br>');
-
-  return html;
-}
-
-// ─── API Helpers ────────────────────────────────────────────────
-
-function apiFetch(url: string, csrfToken: string, options: RequestInit = {}) {
-  return fetch(url, {
-    ...options,
-    headers: {
-      'Content-Type': 'application/json',
-      'X-CSRF-Token': csrfToken,
-      ...options.headers,
-    },
-  });
-}
+// (Shared helpers imported from ./shared/helpers)
 
 // ─── Sub-Components ─────────────────────────────────────────────
 
@@ -459,6 +377,75 @@ function GenerationProgress({ run, statusUrl, csrfToken, onComplete }: {
   );
 }
 
+// ─── Right Panel: User Context ──────────────────────────────────
+
+function DigestUserContextPanel({ detail }: { detail: EmailDetail }) {
+  return (
+    <div style={{ padding: '12px' }}>
+      {/* User header */}
+      <div style={{ marginBottom: '10px' }}>
+        <div style={{ fontSize: '14px', fontWeight: 600 }}>{detail.user_name}</div>
+        <div style={{ fontSize: '12px', color: '#6b7280' }}>{detail.user_email}</div>
+      </div>
+
+      {/* Score + membership */}
+      <div style={{ display: 'flex', gap: '6px', marginBottom: '10px', flexWrap: 'wrap' }}>
+        {detail.affinity_score != null && (
+          <span style={{
+            fontSize: '12px', padding: '2px 8px', borderRadius: '3px',
+            background: scoreColor(detail.affinity_score) + '18',
+            color: scoreColor(detail.affinity_score), fontWeight: 600,
+          }}>
+            Score: {detail.affinity_score}
+          </span>
+        )}
+        {detail.membership_status && (
+          <span style={{ fontSize: '12px', padding: '2px 8px', borderRadius: '3px', background: '#f3f4f6', color: '#6b7280' }}>
+            {detail.membership_status}
+          </span>
+        )}
+      </div>
+
+      {/* Social links */}
+      {detail.social_connections?.length > 0 && (
+        <div style={{ display: 'flex', gap: '6px', marginBottom: '10px', flexWrap: 'wrap' }}>
+          {detail.social_connections.map((sc, i) => (
+            <a
+              key={i}
+              href={sc.profile_url || '#'}
+              target="_blank"
+              rel="noopener noreferrer"
+              style={{ fontSize: '12px', color: '#2563eb', textDecoration: 'none' }}
+            >
+              {sc.provider === 'x' ? `@${sc.username}` : sc.provider}
+            </a>
+          ))}
+        </div>
+      )}
+
+      {/* Admin summary */}
+      {detail.admin_summary && (
+        <div style={{ fontSize: '12px', color: '#374151', fontStyle: 'italic', marginBottom: '10px', padding: '8px', background: '#f9fafb', borderRadius: '4px' }}>
+          {detail.admin_summary}
+        </div>
+      )}
+
+      {/* Recent memories */}
+      {detail.memories?.length > 0 && (
+        <div style={{ borderTop: '1px solid #e5e7eb', paddingTop: '8px' }}>
+          <div style={{ fontSize: '11px', fontWeight: 600, color: '#9ca3af', marginBottom: '4px', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Memories</div>
+          {detail.memories.map((m, i) => (
+            <div key={i} style={{ fontSize: '12px', marginBottom: '3px', display: 'flex', gap: '4px' }}>
+              <span style={{ color: '#9ca3af', flexShrink: 0 }}>{m.category}:</span>
+              <span style={{ color: '#374151' }}>{m.content}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ─── Main Component ─────────────────────────────────────────────
 
 function DigestReviewer({
@@ -484,6 +471,18 @@ function DigestReviewer({
   const [simulateReplyText, setSimulateReplyText] = useState('');
   const [simulateReplyStatus, setSimulateReplyStatus] = useState<string | null>(null);
   const [actionToast, setActionToast] = useState<string | null>(null);
+
+  // Debounced preview body
+  const [debouncedBody, setDebouncedBody] = useState(editBody);
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedBody(editBody), 150);
+    return () => clearTimeout(timer);
+  }, [editBody]);
+
+  const previewHtml = useMemo(
+    () => digestBodyToPreviewHtml(debouncedBody, embeddableMedia),
+    [debouncedBody, embeddableMedia]
+  );
 
   const showActionToast = (message: string) => {
     setActionToast(message);
@@ -561,28 +560,6 @@ function DigestReviewer({
     if (bodyRef.current) autosize.update(bodyRef.current);
   }, [editBody]);
 
-  // Keyboard navigation
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if (bodyFocusedRef.current) {
-        // Cmd/Ctrl+Enter: approve & queue even when editing
-        if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-          e.preventDefault();
-          handleApprove();
-        }
-        return;
-      }
-      if (e.key === 'ArrowLeft') navigatePrev();
-      if (e.key === 'ArrowRight') navigateNext();
-      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-        e.preventDefault();
-        handleApprove();
-      }
-    };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  }, [emails, selectedId, editSubject, editBody]);
-
   const currentIndex = emails.findIndex(e => e.id === selectedId);
   const currentStatus = currentIndex >= 0 ? emails[currentIndex].status : null;
   const isSent = currentStatus === 'sent' || currentStatus === 'sending';
@@ -612,38 +589,53 @@ function DigestReviewer({
     }
   };
 
-  const handleApprove = async () => {
+  const handleApprove = useCallback(async () => {
     if (!selectedId || !detail || loadingAction) return;
+    const approveId = selectedId;
+    // Optimistic advance
+    updateEmailStatus(approveId, 'approved', editSubject);
+    showActionToast('Approved');
+    const next = findNextPending();
+    if (next) setSelectedId(next);
+
     setLoadingAction('approve');
     try {
-      const emailUrl = emailsUrl.replace('.json', `/${selectedId}/approve.json`);
+      const emailUrl = emailsUrl.replace('.json', `/${approveId}/approve.json`);
       const body: Record<string, string> = {};
       if (editSubject !== detail.generated_subject) body.final_subject = editSubject;
       if (editBody !== detail.generated_body) body.final_body = editBody;
       await apiFetch(emailUrl, csrfToken, { method: 'POST', body: JSON.stringify(body) });
-      updateEmailStatus(selectedId, 'approved', editSubject);
-      showActionToast('Approved');
-      const next = findNextPending();
-      if (next) setSelectedId(next);
+    } catch {
+      // Rollback on failure
+      updateEmailStatus(approveId, detail.status);
+      showActionToast('Error approving');
     } finally {
       setLoadingAction(null);
     }
-  };
+  }, [selectedId, detail, loadingAction, editSubject, editBody, csrfToken, emailsUrl]);
 
-  const handleSkip = async () => {
+  const handleSkip = useCallback(async () => {
     if (!selectedId || loadingAction) return;
+    const skipId = selectedId;
+    const prevStatus = emails.find(e => e.id === skipId)?.status || 'generated';
+    // Optimistic advance
+    updateEmailStatus(skipId, 'skipped');
+    showActionToast('Skipped');
+    const next = findNextPending();
+    if (next) setSelectedId(next);
+
     setLoadingAction('skip');
     try {
-      const emailUrl = emailsUrl.replace('.json', `/${selectedId}/skip.json`);
+      const emailUrl = emailsUrl.replace('.json', `/${skipId}/skip.json`);
       await apiFetch(emailUrl, csrfToken, { method: 'POST' });
-      updateEmailStatus(selectedId, 'skipped');
-      showActionToast('Skipped');
-      const next = findNextPending();
-      if (next) setSelectedId(next);
+    } catch {
+      // Rollback on failure
+      updateEmailStatus(skipId, prevStatus);
+      showActionToast('Error skipping');
     } finally {
       setLoadingAction(null);
     }
-  };
+  }, [selectedId, loadingAction, emails, csrfToken, emailsUrl]);
 
   const handleSendSingle = async () => {
     if (!selectedId || !detail || loadingAction) return;
@@ -661,8 +653,7 @@ function DigestReviewer({
     }
   };
 
-
-  const handleRegenerate = async () => {
+  const handleRegenerate = useCallback(async () => {
     if (!selectedId || loadingAction) return;
     setLoadingAction('regenerate');
     try {
@@ -675,7 +666,7 @@ function DigestReviewer({
     } finally {
       setLoadingAction(null);
     }
-  };
+  }, [selectedId, loadingAction, csrfToken, emailsUrl]);
 
   const handleSendQueued = async () => {
     if (!confirm(`Send ${run.approved_count} queued emails?`)) return;
@@ -703,182 +694,313 @@ function DigestReviewer({
     }
   };
 
+  // ─── Keyboard shortcuts ─────────────────────────────────────
+  //
+  // ┌──────────────────┐
+  // │   BROWSING       │ ← default state (no INPUT/TEXTAREA focused)
+  // │                  │
+  // │ j/k = navigate   │
+  // │ a = approve      │
+  // │ x = skip         │
+  // │ e = focus editor │
+  // │ r = regenerate   │
+  // │ ←/→ = prev/next  │
+  // └───────┬──────────┘
+  //         │ press 'e' or click textarea/input
+  //         ▼
+  // ┌──────────────────┐
+  // │   EDITING        │ ← activeElement is INPUT/TEXTAREA/SELECT
+  // │                  │
+  // │ Esc = blur       │
+  // │ ⌘⏎ = approve    │
+  // │ all other keys   │
+  // │   = type normally│
+  // └───────┬──────────┘
+  //         │ Esc or blur
+  //         ▼
+  //      BROWSING
+  //
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if (loadingAction) return;
+
+      const target = e.target as HTMLElement;
+      const isEditing = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT';
+
+      if (isEditing) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          (target as HTMLElement).blur();
+        }
+        if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+          e.preventDefault();
+          handleApprove();
+        }
+        return;
+      }
+
+      switch (e.key) {
+        case 'j':
+        case 'ArrowDown':
+          e.preventDefault();
+          navigateNext();
+          break;
+        case 'k':
+        case 'ArrowUp':
+          e.preventDefault();
+          navigatePrev();
+          break;
+        case 'ArrowLeft':
+          navigatePrev();
+          break;
+        case 'ArrowRight':
+          navigateNext();
+          break;
+        case 'a':
+          e.preventDefault();
+          handleApprove();
+          break;
+        case 'x':
+          e.preventDefault();
+          handleSkip();
+          break;
+        case 'e':
+          e.preventDefault();
+          if (bodyRef.current) bodyRef.current.focus();
+          break;
+        case 'r':
+          e.preventDefault();
+          handleRegenerate();
+          break;
+        case 'Enter':
+          if (e.metaKey || e.ctrlKey) {
+            e.preventDefault();
+            handleApprove();
+          }
+          break;
+      }
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, [emails, selectedId, editSubject, editBody, loadingAction, handleApprove, handleSkip, handleRegenerate]);
+
   const approvedCount = emails.filter(e => e.status === 'approved').length;
   const pendingCount = emails.filter(e => ['pending', 'generated'].includes(e.status)).length;
 
   return (
-    <div style={{ display: 'flex', height: '100%', fontFamily: 'system-ui, -apple-system, sans-serif', position: 'relative' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', fontFamily: 'system-ui, -apple-system, sans-serif', position: 'relative' }}>
       {actionToast && (
         <div style={{ position: 'fixed', bottom: 20, right: 20, background: '#166534', color: 'white', padding: '10px 20px', borderRadius: 6, fontSize: 14, zIndex: 9999, display: 'flex', alignItems: 'center', gap: 8 }}>
           <span style={{ fontSize: 16 }}>&#10003;</span> {actionToast}
         </div>
       )}
-      {/* Left pane: user list */}
-      <div style={{ width: '240px', borderRight: '1px solid var(--fog-dark, #d1d5db)', display: 'flex', flexDirection: 'column', background: 'var(--fog-light, #f9fafb)' }}>
-        <div style={{ padding: '12px', borderBottom: '1px solid var(--fog-dark, #d1d5db)' }}>
-          <div style={{ fontSize: '14px', fontWeight: 600 }}>
-            {run.frequency.charAt(0).toUpperCase() + run.frequency.slice(1)} Digest
-          </div>
-          <div style={{ fontSize: '12px', color: '#6b7280', marginTop: '2px' }}>
-            {new Date(run.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
-          </div>
-          <div style={{ fontSize: '11px', color: '#9ca3af', marginTop: '4px' }}>
-            {run.total_count} users | {approvedCount} queued | {pendingCount} to review
-          </div>
-        </div>
-        <UserList emails={emails} selectedId={selectedId} onSelect={setSelectedId} />
-      </div>
 
-      {/* Center pane: email editor */}
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-        {/* Top bar */}
-        <div style={{ padding: '8px 16px', borderBottom: '1px solid var(--fog-dark, #d1d5db)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: '#fafafa', flexShrink: 0 }}>
-          <div style={{ fontSize: '13px', color: '#6b7280' }}>
-            {approvedCount} queued | {emails.filter(e => e.status === 'skipped').length} skipped | {pendingCount} to review
+      {/* Three-pane row */}
+      <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
+        {/* Left pane: user list */}
+        <div style={{ width: '240px', borderRight: '1px solid var(--fog-dark, #d1d5db)', display: 'flex', flexDirection: 'column', background: 'var(--fog-light, #f9fafb)', flexShrink: 0 }}>
+          <div style={{ padding: '12px', borderBottom: '1px solid var(--fog-dark, #d1d5db)' }}>
+            <div style={{ fontSize: '14px', fontWeight: 600 }}>
+              {run.frequency.charAt(0).toUpperCase() + run.frequency.slice(1)} Digest
+            </div>
+            <div style={{ fontSize: '12px', color: '#6b7280', marginTop: '2px' }}>
+              {new Date(run.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+            </div>
+            <div style={{ fontSize: '11px', color: '#9ca3af', marginTop: '4px' }}>
+              {run.total_count} users | {approvedCount} queued | {pendingCount} to review
+            </div>
           </div>
-          <div style={{ display: 'flex', gap: '8px' }}>
-            <button
-              onClick={handleSendQueued}
-              disabled={approvedCount === 0 || loadingAction === 'sendQueued'}
-              style={{
-                padding: '6px 12px', fontSize: '13px', borderRadius: '4px', border: 'none',
-                cursor: approvedCount > 0 && loadingAction !== 'sendQueued' ? 'pointer' : 'default',
-                background: approvedCount > 0 ? '#059669' : '#d1d5db', color: 'white',
-                opacity: loadingAction === 'sendQueued' ? 0.6 : 1,
-              }}
-            >
-              {loadingAction === 'sendQueued' ? 'Sending...' : `Send All Queued (${approvedCount})`}
-            </button>
-          </div>
+          <UserList emails={emails} selectedId={selectedId} onSelect={setSelectedId} />
         </div>
 
-        {/* Generation progress */}
-        {run.status === 'generating' && (
-          <div style={{ padding: '16px' }}>
-            <GenerationProgress run={run} statusUrl={statusUrl} csrfToken={csrfToken} onComplete={setRun} />
+        {/* Center pane: email editor */}
+        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden', minWidth: 0 }}>
+          {/* Top bar */}
+          <div style={{ padding: '8px 16px', borderBottom: '1px solid var(--fog-dark, #d1d5db)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: '#fafafa', flexShrink: 0 }}>
+            <div style={{ fontSize: '13px', color: '#6b7280' }}>
+              {approvedCount} queued | {emails.filter(e => e.status === 'skipped').length} skipped | {pendingCount} to review
+            </div>
+            <div style={{ display: 'flex', gap: '8px' }}>
+              <button
+                onClick={handleSendQueued}
+                disabled={approvedCount === 0 || loadingAction === 'sendQueued'}
+                style={{
+                  padding: '6px 12px', fontSize: '13px', borderRadius: '4px', border: 'none',
+                  cursor: approvedCount > 0 && loadingAction !== 'sendQueued' ? 'pointer' : 'default',
+                  background: approvedCount > 0 ? '#059669' : '#d1d5db', color: 'white',
+                  opacity: loadingAction === 'sendQueued' ? 0.6 : 1,
+                }}
+              >
+                {loadingAction === 'sendQueued' ? 'Sending...' : `Send All Queued (${approvedCount})`}
+              </button>
+            </div>
           </div>
-        )}
 
-        {/* Email detail */}
-        {loading ? (
-          <div style={{ padding: '24px', color: '#9ca3af' }}>Loading...</div>
-        ) : detail ? (
-          <div style={{ flex: 1, overflow: 'auto', padding: '16px' }}>
-            {/* Header */}
-            <div style={{ fontSize: '13px', color: '#6b7280', marginBottom: '12px', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-              <div>
-                <div>To: {detail.user_email} <a href={`/admin/users/${detail.user_id}`} target="_blank" rel="noopener noreferrer" style={{ fontSize: '12px', color: '#3b82f6', textDecoration: 'none', marginLeft: '6px' }}>[View User]</a></div>
-                <div>From: garry@garryslist.org</div>
-              </div>
-              {!isSent && (
-                <button onClick={handleRegenerate} disabled={!!loadingAction} style={{ padding: '4px 10px', fontSize: '12px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: loadingAction ? 'default' : 'pointer', background: 'white', color: '#6b7280', opacity: loadingAction === 'regenerate' ? 0.6 : 1 }}>
-                  {loadingAction === 'regenerate' ? 'Regenerating...' : '\u21BB Regenerate'}
-                </button>
-              )}
+          {/* Generation progress */}
+          {run.status === 'generating' && (
+            <div style={{ padding: '16px' }}>
+              <GenerationProgress run={run} statusUrl={statusUrl} csrfToken={csrfToken} onComplete={setRun} />
             </div>
+          )}
 
-            {/* Subject */}
-            <div style={{ marginBottom: '12px' }}>
-              <label style={{ fontSize: '12px', color: '#6b7280', display: 'block', marginBottom: '2px' }}>Subject</label>
-              <input
-                type="text"
-                value={editSubject}
-                onChange={e => setEditSubject(e.target.value)}
-                style={{ width: '100%', padding: '8px', border: '1px solid #d1d5db', borderRadius: '4px', fontSize: '14px', boxSizing: 'border-box', background: 'white' }}
-              />
-            </div>
-
-            {/* Body: side-by-side editor + preview */}
-            <div style={{ display: 'flex', gap: '16px', marginBottom: '12px' }}>
-              {/* Markdown editor */}
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <label style={{ fontSize: '12px', color: '#6b7280', display: 'block', marginBottom: '2px' }}>Markdown</label>
-                <textarea
-                  ref={bodyRef}
-                  value={editBody}
-                  onChange={e => setEditBody(e.target.value)}
-                  onFocus={() => { bodyFocusedRef.current = true; }}
-                  onBlur={() => { bodyFocusedRef.current = false; }}
-                  style={{
-                    width: '100%', padding: '8px', border: '1px solid #d1d5db', borderRadius: '4px',
-                    fontSize: '14px', fontFamily: 'Arial, Helvetica, sans-serif', lineHeight: '1.5',
-                    resize: 'none', minHeight: '200px', boxSizing: 'border-box', background: 'white',
-                  }}
-                />
-              </div>
-              {/* Rendered preview */}
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <label style={{ fontSize: '12px', color: '#6b7280', display: 'block', marginBottom: '2px' }}>Preview</label>
-                <div
-                  style={{
-                    padding: '8px', border: '1px solid #d1d5db', borderRadius: '4px',
-                    fontSize: '14px', fontFamily: 'Arial, Helvetica, sans-serif', lineHeight: '1.5',
-                    minHeight: '200px', background: 'white', overflowWrap: 'break-word', color: '#222',
-                  }}
-                  dangerouslySetInnerHTML={{ __html: digestBodyToPreviewHtml(editBody, embeddableMedia) }}
-                />
-              </div>
-            </div>
-
-            {/* Error */}
-            {detail.error_message && (
-              <div style={{ background: '#fef2f2', border: '1px solid #fecaca', borderRadius: '4px', padding: '8px', fontSize: '13px', color: '#dc2626', marginBottom: '12px' }}>
-                {detail.error_message}
-              </div>
-            )}
-
-            {/* Actions */}
-            <div style={{ display: 'flex', gap: '8px', marginBottom: '16px', flexWrap: 'wrap' }}>
-              <button onClick={navigatePrev} disabled={currentIndex <= 0 || !!loadingAction} style={{ padding: '6px 12px', fontSize: '13px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: currentIndex > 0 && !loadingAction ? 'pointer' : 'default', background: 'white', opacity: loadingAction ? 0.6 : 1 }}>
-                {'\u25C0'} Prev
-              </button>
-              <button onClick={handleSkip} disabled={!!loadingAction} style={{ padding: '6px 12px', fontSize: '13px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: loadingAction ? 'default' : 'pointer', background: 'white', opacity: loadingAction === 'skip' ? 0.6 : 1 }}>
-                {loadingAction === 'skip' ? 'Skipping...' : 'Skip'}
-              </button>
-              <button onClick={handleApprove} disabled={!!loadingAction} style={{ padding: '6px 12px', fontSize: '13px', border: 'none', borderRadius: '4px', cursor: loadingAction ? 'default' : 'pointer', background: '#2563eb', color: 'white', opacity: loadingAction === 'approve' ? 0.6 : 1 }}>
-                {loadingAction === 'approve' ? 'Approving...' : <>Approve & Queue {'\u25B6'}</>}
-              </button>
-              <button onClick={handleSendSingle} disabled={isSent || !!loadingAction} style={{ padding: '6px 12px', fontSize: '13px', border: 'none', borderRadius: '4px', cursor: isSent || loadingAction ? 'default' : 'pointer', background: isSent ? '#9ca3af' : '#059669', color: 'white', opacity: loadingAction === 'send' ? 0.6 : 1 }}>
-                {isSent ? 'Sent' : loadingAction === 'send' ? 'Sending...' : 'Approve & Send'}
-              </button>
-
-              <button onClick={navigateNext} disabled={currentIndex >= emails.length - 1 || !!loadingAction} style={{ padding: '6px 12px', fontSize: '13px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: currentIndex < emails.length - 1 && !loadingAction ? 'pointer' : 'default', background: 'white', opacity: loadingAction ? 0.6 : 1 }}>
-                Next {'\u25B6'}
-              </button>
-            </div>
-
-            {/* Simulate Reply (dev-only, for sent/sending emails) */}
-            {isSent && (
-              <div style={{ marginBottom: '16px', padding: '12px', background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: '6px' }}>
-                <div style={{ fontSize: '12px', fontWeight: 600, marginBottom: '6px', color: '#166534' }}>Simulate Reply</div>
-                <textarea
-                  value={simulateReplyText}
-                  onChange={e => setSimulateReplyText(e.target.value)}
-                  placeholder="Type a simulated reply from this user..."
-                  style={{ width: '100%', minHeight: '60px', padding: '8px', fontSize: '13px', border: '1px solid #d1d5db', borderRadius: '4px', resize: 'vertical', fontFamily: 'inherit' }}
-                />
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '6px' }}>
-                  <button
-                    onClick={handleSimulateReply}
-                    disabled={!simulateReplyText.trim() || simulateReplyStatus === 'sending'}
-                    style={{ padding: '4px 12px', fontSize: '12px', border: 'none', borderRadius: '4px', cursor: simulateReplyText.trim() && simulateReplyStatus !== 'sending' ? 'pointer' : 'default', background: '#166534', color: 'white', opacity: !simulateReplyText.trim() || simulateReplyStatus === 'sending' ? 0.5 : 1 }}
-                  >
-                    {simulateReplyStatus === 'sending' ? 'Sending...' : 'Send Reply'}
+          {/* Email detail */}
+          {loading ? (
+            <div style={{ padding: '24px', color: '#9ca3af' }}>Loading...</div>
+          ) : detail ? (
+            <div style={{ flex: 1, overflow: 'auto', padding: '16px' }}>
+              {/* Header */}
+              <div style={{ fontSize: '13px', color: '#6b7280', marginBottom: '12px', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                <div>
+                  <div>To: {detail.user_email} <a href={`/admin/users/${detail.user_id}`} target="_blank" rel="noopener noreferrer" style={{ fontSize: '12px', color: '#3b82f6', textDecoration: 'none', marginLeft: '6px' }}>[View User]</a></div>
+                  <div>From: garry@garryslist.org</div>
+                </div>
+                {!isSent && (
+                  <button onClick={handleRegenerate} disabled={!!loadingAction} style={{ padding: '4px 10px', fontSize: '12px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: loadingAction ? 'default' : 'pointer', background: 'white', color: '#6b7280', opacity: loadingAction === 'regenerate' ? 0.6 : 1 }}>
+                    {loadingAction === 'regenerate' ? 'Regenerating...' : '\u21BB Regenerate'}
                   </button>
-                  {simulateReplyStatus === 'sent' && <span style={{ fontSize: '12px', color: '#166534' }}>Reply created! Check user's Emails tab.</span>}
-                  {simulateReplyStatus === 'error' && <span style={{ fontSize: '12px', color: '#dc2626' }}>Failed to simulate reply</span>}
+                )}
+              </div>
+
+              {/* Subject */}
+              <div style={{ marginBottom: '12px' }}>
+                <label style={{ fontSize: '12px', color: '#6b7280', display: 'block', marginBottom: '2px' }}>Subject</label>
+                <input
+                  type="text"
+                  value={editSubject}
+                  onChange={e => setEditSubject(e.target.value)}
+                  style={{ width: '100%', padding: '8px', border: '1px solid #d1d5db', borderRadius: '4px', fontSize: '14px', boxSizing: 'border-box', background: 'white' }}
+                />
+              </div>
+
+              {/* Body: side-by-side editor + preview */}
+              <div style={{ display: 'flex', gap: '16px', marginBottom: '12px' }}>
+                {/* Markdown editor */}
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <label style={{ fontSize: '12px', color: '#6b7280', display: 'block', marginBottom: '2px' }}>Markdown</label>
+                  <textarea
+                    ref={bodyRef}
+                    value={editBody}
+                    onChange={e => setEditBody(e.target.value)}
+                    onFocus={() => { bodyFocusedRef.current = true; }}
+                    onBlur={() => { bodyFocusedRef.current = false; }}
+                    style={{
+                      width: '100%', padding: '8px', border: '1px solid #d1d5db', borderRadius: '4px',
+                      fontSize: '14px', fontFamily: 'Arial, Helvetica, sans-serif', lineHeight: '1.5',
+                      resize: 'none', minHeight: '200px', boxSizing: 'border-box', background: 'white',
+                    }}
+                  />
+                </div>
+                {/* Rendered preview (debounced) */}
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <label style={{ fontSize: '12px', color: '#6b7280', display: 'block', marginBottom: '2px' }}>Preview</label>
+                  <div
+                    style={{
+                      padding: '8px', border: '1px solid #d1d5db', borderRadius: '4px',
+                      fontSize: '14px', fontFamily: 'Arial, Helvetica, sans-serif', lineHeight: '1.5',
+                      minHeight: '200px', background: 'white', overflowWrap: 'break-word', color: '#222',
+                    }}
+                    dangerouslySetInnerHTML={{ __html: previewHtml }}
+                  />
                 </div>
               </div>
-            )}
 
-            <EmbedsReference posts={embeddablePosts} media={embeddableMedia} />
-            <UserContextPanel context={detail.user_context} />
-            <DiffPanel diff={detail.diff} />
-            <AiLogsPanel detail={detail} />
+              {/* Error */}
+              {detail.error_message && (
+                <div style={{ background: '#fef2f2', border: '1px solid #fecaca', borderRadius: '4px', padding: '8px', fontSize: '13px', color: '#dc2626', marginBottom: '12px' }}>
+                  {detail.error_message}
+                </div>
+              )}
+
+              {/* Actions */}
+              <div style={{ display: 'flex', gap: '8px', marginBottom: '16px', flexWrap: 'wrap' }}>
+                <button onClick={handleSkip} disabled={!!loadingAction} style={{ padding: '6px 12px', fontSize: '13px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: loadingAction ? 'default' : 'pointer', background: 'white', opacity: loadingAction === 'skip' ? 0.6 : 1 }}>
+                  {loadingAction === 'skip' ? 'Skipping...' : '[x] Skip'}
+                </button>
+                <button onClick={handleApprove} disabled={!!loadingAction} style={{ padding: '6px 12px', fontSize: '13px', border: 'none', borderRadius: '4px', cursor: loadingAction ? 'default' : 'pointer', background: '#2563eb', color: 'white', opacity: loadingAction === 'approve' ? 0.6 : 1 }}>
+                  {loadingAction === 'approve' ? 'Approving...' : <>[a] Approve & Queue {'\u25B6'}</>}
+                </button>
+                <button onClick={handleSendSingle} disabled={isSent || !!loadingAction} style={{ padding: '6px 12px', fontSize: '13px', border: 'none', borderRadius: '4px', cursor: isSent || loadingAction ? 'default' : 'pointer', background: isSent ? '#9ca3af' : '#059669', color: 'white', opacity: loadingAction === 'send' ? 0.6 : 1 }}>
+                  {isSent ? 'Sent' : loadingAction === 'send' ? 'Sending...' : 'Approve & Send'}
+                </button>
+                <div style={{ flex: 1 }} />
+                <button
+                  onClick={handleSendQueued}
+                  disabled={approvedCount === 0 || loadingAction === 'sendQueued'}
+                  style={{
+                    padding: '6px 12px', fontSize: '13px', borderRadius: '4px', border: 'none',
+                    cursor: approvedCount > 0 && loadingAction !== 'sendQueued' ? 'pointer' : 'default',
+                    background: approvedCount > 0 ? '#059669' : '#d1d5db', color: 'white',
+                    opacity: loadingAction === 'sendQueued' ? 0.6 : 1,
+                  }}
+                >
+                  {loadingAction === 'sendQueued' ? 'Sending...' : `Send All Queued (${approvedCount})`}
+                </button>
+              </div>
+
+              {/* Simulate Reply (dev-only, for sent/sending emails) */}
+              {isSent && (
+                <div style={{ marginBottom: '16px', padding: '12px', background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: '6px' }}>
+                  <div style={{ fontSize: '12px', fontWeight: 600, marginBottom: '6px', color: '#166534' }}>Simulate Reply</div>
+                  <textarea
+                    value={simulateReplyText}
+                    onChange={e => setSimulateReplyText(e.target.value)}
+                    placeholder="Type a simulated reply from this user..."
+                    style={{ width: '100%', minHeight: '60px', padding: '8px', fontSize: '13px', border: '1px solid #d1d5db', borderRadius: '4px', resize: 'vertical', fontFamily: 'inherit' }}
+                  />
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '6px' }}>
+                    <button
+                      onClick={handleSimulateReply}
+                      disabled={!simulateReplyText.trim() || simulateReplyStatus === 'sending'}
+                      style={{ padding: '4px 12px', fontSize: '12px', border: 'none', borderRadius: '4px', cursor: simulateReplyText.trim() && simulateReplyStatus !== 'sending' ? 'pointer' : 'default', background: '#166534', color: 'white', opacity: !simulateReplyText.trim() || simulateReplyStatus === 'sending' ? 0.5 : 1 }}
+                    >
+                      {simulateReplyStatus === 'sending' ? 'Sending...' : 'Send Reply'}
+                    </button>
+                    {simulateReplyStatus === 'sent' && <span style={{ fontSize: '12px', color: '#166534' }}>Reply created! Check user's Emails tab.</span>}
+                    {simulateReplyStatus === 'error' && <span style={{ fontSize: '12px', color: '#dc2626' }}>Failed to simulate reply</span>}
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div style={{ padding: '24px', color: '#9ca3af' }}>Select a user to review their email</div>
+          )}
+        </div>
+
+        {/* Right pane: user context + panels */}
+        <div style={{ width: '280px', borderLeft: '1px solid var(--fog-dark, #d1d5db)', display: 'flex', flexDirection: 'column', overflow: 'auto', background: 'var(--fog-light, #f9fafb)', flexShrink: 0 }}>
+          <div style={{ padding: '10px 12px', borderBottom: '1px solid var(--fog-dark, #d1d5db)', fontSize: '13px', fontWeight: 600, color: '#6b7280' }}>
+            User Context
           </div>
-        ) : (
-          <div style={{ padding: '24px', color: '#9ca3af' }}>Select a user to review their email</div>
-        )}
+          {detail ? (
+            <div style={{ flex: 1, overflowY: 'auto' }}>
+              <DigestUserContextPanel detail={detail} />
+              <div style={{ padding: '0 12px 12px' }}>
+                <EmbedsReference posts={embeddablePosts} media={embeddableMedia} />
+                <DiffPanel diff={detail.diff} />
+                <AiLogsPanel detail={detail} />
+                <UserContextPanel context={detail.user_context} />
+              </div>
+            </div>
+          ) : (
+            <div style={{ padding: '24px', color: '#9ca3af', fontSize: '13px', textAlign: 'center' }}>
+              Select a user
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Status bar */}
+      <div style={{
+        padding: '4px 16px',
+        background: 'var(--earth-dark, #374151)',
+        color: 'rgba(255,255,255,0.7)',
+        fontSize: '11px',
+        flexShrink: 0,
+        display: 'flex',
+        alignItems: 'center',
+        gap: '4px',
+      }}>
+        {'j/k nav \u00B7 a approve \u00B7 x skip \u00B7 e edit \u00B7 r regen \u00B7 \u2318\u23CE approve from editor'}
       </div>
     </div>
   );

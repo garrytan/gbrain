@@ -24,13 +24,14 @@ const mockRun: DigestRun = {
 };
 
 const mockEmails: EmailSummary[] = [
-  { id: 1, user_name: 'Jane Smith', user_email: 'jane@example.com', status: 'generated', subject: 'Housing update' },
-  { id: 2, user_name: 'Mike Chen', user_email: 'mike@example.com', status: 'pending', subject: null },
-  { id: 3, user_name: 'Sarah Lee', user_email: 'sarah@example.com', status: 'approved', subject: 'Safety news' },
+  { id: 1, user_id: 10, user_name: 'Jane Smith', user_email: 'jane@example.com', status: 'generated', subject: 'Housing update' },
+  { id: 2, user_id: 20, user_name: 'Mike Chen', user_email: 'mike@example.com', status: 'generated', subject: null },
+  { id: 3, user_id: 30, user_name: 'Sarah Lee', user_email: 'sarah@example.com', status: 'approved', subject: 'Safety news' },
 ];
 
 const mockDetail: EmailDetail = {
   id: 1,
+  user_id: 10,
   user_name: 'Jane Smith',
   user_email: 'jane@example.com',
   status: 'generated',
@@ -45,6 +46,10 @@ const mockDetail: EmailDetail = {
   user_context: { first_name: 'Jane', membership_status: 'active' },
   post_data: {},
   membership_status: 'active',
+  affinity_score: 72,
+  admin_summary: 'YIMBY founder, pro-housing',
+  social_connections: [{ provider: 'x', username: 'janesmith', profile_url: 'https://x.com/janesmith' }],
+  memories: [{ category: 'issue', content: 'Supports housing reform' }],
   llm_prompt: 'System: You are Garry Tan...',
   llm_response: '{"subject":"Housing update","body":"Hi Jane"}',
   llm_model: 'claude-haiku-4-5-20251001',
@@ -161,7 +166,7 @@ describe('DigestReviewer', () => {
 
   it('hides regenerate button for sent emails', async () => {
     const sentEmails: EmailSummary[] = [
-      { id: 1, user_name: 'Jane Smith', user_email: 'jane@example.com', status: 'sent', subject: 'Housing update' },
+      { id: 1, user_id: 10, user_name: 'Jane Smith', user_email: 'jane@example.com', status: 'sent', subject: 'Housing update' },
     ];
     const sentFetch = vi.fn((url: string) => {
       if (url.includes('.json') && !url.match(/\/\d+\.json/)) {
@@ -185,11 +190,12 @@ describe('DigestReviewer', () => {
     });
   });
 
-  it('renders collapsible sections', async () => {
+  it('renders right panel sections', async () => {
     render(<DigestReviewer {...defaultProps} />);
     await waitFor(() => {
       expect(screen.getByText(/Embeds Reference/)).toBeInTheDocument();
-      expect(screen.getByText(/User Context/)).toBeInTheDocument();
+      // "User Context" appears as right panel header + collapsible section for raw JSON
+      expect(screen.getAllByText(/User Context/).length).toBeGreaterThan(0);
       expect(screen.getByText(/AI Logs/)).toBeInTheDocument();
     });
   });
@@ -210,7 +216,7 @@ describe('DigestReviewer', () => {
 
     render(<DigestReviewer {...defaultProps} />);
     await waitFor(() => {
-      expect(screen.getByText(/Select a user/)).toBeInTheDocument();
+      expect(screen.getByText(/Select a user to review/)).toBeInTheDocument();
     });
   });
 
@@ -251,7 +257,7 @@ describe('DigestReviewer', () => {
     });
 
     const buttons = screen.getAllByRole('button');
-    const skipButton = buttons.find(b => b.textContent === 'Skip');
+    const skipButton = buttons.find(b => b.textContent?.includes('Skip'));
     if (skipButton) fireEvent.click(skipButton);
 
     await waitFor(() => {
@@ -262,7 +268,7 @@ describe('DigestReviewer', () => {
 
   it('disables Approve & Send button when email is sent', async () => {
     const sentEmails: EmailSummary[] = [
-      { id: 1, user_name: 'Jane Smith', user_email: 'jane@example.com', status: 'sent', subject: 'Housing update' },
+      { id: 1, user_id: 10, user_name: 'Jane Smith', user_email: 'jane@example.com', status: 'sent', subject: 'Housing update' },
     ];
     const sentFetch = vi.fn((url: string, options?: RequestInit) => {
       if (url.includes('.json') && !url.match(/\/\d+\.json/)) {
@@ -292,13 +298,37 @@ describe('DigestReviewer', () => {
     });
   });
 
-  it('user context opens and shows data', async () => {
+  it('user context panel shows data in right panel', async () => {
     render(<DigestReviewer {...defaultProps} />);
     await waitFor(() => {
-      expect(screen.getByText(/User Context/)).toBeInTheDocument();
+      // User context panel in right panel shows user info directly
+      // Score badge should appear
+      expect(screen.getByText(/Score: 72/)).toBeInTheDocument();
+      expect(screen.getByText(/YIMBY founder/)).toBeInTheDocument();
+      expect(screen.getByText(/@janesmith/)).toBeInTheDocument();
+    });
+  });
+
+  it('user context panel shows memories', async () => {
+    render(<DigestReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByText(/Supports housing reform/)).toBeInTheDocument();
+    });
+  });
+
+  it('raw user context opens and shows data', async () => {
+    render(<DigestReviewer {...defaultProps} />);
+    await waitFor(() => {
+      // Find the collapsible "User Context" section (raw JSON) in right panel
+      const buttons = screen.getAllByRole('button');
+      const ucButton = buttons.find(b => b.textContent?.includes('User Context'));
+      expect(ucButton).toBeTruthy();
     });
 
-    fireEvent.click(screen.getByText(/User Context/));
+    // Click to expand
+    const buttons = screen.getAllByRole('button');
+    const ucButton = buttons.find(b => b.textContent?.includes('User Context'));
+    if (ucButton) fireEvent.click(ucButton);
     await waitFor(() => {
       expect(screen.getByText(/first_name/)).toBeInTheDocument();
     });
@@ -322,6 +352,11 @@ describe('DigestReviewer', () => {
       const stats = screen.getAllByText(/to review/);
       expect(stats.length).toBeGreaterThan(0);
     });
+  });
+
+  it('shows keyboard shortcut status bar', async () => {
+    render(<DigestReviewer {...defaultProps} />);
+    expect(screen.getByText(/j\/k nav/)).toBeInTheDocument();
   });
 
   it('updates hash on email selection', async () => {
@@ -359,5 +394,100 @@ describe('DigestReviewer', () => {
 
     // Clean up
     window.location.hash = '';
+  });
+
+  // ─── Keyboard shortcut tests ────────────────────────────────
+
+  it('j key navigates to next email', async () => {
+    render(<DigestReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(window.location.hash).toBe('#email-1');
+    });
+
+    fireEvent.keyDown(window, { key: 'j' });
+    await waitFor(() => {
+      expect(window.location.hash).toBe('#email-2');
+    });
+  });
+
+  it('k key navigates to previous email', async () => {
+    render(<DigestReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(window.location.hash).toBe('#email-1');
+    });
+
+    // Go to second first
+    fireEvent.keyDown(window, { key: 'j' });
+    await waitFor(() => {
+      expect(window.location.hash).toBe('#email-2');
+    });
+
+    // Then back
+    fireEvent.keyDown(window, { key: 'k' });
+    await waitFor(() => {
+      expect(window.location.hash).toBe('#email-1');
+    });
+  });
+
+  it('a key triggers approve', async () => {
+    render(<DigestReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByText(/Approve & Queue/)).toBeInTheDocument();
+    });
+
+    fireEvent.keyDown(window, { key: 'a' });
+
+    await waitFor(() => {
+      const approveCalls = fetchMock.mock.calls.filter((c: string[]) => c[0]?.includes('/approve'));
+      expect(approveCalls.length).toBe(1);
+    });
+  });
+
+  it('x key triggers skip', async () => {
+    render(<DigestReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByText(/Approve & Queue/)).toBeInTheDocument();
+    });
+
+    fireEvent.keyDown(window, { key: 'x' });
+
+    await waitFor(() => {
+      const skipCalls = fetchMock.mock.calls.filter((c: string[]) => c[0]?.includes('/skip'));
+      expect(skipCalls.length).toBe(1);
+    });
+  });
+
+  it('keyboard shortcuts suppressed when input is focused', async () => {
+    render(<DigestReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByDisplayValue('Housing update')).toBeInTheDocument();
+    });
+
+    // Focus the subject input
+    const input = screen.getByDisplayValue('Housing update');
+    input.focus();
+
+    // Press 'a' - should NOT trigger approve (typing in input)
+    const callsBefore = fetchMock.mock.calls.filter((c: string[]) => c[0]?.includes('/approve')).length;
+    fireEvent.keyDown(input, { key: 'a' });
+
+    // Give it a moment to not fire
+    await new Promise(r => setTimeout(r, 50));
+    const callsAfter = fetchMock.mock.calls.filter((c: string[]) => c[0]?.includes('/approve')).length;
+    expect(callsAfter).toBe(callsBefore);
+  });
+
+  it('Escape blurs focused input', async () => {
+    render(<DigestReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByDisplayValue('Housing update')).toBeInTheDocument();
+    });
+
+    const input = screen.getByDisplayValue('Housing update');
+    input.focus();
+    expect(document.activeElement).toBe(input);
+
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(document.activeElement).not.toBe(input);
   });
 });
