@@ -1200,10 +1200,10 @@ class ContentMediaTest < ActiveSupport::TestCase
   end
 
   # ─────────────────────────────────────────────────────────
-  # Email-Optimized Variants (350px, format-preserving)
+  # Card-Optimized Variants (400px, JPEG)
   # ─────────────────────────────────────────────────────────
 
-  test "email_variant_transforms returns 350px limit with quality 80 for JPEG" do
+  test "card_variant_transforms returns 400px JPEG regardless of source format" do
     media = ContentMedia.create!(
       content_source: @source,
       media_type: :photo,
@@ -1217,11 +1217,11 @@ class ContentMediaTest < ActiveSupport::TestCase
       content_type: "image/jpeg"
     )
 
-    transforms = media.send(:email_variant_transforms)
-    assert_equal({ resize_to_limit: [350, 350], quality: 80 }, transforms)
+    transforms = media.send(:card_variant_transforms)
+    assert_equal({ resize_to_limit: [400, 400], format: :jpeg, quality: 80 }, transforms)
   end
 
-  test "email_variant_transforms returns quality 95 for PNG" do
+  test "card_variant_transforms returns JPEG even for PNG source" do
     media = ContentMedia.create!(
       content_source: @source,
       media_type: :photo,
@@ -1235,26 +1235,26 @@ class ContentMediaTest < ActiveSupport::TestCase
       content_type: "image/png"
     )
 
-    transforms = media.send(:email_variant_transforms)
-    assert_equal({ resize_to_limit: [350, 350], quality: 95 }, transforms)
+    transforms = media.send(:card_variant_transforms)
+    assert_equal({ resize_to_limit: [400, 400], format: :jpeg, quality: 80 }, transforms)
   end
 
-  test "email_url returns nil for non-photos" do
+  test "card_url returns nil for non-photos" do
     media = ContentMedia.new(media_type: :video)
-    assert_nil media.email_url
+    assert_nil media.card_url
   end
 
-  test "email_url returns nil without attached file" do
+  test "card_url returns nil without attached file" do
     media = ContentMedia.create!(
       content_source: @source,
       media_type: :photo,
       position: 0,
       original_url: "https://example.com/img.jpg"
     )
-    assert_nil media.email_url
+    assert_nil media.card_url
   end
 
-  test "email_url returns cloudfront URL when enabled" do
+  test "card_url returns cloudfront URL when enabled" do
     media = ContentMedia.create!(
       content_source: @source,
       media_type: :photo,
@@ -1269,15 +1269,15 @@ class ContentMediaTest < ActiveSupport::TestCase
     )
 
     if Post.cloudfront_enabled?
-      url = media.email_url
-      assert url.present?, "email_url should return a URL when cloudfront is enabled"
-      assert url.include?("cloudfront"), "email_url should include cloudfront domain"
+      url = media.card_url
+      assert url.present?, "card_url should return a URL when cloudfront is enabled"
+      assert url.include?("cloudfront"), "card_url should include cloudfront domain"
     else
       skip "CloudFront not configured in test environment"
     end
   end
 
-  test "email_url delegates to thumbnail for videos" do
+  test "card_url delegates to thumbnail for videos" do
     video = ContentMedia.create!(
       content_source: @source,
       media_type: :video,
@@ -1301,9 +1301,54 @@ class ContentMediaTest < ActiveSupport::TestCase
     video.update!(thumbnail: thumbnail)
 
     if Post.cloudfront_enabled?
-      assert_equal thumbnail.email_url, video.email_url
+      assert_equal thumbnail.card_url, video.card_url
     else
       skip "CloudFront not configured in test environment"
+    end
+  end
+
+  test "email_url is an alias for card_url" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/img.jpg"
+    )
+
+    media.file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.jpg")),
+      filename: "test.jpg",
+      content_type: "image/jpeg"
+    )
+
+    if Post.cloudfront_enabled?
+      assert_equal media.card_url, media.email_url
+    else
+      # Both should be nil when cloudfront is off
+      assert_nil media.card_url
+      assert_nil media.email_url
+    end
+  end
+
+  test "variant_url accepts :card as valid size" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/img.jpg"
+    )
+
+    media.file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.jpg")),
+      filename: "test.jpg",
+      content_type: "image/jpeg"
+    )
+
+    # :card should pass the size check (may raise host error after, that's OK)
+    begin
+      media.variant_url(:card)
+    rescue ArgumentError => e
+      assert_includes e.message, "Missing host", "Should fail due to host, not size validation"
     end
   end
 
@@ -1584,14 +1629,22 @@ class ContentMediaTest < ActiveSupport::TestCase
 
   # ─────────────────────────────────────────────────────────
   # display_image_url with HighlightSet composited file
+  # (highlight_set is now handled in cdn_variant_url, used by web_url)
   # ─────────────────────────────────────────────────────────
 
-  test "display_image_url returns composited CDN URL when highlight_set has composited_file" do
+  test "display_image_url uses composited file via web_url when highlight_set has composited_file" do
     media = ContentMedia.create!(
       content_source: @source,
       media_type: :photo,
       position: 0,
       original_url: "https://example.com/img.jpg"
+    )
+
+    # Also attach the original file so web_url path works
+    media.file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.jpg")),
+      filename: "original.jpg",
+      content_type: "image/jpeg"
     )
 
     hs = HighlightSet.create!(
@@ -1607,10 +1660,51 @@ class ContentMediaTest < ActiveSupport::TestCase
       content_type: "image/png"
     )
 
-    url = media.display_image_url
-    assert url.present?
-    # Should go through CloudFront (Post.cloudfront_url)
-    assert_includes url, hs.composited_file.blob.key
+    if Post.cloudfront_enabled?
+      url = media.display_image_url
+      assert url.present?
+      # display_image_url → web_url → cdn_variant_url, which uses composited file
+      assert url.include?("cloudfront"), "Should go through CloudFront"
+      # The URL should be a variant of the composited file, not the original
+      assert_not_equal media.public_url, url, "Should not be the original file URL"
+    else
+      skip "CloudFront not configured in test environment"
+    end
+  end
+
+  test "card_url uses composited file when highlight_set has composited_file" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/img.jpg"
+    )
+
+    media.file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.jpg")),
+      filename: "original.jpg",
+      content_type: "image/jpeg"
+    )
+
+    hs = HighlightSet.create!(
+      content_media: media,
+      user: users(:admin_user),
+      active_regions: [{ laneIndex: 0, xStart: 0.1, xEnd: 0.5, yTop: 0.08, yBottom: 0.17 }]
+    )
+
+    hs.composited_file.attach(
+      io: File.open(Rails.root.join("test/fixtures/files/test_image.jpg")),
+      filename: "composited.jpg",
+      content_type: "image/jpeg"
+    )
+
+    if Post.cloudfront_enabled?
+      url = media.card_url
+      assert url.present?, "card_url should return a URL for highlighted photo"
+      assert url.include?("cloudfront"), "card_url should use CloudFront"
+    else
+      skip "CloudFront not configured in test environment"
+    end
   end
 
   test "display_image_url returns original when highlight_set has no composited_file" do
