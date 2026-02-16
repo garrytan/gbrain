@@ -1,5 +1,5 @@
 class Admin::PostsController < Admin::BaseController
-  before_action :set_post, only: [ :show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :hide, :unhide, :pin, :unpin, :pinned_positions, :regenerate, :reingest, :generation_status, :set_featured_media, :clear_featured_media, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision, :upload_media, :media_status ]
+  before_action :set_post, only: [ :show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :hide, :unhide, :pin, :unpin, :pinned_positions, :regenerate, :reingest, :generation_status, :set_featured_media, :clear_featured_media, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision, :upload_media, :media_status, :generate_image_concepts, :concept_generation_status, :generate_image, :render_media_card ]
 
   def index
     posts = Post.newest_first.includes(:author)
@@ -542,8 +542,84 @@ class Admin::PostsController < Admin::BaseController
       extracted_text: media.extracted_text&.truncate(100),
       width: media.metadata&.dig("width"),
       height: media.metadata&.dig("height"),
-      last_error: media.last_error
+      last_error: media.last_error,
+      generation_error_type: media.metadata&.dig("generation_error_type")
     }
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # AI Image Generation
+  # ─────────────────────────────────────────────────────────
+
+  def generate_image_concepts
+    text = @post.body.presence || @post.content&.to_plain_text
+    if text.blank?
+      return render json: { error: "Post has no content to generate concepts from" }, status: :unprocessable_entity
+    end
+
+    cache_key = "ai_concepts:#{@post.id}:#{SecureRandom.hex(8)}"
+    GenerateConceptsJob.perform_later(@post.id, cache_key)
+
+    render json: { cache_key: cache_key }
+  end
+
+  def concept_generation_status
+    cache_key = params[:cache_key].to_s
+    cached = Rails.cache.read(cache_key)
+
+    if cached.nil?
+      render json: { status: "pending" }
+    else
+      render json: cached
+    end
+  end
+
+  def generate_image
+    concept = params[:concept].to_s.strip
+    if concept.blank?
+      return render json: { error: "No concept provided" }, status: :unprocessable_entity
+    end
+
+    bundle = @post.content_bundle || create_bundle_for_post(@post)
+
+    source = ContentSource.create!(
+      source_type: :ai_generated_image,
+      source_url: "ai-image://#{SecureRandom.uuid}",
+      title: "AI generated: #{@post.title.to_s.truncate(80)}",
+      crawl_status: :crawl_complete,
+      metadata: {
+        "concept" => concept,
+        "model" => "dall-e-3",
+        "post_id" => @post.id
+      }
+    )
+
+    bundle.content_bundle_items.create!(
+      content_source: source,
+      role: :ai_generated_image,
+      position: bundle.content_bundle_items.maximum(:position).to_i + 1
+    )
+
+    media = source.content_media.create!(
+      media_type: :photo,
+      processing_status: :downloading,
+      metadata: { "source" => "ai_generated", "concept" => concept.truncate(500) }
+    )
+
+    GenerateImageJob.perform_later(media.id, concept)
+
+    render json: { media_id: media.id }
+  rescue => e
+    Rails.logger.error("[generate_image] #{e.class}: #{e.message}")
+    render json: { error: e.message }, status: :unprocessable_entity
+  end
+
+  def render_media_card
+    media = ContentMedia.find(params[:media_id])
+    current_featured_id = @post.featured_content_media_id || @post.structured_content&.dig("featured_media_id")
+    is_featured = current_featured_id == media.id
+
+    render partial: "admin/posts/source_media", locals: { media: media, post: @post, is_featured: is_featured }
   end
 
   private
