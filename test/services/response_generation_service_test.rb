@@ -42,6 +42,20 @@ class ResponseGenerationServiceTest < ActiveSupport::TestCase
     assert_nil result
   end
 
+  test "scopes RAG search to blog posts only" do
+    called_with_scope = nil
+    ContentChunk.stubs(:search).with { |_query, **kwargs|
+      called_with_scope = kwargs[:source_scope]
+      true
+    }.returns([])
+
+    service = ResponseGenerationService.new(@reply)
+    service.send(:find_relevant_articles)
+
+    assert_not_nil called_with_scope, "Expected source_scope to be passed"
+    assert_includes called_with_scope.to_sql, "blog_post"
+  end
+
   test "uses conversation thread for context" do
     service = ResponseGenerationService.new(@reply)
     prompt = ResponsePromptBuilder.new(
