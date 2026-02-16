@@ -8,7 +8,7 @@ primary_region = 'sjc'
   dockerfile = 'Dockerfile'
 
 [deploy]
-  release_command = 'bin/rails db:prepare'
+  release_command = 'bin/rails db:migrate'
 
 [env]
   RAILS_ENV = 'staging'
