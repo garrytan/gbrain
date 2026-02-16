@@ -518,15 +518,15 @@ function Highlighter({ postContext: initialPostContext, highlightSetId: initialS
   }, [saveRef, handleExport]);
 
   // ─────────────────────────────────────────────────
-  // Canvas interaction: mouse handlers
+  // Canvas interaction: coordinate helpers + handlers
   // ─────────────────────────────────────────────────
-  const getCanvasCoords = useCallback((e: React.MouseEvent): { x: number; y: number } | null => {
+  const getCanvasCoords = useCallback((clientX: number, clientY: number): { x: number; y: number } | null => {
     const canvas = canvasRef.current;
     if (!canvas || !imageDimensions) return null;
     const rect = canvas.getBoundingClientRect();
     return {
-      x: (e.clientX - rect.left) / rect.width,
-      y: (e.clientY - rect.top) / rect.height,
+      x: (clientX - rect.left) / rect.width,
+      y: (clientY - rect.top) / rect.height,
     };
   }, [imageDimensions]);
 
@@ -551,8 +551,9 @@ function Highlighter({ postContext: initialPostContext, highlightSetId: initialS
     return null;
   }, [highlights]);
 
-  const handleMouseDown = useCallback((e: React.MouseEvent) => {
-    const coords = getCanvasCoords(e);
+  // Shared pointer logic (used by both mouse and touch handlers)
+  const handlePointerDown = useCallback((clientX: number, clientY: number) => {
+    const coords = getCanvasCoords(clientX, clientY);
     if (!coords) return;
 
     // Check for edge drag (resize)
@@ -582,19 +583,9 @@ function Highlighter({ postContext: initialPostContext, highlightSetId: initialS
     }
   }, [getCanvasCoords, findEdgeAt, findRegionAt, findLaneAt, highlights]);
 
-  const handleMouseMove = useCallback((e: React.MouseEvent) => {
-    const coords = getCanvasCoords(e);
+  const handlePointerMove = useCallback((clientX: number, clientY: number, altKey: boolean = false) => {
+    const coords = getCanvasCoords(clientX, clientY);
     if (!coords) return;
-
-    // Update hovered lane
-    setHoveredLane(findLaneAt(coords.y));
-
-    // Update cursor for edge handles
-    const canvas = canvasRef.current;
-    if (canvas) {
-      const edge = findEdgeAt(coords.x, coords.y);
-      canvas.style.cursor = edge ? 'col-resize' : (findLaneAt(coords.y) >= 0 ? 'text' : 'default');
-    }
 
     if (!dragState || !dragMode) return;
 
@@ -640,10 +631,9 @@ function Highlighter({ postContext: initialPostContext, highlightSetId: initialS
       }
     } else if (dragMode === 'resize-left' || dragMode === 'resize-right') {
       const regionIdx = dragState.regionIndex!;
-      const useAlt = e.altKey;
 
       let newX = coords.x;
-      if (!useAlt) {
+      if (!altKey) {
         newX = findNearestCharBoundary(coords.x, dragState.laneIndex, words, lanes);
       }
 
@@ -659,15 +649,54 @@ function Highlighter({ postContext: initialPostContext, highlightSetId: initialS
         return updated;
       });
     }
-  }, [getCanvasCoords, dragState, dragMode, lanes, words, highlights, findLaneAt, findEdgeAt]);
+  }, [getCanvasCoords, dragState, dragMode, lanes, words, highlights]);
 
-  const handleMouseUp = useCallback(() => {
-    if (dragMode === 'select' && dragState) {
-      // Finalize the selection — it's already in highlights from mousemove
-    }
+  const handlePointerUp = useCallback(() => {
     setDragMode(null);
     setDragState(null);
-  }, [dragMode, dragState]);
+  }, []);
+
+  // Mouse handlers (delegate to shared pointer logic)
+  const handleMouseDown = useCallback((e: React.MouseEvent) => {
+    handlePointerDown(e.clientX, e.clientY);
+  }, [handlePointerDown]);
+
+  const handleMouseMove = useCallback((e: React.MouseEvent) => {
+    const coords = getCanvasCoords(e.clientX, e.clientY);
+    if (coords) {
+      // Mouse-only: update hovered lane and cursor
+      setHoveredLane(findLaneAt(coords.y));
+      const canvas = canvasRef.current;
+      if (canvas) {
+        const edge = findEdgeAt(coords.x, coords.y);
+        canvas.style.cursor = edge ? 'col-resize' : (findLaneAt(coords.y) >= 0 ? 'text' : 'default');
+      }
+    }
+    handlePointerMove(e.clientX, e.clientY, e.altKey);
+  }, [getCanvasCoords, handlePointerMove, findLaneAt, findEdgeAt]);
+
+  const handleMouseUp = useCallback(() => {
+    handlePointerUp();
+  }, [handlePointerUp]);
+
+  // Touch handlers (delegate to shared pointer logic, prevent scroll during drag)
+  const handleTouchStart = useCallback((e: React.TouchEvent) => {
+    if (e.touches.length !== 1) return;
+    e.preventDefault();
+    const touch = e.touches[0];
+    handlePointerDown(touch.clientX, touch.clientY);
+  }, [handlePointerDown]);
+
+  const handleTouchMove = useCallback((e: React.TouchEvent) => {
+    if (e.touches.length !== 1) return;
+    e.preventDefault();
+    const touch = e.touches[0];
+    handlePointerMove(touch.clientX, touch.clientY);
+  }, [handlePointerMove]);
+
+  const handleTouchEnd = useCallback(() => {
+    handlePointerUp();
+  }, [handlePointerUp]);
 
   // ─────────────────────────────────────────────────
   // Keyboard: delete selected region
@@ -851,35 +880,43 @@ function Highlighter({ postContext: initialPostContext, highlightSetId: initialS
         </div>
       )}
 
-      {/* Main layout: image + controls side-by-side */}
+      {/* Main layout: image + controls
+           Mobile: stacked vertically (image → buttons → controls)
+           Desktop: side-by-side (image+buttons left, controls right) */}
       {hasImage && (
-        <div className="flex gap-6" style={{ alignItems: 'flex-start' }}>
-          {/* Left: Canvas + image (scrollable if text readability requires larger-than-fit scale) */}
-          <div ref={scrollContainerRef} style={{ flex: '1 1 auto', minWidth: 0, overflow: 'auto', maxHeight: '80vh' }}>
-            <div ref={containerRef} className="relative inline-block">
-              <img
-                ref={imageRef}
-                src={displayUrl!}
-                onLoad={handleImageLoad}
-                className="hidden"
-              />
-              <canvas
-                ref={canvasRef}
-                onMouseDown={handleMouseDown}
-                onMouseMove={handleMouseMove}
-                onMouseUp={handleMouseUp}
-                onMouseLeave={handleMouseUp}
-                style={{ display: imageDimensions ? 'block' : 'none', userSelect: 'none' }}
-              />
+        <div className="flex flex-col md:flex-row gap-4 md:gap-6" style={{ alignItems: 'flex-start' }}>
+          {/* Left column: Canvas + action buttons */}
+          <div className="w-full md:flex-1 md:min-w-0">
+            {/* Scrollable image area */}
+            <div ref={scrollContainerRef} style={{ overflow: 'auto', maxHeight: '80vh' }}>
+              <div ref={containerRef} className="relative inline-block">
+                <img
+                  ref={imageRef}
+                  src={displayUrl!}
+                  onLoad={handleImageLoad}
+                  className="hidden"
+                />
+                <canvas
+                  ref={canvasRef}
+                  onMouseDown={handleMouseDown}
+                  onMouseMove={handleMouseMove}
+                  onMouseUp={handleMouseUp}
+                  onMouseLeave={handleMouseUp}
+                  onTouchStart={handleTouchStart}
+                  onTouchMove={handleTouchMove}
+                  onTouchEnd={handleTouchEnd}
+                  style={{ display: imageDimensions ? 'block' : 'none', userSelect: 'none', touchAction: 'none' }}
+                />
+              </div>
             </div>
 
-            {/* Action buttons below image */}
+            {/* Action buttons — outside scroll container so always visible */}
             {highlights.length > 0 && !isModal && (
-              <div className="flex gap-3 mt-3">
+              <div className="flex flex-wrap gap-3 mt-3">
                 <button
                   onClick={handleSave}
                   disabled={saving || !highlightSetId}
-                  className="px-4 py-2 rounded text-sm font-medium"
+                  className="px-4 py-2 min-h-[44px] rounded text-sm font-medium"
                   style={{
                     background: '#f3f4f6',
                     border: '1px solid #d1d5db',
@@ -891,7 +928,7 @@ function Highlighter({ postContext: initialPostContext, highlightSetId: initialS
                 <button
                   onClick={handleExport}
                   disabled={exporting || !highlightSetId}
-                  className="px-4 py-2 rounded text-sm font-medium text-white"
+                  className="px-4 py-2 min-h-[44px] rounded text-sm font-medium text-white"
                   style={{
                     background: exporting ? '#9ca3af' : '#B04A32',
                     cursor: exporting ? 'not-allowed' : 'pointer',
@@ -916,8 +953,8 @@ function Highlighter({ postContext: initialPostContext, highlightSetId: initialS
             )}
           </div>
 
-          {/* Right: Controls panel */}
-          <div style={{ flex: '0 0 340px' }} className="space-y-4">
+          {/* Right column: Controls panel (below image on mobile, beside on desktop) */}
+          <div className="w-full md:w-[340px] md:flex-shrink-0 space-y-4">
             {/* Analysis controls */}
             {hasOcr && hasAnalyzed && (
               <div className="space-y-3">
@@ -930,7 +967,7 @@ function Highlighter({ postContext: initialPostContext, highlightSetId: initialS
                     value={intent}
                     onChange={(e) => setIntent(e.target.value)}
                     placeholder="e.g. key statistics, policy proposals"
-                    className="w-full px-3 py-2 border rounded text-sm"
+                    className="w-full px-3 py-2 min-h-[44px] border rounded text-sm"
                     style={{ borderColor: '#d1d5db' }}
                   />
                 </div>
@@ -951,7 +988,7 @@ function Highlighter({ postContext: initialPostContext, highlightSetId: initialS
                   <button
                     onClick={handleAnalyze}
                     disabled={analyzing || !highlightSetId}
-                    className="px-4 py-2 rounded text-sm font-medium text-white"
+                    className="px-4 py-2 min-h-[44px] rounded text-sm font-medium text-white"
                     style={{
                       background: analyzing ? '#9ca3af' : '#B04A32',
                       cursor: analyzing ? 'not-allowed' : 'pointer',
@@ -977,7 +1014,7 @@ function Highlighter({ postContext: initialPostContext, highlightSetId: initialS
                     <button
                       key={i}
                       onClick={() => selectOption(i)}
-                      className="flex items-start gap-2 w-full text-left px-3 py-2 rounded text-sm"
+                      className="flex items-start gap-2 w-full text-left px-3 py-2 min-h-[44px] rounded text-sm"
                       style={{
                         background: isActive ? '#fef3c7' : '#f3f4f6',
                         border: `1px solid ${isActive ? '#f59e0b' : '#e5e7eb'}`,
@@ -1027,7 +1064,7 @@ function Highlighter({ postContext: initialPostContext, highlightSetId: initialS
                   setInstructions('');
                   setSaveMessage(null);
                 }}
-                className="text-sm underline"
+                className="text-sm underline min-h-[44px]"
                 style={{ color: '#6b7280' }}
               >
                 Upload a different image
