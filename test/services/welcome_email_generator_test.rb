@@ -144,6 +144,39 @@ class WelcomeEmailGeneratorTest < ActiveSupport::TestCase
     assert_includes housing_article[:channels], "Housing"
   end
 
+  test "find_relevant_articles puts personalized posts before trending" do
+    # Create posts
+    personalized_post = Post.create!(title: "Housing Deep Dive", author: users(:admin_user), status: "published", visibility: "public", published_at: 2.days.ago, view_count_7d: 10)
+    trending_post = Post.create!(title: "Trending Story", author: users(:admin_user), status: "published", visibility: "public", published_at: 1.day.ago, view_count_7d: 500)
+
+    # Create a content source for the personalized post so RAG can find it
+    source = ContentSource.create!(title: "Housing Deep Dive", source_type: "blog_post", source_url: "https://garryslist.org/posts/housing-deep-dive", raw_content: "Housing policy analysis", metadata: { "post_id" => personalized_post.id })
+
+    # Stub ContentRelevanceService to return the personalized post's source
+    ContentRelevanceService.stubs(:for_user).returns([{ source: source, score: 0.9 }])
+
+    generator = WelcomeEmailGenerator.new(@user)
+    articles = generator.send(:find_relevant_articles)
+
+    titles = articles.map { |a| a[:title] }
+    assert_includes titles, "Housing Deep Dive"
+    assert_includes titles, "Trending Story"
+    # Personalized should come first
+    assert titles.index("Housing Deep Dive") < titles.index("Trending Story"),
+      "Personalized post should rank before trending post"
+  end
+
+  test "find_relevant_articles falls back to trending when personalization fails" do
+    Post.create!(title: "Trending Only", author: users(:admin_user), status: "published", visibility: "public", published_at: 1.day.ago, view_count_7d: 100)
+
+    ContentRelevanceService.stubs(:for_user).raises(StandardError, "embedding API down")
+
+    generator = WelcomeEmailGenerator.new(@user)
+    articles = generator.send(:find_relevant_articles)
+
+    assert_equal ["Trending Only"], articles.map { |a| a[:title] }
+  end
+
   test "find_relevant_articles returns empty when no published posts exist" do
     generator = WelcomeEmailGenerator.new(@user)
     articles = generator.send(:find_relevant_articles)
