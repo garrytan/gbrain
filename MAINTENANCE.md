@@ -6,7 +6,9 @@ Operational tasks, troubleshooting, and ongoing maintenance. For initial setup, 
 
 ### Deploy
 ```bash
-fly deploy                    # Deploy app (builds Docker image)
+bin/deploy-staging            # Deploy to staging (garryslist-staging.fly.dev)
+bin/deploy-prod               # Deploy to production with confirmation (garryslist.org)
+fly deploy                    # Deploy prod directly (no confirmation)
 fly status                    # Check app status
 fly logs                      # Tail logs (web + worker)
 ```
@@ -28,6 +30,78 @@ Required secrets:
 - `RAILS_MASTER_KEY` - From `config/master.key`
 - `DATABASE_URL` - Auto-set by `fly postgres attach`
 - `CLOUDFRONT_HOST` - Optional, e.g. `d1234abcd.cloudfront.net`
+
+## Staging Environment
+
+**URL:** https://garryslist-staging.fly.dev
+**App:** `garryslist-staging` on Fly.io
+**RAILS_ENV:** `staging` (separate from production)
+
+### Deploy to Staging / Production
+
+```bash
+bin/deploy-staging              # Deploy current branch to staging
+bin/deploy-prod                 # Deploy to production (with confirmation)
+```
+
+### How Staging Differs from Production
+
+| Aspect | Production | Staging |
+|--------|-----------|---------|
+| Domain | garryslist.org | garryslist-staging.fly.dev |
+| RAILS_ENV | production | staging |
+| Database | Separate Fly Postgres | Separate Fly Postgres |
+| S3/CloudFront | garryslist-prod bucket | Shared (same bucket) |
+| Email | Sends to real recipients | All redirected to garry@garryslist.org with [STAGING] prefix |
+| Credentials | production.yml.enc | Symlink → production.yml.enc (same API keys) |
+| Sentry | environment: production | environment: staging |
+| VM | performance-2x, 4GB | shared-cpu-1x, 1GB |
+
+### Staging Email Redirect
+
+All emails on staging are intercepted by `StagingRedirectInterceptor`:
+- Recipients rewritten to `garry@garryslist.org`
+- Subject prefixed with `[STAGING]`
+- Original recipient logged
+
+### One-Time Setup
+
+Run these once to create the staging infrastructure:
+
+```bash
+# 1. Create staging app
+fly apps create garryslist-staging
+
+# 2. Create staging Postgres (~$7/mo)
+fly postgres create --name garryslist-staging-db \
+  --region sjc --vm-size shared-cpu-1x \
+  --initial-cluster-size 1 --volume-size 10
+
+# 3. Attach DB (auto-sets DATABASE_URL)
+fly postgres attach garryslist-staging-db --app garryslist-staging
+
+# 4. Set secrets
+fly secrets set \
+  RAILS_MASTER_KEY="$(cat config/credentials/production.key)" \
+  --app garryslist-staging
+
+# 5. Optional: Sentry
+fly secrets set SENTRY_DSN="<prod-dsn>" --app garryslist-staging
+
+# 6. First deploy
+bin/deploy-staging
+```
+
+**Google OAuth:** Add `https://garryslist-staging.fly.dev/auth/google/callback` to authorized redirect URIs in Google Cloud Console.
+
+### Staging Operations
+
+```bash
+fly logs --app garryslist-staging           # Tail logs
+fly ssh console --app garryslist-staging    # SSH into staging
+fly status --app garryslist-staging         # Check status
+fly secrets list --app garryslist-staging   # List secrets
+```
 
 ### Scaling
 ```bash
