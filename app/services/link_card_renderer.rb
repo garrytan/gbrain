@@ -63,7 +63,7 @@ class LinkCardRenderer
     end
 
     def default_url_host
-      Rails.env.production? ? "garryslist.org" : "localhost:3000"
+      AppConstants.site_host
     end
 
     private

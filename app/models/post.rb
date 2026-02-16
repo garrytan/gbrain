@@ -387,11 +387,8 @@ class Post < ApplicationRecord
     host = URI.parse(url).host rescue nil
     return false unless host
 
-    if Rails.env.production?
-      host == "garryslist.org" || host == "www.garryslist.org"
-    else
-      host == "localhost" || host == "127.0.0.1"
-    end
+    site_host = AppConstants.site_host
+    host == site_host || host == "www.#{site_host}"
   end
 
   # URL generation uses primary permaslug

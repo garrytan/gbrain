@@ -96,6 +96,24 @@ test:
 # Read https://guides.rubyonrails.org/configuring.html#configuring-a-database
 # for a full overview on how database connection configuration can be specified.
 #
+staging:
+  primary: &primary_staging
+    <<: *default
+    url: <%= ENV["DATABASE_URL"] %>
+    adapter: postgis
+  cache:
+    <<: *primary_staging
+    url: <%= ENV.fetch("CACHE_DATABASE_URL") { ENV["DATABASE_URL"]&.sub(/\/[^\/]+$/, "/garryslist_cache_staging") } %>
+    migrations_paths: db/cache_migrate
+  queue:
+    <<: *primary_staging
+    url: <%= ENV.fetch("QUEUE_DATABASE_URL") { ENV["DATABASE_URL"]&.sub(/\/[^\/]+$/, "/garryslist_queue_staging") } %>
+    migrations_paths: db/queue_migrate
+  cable:
+    <<: *primary_staging
+    url: <%= ENV.fetch("CABLE_DATABASE_URL") { ENV["DATABASE_URL"]&.sub(/\/[^\/]+$/, "/garryslist_cable_staging") } %>
+    migrations_paths: db/cable_migrate
+
 production:
   primary: &primary_production
     <<: *default

@@ -292,19 +292,9 @@ class LinkCardRendererTest < ActiveSupport::TestCase
   # Default URL host
   # ─────────────────────────────────────────────────────────
 
-  test "default_url_host returns localhost in development" do
-    Rails.stubs(:env).returns(ActiveSupport::StringInquirer.new("development"))
-
+  test "default_url_host returns AppConstants.site_host" do
     result = LinkCardRenderer.default_url_host
 
-    assert_equal "localhost:3000", result
-  end
-
-  test "default_url_host returns garryslist.org in production" do
-    Rails.stubs(:env).returns(ActiveSupport::StringInquirer.new("production"))
-
-    result = LinkCardRenderer.default_url_host
-
-    assert_equal "garryslist.org", result
+    assert_equal AppConstants.site_host, result
   end
 end

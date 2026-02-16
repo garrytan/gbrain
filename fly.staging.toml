@@ -1,0 +1,53 @@
+# fly.staging.toml - Fly.io deployment configuration for Garry's List STAGING
+# Deploy with: bin/deploy-staging
+
+app = 'garryslist-staging'
+primary_region = 'sjc'
+
+[build]
+  dockerfile = 'Dockerfile'
+
+[deploy]
+  release_command = 'bin/rails db:prepare'
+
+[env]
+  RAILS_ENV = 'staging'
+  RAILS_LOG_TO_STDOUT = 'true'
+  RAILS_SERVE_STATIC_FILES = 'true'
+
+[processes]
+  web = 'bin/rails server -b 0.0.0.0 -p 3000'
+  worker = 'bin/rails solid_queue:start'
+
+[[services]]
+  internal_port = 3000
+  protocol = 'tcp'
+  processes = ['web']
+
+  [[services.ports]]
+    handlers = ['http']
+    port = 80
+    force_https = true
+
+  [[services.ports]]
+    handlers = ['tls', 'http']
+    port = 443
+
+  [services.concurrency]
+    type = 'connections'
+    hard_limit = 25
+    soft_limit = 20
+
+  [[services.http_checks]]
+    interval = '10s'
+    timeout = '2s'
+    grace_period = '5s'
+    method = 'GET'
+    path = '/up'
+    protocol = 'http'
+
+[[vm]]
+  memory = '1gb'
+  cpu_kind = 'shared'
+  cpus = 1
+  processes = ['web', 'worker']

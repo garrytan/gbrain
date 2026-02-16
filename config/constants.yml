@@ -200,6 +200,12 @@ default: &default
     max_prompt_tokens: 160000
     min_publish_date: "2026-01-01"
 
+staging:
+  <<: *default
+  site:
+    host: "garryslist-staging.fly.dev"
+    base_url: "https://garryslist-staging.fly.dev"
+
 development:
   <<: *default
   site:
