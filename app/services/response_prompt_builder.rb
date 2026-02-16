@@ -25,9 +25,10 @@ class ResponsePromptBuilder
     [
       identity_section,
       guidelines_section,
+      rewrite_examples_section,
       voice_dna,
       email_voice_section
-    ].join("\n\n")
+    ].compact.join("\n\n")
   end
 
   def identity_section
@@ -54,6 +55,40 @@ class ResponsePromptBuilder
 
       **Links**: If referencing a garryslist.org article, use [Title](url) format.
       Use garryslist.org/chat for chat mentions.
+    SECTION
+  end
+
+  def rewrite_examples_section
+    rewrites = UserEmail.where(email_type: "response")
+      .where.not(final_body: nil)
+      .where.not(conversation_id: @reply.respond_to?(:conversation_id) ? @reply.conversation_id : nil)
+      .order(updated_at: :desc)
+      .limit(5)
+      .includes(:in_response_to_reply)
+
+    return nil if rewrites.empty?
+
+    examples = rewrites.filter_map.with_index(1) do |email, i|
+      reply = email.in_response_to_reply
+      next nil unless reply
+
+      reply_text = (reply.extracted_body || reply.raw_body || "").truncate(150)
+      next nil if reply_text.blank?
+
+      <<~EX
+        Example #{i}:
+          Member said: "#{reply_text}"
+          AI drafted: "#{email.generated_body.to_s.truncate(150)}"
+          I changed it to: "#{email.final_body.to_s.truncate(150)}"
+      EX
+    end
+
+    return nil if examples.empty?
+
+    <<~SECTION
+      ## How I've Corrected Previous Drafts (match this style)
+
+      #{examples.join("\n")}
     SECTION
   end
 
