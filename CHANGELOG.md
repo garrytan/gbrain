@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.23.7.1] - 2026-02-16
+
+### Fixed
+- **iOS Safari post editor** — Replace `100vh` layout with `position: fixed` to eliminate dual-scroll that swallowed touch events. Save, Preview, and Star buttons now work on mobile Safari
+- **Duplicate backdrop listener** — `openDetail()` in media actions was adding a new click handler on every call; now binds once
+
 ## [0.23.7.0] - 2026-02-16
 
 ### Added
