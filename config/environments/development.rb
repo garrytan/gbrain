@@ -32,8 +32,9 @@ Rails.application.configure do
     config.action_controller.perform_caching = false
   end
 
-  # Change to :null_store to avoid any caching.
-  config.cache_store = :memory_store
+  # Use file_store so cache is shared across web + worker processes
+  # (memory_store is per-process, breaks background job → web polling patterns)
+  config.cache_store = :file_store, Rails.root.join("tmp/cache")
 
   # Store uploaded files on S3 (same as production for consistency).
   config.active_storage.service = :amazon
