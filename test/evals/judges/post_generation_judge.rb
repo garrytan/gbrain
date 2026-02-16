@@ -4,6 +4,7 @@
 # Evaluates subjective quality dimensions like voice fidelity, embed usage, and attribution
 class PostGenerationJudge
   MODEL = "claude-sonnet-4-20250514"
+  PG_MODEL = "claude-opus-4-20250514"
 
   CRITERIA = {
     no_embed_repetition: {
@@ -49,6 +50,14 @@ class PostGenerationJudge
     excerpt_speaker_attribution: {
       description: "When {{excerpt:ID|text|Speaker}} syntax is used, the speaker field names the actual person quoted, not the article writer. When an excerpt quotes a named person from the article (not the writer), the third field should be present.",
       weight: 0.10
+    },
+    plain_rhetoric: {
+      description: "Writing flows with plain, rhythmic prose. Simple words in cadenced structures. Ideas leap into your head and you barely notice the words. No halting air-quote fragments, no straining for cleverness, no stilted constructions.",
+      weight: 0.10
+    },
+    pg_approval: {
+      description: "Would Paul Graham say this, write it, or approve of it? Evaluates clarity, insight density, and whether the prose disappears behind the thinking.",
+      weight: 0.15
     }
   }.freeze
 
@@ -63,7 +72,9 @@ class PostGenerationJudge
     sounds_like_garry_usage: 0.7,
     builds_to_crescendo: 0.7,
     no_vague_attributions: 0.8,
-    excerpt_speaker_attribution: 0.7
+    excerpt_speaker_attribution: 0.7,
+    plain_rhetoric: 0.6,
+    pg_approval: 0.5
   }.freeze
 
   def initialize(model: MODEL)
@@ -82,13 +93,23 @@ class PostGenerationJudge
     # Detect which criteria are applicable based on content
     applicable_criteria = determine_applicable_criteria(source_context)
 
+    # Sonnet judges the 12 structural/voice criteria
     prompt = build_evaluation_prompt(post, source_context)
     response = call_judge(prompt)
     scores = parse_scores(response)
 
+    # Opus judges pg_approval separately (higher quality critique)
+    pg_critique = nil
+    if applicable_criteria.include?(:pg_approval)
+      pg_prompt = build_pg_prompt(post)
+      pg_response = call_judge(pg_prompt, model: PG_MODEL, max_tokens: 1500)
+      pg_scores = parse_scores(pg_response)
+      scores[:pg_approval] = pg_scores[:pg_approval] if pg_scores[:pg_approval]
+      pg_critique = extract_pg_critique(pg_response)
+    end
+
     failures = []
     scores.each do |criterion, score|
-      # Skip criteria that aren't applicable (e.g., uses_article_facts when no articles)
       next unless applicable_criteria.include?(criterion)
 
       threshold = thresholds[criterion] || 0.5
@@ -106,7 +127,8 @@ class PostGenerationJudge
       passed: failures.empty?,
       scores: scores,
       failures: failures,
-      raw_response: response
+      raw_response: response,
+      pg_critique: pg_critique
     }
   end
 
@@ -282,22 +304,128 @@ class PostGenerationJudge
       - Score 0.0 if: Speaker field misattributes quotes
       - If no excerpts exist, score 1.0
 
+      **12. plain_rhetoric** (0.0-1.0):
+      Evaluate whether the prose uses ordinary words and simple sentences arranged with rhythm,
+      or halts and strains with complicated constructions.
+
+      The test: do the ideas leap into your head, barely noticing the words? Or do the words
+      call attention to themselves?
+
+      Look for these GOOD signs (score higher):
+      - Ordinary words and simple sentences — nothing fancy, nothing clever
+      - Sentences that link — each one draws on the last, pulls into the next
+      - Parallelism used to build force, but varied — not the same structure repeated 3x
+      - Ideas restated in the author's own plain words, not chopped from sources
+      - Conversational expansion — sometimes saying the same thing twice for force
+      - Sentences that vary in length: short punches mixed with longer runs
+      - Writing that reads like a smart person talking
+      - Facts carry the dramatic weight — the writer doesn't announce the drama
+
+      Look for these BAD signs (score lower — each one present should reduce score):
+      - "Mirror sentences" — repeating the "It's not X, it's Y" structure multiple times
+      - Dramatic announcements after a quote: "That's the death of X. That's the end of Y."
+        (let the quote speak for itself, then move forward with new information)
+      - Rhetorical question chains: three questions in a row without answers (sermon pattern)
+      - Thesis-statement openings: "This was not about X. This was about Y." as first sentence
+      - Halting air-quote fragments: stitching "quoted phrases" into stilted narration
+      - Straining for cleverness: "The trap springs from there" instead of "That's the trap"
+      - Framing cliches: "Here's what the media won't tell you," "Here's the twist:"
+      - Sentences that cram multiple ideas with dashes and parenthetical asides
+      - Fancy vocabulary where a plain word hits harder
+      - Uniform sentence length (all medium, no variation)
+
+      Score 1.0: You forget you're reading. Every sentence earns the next. No repeated
+        structures. Facts do the dramatic work. Reads like a smart person talking.
+      Score 0.9: Flows naturally with one minor stiff moment. No repeated rhetorical patterns.
+      Score 0.8: Good flow overall but 1-2 noticeable AI habits — a mirror sentence pair,
+        one dramatic announcement, or one framing cliche.
+      Score 0.7: Mostly flows but has a clear pattern: maybe "It's not X, it's Y" appears
+        twice, or there's a rhetorical question chain, or a thesis-statement opening.
+      Score 0.5: Mix of flowing and stilted. Some passages work, others feel like AI
+        stitching quotes together or announcing drama after every key fact.
+      Score 0.3: Frequent AI patterns. Multiple mirror sentences, question chains, dramatic
+        announcements. The scaffolding shows through.
+      Score 0.0: Halting throughout. The words call attention to themselves.
+
       Respond with ONLY a JSON object:
-      {"no_embed_repetition": X, "uses_article_facts": X, "attribution_accuracy": X, "voice_fidelity": X, "valid_structure": X, "caption_quality": X, "no_ai_tells": X, "sounds_like_garry_usage": X, "builds_to_crescendo": X, "no_vague_attributions": X, "excerpt_speaker_attribution": X}
+      {"no_embed_repetition": X, "uses_article_facts": X, "attribution_accuracy": X, "voice_fidelity": X, "valid_structure": X, "caption_quality": X, "no_ai_tells": X, "sounds_like_garry_usage": X, "builds_to_crescendo": X, "no_vague_attributions": X, "excerpt_speaker_attribution": X, "plain_rhetoric": X}
     PROMPT
   end
 
-  def call_judge(prompt)
+  def call_judge(prompt, model: @model, max_tokens: 500)
     response = @client.messages.create(
-      model: @model,
-      max_tokens: 500,
+      model: model,
+      max_tokens: max_tokens,
       messages: [{ role: "user", content: prompt }]
     )
 
     response.content.first.text
   rescue => e
-    Rails.logger.error("PostGenerationJudge API error: #{e.message}")
+    Rails.logger.error("PostGenerationJudge API error (#{model}): #{e.message}")
     "{}"
+  end
+
+  def build_pg_prompt(post)
+    structured = post.structured_content || {}
+    body = structured['body'] || ""
+    post_title = post.title || ""
+
+    <<~PROMPT
+      You are Paul Graham evaluating a blog post. This is civic activist writing — it takes
+      strong positions on political issues, sometimes with heat. That's fine. You've written
+      heated pieces yourself ("The Submarine", "What You Can't Say").
+
+      Judge the THINKING, not the temperature. Strong language that carries precise meaning
+      ("expulsion order" for a policy that functionally expels people) is good writing.
+      Strong language that substitutes for thinking ("those people are evil") is bad writing.
+      The test is: does the rhetoric illuminate or obscure?
+
+      ## TITLE:
+      #{post_title}
+
+      ## BODY:
+      #{body}
+
+      ## YOUR TASK
+
+      Evaluate the clarity of thinking and quality of prose. Specifically:
+      - Does every sentence earn its place, or is there filler?
+      - Are the insights original, or is this just aggregating other people's reporting?
+      - Does the writer add something — a frame, a connection, an implication — that
+        the reader wouldn't get from reading the source material?
+      - Is the prose clean? Do the ideas leap into your head?
+      - Where does the rhetoric CARRY the argument vs. where does it REPLACE the argument?
+
+      Write a 2-4 sentence critique the way you actually write — short words, plain sentences,
+      no fancy vocabulary. Say what works and what you'd cut. Be specific and blunt.
+
+      Then score it:
+
+      Score 0.0-0.25: Corporate, AI slop, pablum. Writing that exists to fill space.
+        No original thinking. Just aggregating without adding.
+      Score 0.5: There's an idea worth saying, but the presentation gets in the way.
+        Too many words between the reader and the insight. Rhetoric substituting for
+        argument in places.
+      Score 0.75: You'd favorite this. The ideas are sharp, the logic is clear, the writer
+        adds real value beyond the source material. Clean enough that you absorb the thinking
+        without noticing the writing.
+      Score 0.8-0.9: Sam Altman / Patrick Collison tier. Clean thinking in clean prose.
+        Every sentence earns its place. Original framing that changes how you see the issue.
+      Score 1.0: Your own top-tier level. Deceptively simple sentences with deep insight.
+        You read a paragraph and stop to think.
+
+      First write your critique, then respond with a JSON object:
+      {"pg_approval": X}
+    PROMPT
+  end
+
+  def extract_pg_critique(response)
+    # The critique is the free text before the JSON object
+    json_match = response.match(/\{[^}]+\}/)
+    return nil unless json_match
+
+    critique = response[0...json_match.begin(0)].strip
+    critique.presence
   end
 
   def parse_scores(response)

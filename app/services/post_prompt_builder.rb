@@ -456,11 +456,13 @@ class PostPromptBuilder
 
       ### USE SOUNDS_LIKE_GARRY ELEMENTS (CRITICAL)
 
-      If the outline has a "Sounds Like Garry" section, you MUST feature high-score (75+) elements prominently:
-      - Put the best element in your OPENING paragraph
-      - Put another strong element in your CLOSING
+      If the outline has a "Sounds Like Garry" section, you MUST capture the ENERGY and IDEAS
+      of high-score (75+) elements — but restate them in your own plain words. These are sparks
+      to build from, not sentences to paste in.
+      - Weave the best element's idea into your OPENING — but rephrase it naturally
+      - Put another strong element's energy in your CLOSING
       - Cross-domain connections should be visible, not buried
-      - Don't dilute these elements with generic language - preserve their punch
+      - NEVER copy an element verbatim as a thesis statement. Absorb the idea, write it fresh.
 
       Use the create_post tool to return your post.
       #{format_user_prompt}
@@ -1231,7 +1233,10 @@ class PostPromptBuilder
     return "" if @outline.blank?
 
     parts = [ "## Outline to Follow (from Research Phase)", "" ]
-    parts << "**IMPORTANT: You MUST follow this outline structure. Use the exact headers. Do not add or remove sections.**"
+    parts << "**IMPORTANT: Follow this outline's CONTENT and ARGUMENT FLOW — but you own the prose.**"
+    parts << "The outline tells you WHAT to say and in what ORDER. It does NOT tell you how to write it."
+    parts << "You may merge sections, drop a header if the flow is better without it, or split a section"
+    parts << "if one idea needs room to breathe. The outline is a content map, not a cage."
     parts << ""
 
     if @outline[:featured_media_id].present?
@@ -1305,8 +1310,9 @@ class PostPromptBuilder
 
     # Sounds Like Garry elements (MUST USE PROMINENTLY)
     if @outline[:sounds_like_garry].present?
-      parts << "### Sounds Like Garry (MUST USE PROMINENTLY)"
-      parts << "These elements exemplify Garry's distinctive voice. High-score elements (75+) MUST appear in opening or closing:"
+      parts << "### Sounds Like Garry (CAPTURE THE ENERGY)"
+      parts << "These elements exemplify Garry's voice. High-score (75+) IDEAS should appear in opening or closing —"
+      parts << "but restate them in your own plain words. Don't paste them as thesis statements. Absorb the idea, write it fresh:"
       parts << ""
       @outline[:sounds_like_garry].each do |elem|
         elem = elem.symbolize_keys if elem.respond_to?(:symbolize_keys)
@@ -1318,7 +1324,7 @@ class PostPromptBuilder
       parts << ""
     end
 
-    parts << "**Follow this outline structure. Expand each section's key points into flowing prose (100-150 words per section). Keep the headers. BUILD TO THE CRESCENDO.**"
+    parts << "**Every paragraph must add something new.** If two outline points say the same thing differently, pick the stronger one. Merge sections that don't have enough new material to stand alone. Drop a header if the section underneath is just restating what the reader already knows. Density over coverage — a tight 500-word post beats a padded 700-word one. BUILD TO THE CRESCENDO."
     parts << ""
 
     parts.join("\n")
