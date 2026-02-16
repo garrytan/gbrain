@@ -63,10 +63,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Plain Rhetoric writing rules** - Comprehensive prose quality guide in AntiAiWritingConcern: plain words over fancy, signpost headers, name mechanisms not villains, earn every adjective, cut redundant sentences, add frames don't aggregate facts
 - **PG Approval eval criterion** - Opus-as-Paul-Graham LLM judge scores generated posts on clarity of thinking (0.0-1.0). Separate from Sonnet structural judge. Produces plain-spoken critique that drives prompt improvements
 - **plain_rhetoric eval criterion** - Sonnet judge scores prose flow, rhythm, and absence of AI patterns like contrast pivots and theatrical announcements
+- **Editor-focused layout** - Post edit page uses new full-width layout with slim sticky top bar (no sidebar). Shows post title, Save button, Preview toggle, and link to published post
+- **Side-by-side preview** - Toggle preview pane (50/50 split on desktop, full-screen overlay on mobile) that renders the post as it will appear to readers. Auto-refreshes after save. State persisted in localStorage
+- **Cmd+S AJAX save** - Save without page reload via keyboard shortcut (Cmd+S / Ctrl+S). Shows "Saved" toast, unsaved changes dot indicator, and beforeunload warning for dirty forms
+- **Embed auto-expansion** - Pasting YouTube or X/Twitter URLs on their own line auto-wraps them in `{{youtube:URL}}` or `{{tweet:URL}}` syntax. Guards against double-wrapping and code block expansion
+- **Insert embed at cursor** - Copy embed button on media cards inserts `{{media:ID}}` at the textarea cursor position instead of copying to clipboard
+- **Collapsible media gallery** - Media gallery collapses when >6 items with a toggle button
+- **AJAX media card rendering** - After upload processing completes, media cards are replaced with server-rendered partials (full icon bar) via new `rendered_media` endpoint
+- **PDF upload support** - Upload PDFs (up to 50MB) through the media gallery. Creates `pdf_document` ContentSource, enqueues `ProcessUploadedPdfJob` for S3 hosting + Mistral OCR extraction
+- **PDF inline viewer** - `PdfCardRenderer` shows inline iframe for CDN-hosted PDFs with sandbox security
 
 ### Changed
 - **Outline-to-prose instruction** - Phase 2 now prioritizes density over coverage: merge weak sections, drop redundant headers, every paragraph must add something new
 - **sounds_like_garry handling** - Changed from "MUST USE PROMINENTLY" to "CAPTURE THE ENERGY" — restate ideas in plain words, don't paste as thesis statements
+- Post update redirects to edit page instead of show page (stay in context)
 
 ### Fixed
 - **Inbound email webhooks silently failing** - `email.received` webhooks from Resend with missing body text (e.g. replayed webhooks) caused `raw_body` validation failure, silently swallowed by rescue. Now defaults to `"(no body)"` so UserReply is always created
