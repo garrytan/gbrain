@@ -67,3 +67,12 @@ skipped_email:
   status: skipped
   user_context: '{}'
   post_data: '{}'
+
+sending_welcome_email:
+  user: garry_tan
+  email_type: welcome
+  status: sending
+  generated_subject: "Welcome to Garry's List, Garry"
+  generated_body: "Welcome aboard!\n\n-Garry"
+  user_context: '{"first_name":"Garry"}'
+  post_data: '{}'

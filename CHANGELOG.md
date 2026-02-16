@@ -15,6 +15,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Outline-to-prose instruction** - Phase 2 now prioritizes density over coverage: merge weak sections, drop redundant headers, every paragraph must add something new
 - **sounds_like_garry handling** - Changed from "MUST USE PROMINENTLY" to "CAPTURE THE ENERGY" — restate ideas in plain words, don't paste as thesis statements
 
+### Fixed
+- **Inbound email webhooks silently failing** - `email.received` webhooks from Resend with missing body text (e.g. replayed webhooks) caused `raw_body` validation failure, silently swallowed by rescue. Now defaults to `"(no body)"` so UserReply is always created
+- **Welcome emails stuck in "sending" forever** - `mark_sent!` was never called after `deliver_later`. Now triggered by `email.sent` webhook when mailer tag is `UserMailer_welcome` or `UserMailer_response`
+- **Inbound email fallback too restrictive** - Fallback user lookup only searched for `status: "sent"` emails, missing welcome emails stuck in "sending". Now searches both `sent` and `sending`
+
 ## [0.23.1.1] - 2026-02-15
 
 ### Added
