@@ -4,6 +4,20 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.23.7.0] - 2026-02-16
+
+### Added
+- **Scroll-synced editor/preview** - Editor pane scroll position syncs to preview iframe using section-interpolated mapping. Anchor points at each section boundary (header, hero, tldr, body, cta) ensure the compact body textarea correctly maps to the tall rendered prose. RAF-throttled for 60fps smooth tracking
+- **Reordered editor fields** - Title and Subtitle extracted above Media Gallery to match preview visual flow. Uses `form=` attribute to stay associated with the form
+- **Editor-focused layout** - Post edit page uses new full-width layout with slim sticky top bar (no sidebar). Shows post title, Save button, Preview toggle, and link to published post
+- **Side-by-side preview** - Toggle preview pane (50/50 split on desktop, full-screen overlay on mobile) that renders the post as it will appear to readers. Auto-refreshes after save. State persisted in localStorage
+- **Cmd+S AJAX save** - Save without page reload via keyboard shortcut (Cmd+S / Ctrl+S). Shows "Saved" toast, unsaved changes dot indicator, and beforeunload warning for dirty forms
+
+### Fixed
+- **Editor topbar fixed positioning** - Topbar uses `position: fixed` instead of `sticky` so it stays visible when scrolling long posts
+- **Admin layout on list pages** - Index, pending, archived, rejected pages correctly use admin layout with sidebar (not editor layout)
+- **Login rate limit in dev** - Skip account creation rate limit on localhost
+
 ## [0.23.6.0] - 2026-02-16
 
 ### Added

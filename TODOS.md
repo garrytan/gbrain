@@ -28,9 +28,10 @@ Tracked tasks and future work for Garry's List.
 - [ ] **Realtime updates (replace polling)** - Current admin UIs (MembershipReviewer, InboxQueue, AdminBar) poll for status changes. Need a realtime solution — evaluate ActionCable/AnyCable (WebSocket), Turbo Streams over SSE, or Mercure. Key use cases: welcome email generation progress, post generation/reingest status, digest approval workflow.
 - [ ] **Progress indicator for reingest** - Show what's happening during reingest (fetching tweets... crawling articles... regenerating...)
 - [ ] **Bulk actions on pending posts** - Approve/reject multiple posts at once from the pending queue
-- [ ] **Post preview** - See how the post will look on the public site before publishing
+- [x] **Post preview** - DONE (v0.23.2): Side-by-side preview with debounced auto-save + scroll preservation
+- [ ] **React post renderer for live preview** - Replace iframe preview with a React component that renders posts client-side, matching Rails server-side rendering 1:1. This eliminates the save-reload cycle entirely — preview updates instantly on keystroke. Requires: (1) React component that handles markdown, `{{tweet:URL}}`, `{{youtube:URL}}`, `{{pdf:URL}}`, `{{card:URL}}` embeds, TL;DR box, featured image, etc. (2) Playwright visual regression tests comparing React output to Rails output for the same post data, to catch rendering drift. (3) Eventually share this renderer between admin preview and public post display. This is a significant investment but eliminates the biggest UX friction in the editor.
 - [ ] **Diff view for regenerate** - Show what changed between old/new content after regeneration
-- [ ] **Drag-and-drop photo upload** - Add ability to drag-and-drop new photos into the photos area on admin edit post page, and easily set new featured image
+- [x] **Drag-and-drop photo upload** - DONE (v0.23.2): Drag-and-drop images/videos/PDFs into media gallery on admin edit page
 - [ ] **Browse unknown failures** - Add a stack/list in admin processing runs view to browse all ProcessingOutcomes with outcome="unknown_failure". These indicate timeout/DB issues mid-write that need investigation.
 
 ### Eval Tests
