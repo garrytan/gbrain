@@ -46,6 +46,10 @@ class User < ApplicationRecord
   scope :verified, -> { joins(:membership).where(memberships: { status: "active" }) }
   scope :pending_review, -> { joins(:membership).where(memberships: { status: "applied" }) }
   scope :legacy_subscribers, -> { where("signup_metadata->>'signup_source' = ?", "legacy_subscriber") }
+  scope :blocked, -> { where.not(blocked_at: nil) }
+  scope :not_blocked, -> { where(blocked_at: nil) }
+
+  belongs_to :blocked_by, class_name: "User", optional: true
 
   def self.garry_tan
     find_by(email_address: GARRY_TAN_EMAIL)
@@ -69,6 +73,19 @@ class User < ApplicationRecord
 
   def email_bounced?
     EmailEvent.bounced?(email_address)
+  end
+
+  def blocked?
+    blocked_at.present?
+  end
+
+  def block!(by:)
+    update!(blocked_at: Time.current, blocked_by: by)
+    sessions.destroy_all
+  end
+
+  def unblock!
+    update!(blocked_at: nil, blocked_by: nil)
   end
 
 
