@@ -50,7 +50,7 @@ bin/deploy-prod                 # Deploy to production (with confirmation)
 |--------|-----------|---------|
 | Domain | garryslist.org | garryslist-staging.fly.dev |
 | RAILS_ENV | production | staging |
-| Database | Separate Fly Postgres | Separate Fly Postgres |
+| Database | Managed Fly Postgres | Managed Fly Postgres (single-node) |
 | S3/CloudFront | garryslist-prod bucket | Shared (same bucket) |
 | Email | Sends to real recipients | All redirected to garry@garryslist.org with [STAGING] prefix |
 | Credentials | production.yml.enc | Symlink → production.yml.enc (same API keys) |
@@ -72,13 +72,15 @@ Run these once to create the staging infrastructure:
 # 1. Create staging app
 fly apps create garryslist-staging
 
-# 2. Create staging Postgres (~$7/mo)
-fly postgres create --name garryslist-staging-db \
-  --region sjc --vm-size shared-cpu-1x \
-  --initial-cluster-size 1 --volume-size 10
+# 2. Create staging Managed Postgres with PostGIS
+#    Must be Managed (fly mpg) — unmanaged postgres-flex doesn't include PostGIS.
+#    PostGIS is required by db/structure.sql (CREATE EXTENSION postgis).
+fly mpg create --name garryslist-staging-db \
+  --region sjc --plan single-node \
+  --enable-postgis-support
 
 # 3. Attach DB (auto-sets DATABASE_URL)
-fly postgres attach garryslist-staging-db --app garryslist-staging
+fly mpg attach garryslist-staging-db --app garryslist-staging
 
 # 4. Set secrets
 fly secrets set \
@@ -100,7 +102,7 @@ bin/deploy-staging
 
 **Google OAuth:** Add `https://garryslist-staging.fly.dev/auth/google/callback` to authorized redirect URIs in Google Cloud Console.
 
-**PostGIS:** The Postgres cluster must use a PostGIS-enabled image (e.g. `flyio/postgres-flex-postgis`). Standard `postgres-flex` will crash on `CREATE EXTENSION postgis` in `db/structure.sql`. If `db:prepare` fails at an early line of `structure.sql`, check this first.
+**PostGIS:** Must use Managed Postgres (`fly mpg`) with `--enable-postgis-support`. Unmanaged `postgres-flex` does NOT include PostGIS and will crash on `CREATE EXTENSION postgis` in `db/structure.sql`.
 
 ### Staging Troubleshooting
 
