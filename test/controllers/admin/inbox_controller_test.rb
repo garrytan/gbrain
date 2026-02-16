@@ -12,7 +12,14 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
     assert_select "h1", "Inbox"
   end
 
-  test "index returns JSON with reply data" do
+  test "index renders All tab link" do
+    get admin_inbox_index_path
+    assert_response :success
+    assert_select "a", text: "All"
+    assert_select "a", text: "Needs Review"
+  end
+
+  test "index returns JSON with conversation data" do
     get admin_inbox_index_path(format: :json)
     assert_response :success
 
@@ -20,10 +27,9 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
     assert_kind_of Array, data
   end
 
-  test "index JSON includes complete reply structure with all nested fields" do
+  test "index JSON returns conversations grouped by conversation_id" do
     user = users(:verified_user)
 
-    # Create screening
     user.create_applicant_screening!(
       screening_status: "completed",
       affinity_score: 45,
@@ -32,18 +38,10 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
       profile_snapshot: {}
     )
 
-    # Create social connection
     user.social_connections.create!(provider: "x", uid: "x_99", username: "sfteacher", verified_at: Time.current)
+    user.memories.create!(memory_type: "fact", category: "personal", content: "Lives in the Sunset district", confidence: 85)
 
-    # Create memory
-    user.memories.create!(
-      memory_type: "fact",
-      category: "personal",
-      content: "Lives in the Sunset district",
-      confidence: 85
-    )
-
-    # Create email + reply in needs_review status
+    # Create email + reply with needs_review status
     email = UserEmail.create!(
       user: user, email_type: "welcome", status: "sent",
       generated_subject: "Welcome!", generated_body: "Hi there", generated_at: 1.day.ago, sent_at: 1.day.ago
@@ -52,7 +50,10 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
       user_email: email, user: user, inbox_status: "needs_review",
       raw_body: "Thanks Garry!", extracted_body: "Thanks Garry!",
       from_email: "verified@example.com", subject: "Re: Welcome!",
-      message_id: "<test@mail.example.com>", processing_status: "processed",
+      to_addresses: ["email-#{email.id}@reply.garryslist.org"],
+      cc_addresses: ["cc@example.com"],
+      html_body: "<p>Thanks <b>Garry</b>!</p>",
+      message_id: "<conv-test@mail.example.com>", processing_status: "processed",
       received_at: 1.hour.ago
     )
 
@@ -67,44 +68,102 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
 
     data = JSON.parse(response.body)
-    entry = data.find { |r| r["id"] == reply.id }
-    assert_not_nil entry, "Reply should appear in inbox"
+    conv = data.find { |c| c["conversation_id"] == email.conversation_id }
+    assert_not_nil conv, "Conversation should appear in inbox"
 
-    # Top-level fields
-    assert_equal user.id, entry["user_id"]
-    assert_kind_of String, entry["user_name"]
-    assert_kind_of String, entry["user_email"]
-    assert_equal "Thanks Garry!", entry["body"]
-    assert_equal "needs_review", entry["inbox_status"]
-    assert_equal 45, entry["affinity_score"]
-    assert_equal "SF teacher, moderate Dem.", entry["admin_summary"]
+    # Conversation-level fields
+    assert_not_nil conv["latest_at"]
+    assert_equal "Re: Welcome!", conv["subject"]
+    assert_equal true, conv["has_needs_review"]
 
-    # Social connections
-    scs = entry["social_connections"]
-    assert_kind_of Array, scs
-    scs.each do |sc|
-      assert sc.key?("provider"), "Missing 'provider'"
-      assert sc.key?("username"), "Missing 'username'"
-      assert sc.key?("profile_url"), "Missing 'profile_url'"
-    end
+    # User context
+    u = conv["user"]
+    assert_equal user.id, u["id"]
+    assert_kind_of String, u["name"]
+    assert_equal 45, u["affinity_score"]
+    assert_equal "SF teacher, moderate Dem.", u["admin_summary"]
+    assert_kind_of Array, u["social_connections"]
+    assert_kind_of Array, u["memories"]
 
-    # Memories must be category+content strings (not objects)
-    mems = entry["memories"]
-    assert_kind_of Array, mems
-    assert mems.length >= 1
-    mems.each do |m|
-      assert_kind_of String, m["category"], "Memory category must be a string"
-      assert_kind_of String, m["content"], "Memory content must be a string"
-    end
+    # Messages: outbound email + inbound reply + draft
+    msgs = conv["messages"]
+    assert msgs.length >= 2, "Should have at least outbound + inbound messages"
 
-    # Response email
-    resp = entry["response"]
-    assert_not_nil resp
-    assert resp.key?("id")
-    assert resp.key?("body")
-    assert resp.key?("generated_body")
-    assert resp.key?("status")
-    assert_equal "generated", resp["status"]
+    outbound = msgs.find { |m| m["direction"] == "outbound" }
+    assert_not_nil outbound
+    assert_equal "garry@garryslist.org", outbound["from"]
+    assert_equal "welcome", outbound["email_type"]
+
+    inbound = msgs.find { |m| m["direction"] == "inbound" }
+    assert_not_nil inbound
+    assert_equal "verified@example.com", inbound["from"]
+    assert_equal ["email-#{email.id}@reply.garryslist.org"], inbound["to"]
+    assert_equal ["cc@example.com"], inbound["cc"]
+    assert_equal "Thanks Garry!", inbound["body"]
+    assert_equal "needs_review", inbound["inbox_status"]
+
+    # HTML body should be sanitized
+    assert_not_nil inbound["html_body"]
+    assert_includes inbound["html_body"], "<p>"
+    assert_includes inbound["html_body"], "<b>"
+
+    draft = msgs.find { |m| m["direction"] == "draft" }
+    assert_not_nil draft
+    assert_equal "Great to have you.", draft["body"]
+    assert_equal "generated", draft["status"]
+    assert_equal response_email.id, draft["response_id"]
+  end
+
+  test "index filter=all returns all conversations with replies" do
+    user = users(:verified_user)
+
+    email = UserEmail.create!(
+      user: user, email_type: "welcome", status: "sent",
+      generated_subject: "Welcome!", generated_body: "Hi", generated_at: 1.day.ago, sent_at: 1.day.ago
+    )
+    reply = UserReply.create!(
+      user_email: email, user: user, inbox_status: "responded",
+      raw_body: "Old reply", from_email: "verified@example.com",
+      message_id: "<all-filter@mail.example.com>", processing_status: "processed",
+      received_at: 2.days.ago
+    )
+
+    # With default filter (needs_review), responded reply shouldn't appear
+    get admin_inbox_index_path(format: :json)
+    data = JSON.parse(response.body)
+    assert data.none? { |c| c["conversation_id"] == email.conversation_id },
+      "Responded reply should not appear in needs_review filter"
+
+    # With filter=all, it should appear
+    get admin_inbox_index_path(format: :json, filter: "all")
+    data = JSON.parse(response.body)
+    conv = data.find { |c| c["conversation_id"] == email.conversation_id }
+    assert_not_nil conv, "Responded reply should appear in all filter"
+  end
+
+  test "index JSON sanitizes html_body" do
+    user = users(:verified_user)
+
+    email = UserEmail.create!(
+      user: user, email_type: "welcome", status: "sent",
+      generated_subject: "Welcome!", generated_body: "Hi", generated_at: 1.day.ago, sent_at: 1.day.ago
+    )
+    UserReply.create!(
+      user_email: email, user: user, inbox_status: "needs_review",
+      raw_body: "Test", from_email: "verified@example.com",
+      html_body: '<p>Safe</p><script>alert("xss")</script><iframe src="evil"></iframe>',
+      message_id: "<sanitize-test@mail.example.com>", processing_status: "processed",
+      received_at: 1.hour.ago
+    )
+
+    get admin_inbox_index_path(format: :json)
+    data = JSON.parse(response.body)
+    conv = data.find { |c| c["conversation_id"] == email.conversation_id }
+    inbound = conv["messages"].find { |m| m["direction"] == "inbound" }
+
+    assert_includes inbound["html_body"], "<p>Safe</p>"
+    refute_includes inbound["html_body"], "<script>"
+    refute_includes inbound["html_body"], "<iframe>"
   end
 
   test "index JSON handles nil screening and nil response gracefully" do
@@ -114,7 +173,7 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
       user: user, email_type: "welcome", status: "sent",
       generated_subject: "Welcome!", generated_body: "Hi", generated_at: 1.day.ago, sent_at: 1.day.ago
     )
-    reply = UserReply.create!(
+    UserReply.create!(
       user_email: email, user: user, inbox_status: "needs_review",
       raw_body: "Hello!", from_email: "verified@example.com",
       message_id: "<noscreen@mail.example.com>", processing_status: "processed",
@@ -123,13 +182,16 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
 
     get admin_inbox_index_path(format: :json)
     data = JSON.parse(response.body)
-    entry = data.find { |r| r["id"] == reply.id }
+    conv = data.find { |c| c["conversation_id"] == email.conversation_id }
 
-    assert_nil entry["affinity_score"]
-    assert_nil entry["admin_summary"]
-    assert_nil entry["response"]
-    assert_kind_of Array, entry["social_connections"]
-    assert_kind_of Array, entry["memories"]
+    assert_nil conv["user"]["affinity_score"]
+    assert_nil conv["user"]["admin_summary"]
+    assert_kind_of Array, conv["user"]["social_connections"]
+    assert_kind_of Array, conv["user"]["memories"]
+
+    # No draft message
+    drafts = conv["messages"].select { |m| m["direction"] == "draft" }
+    assert_equal 0, drafts.length
   end
 
   test "rewrites renders successfully" do

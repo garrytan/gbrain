@@ -1,45 +1,26 @@
+<% filter = @filter || "needs_review" %>
+
 <div class="admin-panel min-h-screen p-4 md:p-6">
   <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
     <h1 class="text-xl font-semibold">Inbox</h1>
     <div class="flex gap-1 flex-wrap">
-      <%= link_to "Needs Review", admin_inbox_index_path, class: "btn btn-tab-active" %>
+      <%= link_to "Needs Review", admin_inbox_index_path(filter: "needs_review"),
+          class: filter == "needs_review" ? "btn btn-tab-active" : "btn btn-tab" %>
+      <%= link_to "All", admin_inbox_index_path(filter: "all"),
+          class: filter == "all" ? "btn btn-tab-active" : "btn btn-tab" %>
       <%= link_to "Rewrites", rewrites_admin_inbox_index_path, class: "btn btn-tab" %>
     </div>
   </div>
 
   <div id="inbox-queue"
        data-react-component="InboxQueue"
-       data-inbox-url="<%= admin_inbox_index_path(format: :json) %>">
+       data-inbox-url="<%= admin_inbox_index_path(format: :json, filter: filter) %>"
+       data-filter="<%= filter %>">
   </div>
 
-  <% if @replies.empty? %>
+  <noscript>
     <div class="card p-8 text-center">
-      <p class="text-light">Inbox zero! No replies need review.</p>
+      <p class="text-light">JavaScript is required for the inbox.</p>
     </div>
-  <% else %>
-    <noscript>
-      <div class="card">
-        <table>
-          <thead>
-            <tr>
-              <th>From</th>
-              <th>Reply</th>
-              <th>Received</th>
-              <th>Status</th>
-            </tr>
-          </thead>
-          <tbody>
-            <% @replies.each do |reply| %>
-              <tr>
-                <td class="font-medium"><%= reply.user.name || reply.user.email_address %></td>
-                <td class="text-muted"><%= reply.extracted_body&.truncate(80) %></td>
-                <td class="text-muted"><%= reply.received_at&.strftime("%d %b %Y") %></td>
-                <td><span class="badge badge-warning"><%= reply.inbox_status %></span></td>
-              </tr>
-            <% end %>
-          </tbody>
-        </table>
-      </div>
-    </noscript>
-  <% end %>
+  </noscript>
 </div>
