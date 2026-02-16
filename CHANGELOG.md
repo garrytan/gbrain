@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.23.10.0] - 2026-02-17
+
+### Added
+- **Block User** - Hard block that kills all sessions, prevents login (password/magic link/OAuth), suppresses all outbound emails, and drops inbound emails. Blocked users see minimal "account suspended" page
+- **BlockedUserInterceptor** - Mail interceptor suppresses delivery to blocked users before BounceInterceptor runs
+- **Inbound email drop** - Replies from blocked users silently dropped in ResendWebhooksController
+- **Admin block/unblock** - One-click block with confirmation from admin show page. Tracks who blocked and when. Cannot block admin users
+- **Admin index tabs** - Expanded from 4 to 8 tabs: All, Active, Approved, Applied, No App, Blocked, Admins, Lifetime
+
 ## [0.23.9.1] - 2026-02-17
 
 ### Fixed
