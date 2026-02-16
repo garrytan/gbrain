@@ -77,7 +77,8 @@ fly apps create garryslist-staging
 #    PostGIS is required by db/structure.sql (CREATE EXTENSION postgis).
 fly mpg create --name garryslist-staging-db \
   --region sjc --plan single-node \
-  --enable-postgis-support
+  --enable-postgis-support \
+  --pg-major-version 17
 
 # 3. Attach DB (auto-sets DATABASE_URL)
 fly mpg attach garryslist-staging-db --app garryslist-staging
