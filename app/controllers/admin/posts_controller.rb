@@ -1,5 +1,7 @@
 class Admin::PostsController < Admin::BaseController
-  before_action :set_post, only: [ :show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :hide, :unhide, :pin, :unpin, :pinned_positions, :regenerate, :reingest, :generation_status, :set_featured_media, :clear_featured_media, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision, :upload_media, :media_status, :generate_image_concepts, :concept_generation_status, :generate_image, :render_media_card ]
+  layout -> { action_name.in?(%w[edit update]) ? "post_editor" : "admin" }
+
+  before_action :set_post, only: [ :show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :hide, :unhide, :pin, :unpin, :pinned_positions, :regenerate, :reingest, :generation_status, :set_featured_media, :clear_featured_media, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision, :upload_media, :media_status, :generate_image_concepts, :concept_generation_status, :generate_image, :render_media_card, :preview, :rendered_media ]
 
   def index
     posts = Post.newest_first.includes(:author)
@@ -141,10 +143,43 @@ class Admin::PostsController < Admin::BaseController
 
     if @post.update(update_params)
       @post.update!(generation_status: "edited") if @post.generation_status_generated?
-      redirect_to post_path(@post), notice: "Post updated successfully."
+
+      # AJAX save from editor toolbar — stay on edit page
+      if request.xhr?
+        head :ok
+      else
+        redirect_to edit_admin_post_path(@post), notice: "Post updated."
+      end
     else
-      render :edit, status: :unprocessable_entity
+      if request.xhr?
+        render json: { errors: @post.errors.full_messages }, status: :unprocessable_entity
+      else
+        render :edit, status: :unprocessable_entity
+      end
     end
+  end
+
+  def preview
+    @post_for_preview = @post
+    render layout: "preview"
+  end
+
+  def rendered_media
+    # Validate media belongs to post's bundle
+    bundle = @post.content_bundle
+    unless bundle
+      return head :not_found
+    end
+
+    media = ContentMedia.includes(:content_source, file_attachment: :blob)
+      .find_by(id: params[:media_id])
+
+    unless media && bundle.content_sources.exists?(id: media.content_source_id)
+      return head :not_found
+    end
+
+    is_featured = @post.featured_content_media_id == media.id
+    render partial: "admin/posts/source_media", locals: { media: media, post: @post, is_featured: is_featured }
   end
 
   def destroy
@@ -461,20 +496,22 @@ class Admin::PostsController < Admin::BaseController
     end
 
     file = params[:file]
-    allowed = %w[image/jpeg image/png image/gif image/webp video/mp4 video/quicktime video/webm]
+    allowed = %w[image/jpeg image/png image/gif image/webp video/mp4 video/quicktime video/webm application/pdf]
     unless allowed.include?(file.content_type)
       return render json: { error: "Invalid file type" }, status: :unprocessable_entity
     end
 
+    is_pdf = file.content_type == "application/pdf"
+
     # Ensure post has a bundle (create if manual post)
     bundle = @post.content_bundle || create_bundle_for_post(@post)
 
-    # Create ContentSource for the uploaded image
+    # Create ContentSource
     source = ContentSource.create!(
-      source_type: :uploaded_image,
-      source_url: "upload://#{SecureRandom.uuid}",  # Unique identifier
+      source_type: is_pdf ? :pdf_document : :uploaded_image,
+      source_url: "upload://#{SecureRandom.uuid}",
       title: file.original_filename,
-      crawl_status: :crawl_complete,
+      crawl_status: is_pdf ? :crawl_pending : :crawl_complete,
       metadata: { "uploaded_by" => current_user.id, "original_filename" => file.original_filename }
     )
 
@@ -486,7 +523,14 @@ class Admin::PostsController < Admin::BaseController
     )
 
     # Create ContentMedia
-    media_type = file.content_type.start_with?("video/") ? :video : :photo
+    media_type = if is_pdf
+      :pdf_page
+    elsif file.content_type.start_with?("video/")
+      :video
+    else
+      :photo
+    end
+
     media = source.content_media.create!(
       media_type: media_type,
       processing_status: :downloading,
@@ -498,8 +542,8 @@ class Admin::PostsController < Admin::BaseController
     file.rewind
 
     existing = ContentMedia.where.not(id: media.id).find_by(content_hash: content_hash)
-    if existing&.extracted_text.present?
-      # Duplicate with OCR already done - copy results
+    if existing&.extracted_text.present? && !is_pdf
+      # Duplicate with OCR already done - copy results (skip for PDFs which need special processing)
       media.update!(
         content_hash: content_hash,
         duplicate_of_id: existing.id,
@@ -510,14 +554,19 @@ class Admin::PostsController < Admin::BaseController
       media.file.attach(existing.file.blob)
       source.update!(raw_content: existing.visual_description || existing.extracted_text || (media_type == :video ? "Uploaded video" : "Uploaded image"))
     else
-      # New image - attach and queue processing
+      # Attach file and queue processing
       media.file.attach(
         io: file,
         filename: file.original_filename,
         content_type: file.content_type
       )
       media.update!(content_hash: content_hash, processing_status: :downloaded)
-      ProcessUploadedMediaJob.perform_later(media.id)
+
+      if is_pdf
+        ProcessUploadedPdfJob.perform_later(media.id)
+      else
+        ProcessUploadedMediaJob.perform_later(media.id)
+      end
     end
 
     render json: {

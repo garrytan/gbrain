@@ -1,219 +1,249 @@
-<div class="admin-panel min-h-screen p-4 md:p-6">
-  <h1 class="text-xl font-semibold mb-4">Edit Post</h1>
-  <%= render "admin/posts/admin_bar", post: @post, context: :edit %>
+<%= render "admin/posts/admin_bar", post: @post, context: :edit %>
 
-  <%# Tab Navigation %>
-  <%
-    current_tab = params[:tab].presence || "content"
-    tabs = [
-      { id: "content", label: "Post Content", active: current_tab == "content" },
-      { id: "ai-logs", label: "AI Logs", active: current_tab == "ai-logs" },
-      { id: "debug", label: "Content Debug", active: current_tab == "debug" }
-    ]
-  %>
-  <%= render "shared/tabs", tabs: tabs %>
+<%# Tab Navigation %>
+<%
+  current_tab = params[:tab].presence || "content"
+  tabs = [
+    { id: "content", label: "Post Content", active: current_tab == "content" },
+    { id: "ai-logs", label: "AI Logs", active: current_tab == "ai-logs" },
+    { id: "debug", label: "Content Debug", active: current_tab == "debug" }
+  ]
+%>
+<%= render "shared/tabs", tabs: tabs %>
 
-  <%# Tab Panes %>
-  <div class="tab-content">
-    <%# ════════════════════════════════════════════════════════════════════
-        TAB 1: Post Content
-        Form, media gallery, source tweet summary
-        ════════════════════════════════════════════════════════════════════ %>
-    <div class="tab-pane <%= 'active' if current_tab == 'content' %>">
-      <%# Associated Bundles Section %>
-      <% all_bundles = [@post.content_bundle, *(@post.respond_to?(:associated_bundles) ? @post.associated_bundles : [])].compact.uniq %>
-      <% if all_bundles.any? && all_bundles.size > 1 %>
-        <div class="admin-card mb-4">
+<%# Tab Panes %>
+<div class="tab-content">
+  <%# ════════════════════════════════════════════════════════════════════
+      TAB 1: Post Content
+      Form, media gallery, source tweet summary
+      ════════════════════════════════════════════════════════════════════ %>
+  <div class="tab-pane <%= 'active' if current_tab == 'content' %>">
+    <%# Associated Bundles Section %>
+    <% all_bundles = [@post.content_bundle, *(@post.respond_to?(:associated_bundles) ? @post.associated_bundles : [])].compact.uniq %>
+    <% if all_bundles.any? && all_bundles.size > 1 %>
+      <div class="admin-card mb-4">
+        <div class="admin-card-body">
+          <div class="font-medium mb-2">Associated Bundles (<%= all_bundles.count %>)</div>
+          <div class="flex flex-wrap gap-2">
+            <% all_bundles.each do |bundle| %>
+              <% is_primary = bundle == @post.content_bundle %>
+              <%= link_to admin_content_bundle_path(bundle), class: "block p-2 rounded border text-xs min-w-[120px] #{is_primary ? 'bg-green-50 border-green-600' : 'bg-gray-50 border-fog-dark'}" do %>
+                <div class="font-semibold <%= is_primary ? 'text-green-700' : '' %>">
+                  Bundle #<%= bundle.id %>
+                  <% if is_primary %><span class="text-[9px] ml-1">PRIMARY</span><% end %>
+                </div>
+                <div class="admin-text-muted mt-0.5"><%= bundle.bundle_type.humanize %></div>
+                <div class="admin-text-light mt-0.5"><%= bundle.content_bundle_items.count %> items</div>
+              <% end %>
+            <% end %>
+          </div>
+        </div>
+      </div>
+    <% end %>
+
+    <style>
+      .edit-layout { display: flex; flex-direction: column; gap: 20px; }
+      .edit-layout .edit-left { order: 2; display: flex; flex-direction: column; gap: 16px; }
+      .edit-layout .edit-right { order: 1; display: flex; flex-direction: column; gap: 16px; }
+      @media (min-width: 768px) {
+        .edit-layout { display: grid; grid-template-columns: 3fr 1fr; align-items: start; }
+        .edit-layout .edit-left { order: 1; }
+        .edit-layout .edit-right { order: 2; position: sticky; top: 68px; }
+      }
+      /* When preview pane is active, stack columns vertically */
+      .preview-active .edit-layout {
+        display: flex !important;
+        flex-direction: column;
+      }
+      .preview-active .edit-layout .edit-left { order: 1; }
+      .preview-active .edit-layout .edit-right { order: 2; position: static; }
+    </style>
+    <div class="edit-layout">
+      <%# ═══ LEFT COLUMN: Title → Media → Form (appears second on mobile) ═══ %>
+      <div class="edit-left">
+        <%# Title + Subtitle (extracted from form for scroll sync ordering) %>
+        <div class="admin-card" style="padding: 20px;" data-scroll-sync-section="header">
+          <div style="margin-bottom: 16px;">
+            <label for="post_title" class="form-label" style="display: block; font-size: 12px; font-weight: 500; color: var(--hills, #7A7570); margin-bottom: 4px;">Title</label>
+            <input type="text" name="post[title]" id="post_title" value="<%= @post.title %>" form="post-form"
+                   class="form-input" style="width: 100%; padding: 8px 10px; font-size: 13px; border: 1px solid var(--fog-dark, #C9C5C0); border-radius: 4px; background: white; color: var(--earth-dark, #2F2C27); font-family: 'Source Sans 3', -apple-system, sans-serif;">
+          </div>
+          <div>
+            <label for="post_subtitle" class="form-label" style="display: block; font-size: 12px; font-weight: 500; color: var(--hills, #7A7570); margin-bottom: 4px;">Subtitle</label>
+            <textarea name="post[subtitle]" id="post_subtitle" rows="2" form="post-form"
+                      placeholder="A brief summary or deck that appears below the headline"
+                      class="form-input" data-controller="autoresize"
+                      style="width: 100%; padding: 8px 10px; font-size: 13px; border: 1px solid var(--fog-dark, #C9C5C0); border-radius: 4px; background: white; color: var(--earth-dark, #2F2C27); font-family: 'Source Sans 3', -apple-system, sans-serif; overflow: hidden;"><%= @post.subtitle %></textarea>
+          </div>
+        </div>
+
+        <%# Media Gallery %>
+        <% all_media = @post.content_bundle.present? ? ContentBundleFormatter.new(@post.content_bundle).all_bundle_media : [] %>
+        <div class="admin-card" data-scroll-sync-section="hero"
+             data-controller="image-upload"
+             data-image-upload-url-value="<%= upload_media_admin_post_path(@post) %>"
+             data-image-upload-status-url-value="<%= media_status_admin_post_path(@post, media_id: "MEDIA_ID") %>"
+             data-image-upload-post-id-value="<%= @post.id %>"
+             data-image-upload-rendered-media-url-value="<%= rendered_media_admin_post_path(@post, media_id: "MEDIA_ID") %>">
+
           <div class="admin-card-body">
-            <div class="font-medium mb-2">Associated Bundles (<%= all_bundles.count %>)</div>
-            <div class="flex flex-wrap gap-2">
-              <% all_bundles.each do |bundle| %>
-                <% is_primary = bundle == @post.content_bundle %>
-                <%= link_to admin_content_bundle_path(bundle), class: "block p-2 rounded border text-xs min-w-[120px] #{is_primary ? 'bg-green-50 border-green-600' : 'bg-gray-50 border-fog-dark'}" do %>
-                  <div class="font-semibold <%= is_primary ? 'text-green-700' : '' %>">
-                    Bundle #<%= bundle.id %>
-                    <% if is_primary %><span class="text-[9px] ml-1">PRIMARY</span><% end %>
-                  </div>
-                  <div class="admin-text-muted mt-0.5"><%= bundle.bundle_type.humanize %></div>
-                  <div class="admin-text-light mt-0.5"><%= bundle.content_bundle_items.count %> items</div>
+            <div class="font-medium mb-2 flex justify-between items-center">
+              <span>
+                Source Media (<%= all_media.count %>)
+                <% if all_media.count > 6 %>
+                  <button type="button" class="text-xs admin-text-muted ml-2" style="background: none; border: none; cursor: pointer; text-decoration: underline;"
+                          onclick="this.closest('.admin-card-body').querySelector('.media-grid').classList.toggle('media-collapsed'); this.textContent = this.textContent.includes('Show') ? 'Collapse' : 'Show all <%= all_media.count %>'">
+                    Collapse
+                  </button>
+                <% end %>
+              </span>
+              <label class="admin-btn admin-btn--secondary text-xs cursor-pointer">
+                <svg class="w-3 h-3 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+                Upload
+                <input type="file" accept="image/jpeg,image/png,image/gif,image/webp,video/mp4,video/quicktime,video/webm,application/pdf" multiple class="hidden" data-image-upload-target="input" data-action="change->image-upload#selectFiles">
+              </label>
+            </div>
+
+            <div data-image-upload-target="dropzone"
+                 class="border-2 border-dashed border-fog-dark rounded p-3 mb-3 text-center cursor-pointer hover:border-bridge transition-colors"
+                 data-action="click->image-upload#clickDropzone">
+              <div class="text-xs admin-text-muted">Drop images, videos, or PDFs here or click Upload</div>
+            </div>
+
+            <style>
+              [data-image-upload-target="dropzone"].drag-over {
+                border-color: var(--color-bridge) !important;
+                background: rgba(176, 74, 50, 0.05);
+              }
+              .media-collapsed > div:nth-child(n+7) { display: none; }
+            </style>
+
+            <div data-image-upload-target="grid" class="flex flex-wrap gap-3 media-grid">
+              <% current_featured_id = @post.featured_content_media_id || @post.structured_content&.dig("featured_media_id") %>
+              <% all_media.each do |media| %>
+                <% is_featured = current_featured_id == media.id %>
+                <%= render "admin/posts/source_media", media: media, post: @post, is_featured: is_featured %>
+              <% end %>
+            </div>
+          </div>
+        </div>
+
+        <%# Post Form %>
+        <div class="admin-card" style="padding: 20px;">
+          <%= render "form", post: @post %>
+        </div>
+      </div>
+
+      <%# ═══ RIGHT COLUMN: Sticky sidebar (appears first on mobile) ═══ %>
+      <div class="edit-right">
+        <div class="admin-card" style="padding: 16px;">
+          <div class="font-medium mb-3" style="font-size: 13px;">Featured Image</div>
+          <div style="margin-bottom: 12px;">
+            <label for="post_image_caption" style="display: block; font-size: 11px; font-weight: 500; color: var(--hills, #7A7570); margin-bottom: 4px;">Caption</label>
+            <textarea name="post[image_caption]" id="post_image_caption" form="post-form" rows="6"
+                      placeholder="Caption below featured image. Include photo credit."
+                      data-controller="autoresize"
+                      style="width: 100%; padding: 8px 10px; font-size: 12px; border: 1px solid var(--fog-dark, #C9C5C0); border-radius: 4px; background: white; font-family: 'Source Sans 3', -apple-system, sans-serif; overflow: hidden;"><%= @post.image_caption %></textarea>
+          </div>
+          <div>
+            <label for="post_featured_image_source_url" style="display: block; font-size: 11px; font-weight: 500; color: var(--hills, #7A7570); margin-bottom: 4px;">Source URL</label>
+            <input type="text" name="post[featured_image_source_url]" id="post_featured_image_source_url" form="post-form"
+                   value="<%= @post.featured_image_source_url %>"
+                   placeholder="https://..."
+                   style="width: 100%; padding: 8px 10px; font-size: 12px; border: 1px solid var(--fog-dark, #C9C5C0); border-radius: 4px; background: white; font-family: 'Source Sans 3', -apple-system, sans-serif;">
+            <div style="font-size: 10px; color: var(--water, #9E9A94); margin-top: 3px;">Linked under "Source:" below image</div>
+          </div>
+
+          <%# AI Image Generation %>
+          <div style="margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--fog-dark, #C9C5C0);"
+               data-controller="ai-image"
+               data-ai-image-concepts-url-value="<%= generate_image_concepts_admin_post_path(@post) %>"
+               data-ai-image-concept-status-url-value="<%= concept_generation_status_admin_post_path(@post) %>"
+               data-ai-image-generate-url-value="<%= generate_image_admin_post_path(@post) %>"
+               data-ai-image-status-url-value="<%= media_status_admin_post_path(@post, media_id: 'MEDIA_ID') %>"
+               data-ai-image-render-card-url-value="<%= render_media_card_admin_post_path(@post, media_id: 'MEDIA_ID') %>"
+               data-ai-image-post-id-value="<%= @post.id %>">
+            <button type="button" data-ai-image-target="button"
+              data-action="click->ai-image#generate"
+              class="admin-btn admin-btn--secondary text-xs w-full"
+              style="justify-content: center;">
+              <svg class="w-3 h-3 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
+              Generate Image
+            </button>
+            <%= render "admin/posts/ai_image_modal", post: @post %>
+          </div>
+        </div>
+
+        <div class="admin-card" style="padding: 16px;">
+          <%= render "admin/posts/permaslug_list", post: @post %>
+        </div>
+
+        <div class="admin-card" style="padding: 16px; overflow: visible;">
+          <%= render "admin/posts/channels_sidebar", post: @post %>
+        </div>
+
+        <% if @post.content_bundle.present? %>
+          <div class="admin-card" style="padding: 16px;">
+            <%= render "admin/posts/embeds_reference", post: @post %>
+          </div>
+        <% end %>
+      </div>
+    </div>
+  </div>
+
+  <%# ════════════════════════════════════════════════════════════════════
+      TAB 2: AI Logs
+      Phase 1/2 prompts & responses, tool logs
+      ════════════════════════════════════════════════════════════════════ %>
+  <div class="tab-pane <%= 'active' if current_tab == 'ai-logs' %>">
+    <% if @post.content_bundle.present? %>
+      <%= render "admin/posts/generation_phases", post: @post %>
+    <% else %>
+      <div class="admin-card">
+        <div class="admin-card-body text-center admin-text-muted py-8">
+          No AI generation data available. This post was created manually.
+        </div>
+      </div>
+    <% end %>
+  </div>
+
+  <%# ════════════════════════════════════════════════════════════════════
+      TAB 3: Content Debug
+      Bundle tree, all sources/media, ProcessingRuns
+      ════════════════════════════════════════════════════════════════════ %>
+  <div class="tab-pane <%= 'active' if current_tab == 'debug' %>">
+    <% if (root_xpost = @post.root_xpost) %>
+      <div class="admin-card mb-4">
+        <div class="admin-card-body">
+          <div class="font-medium mb-2 flex items-center gap-2">
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="currentColor"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>
+            Source Tweet
+            <span class="font-normal text-xs admin-text-muted">by @<%= root_xpost.author_username %></span>
+          </div>
+          <div class="flex gap-3">
+            <div class="flex-1 p-3 bg-gray-50 rounded border border-fog-dark">
+              <div class="text-sm leading-relaxed whitespace-pre-wrap"><%= root_xpost.text %></div>
+              <div class="mt-2 text-xs admin-text-muted">
+                <%= root_xpost.tweeted_at.strftime("%b %d, %Y at %l:%M %p") %>
+              </div>
+            </div>
+            <div class="flex flex-col gap-2 min-w-[120px]">
+              <%= link_to root_xpost.tweet_url, target: "_blank", class: "admin-btn admin-btn--secondary text-xs" do %>
+                <svg class="w-3 h-3 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/></svg>
+                View on X
+              <% end %>
+              <% if @post.content_bundle %>
+                <%= link_to admin_content_bundle_path(@post.content_bundle), class: "text-xs admin-link p-1" do %>
+                  Bundle #<%= @post.content_bundle.id %><br>
+                  <span class="admin-text-muted"><%= @post.content_bundle.bundle_type.humanize %></span><br>
+                  <span class="admin-text-muted"><%= @post.content_bundle.content_bundle_items.count %> items</span>
                 <% end %>
               <% end %>
             </div>
           </div>
         </div>
-      <% end %>
-
-      <style>
-        .edit-layout { display: flex; flex-direction: column; gap: 20px; }
-        .edit-layout .edit-left { order: 2; display: flex; flex-direction: column; gap: 16px; }
-        .edit-layout .edit-right { order: 1; display: flex; flex-direction: column; gap: 16px; }
-        @media (min-width: 768px) {
-          .edit-layout { display: grid; grid-template-columns: 3fr 1fr; align-items: start; }
-          .edit-layout .edit-left { order: 1; }
-          .edit-layout .edit-right { order: 2; position: sticky; top: 20px; }
-        }
-      </style>
-      <div class="edit-layout">
-        <%# ═══ LEFT COLUMN: Media Gallery → Form (appears second on mobile) ═══ %>
-        <div class="edit-left">
-          <%# Media Gallery %>
-          <% all_media = @post.content_bundle.present? ? ContentBundleFormatter.new(@post.content_bundle).all_bundle_media : [] %>
-          <div class="admin-card"
-               data-controller="image-upload"
-               data-image-upload-url-value="<%= upload_media_admin_post_path(@post) %>"
-               data-image-upload-status-url-value="<%= media_status_admin_post_path(@post, media_id: "MEDIA_ID") %>"
-               data-image-upload-post-id-value="<%= @post.id %>">
-
-            <div class="admin-card-body">
-              <div class="font-medium mb-2 flex justify-between items-center">
-                <span>Source Media (<%= all_media.count %>)</span>
-                <label class="admin-btn admin-btn--secondary text-xs cursor-pointer">
-                  <svg class="w-3 h-3 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
-                  Upload
-                  <input type="file" accept="image/jpeg,image/png,image/gif,image/webp,video/mp4,video/quicktime,video/webm" multiple class="hidden" data-image-upload-target="input" data-action="change->image-upload#selectFiles">
-                </label>
-              </div>
-
-              <div data-image-upload-target="dropzone"
-                   class="border-2 border-dashed border-fog-dark rounded p-3 mb-3 text-center cursor-pointer hover:border-bridge transition-colors"
-                   data-action="click->image-upload#clickDropzone">
-                <div class="text-xs admin-text-muted">Drop images or videos here or click Upload</div>
-              </div>
-
-              <style>
-                [data-image-upload-target="dropzone"].drag-over {
-                  border-color: var(--color-bridge) !important;
-                  background: rgba(176, 74, 50, 0.05);
-                }
-              </style>
-
-              <div data-image-upload-target="grid" class="flex flex-wrap gap-3">
-                <% current_featured_id = @post.featured_content_media_id || @post.structured_content&.dig("featured_media_id") %>
-                <% all_media.each do |media| %>
-                  <% is_featured = current_featured_id == media.id %>
-                  <%= render "admin/posts/source_media", media: media, post: @post, is_featured: is_featured %>
-                <% end %>
-              </div>
-            </div>
-          </div>
-
-          <%# Post Form %>
-          <div class="admin-card" style="padding: 20px;">
-            <%= render "form", post: @post %>
-          </div>
-        </div>
-
-        <%# ═══ RIGHT COLUMN: Sticky sidebar (appears first on mobile) ═══ %>
-        <div class="edit-right">
-          <div class="admin-card" style="padding: 16px;">
-            <div class="font-medium mb-3" style="font-size: 13px;">Featured Image</div>
-            <div style="margin-bottom: 12px;">
-              <label for="post_image_caption" style="display: block; font-size: 11px; font-weight: 500; color: var(--hills, #7A7570); margin-bottom: 4px;">Caption</label>
-              <textarea name="post[image_caption]" id="post_image_caption" form="post-form" rows="6"
-                        placeholder="Caption below featured image. Include photo credit."
-                        data-controller="autoresize"
-                        style="width: 100%; padding: 8px 10px; font-size: 12px; border: 1px solid var(--fog-dark, #C9C5C0); border-radius: 4px; background: white; font-family: 'Source Sans 3', -apple-system, sans-serif; overflow: hidden;"><%= @post.image_caption %></textarea>
-            </div>
-            <div>
-              <label for="post_featured_image_source_url" style="display: block; font-size: 11px; font-weight: 500; color: var(--hills, #7A7570); margin-bottom: 4px;">Source URL</label>
-              <input type="text" name="post[featured_image_source_url]" id="post_featured_image_source_url" form="post-form"
-                     value="<%= @post.featured_image_source_url %>"
-                     placeholder="https://..."
-                     style="width: 100%; padding: 8px 10px; font-size: 12px; border: 1px solid var(--fog-dark, #C9C5C0); border-radius: 4px; background: white; font-family: 'Source Sans 3', -apple-system, sans-serif;">
-              <div style="font-size: 10px; color: var(--water, #9E9A94); margin-top: 3px;">Linked under "Source:" below image</div>
-            </div>
-
-            <%# AI Image Generation %>
-            <div style="margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--fog-dark, #C9C5C0);"
-                 data-controller="ai-image"
-                 data-ai-image-concepts-url-value="<%= generate_image_concepts_admin_post_path(@post) %>"
-                 data-ai-image-concept-status-url-value="<%= concept_generation_status_admin_post_path(@post) %>"
-                 data-ai-image-generate-url-value="<%= generate_image_admin_post_path(@post) %>"
-                 data-ai-image-status-url-value="<%= media_status_admin_post_path(@post, media_id: 'MEDIA_ID') %>"
-                 data-ai-image-render-card-url-value="<%= render_media_card_admin_post_path(@post, media_id: 'MEDIA_ID') %>"
-                 data-ai-image-post-id-value="<%= @post.id %>">
-              <button type="button" data-ai-image-target="button"
-                data-action="click->ai-image#generate"
-                class="admin-btn admin-btn--secondary text-xs w-full"
-                style="justify-content: center;">
-                <svg class="w-3 h-3 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
-                Generate Image
-              </button>
-              <%= render "admin/posts/ai_image_modal", post: @post %>
-            </div>
-          </div>
-
-          <div class="admin-card" style="padding: 16px;">
-            <%= render "admin/posts/permaslug_list", post: @post %>
-          </div>
-
-          <div class="admin-card" style="padding: 16px; overflow: visible;">
-            <%= render "admin/posts/channels_sidebar", post: @post %>
-          </div>
-
-          <% if @post.content_bundle.present? %>
-            <div class="admin-card" style="padding: 16px;">
-              <%= render "admin/posts/embeds_reference", post: @post %>
-            </div>
-          <% end %>
-        </div>
       </div>
-    </div>
-
-    <%# ════════════════════════════════════════════════════════════════════
-        TAB 2: AI Logs
-        Phase 1/2 prompts & responses, tool logs
-        ════════════════════════════════════════════════════════════════════ %>
-    <div class="tab-pane <%= 'active' if current_tab == 'ai-logs' %>">
-      <% if @post.content_bundle.present? %>
-        <%= render "admin/posts/generation_phases", post: @post %>
-      <% else %>
-        <div class="admin-card">
-          <div class="admin-card-body text-center admin-text-muted py-8">
-            No AI generation data available. This post was created manually.
-          </div>
-        </div>
-      <% end %>
-    </div>
-
-    <%# ════════════════════════════════════════════════════════════════════
-        TAB 3: Content Debug
-        Bundle tree, all sources/media, ProcessingRuns
-        ════════════════════════════════════════════════════════════════════ %>
-    <div class="tab-pane <%= 'active' if current_tab == 'debug' %>">
-      <% if (root_xpost = @post.root_xpost) %>
-        <div class="admin-card mb-4">
-          <div class="admin-card-body">
-            <div class="font-medium mb-2 flex items-center gap-2">
-              <svg class="w-4 h-4" viewBox="0 0 24 24" fill="currentColor"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>
-              Source Tweet
-              <span class="font-normal text-xs admin-text-muted">by @<%= root_xpost.author_username %></span>
-            </div>
-            <div class="flex gap-3">
-              <div class="flex-1 p-3 bg-gray-50 rounded border border-fog-dark">
-                <div class="text-sm leading-relaxed whitespace-pre-wrap"><%= root_xpost.text %></div>
-                <div class="mt-2 text-xs admin-text-muted">
-                  <%= root_xpost.tweeted_at.strftime("%b %d, %Y at %l:%M %p") %>
-                </div>
-              </div>
-              <div class="flex flex-col gap-2 min-w-[120px]">
-                <%= link_to root_xpost.tweet_url, target: "_blank", class: "admin-btn admin-btn--secondary text-xs" do %>
-                  <svg class="w-3 h-3 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/></svg>
-                  View on X
-                <% end %>
-                <% if @post.content_bundle %>
-                  <%= link_to admin_content_bundle_path(@post.content_bundle), class: "text-xs admin-link p-1" do %>
-                    Bundle #<%= @post.content_bundle.id %><br>
-                    <span class="admin-text-muted"><%= @post.content_bundle.bundle_type.humanize %></span><br>
-                    <span class="admin-text-muted"><%= @post.content_bundle.content_bundle_items.count %> items</span>
-                  <% end %>
-                <% end %>
-              </div>
-            </div>
-          </div>
-        </div>
-      <% end %>
-      <%= render "admin/posts/content_debug" %>
-    </div>
+    <% end %>
+    <%= render "admin/posts/content_debug" %>
   </div>
 </div>

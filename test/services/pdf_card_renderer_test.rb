@@ -230,4 +230,74 @@ class PdfCardRendererTest < ActiveSupport::TestCase
     refute_includes result, "<script>"
     assert_includes result, "&lt;script&gt;"
   end
+
+  # ─────────────────────────────────────────────────────────
+  # Inline iframe viewer
+  # ─────────────────────────────────────────────────────────
+
+  test "render includes iframe for hosted PDF on CloudFront" do
+    hosted_file = PdfHostedFile.create!(
+      source_url: "https://example.com/original.pdf",
+      content_hash: SecureRandom.hex(32),
+      s3_key: "pdfs/#{SecureRandom.hex(8)}.pdf"
+    )
+    source = ContentSource.create!(
+      source_url: "https://example.com/original.pdf",
+      source_type: :pdf_document,
+      title: "Hosted PDF",
+      crawl_status: :crawl_complete,
+      pdf_hosted_file: hosted_file
+    )
+
+    # Stub public_url to return a CloudFront URL
+    hosted_file.stubs(:public_url).returns("https://d123abc.cloudfront.net/pdfs/report.pdf")
+
+    result = PdfCardRenderer.render(source)
+
+    assert_includes result, "<iframe"
+    assert_includes result, "cloudfront.net"
+    assert_includes result, 'sandbox="allow-same-origin allow-scripts"'
+  ensure
+    source&.destroy
+    hosted_file&.destroy
+  end
+
+  test "render does NOT include iframe for non-hosted PDF" do
+    source = ContentSource.create!(
+      source_url: "https://senate.gov/docs/report.pdf",
+      source_type: :pdf_document,
+      title: "External PDF",
+      crawl_status: :crawl_complete
+    )
+
+    result = PdfCardRenderer.render(source)
+
+    refute_includes result, "<iframe"
+  ensure
+    source&.destroy
+  end
+
+  test "render iframe has sandbox attribute" do
+    hosted_file = PdfHostedFile.create!(
+      source_url: "https://example.com/secure.pdf",
+      content_hash: SecureRandom.hex(32),
+      s3_key: "pdfs/#{SecureRandom.hex(8)}.pdf"
+    )
+    source = ContentSource.create!(
+      source_url: "https://example.com/secure.pdf",
+      source_type: :pdf_document,
+      title: "Secure PDF",
+      crawl_status: :crawl_complete,
+      pdf_hosted_file: hosted_file
+    )
+    hosted_file.stubs(:public_url).returns("https://mybucket.s3.amazonaws.com/pdfs/secure.pdf")
+
+    result = PdfCardRenderer.render(source)
+
+    assert_includes result, "<iframe"
+    assert_includes result, "sandbox="
+  ensure
+    source&.destroy
+    hosted_file&.destroy
+  end
 end
