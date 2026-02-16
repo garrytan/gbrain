@@ -1,21 +1,77 @@
 #!/usr/bin/env bash
 set -e
 
-# Custom release command for Fly.io Managed Postgres.
+# Release command for Fly.io Managed Postgres.
 #
-# Problem: db:migrate and db:prepare both load structure.sql on a fresh database.
-# Managed Postgres pre-creates pgbouncer schema, postgis extension, and get_auth
-# function — structure.sql tries to recreate these and fails with permission errors.
+# On first deploy (empty database): restores latest production backup, then
+# runs db:migrate to apply any pending migrations. This avoids structure.sql
+# conflicts with Managed Postgres (pgbouncer schema, postgis extension).
 #
-# Fix: Create schema_migrations table first so Rails skips structure.sql loading
-# and runs migration files directly. Migrations use enable_extension (IF NOT EXISTS)
-# which works fine with Managed Postgres.
+# On subsequent deploys: just runs db:migrate.
 
 bin/rails runner "
-  unless ActiveRecord::Base.connection.table_exists?(:schema_migrations)
-    puts '[release] Fresh database detected — creating schema_migrations to skip structure.sql'
-    ActiveRecord::SchemaMigration.create_table
-    ActiveRecord::InternalMetadata.create_table
+  if ActiveRecord::Base.connection.table_exists?(:users)
+    puts '[release] Database has tables — skipping restore'
+  else
+    puts '[release] Empty database detected — restoring from latest production backup'
+
+    require 'aws-sdk-s3'
+
+    s3 = Aws::S3::Client.new(
+      region: Rails.application.credentials.dig(:aws, :region) || 'us-east-1',
+      access_key_id: Rails.application.credentials.dig(:aws, :access_key_id),
+      secret_access_key: Rails.application.credentials.dig(:aws, :secret_access_key)
+    )
+
+    bucket = Rails.application.credentials.dig(:aws, :bucket)
+    prefix = 'db_backups/prod'
+
+    response = s3.list_objects_v2(bucket: bucket, prefix: \"#{prefix}/\")
+    if response.contents.empty?
+      puts '[release] ERROR: No production backups found!'
+      exit 1
+    end
+
+    latest = response.contents.max_by(&:last_modified)
+    filename = latest.key.sub(\"#{prefix}/\", '')
+    local_path = Rails.root.join('tmp', filename)
+
+    puts \"[release] Downloading #{filename} (#{(latest.size / 1024.0 / 1024.0).round(2)} MB)...\"
+
+    File.open(local_path, 'wb') do |file|
+      s3.get_object(bucket: bucket, key: latest.key) do |chunk|
+        file.write(chunk)
+      end
+    end
+
+    puts '[release] Restoring with pg_restore...'
+
+    db_config = ActiveRecord::Base.connection_db_config.configuration_hash
+    ActiveRecord::Base.connection.disconnect!
+
+    env = db_config[:password] ? { 'PGPASSWORD' => db_config[:password] } : {}
+    conn_args = []
+    conn_args += ['-h', db_config[:host]] if db_config[:host].present?
+    conn_args += ['-p', db_config[:port].to_s] if db_config[:port].present?
+    conn_args += ['-U', db_config[:username]] if db_config[:username].present?
+
+    # pg_restore continues on errors by default (extension/schema conflicts are OK)
+    system(env,
+      'pg_restore',
+      *conn_args,
+      '-d', db_config[:database],
+      '--no-owner',
+      '--no-privileges',
+      local_path.to_s
+    )
+
+    File.delete(local_path) if File.exist?(local_path)
+
+    # Reconnect and clear sessions (prevents cookie collisions with prod sessions)
+    ActiveRecord::Base.establish_connection
+    cleared = Session.clear_after_restore!
+    puts \"[release] Cleared #{cleared} sessions\"
+    puts '[release] Restore complete!'
   end
 "
 
