@@ -38,7 +38,10 @@ class Channel < ApplicationRecord
 
   # Find a channel matching a user's issue/politician mention
   # Uses fuzzy matching on name, display_name, and keywords
-  def self.find_for_issue(query)
+  # Find a channel matching a query string. Accepts optional pre-computed
+  # embedding to avoid redundant API calls when the caller has already
+  # batch-embedded queries (e.g., ContentDiscoveryService).
+  def self.find_for_issue(query, embedding: nil)
     return nil if query.blank?
 
     normalized = query.downcase.strip
@@ -66,7 +69,7 @@ class Channel < ApplicationRecord
     # Skip in test environment to avoid API calls
     if column_names.include?("embedding") && !Rails.env.test?
       begin
-        query_embedding = EmbeddingService.embed(query)
+        query_embedding = embedding || EmbeddingService.embed(query)
         if query_embedding
           nearest = active.nearest_neighbors(:embedding, query_embedding, distance: "cosine").limit(1).first
           return nearest if nearest

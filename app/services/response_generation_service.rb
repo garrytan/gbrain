@@ -63,7 +63,8 @@ class ResponseGenerationService
     query = @reply.extracted_body || @reply.raw_body
     return [] if query.blank?
 
-    results = ContentChunk.search(query.truncate(200), limit: 5, weight_by_affinity: false)
+    blog_scope = ContentSource.where(source_type: "blog_post")
+    results = ContentChunk.search(query.truncate(200), limit: 5, weight_by_affinity: false, source_scope: blog_scope)
     results.filter_map { |chunk| chunk.content_source&.post }
       .select(&:published?)
       .uniq

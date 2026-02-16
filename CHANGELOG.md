@@ -4,6 +4,21 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.23.3.0] - 2026-02-15
+
+### Fixed
+- **ResponseGenerationService RAG scope** — Email reply suggestions now scoped to blog posts only (was searching entire corpus including tweets/PDFs)
+
+### Added
+- **WelcomeEmailGenerator personalized articles** — Welcome emails now rank articles by user interests via ContentRelevanceService (same as digest emails). Personalized posts first, trending fills remaining slots, graceful fallback on error
+- **ContentRelevanceService** — Multi-interest RAG search with Reciprocal Rank Fusion (RRF) scoring, channel graph expansion, and bundle sibling expansion. Entry points: `.search(interests:)` and `.for_user(user)` for personalized retrieval
+- **Scoped vector search** — `ContentChunk.search` accepts `source_scope:` (ActiveRecord relation) to constrain search to specific source types, channels, or arbitrary filters. Also accepts `embedding:` to skip redundant API calls
+- **Channel.find_for_issue embedding: param** — Avoids re-embedding when caller already has a pre-computed vector
+- **SearchKnowledgeTool filters** — New `source_type` and `channel` params let the chat agent filter RAG results by content type or topic channel
+- **PostResearchService prompting overhaul** — Knowledge base inventory, multi-angle search protocol, enriched result format with publication/date metadata, scoped `search_garry_takes` directly to @garrytan tweets
+- **DigestContextBuilder relevance scoring** — Personalized article ranking via ContentRelevanceService, enriches post catalog with per-user `relevance_score`
+- **Multi-interest rag:search** — Rake task supports comma-separated interests and `scope=` env var
+
 ## [0.23.2.0] - 2026-02-15
 
 ### Added

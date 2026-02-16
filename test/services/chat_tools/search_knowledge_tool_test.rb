@@ -278,7 +278,7 @@ class ChatTools::SearchKnowledgeToolTest < ActiveSupport::TestCase
   end
 
   test "passes weight_by_affinity true to ContentChunk.search" do
-    ContentChunk.expects(:search).with("housing policy", limit: 5, weight_by_affinity: true).returns([])
+    ContentChunk.expects(:search).with("housing policy", limit: 5, weight_by_affinity: true, source_scope: nil).returns([])
 
     result = @tool.call({ query: "housing policy" })
 

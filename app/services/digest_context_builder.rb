@@ -179,6 +179,8 @@ class DigestContextBuilder
       .map { |p| p.channel.display_name }
       .to_set
 
+    relevance_scores = compute_relevance_scores
+
     @post_catalog.map do |post_data|
       post_data = post_data.dup
       post_id = post_data[:id] || post_data["id"]
@@ -186,7 +188,35 @@ class DigestContextBuilder
 
       post_data[:user_has_read] = read_post_ids.include?(post_id)
       post_data[:user_channel_match] = post_channels.select { |ch| user_channel_names.include?(ch) }
+      post_data[:relevance_score] = relevance_scores[post_id] if relevance_scores[post_id]
       post_data
     end
+  end
+
+  # Use ContentRelevanceService to compute per-post relevance scores
+  # based on the user's interests (channel prefs, issue positions, memories).
+  # Returns { post_id => score } hash, empty if user has no interest signals.
+  def compute_relevance_scores
+    return {} unless has_interest_signals?
+
+    results = ContentRelevanceService.for_user(@user, limit: 20,
+      source_scope: ContentSource.where(source_type: "blog_post"))
+
+    scores = {}
+    results.each_with_index do |chunk, rank|
+      post_id = chunk.content_source.metadata&.dig("post_id")&.to_i
+      next unless post_id
+      scores[post_id] ||= 1.0 / (1 + rank)
+    end
+    scores
+  rescue => e
+    Rails.logger.warn("[DigestContextBuilder] Relevance scoring failed: #{e.message}")
+    {}
+  end
+
+  def has_interest_signals?
+    @user.channel_preferences.support.any? ||
+      @profile&.issue_positions.present? ||
+      @user.memories.active.high_confidence.where(category: %w[issue politician]).any?
   end
 end
