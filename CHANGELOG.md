@@ -4,6 +4,22 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.23.5.0] - 2026-02-16
+
+### Added
+- **AI image generation for blog posts** — "Generate Image" button on admin post edit page. Uses gpt-5.2 (thinking model) to brainstorm 3 article-specific art concepts, then gpt-image-1.5 to generate images in an "Atmospheric Surrealism / Digital Impressionism" style. Content policy rejections handled gracefully with auto-replacement concepts
+- **OpenaiClientHelper concern** — Shared OpenAI client initialization and retry logic with exponential backoff for rate limits and server errors
+- **ImageConceptService** — gpt-5.2 JSON mode call that generates 3 high-concept visual ideas specific to the article's subject matter
+- **ImageGenerationService** — gpt-image-1.5 image generation with base64/URL response handling, content hash computation, and ActiveStorage attachment
+- **AI image Stimulus controller** — Full modal flow with concept polling, image generation polling, elapsed time counter, and content policy retry with auto-replacement when 2+ concepts fail
+
+### Fixed
+- **Media detail dialog centering** — Dialog now uses fixed positioning with transform centering instead of relying on parent layout
+- **System test sign_in helper** — Updated for two-step login form (email → Continue → password → Sign in)
+
+### Changed
+- **Development cache store** — Switched from `:memory_store` to `:file_store` so background jobs and web processes share the same cache
+
 ## [0.23.4.0] - 2026-02-15
 
 ### Fixed
