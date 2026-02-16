@@ -10,7 +10,8 @@ class ContentBundleItem < ApplicationRecord
     thread_context: "thread_context",  # Thread items added for context (when reposted tweet is mid-thread)
     linked_article: "linked_article",
     uploaded_image: "uploaded_image",   # Manually uploaded images
-    rag_discovered: "rag_discovered"   # Sources found via RAG search during research
+    rag_discovered: "rag_discovered",  # Sources found via RAG search during research
+    ai_generated_image: "ai_generated_image" # AI-generated images (DALL-E 3)
   }
 
   validates :position, presence: true

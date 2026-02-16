@@ -151,6 +151,11 @@ Rails.application.routes.draw do
         # Image upload
         post :upload_media
         get "media_status/:media_id", action: :media_status, as: :media_status
+        # AI image generation
+        post :generate_image_concepts
+        get :concept_generation_status
+        post :generate_image
+        get "render_media_card/:media_id", action: :render_media_card, as: :render_media_card
       end
       collection do
         get :pending
