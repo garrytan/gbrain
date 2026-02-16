@@ -1,9 +1,11 @@
-# Pre-generates the web-optimized image variant (1200px, format-aware compression)
-# for a ContentMedia photo. Queued automatically when a file is attached to a
-# ContentMedia photo record (via ActiveStorage::Attachment callback in
-# config/initializers/active_storage_web_variant.rb).
+# Pre-generates image variants for a ContentMedia photo:
+#   - web (1200px, format-preserving) — for hero images and post detail
+#   - card (400px, JPEG) — for homepage cards, thumbnails, and emails
 #
-# This prevents cold-start latency on first page view by generating the variant
+# Queued automatically when a file is attached to a ContentMedia photo record
+# (via ActiveStorage::Attachment callback in config/initializers/active_storage_web_variant.rb).
+#
+# This prevents cold-start latency on first page view by generating variants
 # in the background right after ingestion/upload.
 #
 # Safe to call multiple times — .variant().processed is a no-op if variant exists.
@@ -18,5 +20,6 @@ class PreprocessWebVariantJob < ApplicationJob
     media = ContentMedia.find_by(id: content_media_id)
     return unless media
     media.preprocess_web_variant!
+    media.preprocess_card_variant!
   end
 end

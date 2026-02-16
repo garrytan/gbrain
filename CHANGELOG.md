@@ -4,6 +4,18 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.23.6.0] - 2026-02-16
+
+### Added
+- **Card image variant (400px JPEG)** - Homepage cards, thumbnails, and emails now serve 400px JPEG instead of 1200px format-preserving images. Reduces bandwidth for small display sizes
+- **Responsive srcset** - Hero, featured card, and latest lead partials include `srcset` so browsers pick 400px or 1200px based on rendered size
+- **Backfill rake task** - `media:backfill_card_variants` enqueues card variant generation for existing photos (run after deploy)
+
+### Changed
+- **Unified email/card/thumb variants** - `email_url` is now an alias for `card_url`. All small display sizes use the same 400px JPEG variant
+- **Highlight_set in all variants** - `cdn_variant_url` now uses composited (highlighted) file when available, so both web and card variants show highlights
+- **Simplified display_image_url** - Removed redundant highlight_set branch; handled in `cdn_variant_url`
+
 ## [0.23.5.0] - 2026-02-16
 
 ### Added
