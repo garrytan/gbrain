@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.23.4.0] - 2026-02-15
+
+### Fixed
+- **Highlighter mobile layout** — Image now takes full width on mobile with controls stacking below instead of being squeezed to ~30px. Action buttons (Save/Export) moved outside scroll container so they're always visible and tappable
+- **Highlighter modal mobile padding** — Reduced padding on mobile so the modal uses more screen real estate
+
+### Added
+- **Highlighter touch support** — Drag-to-select and edge-resize now work on mobile via touch events. Shared pointer logic between mouse and touch handlers (DRY refactor)
+- **Touch-friendly tap targets** — All Highlighter buttons meet iOS 44px minimum tap target size
+
 ## [0.23.3.0] - 2026-02-15
 
 ### Fixed

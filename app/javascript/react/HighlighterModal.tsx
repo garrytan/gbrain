@@ -34,9 +34,8 @@ function HighlighterModal({ mediaId, csrfToken, onClose }: HighlighterModalProps
 
   return (
     <div
-      className="fixed inset-0 bg-black/50 flex items-center justify-center z-50"
+      className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-2 md:p-6"
       onClick={handleBackdropClick}
-      style={{ padding: '24px' }}
     >
       <div
         className="bg-white rounded-lg shadow-xl flex flex-col"
@@ -44,7 +43,7 @@ function HighlighterModal({ mediaId, csrfToken, onClose }: HighlighterModalProps
         style={{ maxWidth: '95vw', maxHeight: '95vh', width: '1400px', overflow: 'hidden' }}
       >
         {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4" style={{ borderBottom: '1px solid #e5e7eb' }}>
+        <div className="flex items-center justify-between px-3 py-3 md:px-6 md:py-4" style={{ borderBottom: '1px solid #e5e7eb' }}>
           <h2 className="text-lg font-semibold" style={{ color: '#2F2C27' }}>Highlight Text</h2>
           <button
             onClick={handleCancel}
@@ -57,7 +56,7 @@ function HighlighterModal({ mediaId, csrfToken, onClose }: HighlighterModalProps
         </div>
 
         {/* Body: Highlighter component */}
-        <div className="flex-1 overflow-auto px-6 py-4">
+        <div className="flex-1 overflow-auto px-3 py-3 md:px-6 md:py-4">
           <Highlighter
             mode="modal"
             contentMediaId={mediaId}
@@ -69,10 +68,10 @@ function HighlighterModal({ mediaId, csrfToken, onClose }: HighlighterModalProps
         </div>
 
         {/* Footer */}
-        <div className="flex justify-end gap-3 px-6 py-4" style={{ borderTop: '1px solid #e5e7eb' }}>
+        <div className="flex justify-end gap-3 px-3 py-3 md:px-6 md:py-4" style={{ borderTop: '1px solid #e5e7eb' }}>
           <button
             onClick={handleCancel}
-            className="px-4 py-2 text-sm rounded"
+            className="px-4 py-2 min-h-[44px] text-sm rounded"
             style={{ border: '1px solid #d1d5db', color: '#374151' }}
           >
             Cancel
@@ -83,7 +82,7 @@ function HighlighterModal({ mediaId, csrfToken, onClose }: HighlighterModalProps
               try { await saveRef.current?.(); } finally { setSaving(false); }
             }}
             disabled={saving}
-            className="px-4 py-2 text-sm rounded font-medium text-white"
+            className="px-4 py-2 min-h-[44px] text-sm rounded font-medium text-white"
             style={{
               background: saving ? '#9ca3af' : '#B04A32',
               cursor: saving ? 'not-allowed' : 'pointer',
