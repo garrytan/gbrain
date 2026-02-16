@@ -21,7 +21,7 @@
       ></div>
     </div>
 
-    <% if @pagy.pages > 1 %>
+    <% if @pagy.last > 1 %>
       <div class="mt-6"><%== @pagy.series_nav %></div>
     <% end %>
   <% else %>
