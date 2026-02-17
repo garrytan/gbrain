@@ -23,6 +23,7 @@ module CronRunnable
   #   end
 
   def perform_with_cron_tracking(*args)
+    Rails.logger.info "[CronRunnable] Starting #{self.class::CRON_KEY}"
     cron_log = CronLog.create!(task_key: self.class::CRON_KEY, started_at: Time.current, status: "running")
     checkin_id = sentry_check_in(:in_progress)
 

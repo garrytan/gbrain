@@ -75,10 +75,11 @@ class PublicationSyncJob < ApplicationJob
       if new_urls.any?
         log.call "  Step 3: Scraping #{new_urls.count} new articles..."
 
-        # Create ArticleCrawl records upfront
+        # Create ArticleCrawl records upfront and index for O(1) lookup
         new_urls.each do |url|
           crawl_run.article_crawls.create!(url: url, status: :pending)
         end
+        @article_crawls_by_url = crawl_run.article_crawls.index_by(&:url)
 
         # Batch scrape for efficiency (or individual if < 10)
         if new_urls.count >= 10
@@ -121,7 +122,7 @@ class PublicationSyncJob < ApplicationJob
     on_error = ->(url, e) {
       failed += 1
       log.call "    [#{scraped + failed}/#{urls.count}] FAILED: #{url} — #{e.message}"
-      article_crawl = crawl_run.article_crawls.find_by(url: url)
+      article_crawl = @article_crawls_by_url[url]
       article_crawl&.update_status!(:failed, error: e.message)
       crawl_run.increment_processed!(:failed)
     }
@@ -139,7 +140,7 @@ class PublicationSyncJob < ApplicationJob
     ilog("Individually scraping #{urls.count} URLs", step: "scrape")
 
     urls.each_with_index do |url, index|
-      article_crawl = crawl_run.article_crawls.find_by(url: url)
+      article_crawl = @article_crawls_by_url[url]
       article_crawl&.update_status!(:fetching)
 
       log.call "    [#{index + 1}/#{urls.count}] Scraping: #{url}"
@@ -171,7 +172,7 @@ class PublicationSyncJob < ApplicationJob
     url = article_data[:url]
     return unless url.present?
 
-    article_crawl = crawl_run.article_crawls.find_by(url: url)
+    article_crawl = @article_crawls_by_url&.[](url) || crawl_run.article_crawls.find_by(url: url)
     return unless article_crawl
 
     begin
