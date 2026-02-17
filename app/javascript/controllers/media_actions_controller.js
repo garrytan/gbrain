@@ -1,4 +1,5 @@
 import { Controller } from "@hotwired/stimulus"
+import { insertAtCursor } from "utils/textarea_insert"
 
 // Unified Stimulus controller for post editor media action bar.
 //
@@ -38,16 +39,7 @@ export default class extends Controller {
 
     const textarea = document.getElementById("post-body-textarea")
     if (textarea) {
-      // Insert at cursor position in the body textarea
-      const start = textarea.selectionStart
-      const end = textarea.selectionEnd
-      const text = textarea.value
-      const embed = this.embedCodeValue + "\n"
-      textarea.value = text.substring(0, start) + embed + text.substring(end)
-      textarea.selectionStart = textarea.selectionEnd = start + embed.length
-      textarea.focus()
-      // Trigger input event for dirty tracking
-      textarea.dispatchEvent(new Event("input", { bubbles: true }))
+      insertAtCursor(textarea, this.embedCodeValue + "\n")
       this._showToast("Inserted embed")
     } else {
       // Fallback: copy to clipboard
@@ -132,6 +124,11 @@ export default class extends Controller {
       if (badge) badge.style.display = 'inline'
 
       this._showToast("Featured media updated")
+
+      // Start polling for auto-generated caption
+      if (data.caption_cache_key) {
+        this._pollCaption(data.caption_cache_key)
+      }
     } catch (e) {
       this._showToast("Network error", true)
     } finally {
@@ -163,6 +160,121 @@ export default class extends Controller {
     if (this.hasDialogTarget) {
       this.dialogTarget.close()
     }
+  }
+
+  // ─── Caption polling with exponential backoff ───
+  async _pollCaption(cacheKey) {
+    const delays = [2000, 3000, 5000, 8000, 13000, 21000]
+    const captionUrl = `/admin/posts/${this.postIdValue}/caption_status?cache_key=${encodeURIComponent(cacheKey)}`
+    const textarea = document.getElementById("post_image_caption")
+    if (!textarea) return
+
+    // Show loading indicator
+    this._showCaptionLoading(textarea)
+
+    for (let i = 0; i < delays.length; i++) {
+      await new Promise(r => setTimeout(r, delays[i]))
+
+      try {
+        const res = await fetch(captionUrl, { headers: { Accept: "application/json" } })
+        const data = await res.json()
+
+        if (data.status === "ready" && data.caption) {
+          this._removeCaptionLoading()
+          if (textarea.value.trim() === "") {
+            textarea.value = data.caption
+            textarea.dispatchEvent(new Event("input", { bubbles: true }))
+            this._showToast("Caption generated")
+          } else {
+            this._showCaptionBanner(textarea, data.caption)
+          }
+          return
+        }
+
+        if (data.status === "error") {
+          this._removeCaptionLoading()
+          return
+        }
+      } catch {
+        // Network error — continue polling
+      }
+    }
+
+    // Timed out
+    this._removeCaptionLoading()
+  }
+
+  _showCaptionLoading(textarea) {
+    this._removeCaptionLoading()
+    const el = document.createElement("div")
+    el.id = "caption-loading-indicator"
+    el.style.cssText = "font-size: 11px; color: var(--hills, #7A7570); padding: 4px 0; display: flex; align-items: center; gap: 6px;"
+    el.innerHTML = '<span style="display:inline-block;width:12px;height:12px;border:2px solid var(--fog-dark);border-top-color:var(--bridge);border-radius:50%;animation:caption-spin 0.8s linear infinite;"></span> Generating caption...'
+
+    // Add keyframe animation if not present
+    if (!document.getElementById("caption-spin-style")) {
+      const style = document.createElement("style")
+      style.id = "caption-spin-style"
+      style.textContent = "@keyframes caption-spin { to { transform: rotate(360deg); } }"
+      document.head.appendChild(style)
+    }
+
+    textarea.parentNode.insertBefore(el, textarea)
+  }
+
+  _removeCaptionLoading() {
+    const el = document.getElementById("caption-loading-indicator")
+    if (el) el.remove()
+  }
+
+  _showCaptionBanner(textarea, newCaption) {
+    this._removeCaptionBanner()
+    const banner = document.createElement("div")
+    banner.id = "caption-suggestion-banner"
+    banner.style.cssText = "background: #FFF8F0; border: 1px solid #F0D9C0; border-radius: 6px; padding: 10px 12px; margin-bottom: 8px; font-size: 12px; font-family: 'Source Sans 3', -apple-system, sans-serif;"
+
+    const preview = newCaption.length > 120 ? newCaption.substring(0, 120) + "..." : newCaption
+    banner.innerHTML = `
+      <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 6px; font-weight: 500; color: var(--earth-dark, #2F2C27);">
+        <span>✦</span> New caption suggested:
+      </div>
+      <div style="font-style: italic; color: var(--hills, #7A7570); margin-bottom: 8px;">${this._escapeHtml(preview)}</div>
+      <div style="display: flex; gap: 8px;">
+        <button type="button" data-action="replace" style="background: var(--bridge, #B04A32); color: white; border: none; border-radius: 4px; padding: 4px 12px; font-size: 11px; cursor: pointer;">Replace</button>
+        <button type="button" data-action="keep" style="background: none; border: 1px solid var(--fog-dark, #C9C5C0); border-radius: 4px; padding: 4px 12px; font-size: 11px; cursor: pointer; color: var(--hills, #7A7570);">Keep current</button>
+      </div>
+    `
+
+    banner.querySelector('[data-action="replace"]').addEventListener("click", () => {
+      textarea.value = newCaption
+      textarea.dispatchEvent(new Event("input", { bubbles: true }))
+      banner.remove()
+      this._showToast("Caption replaced")
+    })
+
+    banner.querySelector('[data-action="keep"]').addEventListener("click", () => {
+      banner.remove()
+    })
+
+    // Auto-dismiss if user types in textarea
+    const handler = () => {
+      banner.remove()
+      textarea.removeEventListener("input", handler)
+    }
+    textarea.addEventListener("input", handler)
+
+    textarea.parentNode.insertBefore(banner, textarea)
+  }
+
+  _removeCaptionBanner() {
+    const el = document.getElementById("caption-suggestion-banner")
+    if (el) el.remove()
+  }
+
+  _escapeHtml(text) {
+    const div = document.createElement("div")
+    div.textContent = text
+    return div.innerHTML
   }
 
   // ─── Toast helper ───
