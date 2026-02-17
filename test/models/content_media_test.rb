@@ -1268,7 +1268,7 @@ class ContentMediaTest < ActiveSupport::TestCase
       content_type: "image/jpeg"
     )
 
-    if Post.cloudfront_enabled?
+    if CdnUrlService.enabled?
       url = media.card_url
       assert url.present?, "card_url should return a URL when cloudfront is enabled"
       assert url.include?("cloudfront"), "card_url should include cloudfront domain"
@@ -1300,7 +1300,7 @@ class ContentMediaTest < ActiveSupport::TestCase
 
     video.update!(thumbnail: thumbnail)
 
-    if Post.cloudfront_enabled?
+    if CdnUrlService.enabled?
       assert_equal thumbnail.card_url, video.card_url
     else
       skip "CloudFront not configured in test environment"
@@ -1321,7 +1321,7 @@ class ContentMediaTest < ActiveSupport::TestCase
       content_type: "image/jpeg"
     )
 
-    if Post.cloudfront_enabled?
+    if CdnUrlService.enabled?
       assert_equal media.card_url, media.email_url
     else
       # Both should be nil when cloudfront is off
@@ -1660,7 +1660,7 @@ class ContentMediaTest < ActiveSupport::TestCase
       content_type: "image/png"
     )
 
-    if Post.cloudfront_enabled?
+    if CdnUrlService.enabled?
       url = media.display_image_url
       assert url.present?
       # display_image_url → web_url → cdn_variant_url, which uses composited file
@@ -1698,7 +1698,7 @@ class ContentMediaTest < ActiveSupport::TestCase
       content_type: "image/jpeg"
     )
 
-    if Post.cloudfront_enabled?
+    if CdnUrlService.enabled?
       url = media.card_url
       assert url.present?, "card_url should return a URL for highlighted photo"
       assert url.include?("cloudfront"), "card_url should use CloudFront"

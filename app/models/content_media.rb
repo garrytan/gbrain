@@ -497,7 +497,7 @@ class ContentMedia < ApplicationRecord
   #       ├── guard: photo? && cloudfront?
   #       ├── source: highlight_set.composited_file || attached_file
   #       ├── source.variant(**transforms).processed
-  #       ├── Post.cloudfront_url(variant.key)
+  #       ├── CdnUrlService.url(variant.key)
   #       └── rescue InvariableError/FileNotFoundError → cdn_url
   #
   def cdn_variant_url(transforms, delegate_method:)
@@ -506,7 +506,7 @@ class ContentMedia < ApplicationRecord
     end
 
     return nil unless photo?
-    return nil unless Post.cloudfront_enabled?
+    return nil unless CdnUrlService.enabled?
 
     # Use composited (highlighted) file when available, otherwise original
     source_file = if highlight_set&.composited_file&.attached?
@@ -518,7 +518,7 @@ class ContentMedia < ApplicationRecord
 
     begin
       variant = source_file.variant(**transforms).processed
-      Post.cloudfront_url(variant.key)
+      CdnUrlService.url(variant.key)
     rescue ActiveStorage::InvariableError, ActiveStorage::FileNotFoundError
       cdn_url
     end
