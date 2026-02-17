@@ -5,6 +5,13 @@ if ! gem list foreman -i --silent; then
   gem install foreman
 fi
 
+# Catch up: deps, assets, migrations
+bundle install --quiet
+npm install --silent
+npm run build
+bin/rails tailwindcss:build 1>/dev/null
+bin/rails db:migrate
+
 # Load instance-specific config if present
 if [ -f .env.local ]; then
   set -a
