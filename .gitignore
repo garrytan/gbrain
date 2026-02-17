@@ -37,6 +37,9 @@
 /app/assets/builds/*
 !/app/assets/builds/.keep
 
+# schema.rb is stale — structure.sql is source of truth (schema_format = :sql)
+/db/schema.rb
+
 # SQLite databases
 /db/*.sqlite3
 

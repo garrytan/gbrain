@@ -163,14 +163,6 @@ class ContentBundle < ApplicationRecord
     root_content_source&.metadata&.dig("author_username") == "garrytan"
   end
 
-  def should_queue_evaluation?
-    from_garry? && !self.class.skip_callbacks_for_import
-  end
-
-  def queue_worthiness_evaluation
-    EvaluatePostWorthinessJob.perform_later(id)
-  end
-
   def propagate_worthiness_to_items
     # Get worthiness from root's XPost
     return unless root_content_source&.x_post&.garrylist_worthy?

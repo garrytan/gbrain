@@ -5,7 +5,7 @@
         <%= link_to "← Back to Feed", root_path, class: "text-sm text-hills hover:text-earth" %>
       </div>
       <h1 class="font-display text-3xl text-earth-dark">Drafts & Pending Review</h1>
-      <p class="text-hills mt-1"><%= @total_count %> posts waiting for review</p>
+      <p class="text-hills mt-1"><%= @pagy.count %> posts waiting for review</p>
     </div>
   </div>
 
@@ -49,16 +49,8 @@
       <% end %>
     </div>
 
-    <% if @total_pages > 1 %>
-      <div class="mt-10 flex items-center justify-center gap-2">
-        <% if @page > 1 %>
-          <%= link_to "← Previous", drafts_posts_path(page: @page - 1), class: "px-4 py-2 text-sm font-medium text-earth bg-fog hover:bg-fog-dark rounded transition-colors" %>
-        <% end %>
-        <span class="px-4 py-2 text-sm text-hills">Page <%= @page %> of <%= @total_pages %></span>
-        <% if @page < @total_pages %>
-          <%= link_to "Next →", drafts_posts_path(page: @page + 1), class: "px-4 py-2 text-sm font-medium text-earth bg-fog hover:bg-fog-dark rounded transition-colors" %>
-        <% end %>
-      </div>
+    <% if @pagy.last > 1 %>
+      <div class="mt-10"><%== @pagy.series_nav %></div>
     <% end %>
   <% end %>
 </div>

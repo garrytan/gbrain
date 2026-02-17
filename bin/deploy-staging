@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+echo "Deploying to staging: $(git log --oneline -1)"
+fly deploy --config fly.staging.toml --app garryslist-staging "$@"
+echo "Done: https://garryslist.dev"

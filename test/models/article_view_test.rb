@@ -47,7 +47,7 @@ class ArticleViewTest < ActiveSupport::TestCase
 
   test "for_user and for_post scopes" do
     other_user = users(:verified_user)
-    other_post = posts(:members_only_post)
+    other_post = posts(:secondary_post)
 
     ArticleView.create!(user: @user, post: @post, duration_seconds: 60, visited_at: Time.current)
     ArticleView.create!(user: other_user, post: other_post, duration_seconds: 60, visited_at: Time.current)

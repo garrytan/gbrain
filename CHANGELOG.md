@@ -18,6 +18,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 - TODOS.md cleanup: marked entity search, favicon, and RAG threshold as done; cancelled OpenAI embeddings migration
 
+## [0.23.8.1] - 2026-02-16
+
+### Fixed
+- **Staging 500 errors** — Release script now runs `db:prepare` + `db:migrate` and explicitly loads cache/cable schemas with `establish_connection` to the correct target DB. `ActiveRecord::Schema.define` always loads into the primary connection, so schemas were being created in the wrong database
+- **Docker entrypoint** — Fix arg matching for Fly.io's `bin/rails server -b 0.0.0.0 -p 3000` and remove `cache:clear_pages` that crashes when cache tables don't exist yet
+- **Staging VM OOM** — Bumped from 1GB to 2GB (worker was OOM-killed sharing a machine with web)
+
+### Added
+- **pgvector setup docs** — Must enable pgvector via Fly dashboard Extensions tab before first deploy. Tables with `vector(1536)` columns silently fail during pg_restore without it
+- **Staging troubleshooting** — New entries for missing tables, Rack::Attack cache errors, and recreating staging Postgres
+
 ## [0.23.8.0] - 2026-02-16
 
 ### Fixed
@@ -193,6 +204,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [0.23.0.0] - 2026-02-14
 
+### Security
+- **Force SSL in production** - Enabled `force_ssl` and `assume_ssl` in production config
+- **Content Security Policy** - Added report-only CSP header with allowlists for known domains (PostHog, Google Maps, YouTube, Twitter, CloudFront)
+- **Avatar content type validation** - User avatar uploads now validated to image/png, image/jpeg, image/gif, image/webp
+- **Markdown XSS sanitization** - All Redcarpet-rendered markdown now sanitized through Rails `sanitize()` before `.html_safe`. Strips `<script>`, `<iframe>`, event handlers (`onclick`, `onerror`). CitationFormatter shares the same sanitized `markdown()` method
+
 ### Added
 - **Welcome email system** - AI-generated personalized welcome emails for new members. WelcomeEmailGenerator uses RAG to find relevant articles, WelcomePromptBuilder structures the prompt with GarryVoiceConcern voice rules. Emails respond to application essays, link articles, ask specific follow-up questions
 - **Response email pipeline** - ResponseGenerationService auto-drafts replies to member emails using conversation context and RAG. ResponsePromptBuilder tailors responses by reply type (thanks, question, disagreement)
@@ -208,12 +225,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Welcome email evals** - WelcomeEmailJudge + runner + 4 YAML cases (ideal_yimby_founder, moderate_democrat, apolitical_small_biz, minimal_essays)
 - **Conversation cycle integration test** - Full cycle: welcome generation, send, reply webhook, response generation, admin approve with correct threading
 - **Chat convergence** - Chat now gets application essays and channel preferences in user context for better personalization
+- **CdnUrlService** - Extracted CloudFront URL generation from Post model into a shared service. All 6 call sites (ContentMedia, PdfHostedFile, admin) now use `CdnUrlService.url(key)`
+- **Auto-classify manual posts** - New `AutoClassifyPostJob` uses Haiku LLM to assign 1-3 channels when admins create posts without specifying channels
+- **15 new test files** - Controller tests (comments, feeds, home_chat, 7 admin controllers), mailer tests (magic_link, bounce_interceptor), job tests (db_backup, evaluate_post_worthiness, publication_analyze). 100 new test cases total
+- **Pagy pagination** - Activated Pagy gem for all paginated views (10 controllers, 10 views). Replaced ~200 lines of copy-pasted pagination HTML with `@pagy.series_nav`
+
+### Fixed
+- **22 bare rescue statements** - Changed `rescue` / `rescue => e` to `rescue StandardError => e` across 8 files
+- **SQL injection via LIKE wildcards** - Wrapped user input in `sanitize_sql_like()` in admin user search and channel matching
+- **N+1 queries** - Fixed channels index (SQL COUNT in SELECT instead of loading all posts) and pages feed (added `includes(:featured_content_media, :channels)`)
+
+### Removed
+- **Dead code cleanup** - Removed `ChannelClassificationService` (all no-ops), `ClassifyPostJob`, `ClassifyContentJob`, `members_only` scope/method, `classify_if_manual` callback, `donation_receipts` migration
+- **Ferrum gem** - Removed unused headless browser gem from Gemfile
 
 ### Changed
 - **DigestEmail -> UserEmail** - Table and model rename with email_type column for multi-type support
 - **DigestReply -> UserReply** - Table and model rename with inbox_status for inbox queue
 - **Admin nav** - "Digests" renamed to "Batch Emails", added "Inbox [N]" with unread reply count badge
 - **Resend webhook** - reply-to regex extended to handle both `email-{id}@` and `digest-{id}@` patterns
+- **TODOS.md** - Added tech debt items: Candidate migration, default_scope removal, PostClassification inherited flag bug, god class decomposition suggestions
 
 ## [0.22.1.0] - 2026-02-14
 

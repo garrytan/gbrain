@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { createRoot } from 'react-dom/client';
 import { marked } from 'marked';
+import DOMPurify from 'dompurify';
 
 // ─── Types ──────────────────────────────────────────────────────
 
@@ -318,9 +319,82 @@ function Sidebar({
 
 // ─── Markdown helper ────────────────────────────────────────────
 
+function escapeHtml(str: string): string {
+  return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+interface Embed { type: 'tweet' | 'card' | 'youtube' | 'pdf'; url: string; caption?: string }
+
 function renderMarkdown(text: string): string {
   if (!text) return '';
-  return marked.parse(text, { async: false }) as string;
+
+  // Extract embed placeholders before markdown processing (mirrors server-side approach)
+  const embeds: Embed[] = [];
+  let processed = text;
+
+  // {{tweet:URL}}
+  processed = processed.replace(
+    /\{\{tweet:(https?:\/\/(?:twitter\.com|x\.com)\/\w+\/status\/\d+[^}]*)\}\}/gi,
+    (_, url) => { embeds.push({ type: 'tweet', url }); return `STREAM_EMBED_${embeds.length - 1}`; }
+  );
+  // {{card:URL}}
+  processed = processed.replace(
+    /\{\{card:(https?:\/\/[^}]+)\}\}/g,
+    (_, url) => { embeds.push({ type: 'card', url }); return `STREAM_EMBED_${embeds.length - 1}`; }
+  );
+  // {{youtube:URL_OR_ID|caption?}}
+  processed = processed.replace(
+    /\{\{youtube:([^}|]+)(?:\|([^}]*))?\}\}/g,
+    (_, url, caption) => { embeds.push({ type: 'youtube', url: url.trim(), caption }); return `STREAM_EMBED_${embeds.length - 1}`; }
+  );
+  // {{pdf:URL|caption?}}
+  processed = processed.replace(
+    /\{\{pdf:(https?:\/\/[^}|]+)(?:\|([^}]*))?\}\}/g,
+    (_, url, caption) => { embeds.push({ type: 'pdf', url: url.trim(), caption }); return `STREAM_EMBED_${embeds.length - 1}`; }
+  );
+
+  const html = marked.parse(processed, { async: false }) as string;
+  let sanitized = DOMPurify.sanitize(html);
+
+  // Replace placeholders with embed HTML
+  embeds.forEach((embed, idx) => {
+    const placeholder = `STREAM_EMBED_${idx}`;
+    let embedHtml = '';
+
+    switch (embed.type) {
+      case 'tweet': {
+        const escaped = escapeHtml(embed.url.replace('x.com', 'twitter.com'));
+        embedHtml = `<blockquote class="twitter-tweet" data-width="500" data-conversation="none" data-cards="hidden"><a href="${escaped}" target="_blank" rel="noopener">${escaped}</a></blockquote>`;
+        break;
+      }
+      case 'card': {
+        const escaped = escapeHtml(embed.url);
+        let domain = 'View link';
+        try { domain = new URL(embed.url).hostname; } catch { /* noop */ }
+        embedHtml = `<div class="my-2 p-3 rounded-lg border border-gray-200 bg-gray-50"><a href="${escaped}" target="_blank" rel="noopener" class="text-sm text-earth-dark hover:underline">${escapeHtml(domain)} &rarr;</a></div>`;
+        break;
+      }
+      case 'youtube': {
+        let videoId = embed.url;
+        const m = videoId.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/)([^&\s]+)/);
+        if (m) videoId = m[1];
+        embedHtml = `<div class="my-2 rounded-lg overflow-hidden" style="aspect-ratio:16/9"><iframe width="100%" height="100%" src="https://www.youtube.com/embed/${escapeHtml(videoId)}" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe></div>`;
+        break;
+      }
+      case 'pdf': {
+        const escaped = escapeHtml(embed.url);
+        const label = embed.caption || 'View PDF';
+        embedHtml = `<div class="my-2 p-3 rounded-lg border border-gray-200 bg-gray-50"><a href="${escaped}" target="_blank" rel="noopener" class="text-sm text-earth-dark hover:underline">${escapeHtml(label)} &rarr;</a></div>`;
+        break;
+      }
+    }
+
+    sanitized = sanitized.replace(new RegExp(`<p>\\s*${placeholder}\\s*</p>`, 'g'), embedHtml);
+    sanitized = sanitized.replace(new RegExp(placeholder, 'g'), embedHtml);
+  });
+
+  return sanitized;
 }
 
 // ─── Main ChatApp ───────────────────────────────────────────────

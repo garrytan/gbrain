@@ -140,7 +140,7 @@ class Admin::UserEmailsController < Admin::BaseController
       from_email: user.email_address,
       subject: "Re: #{@digest_email.subject}",
       message_id: "<sim-#{SecureRandom.hex(8)}@dev.garryslist.org>",
-      in_reply_to: "<digest-#{@digest_email.id}@reply.garryslist.org>",
+      in_reply_to: "<digest-#{@digest_email.id}@#{AppConstants.reply_domain}>",
       processing_status: "pending",
       received_at: Time.current
     )

@@ -139,16 +139,7 @@
     <% end %>
   </div>
 
-  <%# Pagination %>
-  <% if @total_pages > 1 %>
-    <div class="pagination">
-      <% if @page > 1 %>
-        <%= link_to "← Previous", admin_users_path(page: @page - 1, status: params[:status]) %>
-      <% end %>
-      <span class="text-muted">Page <%= @page %> of <%= @total_pages %></span>
-      <% if @page < @total_pages %>
-        <%= link_to "Next →", admin_users_path(page: @page + 1, status: params[:status]) %>
-      <% end %>
-    </div>
+  <% if @pagy.last > 1 %>
+    <%== @pagy.series_nav %>
   <% end %>
 </div>

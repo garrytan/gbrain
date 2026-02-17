@@ -835,7 +835,7 @@ class PostTest < ActiveSupport::TestCase
     assert_equal [], post.extract_urls_from_instructions
   end
 
-  test "is_internal_url? detects production URLs" do
+  test "is_internal_url? detects internal URLs via AppConstants.site_host" do
     post = Post.create!(
       title: "Test Post",
       author: @author,
@@ -843,9 +843,9 @@ class PostTest < ActiveSupport::TestCase
       visibility: "public"
     )
 
-    # In test environment, localhost is internal
-    assert post.is_internal_url?("http://localhost:3000/posts/test")
-    assert post.is_internal_url?("http://127.0.0.1:3000/posts/test")
+    site_host = AppConstants.site_host
+    assert post.is_internal_url?("http://#{site_host}/posts/test")
+    assert post.is_internal_url?("https://www.#{site_host}/posts/test")
 
     # External URLs should return false
     assert_not post.is_internal_url?("https://x.com/garrytan/status/123")

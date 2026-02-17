@@ -920,13 +920,13 @@ class ContentMediaProcessor
     when ".mp4" then "video/mp4"
     else "image/jpeg"
     end
-  rescue
+  rescue StandardError
     "image/jpeg"
   end
 
   def filename_from_url(url)
     File.basename(URI.parse(url).path).presence || "media"
-  rescue
+  rescue StandardError
     "media"
   end
 

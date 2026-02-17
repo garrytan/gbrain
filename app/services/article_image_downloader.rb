@@ -169,7 +169,7 @@ class ArticleImageDownloader
     when ".webp" then "image/webp"
     else "image/jpeg"
     end
-  rescue
+  rescue StandardError
     "image/jpeg"
   end
 

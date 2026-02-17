@@ -548,7 +548,7 @@ namespace :queue do
     when "ProcessJob" then "XPost"
     when "PostReingestJob", "PostRegenerationJob", "SyncPostToRagJob" then "Post"
     when "ProcessUploadedMediaJob" then "ContentMedia"
-    when "ChunkContentJob", "ClassifyContentJob" then "ContentSource"
+    when "ChunkContentJob" then "ContentSource"
     when "BundleResyncJob", "EvaluatePostWorthinessJob", "GeneratePostFromBundleJob" then "Bundle"
     when "XIngestionJob" then "XAccount"
     when "PublicationSyncJob" then "Publication"

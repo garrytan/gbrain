@@ -12,7 +12,7 @@ class DigestMailer < ApplicationMailer
     mail(
       to: digest_email.user.email_address,
       from: "Garry Tan <garry@garryslist.org>",
-      reply_to: "digest-#{digest_email.id}@reply.garryslist.org",
+      reply_to: "digest-#{digest_email.id}@#{AppConstants.reply_domain}",
       subject: digest_email.subject
     ) do |format|
       format.html

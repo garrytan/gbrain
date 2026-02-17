@@ -477,6 +477,48 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
     assert_equal "sending", sending_welcome.status
   end
 
+  test "inbound email ignored when to address does not match reply domain" do
+    sent_email = user_emails(:sent_email)
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: sent_email.user.email_address,
+        to: ["email-#{sent_email.id}@reply.garryslist.dev"],
+        subject: "Re: Weekly digest",
+        text: "This reply is for staging, not test env",
+        message_id: "<inbound-wrong-domain@mail.example.com>"
+      }
+    }
+
+    assert_no_difference "UserReply.count" do
+      post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    end
+
+    assert_response :ok
+  end
+
+  test "inbound email processed when to address matches reply domain" do
+    sent_email = user_emails(:sent_email)
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: sent_email.user.email_address,
+        to: ["email-#{sent_email.id}@reply.garryslist.org"],
+        subject: "Re: Weekly digest",
+        text: "This reply is for the correct domain",
+        message_id: "<inbound-correct-domain@mail.example.com>"
+      }
+    }
+
+    assert_difference "UserReply.count", 1 do
+      post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    end
+
+    assert_response :ok
+  end
+
   test "infrastructure errors are reported to Sentry but return ok" do
     payload = {
       type: "email.sent",

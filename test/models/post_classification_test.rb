@@ -43,7 +43,7 @@ class PostClassificationTest < ActiveSupport::TestCase
       confidence: 0.9
     )
 
-    other_post = posts(:members_only_post)
+    other_post = posts(:secondary_post)
     pc = PostClassification.new(
       post: other_post,
       channel: @housing,
@@ -55,7 +55,7 @@ class PostClassificationTest < ActiveSupport::TestCase
   # Scopes
   test "auto_inherited scope returns inherited classifications" do
     PostClassification.create!(post: @post, channel: @housing, inherited: true)
-    PostClassification.create!(post: posts(:members_only_post), channel: @public_safety, inherited: false)
+    PostClassification.create!(post: posts(:secondary_post), channel: @public_safety, inherited: false)
 
     inherited = PostClassification.auto_inherited
     inherited.each do |pc|

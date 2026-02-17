@@ -22,10 +22,7 @@ class PdfHostedFile < ApplicationRecord
   end
 
   def cdn_url
-    return nil unless s3_key.present?
-    cloudfront_domain = Rails.application.credentials.dig(:aws, :cloudfront_domain)
-    return nil unless cloudfront_domain.present?
-    "https://#{cloudfront_domain}/#{s3_key}"
+    CdnUrlService.url(s3_key)
   end
 
   # Check if a PDF with this content hash already exists

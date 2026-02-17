@@ -7,7 +7,7 @@ class InlineMediaRenderer
       source_url = media.content_source&.source_url
       source_domain = begin
         URI.parse(source_url).host&.sub(/^www\./, "")
-      rescue
+      rescue StandardError
         nil
       end
       meta = media.metadata || {}

@@ -15,8 +15,8 @@ published_post:
   visibility: public
   published_at: <%= 1.day.ago %>
 
-members_only_post:
-  title: "Members Only Post"
+secondary_post:
+  title: "Secondary Post"
   author: admin_user
   status: published
   visibility: public
