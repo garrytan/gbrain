@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.23.9.2] - 2026-02-17
+
+### Changed
+- `bin/dev` now auto-runs `bundle install`, `npm install`, `npm run build`, `tailwindcss:build`, and `db:migrate` before starting foreman — no more manual catch-up after switching branches
+
 ## [0.23.9.1] - 2026-02-17
 
 ### Fixed
