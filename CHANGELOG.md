@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.23.9.0] - 2026-02-17
+
+### Added
+- **RAG distance analysis rake task** — `bin/rails rag:distances` runs 15 representative civic topic queries, reports distance distributions (p10-p99), histogram, and threshold recommendation. Accepts optional proposed threshold arg for what-if analysis
+- **Reingest progress indicator** — AdminBar shows a 4-segment progress bar with step labels ("Processing URLs", "Discovering content", "Fetching content", "Writing post") during reingest, replacing the generic status badge. Polls enriched `generation_status` endpoint that now returns structured step info and ProcessingRun data
+
+### Changed
+- TODOS.md cleanup: marked entity search, favicon, and RAG threshold as done; cancelled OpenAI embeddings migration
+
 ## [0.23.8.0] - 2026-02-16
 
 ### Fixed
