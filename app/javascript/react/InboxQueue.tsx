@@ -98,9 +98,9 @@ function ConversationList({ conversations, selectedId, onSelect }: {
   onSelect: (id: number) => void;
 }) {
   return (
-    <div style={{ overflowY: 'auto', flex: 1 }}>
+    <div className="overflow-y-auto flex-1">
       {conversations.length === 0 && (
-        <div style={{ padding: '24px', textAlign: 'center', color: '#9ca3af', fontSize: '13px' }}>
+        <div className="p-6 text-center text-gray-400 text-[13px]">
           Inbox zero!
         </div>
       )}
@@ -112,45 +112,30 @@ function ConversationList({ conversations, selectedId, onSelect }: {
           <div
             key={conv.conversation_id}
             onClick={() => onSelect(conv.conversation_id)}
+            className="py-2.5 px-3 cursor-pointer border-b border-[var(--fog-light,#e5e7eb)] text-[13px]"
             style={{
-              padding: '10px 12px',
-              cursor: 'pointer',
               background: isSelected ? 'var(--bridge, #B04A32)' : 'transparent',
-              borderBottom: '1px solid var(--fog-light, #e5e7eb)',
-              fontSize: '13px',
               color: isSelected ? 'white' : undefined,
             }}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span style={{ fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '160px' }}>
+            <div className="flex justify-between items-center">
+              <span className="font-medium truncate max-w-[160px]">
                 {sender}
               </span>
-              <span style={{ fontSize: '11px', color: isSelected ? 'rgba(255,255,255,0.7)' : '#9ca3af', flexShrink: 0 }}>
+              <span className="text-[11px] shrink-0" style={{ color: isSelected ? 'rgba(255,255,255,0.7)' : '#9ca3af' }}>
                 {timeAgo(conv.latest_at)}
               </span>
             </div>
             {conv.subject && (
-              <div style={{
-                fontSize: '12px', marginTop: '2px', fontWeight: 500,
-                color: isSelected ? 'rgba(255,255,255,0.9)' : '#374151',
-                overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-              }}>
+              <div className="text-xs mt-0.5 font-medium truncate" style={{ color: isSelected ? 'rgba(255,255,255,0.9)' : '#374151' }}>
                 {conv.subject}
               </div>
             )}
-            <div style={{
-              fontSize: '12px', marginTop: '2px',
-              color: isSelected ? 'rgba(255,255,255,0.7)' : '#6b7280',
-              overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-            }}>
+            <div className="text-xs mt-0.5 truncate" style={{ color: isSelected ? 'rgba(255,255,255,0.7)' : '#6b7280' }}>
               {preview?.substring(0, 80) || '(no body)'}
             </div>
             {conv.has_needs_review && !isSelected && (
-              <span style={{
-                display: 'inline-block', marginTop: '3px',
-                fontSize: '10px', padding: '1px 5px', borderRadius: '3px',
-                background: '#fef2f2', color: '#dc2626', fontWeight: 600,
-              }}>
+              <span className="inline-block mt-[3px] text-[10px] px-[5px] py-px rounded-sm bg-red-50 text-red-600 font-semibold">
                 needs review
               </span>
             )}
@@ -164,37 +149,33 @@ function ConversationList({ conversations, selectedId, onSelect }: {
 function EmailHeader({ msg }: { msg: Message }) {
   if (msg.direction === 'draft') return null;
 
-  const labelStyle: React.CSSProperties = { color: '#9ca3af', minWidth: '52px', flexShrink: 0 };
-  const valueStyle: React.CSSProperties = { color: '#374151' };
-  const rowStyle: React.CSSProperties = { display: 'flex', gap: '4px', fontSize: '12px', lineHeight: '1.6' };
-
   return (
-    <div style={{ marginBottom: '8px' }}>
-      <div style={rowStyle}>
-        <span style={labelStyle}>From:</span>
-        <span style={valueStyle}>{msg.from}</span>
+    <div className="mb-2">
+      <div className="flex gap-1 text-xs leading-relaxed">
+        <span className="text-gray-400 min-w-[52px] shrink-0">From:</span>
+        <span className="text-gray-700">{msg.from}</span>
       </div>
       {msg.to && msg.to.length > 0 && (
-        <div style={rowStyle}>
-          <span style={labelStyle}>To:</span>
-          <span style={valueStyle}>{msg.to.join(', ')}</span>
+        <div className="flex gap-1 text-xs leading-relaxed">
+          <span className="text-gray-400 min-w-[52px] shrink-0">To:</span>
+          <span className="text-gray-700">{msg.to.join(', ')}</span>
         </div>
       )}
       {msg.cc && msg.cc.length > 0 && (
-        <div style={rowStyle}>
-          <span style={labelStyle}>CC:</span>
-          <span style={valueStyle}>{msg.cc.join(', ')}</span>
+        <div className="flex gap-1 text-xs leading-relaxed">
+          <span className="text-gray-400 min-w-[52px] shrink-0">CC:</span>
+          <span className="text-gray-700">{msg.cc.join(', ')}</span>
         </div>
       )}
       {msg.subject && (
-        <div style={rowStyle}>
-          <span style={labelStyle}>Subject:</span>
-          <span style={valueStyle}>{msg.subject}</span>
+        <div className="flex gap-1 text-xs leading-relaxed">
+          <span className="text-gray-400 min-w-[52px] shrink-0">Subject:</span>
+          <span className="text-gray-700">{msg.subject}</span>
         </div>
       )}
-      <div style={rowStyle}>
-        <span style={labelStyle}>Date:</span>
-        <span style={valueStyle}>{formatDate(msg.timestamp || null)}</span>
+      <div className="flex gap-1 text-xs leading-relaxed">
+        <span className="text-gray-400 min-w-[52px] shrink-0">Date:</span>
+        <span className="text-gray-700">{formatDate(msg.timestamp || null)}</span>
       </div>
     </div>
   );
@@ -208,32 +189,25 @@ function ThreadView({ conv, editing, editBody, onEditBodyChange, textareaRef }: 
   textareaRef: React.RefObject<HTMLTextAreaElement | null>;
 }) {
   return (
-    <div style={{ overflowY: 'auto', flex: 1, padding: '16px' }}>
+    <div className="overflow-y-auto flex-1 p-4">
       {conv.messages.map((msg, i) => {
         if (msg.direction === 'draft') {
           const draftBody = msg.body || msg.generated_body || '(no draft yet)';
           return (
-            <div key={`draft-${i}`} style={{ marginBottom: '16px' }}>
-              <div style={{
-                fontSize: '12px', fontWeight: 600, color: '#6b7280', marginBottom: '8px',
-                borderTop: '2px dashed #d1d5db', paddingTop: '12px',
-              }}>
+            <div key={`draft-${i}`} className="mb-4">
+              <div className="text-xs font-semibold text-gray-500 mb-2 border-t-2 border-dashed border-gray-300 pt-3">
                 AI Draft
-                {msg.status === 'generating' && <span style={{ color: '#d97706' }}> (generating...)</span>}
+                {msg.status === 'generating' && <span className="text-amber-600"> (generating...)</span>}
               </div>
               {editing ? (
                 <textarea
                   ref={textareaRef}
                   value={editBody}
                   onChange={e => onEditBodyChange(e.target.value)}
-                  style={{
-                    width: '100%', minHeight: '200px', padding: '8px', border: '1px solid #2563eb', borderRadius: '4px',
-                    fontSize: '14px', fontFamily: 'Arial, Helvetica, sans-serif', lineHeight: '1.5',
-                    resize: 'vertical', boxSizing: 'border-box',
-                  }}
+                  className="w-full min-h-[200px] p-2 border border-blue-600 rounded text-sm font-[Arial,Helvetica,sans-serif] leading-normal resize-y box-border"
                 />
               ) : (
-                <div style={{ fontSize: '14px', fontFamily: 'Arial, Helvetica, sans-serif', lineHeight: '1.5', color: '#222', whiteSpace: 'pre-wrap' }}>
+                <div className="text-sm font-[Arial,Helvetica,sans-serif] leading-normal text-[#222] whitespace-pre-wrap">
                   {draftBody}
                 </div>
               )}
@@ -243,14 +217,13 @@ function ThreadView({ conv, editing, editBody, onEditBodyChange, textareaRef }: 
 
         const isInbound = msg.direction === 'inbound';
         return (
-          <div key={`msg-${i}`} style={{ marginBottom: '16px' }}>
-            {i > 0 && <hr style={{ border: 'none', borderTop: '1px solid #e5e7eb', margin: '0 0 12px 0' }} />}
+          <div key={`msg-${i}`} className="mb-4">
+            {i > 0 && <hr className="border-0 border-t border-gray-200 mb-3" />}
             <EmailHeader msg={msg} />
-            <div style={{
-              fontSize: '14px', lineHeight: '1.5', color: '#1f2937', whiteSpace: 'pre-wrap',
-              borderLeft: isInbound ? '3px solid var(--bridge, #B04A32)' : '3px solid #d1d5db',
-              paddingLeft: '12px',
-            }}>
+            <div
+              className="text-sm leading-normal text-gray-800 whitespace-pre-wrap pl-3"
+              style={{ borderLeft: isInbound ? '3px solid var(--bridge, #B04A32)' : '3px solid #d1d5db' }}
+            >
               {msg.body}
             </div>
           </div>
@@ -258,7 +231,7 @@ function ThreadView({ conv, editing, editBody, onEditBodyChange, textareaRef }: 
       })}
 
       {conv.messages.filter(m => m.direction === 'draft').length === 0 && conv.has_needs_review && (
-        <div style={{ fontSize: '13px', color: '#9ca3af', textAlign: 'center', padding: '24px', borderTop: '2px dashed #d1d5db', marginTop: '16px' }}>
+        <div className="text-[13px] text-gray-400 text-center p-6 border-t-2 border-dashed border-gray-300 mt-4">
           No AI draft generated yet
         </div>
       )}
@@ -266,36 +239,35 @@ function ThreadView({ conv, editing, editBody, onEditBodyChange, textareaRef }: 
   );
 }
 
-function UserContextPanel({ user }: { user: UserContext }) {
+function InboxUserContextPanel({ user }: { user: UserContext }) {
   return (
-    <div style={{ overflowY: 'auto', flex: 1, padding: '16px' }}>
-      <div style={{ marginBottom: '12px' }}>
-        <div style={{ fontSize: '15px', fontWeight: 600 }}>{user.name}</div>
-        <div style={{ fontSize: '12px', color: '#6b7280' }}>{user.email}</div>
+    <div className="overflow-y-auto flex-1 p-4">
+      <div className="mb-3">
+        <div className="text-[15px] font-semibold">{user.name}</div>
+        <div className="text-xs text-gray-500">{user.email}</div>
       </div>
 
-      <div style={{ display: 'flex', gap: '8px', marginBottom: '12px', flexWrap: 'wrap' }}>
+      <div className="flex gap-2 mb-3 flex-wrap">
         {user.affinity_score != null && (
-          <span style={{
-            fontSize: '12px', padding: '2px 8px', borderRadius: '3px',
+          <span className="text-xs px-2 py-0.5 rounded-sm font-semibold" style={{
             background: scoreColor(user.affinity_score) + '18',
-            color: scoreColor(user.affinity_score), fontWeight: 600,
+            color: scoreColor(user.affinity_score),
           }}>
             Score: {user.affinity_score}
           </span>
         )}
         {user.membership_status && (
-          <span style={{ fontSize: '12px', padding: '2px 8px', borderRadius: '3px', background: '#f3f4f6', color: '#6b7280' }}>
+          <span className="text-xs px-2 py-0.5 rounded-sm bg-gray-100 text-gray-500">
             {user.membership_status}
           </span>
         )}
       </div>
 
       {user.social_connections.length > 0 && (
-        <div style={{ display: 'flex', gap: '6px', marginBottom: '12px', flexWrap: 'wrap' }}>
+        <div className="flex gap-1.5 mb-3 flex-wrap">
           {user.social_connections.map((sc, i) => (
             <a key={i} href={sc.profile_url || '#'} target="_blank" rel="noopener noreferrer"
-              style={{ fontSize: '12px', color: '#2563eb', textDecoration: 'none' }}>
+              className="text-xs text-blue-600 no-underline">
               {sc.provider === 'x' ? `@${sc.username}` : sc.provider}
             </a>
           ))}
@@ -303,18 +275,18 @@ function UserContextPanel({ user }: { user: UserContext }) {
       )}
 
       {user.admin_summary && (
-        <div style={{ fontSize: '12px', color: '#374151', fontStyle: 'italic', marginBottom: '12px', padding: '8px', background: '#f9fafb', borderRadius: '4px' }}>
+        <div className="text-xs text-gray-700 italic mb-3 p-2 bg-gray-50 rounded">
           {user.admin_summary}
         </div>
       )}
 
       {user.memories.length > 0 && (
-        <div style={{ borderTop: '1px solid #e5e7eb', paddingTop: '10px' }}>
-          <div style={{ fontSize: '12px', fontWeight: 600, color: '#6b7280', marginBottom: '6px' }}>Recent Memories</div>
+        <div className="border-t border-gray-200 pt-2.5">
+          <div className="text-xs font-semibold text-gray-500 mb-1.5">Recent Memories</div>
           {user.memories.map((m, i) => (
-            <div key={i} style={{ fontSize: '12px', marginBottom: '4px', display: 'flex', gap: '6px' }}>
-              <span style={{ color: '#9ca3af', flexShrink: 0 }}>{m.category}:</span>
-              <span style={{ color: '#374151' }}>{m.content}</span>
+            <div key={i} className="text-xs mb-1 flex gap-1.5">
+              <span className="text-gray-400 shrink-0">{m.category}:</span>
+              <span className="text-gray-700">{m.content}</span>
             </div>
           ))}
         </div>
@@ -354,6 +326,21 @@ function InboxQueue({ inboxUrl, csrfToken, filter }: InboxQueueProps) {
   const selected = conversations.find(c => c.conversation_id === selectedId) || null;
   const selectedIndex = conversations.findIndex(c => c.conversation_id === selectedId);
 
+  // ─── State machine ─────────────────────────────────────────
+  //
+  // ┌──────────────────────────┬─────────┬──────┬────────┐
+  // │ State                    │ [a]     │ [x]  │ [r]    │
+  // ├──────────────────────────┼─────────┼──────┼────────┤
+  // │ needs_review, no draft   │  -      │  ✓   │  -     │
+  // │ needs_review, generating │  -      │  ✓   │  -     │
+  // │ needs_review, generated  │  Send   │  ✓   │  ↻     │
+  // │ responded                │  -      │  -   │  -     │
+  // │ skipped                  │  -      │  -   │  -     │
+  // └──────────────────────────┴─────────┴──────┴────────┘
+  //
+  const activeDraft = selected ? getActiveDraft(selected) : null;
+  const isActionable = !!(selected?.has_needs_review && activeDraft);
+
   // When selected changes, reset edit state
   useEffect(() => {
     setEditing(false);
@@ -387,7 +374,7 @@ function InboxQueue({ inboxUrl, csrfToken, filter }: InboxQueueProps) {
   }, []);
 
   const handleApprove = useCallback(async () => {
-    if (!selected || loadingAction) return;
+    if (!selected || loadingAction || !isActionable) return;
     const responseId = getActiveResponseId(selected);
     if (!responseId) return;
     const convId = selected.conversation_id;
@@ -410,12 +397,13 @@ function InboxQueue({ inboxUrl, csrfToken, filter }: InboxQueueProps) {
       setLoadingAction(null);
       setEditing(false);
     }
-  }, [selected, loadingAction, editing, editBody, csrfToken]);
+  }, [selected, loadingAction, isActionable, editing, editBody, csrfToken]);
 
   const handleSkip = useCallback(async () => {
     if (!selected || loadingAction) return;
     const responseId = getActiveResponseId(selected) || selected.conversation_id;
     const convId = selected.conversation_id;
+    const prevConversations = conversations; // snapshot for rollback
     setLoadingAction('skip');
     showToast('Skipped');
     removeAndAdvance(convId);
@@ -423,14 +411,16 @@ function InboxQueue({ inboxUrl, csrfToken, filter }: InboxQueueProps) {
     try {
       await apiFetch(`/admin/inbox_responses/${responseId}/skip.json`, csrfToken, { method: 'POST' });
     } catch {
+      setConversations(prevConversations); // rollback
+      setSelectedId(convId);
       showToast('Error skipping');
     } finally {
       setLoadingAction(null);
     }
-  }, [selected, loadingAction, csrfToken]);
+  }, [selected, loadingAction, conversations, csrfToken]);
 
   const handleRegenerate = useCallback(async () => {
-    if (!selected || loadingAction) return;
+    if (!selected || loadingAction || !isActionable) return;
     const responseId = getActiveResponseId(selected);
     if (!responseId) return;
     setLoadingAction('regenerate');
@@ -453,7 +443,7 @@ function InboxQueue({ inboxUrl, csrfToken, filter }: InboxQueueProps) {
     } finally {
       setLoadingAction(null);
     }
-  }, [selected, loadingAction, csrfToken]);
+  }, [selected, loadingAction, isActionable, csrfToken]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -469,7 +459,8 @@ function InboxQueue({ inboxUrl, csrfToken, filter }: InboxQueueProps) {
       const target = e.target as HTMLElement;
       if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT') return;
 
-      const hasDraft = selected ? !!getActiveDraft(selected) : false;
+      // Never intercept browser shortcuts (Cmd+R, Ctrl+R, etc.)
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
 
       switch (e.key) {
         case 'j':
@@ -492,7 +483,7 @@ function InboxQueue({ inboxUrl, csrfToken, filter }: InboxQueueProps) {
           break;
         case 'e':
           e.preventDefault();
-          if (hasDraft) setEditing(true);
+          if (activeDraft) setEditing(true);
           break;
         case 'r':
           e.preventDefault();
@@ -502,45 +493,44 @@ function InboxQueue({ inboxUrl, csrfToken, filter }: InboxQueueProps) {
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [conversations, selectedIndex, editing, loadingAction, selected]);
+  }, [conversations, selectedIndex, editing, loadingAction, selected, isActionable, activeDraft]);
 
   if (loading) {
-    return <div style={{ padding: '24px', color: '#9ca3af', textAlign: 'center' }}>Loading inbox...</div>;
+    return <div className="p-6 text-gray-400 text-center">Loading inbox...</div>;
   }
 
   if (conversations.length === 0) {
     return (
-      <div style={{ padding: '48px', textAlign: 'center' }}>
-        <div style={{ fontSize: '16px', color: '#6b7280', marginBottom: '8px' }}>Inbox zero!</div>
-        <div style={{ fontSize: '13px', color: '#9ca3af' }}>
+      <div className="p-12 text-center">
+        <div className="text-base text-gray-500 mb-2">Inbox zero!</div>
+        <div className="text-[13px] text-gray-400">
           {filter === 'all' ? 'No conversations yet.' : 'No replies need review.'}
         </div>
       </div>
     );
   }
 
-  const hasDraft = selected ? !!getActiveDraft(selected) : false;
   const showActions = selected?.has_needs_review;
 
   return (
-    <div style={{ display: 'flex', height: 'calc(100vh - 200px)', fontFamily: 'system-ui, -apple-system, sans-serif', position: 'relative' }}>
+    <div className="flex h-[calc(100vh-200px)] font-sans relative">
       {/* Toast */}
       {actionToast && (
-        <div style={{ position: 'fixed', bottom: 20, right: 20, background: '#166534', color: 'white', padding: '10px 20px', borderRadius: 6, fontSize: 14, zIndex: 9999, display: 'flex', alignItems: 'center', gap: 8 }}>
-          <span style={{ fontSize: 16 }}>&#10003;</span> {actionToast}
+        <div className="fixed bottom-5 right-5 bg-green-800 text-white px-5 py-2.5 rounded-md text-sm z-[9999] flex items-center gap-2">
+          <span className="text-base">&#10003;</span> {actionToast}
         </div>
       )}
 
       {/* Left: Conversation list */}
-      <div style={{ width: '260px', borderRight: '1px solid var(--fog-dark, #d1d5db)', display: 'flex', flexDirection: 'column', background: 'var(--fog-light, #f9fafb)', flexShrink: 0 }}>
-        <div style={{ padding: '10px 12px', borderBottom: '1px solid var(--fog-dark, #d1d5db)', fontSize: '13px', fontWeight: 600, color: '#6b7280' }}>
+      <div className="w-[260px] border-r border-[var(--fog-dark,#d1d5db)] flex flex-col bg-[var(--fog-light,#f9fafb)] shrink-0">
+        <div className="px-3 py-2.5 border-b border-[var(--fog-dark,#d1d5db)] text-[13px] font-semibold text-gray-500">
           {conversations.length} {conversations.length === 1 ? 'conversation' : 'conversations'}
         </div>
         <ConversationList conversations={conversations} selectedId={selectedId} onSelect={setSelectedId} />
       </div>
 
       {/* Center: Thread view */}
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden', minWidth: 0 }}>
+      <div className="flex-1 flex flex-col overflow-hidden min-w-0">
         {selected ? (
           <>
             <ThreadView
@@ -553,29 +543,28 @@ function InboxQueue({ inboxUrl, csrfToken, filter }: InboxQueueProps) {
 
             {/* Action bar - only when there's a needs_review reply */}
             {showActions && (
-              <div style={{ padding: '10px 16px', borderTop: '1px solid #e5e7eb', display: 'flex', gap: '8px', alignItems: 'center', background: '#fafafa', flexShrink: 0 }}>
+              <div className="px-4 py-2.5 border-t border-gray-200 flex gap-2 items-center bg-[#fafafa] shrink-0">
                 <button
                   onClick={handleApprove}
-                  disabled={!hasDraft || !!loadingAction}
-                  style={{
-                    padding: '6px 14px', fontSize: '13px', border: 'none', borderRadius: '4px',
-                    cursor: hasDraft && !loadingAction ? 'pointer' : 'default',
-                    background: hasDraft ? '#059669' : '#d1d5db', color: 'white', fontWeight: 500,
-                  }}
+                  disabled={!isActionable || !!loadingAction}
+                  className={`px-3.5 py-1.5 text-[13px] border-0 rounded font-medium text-white ${
+                    isActionable ? 'bg-emerald-600 cursor-pointer' : 'bg-gray-300 cursor-default'
+                  }`}
                 >
                   [a] Approve & Send
                 </button>
                 <button
                   onClick={handleSkip}
                   disabled={!!loadingAction}
-                  style={{ padding: '6px 14px', fontSize: '13px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: loadingAction ? 'default' : 'pointer', background: 'white', fontWeight: 500 }}
+                  className="px-3.5 py-1.5 text-[13px] border border-gray-300 rounded bg-white font-medium"
+                  style={{ cursor: loadingAction ? 'default' : 'pointer' }}
                 >
                   [x] Skip
                 </button>
-                {hasDraft && !editing && (
+                {activeDraft && !editing && (
                   <button
                     onClick={() => setEditing(true)}
-                    style={{ padding: '6px 14px', fontSize: '13px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: 'pointer', background: 'white', fontWeight: 500 }}
+                    className="px-3.5 py-1.5 text-[13px] border border-gray-300 rounded cursor-pointer bg-white font-medium"
                   >
                     [e] Edit
                   </button>
@@ -583,39 +572,40 @@ function InboxQueue({ inboxUrl, csrfToken, filter }: InboxQueueProps) {
                 {editing && (
                   <button
                     onClick={() => setEditing(false)}
-                    style={{ padding: '6px 14px', fontSize: '13px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: 'pointer', background: 'white', fontWeight: 500 }}
+                    className="px-3.5 py-1.5 text-[13px] border border-gray-300 rounded cursor-pointer bg-white font-medium"
                   >
                     Esc Cancel
                   </button>
                 )}
-                {hasDraft && (
+                {activeDraft && (
                   <button
                     onClick={handleRegenerate}
                     disabled={!!loadingAction}
-                    style={{ padding: '6px 14px', fontSize: '13px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: loadingAction ? 'default' : 'pointer', background: 'white', fontWeight: 500 }}
+                    className="px-3.5 py-1.5 text-[13px] border border-gray-300 rounded bg-white font-medium"
+                    style={{ cursor: loadingAction ? 'default' : 'pointer' }}
                   >
                     [r] Regenerate
                   </button>
                 )}
-                <div style={{ flex: 1 }} />
-                <span style={{ fontSize: '11px', color: '#9ca3af' }}>j/k nav | a approve | x skip | e edit | r regen</span>
+                <div className="flex-1" />
+                <span className="text-[11px] text-gray-400">j/k nav | a approve | x skip | e edit | r regen</span>
               </div>
             )}
           </>
         ) : (
-          <div style={{ padding: '24px', color: '#9ca3af', textAlign: 'center' }}>Select a conversation to review</div>
+          <div className="p-6 text-gray-400 text-center">Select a conversation to review</div>
         )}
       </div>
 
       {/* Right: User context */}
-      <div style={{ width: '280px', borderLeft: '1px solid var(--fog-dark, #d1d5db)', display: 'flex', flexDirection: 'column', overflow: 'hidden', background: 'var(--fog-light, #f9fafb)', flexShrink: 0 }}>
-        <div style={{ padding: '10px 12px', borderBottom: '1px solid var(--fog-dark, #d1d5db)', fontSize: '13px', fontWeight: 600, color: '#6b7280' }}>
+      <div className="w-[280px] border-l border-[var(--fog-dark,#d1d5db)] flex flex-col overflow-hidden bg-[var(--fog-light,#f9fafb)] shrink-0">
+        <div className="px-3 py-2.5 border-b border-[var(--fog-dark,#d1d5db)] text-[13px] font-semibold text-gray-500">
           User Context
         </div>
         {selected ? (
-          <UserContextPanel user={selected.user} />
+          <InboxUserContextPanel user={selected.user} />
         ) : (
-          <div style={{ padding: '24px', color: '#9ca3af', fontSize: '13px', textAlign: 'center' }}>
+          <div className="p-6 text-gray-400 text-[13px] text-center">
             Select a conversation
           </div>
         )}

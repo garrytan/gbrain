@@ -347,4 +347,131 @@ describe('InboxQueue', () => {
       expect(screen.getByText('2 conversations')).toBeInTheDocument();
     });
   });
+
+  // ─── State machine tests ─────────────────────────────────────
+
+  it('j/k keyboard navigates between conversations', async () => {
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getAllByText('sarah@example.com').length).toBeGreaterThanOrEqual(1);
+    });
+
+    // Press j to move to Mike's conversation
+    fireEvent.keyDown(window, { key: 'j' });
+    await waitFor(() => {
+      const bodyElements = screen.getAllByText(/housing bill will actually pass/);
+      expect(bodyElements.length).toBeGreaterThanOrEqual(1);
+    });
+
+    // Press k to move back to Sarah's conversation
+    fireEvent.keyDown(window, { key: 'k' });
+    await waitFor(() => {
+      const bodyElements = screen.getAllByText(/Thanks Garry! Really excited/);
+      expect(bodyElements.length).toBeGreaterThanOrEqual(1);
+    });
+  });
+
+  it('a key is blocked when no draft (isActionable false)', async () => {
+    // Mike's conversation has no draft
+    const singleConv = vi.fn().mockImplementation(() =>
+      Promise.resolve({ ok: true, json: () => Promise.resolve([mockConversations[1]]) })
+    );
+    vi.stubGlobal('fetch', singleConv);
+
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getAllByText('Mike Torres').length).toBeGreaterThanOrEqual(1);
+    });
+
+    // Press 'a' — should NOT call approve API since no draft
+    fireEvent.keyDown(window, { key: 'a' });
+
+    // Wait a tick then check no approve call was made
+    await new Promise(r => setTimeout(r, 100));
+    const approveCalls = singleConv.mock.calls.filter((c: any[]) =>
+      c[0]?.includes('/approve')
+    );
+    expect(approveCalls.length).toBe(0);
+  });
+
+  it('x key calls skip API', async () => {
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getAllByText('sarah@example.com').length).toBeGreaterThanOrEqual(1);
+    });
+
+    fireEvent.keyDown(window, { key: 'x' });
+
+    await waitFor(() => {
+      const skipCalls = fetchMock.mock.calls.filter((c: any[]) =>
+        c[0]?.includes('/skip')
+      );
+      expect(skipCalls.length).toBe(1);
+    });
+  });
+
+  it('modifier keys (Cmd+R) do not trigger actions', async () => {
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getAllByText('sarah@example.com').length).toBeGreaterThanOrEqual(1);
+    });
+
+    // Cmd+R should not trigger regenerate
+    fireEvent.keyDown(window, { key: 'r', metaKey: true });
+
+    // Wait a tick then check no regenerate call was made
+    await new Promise(r => setTimeout(r, 100));
+    const regenCalls = fetchMock.mock.calls.filter((c: any[]) =>
+      c[0]?.includes('/regenerate')
+    );
+    expect(regenCalls.length).toBe(0);
+  });
+
+  it('e key only opens edit when draft exists', async () => {
+    // Mike's conversation has no draft — e should not enable editing
+    const singleConv = vi.fn().mockImplementation(() =>
+      Promise.resolve({ ok: true, json: () => Promise.resolve([mockConversations[1]]) })
+    );
+    vi.stubGlobal('fetch', singleConv);
+
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getAllByText('Mike Torres').length).toBeGreaterThanOrEqual(1);
+    });
+
+    fireEvent.keyDown(window, { key: 'e' });
+
+    // No textarea should appear (no edit mode entered)
+    await new Promise(r => setTimeout(r, 100));
+    const textarea = document.querySelector('textarea');
+    expect(textarea).toBeNull();
+  });
+
+  it('rollback on skip failure restores conversation', async () => {
+    // Make skip fail
+    const failSkipMock = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/inbox.json') || url.includes('/inbox/index.json')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(mockConversations) });
+      }
+      if (url.includes('/skip')) {
+        return Promise.reject(new Error('Network error'));
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('fetch', failSkipMock);
+
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getAllByText('sarah@example.com').length).toBeGreaterThanOrEqual(1);
+    });
+
+    // Click skip
+    const skipBtn = screen.getAllByRole('button').find(b => b.textContent?.includes('[x]'));
+    if (skipBtn) fireEvent.click(skipBtn);
+
+    // After failure, Sarah should be restored in the list
+    await waitFor(() => {
+      expect(screen.getAllByText('sarah@example.com').length).toBeGreaterThanOrEqual(1);
+    });
+  });
 });
