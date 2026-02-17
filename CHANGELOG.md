@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.23.9.1] - 2026-02-17
+
+### Fixed
+- Footer no longer pins to viewport bottom — removed flexbox sticky footer pattern so footer sits naturally after page content
+
 ## [0.23.9.0] - 2026-02-17
 
 ### Added
