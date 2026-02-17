@@ -353,10 +353,20 @@ class Admin::PostsController < Admin::BaseController
   end
 
   def generation_status
+    processing_run = @post.processing_runs.order(created_at: :desc).first
+
     render json: {
       status: @post.generation_status,
       updated_at: @post.updated_at.iso8601,
-      async_job_started_at: @post.async_job_started_at&.iso8601
+      async_job_started_at: @post.async_job_started_at&.iso8601,
+      async_job_type: @post.async_job_type,
+      step: reingest_step_info(@post.generation_status),
+      processing_run: processing_run ? {
+        work_items_total: processing_run.work_items_total,
+        work_items_success: processing_run.work_items_success,
+        work_items_failed: processing_run.work_items_failed,
+        current_step_detail: processing_run.current_step_detail
+      } : nil
     }
   end
 
@@ -679,6 +689,24 @@ class Admin::PostsController < Admin::BaseController
   end
 
   private
+
+  # Maps generation_status to structured step info for the progress indicator.
+  #
+  #   reingest:     step_1_urls → step_2_discovery → step_3_parallel_io → step_4_generation
+  #   step 4 subs:  phase_1_research → phase_2_write
+  #
+  def reingest_step_info(status)
+    {
+      "step_1_urls"        => { number: 1, total: 4, label: "Processing URLs" },
+      "step_2_discovery"   => { number: 2, total: 4, label: "Discovering content" },
+      "step_3_parallel_io" => { number: 3, total: 4, label: "Fetching content" },
+      "step_4_generation"  => { number: 4, total: 4, label: "Writing post" },
+      "phase_1_research"   => { number: 4, total: 4, label: "Researching" },
+      "phase_2_write"      => { number: 4, total: 4, label: "Writing" },
+      "reingesting"        => { number: 0, total: 4, label: "Starting reingest" },
+      "generating"         => { number: 0, total: 1, label: "Generating" },
+    }[status]
+  end
 
   def create_bundle_for_post(post)
     # Create a placeholder ContentSource for the bundle root

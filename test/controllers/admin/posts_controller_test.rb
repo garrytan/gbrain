@@ -761,6 +761,84 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert json["async_job_started_at"].present?
   end
 
+  test "generation_status returns step info for reingest steps" do
+    @new_post.update!(generation_status: "step_2_discovery")
+
+    get generation_status_admin_post_path(@new_post), as: :json
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    step = json["step"]
+    assert_not_nil step
+    assert_equal 2, step["number"]
+    assert_equal 4, step["total"]
+    assert_equal "Discovering content", step["label"]
+  end
+
+  test "generation_status returns step info for all reingest statuses" do
+    expected = {
+      "step_1_urls"        => { "number" => 1, "label" => "Processing URLs" },
+      "step_2_discovery"   => { "number" => 2, "label" => "Discovering content" },
+      "step_3_parallel_io" => { "number" => 3, "label" => "Fetching content" },
+      "step_4_generation"  => { "number" => 4, "label" => "Writing post" },
+      "phase_1_research"   => { "number" => 4, "label" => "Researching" },
+      "phase_2_write"      => { "number" => 4, "label" => "Writing" },
+      "reingesting"        => { "number" => 0, "label" => "Starting reingest" },
+    }
+
+    expected.each do |status, info|
+      @new_post.update!(generation_status: status)
+      get generation_status_admin_post_path(@new_post), as: :json
+      json = JSON.parse(response.body)
+
+      assert_not_nil json["step"], "Expected step info for status '#{status}'"
+      assert_equal info["number"], json["step"]["number"], "Wrong step number for '#{status}'"
+      assert_equal 4, json["step"]["total"], "Wrong total for '#{status}'"
+      assert_equal info["label"], json["step"]["label"], "Wrong label for '#{status}'"
+    end
+  end
+
+  test "generation_status returns nil step for non-step statuses" do
+    @new_post.update!(generation_status: "generated")
+
+    get generation_status_admin_post_path(@new_post), as: :json
+
+    json = JSON.parse(response.body)
+    assert_nil json["step"]
+  end
+
+  test "generation_status includes processing_run data when present" do
+    @new_post.update!(generation_status: "step_3_parallel_io")
+    ProcessingRun.create!(
+      post: @new_post,
+      job_type: "PostReingestJob",
+      job_id: SecureRandom.uuid,
+      status: "running",
+      started_at: 1.minute.ago,
+      work_items_total: 7,
+      work_items_success: 3,
+      work_items_failed: 1
+    )
+
+    get generation_status_admin_post_path(@new_post), as: :json
+
+    json = JSON.parse(response.body)
+    run_data = json["processing_run"]
+    assert_not_nil run_data
+    assert_equal 7, run_data["work_items_total"]
+    assert_equal 3, run_data["work_items_success"]
+    assert_equal 1, run_data["work_items_failed"]
+  end
+
+  test "generation_status returns nil processing_run when none exists" do
+    @new_post.update!(generation_status: "generating")
+
+    get generation_status_admin_post_path(@new_post), as: :json
+
+    json = JSON.parse(response.body)
+    assert_nil json["processing_run"]
+  end
+
   test "regenerate sets async_job fields" do
     post_with_bundle = create_post_with_bundle("Async Regen", generation_status: "generated")
 
