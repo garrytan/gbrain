@@ -29,5 +29,16 @@ class HealthControllerTest < ActionDispatch::IntegrationTest
     json = JSON.parse(response.body)
     assert json["checks"].key?("database")
     assert json["checks"].key?("redis")
+    assert json["checks"].key?("solid_queue")
+  end
+
+  test "solid_queue check returns status" do
+    get health_check_path
+
+    json = JSON.parse(response.body)
+    sq = json.dig("checks", "solid_queue")
+    assert_includes %w[ok degraded error], sq["status"]
+    # In test env, SQ tables may not exist — check gracefully returns error status
+    # In production, response includes queues, workers, and failed counts
   end
 end

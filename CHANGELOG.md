@@ -4,6 +4,14 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.23.7.2] - 2026-02-17
+
+### Fixed
+- **Solid Queue zombie workers** — Worker threads silently died while heartbeats stayed alive, causing jobs to pile up for hours. Added SolidQueueWatchdog that detects zombie state (jobs waiting, no workers processing) and forces restart after 3 minutes. Fly.io auto-restarts the machine
+- **Queue DB connection pool** — Increased pool from 25 to 30 for the queue database to prevent connection pool exhaustion that likely caused the silent thread death
+- **Recurring command tasks** — `clear_solid_queue_finished_jobs` and `reading_channel_sync` were enqueued to `solid_queue_recurring` (unpolled queue). Added `queue: default` so workers pick them up
+- **Health endpoint** — Added Solid Queue throughput check to `/health` with per-queue stats, worker counts, and degraded detection
+
 ## [0.23.7.1] - 2026-02-16
 
 ### Fixed
