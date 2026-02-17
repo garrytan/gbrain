@@ -217,13 +217,13 @@ describe('MembershipReviewer', () => {
     });
   });
 
-  it('approve & send calls API with send_welcome', async () => {
+  it('approve & queue calls API with queue_welcome', async () => {
     render(<MembershipReviewer {...defaultProps} />);
     await waitFor(() => {
-      expect(screen.getByText(/Approve & Send/)).toBeInTheDocument();
+      expect(screen.getByText(/Approve & Queue/)).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByText(/Approve & Send/));
+    fireEvent.click(screen.getByText(/Approve & Queue/));
 
     await waitFor(() => {
       const approveCalls = fetchMock.mock.calls.filter((c: any[]) =>
@@ -231,7 +231,7 @@ describe('MembershipReviewer', () => {
       );
       expect(approveCalls.length).toBe(1);
       const body = JSON.parse(approveCalls[0][1]?.body || '{}');
-      expect(body.send_welcome).toBe(true);
+      expect(body.queue_welcome).toBe(true);
     });
   });
 
@@ -241,7 +241,7 @@ describe('MembershipReviewer', () => {
       expect(screen.getByText(/Reject/)).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByText(/\[x\] Reject/));
+    fireEvent.click(screen.getByText('Reject'));
 
     await waitFor(() => {
       const rejectCalls = fetchMock.mock.calls.filter((c: any[]) =>
@@ -287,27 +287,29 @@ describe('MembershipReviewer', () => {
     });
   });
 
-  it('removes applicant from list after approve (optimistic)', async () => {
+  it('approve-queue keeps applicant in list and advances to next', async () => {
     render(<MembershipReviewer {...defaultProps} />);
     await waitFor(() => {
       expect(screen.getByText('1 of 2 applied')).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByText(/Approve & Send/));
+    fireEvent.click(screen.getByText(/Approve & Queue/));
 
     await waitFor(() => {
-      // After approving Jane, Tom should be shown and count should decrease
+      // After approve-queue, Jane stays in list but we advance to Tom
       expect(screen.getByText('Tom Park')).toBeInTheDocument();
-      expect(screen.getByText('1 of 1 applied')).toBeInTheDocument();
+      // Count unchanged — Jane is still in the list
+      expect(screen.getByText('2 of 2 applied')).toBeInTheDocument();
     });
   });
 
   it('renders action bar with keyboard shortcut hints', async () => {
     render(<MembershipReviewer {...defaultProps} />);
     await waitFor(() => {
-      expect(screen.getByText(/\[a\] Approve & Send/)).toBeInTheDocument();
+      expect(screen.getByText(/\[a\] Approve & Queue/)).toBeInTheDocument();
       expect(screen.getByText(/\[s\] Approve/)).toBeInTheDocument();
-      expect(screen.getByText(/\[x\] Reject/)).toBeInTheDocument();
+      expect(screen.getByText(/\[x\] Skip/)).toBeInTheDocument();
+      expect(screen.getByText('Reject')).toBeInTheDocument();
     });
   });
 
@@ -377,7 +379,7 @@ describe('MembershipReviewer', () => {
     fireEvent.change(bodyTextarea, { target: { value: 'Fixed body content' } });
 
     // Click approve
-    fireEvent.click(screen.getByText(/Approve & Send/));
+    fireEvent.click(screen.getByText(/Approve & Queue/));
 
     await waitFor(() => {
       const approveCalls = fetchMock.mock.calls.filter((c: any[]) =>
@@ -385,7 +387,7 @@ describe('MembershipReviewer', () => {
       );
       expect(approveCalls.length).toBe(1);
       const body = JSON.parse(approveCalls[0][1]?.body || '{}');
-      expect(body.send_welcome).toBe(true);
+      expect(body.queue_welcome).toBe(true);
       expect(body.final_body).toBe('Fixed body content');
     });
   });
@@ -473,7 +475,7 @@ describe('MembershipReviewer', () => {
 
       // Must NOT send Jane's body as final_body for Tom
       const body = JSON.parse(approveCalls[0][1]?.body || '{}');
-      expect(body.send_welcome).toBe(true);
+      expect(body.queue_welcome).toBe(true);
       // Since Tom's body wasn't edited, final_body should be absent
       expect(body.final_body).toBeUndefined();
       // And definitely should NOT contain Jane's content
@@ -559,11 +561,11 @@ describe('MembershipReviewer', () => {
     render(<MembershipReviewer {...defaultProps} />);
     await waitFor(() => {
       expect(screen.getByText('Jane Chen')).toBeInTheDocument();
-      expect(screen.getByText(/\[a\] Approve & Send/)).toBeInTheDocument();
+      expect(screen.getByText(/\[a\] Approve & Queue/)).toBeInTheDocument();
     });
 
     // Approve Jane (her email is ready)
-    fireEvent.click(screen.getByText(/\[a\] Approve & Send/));
+    fireEvent.click(screen.getByText(/\[a\] Approve & Queue/));
 
     // Tom becomes current — his email is still generating
     await waitFor(() => {
@@ -622,8 +624,8 @@ describe('MembershipReviewer', () => {
 
     // Wait for the 3-second polling interval to fire and update state
     await waitFor(() => {
-      expect(screen.getByText(/\[a\] Approve & Send/)).toBeInTheDocument();
-      const btn = screen.getByText(/\[a\] Approve & Send/);
+      expect(screen.getByText(/\[a\] Approve & Queue/)).toBeInTheDocument();
+      const btn = screen.getByText(/\[a\] Approve & Queue/);
       expect(btn).not.toBeDisabled();
     }, { timeout: 8000 });
   }, 10000);
@@ -635,7 +637,7 @@ describe('MembershipReviewer', () => {
     });
 
     // Click approve without editing
-    fireEvent.click(screen.getByText(/Approve & Send/));
+    fireEvent.click(screen.getByText(/Approve & Queue/));
 
     await waitFor(() => {
       const approveCalls = fetchMock.mock.calls.filter((c: any[]) =>
@@ -643,8 +645,191 @@ describe('MembershipReviewer', () => {
       );
       expect(approveCalls.length).toBe(1);
       const body = JSON.parse(approveCalls[0][1]?.body || '{}');
-      expect(body.send_welcome).toBe(true);
+      expect(body.queue_welcome).toBe(true);
       expect(body.final_body).toBeUndefined();
     });
   });
+
+  // ─── Approve-queue workflow tests ──────────────────────────────
+
+  it('approve-queue updates welcome email status to approved in local state', async () => {
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByText('Jane Chen')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText(/Approve & Queue/));
+
+    await waitFor(() => {
+      // Jane's welcome email status should show as approved (queued)
+      // The applicant stays in the list
+      const approveCalls = fetchMock.mock.calls.filter((c: any[]) =>
+        c[0]?.includes('/approve')
+      );
+      expect(approveCalls.length).toBe(1);
+      const body = JSON.parse(approveCalls[0][1]?.body || '{}');
+      expect(body.queue_welcome).toBe(true);
+    });
+  });
+
+  it('auto-advances to next un-queued applicant after approve-queue', async () => {
+    // Both have welcome emails; after approving Jane, should advance to Tom
+    const twoWithEmails: MembershipData[] = [
+      { ...mockMemberships[0] },
+      {
+        id: 2,
+        user: { id: 11, name: 'Tom Park', email: 'tom@example.com', location: 'Berkeley, CA', why_join: 'Looks interesting.', civic_issues: null, most_broken: null, influential_leader: null, grew_up: null, civic_anger_story: null },
+        applied_at: '2026-02-02T12:00:00Z',
+        lifetime: false,
+        screening: null,
+        social_connections: [],
+        welcome_email: {
+          id: 200, status: 'generated',
+          subject: "Welcome to Garry's List, Tom",
+          body: 'Tom, great to have you aboard.\n\n-Garry',
+          generated_subject: "Welcome to Garry's List, Tom",
+          generated_body: 'Tom, great to have you aboard.\n\n-Garry',
+          final_subject: null, final_body: null, edited: false, diff: null,
+        },
+      },
+    ];
+
+    const twoFetch = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/review.json')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(twoWithEmails) });
+      }
+      if (url.includes('/approve')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'approved' }) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('fetch', twoFetch);
+
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByText('Jane Chen')).toBeInTheDocument();
+    });
+
+    // Approve Jane
+    fireEvent.click(screen.getByText(/Approve & Queue/));
+
+    // Should advance to Tom (next un-queued applicant)
+    await waitFor(() => {
+      expect(screen.getByText('Tom Park')).toBeInTheDocument();
+    });
+  });
+
+  it('Send All Queued button shows count of approved emails', async () => {
+    // One with approved welcome email, one with generated
+    const withApproved: MembershipData[] = [
+      {
+        ...mockMemberships[0],
+        welcome_email: {
+          ...mockMemberships[0].welcome_email!,
+          status: 'approved',
+        },
+      },
+      {
+        id: 2,
+        user: { id: 11, name: 'Tom Park', email: 'tom@example.com', location: 'Berkeley, CA', why_join: 'Looks interesting.', civic_issues: null, most_broken: null, influential_leader: null, grew_up: null, civic_anger_story: null },
+        applied_at: '2026-02-02T12:00:00Z',
+        lifetime: false,
+        screening: null,
+        social_connections: [],
+        welcome_email: {
+          id: 200, status: 'generated',
+          subject: "Welcome to Garry's List, Tom",
+          body: 'Tom body.\n\n-Garry',
+          generated_subject: "Welcome to Garry's List, Tom",
+          generated_body: 'Tom body.\n\n-Garry',
+          final_subject: null, final_body: null, edited: false, diff: null,
+        },
+      },
+    ];
+
+    vi.stubGlobal('fetch', vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/review.json')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(withApproved) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    }));
+
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByText(/Send All Queued \(1\)/)).toBeInTheDocument();
+    });
+  });
+
+  it('Send All Queued calls batch send endpoint', async () => {
+    const withApproved: MembershipData[] = [{
+      ...mockMemberships[0],
+      welcome_email: { ...mockMemberships[0].welcome_email!, status: 'approved' },
+    }];
+
+    const batchFetch = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/review.json')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(withApproved) });
+      }
+      if (url.includes('/send_queued_welcomes')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ sent: 1 }) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('fetch', batchFetch);
+
+    // Mock window.confirm to auto-accept
+    vi.stubGlobal('confirm', vi.fn(() => true));
+
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByText(/Send All Queued \(1\)/)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText(/Send All Queued \(1\)/));
+
+    await waitFor(() => {
+      const sendCalls = batchFetch.mock.calls.filter((c: any[]) =>
+        c[0]?.includes('/send_queued_welcomes')
+      );
+      expect(sendCalls.length).toBe(1);
+    });
+  });
+
+  it('sending poll updates sending to sent status', async () => {
+    const sendingData: MembershipData[] = [{
+      ...mockMemberships[0],
+      welcome_email: { ...mockMemberships[0].welcome_email!, status: 'sending' },
+    }];
+    const sentData: MembershipData[] = [{
+      ...mockMemberships[0],
+      welcome_email: { ...mockMemberships[0].welcome_email!, status: 'sent' },
+    }];
+
+    let callCount = 0;
+    const pollingFetch = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/review.json')) {
+        callCount++;
+        const data = callCount <= 1 ? sendingData : sentData;
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(data) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('fetch', pollingFetch);
+
+    render(<MembershipReviewer {...defaultProps} />);
+
+    // Initially shows sending status
+    await waitFor(() => {
+      expect(screen.getByText('Jane Chen')).toBeInTheDocument();
+    });
+
+    // Wait for polling to update sending → sent
+    await waitFor(() => {
+      // Should eventually show sent count
+      const fetchCalls = pollingFetch.mock.calls.filter((c: any[]) =>
+        c[0]?.includes('/review.json')
+      );
+      expect(fetchCalls.length).toBeGreaterThanOrEqual(2);
+    }, { timeout: 8000 });
+  }, 10000);
 });

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
+import { apiFetch, scoreColor, scoreBadge, timeAgo } from './shared/helpers';
 
 // ─── Types ──────────────────────────────────────────────────────
 
@@ -67,46 +68,6 @@ interface MembershipReviewerProps {
 }
 
 // ─── Helpers ────────────────────────────────────────────────────
-
-function apiFetch(url: string, csrfToken: string, options: RequestInit = {}) {
-  return fetch(url, {
-    ...options,
-    headers: {
-      'Content-Type': 'application/json',
-      'X-CSRF-Token': csrfToken,
-      ...options.headers,
-    },
-  });
-}
-
-function scoreColor(score: number | null | undefined): string {
-  if (score == null) return '#6b7280';
-  if (score >= 50) return '#059669';
-  if (score >= 20) return '#2563eb';
-  if (score >= 0) return '#d97706';
-  return '#dc2626';
-}
-
-function scoreBadge(score: number | null | undefined): string {
-  if (score == null) return 'Unscored';
-  if (score >= 50) return 'Strong';
-  if (score >= 20) return 'Good';
-  if (score >= 0) return 'Neutral';
-  return 'Low';
-}
-
-function timeAgo(dateStr: string | null): string {
-  if (!dateStr) return '';
-  const d = new Date(dateStr);
-  const now = new Date();
-  const diff = now.getTime() - d.getTime();
-  const days = Math.floor(diff / (1000 * 60 * 60 * 24));
-  if (days === 0) return 'today';
-  if (days === 1) return 'yesterday';
-  if (days < 7) return `${days}d ago`;
-  if (days < 30) return `${Math.floor(days / 7)}w ago`;
-  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-}
 
 function escapeHtml(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -380,6 +341,32 @@ function WelcomeEmailPreview({ editSubject, editBody }: { editSubject: string; e
   );
 }
 
+// ─── Welcome Email Status Helpers ────────────────────────────────
+
+function welcomeStatusDot(status: string | undefined): string {
+  switch (status) {
+    case 'generating':
+    case 'pending': return '\u25D0'; // half circle (yellow)
+    case 'generated': return '\u25CB'; // open circle
+    case 'approved': return '\u25CF'; // filled circle (green)
+    case 'sending': return '\u25D0'; // half circle (blue)
+    case 'sent': return '\u2713'; // checkmark
+    default: return '';
+  }
+}
+
+function welcomeStatusColor(status: string | undefined): string {
+  switch (status) {
+    case 'generating':
+    case 'pending': return '#d97706';
+    case 'generated': return '#6b7280';
+    case 'approved': return '#059669';
+    case 'sending': return '#2563eb';
+    case 'sent': return '#9ca3af';
+    default: return '#6b7280';
+  }
+}
+
 // ─── Main Component ─────────────────────────────────────────────
 
 function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipReviewerProps) {
@@ -440,6 +427,30 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
 
   const current = memberships[currentIndex];
 
+  // ─── Welcome email state machine ──────────────────────────
+  //
+  // ┌─────────────┬─────────────────┬────────┬──────────────────────┐
+  // │ State       │ [a] Queue       │ [r]    │ Send All Queued      │
+  // ├─────────────┼─────────────────┼────────┼──────────────────────┤
+  // │ no email    │  -              │  -     │  -                   │
+  // │ generating  │  -              │  -     │  -                   │
+  // │ generated   │  Approve&Queue  │  ↻     │  -                   │
+  // │ approved    │  (already done) │  ↻     │  ✓ (batch button)    │
+  // │ sending     │  -              │  -     │  -                   │
+  // │ sent        │  -              │  -     │  -                   │
+  // └─────────────┴─────────────────┴────────┴──────────────────────┘
+
+  // Derived counts
+  const approvedCount = memberships.filter(m => m.welcome_email?.status === 'approved').length;
+  const sendingCount = memberships.filter(m => m.welcome_email?.status === 'sending').length;
+  const sentCount = memberships.filter(m => m.welcome_email?.status === 'sent').length;
+  const ungeneratedCount = memberships.filter(m => !m.welcome_email).length;
+  const toReviewCount = memberships.filter(m => {
+    const s = m.welcome_email?.status;
+    return !s || s === 'generating' || s === 'pending' || s === 'generated';
+  }).length;
+  const totalCount = memberships.length;
+
   // Sync edit state when current applicant changes
   useEffect(() => {
     if (current?.welcome_email) {
@@ -471,6 +482,26 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
     return () => { if (pollingRef.current) clearInterval(pollingRef.current); };
   }, [current?.id, current?.welcome_email?.status]);
 
+  // Poll email list while any are sending (to update sending → sent)
+  useEffect(() => {
+    if (sendingCount === 0) return;
+    const interval = setInterval(() => {
+      apiFetch(reviewUrl, csrfToken)
+        .then(r => r.json())
+        .then((data: MembershipData[]) => {
+          // Selective merge: only update sending → sent transitions
+          setMemberships(prev => prev.map(local => {
+            const remote = data.find(d => d.id === local.id);
+            if (remote?.welcome_email && local.welcome_email?.status === 'sending' && remote.welcome_email.status === 'sent') {
+              return { ...local, welcome_email: { ...local.welcome_email!, status: 'sent' } };
+            }
+            return local;
+          }));
+        });
+    }, 3000);
+    return () => clearInterval(interval);
+  }, [sendingCount, reviewUrl, csrfToken]);
+
   const handleResetEdits = useCallback(() => {
     if (!current?.welcome_email) return;
     setEditSubject(current.welcome_email.generated_subject || '');
@@ -486,20 +517,30 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
     });
   }, []);
 
+  // Advance to next applicant whose welcome email is NOT approved/sending/sent
+  const advanceToNextPending = useCallback(() => {
+    setCurrentIndex(prev => {
+      for (let i = 1; i < memberships.length; i++) {
+        const idx = (prev + i) % memberships.length;
+        const status = memberships[idx].welcome_email?.status;
+        if (!status || !['approved', 'sending', 'sent'].includes(status)) return idx;
+      }
+      return prev; // all queued — stay put
+    });
+  }, [memberships]);
+
   // Ref-based guard prevents double-tap races where React hasn't re-rendered
   // yet so the closure's loadingAction is still null on the second press.
   const actionInFlightRef = useRef(false);
 
-  // Welcome email must be fully generated before approve-and-send is allowed.
-  // This prevents sending stale/empty content when navigating to an applicant
-  // whose email is still generating (classic race after rapid a-key presses).
+  // Welcome email must be fully generated before approve-and-queue is allowed.
   const emailReady = current?.welcome_email?.status === 'generated';
 
   // Ref mirror so the keyboard handler can check emailReady without stale closures.
   const emailReadyRef = useRef(emailReady);
   emailReadyRef.current = emailReady;
 
-  const handleApproveAndSend = useCallback(async () => {
+  const handleApproveAndQueue = useCallback(async () => {
     if (!current || loadingAction || actionInFlightRef.current) return;
     if (current.welcome_email?.status !== 'generated') {
       showToast('Welcome email not ready yet');
@@ -507,25 +548,26 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
     }
     actionInFlightRef.current = true;
     const id = current.id;
-    // Snapshot the welcome email ID and edit state NOW, before any state changes.
-    // This binds the approve request to the exact email the admin was viewing.
     const welcomeEmailId = current.welcome_email?.id ?? null;
     const snapshotEditBody = editBody;
     const snapshotEditSubject = editSubject;
     const snapshotGeneratedBody = current.welcome_email?.generated_body || '';
     const snapshotGeneratedSubject = current.welcome_email?.generated_subject || '';
+
+    // Optimistic update: mark welcome email as approved in local state
+    setMemberships(prev => prev.map(m =>
+      m.id === id && m.welcome_email
+        ? { ...m, welcome_email: { ...m.welcome_email!, status: 'approved' } }
+        : m
+    ));
     setLoadingAction('approve');
-    showToast('Approved & sending welcome');
-    removeAndAdvance(id);
+    showToast('Queued for sending');
+    advanceToNextPending();
 
     try {
       const url = reviewUrl.replace('/review.json', `/${id}/approve.json`);
-      const body: Record<string, any> = { send_welcome: true };
-      // Send the specific welcome_email_id so the server doesn't guess via .last
-      if (welcomeEmailId) {
-        body.welcome_email_id = welcomeEmailId;
-      }
-      // Include edits if body was changed from generated
+      const body: Record<string, any> = { queue_welcome: true };
+      if (welcomeEmailId) body.welcome_email_id = welcomeEmailId;
       if (current.welcome_email && snapshotEditBody !== snapshotGeneratedBody) {
         body.final_body = snapshotEditBody;
       }
@@ -534,12 +576,18 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
       }
       await apiFetch(url, csrfToken, { method: 'POST', body: JSON.stringify(body) });
     } catch {
+      // Rollback on failure
+      setMemberships(prev => prev.map(m =>
+        m.id === id && m.welcome_email
+          ? { ...m, welcome_email: { ...m.welcome_email!, status: 'generated' } }
+          : m
+      ));
       showToast('Error approving');
     } finally {
       setLoadingAction(null);
       actionInFlightRef.current = false;
     }
-  }, [current, loadingAction, reviewUrl, csrfToken, editSubject, editBody]);
+  }, [current, loadingAction, reviewUrl, csrfToken, editSubject, editBody, advanceToNextPending]);
 
   const handleApproveOnly = useCallback(async () => {
     if (!current || loadingAction) return;
@@ -596,12 +644,28 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
     }
   }, [current, loadingAction, reviewUrl, csrfToken]);
 
+  const handleSendQueued = useCallback(async () => {
+    const count = approvedCount;
+    if (!count || !confirm(`Send ${count} welcome emails?`)) return;
+    // Optimistic update FIRST — before the await
+    setMemberships(prev => prev.map(m =>
+      m.welcome_email?.status === 'approved'
+        ? { ...m, welcome_email: { ...m.welcome_email!, status: 'sending' } }
+        : m
+    ));
+    setLoadingAction('sendQueued');
+    showToast(`Sending ${count} welcome emails...`);
+    try {
+      const url = reviewUrl.replace('/review.json', '/send_queued_welcomes.json');
+      await apiFetch(url, csrfToken, { method: 'POST' });
+    } finally {
+      setLoadingAction(null);
+    }
+  }, [approvedCount, reviewUrl, csrfToken]);
+
   // Keyboard shortcuts — use refs to always call latest handler versions.
-  // Without refs, stale closures can cause cross-person data contamination
-  // (e.g., sending person A's editBody to person B's approve endpoint)
-  // because editBody syncs in a separate render from currentIndex changes.
-  const handlersRef = useRef({ handleApproveAndSend, handleApproveOnly, handleReject, handleRegenerateWelcome });
-  handlersRef.current = { handleApproveAndSend, handleApproveOnly, handleReject, handleRegenerateWelcome };
+  const handlersRef = useRef({ handleApproveAndQueue, handleApproveOnly, handleReject, handleRegenerateWelcome });
+  handlersRef.current = { handleApproveAndQueue, handleApproveOnly, handleReject, handleRegenerateWelcome };
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -624,7 +688,7 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
         case 'a':
           e.preventDefault();
           if (!emailReadyRef.current) return;
-          handlersRef.current.handleApproveAndSend();
+          handlersRef.current.handleApproveAndQueue();
           break;
         case 's':
           e.preventDefault();
@@ -632,16 +696,17 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
           break;
         case 'x':
           e.preventDefault();
-          handlersRef.current.handleReject();
+          // Skip: advance to next applicant without taking action
+          setCurrentIndex(prev => {
+            if (memberships.length <= 1) return prev;
+            return (prev + 1) % memberships.length;
+          });
           break;
       }
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
   }, [memberships.length, loadingAction]);
-
-  const ungeneratedCount = memberships.filter(m => !m.welcome_email).length;
-  const totalCount = memberships.length;
 
   const handleBatchGenerate = useCallback(async () => {
     if (loadingAction) return;
@@ -704,23 +769,43 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
   return (
     <div className="flex flex-col h-[calc(100vh-140px)] font-sans relative">
       {/* Batch actions bar */}
-      <div className="flex justify-end gap-2 px-3 py-2 border-b border-gray-200 bg-gray-50 shrink-0">
-        {ungeneratedCount > 0 && (
+      <div className="flex items-center gap-2 px-3 py-2 border-b border-gray-200 bg-gray-50 shrink-0">
+        <div className="text-[11px] text-gray-400 flex-1">
+          {approvedCount > 0 && `${approvedCount} queued`}
+          {approvedCount > 0 && sentCount > 0 && ' | '}
+          {sentCount > 0 && `${sentCount} sent`}
+          {(approvedCount > 0 || sentCount > 0) && toReviewCount > 0 && ' | '}
+          {toReviewCount > 0 && `${toReviewCount} to review`}
+          {sendingCount > 0 && ` | ${sendingCount} sending`}
+        </div>
+        <div className="flex gap-2">
+          {ungeneratedCount > 0 && (
+            <button
+              onClick={handleBatchGenerate}
+              disabled={!!loadingAction}
+              className={`px-3 py-1 text-xs border border-gray-300 rounded bg-white font-medium ${loadingAction ? 'cursor-default' : 'cursor-pointer'} ${loadingAction === 'batch_generate' ? 'opacity-60' : ''}`}
+            >
+              {loadingAction === 'batch_generate' ? 'Generating...' : `Generate Ungenerated (${ungeneratedCount})`}
+            </button>
+          )}
           <button
-            onClick={handleBatchGenerate}
+            onClick={handleBatchRegenerate}
             disabled={!!loadingAction}
-            className={`px-3 py-1 text-xs border border-gray-300 rounded bg-white font-medium ${loadingAction ? 'cursor-default' : 'cursor-pointer'} ${loadingAction === 'batch_generate' ? 'opacity-60' : ''}`}
+            className={`px-3 py-1 text-xs border border-gray-300 rounded bg-white font-medium ${loadingAction ? 'cursor-default' : 'cursor-pointer'} ${loadingAction === 'batch_regenerate' ? 'opacity-60' : ''}`}
           >
-            {loadingAction === 'batch_generate' ? 'Generating...' : `Generate Ungenerated (${ungeneratedCount})`}
+            {loadingAction === 'batch_regenerate' ? 'Regenerating...' : `Regenerate All (${totalCount})`}
           </button>
-        )}
-        <button
-          onClick={handleBatchRegenerate}
-          disabled={!!loadingAction}
-          className={`px-3 py-1 text-xs border border-gray-300 rounded bg-white font-medium ${loadingAction ? 'cursor-default' : 'cursor-pointer'} ${loadingAction === 'batch_regenerate' ? 'opacity-60' : ''}`}
-        >
-          {loadingAction === 'batch_regenerate' ? 'Regenerating...' : `Regenerate All (${totalCount})`}
-        </button>
+          <button
+            onClick={handleSendQueued}
+            disabled={approvedCount === 0 || loadingAction === 'sendQueued'}
+            className={`px-3 py-1 text-xs border-0 rounded font-medium text-white ${
+              approvedCount > 0 ? 'bg-emerald-600 cursor-pointer' : 'bg-gray-300 cursor-default'
+            }`}
+            style={{ opacity: loadingAction === 'sendQueued' ? 0.6 : 1 }}
+          >
+            {loadingAction === 'sendQueued' ? 'Sending...' : `Send All Queued (${approvedCount})`}
+          </button>
+        </div>
       </div>
 
       {/* 3-column layout */}
@@ -736,8 +821,13 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
       <div className="flex-1 border-r border-gray-300 flex flex-col overflow-hidden min-w-0">
         {/* Top bar */}
         <div className="px-3 py-2 border-b border-gray-200 flex items-center justify-between bg-gray-50 shrink-0">
-          <div className="text-sm text-gray-500">
-            {currentIndex + 1} of {memberships.length} applied
+          <div className="text-sm text-gray-500 flex items-center gap-2">
+            <span>{currentIndex + 1} of {memberships.length} applied</span>
+            {current?.welcome_email && (
+              <span style={{ color: welcomeStatusColor(current.welcome_email.status) }}>
+                {welcomeStatusDot(current.welcome_email.status)} {current.welcome_email.status}
+              </span>
+            )}
           </div>
           <div className="flex gap-1 items-center">
             <button
@@ -762,11 +852,11 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
         {/* Action bar */}
         <div className="px-3 py-2 border-t border-gray-200 flex gap-1.5 items-center bg-gray-50 shrink-0 flex-wrap">
           <button
-            onClick={handleApproveAndSend}
+            onClick={handleApproveAndQueue}
             disabled={!!loadingAction || !emailReady}
             className={`px-2.5 py-1 text-xs border-0 rounded text-white font-medium ${emailReady ? 'bg-emerald-600' : 'bg-gray-400 opacity-60'} ${(loadingAction || !emailReady) ? 'cursor-default' : 'cursor-pointer'}`}
           >
-            {emailReady ? '[a] Approve & Send' : '[a] Waiting for email...'}
+            {emailReady ? '[a] Approve & Queue' : '[a] Waiting for email...'}
           </button>
           <button
             onClick={handleApproveOnly}
@@ -776,11 +866,18 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
             [s] Approve
           </button>
           <button
+            onClick={() => setCurrentIndex(prev => memberships.length <= 1 ? prev : (prev + 1) % memberships.length)}
+            disabled={!!loadingAction}
+            className={`px-2.5 py-1 text-xs border border-gray-300 rounded bg-white font-medium ${loadingAction ? 'cursor-default' : 'cursor-pointer'}`}
+          >
+            [x] Skip
+          </button>
+          <button
             onClick={handleReject}
             disabled={!!loadingAction}
             className={`px-2.5 py-1 text-xs border-0 rounded bg-red-600 text-white font-medium ${loadingAction ? 'cursor-default' : 'cursor-pointer'}`}
           >
-            [x] Reject
+            Reject
           </button>
         </div>
       </div>
