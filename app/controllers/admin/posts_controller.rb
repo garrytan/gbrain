@@ -127,9 +127,16 @@ class Admin::PostsController < Admin::BaseController
   end
 
   def edit
-    # @post already set by set_post before_action
-    # Eager load processing runs with outcomes for the Content Debug tab
+    # Reload with eager loading to avoid N+1 queries in the edit view
+    @post = Post.includes(
+      :channels,
+      :permaslugs,
+      content_bundle: {
+        content_sources: [:content_media, linked_articles: :content_media]
+      }
+    ).find(@post.id)
     @processing_runs = @post.processing_runs.includes(:outcomes).order(created_at: :desc)
+    @channels_by_type = Channel.active.ordered.group_by(&:channel_type)
   end
 
   def update
