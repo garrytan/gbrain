@@ -8,7 +8,7 @@
       <% channels = @channels_by_type[type] %>
       <% next unless channels.present? %>
       <% channels.each do |channel| %>
-        <% posts_count = channel.posts.published.count %>
+        <% posts_count = channel.published_posts_count.to_i %>
         <% next if posts_count == 0 %>
         <hr class="border-hills mb-2">
         <div class="group">

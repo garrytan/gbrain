@@ -70,6 +70,9 @@ Tracked tasks and future work for Garry's List.
 - [x] **Video max-height constraint** - DONE: Added 70vh max-height CSS safety net for `.prose video, .prose iframe`. InlineMediaRenderer already applies inline max-height.
 
 ### Technical Debt
+- [ ] **Candidate -> Person/Candidacy migration** - Two chat tools and Race model still use Candidate. ElectionImportService comments about migrating. Clean up to use one representation.
+- [ ] **Remove `default_scope` from ContentMedia and ContentBundleItem** - Replace with explicit named scopes (`.alive`, `.positioned`). Move soft-delete filter to `has_many` association scope. Fix 2 raw SQL joins that bypass soft-delete (`application_helper.rb:235`, `parallel_content_processor.rb:126`). 50+ call sites to audit.
+- [ ] **PostClassification `inherited` flag bug** - Admin-picked channels get `inherited: true` (DB default) but should be `inherited: false`. AI pipeline correctly sets `inherited: false`. Fix by overriding `channel_ids=` setter or adding a callback.
 - [x] **Replace OpenAI embeddings with ZeroEntropy** - CANCELLED: User decided not to pursue this path.
 - [x] **Duplicate video transcribe bug** - FIXED: Root cause was `video_transcribe_safely` calling `media.processing_transcription?` which didn't exist (should be `status_processing_transcription?` due to enum prefix). This caused errors to be swallowed, videos not marked complete, and same video re-queued each pass. Fixed by: (1) correcting method name, (2) making VideoTranscriber raise on error instead of returning `:error`, (3) ensuring all `*_safely` methods re-raise for proper ProcessingOutcome tracking.
 - [x] **Cleanup TweetIngestionJob dead code** - DONE: Deleted job + tests, removed from queue.rake, updated CLAUDE-EVOLUTION.md pipeline diagram.
@@ -112,6 +115,11 @@ Tracked tasks and future work for Garry's List.
 
 ## Post-Launch (P3)
 
+- [ ] **God class decomposition** - Several services exceed 900 lines and would benefit from extraction:
+  - PostPromptBuilder (1,326 lines): Extract LinkedArticleFormatter, TweetCatalogBuilder, MediaCatalogBuilder
+  - PostResearchService (1,235 lines): Extract ResearchPromptBuilder, ResearchToolDefinitions, ResearchToolExecutor
+  - ThreadIngestionService (1,076 lines): Extract QuoteTweetProcessor, UrlPlaceholderCreator, TweetDataHelpers
+  - ContentMediaProcessor (949 lines): Extract TweetMediaHandler, ArticleImageSelector, MediaDownloader
 - [ ] **Email digests** - Daily/weekly personalized summary
 - [ ] **Analytics (PostHog)** - Product analytics
 - [ ] **Spam protection** - Honeypot or Cloudflare Turnstile

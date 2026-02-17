@@ -40,6 +40,12 @@ if [ ! -e config/credentials/test.key ] && [ -f config/credentials/development.k
   echo "Created test.key symlink -> development.key"
 fi
 
+# staging.yml.enc is a symlink to production.yml.enc, so staging.key should match
+if [ ! -e config/credentials/staging.key ] && [ -f config/credentials/production.key ]; then
+  ln -s production.key config/credentials/staging.key
+  echo "Created staging.key symlink -> production.key"
+fi
+
 # Create/update .env with INSTANCE
 if [ -f .env ]; then
   if grep -q "^INSTANCE=" .env; then

@@ -22,11 +22,7 @@ class Admin::ProcessingRunsController < Admin::BaseController
       runs = runs.where("started_at > ?", 24.hours.ago) # default to 24h
     end
 
-    @page = (params[:page] || 1).to_i
-    @per_page = 50
-    @total_count = runs.count
-    @total_pages = (@total_count / @per_page.to_f).ceil
-    @processing_runs = runs.offset((@page - 1) * @per_page).limit(@per_page)
+    @pagy, @processing_runs = pagy(runs, limit: 50)
 
     # Stats for sidebar
     @status_counts = ProcessingRun.where("started_at > ?", 24.hours.ago).group(:status).count

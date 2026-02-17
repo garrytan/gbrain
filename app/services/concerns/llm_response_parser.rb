@@ -98,7 +98,7 @@ module LlmResponseParser
     else
       value
     end
-  rescue
+  rescue StandardError
     default
   end
 end

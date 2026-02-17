@@ -44,6 +44,31 @@ class UserTest < ActiveSupport::TestCase
     user.update!(city: "Oakland")
   end
 
+  # ─── avatar validation ──────────────────────────────────────
+
+  test "accepts valid image content types for avatar" do
+    user = users(:verified_user)
+    %w[image/png image/jpeg image/gif image/webp].each do |content_type|
+      user.avatar.attach(
+        io: StringIO.new("fake image data"),
+        filename: "test.#{content_type.split('/').last}",
+        content_type: content_type
+      )
+      assert user.valid?, "Expected #{content_type} to be valid"
+    end
+  end
+
+  test "rejects invalid content types for avatar" do
+    user = users(:verified_user)
+    user.avatar.attach(
+      io: StringIO.new("not an image"),
+      filename: "malicious.exe",
+      content_type: "application/x-msdownload"
+    )
+    assert_not user.valid?
+    assert user.errors[:avatar].any?
+  end
+
   # ─── email associations ─────────────────────────────────────
 
   test "has_many user_emails" do

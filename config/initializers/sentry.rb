@@ -3,8 +3,8 @@ Sentry.init do |config|
   config.breadcrumbs_logger = [:active_support_logger, :http_logger]
   config.send_default_pii = true
 
-  # Only enable in production
-  config.enabled_environments = %w[production]
+  # Enable in production and staging
+  config.enabled_environments = %w[production staging]
 
   # Performance monitoring - sample more for background jobs
   config.traces_sampler = lambda do |sampling_context|

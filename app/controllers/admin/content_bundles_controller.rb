@@ -19,11 +19,7 @@ class Admin::ContentBundlesController < Admin::BaseController
       bundles = params[:has_post] == "true" ? bundles.joins(:post) : bundles.where.missing(:post)
     end
 
-    @page = (params[:page] || 1).to_i
-    @per_page = 30
-    @total_count = bundles.count
-    @total_pages = (@total_count / @per_page.to_f).ceil
-    @bundles = bundles.offset((@page - 1) * @per_page).limit(@per_page)
+    @pagy, @bundles = pagy(bundles, limit: 30)
   end
 
   def show

@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+echo "Deploying to PRODUCTION: $(git log --oneline -1)"
+read -p "Confirm? (y/N) " confirm
+[[ "$confirm" == "y" ]] || exit 1
+fly deploy --app garryslist "$@"
+echo "Done: https://garryslist.org"

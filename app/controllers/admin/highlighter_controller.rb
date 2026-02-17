@@ -138,7 +138,7 @@ class Admin::HighlighterController < Admin::BaseController
       highlight_set_id: highlight_set.id,
       content_media_id: highlight_set.content_media_id,
       url: url_for(highlight_set.composited_file),
-      public_url: Post.cloudfront_url(highlight_set.composited_file.blob.key)
+      public_url: CdnUrlService.url(highlight_set.composited_file.blob.key)
     }
   rescue ActiveRecord::RecordNotFound
     render json: { error: "Highlight set not found" }, status: :not_found

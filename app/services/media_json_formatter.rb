@@ -63,7 +63,7 @@ class MediaJsonFormatter
         width ||= @media.file.metadata[:width]
         height ||= @media.file.metadata[:height]
       end
-    rescue
+    rescue StandardError
       # S3 not configured
     end
 
