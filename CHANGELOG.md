@@ -4,6 +4,20 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.23.11.0] - 2026-02-17
+
+### Fixed
+- **Send All Queued race condition** — optimistic update now fires before API call, preventing stale detail sync from overwriting `sending` back to `approved`. Detail sync guard never overwrites `sending`/`sent` states
+- **Keyboard shortcut Cmd+R/Ctrl+R** — modifier keys now pass through to browser instead of triggering regenerate
+- **Digest page layout** — full viewport height instead of content-dependent truncation
+
+### Added
+- **Skip/Unskip toggle** — `x` key toggles between skip and unskip; unskip preserves generated content
+- **Button state machine** — all action buttons disabled for non-actionable states (pending/generating/sending/sent)
+- **Counter cache fixes** — `approved_count` decrements on skip-from-approved and regenerate-from-approved
+- **Sending poll** — email list polls during send flow, updating `sending → sent` status in real time
+- **No-membership user test coverage** — digest generation tests for users without memberships
+
 ## [0.23.10.0] - 2026-02-17
 
 ### Fixed
