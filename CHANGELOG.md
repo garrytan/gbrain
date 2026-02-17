@@ -4,6 +4,18 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.23.8.0] - 2026-02-16
+
+### Fixed
+- **iOS Safari post editor v2** — Replace `position: fixed` layout with flex layout. Fixed containers break iOS Safari's touch target cache after DOM mutations (save, upload, set featured), causing buttons to go dead. Flex layout avoids this entirely
+- **Save button touch targets** — Update button label text via `.btn-label` span instead of destroying DOM with `innerHTML`. SVG icon stays as same DOM node, keeping iOS touch cache valid
+- **Image upload finalize** — Use `replaceWith()` instead of `outerHTML` for atomic card swap. Use `createContextualFragment` instead of `innerHTML` for fallback card build
+- **Featured image source leak** — Only show "Source:" attribution for real HTTP URLs, not internal GUIDs or `upload://` references
+
+### Added
+- Vitest tests for save button SVG preservation, image upload `replaceWith` pattern, and media actions DOM stability
+- `touch-action: manipulation` on toolbar buttons to prevent iOS 300ms tap delay
+
 ## [0.23.7.1] - 2026-02-16
 
 ### Fixed
