@@ -143,6 +143,42 @@ class PublicationSyncJobTest < ActiveJob::TestCase
     assert_equal "complete", run.status
   end
 
+  test "article_crawl lookups do not N+1 with multiple URLs" do
+    urls = 5.times.map { |i| "https://example.com/blog/article-#{i}" }
+    FirecrawlService.stubs(:discover_urls).returns(urls)
+    FirecrawlService.stubs(:filter_new_urls).returns(urls)
+
+    # Return matching article_data for each URL
+    FirecrawlService.stubs(:scrape).with { |url| urls.include?(url) }.returns(nil)
+    urls.each do |url|
+      FirecrawlService.stubs(:scrape).with(url).returns({
+        url: url,
+        title: "Article #{url.split('-').last}",
+        content: "Content for #{url}",
+        author: "Author",
+        published_at: Time.current,
+        metadata: {}
+      })
+    end
+    ContentIngestionService.any_instance.stubs(:ingest).returns(true)
+
+    # Count article_crawls table queries specifically
+    article_crawl_queries = 0
+    counter = ->(_name, _start, _finish, _id, payload) {
+      next if payload[:name] == "SCHEMA" || payload[:cached]
+      article_crawl_queries += 1 if payload[:sql]&.include?("article_crawls") && payload[:sql]&.match?(/SELECT/i)
+    }
+
+    ActiveSupport::Notifications.subscribed(counter, "sql.active_record") do
+      PublicationSyncJob.perform_now(@publication.id)
+    end
+
+    # With index_by: 1 SELECT to build the hash (no per-URL SELECTs)
+    # Without index_by: 5+ individual find_by SELECTs
+    assert article_crawl_queries <= 3,
+      "Expected at most 3 article_crawls SELECT queries, got #{article_crawl_queries}. Likely N+1!"
+  end
+
   test "full sync: discover, filter, scrape, process, complete" do
     urls = ["https://example.com/blog/new-article"]
     FirecrawlService.stubs(:discover_urls).returns(urls)
