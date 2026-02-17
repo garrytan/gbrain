@@ -479,6 +479,171 @@ namespace :rag do
     log.call "═" * 60
   end
 
+  # ============================================================
+  # rag:distances - Analyze RAG search distance distributions
+  #
+  # Runs representative queries to measure cosine distances and
+  # help determine the right rag_distance_threshold value.
+  #
+  # Usage:
+  #   bin/rails rag:distances          # Default queries
+  #   bin/rails "rag:distances[0.7]"   # Show what would be filtered at 0.7
+  # ============================================================
+  desc "Analyze RAG distance distributions to tune threshold"
+  task :distances, [:proposed_threshold] => :environment do |_t, args|
+    proposed = args[:proposed_threshold]&.to_f
+
+    log_path = Rails.root.join("log/rag_distances.log")
+    log_file = File.open(log_path, "w")
+    log_file.sync = true
+
+    log = ->(msg) {
+      ts = Time.current.strftime("%H:%M:%S.%L")
+      line = "[#{ts}] #{msg}"
+      puts line
+      log_file.puts(line)
+    }
+
+    begin
+      log.call "═" * 60
+      log.call "▶ RAG DISTANCE ANALYSIS"
+      log.call "  Log file: #{log_path}"
+      log.call "  Current threshold: #{AppConstants.rag_distance_threshold}"
+      log.call "  Proposed threshold: #{proposed || '(none)'}"
+      log.call "  Total chunks: #{ContentChunk.count}"
+      log.call "  Embedded chunks: #{ContentChunk.embedded.count}"
+      log.call "═" * 60
+
+      queries = [
+        "affordable housing policy Bay Area",
+        "YIMBY zoning reform California",
+        "San Francisco public transit BART Muni",
+        "crime safety public safety reform",
+        "homelessness encampments shelter policy",
+        "education schools charter public",
+        "tech industry startup venture capital",
+        "climate change environmental policy",
+        "local elections city council supervisor",
+        "property tax Proposition 13",
+        "CEQA environmental review permitting",
+        "police reform defund accountability",
+        "immigration sanctuary city",
+        "water drought infrastructure California",
+        "Scott Wiener state legislature bills",
+      ]
+
+      all_distances = []
+      query_stats = []
+
+      log.call ""
+      log.call "▶ Running #{queries.size} queries (top 20 results each, no threshold)"
+      log.call "─" * 60
+
+      queries.each_with_index do |query, i|
+        log.call "  → [#{i + 1}/#{queries.size}] \"#{query}\""
+
+        embedding = EmbeddingService.embed(query)
+        unless embedding
+          log.call "    ✗ Failed to embed query"
+          next
+        end
+
+        results = ContentChunk.embedded
+          .nearest_neighbors(:embedding, embedding, distance: "cosine")
+          .includes(:content_source)
+          .limit(20)
+          .to_a
+
+        distances = results.map(&:neighbor_distance)
+        all_distances.concat(distances)
+
+        if distances.any?
+          log.call "    #{distances.size} results: min=#{distances.min.round(4)} max=#{distances.max.round(4)} median=#{distances.sort[distances.size / 2].round(4)}"
+          log.call "    top 5: [#{distances.first(5).map { |d| d.round(4) }.join(', ')}]"
+
+          if proposed
+            kept = distances.count { |d| d <= proposed }
+            filtered = distances.size - kept
+            log.call "    at #{proposed}: #{kept} kept, #{filtered} filtered out"
+          end
+
+          query_stats << { query: query, distances: distances }
+        else
+          log.call "    (no results)"
+        end
+      end
+
+      # Overall distribution
+      log.call ""
+      log.call "═" * 60
+      log.call "▶ OVERALL DISTRIBUTION (#{all_distances.size} distances from #{query_stats.size} queries)"
+      log.call "─" * 60
+
+      if all_distances.any?
+        sorted = all_distances.sort
+        percentiles = { p10: 0.1, p25: 0.25, p50: 0.5, p75: 0.75, p90: 0.9, p95: 0.95, p99: 0.99 }
+
+        percentiles.each do |label, pct|
+          idx = [(sorted.size * pct).ceil - 1, 0].max
+          log.call "  #{label}: #{sorted[idx].round(4)}"
+        end
+
+        log.call ""
+        log.call "  min: #{sorted.first.round(4)}"
+        log.call "  max: #{sorted.last.round(4)}"
+        log.call "  mean: #{(sorted.sum / sorted.size).round(4)}"
+
+        # Histogram
+        log.call ""
+        log.call "▶ HISTOGRAM"
+        log.call "─" * 60
+        buckets = (0..19).map { |i| i * 0.1 }
+        buckets.each do |lower|
+          upper = lower + 0.1
+          count = sorted.count { |d| d >= lower && d < upper }
+          bar = "█" * [count, 60].min
+          pct = ((count.to_f / sorted.size) * 100).round(1)
+          log.call "  #{format('%.1f', lower)}-#{format('%.1f', upper)}: #{bar} #{count} (#{pct}%)"
+        end
+
+        # Recommendation
+        log.call ""
+        log.call "═" * 60
+        log.call "▶ RECOMMENDATION"
+        log.call "─" * 60
+
+        p90_val = sorted[(sorted.size * 0.9).ceil - 1]
+        p75_val = sorted[(sorted.size * 0.75).ceil - 1]
+
+        log.call "  Current threshold: #{AppConstants.rag_distance_threshold}"
+        log.call "  p75 (aggressive): #{p75_val.round(2)} — filters bottom 25% of results"
+        log.call "  p90 (balanced):    #{p90_val.round(2)} — filters bottom 10% of results"
+        log.call ""
+        log.call "  Suggestion: set rag.distance_threshold to #{p90_val.round(2)} in config/constants.yml"
+
+        if proposed
+          kept_total = all_distances.count { |d| d <= proposed }
+          filtered_total = all_distances.size - kept_total
+          pct_kept = ((kept_total.to_f / all_distances.size) * 100).round(1)
+          log.call ""
+          log.call "  Proposed #{proposed}: #{kept_total}/#{all_distances.size} kept (#{pct_kept}%), #{filtered_total} filtered"
+        end
+      end
+
+      log.call ""
+      log.call "═" * 60
+      log.call "✓ DISTANCE ANALYSIS COMPLETE"
+      log.call "═" * 60
+
+    rescue => e
+      log.call "✗ FATAL: #{e.class}: #{e.message}"
+      log.call e.backtrace.first(5).join("\n")
+      raise
+    ensure
+      log_file.close
+    end
+  end
+
   # ── Helpers ──────────────────────────────────────────────────
 
   # For tweets, title is just "Tweet by @user" — show actual text instead

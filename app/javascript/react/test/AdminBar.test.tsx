@@ -261,7 +261,7 @@ describe('AdminBar', () => {
       });
     });
 
-    it('clicking Reingest shows reingesting state', async () => {
+    it('clicking Reingest shows reingest progress indicator', async () => {
       const { AdminBar } = await import('../AdminBar');
       const post = createMockPost({ status: 'published' });
 
@@ -279,7 +279,7 @@ describe('AdminBar', () => {
       fireEvent.click(screen.getByText('Reingest'));
 
       await waitFor(() => {
-        expect(screen.getByText('Reingesting...')).toBeInTheDocument();
+        expect(screen.getByTestId('reingest-progress')).toBeInTheDocument();
       });
     });
 
@@ -431,6 +431,72 @@ describe('AdminBar', () => {
         expect(screen.getByText('Draft')).toBeInTheDocument();
         expect(screen.getByText('Approve')).toBeInTheDocument();
       });
+    });
+  });
+
+  describe('Reingest progress indicator', () => {
+    it('shows progress bar with step info during reingest', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ generation_status: 'step_2_discovery' });
+
+      // Mock the polling response with step info
+      vi.mocked(fetch).mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          status: 'step_2_discovery',
+          step: { number: 2, total: 4, label: 'Discovering content' },
+        }),
+      } as Response);
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      // Should show the reingest progress component
+      const progress = screen.getByTestId('reingest-progress');
+      expect(progress).toBeInTheDocument();
+
+      // Should show progress segments
+      const segments = screen.getByTestId('progress-segments');
+      expect(segments).toBeInTheDocument();
+      expect(segments.children).toHaveLength(4);
+    });
+
+    it('shows step label from polling response', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ generation_status: 'step_3_parallel_io' });
+
+      vi.mocked(fetch).mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          status: 'step_3_parallel_io',
+          step: { number: 3, total: 4, label: 'Fetching content' },
+        }),
+      } as Response);
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      // Wait for polling to update step info
+      await waitFor(() => {
+        const label = screen.getByTestId('step-label');
+        expect(label.textContent).toContain('Step 3/4');
+        expect(label.textContent).toContain('Fetching content');
+      }, { timeout: 5000 });
+    });
+
+    it('does not show reingest progress for simple generating status', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ generation_status: 'generating' });
+
+      vi.mocked(fetch).mockResolvedValue({
+        ok: true,
+        json: async () => ({ status: 'generating' }),
+      } as Response);
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      // Should NOT show reingest progress
+      expect(screen.queryByTestId('reingest-progress')).not.toBeInTheDocument();
+      // Should show regular generating indicator
+      expect(screen.getByText('Generating...')).toBeInTheDocument();
     });
   });
 
