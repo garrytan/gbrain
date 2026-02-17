@@ -55,7 +55,7 @@ bin/deploy-prod                 # Deploy to production (with confirmation)
 | Email | Sends to real recipients | All redirected to garry@garryslist.org with [STAGING] prefix |
 | Credentials | production.yml.enc | Symlink → production.yml.enc (same API keys) |
 | Sentry | environment: production | environment: staging |
-| VM | performance-2x, 4GB | shared-cpu-1x, 1GB |
+| VM | performance-2x, 4GB | shared-cpu-1x, 2GB |
 
 ### Staging Email Redirect
 
@@ -95,20 +95,29 @@ fly mpg databases create <CLUSTER_ID> --name garryslist_cache_staging
 fly mpg databases create <CLUSTER_ID> --name garryslist_queue_staging
 fly mpg databases create <CLUSTER_ID> --name garryslist_cable_staging
 
-# 5. Set secrets (ALWAYS use --app to avoid hitting production!)
+# 5. Enable pgvector (BEFORE first deploy!)
+#    Dashboard → Managed Postgres → cluster → Extensions → toggle on "vector"
+#    Without this, pg_restore will fail to create tables with vector columns.
+
+# 6. Set secrets (ALWAYS use --app to avoid hitting production!)
 fly secrets set \
   RAILS_MASTER_KEY="$(cat config/credentials/production.key)" \
   --app garryslist-staging
 
-# 6. Optional: Sentry
+# 7. Optional: Sentry
 fly secrets set SENTRY_DSN="<prod-dsn>" --app garryslist-staging
 
-# 7. First deploy
+# 8. First deploy
 #    bin/release auto-detects empty DB and restores latest prod backup.
 #    Staged secrets are picked up automatically on first deploy
 #    (no need for fly secrets deploy).
 bin/deploy-staging
 ```
+
+**pgvector extension:** After creating the cluster, enable pgvector from the Fly dashboard:
+1. Go to Fly dashboard → Managed Postgres → your cluster → **Extensions** tab
+2. Toggle on `vector` for the primary database
+3. Without this, tables with `vector(1536)` columns (channels, content_chunks, organizations, user_memories) will fail to create during pg_restore
 
 **Google OAuth:** Add `https://garryslist-staging.fly.dev/auth/google/callback` to authorized redirect URIs in Google Cloud Console.
 
@@ -129,6 +138,10 @@ bin/deploy-staging
 **Secrets showing as "Staged":** `fly secrets set` stages secrets but doesn't deploy them. On first deploy, staged secrets are picked up automatically. For subsequent changes: `fly secrets deploy --app garryslist-staging`.
 
 **pg_restore shows errors but restore completes:** Expected. pg_restore continues past errors (FK ordering, pre-existing extensions). As long as "Restore complete!" appears, the DB is usable. Run `db:migrate` to apply any pending migrations.
+
+**Missing tables after first deploy (channels, content_chunks, etc.):** pgvector extension not enabled before deploy. Tables with `vector(1536)` columns silently fail during pg_restore. Enable pgvector from dashboard (Extensions tab), then either re-deploy or manually run `psql $DATABASE_URL < db/structure.sql` to create the missing tables (errors on existing tables are harmless).
+
+**Rack::Attack 500 on every request (`solid_cache_entries` does not exist):** The cache database schemas weren't loaded. `bin/release` handles this now, but if it happens: SSH in and run `bin/rails runner "config = ActiveRecord::Base.configurations.configs_for(env_name: Rails.env, name: 'cache'); ActiveRecord::Base.establish_connection(config); load Rails.root.join('db/cache_schema.rb')"`.
 
 **Fly API EOF errors:** Transient. Wait a minute and retry the command.
 
@@ -157,7 +170,10 @@ fly mpg databases create <NEW_CLUSTER_ID> --name garryslist_cache_staging
 fly mpg databases create <NEW_CLUSTER_ID> --name garryslist_queue_staging
 fly mpg databases create <NEW_CLUSTER_ID> --name garryslist_cable_staging
 
-# 6. Deploy (bin/release auto-restores prod backup)
+# 6. Enable pgvector extension (required for channels, content_chunks, etc.)
+#    Go to Fly dashboard → Managed Postgres → cluster → Extensions → toggle on "vector"
+
+# 7. Deploy (bin/release auto-restores prod backup)
 bin/deploy-staging
 ```
 
