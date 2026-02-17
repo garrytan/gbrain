@@ -30,9 +30,7 @@ class Admin::InboxResponsesController < Admin::BaseController
   end
 
   def skip
-    reply = UserReply.find(params[:id])
-    # For skip, the param id refers to the reply, not the response
-    reply = @response&.in_response_to_reply || reply
+    reply = @response.in_response_to_reply
     reply.update!(inbox_status: "skipped", admin_read_at: Time.current)
     render json: { status: "skipped" }
   end

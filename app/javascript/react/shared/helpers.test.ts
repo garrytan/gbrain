@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { scoreColor, timeAgo, escapeHtml, digestBodyToPreviewHtml } from './helpers';
+import { scoreColor, scoreBadge, timeAgo, escapeHtml, digestBodyToPreviewHtml } from './helpers';
 
 describe('scoreColor', () => {
   it('returns gray for null', () => {
@@ -24,6 +24,36 @@ describe('scoreColor', () => {
   it('returns red for negative scores', () => {
     expect(scoreColor(-1)).toBe('#dc2626');
     expect(scoreColor(-100)).toBe('#dc2626');
+  });
+});
+
+describe('scoreBadge', () => {
+  it('returns Unscored for null', () => {
+    expect(scoreBadge(null)).toBe('Unscored');
+  });
+
+  it('returns Unscored for undefined', () => {
+    expect(scoreBadge(undefined)).toBe('Unscored');
+  });
+
+  it('returns Strong for >= 50', () => {
+    expect(scoreBadge(50)).toBe('Strong');
+    expect(scoreBadge(100)).toBe('Strong');
+  });
+
+  it('returns Good for 20-49', () => {
+    expect(scoreBadge(20)).toBe('Good');
+    expect(scoreBadge(49)).toBe('Good');
+  });
+
+  it('returns Neutral for 0-19', () => {
+    expect(scoreBadge(0)).toBe('Neutral');
+    expect(scoreBadge(19)).toBe('Neutral');
+  });
+
+  it('returns Low for negative scores', () => {
+    expect(scoreBadge(-1)).toBe('Low');
+    expect(scoreBadge(-100)).toBe('Low');
   });
 });
 

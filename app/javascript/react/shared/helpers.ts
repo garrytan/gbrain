@@ -11,7 +11,7 @@ export function apiFetch(url: string, csrfToken: string, options: RequestInit = 
   });
 }
 
-export function scoreColor(score: number | null): string {
+export function scoreColor(score: number | null | undefined): string {
   if (score == null) return '#6b7280';
   if (score >= 50) return '#059669';
   if (score >= 20) return '#2563eb';
@@ -31,6 +31,14 @@ export function timeAgo(dateStr: string | null): string {
   if (days === 1) return '1d ago';
   if (days < 7) return `${days}d ago`;
   return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
+export function scoreBadge(score: number | null | undefined): string {
+  if (score == null) return 'Unscored';
+  if (score >= 50) return 'Strong';
+  if (score >= 20) return 'Good';
+  if (score >= 0) return 'Neutral';
+  return 'Low';
 }
 
 export function escapeHtml(text: string): string {
