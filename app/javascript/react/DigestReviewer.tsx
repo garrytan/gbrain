@@ -123,25 +123,22 @@ function UserList({ emails, selectedId, onSelect }: {
   onSelect: (id: number) => void;
 }) {
   return (
-    <div style={{ overflowY: 'auto', flex: 1 }}>
+    <div className="overflow-y-auto flex-1">
       {emails.map(e => (
         <div
           key={e.id}
           onClick={() => onSelect(e.id)}
+          className="py-2 px-3 cursor-pointer border-b border-[var(--fog-light,#e5e7eb)] text-[13px]"
           style={{
-            padding: '8px 12px',
-            cursor: 'pointer',
             background: selectedId === e.id ? 'var(--bridge, #B04A32)' : 'transparent',
-            borderBottom: '1px solid var(--fog-light, #e5e7eb)',
-            fontSize: '13px',
             color: selectedId === e.id ? 'white' : undefined,
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <span style={{ color: selectedId === e.id ? 'rgba(255,255,255,0.8)' : statusColor(e.status), fontSize: '14px' }}>{statusIcon(e.status)}</span>
-            <span style={{ fontWeight: 500, color: selectedId === e.id ? 'white' : undefined, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '180px', display: 'inline-block' }}>{e.user_name}</span>
+          <div className="flex items-center gap-1.5">
+            <span className="text-sm" style={{ color: selectedId === e.id ? 'rgba(255,255,255,0.8)' : statusColor(e.status) }}>{statusIcon(e.status)}</span>
+            <span className="font-medium truncate max-w-[180px] inline-block" style={{ color: selectedId === e.id ? 'white' : undefined }}>{e.user_name}</span>
           </div>
-          <div style={{ color: selectedId === e.id ? 'rgba(255,255,255,0.7)' : '#9ca3af', fontSize: '11px', marginTop: '2px', paddingLeft: '20px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          <div className="text-[11px] mt-0.5 pl-5 truncate" style={{ color: selectedId === e.id ? 'rgba(255,255,255,0.7)' : '#9ca3af' }}>
             {e.user_email}
           </div>
         </div>
@@ -157,18 +154,14 @@ function CollapsibleSection({ title, defaultOpen = false, children }: {
 }) {
   const [open, setOpen] = useState(defaultOpen);
   return (
-    <div style={{ borderTop: '1px solid var(--fog-light, #e5e7eb)', marginTop: '12px' }}>
+    <div className="border-t border-[var(--fog-light,#e5e7eb)] mt-3">
       <button
         onClick={() => setOpen(!open)}
-        style={{
-          width: '100%', textAlign: 'left', padding: '8px 0', border: 'none',
-          background: 'none', cursor: 'pointer', fontSize: '13px', fontWeight: 600,
-          color: 'var(--text-secondary, #6b7280)',
-        }}
+        className="w-full text-left py-2 border-0 bg-transparent cursor-pointer text-[13px] font-semibold text-[var(--text-secondary,#6b7280)]"
       >
         {open ? '\u25BC' : '\u25B6'} {title}
       </button>
-      {open && <div style={{ paddingBottom: '8px' }}>{children}</div>}
+      {open && <div className="pb-2">{children}</div>}
     </div>
   );
 }
@@ -183,16 +176,16 @@ function UserContextPanel({ context }: { context: Record<string, unknown> }) {
       ? val.map(v => typeof v === 'object' ? JSON.stringify(v) : String(v)).join(', ')
       : typeof val === 'object' ? JSON.stringify(val, null, 2)
       : String(val);
-    return str.length > 200 ? str.slice(0, 200) + '…' : str;
+    return str.length > 200 ? str.slice(0, 200) + '\u2026' : str;
   };
 
   return (
     <CollapsibleSection title="User Context">
-      <div style={{ fontSize: '12px', fontFamily: 'monospace', wordBreak: 'break-all', overflow: 'hidden' }}>
+      <div className="text-xs font-mono break-all overflow-hidden">
         {Object.entries(context).map(([key, val]) => (
-          <div key={key} style={{ marginBottom: '4px' }}>
-            <span style={{ color: '#6b7280' }}>{key}:</span>{' '}
-            <span style={{ color: '#1f2937' }}>{renderValue(val)}</span>
+          <div key={key} className="mb-1">
+            <span className="text-gray-500">{key}:</span>{' '}
+            <span className="text-gray-800">{renderValue(val)}</span>
           </div>
         ))}
       </div>
@@ -204,10 +197,7 @@ function DiffPanel({ diff }: { diff: string | null }) {
   if (!diff) return null;
   return (
     <CollapsibleSection title="Diff (edited)">
-      <pre style={{
-        fontSize: '12px', fontFamily: 'monospace', whiteSpace: 'pre-wrap',
-        background: '#fafafa', padding: '8px', borderRadius: '4px', margin: 0,
-      }}>
+      <pre className="text-xs font-mono whitespace-pre-wrap bg-[#fafafa] p-2 rounded m-0">
         {diff.split('\n').map((line, i) => (
           <div key={i} style={{
             color: line.startsWith('+') ? '#059669' : line.startsWith('-') ? '#dc2626' : '#374151',
@@ -231,8 +221,8 @@ function AiLogsPanel({ detail }: { detail: EmailDetail }) {
 
   return (
     <CollapsibleSection title="AI Logs">
-      <div style={{ fontSize: '12px' }}>
-        <div style={{ display: 'flex', gap: '16px', marginBottom: '8px', color: '#6b7280' }}>
+      <div className="text-xs">
+        <div className="flex gap-4 mb-2 text-gray-500">
           <span>Model: {detail.llm_model || '-'}</span>
           <span>{detail.input_tokens || 0} in / {detail.output_tokens || 0} out</span>
           {detail.llm_duration_ms && <span>{(detail.llm_duration_ms / 1000).toFixed(1)}s</span>}
@@ -242,19 +232,19 @@ function AiLogsPanel({ detail }: { detail: EmailDetail }) {
           <div>
             <button
               onClick={() => setShowPrompt(!showPrompt)}
-              style={{ border: 'none', background: 'none', cursor: 'pointer', fontSize: '12px', color: '#2563eb', padding: 0 }}
+              className="border-0 bg-transparent cursor-pointer text-xs text-blue-600 p-0"
             >
               {showPrompt ? '\u25BC' : '\u25B6'} Full Prompt
             </button>
             {showPrompt && (
-              <div style={{ position: 'relative' }}>
+              <div className="relative">
                 <button
                   onClick={() => navigator.clipboard.writeText(detail.llm_prompt || '')}
-                  style={{ position: 'absolute', top: 4, right: 4, fontSize: '11px', padding: '2px 6px', border: '1px solid #d1d5db', borderRadius: '3px', background: 'white', cursor: 'pointer' }}
+                  className="absolute top-1 right-1 text-[11px] px-1.5 py-0.5 border border-gray-300 rounded-sm bg-white cursor-pointer"
                 >
                   Copy
                 </button>
-                <pre style={{ fontSize: '11px', fontFamily: 'monospace', whiteSpace: 'pre-wrap', background: '#f9fafb', padding: '8px', borderRadius: '4px', maxHeight: '300px', overflowY: 'auto', margin: '4px 0' }}>
+                <pre className="text-[11px] font-mono whitespace-pre-wrap bg-gray-50 p-2 rounded max-h-[300px] overflow-y-auto my-1">
                   {detail.llm_prompt}
                 </pre>
               </div>
@@ -262,22 +252,22 @@ function AiLogsPanel({ detail }: { detail: EmailDetail }) {
           </div>
         )}
         {detail.llm_response && (
-          <div style={{ marginTop: '4px' }}>
+          <div className="mt-1">
             <button
               onClick={() => setShowResponse(!showResponse)}
-              style={{ border: 'none', background: 'none', cursor: 'pointer', fontSize: '12px', color: '#2563eb', padding: 0 }}
+              className="border-0 bg-transparent cursor-pointer text-xs text-blue-600 p-0"
             >
               {showResponse ? '\u25BC' : '\u25B6'} Full Response
             </button>
             {showResponse && (
-              <div style={{ position: 'relative' }}>
+              <div className="relative">
                 <button
                   onClick={() => navigator.clipboard.writeText(detail.llm_response || '')}
-                  style={{ position: 'absolute', top: 4, right: 4, fontSize: '11px', padding: '2px 6px', border: '1px solid #d1d5db', borderRadius: '3px', background: 'white', cursor: 'pointer' }}
+                  className="absolute top-1 right-1 text-[11px] px-1.5 py-0.5 border border-gray-300 rounded-sm bg-white cursor-pointer"
                 >
                   Copy
                 </button>
-                <pre style={{ fontSize: '11px', fontFamily: 'monospace', whiteSpace: 'pre-wrap', background: '#f9fafb', padding: '8px', borderRadius: '4px', maxHeight: '300px', overflowY: 'auto', margin: '4px 0' }}>
+                <pre className="text-[11px] font-mono whitespace-pre-wrap bg-gray-50 p-2 rounded max-h-[300px] overflow-y-auto my-1">
                   {detail.llm_response}
                 </pre>
               </div>
@@ -300,16 +290,16 @@ function EmbedsReference({ posts, media }: { posts: EmbeddablePost[]; media: Emb
 
   return (
     <CollapsibleSection title="Embeds Reference">
-      <div style={{ fontSize: '12px' }}>
+      <div className="text-xs">
         {posts.length > 0 && (
-          <div style={{ marginBottom: '8px' }}>
-            <div style={{ fontWeight: 600, marginBottom: '4px', color: '#6b7280' }}>Posts</div>
+          <div className="mb-2">
+            <div className="font-semibold mb-1 text-gray-500">Posts</div>
             {posts.slice(0, 10).map(p => (
-              <div key={p.id} style={{ display: 'flex', alignItems: 'center', gap: '4px', marginBottom: '2px' }}>
-                <span style={{ color: '#374151', flex: 1 }}>{p.title}</span>
+              <div key={p.id} className="flex items-center gap-1 mb-0.5">
+                <span className="text-gray-700 flex-1">{p.title}</span>
                 <button
                   onClick={() => copy(`[${p.title}](${p.url})`, `post-${p.id}`)}
-                  style={{ fontSize: '11px', padding: '1px 4px', border: '1px solid #d1d5db', borderRadius: '3px', background: 'white', cursor: 'pointer', whiteSpace: 'nowrap' }}
+                  className="text-[11px] px-1 py-px border border-gray-300 rounded-sm bg-white cursor-pointer whitespace-nowrap"
                 >
                   {copiedId === `post-${p.id}` ? 'Copied' : 'Copy link'}
                 </button>
@@ -319,13 +309,13 @@ function EmbedsReference({ posts, media }: { posts: EmbeddablePost[]; media: Emb
         )}
         {media.length > 0 && (
           <div>
-            <div style={{ fontWeight: 600, marginBottom: '4px', color: '#6b7280' }}>Media</div>
+            <div className="font-semibold mb-1 text-gray-500">Media</div>
             {media.slice(0, 10).map(m => (
-              <div key={m.id} style={{ display: 'flex', alignItems: 'center', gap: '4px', marginBottom: '2px' }}>
-                <span style={{ color: '#374151', flex: 1 }}>{`{{media:${m.id}}}`}</span>
+              <div key={m.id} className="flex items-center gap-1 mb-0.5">
+                <span className="text-gray-700 flex-1">{`{{media:${m.id}}}`}</span>
                 <button
                   onClick={() => copy(`{{media:${m.id}}}`, `media-${m.id}`)}
-                  style={{ fontSize: '11px', padding: '1px 4px', border: '1px solid #d1d5db', borderRadius: '3px', background: 'white', cursor: 'pointer', whiteSpace: 'nowrap' }}
+                  className="text-[11px] px-1 py-px border border-gray-300 rounded-sm bg-white cursor-pointer whitespace-nowrap"
                 >
                   {copiedId === `media-${m.id}` ? 'Copied' : 'Copy'}
                 </button>
@@ -367,12 +357,12 @@ function GenerationProgress({ run, statusUrl, csrfToken, onComplete }: {
     : 0;
 
   return (
-    <div style={{ padding: '16px', background: '#fffbeb', borderRadius: '6px', marginBottom: '16px' }}>
-      <div style={{ fontWeight: 600, marginBottom: '8px' }}>Generating emails...</div>
-      <div style={{ background: '#e5e7eb', borderRadius: '4px', height: '8px', marginBottom: '8px' }}>
-        <div style={{ background: '#d97706', borderRadius: '4px', height: '8px', width: `${pct}%`, transition: 'width 0.3s' }} />
+    <div className="p-4 bg-amber-50 rounded-md mb-4">
+      <div className="font-semibold mb-2">Generating emails...</div>
+      <div className="bg-gray-200 rounded h-2 mb-2">
+        <div className="bg-amber-600 rounded h-2 transition-[width] duration-300" style={{ width: `${pct}%` }} />
       </div>
-      <div style={{ fontSize: '13px', color: '#6b7280' }}>
+      <div className="text-[13px] text-gray-500">
         {status.generated_count + status.skipped_count} / {status.total_count} ({pct}%)
       </div>
     </div>
@@ -383,26 +373,25 @@ function GenerationProgress({ run, statusUrl, csrfToken, onComplete }: {
 
 function DigestUserContextPanel({ detail }: { detail: EmailDetail }) {
   return (
-    <div style={{ padding: '12px' }}>
+    <div className="p-3">
       {/* User header */}
-      <div style={{ marginBottom: '10px', overflow: 'hidden' }}>
-        <div style={{ fontSize: '14px', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{detail.user_name}</div>
-        <div style={{ fontSize: '12px', color: '#6b7280', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{detail.user_email}</div>
+      <div className="mb-2.5 overflow-hidden">
+        <div className="text-sm font-semibold truncate">{detail.user_name}</div>
+        <div className="text-xs text-gray-500 truncate">{detail.user_email}</div>
       </div>
 
       {/* Score + membership */}
-      <div style={{ display: 'flex', gap: '6px', marginBottom: '10px', flexWrap: 'wrap' }}>
+      <div className="flex gap-1.5 mb-2.5 flex-wrap">
         {detail.affinity_score != null && (
-          <span style={{
-            fontSize: '12px', padding: '2px 8px', borderRadius: '3px',
+          <span className="text-xs px-2 py-0.5 rounded-sm font-semibold" style={{
             background: scoreColor(detail.affinity_score) + '18',
-            color: scoreColor(detail.affinity_score), fontWeight: 600,
+            color: scoreColor(detail.affinity_score),
           }}>
             Score: {detail.affinity_score}
           </span>
         )}
         {detail.membership_status && (
-          <span style={{ fontSize: '12px', padding: '2px 8px', borderRadius: '3px', background: '#f3f4f6', color: '#6b7280' }}>
+          <span className="text-xs px-2 py-0.5 rounded-sm bg-gray-100 text-gray-500">
             {detail.membership_status}
           </span>
         )}
@@ -410,14 +399,14 @@ function DigestUserContextPanel({ detail }: { detail: EmailDetail }) {
 
       {/* Social links */}
       {detail.social_connections?.length > 0 && (
-        <div style={{ display: 'flex', gap: '6px', marginBottom: '10px', flexWrap: 'wrap' }}>
+        <div className="flex gap-1.5 mb-2.5 flex-wrap">
           {detail.social_connections.map((sc, i) => (
             <a
               key={i}
               href={sc.profile_url || '#'}
               target="_blank"
               rel="noopener noreferrer"
-              style={{ fontSize: '12px', color: '#2563eb', textDecoration: 'none' }}
+              className="text-xs text-blue-600 no-underline"
             >
               {sc.provider === 'x' ? `@${sc.username}` : sc.provider}
             </a>
@@ -427,19 +416,19 @@ function DigestUserContextPanel({ detail }: { detail: EmailDetail }) {
 
       {/* Admin summary */}
       {detail.admin_summary && (
-        <div style={{ fontSize: '12px', color: '#374151', fontStyle: 'italic', marginBottom: '10px', padding: '8px', background: '#f9fafb', borderRadius: '4px' }}>
+        <div className="text-xs text-gray-700 italic mb-2.5 p-2 bg-gray-50 rounded">
           {detail.admin_summary}
         </div>
       )}
 
       {/* Recent memories */}
       {detail.memories?.length > 0 && (
-        <div style={{ borderTop: '1px solid #e5e7eb', paddingTop: '8px' }}>
-          <div style={{ fontSize: '11px', fontWeight: 600, color: '#9ca3af', marginBottom: '4px', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Memories</div>
+        <div className="border-t border-gray-200 pt-2">
+          <div className="text-[11px] font-semibold text-gray-400 mb-1 uppercase tracking-wide">Memories</div>
           {detail.memories.map((m, i) => (
-            <div key={i} style={{ fontSize: '12px', marginBottom: '3px', display: 'flex', gap: '4px' }}>
-              <span style={{ color: '#9ca3af', flexShrink: 0 }}>{m.category}:</span>
-              <span style={{ color: '#374151' }}>{m.content}</span>
+            <div key={i} className="text-xs mb-[3px] flex gap-1">
+              <span className="text-gray-400 shrink-0">{m.category}:</span>
+              <span className="text-gray-700">{m.content}</span>
             </div>
           ))}
         </div>
@@ -870,25 +859,25 @@ function DigestReviewer({
   }, [sendingCount, selectedId, emailsUrl, csrfToken]);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', fontFamily: 'system-ui, -apple-system, sans-serif', position: 'relative' }}>
+    <div className="flex flex-col h-full font-sans relative">
       {actionToast && (
-        <div style={{ position: 'fixed', bottom: 20, right: 20, background: '#166534', color: 'white', padding: '10px 20px', borderRadius: 6, fontSize: 14, zIndex: 9999, display: 'flex', alignItems: 'center', gap: 8 }}>
-          <span style={{ fontSize: 16 }}>&#10003;</span> {actionToast}
+        <div className="fixed bottom-5 right-5 bg-green-800 text-white px-5 py-2.5 rounded-md text-sm z-[9999] flex items-center gap-2">
+          <span className="text-base">&#10003;</span> {actionToast}
         </div>
       )}
 
       {/* Three-pane row */}
-      <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
+      <div className="flex flex-1 overflow-hidden">
         {/* Left pane: user list */}
-        <div style={{ width: '240px', borderRight: '1px solid var(--fog-dark, #d1d5db)', display: 'flex', flexDirection: 'column', background: 'var(--fog-light, #f9fafb)', flexShrink: 0 }}>
-          <div style={{ padding: '12px', borderBottom: '1px solid var(--fog-dark, #d1d5db)' }}>
-            <div style={{ fontSize: '14px', fontWeight: 600 }}>
+        <div className="w-60 border-r border-[var(--fog-dark,#d1d5db)] flex flex-col bg-[var(--fog-light,#f9fafb)] shrink-0">
+          <div className="p-3 border-b border-[var(--fog-dark,#d1d5db)]">
+            <div className="text-sm font-semibold">
               {run.frequency.charAt(0).toUpperCase() + run.frequency.slice(1)} Digest
             </div>
-            <div style={{ fontSize: '12px', color: '#6b7280', marginTop: '2px' }}>
+            <div className="text-xs text-gray-500 mt-0.5">
               {new Date(run.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
             </div>
-            <div style={{ fontSize: '11px', color: '#9ca3af', marginTop: '4px' }}>
+            <div className="text-[11px] text-gray-400 mt-1">
               {run.total_count} users | {approvedCount} queued | {skippedCount} skipped | {pendingCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{sentCount > 0 ? ` | ${sentCount} sent` : ''}
             </div>
           </div>
@@ -896,22 +885,20 @@ function DigestReviewer({
         </div>
 
         {/* Center pane: email editor */}
-        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden', minWidth: 0 }}>
+        <div className="flex-1 flex flex-col overflow-hidden min-w-0">
           {/* Top bar */}
-          <div style={{ padding: '8px 16px', borderBottom: '1px solid var(--fog-dark, #d1d5db)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: '#fafafa', flexShrink: 0 }}>
-            <div style={{ fontSize: '13px', color: '#6b7280' }}>
+          <div className="px-4 py-2 border-b border-[var(--fog-dark,#d1d5db)] flex items-center justify-between bg-[#fafafa] shrink-0">
+            <div className="text-[13px] text-gray-500">
               {approvedCount} queued | {skippedCount} skipped | {pendingCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{sentCount > 0 ? ` | ${sentCount} sent` : ''}
             </div>
-            <div style={{ display: 'flex', gap: '8px' }}>
+            <div className="flex gap-2">
               <button
                 onClick={handleSendQueued}
                 disabled={approvedCount === 0 || loadingAction === 'sendQueued'}
-                style={{
-                  padding: '6px 12px', fontSize: '13px', borderRadius: '4px', border: 'none',
-                  cursor: approvedCount > 0 && loadingAction !== 'sendQueued' ? 'pointer' : 'default',
-                  background: approvedCount > 0 ? '#059669' : '#d1d5db', color: 'white',
-                  opacity: loadingAction === 'sendQueued' ? 0.6 : 1,
-                }}
+                className={`px-3 py-1.5 text-[13px] rounded border-0 text-white ${
+                  approvedCount > 0 ? 'bg-emerald-600 cursor-pointer' : 'bg-gray-300 cursor-default'
+                }`}
+                style={{ opacity: loadingAction === 'sendQueued' ? 0.6 : 1 }}
               >
                 {loadingAction === 'sendQueued' ? 'Sending...' : `Send All Queued (${approvedCount})`}
               </button>
@@ -920,25 +907,33 @@ function DigestReviewer({
 
           {/* Generation progress */}
           {run.status === 'generating' && (
-            <div style={{ padding: '16px' }}>
+            <div className="p-4">
               <GenerationProgress run={run} statusUrl={statusUrl} csrfToken={csrfToken} onComplete={setRun} />
             </div>
           )}
 
           {/* Email detail */}
           {loading ? (
-            <div style={{ padding: '24px', color: '#9ca3af' }}>Loading...</div>
+            <div className="p-6 text-gray-400">Loading...</div>
           ) : detail ? (
             <>
-            <div style={{ flex: 1, overflow: 'auto', padding: '16px' }}>
+            <div className="flex-1 overflow-auto p-4">
               {/* Header */}
-              <div style={{ fontSize: '13px', color: '#6b7280', marginBottom: '12px', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+              <div className="text-[13px] text-gray-500 mb-3 flex justify-between items-start">
                 <div>
-                  <div>To: {detail.user_email} <a href={`/admin/users/${detail.user_id}`} target="_blank" rel="noopener noreferrer" style={{ fontSize: '12px', color: '#3b82f6', textDecoration: 'none', marginLeft: '6px' }}>[View User]</a></div>
+                  <div>To: {detail.user_email} <a href={`/admin/users/${detail.user_id}`} target="_blank" rel="noopener noreferrer" className="text-xs text-blue-500 no-underline ml-1.5">[View User]</a></div>
                   <div>From: garry@garryslist.org</div>
                 </div>
                 {isActionable && (
-                  <button onClick={handleRegenerate} disabled={!isActionable || !!loadingAction} style={{ padding: '4px 10px', fontSize: '12px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: !isActionable || loadingAction ? 'default' : 'pointer', background: 'white', color: '#6b7280', opacity: loadingAction === 'regenerate' ? 0.6 : 1 }}>
+                  <button
+                    onClick={handleRegenerate}
+                    disabled={!isActionable || !!loadingAction}
+                    className="px-2.5 py-1 text-xs border border-gray-300 rounded bg-white text-gray-500"
+                    style={{
+                      cursor: !isActionable || loadingAction ? 'default' : 'pointer',
+                      opacity: loadingAction === 'regenerate' ? 0.6 : 1,
+                    }}
+                  >
                     {loadingAction === 'regenerate' ? 'Regenerating...' : '\u21BB Regenerate'}
                   </button>
                 )}
@@ -946,51 +941,42 @@ function DigestReviewer({
 
               {/* Generating indicator */}
               {(detail.status === 'pending' || detail.status === 'generating') && !editBody && (
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '12px', marginBottom: '12px', background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '6px', fontSize: '13px', color: '#1d4ed8' }}>
-                  <span style={{ display: 'inline-block', width: '14px', height: '14px', border: '2px solid #93c5fd', borderTopColor: '#1d4ed8', borderRadius: '50%', animation: 'spin 0.8s linear infinite' }} />
+                <div className="flex items-center gap-2 p-3 mb-3 bg-blue-50 border border-blue-200 rounded-md text-[13px] text-blue-700">
+                  <span className="inline-block w-3.5 h-3.5 border-2 border-blue-300 border-t-blue-700 rounded-full animate-spin" />
                   Generating email...
-                  <style>{`@keyframes spin { to { transform: rotate(360deg) } }`}</style>
                 </div>
               )}
 
               {/* Subject */}
-              <div style={{ marginBottom: '12px' }}>
-                <label style={{ fontSize: '12px', color: '#6b7280', display: 'block', marginBottom: '2px' }}>Subject</label>
+              <div className="mb-3">
+                <label className="text-xs text-gray-500 block mb-0.5">Subject</label>
                 <input
                   type="text"
                   value={editSubject}
                   onChange={e => setEditSubject(e.target.value)}
-                  style={{ width: '100%', padding: '8px', border: '1px solid #d1d5db', borderRadius: '4px', fontSize: '14px', boxSizing: 'border-box', background: 'white' }}
+                  className="w-full p-2 border border-gray-300 rounded text-sm box-border bg-white"
                 />
               </div>
 
               {/* Body: side-by-side editor + preview */}
-              <div style={{ display: 'flex', gap: '16px', marginBottom: '12px' }}>
+              <div className="flex gap-4 mb-3">
                 {/* Markdown editor */}
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <label style={{ fontSize: '12px', color: '#6b7280', display: 'block', marginBottom: '2px' }}>Markdown</label>
+                <div className="flex-1 min-w-0">
+                  <label className="text-xs text-gray-500 block mb-0.5">Markdown</label>
                   <textarea
                     ref={bodyRef}
                     value={editBody}
                     onChange={e => setEditBody(e.target.value)}
                     onFocus={() => { bodyFocusedRef.current = true; }}
                     onBlur={() => { bodyFocusedRef.current = false; }}
-                    style={{
-                      width: '100%', padding: '8px', border: '1px solid #d1d5db', borderRadius: '4px',
-                      fontSize: '14px', fontFamily: 'Arial, Helvetica, sans-serif', lineHeight: '1.5',
-                      resize: 'none', minHeight: '200px', boxSizing: 'border-box', background: 'white',
-                    }}
+                    className="w-full p-2 border border-gray-300 rounded text-sm font-[Arial,Helvetica,sans-serif] leading-normal resize-none min-h-[200px] box-border bg-white"
                   />
                 </div>
                 {/* Rendered preview (debounced) */}
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <label style={{ fontSize: '12px', color: '#6b7280', display: 'block', marginBottom: '2px' }}>Preview</label>
+                <div className="flex-1 min-w-0">
+                  <label className="text-xs text-gray-500 block mb-0.5">Preview</label>
                   <div
-                    style={{
-                      padding: '8px', border: '1px solid #d1d5db', borderRadius: '4px',
-                      fontSize: '14px', fontFamily: 'Arial, Helvetica, sans-serif', lineHeight: '1.5',
-                      minHeight: '200px', background: 'white', overflowWrap: 'break-word', color: '#222',
-                    }}
+                    className="p-2 border border-gray-300 rounded text-sm font-[Arial,Helvetica,sans-serif] leading-normal min-h-[200px] bg-white break-words text-[#222]"
                     dangerouslySetInnerHTML={{ __html: previewHtml }}
                   />
                 </div>
@@ -998,76 +984,100 @@ function DigestReviewer({
 
               {/* Error */}
               {detail.error_message && (
-                <div style={{ background: '#fef2f2', border: '1px solid #fecaca', borderRadius: '4px', padding: '8px', fontSize: '13px', color: '#dc2626', marginBottom: '12px' }}>
+                <div className="bg-red-50 border border-red-200 rounded p-2 text-[13px] text-red-600 mb-3">
                   {detail.error_message}
                 </div>
               )}
 
               {/* Simulate Reply (dev-only, for sent/sending emails) */}
               {isSent && (
-                <div style={{ marginBottom: '16px', padding: '12px', background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: '6px' }}>
-                  <div style={{ fontSize: '12px', fontWeight: 600, marginBottom: '6px', color: '#166534' }}>Simulate Reply</div>
+                <div className="mb-4 p-3 bg-green-50 border border-green-200 rounded-md">
+                  <div className="text-xs font-semibold mb-1.5 text-green-800">Simulate Reply</div>
                   <textarea
                     value={simulateReplyText}
                     onChange={e => setSimulateReplyText(e.target.value)}
                     placeholder="Type a simulated reply from this user..."
-                    style={{ width: '100%', minHeight: '60px', padding: '8px', fontSize: '13px', border: '1px solid #d1d5db', borderRadius: '4px', resize: 'vertical', fontFamily: 'inherit' }}
+                    className="w-full min-h-[60px] p-2 text-[13px] border border-gray-300 rounded resize-y font-[inherit]"
                   />
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '6px' }}>
+                  <div className="flex items-center gap-2 mt-1.5">
                     <button
                       onClick={handleSimulateReply}
                       disabled={!simulateReplyText.trim() || simulateReplyStatus === 'sending'}
-                      style={{ padding: '4px 12px', fontSize: '12px', border: 'none', borderRadius: '4px', cursor: simulateReplyText.trim() && simulateReplyStatus !== 'sending' ? 'pointer' : 'default', background: '#166534', color: 'white', opacity: !simulateReplyText.trim() || simulateReplyStatus === 'sending' ? 0.5 : 1 }}
+                      className="px-3 py-1 text-xs border-0 rounded bg-green-800 text-white"
+                      style={{
+                        cursor: simulateReplyText.trim() && simulateReplyStatus !== 'sending' ? 'pointer' : 'default',
+                        opacity: !simulateReplyText.trim() || simulateReplyStatus === 'sending' ? 0.5 : 1,
+                      }}
                     >
                       {simulateReplyStatus === 'sending' ? 'Sending...' : 'Send Reply'}
                     </button>
-                    {simulateReplyStatus === 'sent' && <span style={{ fontSize: '12px', color: '#166534' }}>Reply created! Check user's Emails tab.</span>}
-                    {simulateReplyStatus === 'error' && <span style={{ fontSize: '12px', color: '#dc2626' }}>Failed to simulate reply</span>}
+                    {simulateReplyStatus === 'sent' && <span className="text-xs text-green-800">Reply created! Check user's Emails tab.</span>}
+                    {simulateReplyStatus === 'error' && <span className="text-xs text-red-600">Failed to simulate reply</span>}
                   </div>
                 </div>
               )}
             </div>
 
             {/* Actions - pinned at bottom of center pane */}
-            <div style={{ display: 'flex', gap: '8px', padding: '8px 16px', flexWrap: 'wrap', flexShrink: 0, borderTop: '1px solid var(--fog-dark, #d1d5db)', background: '#fafafa' }}>
-              <button onClick={handleSkip} disabled={!isActionable || !!loadingAction} style={{ padding: '6px 12px', fontSize: '13px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: !isActionable || loadingAction ? 'default' : 'pointer', background: 'white', opacity: !isActionable || loadingAction === 'skip' ? 0.6 : 1 }}>
+            <div className="flex gap-2 px-4 py-2 flex-wrap shrink-0 border-t border-[var(--fog-dark,#d1d5db)] bg-[#fafafa]">
+              <button
+                onClick={handleSkip}
+                disabled={!isActionable || !!loadingAction}
+                className="px-3 py-1.5 text-[13px] border border-gray-300 rounded bg-white"
+                style={{
+                  cursor: !isActionable || loadingAction ? 'default' : 'pointer',
+                  opacity: !isActionable || loadingAction === 'skip' ? 0.6 : 1,
+                }}
+              >
                 {loadingAction === 'skip' ? (currentStatus === 'skipped' ? 'Unskipping...' : 'Skipping...') : currentStatus === 'skipped' ? '[x] Unskip' : '[x] Skip'}
               </button>
-              <button onClick={handleApprove} disabled={!isActionable || currentStatus === 'approved' || !!loadingAction} style={{ padding: '6px 12px', fontSize: '13px', border: 'none', borderRadius: '4px', cursor: !isActionable || currentStatus === 'approved' || loadingAction ? 'default' : 'pointer', background: isActionable && currentStatus !== 'approved' ? '#2563eb' : '#9ca3af', color: 'white', opacity: loadingAction === 'approve' ? 0.6 : 1 }}>
+              <button
+                onClick={handleApprove}
+                disabled={!isActionable || currentStatus === 'approved' || !!loadingAction}
+                className={`px-3 py-1.5 text-[13px] border-0 rounded text-white ${
+                  isActionable && currentStatus !== 'approved' ? 'bg-blue-600 cursor-pointer' : 'bg-gray-400 cursor-default'
+                }`}
+                style={{ opacity: loadingAction === 'approve' ? 0.6 : 1 }}
+              >
                 {loadingAction === 'approve' ? 'Approving...' : <>[a] Approve & Queue {'\u25B6'}</>}
               </button>
-              <button onClick={handleSendSingle} disabled={!isActionable || currentStatus !== 'generated' || !!loadingAction} style={{ padding: '6px 12px', fontSize: '13px', border: 'none', borderRadius: '4px', cursor: !isActionable || currentStatus !== 'generated' || loadingAction ? 'default' : 'pointer', background: isActionable && currentStatus === 'generated' ? '#059669' : '#9ca3af', color: 'white', opacity: loadingAction === 'send' ? 0.6 : 1 }}>
+              <button
+                onClick={handleSendSingle}
+                disabled={!isActionable || currentStatus !== 'generated' || !!loadingAction}
+                className={`px-3 py-1.5 text-[13px] border-0 rounded text-white ${
+                  isActionable && currentStatus === 'generated' ? 'bg-emerald-600 cursor-pointer' : 'bg-gray-400 cursor-default'
+                }`}
+                style={{ opacity: loadingAction === 'send' ? 0.6 : 1 }}
+              >
                 {isSent ? 'Sent' : loadingAction === 'send' ? 'Sending...' : 'Approve & Send'}
               </button>
-              <div style={{ flex: 1 }} />
+              <div className="flex-1" />
               <button
                 onClick={handleSendQueued}
                 disabled={approvedCount === 0 || loadingAction === 'sendQueued'}
-                style={{
-                  padding: '6px 12px', fontSize: '13px', borderRadius: '4px', border: 'none',
-                  cursor: approvedCount > 0 && loadingAction !== 'sendQueued' ? 'pointer' : 'default',
-                  background: approvedCount > 0 ? '#059669' : '#d1d5db', color: 'white',
-                  opacity: loadingAction === 'sendQueued' ? 0.6 : 1,
-                }}
+                className={`px-3 py-1.5 text-[13px] rounded border-0 text-white ${
+                  approvedCount > 0 ? 'bg-emerald-600 cursor-pointer' : 'bg-gray-300 cursor-default'
+                }`}
+                style={{ opacity: loadingAction === 'sendQueued' ? 0.6 : 1 }}
               >
                 {loadingAction === 'sendQueued' ? 'Sending...' : `Send All Queued (${approvedCount})`}
               </button>
             </div>
             </>
           ) : (
-            <div style={{ padding: '24px', color: '#9ca3af' }}>Select a user to review their email</div>
+            <div className="p-6 text-gray-400">Select a user to review their email</div>
           )}
         </div>
 
         {/* Right pane: user context + panels */}
-        <div style={{ width: '280px', borderLeft: '1px solid var(--fog-dark, #d1d5db)', display: 'flex', flexDirection: 'column', overflow: 'auto', background: 'var(--fog-light, #f9fafb)', flexShrink: 0 }}>
-          <div style={{ padding: '10px 12px', borderBottom: '1px solid var(--fog-dark, #d1d5db)', fontSize: '13px', fontWeight: 600, color: '#6b7280' }}>
+        <div className="w-[280px] border-l border-[var(--fog-dark,#d1d5db)] flex flex-col overflow-auto bg-[var(--fog-light,#f9fafb)] shrink-0">
+          <div className="px-3 py-2.5 border-b border-[var(--fog-dark,#d1d5db)] text-[13px] font-semibold text-gray-500">
             User Context
           </div>
           {detail ? (
-            <div style={{ flex: 1, overflowY: 'auto' }}>
+            <div className="flex-1 overflow-y-auto">
               <DigestUserContextPanel detail={detail} />
-              <div style={{ padding: '0 12px 12px' }}>
+              <div className="px-3 pb-3">
                 <EmbedsReference posts={embeddablePosts} media={embeddableMedia} />
                 <DiffPanel diff={detail.diff} />
                 <AiLogsPanel detail={detail} />
@@ -1075,7 +1085,7 @@ function DigestReviewer({
               </div>
             </div>
           ) : (
-            <div style={{ padding: '24px', color: '#9ca3af', fontSize: '13px', textAlign: 'center' }}>
+            <div className="p-6 text-gray-400 text-[13px] text-center">
               Select a user
             </div>
           )}
@@ -1083,16 +1093,7 @@ function DigestReviewer({
       </div>
 
       {/* Status bar */}
-      <div style={{
-        padding: '4px 16px',
-        background: 'var(--earth-dark, #374151)',
-        color: 'rgba(255,255,255,0.7)',
-        fontSize: '11px',
-        flexShrink: 0,
-        display: 'flex',
-        alignItems: 'center',
-        gap: '4px',
-      }}>
+      <div className="px-4 py-1 bg-[var(--earth-dark,#374151)] text-white/70 text-[11px] shrink-0 flex items-center gap-1">
         {`j/k nav \u00B7 a approve \u00B7 x ${currentStatus === 'skipped' ? 'unskip' : 'skip'} \u00B7 e edit \u00B7 r regen \u00B7 \u2318\u23CE approve from editor`}
       </div>
     </div>
