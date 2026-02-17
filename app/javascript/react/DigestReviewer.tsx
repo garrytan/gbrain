@@ -530,16 +530,27 @@ function DigestReviewer({
       setEditSubject(data.subject || '');
       setEditBody(data.body || '');
       setLoading(false);
-    });
-  }, [selectedId, run.status]);
+      // Sync emails array if detail status differs (e.g. email generated
+      // between initial list load and detail fetch during generation).
+      // Never overwrite optimistic send states with stale backend responses.
+      setEmails(prev => {
+        const existing = prev.find(e => e.id === data.id);
+        if (existing && existing.status !== data.status) {
+          if (existing.status === 'sending' || existing.status === 'sent') return prev;
+          return prev.map(e => e.id === data.id ? { ...e, status: data.status, subject: data.subject || e.subject } : e);
+        }
+        return prev;
+      });
+    }).catch(() => setLoading(false));
+  }, [selectedId]);
 
-  // Poll for regeneration completion (status goes pending → generating → generated)
+  // Poll for status transitions (pending/generating → generated, sending → sent)
   useEffect(() => {
-    if (!selectedId || !detail || (detail.status !== 'generating' && detail.status !== 'pending')) return;
+    if (!selectedId || !detail || !['generating', 'pending', 'sending'].includes(detail.status)) return;
     const interval = setInterval(() => {
       const emailUrl = emailsUrl.replace('.json', `/${selectedId}.json`);
       apiFetch(emailUrl, csrfToken).then(r => r.json()).then(data => {
-        if (data.status !== 'generating' && data.status !== 'pending') {
+        if (!['generating', 'pending', 'sending'].includes(data.status)) {
           setDetail(data);
           setEditSubject(data.subject || '');
           setEditBody(data.body || '');
@@ -566,6 +577,22 @@ function DigestReviewer({
   const currentStatus = currentIndex >= 0 ? emails[currentIndex].status : null;
   const isSent = currentStatus === 'sent' || currentStatus === 'sending';
 
+  // ─── Button state machine ─────────────────────────────────
+  //
+  // ┌─────────────┬────────────┬─────────┬──────┬────────┐
+  // │ State       │ [x]        │ [a]     │ Send │ Regen  │
+  // ├─────────────┼────────────┼─────────┼──────┼────────┤
+  // │ pending     │  -         │   -     │  -   │  -     │
+  // │ generating  │  -         │   -     │  -   │  -     │
+  // │ generated   │  Skip      │  Queue  │ Send │  ↻     │
+  // │ approved    │  Skip      │   -     │  -   │  ↻     │
+  // │ skipped     │  Unskip    │  Queue  │  -   │  ↻     │
+  // │ sending     │  -         │   -     │  -   │  -     │
+  // │ sent        │  -         │   -     │  -   │  -     │
+  // └─────────────┴────────────┴─────────┴──────┴────────┘
+  //
+  const isActionable = ['generated', 'approved', 'skipped'].includes(currentStatus || '');
+
   const navigatePrev = () => {
     if (currentIndex > 0) setSelectedId(emails[currentIndex - 1].id);
   };
@@ -584,18 +611,22 @@ function DigestReviewer({
     return null;
   };
 
-  const updateEmailStatus = (id: number, status: string, subject?: string) => {
+  const updateEmailStatus = (id: number, status: string, subject?: string, prevStatus?: string) => {
     setEmails(prev => prev.map(e => e.id === id ? { ...e, status, subject: subject || e.subject } : e));
-    if (status === 'approved') {
+    // Centralized approved_count tracking
+    if (status === 'approved' && prevStatus !== 'approved') {
       setRun(prev => ({ ...prev, approved_count: prev.approved_count + 1 }));
+    } else if (prevStatus === 'approved' && status !== 'approved') {
+      setRun(prev => ({ ...prev, approved_count: Math.max(0, prev.approved_count - 1) }));
     }
   };
 
   const handleApprove = useCallback(async () => {
-    if (!selectedId || !detail || loadingAction) return;
+    if (!selectedId || !detail || loadingAction || !isActionable || currentStatus === 'approved') return;
     const approveId = selectedId;
+    const prevSt = currentStatus || 'generated';
     // Optimistic advance
-    updateEmailStatus(approveId, 'approved', editSubject);
+    updateEmailStatus(approveId, 'approved', editSubject, prevSt);
     showActionToast('Approved');
     const next = findNextPending();
     if (next) setSelectedId(next);
@@ -614,33 +645,42 @@ function DigestReviewer({
     } finally {
       setLoadingAction(null);
     }
-  }, [selectedId, detail, loadingAction, editSubject, editBody, csrfToken, emailsUrl]);
+  }, [selectedId, detail, loadingAction, isActionable, currentStatus, editSubject, editBody, csrfToken, emailsUrl]);
 
   const handleSkip = useCallback(async () => {
-    if (!selectedId || loadingAction) return;
+    if (!selectedId || loadingAction || !isActionable) return;
     const skipId = selectedId;
-    const prevStatus = emails.find(e => e.id === skipId)?.status || 'generated';
-    // Optimistic advance
-    updateEmailStatus(skipId, 'skipped');
-    showActionToast('Skipped');
-    const next = findNextPending();
-    if (next) setSelectedId(next);
+    const prevSt = currentStatus || 'generated';
+    const isUnskip = prevSt === 'skipped';
+
+    if (isUnskip) {
+      // Unskip: skipped → generated (keep content, stay on current email)
+      updateEmailStatus(skipId, 'generated', undefined, prevSt);
+      showActionToast('Unskipped');
+    } else {
+      // Skip: generated/approved → skipped (advance to next)
+      updateEmailStatus(skipId, 'skipped', undefined, prevSt);
+      showActionToast('Skipped');
+      const next = findNextPending();
+      if (next) setSelectedId(next);
+    }
 
     setLoadingAction('skip');
     try {
-      const emailUrl = emailsUrl.replace('.json', `/${skipId}/skip.json`);
+      const action = isUnskip ? 'unskip' : 'skip';
+      const emailUrl = emailsUrl.replace('.json', `/${skipId}/${action}.json`);
       await apiFetch(emailUrl, csrfToken, { method: 'POST' });
     } catch {
       // Rollback on failure
-      updateEmailStatus(skipId, prevStatus);
-      showActionToast('Error skipping');
+      updateEmailStatus(skipId, prevSt);
+      showActionToast(isUnskip ? 'Error unskipping' : 'Error skipping');
     } finally {
       setLoadingAction(null);
     }
-  }, [selectedId, loadingAction, emails, csrfToken, emailsUrl]);
+  }, [selectedId, loadingAction, isActionable, currentStatus, emails, csrfToken, emailsUrl]);
 
   const handleSendSingle = async () => {
-    if (!selectedId || !detail || loadingAction) return;
+    if (!selectedId || !detail || loadingAction || !isActionable || currentStatus !== 'generated') return;
     setLoadingAction('send');
     try {
       const emailUrl = emailsUrl.replace('.json', `/${selectedId}/send_single.json`);
@@ -656,26 +696,32 @@ function DigestReviewer({
   };
 
   const handleRegenerate = useCallback(async () => {
-    if (!selectedId || loadingAction) return;
+    if (!selectedId || loadingAction || !isActionable) return;
+    const prevSt = currentStatus || 'generated';
     setLoadingAction('regenerate');
     try {
       const emailUrl = emailsUrl.replace('.json', `/${selectedId}/regenerate.json`);
       await apiFetch(emailUrl, csrfToken, { method: 'POST' });
-      updateEmailStatus(selectedId, 'pending');
+      updateEmailStatus(selectedId, 'pending', undefined, prevSt);
       setEditSubject('');
       setEditBody('');
       setDetail(prev => prev ? { ...prev, generated_subject: null, generated_body: null, final_subject: null, final_body: null, subject: '', body: '', diff: null, status: 'pending' } : prev);
     } finally {
       setLoadingAction(null);
     }
-  }, [selectedId, loadingAction, csrfToken, emailsUrl]);
+  }, [selectedId, loadingAction, isActionable, currentStatus, csrfToken, emailsUrl]);
 
   const handleSendQueued = async () => {
-    if (!confirm(`Send ${run.approved_count} queued emails?`)) return;
+    const count = approvedCount;
+    if (!count || !confirm(`Send ${count} queued emails?`)) return;
+    // Optimistic update FIRST — before the await, so UI updates immediately
+    // and no stale detail fetch can overwrite the state
+    setEmails(prev => prev.map(e => e.status === 'approved' ? { ...e, status: 'sending' } : e));
+    setRun(prev => ({ ...prev, approved_count: 0 }));
+    showActionToast(`Sending ${count} emails...`);
     setLoadingAction('sendQueued');
     try {
       await apiFetch(sendQueuedUrl, csrfToken, { method: 'POST' });
-      setRun(prev => ({ ...prev, status: 'sending' }));
     } finally {
       setLoadingAction(null);
     }
@@ -703,7 +749,7 @@ function DigestReviewer({
   // │                  │
   // │ j/k = navigate   │
   // │ a = approve      │
-  // │ x = skip         │
+  // │ x = skip/unskip  │
   // │ e = focus editor │
   // │ r = regenerate   │
   // │ ←/→ = prev/next  │
@@ -717,6 +763,9 @@ function DigestReviewer({
   // │ ⌘⏎ = approve    │
   // │ all other keys   │
   // │   = type normally│
+  // │                  │
+  // │ ⌘/ctrl/alt+key   │
+  // │ = pass to browser│
   // └───────┬──────────┘
   //         │ Esc or blur
   //         ▼
@@ -740,6 +789,16 @@ function DigestReviewer({
         }
         return;
       }
+
+      // Cmd+Enter / Ctrl+Enter: approve from anywhere
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault();
+        handleApprove();
+        return;
+      }
+
+      // Never intercept browser shortcuts (Cmd+R, Ctrl+R, etc.)
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
 
       switch (e.key) {
         case 'j':
@@ -768,26 +827,47 @@ function DigestReviewer({
           break;
         case 'e':
           e.preventDefault();
-          if (bodyRef.current) bodyRef.current.focus();
+          if (isActionable && bodyRef.current) bodyRef.current.focus();
           break;
         case 'r':
           e.preventDefault();
           handleRegenerate();
           break;
-        case 'Enter':
-          if (e.metaKey || e.ctrlKey) {
-            e.preventDefault();
-            handleApprove();
-          }
-          break;
       }
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [emails, selectedId, editSubject, editBody, loadingAction, handleApprove, handleSkip, handleRegenerate]);
+  }, [emails, selectedId, editSubject, editBody, loadingAction, isActionable, handleApprove, handleSkip, handleRegenerate]);
 
   const approvedCount = emails.filter(e => e.status === 'approved').length;
   const pendingCount = emails.filter(e => ['pending', 'generated'].includes(e.status)).length;
+  const skippedCount = emails.filter(e => e.status === 'skipped').length;
+  const sendingCount = emails.filter(e => e.status === 'sending').length;
+  const sentCount = emails.filter(e => e.status === 'sent').length;
+
+  // Poll email list while any are sending (to update left panel status dots)
+  useEffect(() => {
+    if (sendingCount === 0) return;
+    const interval = setInterval(() => {
+      apiFetch(emailsUrl, csrfToken).then(r => r.json()).then((data: EmailSummary[]) => {
+        // Selective merge: only update sending → sent transitions
+        setEmails(prev => prev.map(local => {
+          const remote = data.find(d => d.id === local.id);
+          if (remote && (local.status === 'sending' || local.status === 'approved') && remote.status === 'sent') {
+            return { ...local, status: 'sent' };
+          }
+          return local;
+        }));
+        // If selected email just transitioned to sent, refetch detail
+        const selectedRemote = data.find(d => d.id === selectedId);
+        if (selectedRemote && selectedRemote.status === 'sent') {
+          const emailUrl = emailsUrl.replace('.json', `/${selectedId}.json`);
+          apiFetch(emailUrl, csrfToken).then(r => r.json()).then(setDetail);
+        }
+      });
+    }, 3000);
+    return () => clearInterval(interval);
+  }, [sendingCount, selectedId, emailsUrl, csrfToken]);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', fontFamily: 'system-ui, -apple-system, sans-serif', position: 'relative' }}>
@@ -809,7 +889,7 @@ function DigestReviewer({
               {new Date(run.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
             </div>
             <div style={{ fontSize: '11px', color: '#9ca3af', marginTop: '4px' }}>
-              {run.total_count} users | {approvedCount} queued | {pendingCount} to review
+              {run.total_count} users | {approvedCount} queued | {skippedCount} skipped | {pendingCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{sentCount > 0 ? ` | ${sentCount} sent` : ''}
             </div>
           </div>
           <UserList emails={emails} selectedId={selectedId} onSelect={setSelectedId} />
@@ -820,7 +900,7 @@ function DigestReviewer({
           {/* Top bar */}
           <div style={{ padding: '8px 16px', borderBottom: '1px solid var(--fog-dark, #d1d5db)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: '#fafafa', flexShrink: 0 }}>
             <div style={{ fontSize: '13px', color: '#6b7280' }}>
-              {approvedCount} queued | {emails.filter(e => e.status === 'skipped').length} skipped | {pendingCount} to review
+              {approvedCount} queued | {skippedCount} skipped | {pendingCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{sentCount > 0 ? ` | ${sentCount} sent` : ''}
             </div>
             <div style={{ display: 'flex', gap: '8px' }}>
               <button
@@ -849,6 +929,7 @@ function DigestReviewer({
           {loading ? (
             <div style={{ padding: '24px', color: '#9ca3af' }}>Loading...</div>
           ) : detail ? (
+            <>
             <div style={{ flex: 1, overflow: 'auto', padding: '16px' }}>
               {/* Header */}
               <div style={{ fontSize: '13px', color: '#6b7280', marginBottom: '12px', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
@@ -856,12 +937,21 @@ function DigestReviewer({
                   <div>To: {detail.user_email} <a href={`/admin/users/${detail.user_id}`} target="_blank" rel="noopener noreferrer" style={{ fontSize: '12px', color: '#3b82f6', textDecoration: 'none', marginLeft: '6px' }}>[View User]</a></div>
                   <div>From: garry@garryslist.org</div>
                 </div>
-                {!isSent && (
-                  <button onClick={handleRegenerate} disabled={!!loadingAction} style={{ padding: '4px 10px', fontSize: '12px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: loadingAction ? 'default' : 'pointer', background: 'white', color: '#6b7280', opacity: loadingAction === 'regenerate' ? 0.6 : 1 }}>
+                {isActionable && (
+                  <button onClick={handleRegenerate} disabled={!isActionable || !!loadingAction} style={{ padding: '4px 10px', fontSize: '12px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: !isActionable || loadingAction ? 'default' : 'pointer', background: 'white', color: '#6b7280', opacity: loadingAction === 'regenerate' ? 0.6 : 1 }}>
                     {loadingAction === 'regenerate' ? 'Regenerating...' : '\u21BB Regenerate'}
                   </button>
                 )}
               </div>
+
+              {/* Generating indicator */}
+              {(detail.status === 'pending' || detail.status === 'generating') && !editBody && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '12px', marginBottom: '12px', background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '6px', fontSize: '13px', color: '#1d4ed8' }}>
+                  <span style={{ display: 'inline-block', width: '14px', height: '14px', border: '2px solid #93c5fd', borderTopColor: '#1d4ed8', borderRadius: '50%', animation: 'spin 0.8s linear infinite' }} />
+                  Generating email...
+                  <style>{`@keyframes spin { to { transform: rotate(360deg) } }`}</style>
+                </div>
+              )}
 
               {/* Subject */}
               <div style={{ marginBottom: '12px' }}>
@@ -913,32 +1003,6 @@ function DigestReviewer({
                 </div>
               )}
 
-              {/* Actions */}
-              <div style={{ display: 'flex', gap: '8px', marginBottom: '16px', flexWrap: 'wrap' }}>
-                <button onClick={handleSkip} disabled={!!loadingAction} style={{ padding: '6px 12px', fontSize: '13px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: loadingAction ? 'default' : 'pointer', background: 'white', opacity: loadingAction === 'skip' ? 0.6 : 1 }}>
-                  {loadingAction === 'skip' ? 'Skipping...' : '[x] Skip'}
-                </button>
-                <button onClick={handleApprove} disabled={!!loadingAction} style={{ padding: '6px 12px', fontSize: '13px', border: 'none', borderRadius: '4px', cursor: loadingAction ? 'default' : 'pointer', background: '#2563eb', color: 'white', opacity: loadingAction === 'approve' ? 0.6 : 1 }}>
-                  {loadingAction === 'approve' ? 'Approving...' : <>[a] Approve & Queue {'\u25B6'}</>}
-                </button>
-                <button onClick={handleSendSingle} disabled={isSent || !!loadingAction} style={{ padding: '6px 12px', fontSize: '13px', border: 'none', borderRadius: '4px', cursor: isSent || loadingAction ? 'default' : 'pointer', background: isSent ? '#9ca3af' : '#059669', color: 'white', opacity: loadingAction === 'send' ? 0.6 : 1 }}>
-                  {isSent ? 'Sent' : loadingAction === 'send' ? 'Sending...' : 'Approve & Send'}
-                </button>
-                <div style={{ flex: 1 }} />
-                <button
-                  onClick={handleSendQueued}
-                  disabled={approvedCount === 0 || loadingAction === 'sendQueued'}
-                  style={{
-                    padding: '6px 12px', fontSize: '13px', borderRadius: '4px', border: 'none',
-                    cursor: approvedCount > 0 && loadingAction !== 'sendQueued' ? 'pointer' : 'default',
-                    background: approvedCount > 0 ? '#059669' : '#d1d5db', color: 'white',
-                    opacity: loadingAction === 'sendQueued' ? 0.6 : 1,
-                  }}
-                >
-                  {loadingAction === 'sendQueued' ? 'Sending...' : `Send All Queued (${approvedCount})`}
-                </button>
-              </div>
-
               {/* Simulate Reply (dev-only, for sent/sending emails) */}
               {isSent && (
                 <div style={{ marginBottom: '16px', padding: '12px', background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: '6px' }}>
@@ -963,6 +1027,33 @@ function DigestReviewer({
                 </div>
               )}
             </div>
+
+            {/* Actions - pinned at bottom of center pane */}
+            <div style={{ display: 'flex', gap: '8px', padding: '8px 16px', flexWrap: 'wrap', flexShrink: 0, borderTop: '1px solid var(--fog-dark, #d1d5db)', background: '#fafafa' }}>
+              <button onClick={handleSkip} disabled={!isActionable || !!loadingAction} style={{ padding: '6px 12px', fontSize: '13px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: !isActionable || loadingAction ? 'default' : 'pointer', background: 'white', opacity: !isActionable || loadingAction === 'skip' ? 0.6 : 1 }}>
+                {loadingAction === 'skip' ? (currentStatus === 'skipped' ? 'Unskipping...' : 'Skipping...') : currentStatus === 'skipped' ? '[x] Unskip' : '[x] Skip'}
+              </button>
+              <button onClick={handleApprove} disabled={!isActionable || currentStatus === 'approved' || !!loadingAction} style={{ padding: '6px 12px', fontSize: '13px', border: 'none', borderRadius: '4px', cursor: !isActionable || currentStatus === 'approved' || loadingAction ? 'default' : 'pointer', background: isActionable && currentStatus !== 'approved' ? '#2563eb' : '#9ca3af', color: 'white', opacity: loadingAction === 'approve' ? 0.6 : 1 }}>
+                {loadingAction === 'approve' ? 'Approving...' : <>[a] Approve & Queue {'\u25B6'}</>}
+              </button>
+              <button onClick={handleSendSingle} disabled={!isActionable || currentStatus !== 'generated' || !!loadingAction} style={{ padding: '6px 12px', fontSize: '13px', border: 'none', borderRadius: '4px', cursor: !isActionable || currentStatus !== 'generated' || loadingAction ? 'default' : 'pointer', background: isActionable && currentStatus === 'generated' ? '#059669' : '#9ca3af', color: 'white', opacity: loadingAction === 'send' ? 0.6 : 1 }}>
+                {isSent ? 'Sent' : loadingAction === 'send' ? 'Sending...' : 'Approve & Send'}
+              </button>
+              <div style={{ flex: 1 }} />
+              <button
+                onClick={handleSendQueued}
+                disabled={approvedCount === 0 || loadingAction === 'sendQueued'}
+                style={{
+                  padding: '6px 12px', fontSize: '13px', borderRadius: '4px', border: 'none',
+                  cursor: approvedCount > 0 && loadingAction !== 'sendQueued' ? 'pointer' : 'default',
+                  background: approvedCount > 0 ? '#059669' : '#d1d5db', color: 'white',
+                  opacity: loadingAction === 'sendQueued' ? 0.6 : 1,
+                }}
+              >
+                {loadingAction === 'sendQueued' ? 'Sending...' : `Send All Queued (${approvedCount})`}
+              </button>
+            </div>
+            </>
           ) : (
             <div style={{ padding: '24px', color: '#9ca3af' }}>Select a user to review their email</div>
           )}
@@ -1002,7 +1093,7 @@ function DigestReviewer({
         alignItems: 'center',
         gap: '4px',
       }}>
-        {'j/k nav \u00B7 a approve \u00B7 x skip \u00B7 e edit \u00B7 r regen \u00B7 \u2318\u23CE approve from editor'}
+        {`j/k nav \u00B7 a approve \u00B7 x ${currentStatus === 'skipped' ? 'unskip' : 'skip'} \u00B7 e edit \u00B7 r regen \u00B7 \u2318\u23CE approve from editor`}
       </div>
     </div>
   );

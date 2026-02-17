@@ -86,6 +86,9 @@ function createFetchMock() {
     if (url.includes('/approve')) {
       return Promise.resolve({ ok: true, json: () => Promise.resolve({ id: 1, status: 'approved' }) });
     }
+    if (url.includes('/unskip')) {
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ id: 1, status: 'generated' }) });
+    }
     if (url.includes('/skip')) {
       return Promise.resolve({ ok: true, json: () => Promise.resolve({ id: 1, status: 'skipped' }) });
     }
@@ -477,6 +480,56 @@ describe('DigestReviewer', () => {
     expect(callsAfter).toBe(callsBefore);
   });
 
+  it('cmd+r does not trigger regenerate', async () => {
+    render(<DigestReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByText(/Approve & Queue/)).toBeInTheDocument();
+    });
+
+    // Cmd+R (browser refresh) should NOT trigger regenerate
+    const regenBefore = fetchMock.mock.calls.filter((c: string[]) => c[0]?.includes('/regenerate')).length;
+    fireEvent.keyDown(window, { key: 'r', metaKey: true });
+
+    await new Promise(r => setTimeout(r, 50));
+    const regenAfter = fetchMock.mock.calls.filter((c: string[]) => c[0]?.includes('/regenerate')).length;
+    expect(regenAfter).toBe(regenBefore);
+  });
+
+  it('ctrl+r does not trigger regenerate', async () => {
+    render(<DigestReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByText(/Approve & Queue/)).toBeInTheDocument();
+    });
+
+    // Ctrl+R (browser refresh on Windows/Linux) should NOT trigger regenerate
+    const regenBefore = fetchMock.mock.calls.filter((c: string[]) => c[0]?.includes('/regenerate')).length;
+    fireEvent.keyDown(window, { key: 'r', ctrlKey: true });
+
+    await new Promise(r => setTimeout(r, 50));
+    const regenAfter = fetchMock.mock.calls.filter((c: string[]) => c[0]?.includes('/regenerate')).length;
+    expect(regenAfter).toBe(regenBefore);
+  });
+
+  it('modifier keys do not trigger any shortcuts', async () => {
+    render(<DigestReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByText(/Approve & Queue/)).toBeInTheDocument();
+    });
+
+    const callsBefore = fetchMock.mock.calls.length;
+
+    // Cmd+A (select all), Cmd+X (cut) should pass through to browser
+    fireEvent.keyDown(window, { key: 'a', metaKey: true });
+    fireEvent.keyDown(window, { key: 'x', metaKey: true });
+
+    await new Promise(r => setTimeout(r, 50));
+    // No approve or skip calls should have been made
+    const approveCalls = fetchMock.mock.calls.filter((c: string[]) => c[0]?.includes('/approve')).length;
+    const skipCalls = fetchMock.mock.calls.filter((c: string[]) => c[0]?.includes('/skip')).length;
+    expect(approveCalls).toBe(0);
+    expect(skipCalls).toBe(0);
+  });
+
   it('Escape blurs focused input', async () => {
     render(<DigestReviewer {...defaultProps} />);
     await waitFor(() => {
@@ -489,5 +542,217 @@ describe('DigestReviewer', () => {
 
     fireEvent.keyDown(input, { key: 'Escape' });
     expect(document.activeElement).not.toBe(input);
+  });
+
+  // ─── Button state machine tests ──────────────────────────────
+
+  it('buttons disabled when email is pending', async () => {
+    const pendingEmails: EmailSummary[] = [
+      { id: 1, user_id: 10, user_name: 'Jane Smith', user_email: 'jane@example.com', status: 'pending', subject: null },
+    ];
+    const pendingDetail = { ...mockDetail, status: 'pending' };
+    const pendingFetch = vi.fn((url: string) => {
+      if (url.includes('/emails.json') && !url.match(/\/\d+\.json/)) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(pendingEmails) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve(pendingDetail) });
+    });
+    vi.stubGlobal('fetch', pendingFetch);
+
+    render(<DigestReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByText('Jane Smith')).toBeInTheDocument();
+    });
+
+    // Action buttons should not be rendered for non-actionable states
+    await waitFor(() => {
+      const approveBtn = screen.queryByText(/Approve & Queue/);
+      if (approveBtn) expect(approveBtn).toBeDisabled();
+      const skipBtn = screen.getAllByRole('button').find(b => b.textContent?.includes('Skip'));
+      if (skipBtn) expect(skipBtn).toBeDisabled();
+    });
+  });
+
+  it('skip button shows Unskip when email is skipped', async () => {
+    const skippedEmails: EmailSummary[] = [
+      { id: 1, user_id: 10, user_name: 'Jane Smith', user_email: 'jane@example.com', status: 'skipped', subject: 'Housing update' },
+    ];
+    const skippedDetail = { ...mockDetail, status: 'skipped' };
+    const skippedFetch = vi.fn((url: string) => {
+      if (url.includes('/emails.json') && !url.match(/\/\d+\.json/)) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(skippedEmails) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve(skippedDetail) });
+    });
+    vi.stubGlobal('fetch', skippedFetch);
+
+    render(<DigestReviewer {...defaultProps} />);
+    await waitFor(() => {
+      const buttons = screen.getAllByRole('button');
+      const unskipBtn = buttons.find(b => b.textContent?.includes('Unskip'));
+      expect(unskipBtn).toBeTruthy();
+    });
+  });
+
+  it('x key on skipped email calls unskip not skip', async () => {
+    const skippedEmails: EmailSummary[] = [
+      { id: 1, user_id: 10, user_name: 'Jane Smith', user_email: 'jane@example.com', status: 'skipped', subject: 'Housing update' },
+    ];
+    const skippedDetail = { ...mockDetail, status: 'skipped' };
+    const skippedFetch = vi.fn((url: string) => {
+      if (url.includes('/emails.json') && !url.match(/\/\d+\.json/)) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(skippedEmails) });
+      }
+      if (url.includes('/unskip')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ id: 1, status: 'generated' }) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve(skippedDetail) });
+    });
+    vi.stubGlobal('fetch', skippedFetch);
+
+    render(<DigestReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByText('Jane Smith')).toBeInTheDocument();
+    });
+
+    fireEvent.keyDown(window, { key: 'x' });
+
+    await waitFor(() => {
+      const unskipCalls = skippedFetch.mock.calls.filter((c: string[]) => c[0]?.includes('/unskip'));
+      expect(unskipCalls.length).toBe(1);
+      const skipCalls = skippedFetch.mock.calls.filter((c: string[]) => c[0]?.includes('/skip') && !c[0]?.includes('/unskip'));
+      expect(skipCalls.length).toBe(0);
+    });
+  });
+
+  it('send all queued calls API and shows toast', async () => {
+    const approvedEmails: EmailSummary[] = [
+      { id: 1, user_id: 10, user_name: 'Jane Smith', user_email: 'jane@example.com', status: 'approved', subject: 'Housing update' },
+      { id: 2, user_id: 20, user_name: 'Mike Chen', user_email: 'mike@example.com', status: 'approved', subject: 'Safety news' },
+    ];
+    const approvedRun = { ...mockRun, approved_count: 2 };
+    const approvedFetch = createFetchMock();
+    // Override emails list to return approved emails
+    approvedFetch.mockImplementation((url: string) => {
+      if (url.includes('/emails.json') && !url.match(/\/\d+\.json/)) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(approvedEmails) });
+      }
+      if (url.includes('/send_queued')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'sending' }) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ ...mockDetail, status: 'approved' }) });
+    });
+    vi.stubGlobal('fetch', approvedFetch);
+    vi.stubGlobal('confirm', vi.fn(() => true));
+
+    render(<DigestReviewer {...defaultProps} digestRun={approvedRun} />);
+    await waitFor(() => {
+      expect(screen.getByText('Jane Smith')).toBeInTheDocument();
+    });
+
+    const sendBtns = screen.getAllByText(/Send All Queued/);
+    fireEvent.click(sendBtns[0]);
+
+    await waitFor(() => {
+      const sendCalls = approvedFetch.mock.calls.filter((c: string[]) => c[0]?.includes('/send_queued'));
+      expect(sendCalls.length).toBe(1);
+    });
+
+    // Toast should appear
+    await waitFor(() => {
+      expect(screen.getByText(/Sending 2 emails/)).toBeInTheDocument();
+    });
+
+    // Count should drop to 0 immediately (optimistic update)
+    await waitFor(() => {
+      const sendBtnsAfter = screen.getAllByText(/Send All Queued/);
+      expect(sendBtnsAfter[0].textContent).toContain('(0)');
+    });
+  });
+
+  it('send all queued count drops to 0 immediately', async () => {
+    const approvedEmails: EmailSummary[] = [
+      { id: 1, user_id: 10, user_name: 'Jane Smith', user_email: 'jane@example.com', status: 'approved', subject: 'Housing update' },
+      { id: 2, user_id: 20, user_name: 'Mike Chen', user_email: 'mike@example.com', status: 'approved', subject: 'Safety news' },
+      { id: 3, user_id: 30, user_name: 'Gian Vote', user_email: 'gian@example.com', status: 'approved', subject: 'Union bill' },
+    ];
+    const approvedRun = { ...mockRun, approved_count: 3 };
+    // Detail fetch returns 'approved' (simulates stale backend response)
+    const staleFetch = vi.fn((url: string) => {
+      if (url.includes('/emails.json') && !url.match(/\/\d+\.json/)) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(approvedEmails) });
+      }
+      if (url.includes('/send_queued')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'sending' }) });
+      }
+      // Detail always returns 'approved' — simulates the race condition
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ ...mockDetail, status: 'approved' }) });
+    });
+    vi.stubGlobal('fetch', staleFetch);
+    vi.stubGlobal('confirm', vi.fn(() => true));
+
+    render(<DigestReviewer {...defaultProps} digestRun={approvedRun} />);
+    await waitFor(() => {
+      expect(screen.getByText('Jane Smith')).toBeInTheDocument();
+    });
+
+    const sendBtns = screen.getAllByText(/Send All Queued/);
+    // Verify it shows (3) before
+    expect(sendBtns[0].textContent).toContain('(3)');
+
+    fireEvent.click(sendBtns[0]);
+
+    // After clicking, count must be 0 even though detail fetch returns 'approved'.
+    // Wait for loadingAction to clear so button shows count instead of "Sending..."
+    await waitFor(() => {
+      const btnsAfter = screen.getAllByText(/Send All Queued/);
+      expect(btnsAfter[0].textContent).toContain('(0)');
+    });
+  });
+
+  it('e key does not focus editor when email is pending', async () => {
+    const pendingEmails: EmailSummary[] = [
+      { id: 1, user_id: 10, user_name: 'Jane Smith', user_email: 'jane@example.com', status: 'pending', subject: null },
+    ];
+    const pendingDetail = { ...mockDetail, status: 'pending' };
+    const pendingFetch = vi.fn((url: string) => {
+      if (url.includes('/emails.json') && !url.match(/\/\d+\.json/)) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(pendingEmails) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve(pendingDetail) });
+    });
+    vi.stubGlobal('fetch', pendingFetch);
+
+    render(<DigestReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByText('Jane Smith')).toBeInTheDocument();
+    });
+
+    fireEvent.keyDown(window, { key: 'e' });
+
+    await new Promise(r => setTimeout(r, 50));
+    // Editor textarea should NOT be focused for pending emails
+    const textareas = document.querySelectorAll('textarea');
+    textareas.forEach(ta => {
+      expect(document.activeElement).not.toBe(ta);
+    });
+  });
+
+  it('e key focuses editor when email is generated', async () => {
+    render(<DigestReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByText('Jane Smith')).toBeInTheDocument();
+    });
+
+    // Wait for detail to load (generated status by default)
+    await waitFor(() => {
+      expect(screen.getByDisplayValue('Housing update')).toBeInTheDocument();
+    });
+
+    fireEvent.keyDown(window, { key: 'e' });
+
+    await new Promise(r => setTimeout(r, 50));
+    // The body textarea should be focused
+    expect(document.activeElement?.tagName).toBe('TEXTAREA');
   });
 });
