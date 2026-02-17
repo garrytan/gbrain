@@ -12,6 +12,7 @@
 production:
   clear_solid_queue_finished_jobs:
     command: "SolidQueue::Job.clear_finished_in_batches(sleep_between_batches: 0.3); CronLog.where('created_at < ?', 30.days.ago).delete_all"
+    queue: default
     schedule: every hour at minute 12
 
   # X account sync - sync all tracked X accounts every hour
@@ -53,6 +54,7 @@ production:
   # Reading behavior → channel preferences sync - daily at 2am
   reading_channel_sync:
     command: "ReadingChannelSyncService.new.sync_all; ReadingChannelSyncService.new.sync_digest_clicks"
+    queue: default
     schedule: at 2am every day
 
   # Weekly digest generation - Sunday midnight PT (Garry reviews Monday, sends Tuesday)
