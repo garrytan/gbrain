@@ -4,6 +4,28 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.24.0.0] - 2026-02-17
+
+### Added
+- **Section image generation** — select text in body textarea to generate section-specific images via flyout (desktop speech bubble) or floating bar (mobile)
+- **Multi-select concept generation** — select multiple concept cards + custom prompt, generate images in parallel with per-concept progress tracking
+- **Image caption service** — Claude Sonnet generates contextual captions connecting images to article content
+- **Auto-caption on featured star** — starring a featured image triggers caption generation with polling and confirmation banner
+- **Section image embed insertion** — generated images insert `{{media:ID|caption}}` at cursor position with clean `\n\n` spacing
+- **Image concept eval suite** — LLM judge evaluates visceral specificity, emotional punch, article relevance, renderability, and concept diversity (4 YAML test cases)
+- **Shared JS utilities** — `textarea_insert.js` and `parallel_generation.js` with full Vitest test coverage
+- **Importmap integrity test** — validates all pinned JS modules resolve correctly
+
+### Changed
+- **Image concept prompts** — rewritten for concrete, physical, tangible details over abstract metaphors; includes 5 example prompts
+- **Concept validation** — filters out meta-commentary and garbage from thinking models (min length, blocklist patterns)
+
+### Fixed
+- **Heading line-height** — h2 (1.2) and h3 (1.25) tightened for multi-line post headings
+- **GUID source attribution** — inline media renderer no longer shows `upload://UUID` as source text
+- **Body textarea autoresize** — defers initial sizing with setTimeout+RAF for layout settling
+- **Form submit button removed** — redundant "Update Post" button removed since editor toolbar handles save
+
 ## [0.23.10.0] - 2026-02-17
 
 ### Fixed
