@@ -3,60 +3,107 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 
 import { InboxQueue } from '../InboxQueue';
-import type { InboxQueueProps } from '../InboxQueue';
+import type { InboxQueueProps, Conversation } from '../InboxQueue';
 
 // ─── Mock Data ──────────────────────────────────────────────────
 
-const mockReplies = [
+const mockConversations: Conversation[] = [
   {
-    id: 1,
-    user_id: 10,
-    user_name: 'Sarah Martinez',
-    user_email: 'sarah@example.com',
-    subject: 'Re: Welcome!',
-    body: 'Thanks Garry! Really excited to be part of this community.',
-    received_at: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(), // 2h ago
-    inbox_status: 'needs_review',
-    affinity_score: 62,
-    admin_summary: 'YIMBY founder, pro-housing, admires Wiener. Oakland parent.',
-    social_connections: [
-      { provider: 'x', username: 'sarahm_sf', profile_url: 'https://x.com/sarahm_sf' },
-      { provider: 'linkedin', username: 'sarahm', profile_url: 'https://linkedin.com/in/sarahm' },
-    ],
-    memories: [
-      { category: 'personal', content: 'Works as an architect in SF' },
-      { category: 'issue', content: 'ADU project ongoing in the Mission' },
-    ],
-    membership_status: 'active',
-    response: {
-      id: 200,
-      body: 'Great to have you, Sarah. Your essay about ADU nightmares really resonated.',
-      generated_body: 'Great to have you, Sarah. Your essay about ADU nightmares really resonated.',
-      final_body: null,
-      status: 'generated',
+    conversation_id: 100,
+    user: {
+      id: 10,
+      name: 'Sarah Martinez',
+      email: 'sarah@example.com',
+      affinity_score: 62,
+      admin_summary: 'YIMBY founder, pro-housing, admires Wiener. Oakland parent.',
+      membership_status: 'active',
+      social_connections: [
+        { provider: 'x', username: 'sarahm_sf', profile_url: 'https://x.com/sarahm_sf' },
+        { provider: 'linkedin', username: 'sarahm', profile_url: 'https://linkedin.com/in/sarahm' },
+      ],
+      memories: [
+        { category: 'personal', content: 'Works as an architect in SF' },
+        { category: 'issue', content: 'ADU project ongoing in the Mission' },
+      ],
     },
+    latest_at: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
+    subject: 'Re: Welcome!',
+    has_needs_review: true,
+    messages: [
+      {
+        direction: 'outbound',
+        from: 'garry@garryslist.org',
+        to: ['sarah@example.com'],
+        subject: 'Welcome to Garry\'s List, Sarah',
+        body: 'Hi Sarah, welcome aboard!',
+        timestamp: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),
+        email_type: 'welcome',
+      },
+      {
+        direction: 'inbound',
+        from: 'sarah@example.com',
+        to: ['email-100@reply.garryslist.org'],
+        cc: ['friend@example.com'],
+        subject: 'Re: Welcome!',
+        body: 'Thanks Garry! Really excited to be part of this community.',
+        html_body: '<p>Thanks Garry! Really excited to be part of this community.</p>',
+        timestamp: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
+        inbox_status: 'needs_review',
+        reply_id: 1,
+      },
+      {
+        direction: 'draft',
+        body: 'Great to have you, Sarah. Your essay about ADU nightmares really resonated.',
+        generated_body: 'Great to have you, Sarah. Your essay about ADU nightmares really resonated.',
+        final_body: null,
+        status: 'generated',
+        response_id: 200,
+      },
+    ],
   },
   {
-    id: 2,
-    user_id: 11,
-    user_name: 'Mike Torres',
-    user_email: 'mike@example.com',
+    conversation_id: 101,
+    user: {
+      id: 11,
+      name: 'Mike Torres',
+      email: 'mike@example.com',
+      affinity_score: null,
+      admin_summary: null,
+      membership_status: 'active',
+      social_connections: [],
+      memories: [],
+    },
+    latest_at: new Date(Date.now() - 4 * 60 * 60 * 1000).toISOString(),
     subject: 'Re: Weekly digest',
-    body: 'Do you think the housing bill will actually pass this time?',
-    received_at: new Date(Date.now() - 4 * 60 * 60 * 1000).toISOString(), // 4h ago
-    inbox_status: 'needs_review',
-    affinity_score: null,
-    admin_summary: null,
-    social_connections: [],
-    memories: [],
-    membership_status: 'active',
-    response: null,
+    has_needs_review: true,
+    messages: [
+      {
+        direction: 'outbound',
+        from: 'garry@garryslist.org',
+        to: ['mike@example.com'],
+        subject: 'Weekly digest',
+        body: 'Hi Mike, here is your weekly digest.',
+        timestamp: new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString(),
+        email_type: 'digest',
+      },
+      {
+        direction: 'inbound',
+        from: 'mike@example.com',
+        to: ['email-101@reply.garryslist.org'],
+        subject: 'Re: Weekly digest',
+        body: 'Do you think the housing bill will actually pass this time?',
+        timestamp: new Date(Date.now() - 4 * 60 * 60 * 1000).toISOString(),
+        inbox_status: 'needs_review',
+        reply_id: 2,
+      },
+    ],
   },
 ];
 
 const defaultProps: InboxQueueProps = {
   inboxUrl: '/admin/inbox.json',
   csrfToken: 'test-csrf-token',
+  filter: 'needs_review',
 };
 
 // ─── Fetch Mock ──────────────────────────────────────────────────
@@ -64,7 +111,7 @@ const defaultProps: InboxQueueProps = {
 function createFetchMock() {
   return vi.fn().mockImplementation((url: string) => {
     if (url.includes('/inbox.json') || url.includes('/inbox/index.json')) {
-      return Promise.resolve({ ok: true, json: () => Promise.resolve(mockReplies) });
+      return Promise.resolve({ ok: true, json: () => Promise.resolve(mockConversations) });
     }
     if (url.includes('/approve')) {
       return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'approved' }) });
@@ -98,19 +145,37 @@ describe('InboxQueue', () => {
     expect(screen.getByText('Loading inbox...')).toBeInTheDocument();
   });
 
-  it('renders reply queue after loading', async () => {
+  it('renders conversation list after loading', async () => {
     render(<InboxQueue {...defaultProps} />);
     await waitFor(() => {
-      // Names may appear in sidebar list + main content area
-      expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
-      expect(screen.getAllByText('Mike Torres').length).toBeGreaterThanOrEqual(1);
+      // Sender emails appear in conversation list
+      expect(screen.getAllByText('sarah@example.com').length).toBeGreaterThanOrEqual(1);
+      expect(screen.getAllByText('mike@example.com').length).toBeGreaterThanOrEqual(1);
     });
   });
 
-  it('renders selected reply body', async () => {
+  it('renders email headers with From/To/Subject/Date', async () => {
     render(<InboxQueue {...defaultProps} />);
     await waitFor(() => {
-      // First reply is auto-selected; body text may appear in multiple panels
+      // From header for outbound email
+      expect(screen.getAllByText('garry@garryslist.org').length).toBeGreaterThanOrEqual(1);
+      // From header for inbound reply
+      expect(screen.getAllByText('sarah@example.com').length).toBeGreaterThanOrEqual(1);
+      // Subject
+      expect(screen.getAllByText(/Welcome to Garry's List, Sarah/).length).toBeGreaterThanOrEqual(1);
+    });
+  });
+
+  it('renders CC addresses when present', async () => {
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByText('friend@example.com')).toBeInTheDocument();
+    });
+  });
+
+  it('renders reply body in thread view', async () => {
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
       const bodyElements = screen.getAllByText(/Thanks Garry! Really excited/);
       expect(bodyElements.length).toBeGreaterThanOrEqual(1);
     });
@@ -139,20 +204,33 @@ describe('InboxQueue', () => {
       expect(screen.getByText('Works as an architect in SF')).toBeInTheDocument();
       expect(screen.getByText('issue:')).toBeInTheDocument();
       expect(screen.getByText('ADU project ongoing in the Mission')).toBeInTheDocument();
-      // Must NOT render [object Object]
       const container = document.body;
       expect(container.textContent).not.toContain('[object Object]');
     });
   });
 
-  it('renders AI draft response in center panel', async () => {
+  it('renders AI draft response in thread', async () => {
     render(<InboxQueue {...defaultProps} />);
     await waitFor(() => {
       expect(screen.getByText(/ADU nightmares really resonated/)).toBeInTheDocument();
+      expect(screen.getByText('AI Draft')).toBeInTheDocument();
     });
   });
 
-  it('approve calls API', async () => {
+  it('shows "No AI draft" for conversations without draft', async () => {
+    // Mike's conversation has no draft
+    const singleConv = vi.fn().mockImplementation(() =>
+      Promise.resolve({ ok: true, json: () => Promise.resolve([mockConversations[1]]) })
+    );
+    vi.stubGlobal('fetch', singleConv);
+
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByText('No AI draft generated yet')).toBeInTheDocument();
+    });
+  });
+
+  it('approve calls API with response_id', async () => {
     render(<InboxQueue {...defaultProps} />);
     await waitFor(() => {
       expect(screen.getByText(/Approve/)).toBeInTheDocument();
@@ -166,13 +244,14 @@ describe('InboxQueue', () => {
         c[0]?.includes('/approve')
       );
       expect(approveCalls.length).toBe(1);
+      expect(approveCalls[0][0]).toContain('/inbox_responses/200/approve');
     });
   });
 
   it('skip calls API', async () => {
     render(<InboxQueue {...defaultProps} />);
     await waitFor(() => {
-      expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
+      expect(screen.getAllByText('sarah@example.com').length).toBeGreaterThanOrEqual(1);
     });
 
     const skipBtn = screen.getAllByRole('button').find(b => b.textContent?.includes('[x]'));
@@ -186,7 +265,7 @@ describe('InboxQueue', () => {
     });
   });
 
-  it('empty state when no replies', async () => {
+  it('empty state when no conversations', async () => {
     const emptyMock = vi.fn().mockImplementation(() =>
       Promise.resolve({ ok: true, json: () => Promise.resolve([]) })
     );
@@ -195,37 +274,77 @@ describe('InboxQueue', () => {
     render(<InboxQueue {...defaultProps} />);
     await waitFor(() => {
       expect(screen.getByText('Inbox zero!')).toBeInTheDocument();
+      expect(screen.getByText('No replies need review.')).toBeInTheDocument();
+    });
+  });
+
+  it('empty state shows different text for filter=all', async () => {
+    const emptyMock = vi.fn().mockImplementation(() =>
+      Promise.resolve({ ok: true, json: () => Promise.resolve([]) })
+    );
+    vi.stubGlobal('fetch', emptyMock);
+
+    render(<InboxQueue {...defaultProps} filter="all" />);
+    await waitFor(() => {
+      expect(screen.getByText('Inbox zero!')).toBeInTheDocument();
+      expect(screen.getByText('No conversations yet.')).toBeInTheDocument();
     });
   });
 
   it('handles nil screening gracefully', async () => {
     const noScreeningMock = vi.fn().mockImplementation(() =>
-      Promise.resolve({ ok: true, json: () => Promise.resolve([mockReplies[1]]) })
+      Promise.resolve({ ok: true, json: () => Promise.resolve([mockConversations[1]]) })
     );
     vi.stubGlobal('fetch', noScreeningMock);
 
     render(<InboxQueue {...defaultProps} />);
     await waitFor(() => {
       expect(screen.getAllByText('Mike Torres').length).toBeGreaterThanOrEqual(1);
-      // No score badge, no admin summary, no memories — should not crash
       const container = document.body;
       expect(container.textContent).not.toContain('undefined');
       expect(container.textContent).not.toContain('[object Object]');
     });
   });
 
-  it('selects different reply when clicking in queue', async () => {
+  it('selects different conversation when clicking in list', async () => {
     render(<InboxQueue {...defaultProps} />);
     await waitFor(() => {
-      expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
+      expect(screen.getAllByText('sarah@example.com').length).toBeGreaterThanOrEqual(1);
     });
 
-    // Click the name in the sidebar list (first occurrence)
-    fireEvent.click(screen.getAllByText('Mike Torres')[0]);
+    // Click Mike's conversation in the sidebar
+    fireEvent.click(screen.getAllByText('mike@example.com')[0]);
     await waitFor(() => {
-      // Body text appears in sidebar preview + main content area
       const bodyElements = screen.getAllByText(/housing bill will actually pass/);
       expect(bodyElements.length).toBeGreaterThanOrEqual(1);
+    });
+  });
+
+  it('shows action buttons only for needs_review conversations', async () => {
+    // Create a conversation without needs_review
+    const noReviewConv: Conversation[] = [{
+      ...mockConversations[0],
+      has_needs_review: false,
+    }];
+    const mock = vi.fn().mockImplementation(() =>
+      Promise.resolve({ ok: true, json: () => Promise.resolve(noReviewConv) })
+    );
+    vi.stubGlobal('fetch', mock);
+
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getAllByText('sarah@example.com').length).toBeGreaterThanOrEqual(1);
+    });
+
+    // No action buttons should be present
+    const approveBtn = screen.queryByText(/\[a\] Approve/);
+    expect(approveBtn).toBeNull();
+  });
+
+  it('shows conversation count in sidebar header', async () => {
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByText('2 conversations')).toBeInTheDocument();
     });
   });
 });

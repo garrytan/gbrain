@@ -6,17 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [0.23.11.0] - 2026-02-17
 
-### Fixed
-- **Send All Queued race condition** — optimistic update now fires before API call, preventing stale detail sync from overwriting `sending` back to `approved`. Detail sync guard never overwrites `sending`/`sent` states
-- **Keyboard shortcut Cmd+R/Ctrl+R** — modifier keys now pass through to browser instead of triggering regenerate
-- **Digest page layout** — full viewport height instead of content-dependent truncation
-
 ### Added
 - **Skip/Unskip toggle** — `x` key toggles between skip and unskip; unskip preserves generated content
 - **Button state machine** — all action buttons disabled for non-actionable states (pending/generating/sending/sent)
 - **Counter cache fixes** — `approved_count` decrements on skip-from-approved and regenerate-from-approved
 - **Sending poll** — email list polls during send flow, updating `sending → sent` status in real time
 - **No-membership user test coverage** — digest generation tests for users without memberships
+- **Inbox threaded conversations** — Inbox now groups emails and replies by conversation_id, showing full email thread context (outbound welcome/digest, inbound reply, AI draft) instead of isolated replies
+- **Email headers in inbox** — Each message shows From, To, CC, Subject, and Date headers so admins can see who actually sent a reply
+- **"All" inbox tab** — New filter tab shows all conversations with replies, not just those needing review
+- **Email metadata storage** — Inbound emails now store `to_addresses`, `cc_addresses`, and `html_body` from the Resend API for full header fidelity
+
+### Fixed
+- **Send All Queued race condition** — optimistic update now fires before API call, preventing stale detail sync from overwriting `sending` back to `approved`. Detail sync guard never overwrites `sending`/`sent` states
+- **Keyboard shortcut Cmd+R/Ctrl+R** — modifier keys now pass through to browser instead of triggering regenerate
+- **Digest page layout** — full viewport height instead of content-dependent truncation
+- **Inbox sender display** — Shows the actual sender (e.g., garry@ycombinator.com) instead of the recipient's name
+- **Double "Inbox zero" bug** — Removed ERB empty state that duplicated React's empty state
 
 ## [0.23.10.0] - 2026-02-17
 

@@ -519,6 +519,71 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
     assert_response :ok
   end
 
+  test "inbound email stores to_addresses, cc_addresses, and html_body" do
+    sent_email = user_emails(:sent_email)
+    resend_email_id = "metadata-test-123"
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: "garry@ycombinator.com",
+        to: ["email-#{sent_email.id}@reply.garryslist.org"],
+        cc: ["cc-person@example.com"],
+        subject: "Re: Welcome to Garry's List",
+        email_id: resend_email_id,
+        message_id: "<inbound-metadata-test@mail.gmail.com>"
+      }
+    }
+
+    Resend::Emails::Receiving.stubs(:get).with(resend_email_id).returns({
+      "text" => "test reply for kevin",
+      "html" => "<p>test reply for <b>kevin</b></p>",
+      "from" => "garry@ycombinator.com",
+      "subject" => "Re: Welcome to Garry's List"
+    })
+
+    assert_difference "UserReply.count", 1 do
+      post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    end
+
+    assert_response :ok
+    reply = UserReply.last
+
+    assert_equal ["email-#{sent_email.id}@reply.garryslist.org"], reply.to_addresses
+    assert_equal ["cc-person@example.com"], reply.cc_addresses
+    assert_equal "<p>test reply for <b>kevin</b></p>", reply.html_body
+    assert_equal "garry@ycombinator.com", reply.from_email
+  end
+
+  test "inbound email stores cc from API response when not in webhook data" do
+    sent_email = user_emails(:sent_email)
+    resend_email_id = "cc-api-test"
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: sent_email.user.email_address,
+        to: ["email-#{sent_email.id}@reply.garryslist.org"],
+        subject: "Re: Newsletter",
+        email_id: resend_email_id,
+        message_id: "<inbound-cc-api@mail.gmail.com>"
+      }
+    }
+
+    Resend::Emails::Receiving.stubs(:get).with(resend_email_id).returns({
+      text: "Reply with CC",
+      html: "<p>Reply with CC</p>",
+      cc: ["cc-from-api@example.com"]
+    })
+
+    assert_difference "UserReply.count", 1 do
+      post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    end
+
+    reply = UserReply.last
+    assert_equal ["cc-from-api@example.com"], reply.cc_addresses
+  end
+
   test "infrastructure errors are reported to Sentry but return ok" do
     payload = {
       type: "email.sent",

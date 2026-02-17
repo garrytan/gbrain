@@ -1,13 +1,17 @@
 class Admin::InboxController < Admin::BaseController
   def index
-    @replies = UserReply.where(inbox_status: "needs_review")
-      .includes(user_email: :user, user: [:applicant_screening, :social_connections, :memories])
-      .order(created_at: :desc)
-      .limit(50)
+    @filter = params[:filter] || "needs_review"
+
+    conv_ids = case @filter
+    when "all"
+      UserReply.distinct.pluck(:conversation_id).compact
+    else
+      UserReply.where(inbox_status: "needs_review").distinct.pluck(:conversation_id).compact
+    end
 
     respond_to do |format|
       format.html
-      format.json { render json: serialize_replies(@replies) }
+      format.json { render json: build_conversations(conv_ids) }
     end
   end
 
@@ -28,38 +32,122 @@ class Admin::InboxController < Admin::BaseController
 
   private
 
-  def serialize_replies(replies)
-    replies.map do |reply|
-      user = reply.user
+  def build_conversations(conv_ids)
+    return [] if conv_ids.empty?
+
+    # 2 queries, no N+1
+    emails = UserEmail.where(conversation_id: conv_ids)
+      .includes(:user)
+      .order(:created_at)
+    replies = UserReply.where(conversation_id: conv_ids)
+      .includes(:response_email)
+      .order(:created_at)
+
+    # Load user context for all users involved
+    user_ids = (emails.map(&:user_id) + replies.map(&:user_id)).uniq
+    users_by_id = User.where(id: user_ids)
+      .includes(:applicant_screening, :social_connections, :memories, :membership)
+      .index_by(&:id)
+
+    # Group by conversation
+    emails_by_conv = emails.group_by(&:conversation_id)
+    replies_by_conv = replies.group_by(&:conversation_id)
+
+    conversations = conv_ids.map do |conv_id|
+      conv_emails = emails_by_conv[conv_id] || []
+      conv_replies = replies_by_conv[conv_id] || []
+
+      # Find the primary user (from the first outbound email)
+      first_email = conv_emails.first
+      user = first_email ? users_by_id[first_email.user_id] : users_by_id[conv_replies.first&.user_id]
+      next unless user
+
       screening = user.applicant_screening
-      response = reply.response_email
+      has_needs_review = conv_replies.any? { |r| r.inbox_status == "needs_review" }
+
+      # Build chronological message list
+      messages = []
+
+      conv_emails.each do |email|
+        next if email.email_type == "response" # responses shown as drafts
+
+        messages << {
+          direction: "outbound",
+          from: "garry@garryslist.org",
+          to: [user.email_address],
+          subject: email.subject,
+          body: email.body,
+          timestamp: email.created_at.iso8601,
+          email_type: email.email_type
+        }
+      end
+
+      conv_replies.each do |reply|
+        messages << {
+          direction: "inbound",
+          from: reply.from_email,
+          to: reply.to_addresses.presence || [],
+          cc: reply.cc_addresses.presence || [],
+          subject: reply.subject,
+          body: reply.extracted_body || reply.raw_body,
+          html_body: reply.html_body.present? ? sanitize_html(reply.html_body) : nil,
+          timestamp: reply.received_at&.iso8601 || reply.created_at.iso8601,
+          inbox_status: reply.inbox_status,
+          reply_id: reply.id
+        }
+
+        # Attach response draft if exists
+        if reply.response_email
+          resp = reply.response_email
+          messages << {
+            direction: "draft",
+            body: resp.body,
+            generated_body: resp.generated_body,
+            final_body: resp.final_body,
+            status: resp.status,
+            response_id: resp.id
+          }
+        end
+      end
+
+      messages.sort_by! { |m| m[:timestamp] || "" }
+
+      latest_at = (conv_replies.map { |r| r.received_at || r.created_at } +
+                   conv_emails.map(&:created_at)).compact.max
+
+      # Determine subject from latest reply or first email
+      conv_subject = conv_replies.last&.subject || conv_emails.first&.subject
 
       {
-        id: reply.id,
-        user_id: user.id,
-        user_name: user.name || user.email_address,
-        user_email: user.email_address,
-        subject: reply.subject,
-        body: reply.extracted_body || reply.raw_body,
-        received_at: reply.received_at&.iso8601,
-        inbox_status: reply.inbox_status,
-        affinity_score: screening&.affinity_score,
-        admin_summary: screening&.admin_summary,
-        social_connections: user.social_connections.map { |sc|
-          { provider: sc.provider, username: sc.username, profile_url: sc.profile_url }
+        conversation_id: conv_id,
+        user: {
+          id: user.id,
+          name: user.name || user.email_address,
+          email: user.email_address,
+          affinity_score: screening&.affinity_score,
+          admin_summary: screening&.admin_summary,
+          membership_status: user.membership&.status,
+          social_connections: user.social_connections.map { |sc|
+            { provider: sc.provider, username: sc.username, profile_url: sc.profile_url }
+          },
+          memories: user.memories.active.high_confidence.order(created_at: :desc).limit(5).map { |m|
+            { category: m.category, content: m.content }
+          }
         },
-        memories: user.memories.active.high_confidence.order(created_at: :desc).limit(5).map { |m|
-          { category: m.category, content: m.content }
-        },
-        membership_status: user.membership&.status,
-        response: response ? {
-          id: response.id,
-          body: response.body,
-          generated_body: response.generated_body,
-          final_body: response.final_body,
-          status: response.status
-        } : nil
+        latest_at: latest_at&.iso8601,
+        subject: conv_subject,
+        has_needs_review: has_needs_review,
+        messages: messages
       }
-    end
+    end.compact
+
+    # Sort by latest_at desc
+    conversations.sort_by { |c| c[:latest_at] || "" }.reverse
+  end
+
+  def sanitize_html(html)
+    ActionController::Base.helpers.sanitize(html,
+      tags: %w[p br div span a b i em strong ul ol li blockquote pre code h1 h2 h3 h4 h5 h6 img hr table tr td th thead tbody],
+      attributes: %w[href src alt class style target rel])
   end
 end

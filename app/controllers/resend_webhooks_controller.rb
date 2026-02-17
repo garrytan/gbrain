@@ -163,6 +163,9 @@ class ResendWebhooksController < ApplicationController
       subject: subject,
       message_id: message_id,
       in_reply_to: in_reply_to,
+      to_addresses: to_addresses,
+      cc_addresses: Array(data[:cc]).presence || Array(full_email&.dig(:cc)),
+      html_body: full_email&.dig(:html),
       processing_status: "pending",
       received_at: Time.current
     )
