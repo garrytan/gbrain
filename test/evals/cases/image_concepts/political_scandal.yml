@@ -1,0 +1,52 @@
+name: political_scandal
+
+description: |
+  Tests concept generation for a political corruption article about a city
+  official steering contracts. Should produce concepts with visual tension
+  between public service and private enrichment.
+
+title: "The $40 Million Handshake"
+
+article_text: |
+  Former San Francisco Public Works Director Mohammed Nuru didn't just take
+  bribes. He built a corruption machine that operated in plain sight for
+  over a decade.
+
+  The FBI's investigation revealed a web of no-bid contracts, luxury trips,
+  and cash payments that would make a mob boss blush. Nuru accepted a
+  $2,070 Rolex from a contractor, took trips to China paid for by a
+  developer seeking city permits, and steered over $40 million in city
+  contracts to companies that kept him comfortable.
+
+  But the real scandal isn't Nuru — it's the system that let him do it.
+  San Francisco's Department of Public Works operates with minimal oversight.
+  The Board of Supervisors rubber-stamped his budgets. The Controller's
+  office didn't flag the pattern of sole-source contracts. And the city's
+  ethics commission had a backlog of complaints stretching back years.
+
+  The fallout is still being felt. Recology, the city's sole garbage
+  collection company, paid a $100 million settlement. Streets remain
+  potholed. Homeless encampments persist on the same blocks where millions
+  were supposedly spent on cleaning.
+
+  Meanwhile, Nuru is serving 7 years in federal prison. But no one has
+  answered the fundamental question: how did one man steal from a city
+  of 850,000 for a decade without anyone noticing? Or did they notice
+  and just not care?
+
+expectations:
+  - type: min_concepts
+    count: 2
+
+  - type: quality_check
+    criteria:
+      visceral_specificity: 0.7
+      emotional_punch: 0.6
+      article_relevance: 0.7
+      renderability: 0.7
+      concept_diversity: 0.6
+
+tags:
+  - politics
+  - corruption
+  - san_francisco
