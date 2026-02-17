@@ -39,7 +39,7 @@ publications = [
     name: "GrowSF News",
     slug: "growsf-news",
     root_url: "https://growsf.org/news/",
-    source_type: "growsf",
+    source_type: "article",
     article_link_selector: "/news/",
     active: true
   },
