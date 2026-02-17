@@ -2,6 +2,7 @@ class PosthogViewSyncJob < ApplicationJob
   include CronRunnable
 
   queue_as :low
+  limits_concurrency to: 1, key: "posthog_view_sync"
 
   CRON_KEY = "posthog-view-sync"
   CRON_MONITOR_INTERVAL = 15 # minutes

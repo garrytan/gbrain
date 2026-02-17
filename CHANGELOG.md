@@ -4,6 +4,17 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.23.10.0] - 2026-02-17
+
+### Fixed
+- **PosthogViewSyncJob consecutive runs** — added `limits_concurrency` to prevent overlapping runs during slow API responses or deployments (Sentry #7247874640)
+- **RSS feed N+1 queries** — added `:primary_permaslug` eager loading to feed action, eliminating 50 N+1 queries per feed request (Sentry #7271032678)
+- **PublicationSyncJob N+1 queries** — pre-indexed article_crawls by URL with `index_by`, replacing 3 per-article `find_by` calls with O(1) hash lookups (Sentry #7267403879)
+
+### Added
+- **RSS feed caching** — feed responses cached using same pattern as homepage, invalidated on post publish/unpublish/destroy
+- **CronRunnable start logging** — all cron jobs now log their key at start for timing diagnostics
+
 ## [0.23.9.2] - 2026-02-17
 
 ### Changed
