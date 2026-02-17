@@ -277,6 +277,50 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
     assert_includes response.body, post_url(@new_post)
   end
 
+  test "feed does not N+1 on permaslugs" do
+    # Create enough posts to detect N+1 — if eager loading is missing,
+    # query count will scale linearly with post count
+    5.times { |i| Post.create!(title: "Feed N+1 Post #{i}", status: "published", visibility: "public", author: @admin) }
+
+    queries = count_queries { get feed_posts_path(format: :rss) }
+    assert_response :success
+
+    # With eager loading: ~3 queries (posts + authors + permaslugs)
+    # Without eager loading: 3 + 2*N queries (permaslug per post_url call)
+    assert queries <= 8, "Feed generated #{queries} queries — likely N+1 on permaslugs"
+  end
+
+  test "feed serves from cache on second request" do
+    with_caching do
+      Rails.cache.delete(Post::FEED_CACHE_KEY)
+
+      get feed_posts_path(format: :rss)
+      assert_response :success
+      assert_includes response.body, @new_post.title
+
+      # Second request should hit cache — near-zero queries
+      queries = count_queries { get feed_posts_path(format: :rss) }
+      assert_response :success
+      assert queries <= 2, "Cached feed should use minimal queries, got #{queries}"
+    end
+  end
+
+  test "feed cache is invalidated when post is published" do
+    with_caching do
+      Rails.cache.delete(Post::FEED_CACHE_KEY)
+
+      get feed_posts_path(format: :rss)
+      assert_response :success
+      assert_not_includes response.body, "Brand New Published"
+
+      Post.create!(title: "Brand New Published", status: "published", visibility: "public", author: @admin)
+
+      get feed_posts_path(format: :rss)
+      assert_response :success
+      assert_includes response.body, "Brand New Published"
+    end
+  end
+
   test "feed includes tldr as description" do
     post_with_tldr = Post.create!(
       title: "Post With TLDR",

@@ -32,9 +32,14 @@ class PostsController < ApplicationController
   end
 
   def feed
-    @posts = Post.feed_eligible.newest_first.includes(:author).limit(25)
     respond_to do |format|
-      format.rss { render layout: false }
+      format.rss do
+        cached = Rails.cache.fetch(Post::FEED_CACHE_KEY) do
+          @posts = Post.feed_eligible.newest_first.includes(:author, :primary_permaslug).limit(25)
+          render_to_string(layout: false)
+        end
+        render plain: cached, content_type: "application/rss+xml"
+      end
     end
   end
 

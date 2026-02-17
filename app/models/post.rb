@@ -29,9 +29,11 @@ class Post < ApplicationRecord
   # Invalidation triggers (see invalidation map in plan):
   #
   #   homepage_body:  status Δ, pinned Δ, view_count_7d Δ, any published post field Δ, destroy, deploy
+  #   feed_rss:       same triggers as homepage_body (feed content mirrors published posts)
   #   post_show/slug: any non-analytics field Δ, comment Δ, destroy, deploy
   #
   HOMEPAGE_CACHE_KEY = "homepage_body".freeze
+  FEED_CACHE_KEY = "feed_rss".freeze
   SHOW_CACHE_KEY_PREFIX = "post_show".freeze
 
   # Fields that don't affect rendered page content (excluded from negative-filter invalidation).
@@ -49,6 +51,7 @@ class Post < ApplicationRecord
   # Returns the number of post show caches cleared.
   def self.clear_all_page_caches
     Rails.cache.delete(HOMEPAGE_CACHE_KEY)
+    Rails.cache.delete(FEED_CACHE_KEY)
     count = 0
     Permaslug.where(primary: true).joins(:post).where(posts: { status: "published" }).find_each do |ps|
       Rails.cache.delete(show_cache_key(ps.slug))
@@ -509,6 +512,7 @@ class Post < ApplicationRecord
 
   def invalidate_homepage_cache
     Rails.cache.delete(HOMEPAGE_CACHE_KEY)
+    Rails.cache.delete(FEED_CACHE_KEY)
   rescue => e
     Rails.logger.error("Post#invalidate_homepage_cache failed: #{e.message}")
   end
