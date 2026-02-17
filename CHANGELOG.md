@@ -4,6 +4,17 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.23.8.1] - 2026-02-16
+
+### Fixed
+- **Staging 500 errors** — Release script now runs `db:prepare` + `db:migrate` and explicitly loads cache/cable schemas with `establish_connection` to the correct target DB. `ActiveRecord::Schema.define` always loads into the primary connection, so schemas were being created in the wrong database
+- **Docker entrypoint** — Fix arg matching for Fly.io's `bin/rails server -b 0.0.0.0 -p 3000` and remove `cache:clear_pages` that crashes when cache tables don't exist yet
+- **Staging VM OOM** — Bumped from 1GB to 2GB (worker was OOM-killed sharing a machine with web)
+
+### Added
+- **pgvector setup docs** — Must enable pgvector via Fly dashboard Extensions tab before first deploy. Tables with `vector(1536)` columns silently fail during pg_restore without it
+- **Staging troubleshooting** — New entries for missing tables, Rack::Attack cache errors, and recreating staging Postgres
+
 ## [0.23.8.0] - 2026-02-16
 
 ### Fixed
