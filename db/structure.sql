@@ -14,7 +14,7 @@ SET row_security = off;
 -- Name: pgbouncer; Type: SCHEMA; Schema: -; Owner: -
 --
 
-CREATE SCHEMA IF NOT EXISTS pgbouncer;
+CREATE SCHEMA pgbouncer;
 
 
 --
@@ -1218,39 +1218,6 @@ CREATE SEQUENCE public.email_events_id_seq
 --
 
 ALTER SEQUENCE public.email_events_id_seq OWNED BY public.email_events.id;
-
-
---
--- Name: email_subscribers; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.email_subscribers (
-    id bigint NOT NULL,
-    email character varying,
-    created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL,
-    source_url character varying,
-    utm_params jsonb DEFAULT '{}'::jsonb
-);
-
-
---
--- Name: email_subscribers_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.email_subscribers_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: email_subscribers_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.email_subscribers_id_seq OWNED BY public.email_subscribers.id;
 
 
 --
@@ -2763,13 +2730,6 @@ ALTER TABLE ONLY public.email_events ALTER COLUMN id SET DEFAULT nextval('public
 
 
 --
--- Name: email_subscribers id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.email_subscribers ALTER COLUMN id SET DEFAULT nextval('public.email_subscribers_id_seq'::regclass);
-
-
---
 -- Name: feature_flags id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -3207,14 +3167,6 @@ ALTER TABLE ONLY public.elections
 
 ALTER TABLE ONLY public.email_events
     ADD CONSTRAINT email_events_pkey PRIMARY KEY (id);
-
-
---
--- Name: email_subscribers email_subscribers_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.email_subscribers
-    ADD CONSTRAINT email_subscribers_pkey PRIMARY KEY (id);
 
 
 --
@@ -4144,13 +4096,6 @@ CREATE INDEX index_email_events_on_resend_email_id_and_event_type ON public.emai
 --
 
 CREATE INDEX index_email_events_on_user_id ON public.email_events USING btree (user_id);
-
-
---
--- Name: index_email_subscribers_on_email; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX index_email_subscribers_on_email ON public.email_subscribers USING btree (email);
 
 
 --
@@ -5836,6 +5781,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260217055148'),
 ('20260216161721'),
 ('20260215060447'),
 ('20260215035604'),
