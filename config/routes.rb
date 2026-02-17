@@ -178,6 +178,7 @@ Rails.application.routes.draw do
         get :review
         post :batch_generate_welcome
         post :batch_regenerate_welcome
+        post :send_queued_welcomes
       end
       member do
         post :approve
