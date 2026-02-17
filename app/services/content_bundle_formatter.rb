@@ -61,7 +61,7 @@ class ContentBundleFormatter
     media = []
     youtube_sources = []  # Track YouTube sources to create virtual media entries
 
-    bundle.content_sources.each do |source|
+    bundle.content_sources.includes(:content_media, linked_articles: :content_media).each do |source|
       # Track YouTube sources specially (they don't have youtube-type ContentMedia)
       if source.source_type == "youtube_video"
         youtube_sources << source
