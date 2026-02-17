@@ -66,9 +66,16 @@
       /* ═══ Misc ═══ */
       .admin-panel select { padding: 6px 10px; font-size: 12px; border: 1px solid var(--fog-dark); border-radius: 4px; background: white; }
 
+      /* ═══ Editor App Container (flex layout — avoids position:fixed touch bug on iOS Safari) ═══ */
+      .editor-app {
+        display: flex;
+        flex-direction: column;
+        height: 100%;
+      }
+
       /* ═══ Editor Top Bar ═══ */
       .editor-topbar {
-        position: fixed; top: 0; left: 0; right: 0; z-index: 40;
+        position: relative; flex-shrink: 0; z-index: 40;
         background: var(--earth-dark);
         color: white;
         font-family: 'Source Sans 3', -apple-system, sans-serif;
@@ -87,6 +94,7 @@
         border-radius: 4px; border: 1px solid transparent;
         cursor: pointer; transition: all 0.15s;
         font-family: 'Source Sans 3', -apple-system, sans-serif;
+        touch-action: manipulation;
       }
       .editor-topbar .topbar-btn-primary { background: var(--bridge); color: white; border-color: var(--bridge); }
       .editor-topbar .topbar-btn-primary:hover { background: var(--bridge-dark); }
@@ -98,24 +106,22 @@
       .editor-topbar .dirty-dot.visible { display: inline-block; }
 
       /* ═══ Editor Layout (split pane) ═══ */
-      /* position:fixed eliminates the dual-scroll problem on iOS Safari.
-         100vh on iOS = largest viewport (URL bar hidden), which creates a
-         scrollable body underneath the editor — swallowing touch events. */
-      html, body { height: 100%; overflow: hidden; }
+      /* Flex layout eliminates dual-scroll on iOS Safari without position:fixed.
+         position:fixed breaks iOS Safari's touch target cache after DOM mutations
+         (save button, image upload finalize, set featured). Flex avoids this. */
+      html, body { height: 100%; margin: 0; overflow: hidden; }
       .editor-layout-wrap {
         display: grid;
         grid-template-columns: 1fr;
-        position: fixed;
-        top: 48px;
-        left: 0;
-        right: 0;
-        bottom: 0;
+        flex: 1;
+        min-height: 0;
       }
       .editor-layout-wrap.preview-active {
         grid-template-columns: 1fr 1fr;
       }
       .editor-pane {
         overflow-y: auto;
+        -webkit-overflow-scrolling: touch;
         padding: 16px;
       }
       .preview-pane {
@@ -184,7 +190,8 @@
   </head>
 
   <body style="background: var(--fog);">
-    <div data-controller="editor-toolbar"
+    <div class="editor-app"
+         data-controller="editor-toolbar"
          data-editor-toolbar-preview-url-value="<%= @post ? preview_admin_post_path(@post) : '' %>"
          data-editor-toolbar-post-id-value="<%= @post&.id %>">
 
@@ -203,7 +210,7 @@
                 data-editor-toolbar-target="saveBtn"
                 data-action="click->editor-toolbar#save">
           <svg style="width: 14px; height: 14px;" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
-          Save
+          <span class="btn-label">Save</span>
         </button>
 
         <button type="button" class="topbar-btn topbar-btn-secondary"

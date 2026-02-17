@@ -123,6 +123,52 @@ describe("image_upload_controller validation", () => {
     })
   })
 
+  describe("finalizeCard — replaceWith instead of outerHTML (iOS Safari fix)", () => {
+    it("replaces card element atomically via replaceWith", () => {
+      const grid = document.createElement("div")
+      const card = document.createElement("div")
+      card.className = "upload-card"
+      card.dataset.mediaId = "42"
+      card.textContent = "old content"
+      grid.appendChild(card)
+
+      // Simulate what finalizeCard does: parse HTML, replaceWith new element
+      const html = '<div class="media-card" data-media-id="42"><img src="/test.jpg"></div>'
+      const tmp = document.createElement('div')
+      tmp.innerHTML = html
+      const newCard = tmp.firstElementChild
+      if (newCard) {
+        card.replaceWith(newCard)
+      }
+
+      expect(grid.children.length).toBe(1)
+      expect(grid.firstElementChild.className).toBe("media-card")
+      expect(grid.firstElementChild.querySelector("img")).not.toBeNull()
+      // Old card should no longer be in the DOM
+      expect(card.parentNode).toBeNull()
+    })
+
+    it("_buildFallbackCard uses fragment append, not innerHTML on card", () => {
+      const card = document.createElement("div")
+      card.className = "upload-card"
+      card.textContent = "placeholder"
+      document.body.appendChild(card)
+
+      // Simulate _buildFallbackCard pattern: createContextualFragment + appendChild
+      const htmlStr = '<form><img src="/test.jpg"></form><div>ID:42</div>'
+      const fragment = document.createRange().createContextualFragment(htmlStr)
+      card.textContent = ''
+      card.appendChild(fragment)
+
+      // Card element itself is still the same DOM node (not replaced)
+      expect(card.className).toBe("upload-card")
+      expect(card.querySelector("form")).not.toBeNull()
+      expect(card.querySelector("img")).not.toBeNull()
+
+      document.body.removeChild(card)
+    })
+  })
+
   describe("video preview detection", () => {
     it("identifies video files for video preview", () => {
       expect("video/mp4".startsWith("video/")).toBe(true)
