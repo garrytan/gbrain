@@ -1,3 +1,4 @@
+<style>.admin-main { min-height: 100vh !important; height: 100vh !important; overflow: hidden !important; }</style>
 <div id="digest_reviewer"
      data-react-component="DigestReviewer"
      data-digest-run="<%= {
@@ -24,5 +25,5 @@
      data-embeddable-posts="<%= @embeddable_posts.to_json %>"
      data-embeddable-media="<%= @embeddable_media.to_json %>"
      data-csrf-token="<%= form_authenticity_token %>"
-     style="height: calc(100vh - 60px);">
+     style="height: 100%;">
 </div>
