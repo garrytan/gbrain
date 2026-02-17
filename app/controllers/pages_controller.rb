@@ -80,7 +80,15 @@ class PagesController < ApplicationController
 
   def load_homepage_content
     base = Post.for_homepage
-    homepage_includes = [:channels, { featured_content_media: :content_source }]
+    homepage_includes = [
+      :channels,
+      { featured_content_media: [
+        :content_source,
+        :highlight_set,
+        :duplicate_of,
+        { file_attachment: { blob: :variant_records } }
+      ] }
+    ]
 
     # ── Step 1: FEATURED (pinned posts) ──────────────────────
     pinned = Post.where.not(pinned_position: nil).includes(*homepage_includes).index_by(&:pinned_position)

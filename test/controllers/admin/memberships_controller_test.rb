@@ -565,14 +565,14 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     post approve_admin_membership_path(@membership), params: {
       send_welcome: true,
       final_subject: "Welcome, friend!",
-      final_body: "Hi there, welcome to our amazing community."
+      final_body: "Regular, welcome to our amazing community."
     }, as: :json
     assert_response :success
 
     welcome.reload
     assert_equal "sending", welcome.status
     assert_equal "Welcome, friend!", welcome.final_subject
-    assert_equal "Hi there, welcome to our amazing community.", welcome.final_body
+    assert_equal "Regular, welcome to our amazing community.", welcome.final_body
     assert welcome.edited?
     assert_not_nil welcome.diff
   end
@@ -787,6 +787,112 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
   # ============================================
   # Auth: non-admin cannot access
   # ============================================
+
+  # ============================================
+  # Cross-person contamination guard
+  # ============================================
+
+  test "approve blocks final_body that doesn't contain user's first name" do
+    welcome = UserEmail.create!(
+      user: @user,
+      email_type: "welcome",
+      status: "generated",
+      generated_subject: "Welcome!",
+      generated_body: "Regular, welcome to the community.",
+      generated_at: Time.current
+    )
+
+    # Simulate stale-closure bug: send another person's email body
+    post approve_admin_membership_path(@membership), params: {
+      send_welcome: true,
+      final_body: "Eli, you're now a member! Your NASA essay was great."
+    }, as: :json
+
+    assert_response :unprocessable_entity
+    body = JSON.parse(response.body)
+    assert_includes body["error"], "does not contain applicant name"
+
+    # Welcome email should NOT have been sent or modified
+    welcome.reload
+    assert_equal "generated", welcome.status
+    assert_nil welcome.final_body
+  end
+
+  test "approve allows final_body that contains user's first name" do
+    welcome = UserEmail.create!(
+      user: @user,
+      email_type: "welcome",
+      status: "generated",
+      generated_subject: "Welcome!",
+      generated_body: "Regular, welcome to the community.",
+      generated_at: Time.current
+    )
+
+    post approve_admin_membership_path(@membership), params: {
+      send_welcome: true,
+      final_body: "Regular, your essay about housing resonated with me."
+    }, as: :json
+
+    assert_response :success
+    welcome.reload
+    assert_equal "sending", welcome.status
+    assert_equal "Regular, your essay about housing resonated with me.", welcome.final_body
+  end
+
+  test "approve with welcome_email_id uses that specific email" do
+    welcome = UserEmail.create!(
+      user: @user,
+      email_type: "welcome",
+      status: "generated",
+      generated_subject: "Welcome!",
+      generated_body: "Regular, welcome to the community.",
+      generated_at: Time.current
+    )
+
+    post approve_admin_membership_path(@membership), params: {
+      send_welcome: true,
+      welcome_email_id: welcome.id
+    }, as: :json
+
+    assert_response :success
+    welcome.reload
+    assert_equal "sending", welcome.status
+  end
+
+  test "approve rejects welcome_email_id belonging to another user" do
+    other_user = User.create!(name: "Other Person", email_address: "other@example.com", password: "password123")
+    other_welcome = UserEmail.create!(
+      user: other_user,
+      email_type: "welcome",
+      status: "generated",
+      generated_subject: "Welcome!",
+      generated_body: "Other, welcome!",
+      generated_at: Time.current
+    )
+
+    # Also create a welcome email for the actual user so the flow has something
+    UserEmail.create!(
+      user: @user,
+      email_type: "welcome",
+      status: "generated",
+      generated_subject: "Welcome!",
+      generated_body: "Regular, welcome!",
+      generated_at: Time.current
+    )
+
+    post approve_admin_membership_path(@membership), params: {
+      send_welcome: true,
+      welcome_email_id: other_welcome.id
+    }, as: :json
+
+    assert_response :unprocessable_entity
+    body = JSON.parse(response.body)
+    assert_includes body["error"], "does not belong to this applicant"
+
+    # Other user's email should not have been touched
+    other_welcome.reload
+    assert_equal "generated", other_welcome.status
+  end
 
   test "non-admin user cannot access admin memberships" do
     sign_in_as(@user)

@@ -282,13 +282,31 @@ class PostResearchService
 
       ## Your Task
 
-      Search the knowledge base to find:
-      1. **Garry's prior takes** on this topic or related issues - use search_garry_takes
-      2. **Related context** that would add depth (news, articles, background) - use search_knowledge
-      3. **Key facts** that readers should know
+      Search the knowledge base from MULTIPLE ANGLES to build comprehensive context.
 
-      Make 2-5 searches with different queries to gather comprehensive context.
-      Search for specific topics mentioned in the source content.
+      ### Required searches (do ALL of these):
+
+      1. **Entity searches** — Named people, organizations, laws from the source content
+         (see Entity-First Search Protocol below)
+      2. **Prior coverage** — Search with `source_type: "blog_post"` to find what Garry's List
+         has already published on this topic. CRITICAL for avoiding contradictions and building
+         on prior coverage.
+      3. **Garry's takes** — Use search_garry_takes for Garry's prior positions
+
+      ### Strongly recommended searches:
+
+      4. **News context** — Search with `source_type: "article"` for news coverage that adds depth
+      5. **Channel deep-dive** — If the topic maps to a clear channel (housing, crime, education),
+         search with that `channel` filter to find related content across all source types
+      6. **Counterpoint** — Search for the OTHER side of the argument. Strong articles address
+         objections head-on.
+      7. **Related policy** — Search for adjacent policies (housing → CEQA, crime → Prop 47)
+
+      ### Search quality tips:
+      - Use SPECIFIC terms, not vague ones ("SB 423 housing" not "California housing law")
+      - If a search returns no results, try SYNONYMS or BROADER terms
+      - Search for 2-3 word phrases, not single words or long sentences
+      - Issue MULTIPLE searches in the SAME response when they're independent
 
       When done searching, use the complete_research tool to compile your findings.
 
@@ -801,6 +819,23 @@ class PostResearchService
 
       Always end by calling complete_research with your compiled findings AND your outline decision.
 
+      ## What's in the Knowledge Base
+
+      The knowledge base contains several types of content you can search:
+      - **Tweets** from Bay Area political accounts (@garrytan, supervisors, journalists, orgs)
+      - **News articles** from SF Chronicle, Mission Local, 48 Hills, SFist, Examiner, etc.
+      - **Garry's List blog posts** — our own published coverage (search with source_type: "blog_post")
+      - **PDF documents** — policy papers, reports, studies
+      - **YouTube transcripts** — council meetings, interviews, debates
+
+      Content is organized by **channels** (topic categories) like housing, crime, education,
+      homelessness, transit, budget, and specific politicians/races. Use the `channel` filter
+      to search within a topic area when you want comprehensive coverage of one issue.
+
+      **Tip:** Always search for our own blog posts on this topic (source_type: "blog_post").
+      If we've already covered something, you need to know — both to avoid contradicting prior
+      coverage and to build on it.
+
       ## Efficiency
       You can call multiple search tools in a single response. When exploring a topic,
       issue 2-3 searches simultaneously. For example, call both search_garry_takes AND
@@ -830,7 +865,10 @@ class PostResearchService
   def search_knowledge_tool
     {
       name: "search_knowledge",
-      description: "Search the Garry's List knowledge base for articles, news, and background context.",
+      description: "Search the Garry's List knowledge base for articles, news, tweets, " \
+                   "and background context. Use source_type to filter to specific content " \
+                   "(e.g., 'blog_post' for our own prior coverage, 'article' for news). " \
+                   "Use channel to search within a topic area (e.g., 'housing', 'crime').",
       input_schema: {
         type: "object",
         properties: {
@@ -841,6 +879,17 @@ class PostResearchService
           limit: {
             type: "integer",
             description: "Number of results (1-10, default 5)"
+          },
+          source_type: {
+            type: "string",
+            enum: %w[tweet article blog_post pdf_document youtube_video],
+            description: "Filter to specific content type. Use 'blog_post' to find our " \
+                         "own prior coverage. Use 'article' for news. Optional."
+          },
+          channel: {
+            type: "string",
+            description: "Filter to a topic channel (e.g., 'housing', 'crime', 'education'). " \
+                         "Useful when you want all content about one policy area. Optional."
           }
         },
         required: ["query"]
@@ -872,7 +921,11 @@ class PostResearchService
   def complete_research_tool
     {
       name: "complete_research",
-      description: "Compile your research findings and optionally create an outline for complex content. Call this when you're done searching.",
+      description: "Compile your research findings and create an outline. " \
+                   "BEFORE calling this, verify you searched for: (1) Garry's prior takes, " \
+                   "(2) our own published blog posts on this topic (source_type: 'blog_post'), " \
+                   "(3) named entities from the source content, (4) news articles for context. " \
+                   "Call this when you have enough context to plan the article.",
       input_schema: {
         type: "object",
         properties: {
@@ -1093,23 +1146,52 @@ class PostResearchService
   def execute_search_knowledge(input)
     query = input["query"] || input[:query]
     limit = (input["limit"] || input[:limit] || 5).to_i.clamp(1, 10)
+    source_type = input["source_type"] || input[:source_type]
+    channel_name = input["channel"] || input[:channel]
 
     return "Please provide a search query." if query.blank?
 
-    chunks = ContentChunk.search(query, limit: limit)
+    # Build source_scope from filters
+    source_scope = nil
+    if source_type.present? || channel_name.present?
+      source_scope = ContentSource.all
+      source_scope = source_scope.where(source_type: source_type) if source_type.present?
+      if channel_name.present?
+        channel = Channel.find_for_issue(channel_name)
+        if channel
+          channel_source_ids = XPost.where(channel_id: channel.id)
+            .where.not(content_source_id: nil)
+            .select(:content_source_id)
+          source_scope = source_scope.where(id: channel_source_ids)
+        end
+      end
+    end
+
+    chunks = ContentChunk.search(query, limit: limit, source_scope: source_scope)
 
     if chunks.empty?
-      return "No results found for: \"#{query}\""
+      filter_info = [
+        source_type.present? ? "source_type: #{source_type}" : nil,
+        channel_name.present? ? "channel: #{channel_name}" : nil
+      ].compact.join(", ")
+      return "No results found for: \"#{query}\"#{" (#{filter_info})" if filter_info.present?}"
     end
 
     # Track discovered sources (exclude those already in bundle)
     track_discovered_sources(chunks)
 
-    # Format results
+    # Format results with enriched metadata
     results = chunks.map do |chunk|
       source = chunk.content_source
+      pub = source.publication&.name || source.organization&.name
+      date = source.published_at&.strftime("%Y-%m-%d")
+
+      meta = [source.source_type]
+      meta << pub if pub
+      meta << date if date
+
       <<~RESULT
-        **#{source.title || 'Untitled'}** (#{source.source_type})
+        **#{source.title || 'Untitled'}** (#{meta.join(' | ')})
         URL: #{source.source_url}
         #{chunk.chunk_text.truncate(500)}
       RESULT
@@ -1124,24 +1206,20 @@ class PostResearchService
 
     return "Please provide a search query." if query.blank?
 
-    # Clean query — no "garrytan" appended, that pollutes the embedding
-    chunks = ContentChunk.search(query, limit: limit * 3)
+    # Direct scope to @garrytan tweets — finds relevant takes that global search misses
+    garry_scope = ContentSource.where(source_type: "tweet")
+      .where("metadata->>'author_username' = ?", "garrytan")
 
-    # Post-filter to only Garry's tweets
-    garry_chunks = chunks.select do |chunk|
-      source = chunk.content_source
-      source.source_type == "tweet" &&
-        source.metadata&.dig("author_username")&.downcase == "garrytan"
-    end.first(limit)
+    chunks = ContentChunk.search(query, limit: limit, source_scope: garry_scope)
 
-    if garry_chunks.empty?
+    if chunks.empty?
       return "No prior Garry takes found for: \"#{query}\""
     end
 
     # Track discovered sources (exclude those already in bundle)
-    track_discovered_sources(garry_chunks)
+    track_discovered_sources(chunks)
 
-    results = garry_chunks.map do |chunk|
+    results = chunks.map do |chunk|
       source = chunk.content_source
       <<~RESULT
         **@garrytan** (#{source.published_at&.strftime('%Y-%m-%d') || 'undated'})
@@ -1150,7 +1228,7 @@ class PostResearchService
       RESULT
     end
 
-    "Found #{garry_chunks.length} prior Garry takes for \"#{query}\":\n\n#{results.join("\n---\n")}"
+    "Found #{chunks.length} prior Garry takes for \"#{query}\":\n\n#{results.join("\n---\n")}"
   end
 
   # ============================================================

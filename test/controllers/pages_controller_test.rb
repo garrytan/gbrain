@@ -537,6 +537,31 @@ class PagesControllerTest < ActionDispatch::IntegrationTest
   # capture_email Tests
   # ─────────────────────────────────────────────────────────
 
+  # ─────────────────────────────────────────────────────────
+  # Image Variant Smoke Test
+  # ─────────────────────────────────────────────────────────
+
+  test "homepage renders with posts that have featured images" do
+    Post.destroy_all
+
+    source = ContentSource.create!(source_type: "article", source_url: "https://example.com/img-test-#{SecureRandom.hex(4)}", title: "Test")
+    media = ContentMedia.create!(media_type: "photo", original_url: "https://example.com/img.jpg", content_source: source)
+
+    Post.create!(
+      title: "Post With Image",
+      status: "published",
+      visibility: "public",
+      display_date: 1.hour.ago,
+      author: @admin,
+      featured_content_media: media,
+      view_count_7d: 100
+    )
+
+    get root_path
+    assert_response :success
+    assert_includes response.body, "Post With Image"
+  end
+
   test "capture_email with existing user redirects to login" do
     user = users(:regular_user)
     post capture_email_path, params: { email: user.email_address }

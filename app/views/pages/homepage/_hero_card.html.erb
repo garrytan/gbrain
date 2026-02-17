@@ -28,10 +28,13 @@
     </div>
   <% else %>
     <% image_url = post_featured_image_url(post, variant: :hero) %>
+    <% srcset = post_featured_image_srcset(post) %>
     <% if image_url %>
       <div class="overflow-hidden">
         <%= link_to post_path(post), data: { turbo_frame: "_top" }, tabindex: "-1", aria: { hidden: true } do %>
           <%= image_tag image_url,
+              srcset: srcset,
+              sizes: "(max-width: 768px) 100vw, 700px",
               class: "w-full aspect-video object-cover group-hover:scale-105 transition-transform duration-300",
               alt: post.title %>
         <% end %>

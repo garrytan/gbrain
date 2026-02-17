@@ -15,7 +15,7 @@ class WelcomeEmailJudge
       weight: 0.20
     },
     article_relevance: {
-      description: "If articles are linked, they genuinely match the user's stated interests. If no articles provided, score 0.8 (neutral).",
+      description: "If articles were available, the LLM chose ones that match the user's essay topics. Housing person gets housing articles, safety person gets safety articles. If no articles were available, score 0.8 (neutral).",
       weight: 0.15
     },
     question_quality: {
@@ -96,6 +96,9 @@ class WelcomeEmailJudge
       Name: #{applicant['name']}
       #{essays.presence || "(no essays)"}
 
+      ## AVAILABLE ARTICLES (what the LLM could choose from)
+      #{format_available_articles(test_case)}
+
       ## GENERATED EMAIL
       Subject: #{subject}
       Word count: #{word_count}
@@ -119,11 +122,13 @@ class WelcomeEmailJudge
       - 0.0: Sounds like an AI assistant or corporate newsletter
 
       **3. article_relevance** (0.0-1.0):
-      If articles are linked, do they match the applicant's stated interests?
-      - 1.0: Articles clearly connect to topics the applicant mentioned
-      - 0.5: Loosely related
-      - 0.0: Random articles with no connection to applicant's interests
-      - If no articles in the email, score 0.8 (neutral)
+      Did the LLM choose the most relevant articles from the available pool?
+      Compare the articles linked in the email against the AVAILABLE ARTICLES list above.
+      - 1.0: Chose articles clearly aligned with the applicant's essay topics (housing person gets housing articles, safety person gets safety articles)
+      - 0.7: Chose reasonable articles but not the most relevant ones available
+      - 0.3: Chose articles with no connection to applicant's stated interests when better matches were available
+      - 0.0: Chose obviously wrong articles when clearly better matches existed
+      - If no articles were available to choose from, score 0.8 (neutral)
 
       **4. question_quality** (0.0-1.0):
       Is the closing question specific to this applicant?
@@ -147,6 +152,16 @@ class WelcomeEmailJudge
       Respond with ONLY a JSON object:
       {"personalization_depth": X, "voice_fidelity": X, "article_relevance": X, "question_quality": X, "brevity": X, "no_ai_tells": X}
     PROMPT
+  end
+
+  def format_available_articles(test_case)
+    articles = test_case["articles"] || []
+    return "(no articles provided)" if articles.empty?
+
+    articles.map { |a|
+      channels = (a["channels"] || []).join(", ")
+      "- #{a['title']}#{channels.present? ? " [#{channels}]" : ''}"
+    }.join("\n")
   end
 
   def call_judge(prompt)

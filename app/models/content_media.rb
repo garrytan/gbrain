@@ -35,6 +35,7 @@ class ContentMedia < ApplicationRecord
     attachable.variant :large, resize_to_limit: [1200, 1200]
     attachable.variant :medium, resize_to_limit: [800, 800]
     attachable.variant :thumb, resize_to_limit: [300, 300]
+    attachable.variant :card, resize_to_limit: [400, 400], format: :jpeg  # Homepage cards, thumbs, emails
     attachable.variant :ocr, resize_to_limit: [1500, 1500]  # Ensures <5MB for Claude API
     attachable.variant :og, resize_to_fill: [1200, 630], format: :jpeg, preprocessed: true
   end
@@ -241,14 +242,11 @@ class ContentMedia < ApplicationRecord
     update!(generated_summary: summarizer.generate_summary)
   end
 
-  # Returns URL suitable for display (thumbnail for videos, original for photos)
-  # Uses CDN (CloudFront) when available, falls back to original_url
-  # Photos with a composited highlight show the highlighted version everywhere.
+  # Returns URL suitable for display (thumbnail for videos, web-optimized for photos).
+  # Uses CDN (CloudFront) when available, falls back to original_url.
+  # Highlight_set composited files are handled in cdn_variant_url (used by web_url).
   def display_image_url
-    # Highlighted photos: show composited version (CDN URL)
-    if photo? && highlight_set&.composited_file&.attached?
-      CdnUrlService.url(highlight_set.composited_file.blob.key)
-    elsif video? && thumbnail.present?
+    if video? && thumbnail.present?
       thumbnail.display_image_url
     elsif video? && metadata&.dig("preview_image_url")
       # Fallback to metadata URL if thumbnail not yet downloaded
@@ -348,7 +346,7 @@ class ContentMedia < ApplicationRecord
   # Usage: content_media.variant_url(:large)
   def variant_url(size = :large)
     return nil unless photo? && attached_file.attached?
-    return nil unless size.in?([:large, :medium, :thumb, :ocr, :og, :web])
+    return nil unless size.in?([:large, :medium, :thumb, :card, :ocr, :og, :web])
 
     Rails.application.routes.url_helpers.rails_storage_proxy_url(
       attached_file.variant(size).processed,
@@ -381,12 +379,16 @@ class ContentMedia < ApplicationRecord
     cdn_variant_url(web_variant_transforms, delegate_method: :web_url)
   end
 
-  # Get email-optimized variant URL (350px max, format-preserving compression)
-  # Returns CDN URL when CloudFront is configured
-  # For videos, delegates to thumbnail's email_url
-  def email_url
-    cdn_variant_url(email_variant_transforms, delegate_method: :email_url)
+  # Get card-optimized variant URL (400px, JPEG for smaller file sizes)
+  # Used for homepage cards, thumbnails, and email images.
+  # Returns CDN URL when CloudFront is configured.
+  # For videos, delegates to thumbnail's card_url.
+  def card_url
+    cdn_variant_url(card_variant_transforms, delegate_method: :card_url)
   end
+
+  # Backwards compatibility — 3 callers use email_url (digests, user_email_helper, admin)
+  alias_method :email_url, :card_url
 
   # Pre-process and store a variant in S3
   # Returns the variant object
@@ -401,6 +403,16 @@ class ContentMedia < ApplicationRecord
   def preprocess_web_variant!
     return nil unless photo? && attached_file.attached?
     attached_file.variant(**web_variant_transforms).processed
+  rescue ActiveStorage::InvariableError, ActiveStorage::FileNotFoundError
+    nil
+  end
+
+  # Pre-generate the card-optimized variant (400px JPEG) in S3.
+  # Called by PreprocessWebVariantJob after file attachment.
+  # Safe to call multiple times — .processed is a no-op if variant exists.
+  def preprocess_card_variant!
+    return nil unless photo? && attached_file.attached?
+    attached_file.variant(**card_variant_transforms).processed
   rescue ActiveStorage::InvariableError, ActiveStorage::FileNotFoundError
     nil
   end
@@ -477,14 +489,15 @@ class ContentMedia < ApplicationRecord
   private
 
   # Shared helper: resolve an ActiveStorage variant to a CloudFront CDN URL.
-  # Used by og_url and web_url to avoid duplicating the guard/delegate/rescue pattern.
+  # Used by og_url, web_url, and card_url to avoid duplicating the guard/delegate/rescue pattern.
   #
   #   cdn_variant_url(transforms, delegate_method:)
   #       │
   #       ├── video? → delegate to thumbnail.send(delegate_method)
-  #       ├── guard: photo? && attached? && cloudfront?
-  #       ├── .variant(**transforms).processed
-  #       ├── CdnUrlService.url(variant.key)
+  #       ├── guard: photo? && cloudfront?
+  #       ├── source: highlight_set.composited_file || attached_file
+  #       ├── source.variant(**transforms).processed
+  #       ├── Post.cloudfront_url(variant.key)
   #       └── rescue InvariableError/FileNotFoundError → cdn_url
   #
   def cdn_variant_url(transforms, delegate_method:)
@@ -492,12 +505,20 @@ class ContentMedia < ApplicationRecord
       return thumbnail.send(delegate_method)
     end
 
-    return nil unless photo? && attached_file.attached?
-    return nil unless CdnUrlService.enabled?
+    return nil unless photo?
+    return nil unless Post.cloudfront_enabled?
+
+    # Use composited (highlighted) file when available, otherwise original
+    source_file = if highlight_set&.composited_file&.attached?
+      highlight_set.composited_file
+    elsif attached_file.attached?
+      attached_file
+    end
+    return nil unless source_file
 
     begin
-      variant = attached_file.variant(**transforms).processed
-      CdnUrlService.url(variant.key)
+      variant = source_file.variant(**transforms).processed
+      Post.cloudfront_url(variant.key)
     rescue ActiveStorage::InvariableError, ActiveStorage::FileNotFoundError
       cdn_url
     end
@@ -512,11 +533,10 @@ class ContentMedia < ApplicationRecord
     { resize_to_limit: [1200, 1200], quality: quality }
   end
 
-  # Format-preserving email variant: 350px max dimension.
-  # PNG: quality 95 (zlib level 9), JPEG: quality 80
-  def email_variant_transforms
-    quality = (attached_file.content_type == "image/png") ? 95 : 80
-    { resize_to_limit: [350, 350], quality: quality }
+  # 400px JPEG card variant — used for homepage cards, thumbnails, and emails.
+  # Always JPEG for smaller file sizes at this display size.
+  def card_variant_transforms
+    { resize_to_limit: [400, 400], format: :jpeg, quality: 80 }
   end
 
   # Generate a UUID for source_id if not provided (for non-Twitter media)

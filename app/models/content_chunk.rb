@@ -24,9 +24,10 @@ class ContentChunk < ApplicationRecord
 
   # Search for similar chunks using vector similarity.
   #
-  #   search(query)
+  #   search(query, embedding:, source_scope:)
   #     │
-  #     ├─ embed query
+  #     ├─ embed query (or use pre-computed embedding:)
+  #     ├─ optional: constrain to source_scope (ActiveRecord relation)
   #     ├─ nearest_neighbors (fetch extra for filtering headroom)
   #     │
   #     ├─ FILTER: distance <= threshold (1.0 cosine, permissive)
@@ -37,8 +38,8 @@ class ContentChunk < ApplicationRecord
   #     ├─ optional: re-rank by affinity_score
   #     └─ return first(limit)
   #
-  def self.search(query, limit: 5, weight_by_affinity: false)
-    query_embedding = EmbeddingService.embed(query)
+  def self.search(query = nil, embedding: nil, limit: 5, weight_by_affinity: false, source_scope: nil)
+    query_embedding = embedding || EmbeddingService.embed(query)
     return none if query_embedding.nil?
 
     threshold = AppConstants.rag_distance_threshold
@@ -46,7 +47,13 @@ class ContentChunk < ApplicationRecord
     # Fetch extra to account for filtering, dedup, and threshold
     fetch_limit = (weight_by_affinity ? limit * 3 : limit) * 3
 
-    chunks = nearest_neighbors(:embedding, query_embedding, distance: "cosine")
+    base = if source_scope
+      where(content_source_id: source_scope.select(:id))
+    else
+      all
+    end
+
+    chunks = base.nearest_neighbors(:embedding, query_embedding, distance: "cosine")
       .includes(content_source: [:organization, { publication: :organization }])
       .limit(fetch_limit)
 
@@ -56,8 +63,9 @@ class ContentChunk < ApplicationRecord
     if results.any?
       distances = results.map(&:neighbor_distance)
       Rails.logger.info(
-        "[RAG Search] query=#{query.truncate(60)} " \
+        "[RAG Search] query=#{query&.truncate(60) || '(embedding)'} " \
         "results=#{results.size} " \
+        "scoped=#{source_scope ? 'yes' : 'no'} " \
         "distances=[#{distances.first(5).map { |d| d.round(4) }.join(', ')}] " \
         "min=#{distances.min&.round(4)} max=#{distances.max&.round(4)}"
       )

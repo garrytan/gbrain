@@ -172,6 +172,107 @@ class ContentChunkTest < ActiveSupport::TestCase
   # Blog post filtering
   # ─────────────────────────────────────────────────────────
 
+  # ─────────────────────────────────────────────────────────
+  # source_scope: filtering
+  # ─────────────────────────────────────────────────────────
+
+  test "search with source_scope restricts to matching sources" do
+    article_source = ContentSource.create!(
+      source_url: "https://example.com/chunk-test-scope-article-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      garrylist_worthy: true,
+      raw_content: "Article content"
+    )
+    article_source.content_chunks.create!(
+      chunk_text: "chunk-test-scope-article",
+      chunk_position: 0,
+      embedding: make_embedding(1.0),
+      token_count: 10,
+      embedded_at: Time.current
+    )
+
+    tweet_source = ContentSource.create!(
+      source_url: "https://example.com/chunk-test-scope-tweet-#{SecureRandom.hex(4)}",
+      source_type: :tweet,
+      garrylist_worthy: true,
+      raw_content: "Tweet content"
+    )
+    tweet_source.content_chunks.create!(
+      chunk_text: "chunk-test-scope-tweet",
+      chunk_position: 0,
+      embedding: make_embedding(0.99),
+      token_count: 10,
+      embedded_at: Time.current
+    )
+
+    # Scope to articles only
+    scope = ContentSource.where(source_type: "article")
+    results = ContentChunk.search("test query", limit: 10, source_scope: scope)
+    texts = results.map(&:chunk_text)
+
+    assert_includes texts, "chunk-test-scope-article"
+    assert_not_includes texts, "chunk-test-scope-tweet"
+  end
+
+  test "search with empty source_scope returns empty" do
+    source = ContentSource.create!(
+      source_url: "https://example.com/chunk-test-empty-scope-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      garrylist_worthy: true,
+      raw_content: "Content"
+    )
+    source.content_chunks.create!(
+      chunk_text: "chunk-test-empty-scope",
+      chunk_position: 0,
+      embedding: make_embedding(1.0),
+      token_count: 10,
+      embedded_at: Time.current
+    )
+
+    results = ContentChunk.search("test query", limit: 10, source_scope: ContentSource.none)
+    assert_empty results
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # embedding: param
+  # ─────────────────────────────────────────────────────────
+
+  test "search with embedding skips EmbeddingService" do
+    source = ContentSource.create!(
+      source_url: "https://example.com/chunk-test-emb-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      garrylist_worthy: true,
+      raw_content: "Embedding test content"
+    )
+    source.content_chunks.create!(
+      chunk_text: "chunk-test-embedding-param",
+      chunk_position: 0,
+      embedding: make_embedding(1.0),
+      token_count: 10,
+      embedded_at: Time.current
+    )
+
+    # Unstub to prove it doesn't get called
+    EmbeddingService.unstub(:embed)
+    EmbeddingService.expects(:embed).never
+
+    results = ContentChunk.search(embedding: make_embedding(1.0), limit: 5)
+    assert results.any?
+    assert_equal "chunk-test-embedding-param", results.first.chunk_text
+  end
+
+  test "search without query or embedding returns none when embed returns nil" do
+    EmbeddingService.unstub(:embed)
+    EmbeddingService.stubs(:embed).with(nil).returns(nil)
+
+    results = ContentChunk.search(limit: 5)
+    assert_empty results
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Blog post filtering
+  # ─────────────────────────────────────────────────────────
+
   test "search filters non-published blog posts" do
     post = Post.create!(
       title: "Draft blog post #{SecureRandom.hex(4)}",

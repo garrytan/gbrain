@@ -61,8 +61,10 @@ class WelcomePromptBuilder
          - Community of people who care about the same stuff
 
       4. **Recent stories** (ONLY if articles are provided below): Mention 1-2 recent Garry's List stories
-         that might interest them based on their essays. Format: title on one line, bare URL on the next,
-         then a brief hook for why they'd care. Pick the ones most relevant to what they wrote about.
+         that might interest them based on their essays. Match article topics to their stated interests.
+         A housing person should get housing articles. A public safety person should get safety articles.
+         Articles marked ★ are likely relevant based on their essay topics — prefer those.
+         Format: title on one line, bare URL on the next, then a brief hook for why they'd care.
          NEVER invent or link to external articles. Only use articles from the "Recent Top Stories" section below.
          If no articles are provided, skip this section entirely.
 
@@ -128,11 +130,23 @@ class WelcomePromptBuilder
     add_essay(parts, "Civic anger story", @membership&.civic_anger_story)
 
     if @articles.any?
+      matched_channels = essay_topic_channels
       parts << "\n## Recent Top Stories (pick 1-2 most relevant to their essays)"
-      @articles.each do |post|
-        parts << "- #{post.title}"
-        parts << "  URL: #{post_url(post)}"
-        parts << "  TLDR: #{post.tldr}" if post.respond_to?(:tldr) && post.tldr.present?
+      parts << "Choose articles whose channels match their essay topics."
+      parts << ""
+      @articles.each_with_index do |article, i|
+        title = article[:title] || article["title"]
+        url = article[:url] || article["url"]
+        tldr = article[:tldr] || article["tldr"]
+        channels = article[:channels] || article["channels"] || []
+
+        parts << "#{i + 1}. #{title}"
+        parts << "   URL: #{url}"
+        parts << "   TLDR: #{tldr}" if tldr.present?
+        parts << "   Channels: #{channels.join(', ')}" if channels.any?
+        if matched_channels.any? && channels.any? { |ch| matched_channels.include?(ch) }
+          parts << "   ★ Likely relevant to their essays"
+        end
       end
     else
       parts << "\n## Recent Top Stories"
@@ -157,8 +171,30 @@ class WelcomePromptBuilder
     parts << "#{label}: #{value}"
   end
 
-  def post_url(post)
-    "https://garryslist.org/posts/#{post.respond_to?(:primary_slug) ? post.primary_slug : post.id}"
+  # Scan essay text for topic keywords and return matching channel names.
+  # Used to annotate articles as "likely relevant" in the prompt.
+  KEYWORD_TO_CHANNELS = {
+    /\b(?:housing|zoning|ADU|YIMBY|fourplex|duplex|apartment|rent|building|density|single.family)\b/i => "Housing",
+    /\b(?:safety|crime|fentanyl|police|hit.and.run|break.in|theft|arrest|prosecut|DA|district attorney|offender|carjack)\b/i => "Public Safety",
+    /\b(?:school|education|teacher|student|PTA|school board|test score|classroom|superintendent|OUSD)\b/i => "Education",
+    /\b(?:transit|BART|bus|commut|train|Muni|Caltrain|transportation)\b/i => "Transportation",
+    /\b(?:tech|AI|startup|founder|software|engineer|venture|silicon valley)\b/i => "Tech",
+    /\b(?:permit|regulation|bureaucra|red tape|city hall|zoning board)\b/i => "Government Reform",
+    /\b(?:criminal justice|incarcerat|prison|sentenc|parole|recidiv)\b/i => "Criminal Justice"
+  }.freeze
+
+  def essay_topic_channels
+    return Set.new unless @membership
+
+    essay_text = %i[why_join civic_issues most_broken influential_leader grew_up civic_anger_story]
+      .filter_map { |field| @membership.send(field) }
+      .join(" ")
+
+    matched = Set.new
+    KEYWORD_TO_CHANNELS.each do |pattern, channel|
+      matched << channel if essay_text.match?(pattern)
+    end
+    matched
   end
 
   def corrections_section

@@ -4,26 +4,140 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.23.8.0] - 2026-02-16
+
+### Fixed
+- **iOS Safari post editor v2** — Replace `position: fixed` layout with flex layout. Fixed containers break iOS Safari's touch target cache after DOM mutations (save, upload, set featured), causing buttons to go dead. Flex layout avoids this entirely
+- **Save button touch targets** — Update button label text via `.btn-label` span instead of destroying DOM with `innerHTML`. SVG icon stays as same DOM node, keeping iOS touch cache valid
+- **Image upload finalize** — Use `replaceWith()` instead of `outerHTML` for atomic card swap. Use `createContextualFragment` instead of `innerHTML` for fallback card build
+- **Featured image source leak** — Only show "Source:" attribution for real HTTP URLs, not internal GUIDs or `upload://` references
+
+### Added
+- Vitest tests for save button SVG preservation, image upload `replaceWith` pattern, and media actions DOM stability
+- `touch-action: manipulation` on toolbar buttons to prevent iOS 300ms tap delay
+
+## [0.23.7.2] - 2026-02-17
+
+### Fixed
+- **Solid Queue zombie workers** — Worker threads silently died while heartbeats stayed alive, causing jobs to pile up for hours. Added SolidQueueWatchdog that detects zombie state (jobs waiting, no workers processing) and forces restart after 3 minutes. Fly.io auto-restarts the machine
+- **Queue DB connection pool** — Increased pool from 25 to 30 for the queue database to prevent connection pool exhaustion that likely caused the silent thread death
+- **Recurring command tasks** — `clear_solid_queue_finished_jobs` and `reading_channel_sync` were enqueued to `solid_queue_recurring` (unpolled queue). Added `queue: default` so workers pick them up
+- **Health endpoint** — Added Solid Queue throughput check to `/health` with per-queue stats, worker counts, and degraded detection
+
+## [0.23.7.1] - 2026-02-16
+
+### Fixed
+- **PublicationSyncJob crash** - GrowSF News Publication had invalid `source_type: "growsf"` causing ArgumentError when creating ContentSource records. Fixed via migration and seed update
+- **Homepage N+1 queries** - Expanded eager loading to preload `highlight_set`, `duplicate_of`, and ActiveStorage file/blob/variant_records on featured_content_media, eliminating ~160 lazy queries per admin homepage render
+- **Admin post edit N+1 queries** - Added eager loading for channels, permaslugs, content bundle sources and media. Consolidated 6 separate Channel queries into a single grouped query. Added preloading in ContentBundleFormatter#all_bundle_media
+- **iOS Safari post editor** — Replace `100vh` layout with `position: fixed` to eliminate dual-scroll that swallowed touch events. Save, Preview, and Star buttons now work on mobile Safari
+- **Duplicate backdrop listener** — `openDetail()` in media actions was adding a new click handler on every call; now binds once
+
+## [0.23.7.0] - 2026-02-16
+
+### Added
+- **Scroll-synced editor/preview** - Editor pane scroll position syncs to preview iframe using section-interpolated mapping. Anchor points at each section boundary (header, hero, tldr, body, cta) ensure the compact body textarea correctly maps to the tall rendered prose. RAF-throttled for 60fps smooth tracking
+- **Reordered editor fields** - Title and Subtitle extracted above Media Gallery to match preview visual flow. Uses `form=` attribute to stay associated with the form
+- **Editor-focused layout** - Post edit page uses new full-width layout with slim sticky top bar (no sidebar). Shows post title, Save button, Preview toggle, and link to published post
+- **Side-by-side preview** - Toggle preview pane (50/50 split on desktop, full-screen overlay on mobile) that renders the post as it will appear to readers. Auto-refreshes after save. State persisted in localStorage
+- **Cmd+S AJAX save** - Save without page reload via keyboard shortcut (Cmd+S / Ctrl+S). Shows "Saved" toast, unsaved changes dot indicator, and beforeunload warning for dirty forms
+
+### Fixed
+- **Editor topbar fixed positioning** - Topbar uses `position: fixed` instead of `sticky` so it stays visible when scrolling long posts
+- **Admin layout on list pages** - Index, pending, archived, rejected pages correctly use admin layout with sidebar (not editor layout)
+- **Login rate limit in dev** - Skip account creation rate limit on localhost
+
+## [0.23.6.0] - 2026-02-16
+
+### Added
+- **Card image variant (400px JPEG)** - Homepage cards, thumbnails, and emails now serve 400px JPEG instead of 1200px format-preserving images. Reduces bandwidth for small display sizes
+- **Responsive srcset** - Hero, featured card, and latest lead partials include `srcset` so browsers pick 400px or 1200px based on rendered size
+- **Backfill rake task** - `media:backfill_card_variants` enqueues card variant generation for existing photos (run after deploy)
+
+### Changed
+- **Unified email/card/thumb variants** - `email_url` is now an alias for `card_url`. All small display sizes use the same 400px JPEG variant
+- **Highlight_set in all variants** - `cdn_variant_url` now uses composited (highlighted) file when available, so both web and card variants show highlights
+- **Simplified display_image_url** - Removed redundant highlight_set branch; handled in `cdn_variant_url`
+
+## [0.23.5.0] - 2026-02-16
+
+### Added
+- **AI image generation for blog posts** — "Generate Image" button on admin post edit page. Uses gpt-5.2 (thinking model) to brainstorm 3 article-specific art concepts, then gpt-image-1.5 to generate images in an "Atmospheric Surrealism / Digital Impressionism" style. Content policy rejections handled gracefully with auto-replacement concepts
+- **OpenaiClientHelper concern** — Shared OpenAI client initialization and retry logic with exponential backoff for rate limits and server errors
+- **ImageConceptService** — gpt-5.2 JSON mode call that generates 3 high-concept visual ideas specific to the article's subject matter
+- **ImageGenerationService** — gpt-image-1.5 image generation with base64/URL response handling, content hash computation, and ActiveStorage attachment
+- **AI image Stimulus controller** — Full modal flow with concept polling, image generation polling, elapsed time counter, and content policy retry with auto-replacement when 2+ concepts fail
+
+### Fixed
+- **Media detail dialog centering** — Dialog now uses fixed positioning with transform centering instead of relying on parent layout
+- **System test sign_in helper** — Updated for two-step login form (email → Continue → password → Sign in)
+
+### Changed
+- **Development cache store** — Switched from `:memory_store` to `:file_store` so background jobs and web processes share the same cache
+
+## [0.23.4.0] - 2026-02-15
+
+### Fixed
+- **Highlighter mobile layout** — Image now takes full width on mobile with controls stacking below instead of being squeezed to ~30px. Action buttons (Save/Export) moved outside scroll container so they're always visible and tappable
+- **Highlighter modal mobile padding** — Reduced padding on mobile so the modal uses more screen real estate
+
+### Added
+- **Highlighter touch support** — Drag-to-select and edge-resize now work on mobile via touch events. Shared pointer logic between mouse and touch handlers (DRY refactor)
+- **Touch-friendly tap targets** — All Highlighter buttons meet iOS 44px minimum tap target size
+
 ## [0.23.3.0] - 2026-02-15
 
 ### Fixed
-- **Pagy pagination** - Fix broken pagination across all admin/public views (`@pagy.pages` → `@pagy.last` for Pagy v43), add CSS for `series-nav` markup
+- **ResponseGenerationService RAG scope** — Email reply suggestions now scoped to blog posts only (was searching entire corpus including tweets/PDFs)
 
 ### Added
-- **Staging environment** - `RAILS_ENV=staging` on Fly.io (`garryslist-staging.fly.dev`) with email redirect to `garry@garryslist.org`, separate Postgres, shared S3/credentials, deploy scripts (`bin/deploy-staging`, `bin/deploy-prod`)
-- **Pagination view tests** - 14 tests covering all 10 paginated views
-
-### Changed
-- **Hardcoded env checks → AppConstants** - `is_internal_url?`, `default_url_host`, Rack::Attack now use `AppConstants.site_host` instead of `Rails.env.production?` checks, making them staging-aware
+- **WelcomeEmailGenerator personalized articles** — Welcome emails now rank articles by user interests via ContentRelevanceService (same as digest emails). Personalized posts first, trending fills remaining slots, graceful fallback on error
+- **ContentRelevanceService** — Multi-interest RAG search with Reciprocal Rank Fusion (RRF) scoring, channel graph expansion, and bundle sibling expansion. Entry points: `.search(interests:)` and `.for_user(user)` for personalized retrieval
+- **Scoped vector search** — `ContentChunk.search` accepts `source_scope:` (ActiveRecord relation) to constrain search to specific source types, channels, or arbitrary filters. Also accepts `embedding:` to skip redundant API calls
+- **Channel.find_for_issue embedding: param** — Avoids re-embedding when caller already has a pre-computed vector
+- **SearchKnowledgeTool filters** — New `source_type` and `channel` params let the chat agent filter RAG results by content type or topic channel
+- **PostResearchService prompting overhaul** — Knowledge base inventory, multi-angle search protocol, enriched result format with publication/date metadata, scoped `search_garry_takes` directly to @garrytan tweets
+- **DigestContextBuilder relevance scoring** — Personalized article ranking via ContentRelevanceService, enriches post catalog with per-user `relevance_score`
+- **Multi-interest rag:search** — Rake task supports comma-separated interests and `scope=` env var
 
 ## [0.23.2.0] - 2026-02-15
 
-### Security
-- **DOMPurify sanitization** - ChatApp markdown rendering now sanitized with DOMPurify to prevent XSS from LLM-generated content
+### Added
+- **Plain Rhetoric writing rules** - Comprehensive prose quality guide in AntiAiWritingConcern: plain words over fancy, signpost headers, name mechanisms not villains, earn every adjective, cut redundant sentences, add frames don't aggregate facts
+- **PG Approval eval criterion** - Opus-as-Paul-Graham LLM judge scores generated posts on clarity of thinking (0.0-1.0). Separate from Sonnet structural judge. Produces plain-spoken critique that drives prompt improvements
+- **plain_rhetoric eval criterion** - Sonnet judge scores prose flow, rhythm, and absence of AI patterns like contrast pivots and theatrical announcements
+- **Editor-focused layout** - Post edit page uses new full-width layout with slim sticky top bar (no sidebar). Shows post title, Save button, Preview toggle, and link to published post
+- **Side-by-side preview** - Toggle preview pane (50/50 split on desktop, full-screen overlay on mobile) that renders the post as it will appear to readers. Auto-refreshes after save. State persisted in localStorage
+- **Cmd+S AJAX save** - Save without page reload via keyboard shortcut (Cmd+S / Ctrl+S). Shows "Saved" toast, unsaved changes dot indicator, and beforeunload warning for dirty forms
+- **Embed auto-expansion** - Pasting YouTube or X/Twitter URLs on their own line auto-wraps them in `{{youtube:URL}}` or `{{tweet:URL}}` syntax. Guards against double-wrapping and code block expansion
+- **Insert embed at cursor** - Copy embed button on media cards inserts `{{media:ID}}` at the textarea cursor position instead of copying to clipboard
+- **Collapsible media gallery** - Media gallery collapses when >6 items with a toggle button
+- **AJAX media card rendering** - After upload processing completes, media cards are replaced with server-rendered partials (full icon bar) via new `rendered_media` endpoint
+- **PDF upload support** - Upload PDFs (up to 50MB) through the media gallery. Creates `pdf_document` ContentSource, enqueues `ProcessUploadedPdfJob` for S3 hosting + Mistral OCR extraction
+- **PDF inline viewer** - `PdfCardRenderer` shows inline iframe for CDN-hosted PDFs with sandbox security
 
 ### Changed
-- **MembershipReviewer Tailwind migration** - Converted 61 inline styles to Tailwind CSS classes for consistency with design system
-- **InboxQueue Tailwind migration** - Converted 36 inline styles to Tailwind CSS classes for consistency with design system
+- **Outline-to-prose instruction** - Phase 2 now prioritizes density over coverage: merge weak sections, drop redundant headers, every paragraph must add something new
+- **sounds_like_garry handling** - Changed from "MUST USE PROMINENTLY" to "CAPTURE THE ENERGY" — restate ideas in plain words, don't paste as thesis statements
+- Post update redirects to edit page instead of show page (stay in context)
+
+### Fixed
+- **Inbound email webhooks silently failing** - `email.received` webhooks from Resend with missing body text (e.g. replayed webhooks) caused `raw_body` validation failure, silently swallowed by rescue. Now defaults to `"(no body)"` so UserReply is always created
+- **Welcome emails stuck in "sending" forever** - `mark_sent!` was never called after `deliver_later`. Now triggered by `email.sent` webhook when mailer tag is `UserMailer_welcome` or `UserMailer_response`
+- **Inbound email fallback too restrictive** - Fallback user lookup only searched for `status: "sent"` emails, missing welcome emails stuck in "sending". Now searches both `sent` and `sending`
+
+## [0.23.1.1] - 2026-02-15
+
+### Added
+- **Personalized article selection** - Welcome emails now include 1-2 articles matched to each applicant's interests. Article pool expanded from 3 to 12 with 14-day window. Essay keywords mapped to channels with relevance annotations for the LLM
+- **Admin review flow** - Replaced approve/reject buttons on listings with "Review" link. Show page gets "Review to Approve" link to review mode. Grant Lifetime restricted to approved/active members
+- **Test applicant generator** - `test_applicants:generate` creates 10 diverse applicants with complete applications, screenings, and welcome emails queued. `test_applicants:cleanup` removes them
+- **Welcome email eval suite** - 12 eval cases (up from 4) covering public safety, education, tech, multi-issue, subscriber, late approval, and out-of-area scenarios with article_relevance evaluation
+
+### Fixed
+- **Welcome email race condition** - Disable approve button and keyboard shortcut until next applicant's email is fully generated. Prevents sending stale/empty content on rapid key presses
+- **Cross-person email contamination** - Server-side welcome_email_id ownership check and name verification. Client-side emailReadyRef prevents stale closure in keyboard handler
+- **Keyboard shortcut collision** - Added modifier key guard so Cmd+R (reload) no longer triggers regenerate. Removed regenerate keyboard shortcut entirely
 
 ## [0.23.1.0] - 2026-02-15
 

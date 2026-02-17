@@ -70,50 +70,52 @@ class WelcomeEmailGeneratorTest < ActiveSupport::TestCase
   # Top stories selection (replaces RAG)
   # ============================================
 
-  test "find_relevant_articles returns top posts ranked by 7-day views" do
-    post1 = Post.create!(title: "Low Views", author: users(:admin_user), status: "published", visibility: "public", published_at: 2.days.ago, view_count_7d: 10)
-    post2 = Post.create!(title: "High Views", author: users(:admin_user), status: "published", visibility: "public", published_at: 1.day.ago, view_count_7d: 500)
-    post3 = Post.create!(title: "Mid Views", author: users(:admin_user), status: "published", visibility: "public", published_at: 3.days.ago, view_count_7d: 100)
+  test "find_relevant_articles returns structured hashes ranked by 7-day views" do
+    Post.create!(title: "Low Views", author: users(:admin_user), status: "published", visibility: "public", published_at: 2.days.ago, view_count_7d: 10)
+    Post.create!(title: "High Views", author: users(:admin_user), status: "published", visibility: "public", published_at: 1.day.ago, view_count_7d: 500)
+    Post.create!(title: "Mid Views", author: users(:admin_user), status: "published", visibility: "public", published_at: 3.days.ago, view_count_7d: 100)
 
     generator = WelcomeEmailGenerator.new(@user)
     articles = generator.send(:find_relevant_articles)
 
-    # Should be ranked by view_count_7d descending
-    assert_equal %w[High\ Views Mid\ Views Low\ Views], articles.map(&:title)
+    # Returns hashes, ranked by view_count_7d descending
+    assert articles.first.is_a?(Hash), "Expected Hash, got #{articles.first.class}"
+    assert_equal %w[High\ Views Mid\ Views Low\ Views], articles.map { |a| a[:title] }
+    assert articles.first[:url].present?
   end
 
   test "find_relevant_articles excludes posts the user already read" do
     read_post = Post.create!(title: "Already Read", author: users(:admin_user), status: "published", visibility: "public", published_at: 1.day.ago, view_count_7d: 500)
-    unread_post = Post.create!(title: "Not Read Yet", author: users(:admin_user), status: "published", visibility: "public", published_at: 1.day.ago, view_count_7d: 100)
+    Post.create!(title: "Not Read Yet", author: users(:admin_user), status: "published", visibility: "public", published_at: 1.day.ago, view_count_7d: 100)
 
     ArticleView.create!(user: @user, post: read_post, visited_at: 1.hour.ago, duration_seconds: 60)
 
     generator = WelcomeEmailGenerator.new(@user)
     articles = generator.send(:find_relevant_articles)
 
-    assert_equal ["Not Read Yet"], articles.map(&:title)
+    assert_equal ["Not Read Yet"], articles.map { |a| a[:title] }
   end
 
-  test "find_relevant_articles returns at most 3 posts" do
-    5.times do |i|
-      Post.create!(title: "Post #{i}", author: users(:admin_user), status: "published", visibility: "public", published_at: 1.day.ago, view_count_7d: (5 - i) * 100)
+  test "find_relevant_articles returns at most 12 posts" do
+    15.times do |i|
+      Post.create!(title: "Post #{i}", author: users(:admin_user), status: "published", visibility: "public", published_at: 1.day.ago, view_count_7d: (15 - i) * 100)
     end
 
     generator = WelcomeEmailGenerator.new(@user)
     articles = generator.send(:find_relevant_articles)
 
-    assert_equal 3, articles.size
+    assert_equal 12, articles.size
   end
 
   test "find_relevant_articles falls back to 30-day window when no recent posts" do
-    # No posts in 7-day window (fixture posts pushed to 60 days ago in setup)
-    Post.create!(title: "Older Post", author: users(:admin_user), status: "published", visibility: "public", published_at: 15.days.ago, view_count_7d: 200)
+    # No posts in 14-day window (fixture posts pushed to 60 days ago in setup)
+    Post.create!(title: "Older Post", author: users(:admin_user), status: "published", visibility: "public", published_at: 20.days.ago, view_count_7d: 200)
 
     generator = WelcomeEmailGenerator.new(@user)
     articles = generator.send(:find_relevant_articles)
 
-    # Should find the 15-day-old post via 30-day fallback
-    assert_includes articles.map(&:title), "Older Post"
+    # Should find the 20-day-old post via 30-day fallback
+    assert_includes articles.map { |a| a[:title] }, "Older Post"
   end
 
   test "find_relevant_articles excludes drafts and unpublished posts" do
@@ -123,14 +125,63 @@ class WelcomeEmailGeneratorTest < ActiveSupport::TestCase
     generator = WelcomeEmailGenerator.new(@user)
     articles = generator.send(:find_relevant_articles)
 
-    assert_equal ["Published"], articles.map(&:title)
+    assert_equal ["Published"], articles.map { |a| a[:title] }
+  end
+
+  test "find_relevant_articles includes channel data" do
+    post = Post.create!(title: "Housing Story", author: users(:admin_user), status: "published", visibility: "public", published_at: 1.day.ago, view_count_7d: 100)
+    channel = Channel.find_or_create_by!(name: "housing_test") do |ch|
+      ch.display_name = "Housing"
+      ch.channel_type = "issue"
+    end
+    PostClassification.create!(post: post, channel: channel, confidence: 0.9)
+
+    generator = WelcomeEmailGenerator.new(@user)
+    articles = generator.send(:find_relevant_articles)
+
+    housing_article = articles.find { |a| a[:title] == "Housing Story" }
+    assert_not_nil housing_article
+    assert_includes housing_article[:channels], "Housing"
+  end
+
+  test "find_relevant_articles puts personalized posts before trending" do
+    # Create posts
+    personalized_post = Post.create!(title: "Housing Deep Dive", author: users(:admin_user), status: "published", visibility: "public", published_at: 2.days.ago, view_count_7d: 10)
+    trending_post = Post.create!(title: "Trending Story", author: users(:admin_user), status: "published", visibility: "public", published_at: 1.day.ago, view_count_7d: 500)
+
+    # Create a content source for the personalized post so RAG can find it
+    source = ContentSource.create!(title: "Housing Deep Dive", source_type: "blog_post", source_url: "https://garryslist.org/posts/housing-deep-dive", raw_content: "Housing policy analysis", metadata: { "post_id" => personalized_post.id })
+
+    # Stub ContentRelevanceService to return the personalized post's source
+    ContentRelevanceService.stubs(:for_user).returns([{ source: source, score: 0.9 }])
+
+    generator = WelcomeEmailGenerator.new(@user)
+    articles = generator.send(:find_relevant_articles)
+
+    titles = articles.map { |a| a[:title] }
+    assert_includes titles, "Housing Deep Dive"
+    assert_includes titles, "Trending Story"
+    # Personalized should come first
+    assert titles.index("Housing Deep Dive") < titles.index("Trending Story"),
+      "Personalized post should rank before trending post"
+  end
+
+  test "find_relevant_articles falls back to trending when personalization fails" do
+    Post.create!(title: "Trending Only", author: users(:admin_user), status: "published", visibility: "public", published_at: 1.day.ago, view_count_7d: 100)
+
+    ContentRelevanceService.stubs(:for_user).raises(StandardError, "embedding API down")
+
+    generator = WelcomeEmailGenerator.new(@user)
+    articles = generator.send(:find_relevant_articles)
+
+    assert_equal ["Trending Only"], articles.map { |a| a[:title] }
   end
 
   test "find_relevant_articles returns empty when no published posts exist" do
     generator = WelcomeEmailGenerator.new(@user)
     articles = generator.send(:find_relevant_articles)
 
-    # Only fixture posts exist (may be in range); at minimum should not error
+    # Only fixture posts exist (pushed to 60 days ago); at minimum should not error
     assert_kind_of Array, articles
   end
 

@@ -23,11 +23,15 @@ Tracked tasks and future work for Garry's List.
 
 ### Admin UI
 - [x] **Copy buttons for prompt/response** - DONE: Inline `copyTextarea()` JS on all prompt/response textareas in AI Logs tab
+- [ ] **Retry button for error-state media** - Add a "Retry" button on media cards that have `processing_status: :error` (e.g. failed image downloads, 403s from expired URLs). Button should re-enqueue the download/processing job. Applies to both AI-generated images and crawled article images.
+- [ ] **ProcessingRuns for email generation** - Wire up WelcomeEmailGenerationJob and DigestEmailGenerationJob to use ProcessingRuns with ProcessingOutcomes, so each generation step (build context, call LLM, format output) is tracked with duration and status. Would enable the admin UI to show real progress instead of just "generating..."
+- [ ] **Realtime updates (replace polling)** - Current admin UIs (MembershipReviewer, InboxQueue, AdminBar) poll for status changes. Need a realtime solution — evaluate ActionCable/AnyCable (WebSocket), Turbo Streams over SSE, or Mercure. Key use cases: welcome email generation progress, post generation/reingest status, digest approval workflow.
 - [ ] **Progress indicator for reingest** - Show what's happening during reingest (fetching tweets... crawling articles... regenerating...)
 - [ ] **Bulk actions on pending posts** - Approve/reject multiple posts at once from the pending queue
-- [ ] **Post preview** - See how the post will look on the public site before publishing
+- [x] **Post preview** - DONE (v0.23.2): Side-by-side preview with debounced auto-save + scroll preservation
+- [ ] **React post renderer for live preview** - Replace iframe preview with a React component that renders posts client-side, matching Rails server-side rendering 1:1. This eliminates the save-reload cycle entirely — preview updates instantly on keystroke. Requires: (1) React component that handles markdown, `{{tweet:URL}}`, `{{youtube:URL}}`, `{{pdf:URL}}`, `{{card:URL}}` embeds, TL;DR box, featured image, etc. (2) Playwright visual regression tests comparing React output to Rails output for the same post data, to catch rendering drift. (3) Eventually share this renderer between admin preview and public post display. This is a significant investment but eliminates the biggest UX friction in the editor.
 - [ ] **Diff view for regenerate** - Show what changed between old/new content after regeneration
-- [ ] **Drag-and-drop photo upload** - Add ability to drag-and-drop new photos into the photos area on admin edit post page, and easily set new featured image
+- [x] **Drag-and-drop photo upload** - DONE (v0.23.2): Drag-and-drop images/videos/PDFs into media gallery on admin edit page
 - [ ] **Browse unknown failures** - Add a stack/list in admin processing runs view to browse all ProcessingOutcomes with outcome="unknown_failure". These indicate timeout/DB issues mid-write that need investigation.
 
 ### Eval Tests
@@ -38,6 +42,12 @@ Tracked tasks and future work for Garry's List.
 ### RAG & Chat
 - [ ] **Worthiness-aware RAG** - Use XPost worthiness classification to filter what goes into RAG and/or what SearchKnowledgeTool returns in chat. Prevent low-quality/off-topic content from polluting search results.
 - [ ] **Media content in RAG** - Video transcripts, image OCR text, and visual descriptions are stored in ContentMedia but NOT embedded for search. Need to create ContentChunks for media content so it's searchable. Option: add `content_media_id` to ContentChunk, let SearchKnowledgeTool return media objects that the LLM can traverse (e.g., get parent ContentSource, related bundle). Related to PDF/document support below.
+- [ ] **Hybrid search (tsvector + vector fusion)** - Combine PostgreSQL full-text search (tsvector) with vector similarity (pgvector) for better recall. Vector search misses exact keyword matches; full-text search misses semantic similarity. Hybrid catches both. NewsExplorerTool already uses tsvector on ContentSource. Would need: (1) add tsvector column + GIN index to content_sources or content_chunks, (2) combine tsvector rank with cosine distance via RRF merge (ContentRelevanceService already provides this infrastructure), (3) decide weighting. Start after ContentRelevanceService ships. **Depends on:** ContentRelevanceService, `search_vector` on content_sources.
+- [ ] **Personalized chat search (auto-scope by user interests)** - Automatically bias SearchKnowledgeTool results toward the current user's interests without the LLM needing to specify filters. Currently the chat agent searches the same corpus regardless of who's asking. ContentRelevanceService already has `for_user` and `source_scope:`. Integration: pass the current user's top channel preferences as a lightweight re-ranking signal in SearchKnowledgeTool (not a hard filter — still show diverse results, just boost user-relevant ones). Start small: boost results from channels the user supports. **Depends on:** ContentRelevanceService, user having channel preferences (onboarding flow).
+- [ ] **Tighten RAG distance threshold** - Reduce `rag_distance_threshold` from 1.0 (very permissive) to a tighter value (0.5-0.7) based on production distance distributions. ContentChunk.search already logs distances for every query. Collect logs over 1-2 weeks, analyze the distribution, pick a threshold at the 90th percentile of "good" results. Could also make threshold configurable per source_type (tweets may need looser threshold than blog posts). **Depends on:** Production logging data (already being collected).
+- [ ] **ApplicantAffinityScorer RAG context** — Retrieve GL posts/tweets about applicant's stated issues (housing, crime, etc.) to ground the affinity scoring in actual community positions. Currently uses hardcoded rubric with no GL knowledge context. High-stakes decisions (membership approval) would benefit from evidence-based reasoning.
+- [ ] **SearchService semantic mode** — Add optional vector search alongside the existing tsvector keyword search. Handles synonyms and related concepts ("housing shortage" → "zoning reform"). Could use ContentChunk.search with source_scope to blog_posts as a secondary signal merged via RRF.
+- [ ] **NewsExplorerTool semantic mode** — Add optional vector search + channel expansion for semantic news discovery. Currently uses `websearch_to_tsquery` which misses semantic matches. Could add a `semantic: true` param that uses ContentChunk.search with source_scope to articles.
 
 ### X Block List Sync
 - [x] **Live block list fetch via X API** - `blocklist:sync` rake task pulls blocked accounts from X API. Stores encrypted OAuth tokens, auto-refreshes, streams pages with idempotent upsert. (v0.16.5.0)
@@ -51,6 +61,7 @@ Tracked tasks and future work for Garry's List.
 - [x] **PDF/document support** - DONE: PdfExtractionService via Mistral OCR. Extracts text + charts/graphs as ContentMedia. Auto-detected by UrlContentFetcher.
 
 ### Developer Experience
+- [ ] **Migrate E2E tests to Playwright** - Replace Capybara + Selenium with Playwright for faster execution, better debugging (trace viewer, video recording), and native async/await. Currently 2 system test files. Requires: `npm install @playwright/test`, `playwright.config.ts`, separate test server process, HTTP-level API mocking, new CI job, auth cookie setup.
 - [ ] **Hierarchical log indentation** - Track call depth in rake tasks and indent logs accordingly (XPost=0, ContentSource=2, ContentMedia/TweetLink=4, etc.). Use thread-local depth counter or pass through method calls.
 - [ ] **Save Opus 4.5 reasoning traces** - Capture and store the extended thinking/reasoning traces from Opus 4.5 during post generation. Would enable debugging LLM decisions, understanding why certain editorial choices were made, and potentially improving prompts based on reasoning patterns.
 
@@ -84,6 +95,7 @@ Tracked tasks and future work for Garry's List.
 - [ ] **Expand PostReingestJob tests** - Add tests for 4-step pipeline execution, graceful timeout handling, and status tracking
 
 ### Infrastructure
+- [ ] **Staging environment** - Set up a proper staging environment (separate Fly.io app + DB) for testing welcome emails, membership flows, and other user-facing features before production. Currently using `test_applicants:generate` with wildcard email forwarding as a stopgap.
 - [ ] **Soft delete infrastructure** - Add `deleted_at` to user-owned tables. Create SoftDeletable concern. Required for account deletion.
 - [ ] **Delete account feature** - Depends on soft delete. Add to account settings.
 - [ ] **Google OAuth setup** - Add production keys, test flow end-to-end

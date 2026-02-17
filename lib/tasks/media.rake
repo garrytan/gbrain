@@ -434,6 +434,46 @@ namespace :media do
     file.close
   end
 
+  desc "Backfill card variants (400px JPEG) for all photos. One-time migration after adding card variant."
+  task backfill_card_variants: :environment do
+    card_transforms = { resize_to_limit: [400, 400], format: :jpeg, quality: 80 }
+    card_digest = ActiveStorage::Variation.new(card_transforms).digest
+
+    photos = ContentMedia.photos.originals.where.not(s3_key: nil)
+    total = photos.count
+
+    puts "═" * 70
+    puts "▶ media:backfill_card_variants — #{total} photos"
+    puts "═" * 70
+
+    enqueued = 0
+    already_done = 0
+    skipped = 0
+
+    photos.find_each.with_index do |media, idx|
+      unless media.file.attached?
+        skipped += 1
+        next
+      end
+
+      if media.file.blob.variant_records.exists?(variation_digest: card_digest)
+        already_done += 1
+      else
+        PreprocessWebVariantJob.perform_later(media.id)
+        enqueued += 1
+      end
+
+      if (idx + 1) % 100 == 0
+        puts "  [#{idx + 1}/#{total}] enqueued: #{enqueued}, exists: #{already_done}, skip: #{skipped}"
+      end
+    end
+
+    puts "═" * 70
+    puts "✓ Enqueued: #{enqueued}, Already done: #{already_done}, Skipped: #{skipped}"
+    puts "  Workers will process in background on :low queue"
+    puts "═" * 70
+  end
+
   desc "Enqueue web-optimized variant generation for all photos via Solid Queue"
   task optimize_async: :environment do
     photos = ContentMedia.photos.originals.where.not(s3_key: nil)

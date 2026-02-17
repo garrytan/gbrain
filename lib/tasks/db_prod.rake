@@ -8,7 +8,9 @@ namespace :db do
     desc "Start the production database proxy"
     task start: :environment do
       if proxy_running?
-        puts "Proxy already running (PID: #{File.read(PID_FILE).strip})"
+        pid = find_proxy_pid
+        pid_info = pid ? " (PID: #{pid})" : ""
+        puts "Proxy already running#{pid_info}"
         puts "Connect with: PROD_DB=1 bin/rails console"
         next
       end
@@ -71,12 +73,14 @@ namespace :db do
 
     desc "Stop the production database proxy"
     task stop: :environment do
-      unless File.exist?(PID_FILE)
-        puts "No proxy running (PID file not found)"
+      pid = find_proxy_pid
+
+      unless pid
+        puts "No proxy running"
+        File.delete(PID_FILE) if File.exist?(PID_FILE)
         next
       end
 
-      pid = File.read(PID_FILE).strip.to_i
       puts "Stopping proxy (PID: #{pid})..."
 
       begin
@@ -88,15 +92,16 @@ namespace :db do
         # Process already gone
       end
 
-      File.delete(PID_FILE)
+      File.delete(PID_FILE) if File.exist?(PID_FILE)
       puts "Proxy stopped."
     end
 
     desc "Check production database proxy status"
     task status: :environment do
       if proxy_running?
-        pid = File.read(PID_FILE).strip
-        puts "Proxy RUNNING (PID: #{pid}, port: #{PROXY_PORT})"
+        pid = find_proxy_pid
+        pid_info = pid ? " (PID: #{pid}, port: #{PROXY_PORT})" : " (port: #{PROXY_PORT})"
+        puts "Proxy RUNNING#{pid_info}"
         puts ""
         puts "Usage: PROD_DB=1 bin/rails runner \"...\""
       else
@@ -125,9 +130,17 @@ namespace :db do
     private
 
     def proxy_running?
-      return false unless File.exist?(PID_FILE)
-      pid = File.read(PID_FILE).strip.to_i
-      process_running?(pid) && port_open?(PROXY_PORT)
+      port_open?(PROXY_PORT)
+    end
+
+    def find_proxy_pid
+      if File.exist?(PID_FILE)
+        pid = File.read(PID_FILE).strip.to_i
+        return pid if process_running?(pid)
+      end
+      # PID file stale or missing — find real PID from port
+      output = `lsof -ti:#{PROXY_PORT} 2>/dev/null`.strip
+      output.empty? ? nil : output.lines.first.strip.to_i
     end
 
     def process_running?(pid)

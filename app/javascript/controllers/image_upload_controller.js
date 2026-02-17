@@ -2,7 +2,7 @@ import { Controller } from "@hotwired/stimulus"
 
 export default class extends Controller {
   static targets = ["input", "dropzone", "grid"]
-  static values = { url: String, statusUrl: String, postId: String }
+  static values = { url: String, statusUrl: String, postId: String, renderedMediaUrl: String }
 
   connect() {
     this.setupDragDrop()
@@ -35,13 +35,16 @@ export default class extends Controller {
 
   async uploadFiles(files) {
     for (const file of files) {
-      if (!file.type.match(/^(image\/(jpeg|png|gif|webp)|video\/(mp4|quicktime|webm))$/)) {
+      if (!file.type.match(/^(image\/(jpeg|png|gif|webp)|video\/(mp4|quicktime|webm)|application\/pdf)$/)) {
         alert(`Invalid type: ${file.name}`)
         continue
       }
-      const maxSize = file.type.startsWith("video/") ? 500 * 1024 * 1024 : 10 * 1024 * 1024
+      const isPdf = file.type === "application/pdf"
+      const isVideo = file.type.startsWith("video/")
+      const maxSize = isPdf ? 50 * 1024 * 1024 : (isVideo ? 500 * 1024 * 1024 : 10 * 1024 * 1024)
+      const maxLabel = isPdf ? "50MB" : (isVideo ? "500MB" : "10MB")
       if (file.size > maxSize) {
-        alert(`Too large: ${file.name} (max ${file.type.startsWith("video/") ? "500MB" : "10MB"})`)
+        alert(`Too large: ${file.name} (max ${maxLabel})`)
         continue
       }
       await this.uploadFile(file)
@@ -117,8 +120,22 @@ export default class extends Controller {
     div.className = "upload-card"
     div.style.cssText = "text-align: center; min-width: 150px;"
     const isVideo = file.type.startsWith("video/")
+    const isPdf = file.type === "application/pdf"
 
-    if (isVideo) {
+    if (isPdf) {
+      div.innerHTML = `
+        <div style="position: relative; display: inline-block;">
+          <div style="width: 200px; height: 150px; background: var(--fog); border-radius: 4px; display: flex; flex-direction: column; align-items: center; justify-content: center; border: 1px solid var(--fog-dark); opacity: 0.7;">
+            <svg style="width: 40px; height: 40px; color: #C62828;" fill="currentColor" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6zm-1 2l5 5h-5V4zM6 20V4h6v6h6v10H6z"/></svg>
+            <div style="font-size: 10px; color: var(--hills); margin-top: 4px;">${file.name.substring(0, 30)}</div>
+          </div>
+          <div style="position: absolute; bottom: 4px; left: 4px; right: 4px; height: 6px; background: rgba(0,0,0,0.3); border-radius: 3px;">
+            <div class="progress-bar" style="height: 100%; width: 0%; background: #2E7D32; border-radius: 3px; transition: width 0.2s;"></div>
+          </div>
+        </div>
+        <div class="progress-text" style="font-size: 11px; color: var(--hills); margin-top: 4px;">0%</div>
+      `
+    } else if (isVideo) {
       const videoUrl = URL.createObjectURL(file)
       div.innerHTML = `
         <div style="position: relative; display: inline-block;">
@@ -202,13 +219,44 @@ export default class extends Controller {
       downloading: "Uploading...",
       downloaded: "Analyzing...",
       processing_ocr: "Running OCR...",
-      processing_transcription: "Transcribing audio..."
+      processing_transcription: "Transcribing audio...",
+      processing_pdf: "Processing PDF..."
     }
     return labels[status] || "Processing..."
   }
 
-  finalizeCard(card, data) {
+  async finalizeCard(card, data) {
     const mediaId = card.dataset.mediaId
+
+    // Try AJAX fetch of server-rendered partial for full icon bar
+    if (this.renderedMediaUrlValue) {
+      try {
+        const url = this.renderedMediaUrlValue.replace("MEDIA_ID", mediaId)
+        const res = await fetch(url, {
+          headers: { "Accept": "text/html", "X-Requested-With": "XMLHttpRequest" }
+        })
+        if (res.ok) {
+          const html = await res.text()
+          const tmp = document.createElement('div')
+          tmp.innerHTML = html
+          const newCard = tmp.firstElementChild
+          if (newCard) {
+            card.replaceWith(newCard)
+          } else {
+            card.outerHTML = html  // fallback
+          }
+          return
+        }
+      } catch (e) {
+        console.warn("Failed to fetch rendered media, falling back:", e)
+      }
+    }
+
+    // Fallback: build card client-side (original behavior + retry)
+    this._buildFallbackCard(card, data, mediaId)
+  }
+
+  _buildFallbackCard(card, data, mediaId) {
     const csrfToken = document.querySelector("[name='csrf-token']").content
     const isVideo = data.media_type === "video"
     const displayUrl = isVideo ? (data.thumbnail_url || data.url) : data.url
@@ -219,7 +267,11 @@ export default class extends Controller {
       textHtml = `<div style="font-size: 10px; color: var(--water); max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${label}: ${data.extracted_text.substring(0, 40)}...</div>`
     }
 
-    card.innerHTML = `
+    const retryBtn = this.renderedMediaUrlValue
+      ? `<button type="button" style="font-size: 10px; color: var(--bridge); background: none; border: none; cursor: pointer; text-decoration: underline;" onclick="this.closest('[data-controller=image-upload]').__stimulus_controller?.finalizeCard(this.closest('.upload-card'), ${JSON.stringify(data)})">Retry icons</button>`
+      : ""
+
+    const fragment = document.createRange().createContextualFragment(`
       <form action="/admin/posts/${this.postIdValue}/set_featured_media?media_id=${mediaId}" method="post" style="background: none; border: none; padding: 0; cursor: pointer;">
         <input type="hidden" name="authenticity_token" value="${csrfToken}">
         <button type="submit" style="background: none; border: none; padding: 0; cursor: pointer;">
@@ -230,8 +282,11 @@ export default class extends Controller {
         ID:${mediaId}
         ${isVideo ? " &middot; Video" : (data.width && data.height ? ` &middot; ${data.width}x${data.height}` : "")}
         <span style="color: var(--bridge);">Uploaded</span>
+        ${retryBtn}
       </div>
       ${textHtml}
-    `
+    `)
+    card.textContent = ''
+    card.appendChild(fragment)
   }
 }

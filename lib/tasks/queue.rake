@@ -321,6 +321,24 @@ namespace :queue do
     end
   end
 
+  desc "Clean up stale recurring jobs stuck in solid_queue_recurring queue"
+  task cleanup_stale_recurring: :environment do
+    stale_ready = SolidQueue::ReadyExecution.where(queue_name: "solid_queue_recurring")
+    stale_jobs = SolidQueue::Job.where(queue_name: "solid_queue_recurring")
+
+    ready_count = stale_ready.count
+    job_count = stale_jobs.count
+
+    if ready_count == 0 && job_count == 0
+      puts "No stale recurring jobs found."
+    else
+      puts "Found #{ready_count} stale ready executions and #{job_count} stale jobs in solid_queue_recurring"
+      stale_ready.delete_all
+      stale_jobs.delete_all
+      puts "Cleaned up."
+    end
+  end
+
   desc "Show recurring task (cron) status and history"
   task cron: :environment do
     require "fugit"

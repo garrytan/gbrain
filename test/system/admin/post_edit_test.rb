@@ -60,8 +60,8 @@ class Admin::PostEditTest < ApplicationSystemTestCase
     fill_in "Title", with: new_title
     click_button "Update Post"
 
-    # Should redirect to post show page after successful update
-    # The flash may or may not be visible, but the title should be updated
+    # Should redirect back to edit page after successful update
+    # The title should be visible in the form and top bar
     assert_text new_title
   end
 
@@ -86,5 +86,18 @@ class Admin::PostEditTest < ApplicationSystemTestCase
     # Still only one active tab
     assert_equal 1, all(".tab--active").count
     assert_selector ".tab--active", text: "AI Logs"
+  end
+
+  test "editor buttons are accessible at mobile viewport" do
+    sign_in(@admin)
+    page.driver.browser.manage.window.resize_to(375, 812)
+    visit_post_edit
+
+    # Topbar buttons should be visible
+    assert_selector ".editor-topbar .topbar-btn", minimum: 2
+
+    # Save button should be visible and clickable
+    save_btn = find("button[data-action='click->editor-toolbar#save']")
+    assert save_btn.visible?
   end
 end

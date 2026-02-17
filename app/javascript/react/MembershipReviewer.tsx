@@ -477,46 +477,6 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
     setEditBody(current.welcome_email.generated_body || '');
   }, [current]);
 
-  // Keyboard shortcuts
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement;
-      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT') return;
-      if (loadingAction) return;
-
-      switch (e.key) {
-        case 'ArrowLeft':
-        case 'k':
-          e.preventDefault();
-          setCurrentIndex(prev => Math.max(0, prev - 1));
-          break;
-        case 'ArrowRight':
-        case 'j':
-          e.preventDefault();
-          setCurrentIndex(prev => Math.min(memberships.length - 1, prev + 1));
-          break;
-        case 'a':
-          e.preventDefault();
-          handleApproveAndSend();
-          break;
-        case 's':
-          e.preventDefault();
-          handleApproveOnly();
-          break;
-        case 'x':
-          e.preventDefault();
-          handleReject();
-          break;
-        case 'r':
-          e.preventDefault();
-          handleRegenerateWelcome();
-          break;
-      }
-    };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  }, [memberships, currentIndex, loadingAction]);
-
   const removeAndAdvance = useCallback((membershipId: number) => {
     setMemberships(prev => {
       const next = prev.filter(m => m.id !== membershipId);
@@ -526,9 +486,34 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
     });
   }, []);
 
+  // Ref-based guard prevents double-tap races where React hasn't re-rendered
+  // yet so the closure's loadingAction is still null on the second press.
+  const actionInFlightRef = useRef(false);
+
+  // Welcome email must be fully generated before approve-and-send is allowed.
+  // This prevents sending stale/empty content when navigating to an applicant
+  // whose email is still generating (classic race after rapid a-key presses).
+  const emailReady = current?.welcome_email?.status === 'generated';
+
+  // Ref mirror so the keyboard handler can check emailReady without stale closures.
+  const emailReadyRef = useRef(emailReady);
+  emailReadyRef.current = emailReady;
+
   const handleApproveAndSend = useCallback(async () => {
-    if (!current || loadingAction) return;
+    if (!current || loadingAction || actionInFlightRef.current) return;
+    if (current.welcome_email?.status !== 'generated') {
+      showToast('Welcome email not ready yet');
+      return;
+    }
+    actionInFlightRef.current = true;
     const id = current.id;
+    // Snapshot the welcome email ID and edit state NOW, before any state changes.
+    // This binds the approve request to the exact email the admin was viewing.
+    const welcomeEmailId = current.welcome_email?.id ?? null;
+    const snapshotEditBody = editBody;
+    const snapshotEditSubject = editSubject;
+    const snapshotGeneratedBody = current.welcome_email?.generated_body || '';
+    const snapshotGeneratedSubject = current.welcome_email?.generated_subject || '';
     setLoadingAction('approve');
     showToast('Approved & sending welcome');
     removeAndAdvance(id);
@@ -536,18 +521,23 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
     try {
       const url = reviewUrl.replace('/review.json', `/${id}/approve.json`);
       const body: Record<string, any> = { send_welcome: true };
-      // Include edits if body was changed from generated
-      if (current.welcome_email && editBody !== (current.welcome_email.generated_body || '')) {
-        body.final_body = editBody;
+      // Send the specific welcome_email_id so the server doesn't guess via .last
+      if (welcomeEmailId) {
+        body.welcome_email_id = welcomeEmailId;
       }
-      if (current.welcome_email && editSubject !== (current.welcome_email.generated_subject || '')) {
-        body.final_subject = editSubject;
+      // Include edits if body was changed from generated
+      if (current.welcome_email && snapshotEditBody !== snapshotGeneratedBody) {
+        body.final_body = snapshotEditBody;
+      }
+      if (current.welcome_email && snapshotEditSubject !== snapshotGeneratedSubject) {
+        body.final_subject = snapshotEditSubject;
       }
       await apiFetch(url, csrfToken, { method: 'POST', body: JSON.stringify(body) });
     } catch {
       showToast('Error approving');
     } finally {
       setLoadingAction(null);
+      actionInFlightRef.current = false;
     }
   }, [current, loadingAction, reviewUrl, csrfToken, editSubject, editBody]);
 
@@ -605,6 +595,50 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
       setLoadingAction(null);
     }
   }, [current, loadingAction, reviewUrl, csrfToken]);
+
+  // Keyboard shortcuts — use refs to always call latest handler versions.
+  // Without refs, stale closures can cause cross-person data contamination
+  // (e.g., sending person A's editBody to person B's approve endpoint)
+  // because editBody syncs in a separate render from currentIndex changes.
+  const handlersRef = useRef({ handleApproveAndSend, handleApproveOnly, handleReject, handleRegenerateWelcome });
+  handlersRef.current = { handleApproveAndSend, handleApproveOnly, handleReject, handleRegenerateWelcome };
+
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement;
+      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT') return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (loadingAction) return;
+
+      switch (e.key) {
+        case 'ArrowLeft':
+        case 'k':
+          e.preventDefault();
+          setCurrentIndex(prev => Math.max(0, prev - 1));
+          break;
+        case 'ArrowRight':
+        case 'j':
+          e.preventDefault();
+          setCurrentIndex(prev => Math.min(memberships.length - 1, prev + 1));
+          break;
+        case 'a':
+          e.preventDefault();
+          if (!emailReadyRef.current) return;
+          handlersRef.current.handleApproveAndSend();
+          break;
+        case 's':
+          e.preventDefault();
+          handlersRef.current.handleApproveOnly();
+          break;
+        case 'x':
+          e.preventDefault();
+          handlersRef.current.handleReject();
+          break;
+      }
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, [memberships.length, loadingAction]);
 
   const ungeneratedCount = memberships.filter(m => !m.welcome_email).length;
   const totalCount = memberships.length;
@@ -729,10 +763,10 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
         <div className="px-3 py-2 border-t border-gray-200 flex gap-1.5 items-center bg-gray-50 shrink-0 flex-wrap">
           <button
             onClick={handleApproveAndSend}
-            disabled={!!loadingAction}
-            className={`px-2.5 py-1 text-xs border-0 rounded bg-emerald-600 text-white font-medium ${loadingAction ? 'cursor-default' : 'cursor-pointer'}`}
+            disabled={!!loadingAction || !emailReady}
+            className={`px-2.5 py-1 text-xs border-0 rounded text-white font-medium ${emailReady ? 'bg-emerald-600' : 'bg-gray-400 opacity-60'} ${(loadingAction || !emailReady) ? 'cursor-default' : 'cursor-pointer'}`}
           >
-            [a] Approve & Send
+            {emailReady ? '[a] Approve & Send' : '[a] Waiting for email...'}
           </button>
           <button
             onClick={handleApproveOnly}

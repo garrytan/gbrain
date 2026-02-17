@@ -586,9 +586,33 @@ module ApplicationHelper
     link_to channel.display_name, posts_path(channel: channel.name), class: class_name
   end
 
+  # Returns the appropriate image URL for a post's featured image at the given variant size.
+  #   :hero       → web_url (1200px, format-preserving)
+  #   :card/:thumb → card_url (400px JPEG)
+  # Falls back to display_image_url if CDN variant is unavailable.
   def post_featured_image_url(post, variant: :card)
-    if post.featured_content_media&.display_image_url.present?
-      post.featured_content_media.display_image_url
-    end
+    media = post.featured_content_media
+    return nil unless media
+
+    url = case variant
+          when :hero  then media.web_url
+          when :card, :thumb then media.card_url
+          else media.display_image_url
+          end
+    url || media.display_image_url  # fallback if CDN variant returns nil
+  end
+
+  # Returns srcset string for responsive image loading.
+  # Browser picks card (400w) or web (1200w) based on rendered size.
+  # Returns nil if media or CDN unavailable.
+  def post_featured_image_srcset(post)
+    media = post.featured_content_media
+    return nil unless media
+
+    card = media.card_url
+    web = media.web_url
+    return nil unless card && web
+
+    "#{card} 400w, #{web} 1200w"
   end
 end

@@ -31,12 +31,29 @@ export default class extends Controller {
     featured: Boolean,
   }
 
-  // ─── Copy embed code ───
+  // ─── Copy embed code (or insert at cursor if body textarea exists) ───
   copy(event) {
     event.preventDefault()
     event.stopPropagation()
-    navigator.clipboard.writeText(this.embedCodeValue)
-    this._showToast("Copied embed code")
+
+    const textarea = document.getElementById("post-body-textarea")
+    if (textarea) {
+      // Insert at cursor position in the body textarea
+      const start = textarea.selectionStart
+      const end = textarea.selectionEnd
+      const text = textarea.value
+      const embed = this.embedCodeValue + "\n"
+      textarea.value = text.substring(0, start) + embed + text.substring(end)
+      textarea.selectionStart = textarea.selectionEnd = start + embed.length
+      textarea.focus()
+      // Trigger input event for dirty tracking
+      textarea.dispatchEvent(new Event("input", { bubbles: true }))
+      this._showToast("Inserted embed")
+    } else {
+      // Fallback: copy to clipboard
+      navigator.clipboard.writeText(this.embedCodeValue)
+      this._showToast("Copied embed code")
+    }
   }
 
   // ─── Open highlighter modal ───
@@ -129,11 +146,14 @@ export default class extends Controller {
     event.stopPropagation()
 
     if (this.hasDialogTarget) {
+      // Bind backdrop-close listener once (avoid accumulating duplicates)
+      if (!this._dialogBackdropBound) {
+        this.dialogTarget.addEventListener('click', (e) => {
+          if (e.target === this.dialogTarget) this.dialogTarget.close()
+        })
+        this._dialogBackdropBound = true
+      }
       this.dialogTarget.showModal()
-      // Click backdrop to close
-      this.dialogTarget.addEventListener('click', (e) => {
-        if (e.target === this.dialogTarget) this.dialogTarget.close()
-      }, { once: false })
     }
   }
 

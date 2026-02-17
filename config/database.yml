@@ -15,10 +15,10 @@
 default: &default
   adapter: postgis
   encoding: unicode
-  # Pool sized for performance-2x (2 CPU, 4GB) on Fly.io with managed Postgres (~100 conn limit).
-  # Worker process: 8 SQ threads + up to 2 concurrent batches of 8 = 24 connections needed.
-  # Web process: 5 Puma threads per worker (each fork gets its own pool).
-  # Total active: ~35 of ~100 Postgres connections. Tune via DB_POOL env var.
+  # Pool sized for performance-2x (2 CPU, 4GB) on Fly.io with managed Postgres (max_connections=200).
+  # 3 web + 2 worker machines, each opens pools to primary/queue/cache/cable databases.
+  # Actual usage: ~90/200 connections. Queue DB uses pool=30 (see production section).
+  # Tune via DB_POOL env var (primary/cache/cable) or QUEUE_DB_POOL (queue).
   pool: <%= ENV.fetch("DB_POOL") { 25 } %>
 
 
@@ -126,6 +126,10 @@ production:
   queue:
     <<: *primary_production
     url: <%= ENV.fetch("QUEUE_DATABASE_URL") { ENV["DATABASE_URL"]&.sub(/\/[^\/]+$/, "/garryslist_queue") } %>
+    # Solid Queue needs more headroom than the app: ~14 infrastructure threads (polling, heartbeats,
+    # dispatcher, scheduler) plus up to 8 job threads touching SQ tables on completion.
+    # Pool 30 = 2x headroom over peak ~14. Postgres max_connections=200, total usage ~90.
+    pool: <%= ENV.fetch("QUEUE_DB_POOL") { 30 } %>
     migrations_paths: db/queue_migrate
   cable:
     <<: *primary_production
