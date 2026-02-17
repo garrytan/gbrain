@@ -6,7 +6,7 @@ Operational tasks, troubleshooting, and ongoing maintenance. For initial setup, 
 
 ### Deploy
 ```bash
-bin/deploy-staging            # Deploy to staging (garryslist-staging.fly.dev)
+bin/deploy-staging            # Deploy to staging (garryslist.dev)
 bin/deploy-prod               # Deploy to production with confirmation (garryslist.org)
 fly deploy                    # Deploy prod directly (no confirmation)
 fly status                    # Check app status
@@ -33,7 +33,7 @@ Required secrets:
 
 ## Staging Environment
 
-**URL:** https://garryslist-staging.fly.dev
+**URL:** https://garryslist.dev
 **App:** `garryslist-staging` on Fly.io
 **RAILS_ENV:** `staging` (separate from production)
 
@@ -48,7 +48,7 @@ bin/deploy-prod                 # Deploy to production (with confirmation)
 
 | Aspect | Production | Staging |
 |--------|-----------|---------|
-| Domain | garryslist.org | garryslist-staging.fly.dev |
+| Domain | garryslist.org | garryslist.dev |
 | RAILS_ENV | production | staging |
 | Database | Managed Fly Postgres | Managed Fly Postgres (single-node) |
 | S3/CloudFront | garryslist-prod bucket | Shared (same bucket) |
@@ -56,6 +56,16 @@ bin/deploy-prod                 # Deploy to production (with confirmation)
 | Credentials | production.yml.enc | Symlink → production.yml.enc (same API keys) |
 | Sentry | environment: production | environment: staging |
 | VM | performance-2x, 4GB | shared-cpu-1x, 2GB |
+| Machines | 2 web, 1 worker | 1 web, 1 worker |
+
+### Staging Access Control
+
+Staging is gated by an invite code to prevent public access:
+```bash
+fly secrets set INVITE_CODE=staging --app garryslist-staging
+```
+
+With `INVITE_CODE` set, unauthenticated visitors see an "under construction" page. Access the site by visiting `https://garryslist.dev?invite=staging` (sets a cookie), or by logging in.
 
 ### Staging Email Redirect
 
@@ -112,6 +122,16 @@ fly secrets set SENTRY_DSN="<prod-dsn>" --app garryslist-staging
 #    Staged secrets are picked up automatically on first deploy
 #    (no need for fly secrets deploy).
 bin/deploy-staging
+
+# 9. Verify machines (expect 1 web + 1 worker, both started)
+fly machine list --app garryslist-staging
+# If extra machines exist: fly scale count web=1 worker=1 --app garryslist-staging --yes
+
+# 10. Add custom domain (garryslist.dev)
+fly certs add garryslist.dev --app garryslist-staging
+# Then configure DNS (see Custom Domain DNS below)
+
+# 11. Configure external services (see External Services Setup below)
 ```
 
 **pgvector extension:** After creating the cluster, enable pgvector from the Fly dashboard:
@@ -119,7 +139,7 @@ bin/deploy-staging
 2. Toggle on `vector` for the primary database
 3. Without this, tables with `vector(1536)` columns (channels, content_chunks, organizations, user_memories) will fail to create during pg_restore
 
-**Google OAuth:** Add `https://garryslist-staging.fly.dev/auth/google/callback` to authorized redirect URIs in Google Cloud Console.
+**OAuth & APIs:** After first deploy, configure all external services (see [External Services Setup](#external-services-setup) below).
 
 ### Staging Troubleshooting
 
@@ -184,7 +204,243 @@ fly logs --app garryslist-staging           # Tail logs
 fly ssh console --app garryslist-staging    # SSH into staging
 fly status --app garryslist-staging         # Check status
 fly secrets list --app garryslist-staging   # List secrets
+fly machine list --app garryslist-staging   # Verify machines (expect 1 web + 1 worker)
 ```
+
+**Expected machine state:** 1 web machine + 1 worker machine, both `started`. If extra machines appear (Fly sometimes creates duplicates), scale down:
+```bash
+fly scale count web=1 worker=1 --app garryslist-staging --yes
+fly machine list --app garryslist-staging   # Verify, start any stopped machines
+fly machine start <MACHINE_ID> --app garryslist-staging
+```
+
+### Custom Domain DNS (garryslist.dev)
+
+Add these DNS records at your domain registrar (wherever garryslist.dev is registered):
+
+| Type | Name | Value | Purpose |
+|------|------|-------|---------|
+| CNAME | `@` (or root) | `garryslist-staging.fly.dev` | Points domain to Fly.io staging app |
+| AAAA | `@` (or root) | *(use if registrar doesn't support CNAME at root)* | Fly.io IPv6 — get from `fly ips list --app garryslist-staging` |
+| A | `@` (or root) | *(use if registrar doesn't support CNAME at root)* | Fly.io IPv4 — get from `fly ips list --app garryslist-staging` |
+
+**If your registrar doesn't support CNAME at root** (most don't for bare domains), use A + AAAA records instead:
+```bash
+# Get the IP addresses to use
+fly ips list --app garryslist-staging
+```
+
+Then add the Fly.io TLS certificate:
+```bash
+fly certs add garryslist.dev --app garryslist-staging
+fly certs show garryslist.dev --app garryslist-staging   # Check status (should say "Ready")
+```
+
+**Verification:** After DNS propagates (5-60 minutes), visit https://garryslist.dev — should load the staging app with a valid TLS certificate.
+
+### External Services Setup
+
+After deploying staging, configure these external services. All callback URLs use the staging domain (`garryslist.dev`). Production uses `garryslist.org`.
+
+#### Google OAuth (Sign-in)
+
+1. Go to [Google Cloud Console](https://console.cloud.google.com/) → **APIs & Services** → **Credentials**
+2. Select your OAuth 2.0 Client ID (or create one: **Create Credentials** → **OAuth client ID** → **Web application**)
+3. Under **Authorized redirect URIs**, add:
+   - `https://garryslist.dev/auth/google/callback` (staging)
+   - `https://garryslist.org/auth/google/callback` (production)
+4. Under **Authorized JavaScript origins**, add:
+   - `https://garryslist.dev` (staging)
+   - `https://garryslist.org` (production)
+5. Copy the **Client ID** and **Client Secret**
+6. Store in Rails credentials:
+   ```yaml
+   google:
+     client_id: "xxxx.apps.googleusercontent.com"
+     client_secret: "GOCSPX-xxxx"
+   ```
+
+**Route:** `GET /auth/google` → `GET /auth/google/callback`
+
+#### Google Maps API (Address Autocomplete)
+
+1. Go to [Google Cloud Console](https://console.cloud.google.com/) → **APIs & Services** → **Library**
+2. Enable these APIs:
+   - **Maps JavaScript API** (frontend autocomplete)
+   - **Geocoding API** (backend address lookup)
+   - **Places API** (address autocomplete suggestions)
+3. Go to **Credentials** → **Create Credentials** → **API key**
+4. Restrict the key:
+   - **Application restrictions:** HTTP referrers
+   - **Website restrictions:** `https://garryslist.dev/*`, `https://garryslist.org/*`, `http://localhost:3000/*`
+   - **API restrictions:** Maps JavaScript API, Geocoding API, Places API
+5. Store in Rails credentials:
+   ```yaml
+   google:
+     maps_api_key: "AIzaSy-xxxx"
+   ```
+
+#### X/Twitter OAuth 2.0 (Social Verification)
+
+1. Go to [X Developer Portal](https://developer.x.com/en/portal/dashboard)
+2. Select your project/app (or create one)
+3. Go to **Settings** → **User authentication settings** → **Set up**
+4. Configure:
+   - **App permissions:** Read
+   - **Type of App:** Web App, Automated App or Bot
+   - **Callback URI / Redirect URL:**
+     - `https://garryslist.dev/auth/x/callback` (staging)
+     - `https://garryslist.org/auth/x/callback` (production)
+     - `http://localhost:3000/auth/x/callback` (development)
+   - **Website URL:** `https://garryslist.org`
+5. Go to **Keys and tokens** → **OAuth 2.0 Client ID and Client Secret**
+6. Store in Rails credentials:
+   ```yaml
+   x:
+     oauth_client_id: "xxxx"
+     oauth_client_secret: "xxxx"
+     bearer_token: "xxxx"   # Also needed for X API v2 data fetching
+   ```
+
+**Route:** `GET /auth/x` → `GET /auth/x/callback`
+**Auth method:** OAuth 2.0 with PKCE (S256)
+
+#### LinkedIn OAuth 2.0 (Social Verification)
+
+1. Go to [LinkedIn Developer Portal](https://www.linkedin.com/developers/apps)
+2. Select your app (or create one: **Create app**)
+3. Go to **Auth** tab
+4. Under **OAuth 2.0 settings** → **Authorized redirect URLs for your app**, add:
+   - `https://garryslist.dev/auth/linkedin/callback` (staging)
+   - `https://garryslist.org/auth/linkedin/callback` (production)
+   - `http://localhost:3000/auth/linkedin/callback` (development)
+5. Under **Products** tab, request access to:
+   - **Sign In with LinkedIn using OpenID Connect** (for `openid profile email` scopes)
+   - **LinkedIn Consumer Solutions Platform** (for `r_verify r_profile_basicinfo` scopes)
+6. Copy **Client ID** and **Primary Client Secret** from the **Auth** tab
+7. Store in Rails credentials:
+   ```yaml
+   linkedin:
+     client_id: "xxxx"
+     client_secret: "xxxx"
+   ```
+
+**Route:** `GET /auth/linkedin` → `GET /auth/linkedin/callback`
+**Scopes:** `openid profile email r_verify r_profile_basicinfo`
+
+#### Resend (Email Delivery)
+
+Staging sends emails from `@garryslist.org` addresses (shared credentials with production). All recipients are redirected to `garry@garryslist.org` by `StagingRedirectInterceptor`. No separate Resend domain is needed for staging unless you want to send from `@garryslist.dev`.
+
+**Production domain setup (garryslist.org):**
+
+1. Go to [Resend Dashboard](https://resend.com/domains) → **Domains** → **Add Domain**
+2. Enter `garryslist.org`
+3. Add the DNS records Resend provides:
+
+| Type | Name | Value | Purpose |
+|------|------|-------|---------|
+| TXT | `@` | `v=spf1 include:resend.dev include:_spf.google.com ~all` | SPF — authorizes Resend + Google to send |
+| CNAME | `resend._domainkey` | *(value from Resend dashboard)* | DKIM signing |
+| CNAME | `r2._domainkey` | *(value from Resend dashboard)* | DKIM signing (second key) |
+| TXT | `_dmarc` | `v=DMARC1; p=none;` | DMARC policy |
+
+4. Click **Verify** in Resend dashboard (may take a few minutes for DNS propagation)
+5. Store in Rails credentials:
+   ```yaml
+   resend:
+     api_key: "re_xxxx"
+     webhook_secret: "whsec_xxxx"
+   ```
+
+**Webhook setup (for email tracking: delivered/opened/bounced):**
+
+You need **separate webhook endpoints** for production and staging because Resend signs each endpoint with a unique secret.
+
+**Production webhook:**
+1. Go to [Resend Dashboard](https://resend.com/webhooks) → **Webhooks** → **Add Webhook**
+2. **Endpoint URL:** `https://garryslist.org/webhooks/resend`
+3. **Events:** Select all: `email.sent`, `email.delivered`, `email.opened`, `email.clicked`, `email.bounced`, `email.complained`, `email.received`
+4. Copy the **signing secret** → store as `resend.webhook_secret` in credentials
+
+**Staging webhook:**
+1. Go to [Resend Dashboard](https://resend.com/webhooks) → **Webhooks** → **Add Webhook**
+2. **Endpoint URL:** `https://garryslist.dev/webhooks/resend`
+3. **Events:** Same as production (all events)
+4. Copy the **signing secret** → store as `resend.staging_webhook_secret` in credentials (the controller automatically uses this in staging env)
+
+**Inbound reply domain (for email replies):**
+
+Resend sends ALL `email.received` events to ALL webhook endpoints. The controller filters by reply domain so each environment only processes its own replies.
+
+- **Production:** replies to `email-{id}@reply.garryslist.org` (already set up)
+- **Staging:** replies to `email-{id}@reply.garryslist.dev` (needs setup below)
+
+**Staging inbound setup (`reply.garryslist.dev`):**
+1. Go to [Resend Dashboard](https://resend.com/domains) → **Domains** → **Add Domain**
+2. Add `reply.garryslist.dev` as an inbound domain
+3. Add **MX record** for `reply.garryslist.dev` in your DNS:
+
+| Type | Name | Value | Priority |
+|------|------|-------|----------|
+| MX | `reply.garryslist.dev` | *(from Resend dashboard, e.g. `feedback-smtp.us-east-1.amazonses.com`)* | 10 |
+
+4. Verify in Resend dashboard
+
+**Note:** Staging emails are all redirected to `hello+staging@garryslist.org` by the `StagingRedirectInterceptor`, but the reply-to address uses `reply.garryslist.dev` so replies route back to the staging webhook.
+
+**Optional: staging sending domain (garryslist.dev):**
+
+Only needed if you want staging to send from `@garryslist.dev` instead of `@garryslist.org`:
+
+1. Add `garryslist.dev` as a domain in [Resend Dashboard](https://resend.com/domains) → **Domains** → **Add Domain**
+2. Add DNS records to garryslist.dev:
+
+| Type | Name | Value |
+|------|------|-------|
+| TXT | `@` | `v=spf1 include:resend.dev ~all` |
+| CNAME | `resend._domainkey` | *(from Resend dashboard)* |
+| CNAME | `r2._domainkey` | *(from Resend dashboard)* |
+| TXT | `_dmarc` | `v=DMARC1; p=none;` |
+
+3. Verify in Resend dashboard
+
+#### Credentials Summary
+
+All credentials live in `config/credentials/production.yml.enc` (staging symlinks to the same file). Edit with:
+```bash
+EDITOR="code --wait" bin/rails credentials:edit --environment production
+```
+
+Required credential structure for OAuth + Maps + Email:
+```yaml
+google:
+  client_id: "xxxx.apps.googleusercontent.com"
+  client_secret: "GOCSPX-xxxx"
+  maps_api_key: "AIzaSy-xxxx"
+
+x:
+  oauth_client_id: "xxxx"
+  oauth_client_secret: "xxxx"
+  bearer_token: "xxxx"
+
+linkedin:
+  client_id: "xxxx"
+  client_secret: "xxxx"
+
+resend:
+  api_key: "re_xxxx"
+  webhook_secret: "whsec_xxxx"              # Production webhook signing secret
+  staging_webhook_secret: "whsec_xxxx"      # Staging webhook signing secret
+```
+
+#### OAuth Callback URL Quick Reference
+
+| Provider | Staging | Production |
+|----------|---------|------------|
+| Google | `https://garryslist.dev/auth/google/callback` | `https://garryslist.org/auth/google/callback` |
+| X/Twitter | `https://garryslist.dev/auth/x/callback` | `https://garryslist.org/auth/x/callback` |
+| LinkedIn | `https://garryslist.dev/auth/linkedin/callback` | `https://garryslist.org/auth/linkedin/callback` |
 
 ### Scaling
 ```bash
@@ -827,8 +1083,9 @@ bin/rails runner "puts EmailEvent.stats_for('user@example.com').inspect"
 
 ```yaml
 resend:
-  api_key: re_xxxxx        # Resend API key (used for sending)
-  webhook_secret: whsec_xxx # Webhook signing secret (for verification)
+  api_key: re_xxxxx                    # Resend API key (used for sending)
+  webhook_secret: whsec_xxx            # Production webhook signing secret
+  staging_webhook_secret: whsec_xxx    # Staging webhook signing secret
 ```
 
 ## JavaScript Dependencies (Importmap)

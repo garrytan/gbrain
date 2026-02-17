@@ -287,10 +287,22 @@ Social sharing meta tags for all pages.
 ### Fly.io Deployment
 **Stack:** Fly.io (web+worker), Managed Postgres (external), AWS S3 + CloudFront
 
+**CRITICAL — Production Safety for ALL `fly` commands:**
+- `fly.toml` points to **PRODUCTION** (`garryslist`). Any `fly` command without `--app` hits production.
+- **EVERY `fly` command targeting staging MUST include `--app garryslist-staging`** — no exceptions.
+- **EVERY `fly mpg` command MUST use cluster ID** (from `fly mpg list`), never name.
+- **Before running ANY destructive fly command** (deploy, ssh, scale, secrets set, machine destroy, volume destroy, database operations): stop and explicitly verify the `--app` flag is correct. State which environment you're targeting and confirm with the user.
+- Destructive = anything that modifies state: `fly deploy`, `fly ssh console -C "..."`, `fly scale`, `fly secrets set/deploy`, `fly machine start/stop/destroy`, `fly volumes destroy`, `fly mpg destroy/detach`
+
 ```bash
-fly scale vm performance-2x --process-group web
-fly scale count web=2
-fly deploy / fly ssh console / fly logs
+# PRODUCTION (default — fly.toml)
+fly deploy                    # Deploys to PRODUCTION
+fly ssh console               # SSH into PRODUCTION
+
+# STAGING (must always be explicit)
+fly deploy --config fly.staging.toml --app garryslist-staging
+fly ssh console --app garryslist-staging
+fly logs --app garryslist-staging
 ```
 
 ### S3 & CloudFront (IMPORTANT)
