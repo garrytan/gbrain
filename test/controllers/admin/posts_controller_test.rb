@@ -1018,14 +1018,20 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_match admin_posts_path, response.body, "Edit top bar should link back to posts list"
   end
 
-  test "editor layout uses position fixed not 100vh (iOS Safari fix)" do
+  test "editor layout uses flex not position fixed or 100vh (iOS Safari fix)" do
     get edit_admin_post_path(@new_post)
     assert_response :success
-    # 100vh creates dual-scroll on iOS Safari — use position:fixed instead
+    # 100vh creates dual-scroll on iOS Safari
     assert_no_match(/\.editor-layout-wrap\s*\{[^}]*100vh/, response.body,
       "editor-layout-wrap must NOT use 100vh (breaks iOS Safari)")
-    assert_match(/\.editor-layout-wrap\s*\{[^}]*position:\s*fixed/, response.body,
-      "editor-layout-wrap must use position:fixed")
+    # position:fixed breaks iOS Safari touch target cache after DOM mutations
+    assert_no_match(/\.editor-layout-wrap\s*\{[^}]*position:\s*fixed/, response.body,
+      "editor-layout-wrap must NOT use position:fixed (breaks iOS Safari touch events)")
+    # Flex layout: editor-app is the flex container, layout-wrap fills remaining space
+    assert_match(/\.editor-app\s*\{[^}]*display:\s*flex/, response.body,
+      "editor-app must use display:flex")
+    assert_match(/\.editor-layout-wrap\s*\{[^}]*flex:\s*1/, response.body,
+      "editor-layout-wrap must use flex:1")
   end
 
   # ─────────────────────────────────────────────────────────

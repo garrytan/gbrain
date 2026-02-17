@@ -83,7 +83,8 @@ export default class extends Controller {
 
     this._saving = true
     this.saveBtnTarget.disabled = true
-    this.saveBtnTarget.textContent = "Saving..."
+    const label = this.saveBtnTarget.querySelector('.btn-label')
+    if (label) label.textContent = "Saving..."
 
     try {
       const formData = new FormData(form)
@@ -108,7 +109,8 @@ export default class extends Controller {
     } finally {
       this._saving = false
       this.saveBtnTarget.disabled = false
-      this.saveBtnTarget.innerHTML = `<svg style="width: 14px; height: 14px;" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg> Save`
+      const lbl = this.saveBtnTarget.querySelector('.btn-label')
+      if (lbl) lbl.textContent = "Save"
     }
   }
 
