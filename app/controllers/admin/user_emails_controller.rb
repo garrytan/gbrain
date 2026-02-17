@@ -1,6 +1,6 @@
 class Admin::UserEmailsController < Admin::BaseController
   before_action :set_digest_run
-  before_action :set_digest_email, only: [:update, :approve, :skip, :send_single, :reset, :regenerate, :simulate_reply]
+  before_action :set_digest_email, only: [:update, :approve, :skip, :unskip, :send_single, :reset, :regenerate, :simulate_reply]
   before_action :set_digest_email_with_context, only: [:show]
 
   # GET /admin/digests/:digest_id/emails.json
@@ -96,9 +96,18 @@ class Admin::UserEmailsController < Admin::BaseController
 
   # POST /admin/digests/:digest_id/emails/:id/skip.json
   def skip
+    was_approved = @digest_email.status == "approved"
     @digest_email.update!(status: "skipped")
+    DigestRun.decrement_counter(:approved_count, @digest_run.id) if was_approved
 
     render json: { id: @digest_email.id, status: "skipped" }
+  end
+
+  # POST /admin/digests/:digest_id/emails/:id/unskip.json
+  def unskip
+    @digest_email.update!(status: "generated")
+
+    render json: { id: @digest_email.id, status: "generated" }
   end
 
   # POST /admin/digests/:digest_id/emails/:id/send_single.json
@@ -119,6 +128,7 @@ class Admin::UserEmailsController < Admin::BaseController
 
   # POST /admin/digests/:digest_id/emails/:id/regenerate.json
   def regenerate
+    was_approved = @digest_email.status == "approved"
     @digest_email.update!(
       status: "pending",
       generated_subject: nil,
@@ -128,6 +138,7 @@ class Admin::UserEmailsController < Admin::BaseController
       diff: nil,
       error_message: nil
     )
+    DigestRun.decrement_counter(:approved_count, @digest_run.id) if was_approved
     UserEmailGenerationJob.perform_later(@digest_email.id)
 
     render json: { id: @digest_email.id, status: "pending" }

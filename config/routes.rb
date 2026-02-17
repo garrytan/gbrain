@@ -259,6 +259,7 @@ Rails.application.routes.draw do
         member do
           post :approve
           post :skip
+          post :unskip
           post :send_single
           post :reset
           post :regenerate

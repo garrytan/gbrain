@@ -117,6 +117,46 @@ class Admin::UserEmailsControllerTest < ActionDispatch::IntegrationTest
     assert_equal "skipped", @email.status
   end
 
+  test "skip from approved decrements approved_count" do
+    email = user_emails(:generated_email)
+    email.update!(status: "approved")
+    @run.update_column(:approved_count, 1)
+
+    post skip_admin_digest_email_path(@run, email), as: :json
+    assert_response :success
+    email.reload
+    assert_equal "skipped", email.status
+    @run.reload
+    assert_equal 0, @run.approved_count
+  end
+
+  test "skip from generated does not decrement approved_count" do
+    email = user_emails(:generated_email)
+    @run.update_column(:approved_count, 2)
+
+    post skip_admin_digest_email_path(@run, email), as: :json
+    assert_response :success
+    email.reload
+    assert_equal "skipped", email.status
+    @run.reload
+    assert_equal 2, @run.approved_count
+  end
+
+  # ============================================
+  # Unskip
+  # ============================================
+
+  test "unskip changes skipped email back to generated" do
+    email = user_emails(:skipped_email)
+
+    post unskip_admin_digest_email_path(@run, email), as: :json
+    assert_response :success
+    data = JSON.parse(response.body)
+    assert_equal "generated", data["status"]
+    email.reload
+    assert_equal "generated", email.status
+  end
+
   # ============================================
   # Send Single
   # ============================================
@@ -150,6 +190,20 @@ class Admin::UserEmailsControllerTest < ActionDispatch::IntegrationTest
     assert_equal "pending", email.status
     assert_nil email.generated_subject
     assert_nil email.generated_body
+  end
+
+  test "regenerate from approved decrements approved_count" do
+    email = user_emails(:generated_email)
+    email.update!(status: "approved")
+    @run.update_column(:approved_count, 3)
+    UserEmailGenerationJob.expects(:perform_later).with(email.id).once
+
+    post regenerate_admin_digest_email_path(@run, email), as: :json
+    assert_response :success
+    email.reload
+    assert_equal "pending", email.status
+    @run.reload
+    assert_equal 2, @run.approved_count
   end
 
   # ============================================
