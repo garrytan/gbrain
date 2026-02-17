@@ -4,6 +4,20 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.24.0.0] - 2026-02-17
+
+### Added
+- **Unified Tailwind styling** — DigestReviewer, InboxQueue, and MembershipReviewer all converted from inline styles to Tailwind classes
+- **Welcome email approve-queue workflow** — MembershipReviewer now queues welcome emails for batch send instead of sending one at a time. `[a]` key queues, "Send All Queued" sends batch, with sending poll for real-time status
+- **InboxQueue state machine guards** — `isActionable` guard, modifier key passthrough (Cmd+R won't trigger regenerate), skip rollback on API failure
+- **Shared helpers consolidation** — `scoreBadge` extracted to `shared/helpers.ts`, `scoreColor` type accepts undefined
+- **inbox_responses controller tests** — 8 new tests covering show, update, approve, skip, regenerate, and auth guard
+- **Welcome email batch send endpoint** — `POST /admin/memberships/send_queued_welcomes` sends all approved welcome emails in one batch
+
+### Fixed
+- **inbox_responses skip bug** — skip action no longer crashes on `UserReply.find(params[:id])` with mismatched UserEmail ID; uses `@response.in_response_to_reply` directly
+- **MembershipReviewer `x` key consistency** — `x` now means "skip" (advance to next) matching DigestReviewer and InboxQueue behavior. Reject is button-only (no keyboard shortcut) to prevent accidental rejections
+
 ## [0.23.11.0] - 2026-02-17
 
 ### Added
