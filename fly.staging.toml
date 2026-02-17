@@ -41,13 +41,13 @@ primary_region = 'sjc'
   [[services.http_checks]]
     interval = '10s'
     timeout = '2s'
-    grace_period = '5s'
+    grace_period = '120s'
     method = 'GET'
     path = '/up'
     protocol = 'http'
 
 [[vm]]
-  memory = '1gb'
+  memory = '2gb'
   cpu_kind = 'shared'
   cpus = 1
   processes = ['web', 'worker']

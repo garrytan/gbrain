@@ -75,4 +75,21 @@ bin/rails runner "
   end
 "
 
+bin/rails db:prepare
 bin/rails db:migrate
+
+# Cache and cable schemas are in .rb format but schema_format is :sql,
+# so db:prepare skips them. Load explicitly.
+# ActiveRecord::Schema.define always uses ActiveRecord::Base.connection,
+# so we must establish_connection to each target DB before loading.
+bin/rails runner "
+  %w[cache cable].each do |db|
+    config = ActiveRecord::Base.configurations.configs_for(env_name: Rails.env, name: db)
+    puts %([release] Loading #{db} schema into #{config.configuration_hash[:database]}...)
+    ActiveRecord::Base.establish_connection(config)
+    load Rails.root.join(%(db/#{db}_schema.rb))
+  end
+  ActiveRecord::Base.establish_connection(
+    ActiveRecord::Base.configurations.configs_for(env_name: Rails.env, name: 'primary')
+  )
+"
