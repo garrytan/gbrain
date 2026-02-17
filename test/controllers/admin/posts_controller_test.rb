@@ -1018,6 +1018,16 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_match admin_posts_path, response.body, "Edit top bar should link back to posts list"
   end
 
+  test "editor layout uses position fixed not 100vh (iOS Safari fix)" do
+    get edit_admin_post_path(@new_post)
+    assert_response :success
+    # 100vh creates dual-scroll on iOS Safari — use position:fixed instead
+    assert_no_match(/\.editor-layout-wrap\s*\{[^}]*100vh/, response.body,
+      "editor-layout-wrap must NOT use 100vh (breaks iOS Safari)")
+    assert_match(/\.editor-layout-wrap\s*\{[^}]*position:\s*fixed/, response.body,
+      "editor-layout-wrap must use position:fixed")
+  end
+
   # ─────────────────────────────────────────────────────────
   # Access control tests
   # ─────────────────────────────────────────────────────────

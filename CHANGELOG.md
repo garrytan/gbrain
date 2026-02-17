@@ -10,6 +10,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **PublicationSyncJob crash** - GrowSF News Publication had invalid `source_type: "growsf"` causing ArgumentError when creating ContentSource records. Fixed via migration and seed update
 - **Homepage N+1 queries** - Expanded eager loading to preload `highlight_set`, `duplicate_of`, and ActiveStorage file/blob/variant_records on featured_content_media, eliminating ~160 lazy queries per admin homepage render
 - **Admin post edit N+1 queries** - Added eager loading for channels, permaslugs, content bundle sources and media. Consolidated 6 separate Channel queries into a single grouped query. Added preloading in ContentBundleFormatter#all_bundle_media
+- **iOS Safari post editor** — Replace `100vh` layout with `position: fixed` to eliminate dual-scroll that swallowed touch events. Save, Preview, and Star buttons now work on mobile Safari
+- **Duplicate backdrop listener** — `openDetail()` in media actions was adding a new click handler on every call; now binds once
 
 ## [0.23.7.0] - 2026-02-16
 
