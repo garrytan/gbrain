@@ -1,3 +1,4 @@
+<% channels_by_type = @channels_by_type || Channel.active.ordered.group_by(&:channel_type) %>
 <div data-controller="channel-select">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/choices.js@11.1.0/public/assets/styles/choices.min.css">
   <style>
@@ -49,7 +50,7 @@
     <div style="margin-bottom: 12px;">
       <div style="font-size: 10px; font-weight: 500; color: var(--hills, #7A7570); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 4px;">Issues</div>
       <%= select_tag "post[channel_ids][]",
-          options_from_collection_for_select(Channel.issues.active.ordered, :id, :display_name, post.channel_ids),
+          options_from_collection_for_select(channels_by_type["issue"] || [], :id, :display_name, post.channel_ids),
           multiple: true,
           form: "post-form",
           data: { channel_select_target: "select" },
@@ -59,7 +60,7 @@
     <div style="margin-bottom: 12px;">
       <div style="font-size: 10px; font-weight: 500; color: var(--hills, #7A7570); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 4px;">Races</div>
       <%= select_tag "post[channel_ids][]",
-          options_from_collection_for_select(Channel.races.active.ordered, :id, :display_name, post.channel_ids),
+          options_from_collection_for_select(channels_by_type["race"] || [], :id, :display_name, post.channel_ids),
           multiple: true,
           form: "post-form",
           data: { channel_select_target: "select" },
@@ -69,18 +70,18 @@
     <div style="margin-bottom: 12px;">
       <div style="font-size: 10px; font-weight: 500; color: var(--hills, #7A7570); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 4px;">Propositions</div>
       <%= select_tag "post[channel_ids][]",
-          options_from_collection_for_select(Channel.propositions.active.ordered, :id, :display_name, post.channel_ids),
+          options_from_collection_for_select(channels_by_type["proposition"] || [], :id, :display_name, post.channel_ids),
           multiple: true,
           form: "post-form",
           data: { channel_select_target: "select" },
           style: "width: 100%;" %>
     </div>
 
-    <% if Channel.politicians.active.any? %>
+    <% if (channels_by_type["politician"] || []).any? %>
       <div style="margin-bottom: 12px;">
         <div style="font-size: 10px; font-weight: 500; color: var(--hills, #7A7570); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 4px;">Politicians</div>
         <%= select_tag "post[channel_ids][]",
-            options_from_collection_for_select(Channel.politicians.active.ordered, :id, :display_name, post.channel_ids),
+            options_from_collection_for_select(channels_by_type["politician"], :id, :display_name, post.channel_ids),
             multiple: true,
             form: "post-form",
             data: { channel_select_target: "select" },
@@ -91,7 +92,7 @@
     <div style="margin-bottom: 12px;">
       <div style="font-size: 10px; font-weight: 500; color: var(--hills, #7A7570); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 4px;">Regions</div>
       <%= select_tag "post[channel_ids][]",
-          options_from_collection_for_select(Channel.regions.active.ordered, :id, :display_name, post.channel_ids),
+          options_from_collection_for_select(channels_by_type["region"] || [], :id, :display_name, post.channel_ids),
           multiple: true,
           form: "post-form",
           data: { channel_select_target: "select" },

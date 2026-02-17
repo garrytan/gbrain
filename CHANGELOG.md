@@ -16,9 +16,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Vitest tests for save button SVG preservation, image upload `replaceWith` pattern, and media actions DOM stability
 - `touch-action: manipulation` on toolbar buttons to prevent iOS 300ms tap delay
 
+## [0.23.7.2] - 2026-02-17
+
+### Fixed
+- **Solid Queue zombie workers** — Worker threads silently died while heartbeats stayed alive, causing jobs to pile up for hours. Added SolidQueueWatchdog that detects zombie state (jobs waiting, no workers processing) and forces restart after 3 minutes. Fly.io auto-restarts the machine
+- **Queue DB connection pool** — Increased pool from 25 to 30 for the queue database to prevent connection pool exhaustion that likely caused the silent thread death
+- **Recurring command tasks** — `clear_solid_queue_finished_jobs` and `reading_channel_sync` were enqueued to `solid_queue_recurring` (unpolled queue). Added `queue: default` so workers pick them up
+- **Health endpoint** — Added Solid Queue throughput check to `/health` with per-queue stats, worker counts, and degraded detection
+
 ## [0.23.7.1] - 2026-02-16
 
 ### Fixed
+- **PublicationSyncJob crash** - GrowSF News Publication had invalid `source_type: "growsf"` causing ArgumentError when creating ContentSource records. Fixed via migration and seed update
+- **Homepage N+1 queries** - Expanded eager loading to preload `highlight_set`, `duplicate_of`, and ActiveStorage file/blob/variant_records on featured_content_media, eliminating ~160 lazy queries per admin homepage render
+- **Admin post edit N+1 queries** - Added eager loading for channels, permaslugs, content bundle sources and media. Consolidated 6 separate Channel queries into a single grouped query. Added preloading in ContentBundleFormatter#all_bundle_media
 - **iOS Safari post editor** — Replace `100vh` layout with `position: fixed` to eliminate dual-scroll that swallowed touch events. Save, Preview, and Star buttons now work on mobile Safari
 - **Duplicate backdrop listener** — `openDetail()` in media actions was adding a new click handler on every call; now binds once
 
