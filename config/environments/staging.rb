@@ -2,7 +2,7 @@ require "active_support/core_ext/integer/time"
 
 Rails.application.configure do
   # Staging is a production-like environment with email redirection.
-  # All emails get intercepted and sent to garry@garryslist.org with [STAGING] prefix.
+  # All emails get intercepted and sent to hello+staging@garryslist.org with [STAGING] prefix.
   # Everything else behaves identically to production.
 
   # Code is not reloaded between requests.
@@ -58,7 +58,7 @@ Rails.application.configure do
   config.action_mailer.asset_host = site_config[:base_url]
 
   # Resend API for transactional emails — StagingRedirectInterceptor ensures
-  # all emails go to garry@garryslist.org instead of real recipients.
+  # all emails go to hello+staging@garryslist.org instead of real recipients.
   config.action_mailer.delivery_method = :resend
 
   # Enable locale fallbacks for I18n (makes lookups for any locale fall back to

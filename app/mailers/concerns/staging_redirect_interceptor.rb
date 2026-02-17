@@ -1,5 +1,5 @@
 class StagingRedirectInterceptor
-  STAGING_RECIPIENT = "garry@garryslist.org"
+  STAGING_RECIPIENT = "hello+staging@garryslist.org"
 
   def self.delivering_email(message)
     original_to = message.to&.join(", ")
