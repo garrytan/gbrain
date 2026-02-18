@@ -1,0 +1,120 @@
+class Admin::NewsBiasController < Admin::BaseController
+  # GET /admin/news_bias
+  def index
+    @stats = compute_global_stats
+    @bias_distribution = ArticleAnalysis.bias_distribution
+    @publication_stats = ArticleAnalysis.publication_stats.to_a
+    @pagy, @recent_analyses = pagy(
+      ArticleAnalysis.completed.recent.includes(:content_source, :publication),
+      limit: 25
+    )
+  end
+
+  # GET /admin/news_bias/:id
+  def show
+    @analysis = ArticleAnalysis.includes(:content_source, :publication).find(params[:id])
+  end
+
+  # GET /admin/news_bias/publication/:id
+  def publication
+    @publication = Publication.find(params[:id])
+    @stats = compute_publication_stats(@publication)
+    @writer_stats = ArticleAnalysis.writer_stats(@publication.id).to_a
+    @pagy, @analyses = pagy(
+      ArticleAnalysis.completed.by_publication(@publication.id)
+        .recent.includes(:content_source),
+      limit: 25
+    )
+  end
+
+  # GET /admin/news_bias/writers?author=Name
+  def writer
+    @author = params[:author]
+    redirect_to admin_news_bias_path, alert: "Author required" and return if @author.blank?
+
+    @analyses_scope = ArticleAnalysis.completed.by_author(@author).includes(:content_source, :publication)
+    @stats = compute_writer_stats(@analyses_scope)
+    @common_fallacies = compute_common_fallacies(@analyses_scope)
+    @pagy, @analyses = pagy(@analyses_scope.recent, limit: 25)
+  end
+
+  # POST /admin/news_bias/analyze_article
+  def analyze_article
+    source = ContentSource.find(params[:content_source_id])
+    ArticleBiasAnalysisJob.perform_later(source.id)
+    redirect_back fallback_location: admin_news_bias_path,
+                  notice: "Analysis queued for \"#{source.title&.truncate(40)}\"."
+  end
+
+  # POST /admin/news_bias/publication/:id/analyze
+  def analyze_publication
+    publication = Publication.find(params[:id])
+    sources = publication.content_sources.articles
+                .where.not(id: ArticleAnalysis.select(:content_source_id))
+    count = 0
+    sources.find_each do |source|
+      BulkJob.perform_later("ArticleBiasAnalysisJob", source.id)
+      count += 1
+    end
+    redirect_to admin_news_bias_publication_path(publication),
+                notice: "#{count} articles queued for analysis."
+  end
+
+  # POST /admin/news_bias/analyze_all
+  def analyze_all
+    sources = ContentSource.articles
+                .where.not(id: ArticleAnalysis.select(:content_source_id))
+    count = 0
+    sources.find_each do |source|
+      BulkJob.perform_later("ArticleBiasAnalysisJob", source.id)
+      count += 1
+    end
+    redirect_to admin_news_bias_path,
+                notice: "#{count} articles queued for analysis."
+  end
+
+  private
+
+  def compute_global_stats
+    completed = ArticleAnalysis.completed
+    {
+      total_analyzed: completed.count,
+      avg_bias: completed.average(:bias_score)&.round || 0,
+      avg_quality: completed.average(:quality_score)&.round || 0,
+      pending_count: ArticleAnalysis.where(status: "pending").count,
+      failed_count: ArticleAnalysis.where(status: "failed").count,
+      unanalyzed_count: ContentSource.articles
+                          .where.not(id: ArticleAnalysis.select(:content_source_id)).count
+    }
+  end
+
+  def compute_publication_stats(publication)
+    analyses = ArticleAnalysis.completed.by_publication(publication.id)
+    {
+      total_analyzed: analyses.count,
+      avg_bias: analyses.average(:bias_score)&.round || 0,
+      avg_quality: analyses.average(:quality_score)&.round || 0,
+      total_articles: publication.content_sources.articles.count
+    }
+  end
+
+  def compute_writer_stats(scope)
+    {
+      total_articles: scope.count,
+      avg_bias: scope.average(:bias_score)&.round || 0,
+      avg_quality: scope.average(:quality_score)&.round || 0,
+      publications: scope.joins(:publication).distinct.pluck("publications.name")
+    }
+  end
+
+  def compute_common_fallacies(scope)
+    scope.where.not(logical_fallacies: [])
+         .pluck(:logical_fallacies)
+         .flatten
+         .group_by { |f| f["type"] }
+         .transform_values(&:count)
+         .sort_by { |_, count| -count }
+         .first(5)
+         .to_h
+  end
+end

@@ -1,0 +1,107 @@
+<%= render "bias_styles" %>
+
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <%# Header %>
+  <div class="mb-4">
+    <div style="font-size: 12px; margin-bottom: 4px;">
+      <%= link_to "News Bias", admin_news_bias_path, class: "link-muted" %> /
+    </div>
+    <h1 class="text-xl font-semibold"><%= @author %></h1>
+  </div>
+
+  <%# Stats %>
+  <div class="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-6">
+    <div class="stat-card">
+      <div class="stat-label">Articles</div>
+      <div class="stat-value"><%= @stats[:total_articles] %></div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Avg Bias</div>
+      <div class="stat-value"><%= @stats[:avg_bias] > 0 ? "+#{@stats[:avg_bias]}" : @stats[:avg_bias] %></div>
+      <%= render "bias_spectrum", score: @stats[:avg_bias] %>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Avg Quality</div>
+      <div class="stat-value"><%= @stats[:avg_quality] %>/100</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Publications</div>
+      <div class="stat-value"><%= @stats[:publications].length %></div>
+      <div style="font-size: 11px; color: var(--hills); margin-top: 2px;">
+        <%= @stats[:publications].join(", ") %>
+      </div>
+    </div>
+  </div>
+
+  <%# Common Fallacies %>
+  <% if @common_fallacies.any? %>
+    <div class="card" style="padding: 16px; margin-bottom: 20px;">
+      <h2 style="font-size: 15px; margin-bottom: 10px;">Common Fallacy Patterns</h2>
+      <div style="display: flex; flex-wrap: wrap; gap: 8px;">
+        <% @common_fallacies.each do |type, count| %>
+          <span class="fallacy-chip">
+            <%= type.tr("_", " ").titleize %> (<%= count %>)
+          </span>
+        <% end %>
+      </div>
+    </div>
+  <% end %>
+
+  <%# Articles Table %>
+  <div class="card">
+    <div style="padding: 12px 16px; border-bottom: 1px solid var(--fog);">
+      <h2 style="font-size: 15px; margin: 0;">Articles</h2>
+    </div>
+    <% if @analyses.empty? %>
+      <div class="empty-state">No analyses found for this author.</div>
+    <% else %>
+      <table>
+        <thead>
+          <tr>
+            <th>Article</th>
+            <th>Publication</th>
+            <th>Type</th>
+            <th>Bias</th>
+            <th>Quality</th>
+            <th>Issues</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @analyses.each do |analysis| %>
+            <tr>
+              <td>
+                <div style="max-width: 300px;">
+                  <%= link_to (analysis.content_source.title || "Untitled").truncate(60), admin_news_bias_show_path(analysis), class: "link" %>
+                </div>
+              </td>
+              <td>
+                <% if analysis.publication %>
+                  <%= link_to analysis.publication.name, admin_news_bias_publication_path(analysis.publication), class: "link-muted" %>
+                <% end %>
+              </td>
+              <td>
+                <% if analysis.article_type.present? %>
+                  <span class="badge badge-neutral"><%= analysis.article_type %></span>
+                <% end %>
+              </td>
+              <td><%= render "bias_badge", score: analysis.bias_score %></td>
+              <td>
+                <% if analysis.quality_score.present? %>
+                  <% ql = ArticleAnalysis.quality_label(analysis.quality_score) %>
+                  <span class="badge quality-<%= ql %>"><%= analysis.quality_score %></span>
+                <% end %>
+              </td>
+              <td>
+                <% issues = analysis.fallacy_count + analysis.loaded_language_count + analysis.claim_count %>
+                <% if issues > 0 %>
+                  <span class="badge badge-warning"><%= issues %></span>
+                <% end %>
+              </td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+      <%== pagy_nav(@pagy) if @pagy.pages > 1 %>
+    <% end %>
+  </div>
+</div>

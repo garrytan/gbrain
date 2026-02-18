@@ -210,6 +210,16 @@ Rails.application.routes.draw do
         post :sync
       end
     end
+    scope "news_bias", controller: "news_bias", as: "news_bias" do
+      get "/", action: :index
+      post "analyze_all", action: :analyze_all
+      post "analyze_article", action: :analyze_article
+      get "publication/:id", action: :publication, as: :publication
+      post "publication/:id/analyze", action: :analyze_publication, as: :analyze_publication
+      get "writers", action: :writer, as: :writer
+      get ":id", action: :show, as: :show
+    end
+
     resources :publications do
       member do
         post :analyze
