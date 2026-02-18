@@ -58,7 +58,7 @@ class VoiceJudge
     coach_energy: 0.5
   }.freeze
 
-  def initialize(model: "claude-sonnet-4-20250514", mode: :default)
+  def initialize(model: AnthropicAdapter::MODEL_SONNET, mode: :default)
     @model = model
     @mode = mode
     @client = Anthropic::Client.new(api_key: Rails.application.credentials.anthropic[:api_key])

@@ -76,3 +76,41 @@ sending_welcome_email:
   generated_body: "Welcome aboard!\n\n-Garry"
   user_context: '{"first_name":"Garry"}'
   post_data: '{}'
+
+# Response emails for self-improvement loop testing
+response_edited_one:
+  user: verified_user
+  email_type: response
+  status: sent
+  in_response_to_reply: response_source_reply_one
+  generated_body: "Thanks for your thoughts on the housing bill! Really appreciate your support."
+  final_body: "Good points on Wiener's housing bill. Appreciate you following along."
+  conversation_id: <%= ActiveRecord::FixtureSet.identify(:response_edited_one) %>
+  user_context: '{}'
+  post_data: '{}'
+  sent_at: <%= 2.days.ago.to_fs(:db) %>
+  updated_at: <%= 2.days.ago.to_fs(:db) %>
+
+response_edited_two:
+  user: regular_user
+  email_type: response
+  status: sent
+  in_response_to_reply: response_source_reply_two
+  generated_body: "I hear you on the safety situation. It's definitely a concern for the community."
+  final_body: "Yeah the Sunset situation is rough. We're covering it closely."
+  conversation_id: <%= ActiveRecord::FixtureSet.identify(:response_edited_two) %>
+  user_context: '{}'
+  post_data: '{}'
+  sent_at: <%= 1.day.ago.to_fs(:db) %>
+  updated_at: <%= 1.day.ago.to_fs(:db) %>
+
+response_no_edit:
+  user: admin_user
+  email_type: response
+  status: sent
+  generated_body: "Thanks for reaching out! Great to hear from you."
+  conversation_id: <%= ActiveRecord::FixtureSet.identify(:response_no_edit) %>
+  user_context: '{}'
+  post_data: '{}'
+  sent_at: <%= 2.weeks.ago.to_fs(:db) %>
+  updated_at: <%= 3.days.ago.to_fs(:db) %>

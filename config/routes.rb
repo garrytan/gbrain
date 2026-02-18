@@ -42,6 +42,7 @@ Rails.application.routes.draw do
   post "invite", to: "invite_codes#create", as: :invite
   delete "invite", to: "invite_codes#destroy", as: :forget_invite
   post "article-join", to: "applications#quick_start", as: :article_join
+  get "blocked", to: "pages#blocked"
   get "terms", to: "pages#terms"
   get "privacy", to: "pages#privacy"
   get "privacy/state", to: "pages#state_privacy", as: :state_privacy
@@ -119,6 +120,8 @@ Rails.application.routes.draw do
       end
       member do
         post :impersonate
+        post :block
+        post :unblock
         get :summary
         post :clear_bounce
         post :mark_replies_read
@@ -176,6 +179,7 @@ Rails.application.routes.draw do
         get :review
         post :batch_generate_welcome
         post :batch_regenerate_welcome
+        post :send_queued_welcomes
       end
       member do
         post :approve
@@ -257,6 +261,7 @@ Rails.application.routes.draw do
         member do
           post :approve
           post :skip
+          post :unskip
           post :send_single
           post :reset
           post :regenerate
@@ -269,12 +274,18 @@ Rails.application.routes.draw do
     resources :inbox, only: [:index, :show], controller: "inbox" do
       collection do
         get :rewrites
+        post :send_queued
+        post :skip_reply
+        post :unskip_reply
+        post :generate_response
       end
     end
     resources :inbox_responses, only: [:show, :update] do
       member do
         post :approve
+        post :send_single
         post :skip
+        post :unskip
         post :regenerate
       end
     end

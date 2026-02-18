@@ -5,6 +5,10 @@ class ProcessUserReplyJob < ApplicationJob
     reply = UserReply.find_by(id: user_reply_id)
     return unless reply
     return unless reply.processing_status == "pending"
+    unless reply.user
+      reply.update!(processing_status: "processed", inbox_status: "needs_review")
+      return
+    end
 
     extracted = extract_memories(reply)
 

@@ -38,7 +38,7 @@ class Admin::MembershipsController < Admin::BaseController
     @membership = Membership.find(params[:id])
     @membership.approve!
 
-    if params[:send_welcome]
+    if params[:send_welcome] || params[:queue_welcome]
       # Use explicit welcome_email_id when provided (prevents cross-person bugs from stale UI state).
       # Falls back to .last for backward compatibility with non-React callers.
       welcome = if params[:welcome_email_id].present?
@@ -76,8 +76,20 @@ class Admin::MembershipsController < Admin::BaseController
           welcome.update!(final_subject: params[:final_subject], final_body: params[:final_body])
           welcome.compute_diff!
         end
-        UserMailer.welcome(welcome).deliver_later
-        welcome.mark_sending!
+
+        if params[:queue_welcome]
+          # Queue only: mark as approved without sending
+          welcome.update!(
+            status: "approved",
+            approved_at: Time.current,
+            final_subject: welcome.final_subject || welcome.generated_subject,
+            final_body: welcome.final_body || welcome.generated_body
+          )
+        else
+          # Send immediately
+          UserMailer.welcome(welcome).deliver_later
+          welcome.mark_sending!
+        end
       end
     end
 
@@ -126,6 +138,16 @@ class Admin::MembershipsController < Admin::BaseController
       WelcomeEmailGenerationJob.perform_later(m.user_id)
     end
     render json: { queued: missing.size }
+  end
+
+  def send_queued_welcomes
+    welcomes = UserEmail.welcomes.where(status: "approved")
+    count = welcomes.count
+    welcomes.find_each do |welcome|
+      welcome.update!(status: "sending")
+      UserMailer.welcome(welcome).deliver_later
+    end
+    render json: { sent: count }
   end
 
   def batch_regenerate_welcome

@@ -1,0 +1,117 @@
+require "test_helper"
+
+class UserMailerTest < ActionMailer::TestCase
+  setup do
+    @user = users(:verified_user)
+
+    # Create a welcome email as thread root
+    @thread_root = UserEmail.create!(
+      user: @user, email_type: "welcome", status: "sent",
+      generated_subject: "Welcome!", generated_body: "Hi there",
+      generated_at: 1.day.ago, sent_at: 1.day.ago,
+      sent_message_id: "<root-123@garryslist.org>"
+    )
+
+    # Create inbound reply
+    @reply = UserReply.create!(
+      user_email: @thread_root, user: @user, inbox_status: "needs_review",
+      raw_body: "Thanks Garry!", extracted_body: "Thanks Garry!",
+      from_email: "verified@example.com", subject: "Re: Welcome!",
+      to_addresses: ["email-#{@thread_root.id}@reply.garryslist.org"],
+      cc_addresses: ["friend@example.com"],
+      message_id: "<reply-456@mail.example.com>", processing_status: "processed",
+      received_at: 1.hour.ago
+    )
+  end
+
+  # ─── Default recipient ──────────────────────────────────────────
+
+  test "default recipient derived from user email" do
+    response = UserEmail.create!(
+      user: @user, email_type: "response", status: "approved",
+      generated_body: "Great to have you.", in_response_to_reply: @reply,
+      conversation_id: @thread_root.id
+    )
+
+    mail = UserMailer.response(response)
+    assert_equal [@user.email_address], mail.to
+    assert_nil mail.cc
+    assert_nil mail.bcc
+  end
+
+  test "default recipient derived from inbound reply for cold inbound" do
+    cold_reply = UserReply.create!(
+      inbox_status: "needs_review",
+      raw_body: "Hi there!", from_email: "stranger@example.com",
+      subject: "Question about Garry's List",
+      message_id: "<cold-789@mail.example.com>", processing_status: "processed",
+      received_at: 1.hour.ago
+    )
+
+    response = UserEmail.create!(
+      email_type: "response", status: "approved",
+      generated_body: "Welcome!", in_response_to_reply: cold_reply
+    )
+
+    mail = UserMailer.response(response)
+    assert_equal ["stranger@example.com"], mail.to
+  end
+
+  # ─── final_to overrides ─────────────────────────────────────────
+
+  test "final_to overrides default recipient" do
+    response = UserEmail.create!(
+      user: @user, email_type: "response", status: "approved",
+      generated_body: "Great to have you.", in_response_to_reply: @reply,
+      conversation_id: @thread_root.id,
+      final_to: ["other@example.com"]
+    )
+
+    mail = UserMailer.response(response)
+    assert_equal ["other@example.com"], mail.to
+  end
+
+  # ─── final_cc and final_bcc ────────────────────────────────────
+
+  test "final_cc and final_bcc included in mail" do
+    response = UserEmail.create!(
+      user: @user, email_type: "response", status: "approved",
+      generated_body: "Great to have you.", in_response_to_reply: @reply,
+      conversation_id: @thread_root.id,
+      final_cc: ["cc1@example.com", "cc2@example.com"],
+      final_bcc: ["secret@example.com"]
+    )
+
+    mail = UserMailer.response(response)
+    assert_equal ["cc1@example.com", "cc2@example.com"], mail.cc
+    assert_equal ["secret@example.com"], mail.bcc
+  end
+
+  # ─── final_subject ─────────────────────────────────────────────
+
+  test "final_subject overrides default Re: subject" do
+    response = UserEmail.create!(
+      user: @user, email_type: "response", status: "approved",
+      generated_body: "Great to have you.", in_response_to_reply: @reply,
+      conversation_id: @thread_root.id,
+      final_subject: "Custom subject line"
+    )
+
+    mail = UserMailer.response(response)
+    assert_equal "Custom subject line", mail.subject
+  end
+
+  # ─── Empty final_to falls back ─────────────────────────────────
+
+  test "empty final_to falls back to default recipient" do
+    response = UserEmail.create!(
+      user: @user, email_type: "response", status: "approved",
+      generated_body: "Great to have you.", in_response_to_reply: @reply,
+      conversation_id: @thread_root.id,
+      final_to: []
+    )
+
+    mail = UserMailer.response(response)
+    assert_equal [@user.email_address], mail.to
+  end
+end

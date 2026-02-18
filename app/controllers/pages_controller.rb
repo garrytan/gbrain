@@ -41,6 +41,10 @@ class PagesController < ApplicationController
     @posts = Post.published.public_posts.newest_first.limit(10)
   end
 
+  def blocked
+    render layout: false
+  end
+
   def join
   end
 

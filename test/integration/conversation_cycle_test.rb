@@ -106,9 +106,9 @@ class ConversationCycleTest < ActionDispatch::IntegrationTest
     assert_equal reply, thread.second
     assert_equal response_email, thread.third
 
-    # Step 6: Admin approves and sends response
+    # Step 6: Admin approves and sends response (send_single = approve + immediate send)
     sign_in_as(@admin)
-    post approve_admin_inbox_response_path(response_email), as: :json
+    post send_single_admin_inbox_response_path(response_email), as: :json
     assert_response :success
 
     response_email.reload

@@ -11,7 +11,7 @@ class ApplicationsController < ApplicationController
       return
     end
 
-    @user = User.new
+    @user = User.new(email_address: params[:email]&.strip&.downcase)
   end
 
   def quick_start

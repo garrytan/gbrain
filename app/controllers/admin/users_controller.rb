@@ -10,8 +10,16 @@ class Admin::UsersController < Admin::BaseController
         users = users.joins(:membership).where(memberships: { status: "active" })
       when "applied"
         users = users.joins(:membership).where(memberships: { status: "applied" })
-      when "no_membership"
+      when "no_membership", "no_application"
         users = users.left_joins(:membership).where(memberships: { id: nil })
+      when "approved"
+        users = users.joins(:membership).where(memberships: { status: "approved" })
+      when "blocked"
+        users = users.where.not(blocked_at: nil)
+      when "admins"
+        users = users.where(admin: true)
+      when "lifetime"
+        users = users.joins(:membership).where(memberships: { membership_type: "lifetime" })
       end
     end
 
@@ -78,6 +86,22 @@ class Admin::UsersController < Admin::BaseController
       @social_connections = @user.social_connections.order(:provider, :created_at)
       @block_list_matches = BlockListMatcher.check_user(@user)
     end
+  end
+
+  def block
+    @user = User.find(params[:id])
+    if @user.admin?
+      redirect_to admin_user_path(@user), alert: "Cannot block admin users."
+      return
+    end
+    @user.block!(by: current_user)
+    redirect_to admin_user_path(@user), notice: "#{@user.name || @user.email_address} has been blocked."
+  end
+
+  def unblock
+    @user = User.find(params[:id])
+    @user.unblock!
+    redirect_to admin_user_path(@user), notice: "#{@user.name || @user.email_address} has been unblocked."
   end
 
   def clear_bounce

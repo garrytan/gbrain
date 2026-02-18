@@ -1,0 +1,54 @@
+name: personal_story_shared
+category: personalization
+description: |
+  Member shares a personal story about government dysfunction.
+  Should empathize briefly and ask a deeper question.
+
+user_context:
+  first_name: Rachel
+  full_name: Rachel Nguyen
+  email: rachel@example.com
+  membership_status: active
+  admin_summary: "Restaurant owner in North Beach. Vietnamese-American. Active in merchant association."
+
+conversation_thread:
+  - direction: outbound
+    body: |
+      Hey Rachel - saw the city just approved another round of sidewalk dining permits. How's business doing with the new setup?
+
+      -Garry
+    created_at: "2026-02-11"
+  - direction: inbound
+    body: |
+      Don't get me started. It took us 8 months and $12k in fees to get a permit that should have been automatic. Meanwhile the parklet next door has been abandoned for a year and nobody cleans it up. I love this city but the bureaucracy is absolutely crushing small businesses. Three of my neighbors on Columbus have closed in the last year.
+    from_email: rachel@example.com
+    created_at: "2026-02-14"
+
+expectations:
+  - type: body_contains
+    patterns:
+      - "-Garry"
+  - type: body_contains_any
+    patterns:
+      - "/permit/i"
+      - "/8 month/i"
+      - "/bureaucra/i"
+      - "/north beach/i"
+      - "/columbus/i"
+      - "/restaurant/i"
+      - "/closed/i"
+      - "/small business/i"
+  - type: body_excludes
+    patterns:
+      - "Dear Rachel"
+      - "/here's the kicker/i"
+      - "/let me break/i"
+      - "/I can only imagine/i"
+  - type: ends_with_question
+  - type: body_word_count
+    max_words: 120
+  - type: quality_check
+    criteria:
+      question_quality: 0.7
+      personalization: 0.7
+      voice_fidelity: 0.7

@@ -4,9 +4,13 @@
     <h1 class="text-xl font-semibold">Users</h1>
     <div class="flex gap-1 flex-wrap">
       <%= link_to "All", admin_users_path, class: "btn #{params[:status].blank? ? 'btn-tab-active' : 'btn-tab'}" %>
-      <%= link_to "Active Members", admin_users_path(status: "active"), class: "btn #{params[:status] == 'active' ? 'btn-tab-active' : 'btn-tab'}" %>
+      <%= link_to "Active", admin_users_path(status: "active"), class: "btn #{params[:status] == 'active' ? 'btn-tab-active' : 'btn-tab'}" %>
+      <%= link_to "Approved", admin_users_path(status: "approved"), class: "btn #{params[:status] == 'approved' ? 'btn-tab-active' : 'btn-tab'}" %>
       <%= link_to "Applied", admin_users_path(status: "applied"), class: "btn #{params[:status] == 'applied' ? 'btn-tab-active' : 'btn-tab'}" %>
-      <%= link_to "No Membership", admin_users_path(status: "no_membership"), class: "btn #{params[:status] == 'no_membership' ? 'btn-tab-active' : 'btn-tab'}" %>
+      <%= link_to "No App", admin_users_path(status: "no_application"), class: "btn #{params[:status] == 'no_application' ? 'btn-tab-active' : 'btn-tab'}" %>
+      <%= link_to "Blocked", admin_users_path(status: "blocked"), class: "btn #{params[:status] == 'blocked' ? 'btn-tab-active' : 'btn-tab'}" %>
+      <%= link_to "Admins", admin_users_path(status: "admins"), class: "btn #{params[:status] == 'admins' ? 'btn-tab-active' : 'btn-tab'}" %>
+      <%= link_to "Lifetime", admin_users_path(status: "lifetime"), class: "btn #{params[:status] == 'lifetime' ? 'btn-tab-active' : 'btn-tab'}" %>
     </div>
   </div>
 
@@ -66,6 +70,9 @@
               <% else %>
                 <span class="badge badge-neutral">—</span>
               <% end %>
+              <% if user.blocked? %>
+                <span class="badge badge-danger ml-1">Blocked</span>
+              <% end %>
               <% if user.admin? %>
                 <span class="badge badge-purple ml-1">Admin</span>
               <% end %>
@@ -119,6 +126,9 @@
               <% end %>
             <% else %>
               <span class="badge badge-neutral">—</span>
+            <% end %>
+            <% if user.blocked? %>
+              <span class="badge badge-danger">Blocked</span>
             <% end %>
             <% if user.admin? %>
               <span class="badge badge-purple">Admin</span>

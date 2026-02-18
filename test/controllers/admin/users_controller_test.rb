@@ -85,6 +85,102 @@ class Admin::UsersControllerTest < ActionDispatch::IntegrationTest
   end
 
   # ─────────────────────────────────────────────────
+  # Block / Unblock
+  # ─────────────────────────────────────────────────
+
+  test "block action blocks user and redirects" do
+    user = users(:regular_user)
+    post block_admin_user_path(user)
+
+    assert_redirected_to admin_user_path(user)
+    assert user.reload.blocked?
+    assert_equal @admin, user.blocked_by
+    assert flash[:notice].include?("blocked")
+  end
+
+  test "block action destroys user sessions" do
+    user = users(:regular_user)
+    user.sessions.create!
+    assert user.sessions.count > 0
+
+    post block_admin_user_path(user)
+    assert_equal 0, user.sessions.count
+  end
+
+  test "cannot block admin users" do
+    admin = users(:garry_tan)
+    post block_admin_user_path(admin)
+
+    assert_redirected_to admin_user_path(admin)
+    assert_not admin.reload.blocked?
+    assert flash[:alert].include?("Cannot block admin")
+  end
+
+  test "unblock action unblocks user and redirects" do
+    blocked = users(:blocked_user)
+    post unblock_admin_user_path(blocked)
+
+    assert_redirected_to admin_user_path(blocked)
+    assert_not blocked.reload.blocked?
+    assert flash[:notice].include?("unblocked")
+  end
+
+  test "show page displays blocked banner for blocked user" do
+    blocked = users(:blocked_user)
+    get admin_user_path(blocked)
+    assert_response :success
+    assert_select "div", /This user is blocked/
+  end
+
+  test "show page displays block button for non-admin user" do
+    user = users(:regular_user)
+    get admin_user_path(user)
+    assert_response :success
+    assert_match %r{/admin/users/#{user.id}/block}, response.body
+  end
+
+  test "show page displays unblock button for blocked user" do
+    blocked = users(:blocked_user)
+    get admin_user_path(blocked)
+    assert_response :success
+    assert_match %r{/admin/users/#{blocked.id}/unblock}, response.body
+    assert_select "div", /This user is blocked/
+  end
+
+  # ─────────────────────────────────────────────────
+  # Index tabs
+  # ─────────────────────────────────────────────────
+
+  test "index blocked tab returns only blocked users" do
+    get admin_users_path(status: "blocked")
+    assert_response :success
+    assert_match users(:blocked_user).email_address, response.body
+    assert_no_match /regular@example\.com/, response.body
+  end
+
+  test "index admins tab returns only admins" do
+    get admin_users_path(status: "admins")
+    assert_response :success
+    assert_match users(:admin_user).email_address, response.body
+    assert_no_match /regular@example\.com/, response.body
+  end
+
+  test "index approved tab works" do
+    get admin_users_path(status: "approved")
+    assert_response :success
+  end
+
+  test "index no_application tab works" do
+    get admin_users_path(status: "no_application")
+    assert_response :success
+  end
+
+  test "index lifetime tab works" do
+    get admin_users_path(status: "lifetime")
+    assert_response :success
+  end
+
+  # ─────────────────────────────────────────────────
   # Search
   # ─────────────────────────────────────────────────
 

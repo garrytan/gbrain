@@ -28,3 +28,30 @@ processed_reply:
     - category: issue
       content: "Feels safety situation in Sunset has gotten worse recently"
   received_at: <%= 3.days.ago.to_fs(:db) %>
+
+# Standalone reply fixtures for response email testing (not tied to sent_run cascade)
+response_source_reply_one:
+  user_email: pending_email
+  user: verified_user
+  raw_body: "Thanks Garry, housing bill looks great."
+  extracted_body: "Thanks Garry, housing bill looks great."
+  from_email: verified@example.com
+  subject: "Re: Housing update"
+  message_id: "<resp-src-1@mail.example.com>"
+  in_reply_to: "<digest-pending_email@reply.garryslist.org>"
+  processing_status: processed
+  inbox_status: pending
+  received_at: <%= 4.days.ago.to_fs(:db) %>
+
+response_source_reply_two:
+  user_email: generated_email
+  user: regular_user
+  raw_body: "The safety situation in my neighborhood is getting worse."
+  extracted_body: "The safety situation in my neighborhood is getting worse."
+  from_email: regular@example.com
+  subject: "Re: Safety update"
+  message_id: "<resp-src-2@mail.example.com>"
+  in_reply_to: "<digest-generated_email@reply.garryslist.org>"
+  processing_status: processed
+  inbox_status: pending
+  received_at: <%= 2.days.ago.to_fs(:db) %>
