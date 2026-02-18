@@ -27,6 +27,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Editable To/CC/BCC/Subject in inbox** — Admin can now see and edit recipient fields before sending response emails. Pre-filled from inbound reply, with comma-separated editing and per-field override on approve/send
 - **Draggable thread/draft splitter** — The divider between email thread and AI Draft is now draggable up/down, with position saved to localStorage as % of viewport
 - **UserInfoPanel admin links** — User names in inbox and digest reviewer now link to their admin profile page
+- **Encouraging character counters** — membership form essay fields now show field-specific encouragement messages that cycle through 5 variations instead of generic "0/80 characters"
+- **Affinity scoring rubric** — applicant scorer now uses full -100 to 100 range with detailed rubric, fixing 69.6% of applicants clustering at exactly 75
+- **Nuanced political signals** — progressive omni-cause detection, leader calibration (Jackie Fielder=-99, AOC=-5, Bernie=neutral), union nuance (public sector=bad, trade=neutral, police=good), pro-Israel=positive
+- **11 new eval cases** — civic_action_founder, serial_founder_thiel, yc_founder_civic_bet, passive_tech_employee, brief_but_aligned, bernie_inspired_moderate, progressive_omnicause, pro_israel_civic_leader, union_carpenter_homeowner, teachers_union_striker, election_skeptic_maga
+- **`applicants:rescore` rake task** — re-scores all existing applicant screenings with updated prompt, shows distribution histogram and biggest movers
 
 ### Fixed
 - **Preview font matches Gmail** — Draft preview pane now uses 13px Arial (matching Gmail) instead of inflated prose-sm sizing
@@ -34,6 +39,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 - **Response prompt improvements** — Replies now always end with a question to keep conversations going; `save_memory` is mandatory when member reveals personal info
 - **UserReply response_email scope** — Excludes already-sent responses so follow-up drafts don't get hidden
+- Renamed `tech_progressive` eval case to `pro_tech`
 
 ## [0.24.2.3] - 2026-02-18
 
@@ -51,6 +57,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Inbox handles unknown senders** — Admin inbox displays `from_email` for conversations from users not in the system
 
 ## [0.24.2.1] - 2026-02-18
+
+### Fixed
+- **Resend rate limit errors dropping emails** — `ActionMailer::MailDeliveryJob` now retries on Resend 429 (rate limit) using the server's `retry-after` header, up to 5 attempts. Also retries on Resend 500 (server error) with polynomial backoff, 3 attempts. Previously these errors were unhandled and emails were lost.
 
 ### Changed
 - **Resend diagnostics per-environment** — `rake resend:debug` now shows separate sections for production (garryslist.org) and staging (garryslist.dev) with Resend API domain verification, DNS MX record checks, and recent emails per environment. DB stats labeled as blended across envs

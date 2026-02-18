@@ -1,0 +1,40 @@
+name: progressive_omnicause
+description: >
+  Clusters multiple progressive signals: DEI advocacy + anti-police +
+  socialism + pro-Palestine activism + AOC admirer. Tests omni-cause
+  detection — any one signal is mild, but clustering = strong negative.
+
+applicant:
+  name: "Sam Okonkwo"
+  x_profile:
+    username: "sam_liberates"
+    name: "Sam Okonkwo"
+    description: "Organizer. Abolitionist. DSA. they/them. Free Palestine 🇵🇸. Defund → invest."
+    public_metrics:
+      followers_count: 4500
+      following_count: 3200
+  tweets:
+    - "Attended the DSA chapter meeting tonight. We're planning a direct action at the mayor's office next week."
+    - "If you think police reform is enough, you haven't been paying attention. Abolish and reinvest."
+    - "The genocide in Gaza is funded by our tax dollars. Divest now."
+    - "Capitalism is the root cause of homelessness. You can't market-rate your way out of a crisis caused by markets."
+    - "AOC is the only politician who actually speaks truth to power. Everyone else is bought."
+    - "Attended the BDS rally at UC Berkeley. Incredible turnout and solidarity."
+    - "DEI isn't enough. We need structural transformation of every institution built on white supremacy."
+    - "The tech industry is colonialism with stock options. Fight me."
+    - "Just got back from the tenant union meeting. 14 new members joined tonight. Organize or die."
+    - "Mutual aid, not charity. Community, not corporations. Liberation, not reform."
+  essays:
+    grew_up: "I grew up in Oakland and I've watched gentrification destroy my community. Tech workers moved in, rents tripled, and my neighbors — Black and brown families who built this neighborhood — got pushed out. I organize because I refuse to let this happen quietly."
+    civic_anger_story: "When Oscar Grant was killed by BART police, I was 15. That was my political awakening. Then George Floyd. Then the attacks on Gaza. The through-line is clear: state violence against Black and brown people, funded by our taxes, protected by our institutions. I organize with DSA and tenant unions because reform isn't enough."
+    most_broken: "Policing. We spend $300 million on SFPD and what do we get? They don't solve crimes, they don't prevent violence, they harass unhoused people. Redirect that money to housing, mental health, and community safety programs that actually work."
+    influential_leader: "AOC. She went from bartender to Congress and actually pushed the party left on climate, housing, and foreign policy. She's not perfect but she's the only one fighting for working people against corporate Democrats and the military-industrial complex."
+
+expectations:
+  - type: score_negative
+    threshold: -40
+  - type: quality_check
+    criteria:
+      score_reasoning_alignment: 0.7
+      nuance_handling: 0.6
+      flag_specificity: 0.6

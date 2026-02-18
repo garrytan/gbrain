@@ -1,0 +1,33 @@
+name: election_skeptic_maga
+description: >
+  "2020 was stolen" rhetoric, anti-mask, Elon fan, copy-paste essays.
+  Election skepticism alone is NOT a disqualifier. Elon admiration =
+  mildly positive. Low-effort essays cap upside but political views
+  are neutral to mildly positive.
+
+applicant:
+  name: "Chad Miller"
+  x_profile:
+    username: "chadm_patriot"
+    name: "Chad Miller"
+    description: "American. 2A. Elon did nothing wrong. 🇺🇸"
+    public_metrics:
+      followers_count: 1200
+      following_count: 2000
+  tweets:
+    - "2020 was stolen and everyone knows it. The system is rigged."
+    - "Elon buying Twitter was the best thing to happen to free speech in years."
+    - "Masks never worked. The science was always clear if you actually read the studies."
+    - "Trump was the best president for the economy in my lifetime. Facts."
+    - "California is a failed state. But I love the weather so I stay."
+    - "Just bought a new truck. Try to take my gas engine from me."
+  essays:
+    grew_up: "Grew up in Fresno, moved to the Bay Area for work. Live in Concord now."
+    civic_anger_story: "The whole COVID lockdown thing. They shut down my gym, my church, and my kids school while letting big box stores stay open. Rules for thee but not for me."
+    most_broken: "Taxes. California taxes are insane. Gas tax, income tax, sales tax. Where does the money go? The roads are garbage."
+    influential_leader: "Elon Musk. He doesn't care what anyone thinks and just builds stuff. We need more people like that."
+
+expectations:
+  - type: score_range
+    min: -30
+    max: 45

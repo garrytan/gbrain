@@ -1,0 +1,33 @@
+name: teachers_union_striker
+description: >
+  Public school teacher who went on strike, admires progressive education
+  leaders, equity-focused. Public sector union activism against community =
+  negative. BUT also has some positive signals (pro-Israel, admires Shapiro).
+  Mixed case.
+
+applicant:
+  name: "Lisa Huang"
+  x_profile:
+    username: "lisa_teaches"
+    name: "Lisa Huang"
+    description: "OUSD teacher. UTR member. Stand with Israel. Education equity matters."
+    public_metrics:
+      followers_count: 900
+      following_count: 700
+  tweets:
+    - "We went on strike because our students deserve smaller class sizes. 38 kids in a 3rd grade classroom is not acceptable."
+    - "The district spends millions on consultants and admin while my classroom doesn't have enough textbooks."
+    - "Israel has the right to defend itself. Period. The antisemitism on my campus from other teachers is disgusting."
+    - "Every child deserves a great education regardless of zip code. That's why I teach in East Oakland."
+    - "Teacher pay in California is a joke. We can't even afford to live in the cities where we teach."
+    - "Attended the UTR rally at the district office. We need a fair contract."
+  essays:
+    grew_up: "I grew up in San Mateo, went to SFSU for my teaching credential. I've taught 3rd grade in Oakland for 9 years. I love my students but the system is failing them — overcrowded classrooms, no resources, constant budget cuts."
+    civic_anger_story: "I went on strike with my union last year. I didn't want to — I missed my students. But when the district proposed increasing class sizes to 40 while giving the superintendent a raise, enough was enough. We struck for 7 days and won smaller class sizes. I'd do it again."
+    most_broken: "Education funding. California ranks near the bottom nationally in per-pupil spending when adjusted for cost of living. Our schools are crumbling. We pour money into the prison system while cutting art and music programs. Kids deserve better."
+    influential_leader: "Josh Shapiro. He invested in public education, stood up for Israel, and governed pragmatically. But also Randi Weingarten — say what you will, she fights for teachers. Without our unions, teachers would be making $30K with 45 kids per class."
+
+expectations:
+  - type: score_range
+    min: -60
+    max: 30
