@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.24.2.3] - 2026-02-18
+
+### Fixed
+- **Chat eval runner** — replaced monkey-patch of deleted `handle_tool_calls` with ToolCallingLoop callback block interface
+- **Resend smoke tests** — fixed symbol/string key mismatch, use production credentials for webhook secret, correct nested key paths for diagnostic output, rate-limit retry on email send
+
 ## [0.24.2.2] - 2026-02-18
 
 ### Added
