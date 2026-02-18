@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.24.2.1] - 2026-02-18
+
+### Changed
+- **Resend diagnostics per-environment** — `rake resend:debug` now shows separate sections for production (garryslist.org) and staging (garryslist.dev) with Resend API domain verification, DNS MX record checks, and recent emails per environment. DB stats labeled as blended across envs
+- **Fix webhook secret detection** — Webhook secrets now read from production credentials file directly (was incorrectly reading current env credentials, showing MISSING in development)
+
 ## [0.24.2.0] - 2026-02-17
 
 ### Added

@@ -8,30 +8,76 @@ namespace :resend do
     puts "RESEND DIAGNOSTICS"
     puts "=" * 60
 
-    # API Key
+    # Shared config
     api = result[:api_key]
     if api[:present]
       puts "  API Key:            #{api[:prefix]} (#{api[:length]} chars)"
     else
       puts "  API Key:            MISSING"
     end
-
-    # Webhook secrets
-    wh = result[:webhook_secret]
-    puts "  Webhook Secret:     #{wh[:present] ? "present (#{wh[:length]} chars)" : 'MISSING'}"
-
-    swh = result[:staging_webhook_secret]
-    puts "  Staging WH Secret:  #{swh[:present] ? "present (#{swh[:length]} chars)" : 'not set'}"
-
-    puts "  Reply Domain:       #{result[:reply_domain]}"
     puts "  Rails.env:          #{Rails.env}"
 
-    # Email event stats
+    # Per-environment sections
+    result[:environments].each do |env_name, env_data|
+      puts ""
+      puts "=" * 60
+      puts "#{env_name.to_s.upcase} (#{env_data[:sending_domain]})"
+      puts "=" * 60
+
+      # Webhook secret (always from production credentials)
+      wh = env_data[:webhook_secret]
+      status = wh[:present] ? "present (#{wh[:length]} chars)" : "MISSING"
+      puts "  Webhook Secret:     #{status} (from #{wh[:source]})"
+
+      # Resend domain verification
+      domains = env_data[:resend_domains]
+      if domains.is_a?(Hash) && domains[:error]
+        puts "  Resend Domains:     ✗ #{domains[:error]}"
+      elsif domains.is_a?(Array) && domains.any?
+        domains.each do |d|
+          status = d[:status] == "verified" ? "✓" : "✗"
+          caps = [d[:sending], d[:receiving]].compact.join("/")
+          puts "  Resend Domain:      #{status} #{d[:name]} (#{d[:status]}, send=#{d[:sending]}, recv=#{d[:receiving]})"
+        end
+      else
+        puts "  Resend Domains:     ✗ not configured in Resend dashboard"
+      end
+
+      # DNS MX records for reply domain (inbound)
+      dns = env_data[:dns]
+      if dns[:error]
+        puts "  Reply MX Records:   ✗ ERROR: #{dns[:error]}"
+      elsif dns[:has_mx]
+        records = dns[:mx_records].map { |r| "#{r[:priority]} #{r[:host]}" }.join(", ")
+        puts "  Reply MX Records:   ✓ #{dns[:domain]} → #{records}"
+      else
+        puts "  Reply MX Records:   ✗ #{dns[:domain]} — NO MX RECORDS, inbound email will bounce!"
+        puts "                      Fix: Add MX record → #{dns[:expected_host]} (priority 10)"
+      end
+
+      # Recent emails from Resend API (per-environment)
+      emails = env_data[:recent_emails]
+      if emails.is_a?(Hash) && emails[:error]
+        puts "  Recent Emails:      (API unavailable)"
+      elsif emails.is_a?(Array) && emails.any?
+        puts "  Recent Emails:      (from Resend API, last #{emails.size})"
+        emails.each do |e|
+          puts "    [#{e[:created_at]&.slice(0, 19)}] #{e[:last_event]&.ljust(12)} → #{e[:to]} - #{e[:subject]}"
+        end
+      else
+        puts "  Recent Emails:      none sent from @#{env_data[:sending_domain]}"
+      end
+    end
+
+    # Database stats (blended — from connected database)
+    db = result[:db_stats]
+
     puts ""
-    puts "-" * 60
-    puts "EMAIL EVENTS"
-    puts "-" * 60
-    stats = result[:email_event_stats]
+    puts "=" * 60
+    puts "WEBHOOK EVENTS (from connected database — blended across envs)"
+    puts "=" * 60
+
+    stats = db[:email_event_stats]
     if stats[:total] == 0
       puts "  No email events recorded."
     else
@@ -43,12 +89,11 @@ namespace :resend do
       end
     end
 
-    # User reply stats
     puts ""
     puts "-" * 60
-    puts "USER REPLIES (inbound)"
+    puts "USER REPLIES (from connected database — blended across envs)"
     puts "-" * 60
-    replies = result[:user_reply_stats]
+    replies = db[:user_reply_stats]
     if replies[:total] == 0
       puts "  No user replies recorded."
     else
@@ -60,12 +105,11 @@ namespace :resend do
       end
     end
 
-    # Recent failures
     puts ""
     puts "-" * 60
-    puts "RECENT FAILURES (bounced/complained/delayed)"
+    puts "RECENT FAILURES (from connected database)"
     puts "-" * 60
-    failures = result[:recent_failures]
+    failures = db[:recent_failures]
     if failures.empty?
       puts "  No recent failures."
     else
@@ -74,12 +118,11 @@ namespace :resend do
       end
     end
 
-    # Recent events
     puts ""
     puts "-" * 60
-    puts "RECENT EVENTS (last 10)"
+    puts "RECENT EVENTS (from connected database, last 10)"
     puts "-" * 60
-    result[:recent_events].each do |e|
+    db[:recent_events].each do |e|
       puts "  [#{e[:created_at]}] #{e[:event_type].ljust(12)} #{e[:email_address]} (#{e[:mailer_class]})"
     end
 
