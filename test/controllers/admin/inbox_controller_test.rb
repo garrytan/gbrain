@@ -115,6 +115,11 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
     assert_equal "Great to have you.", draft["body"]
     assert_equal "generated", draft["status"]
     assert_equal response_email.id, draft["response_id"]
+
+    # Default recipient fields derived from inbound reply
+    assert_equal ["verified@example.com"], draft["default_to"]
+    assert_equal ["cc@example.com"], draft["default_cc"]
+    assert_equal "Re: Re: Welcome!", draft["default_subject"]
   end
 
   test "index filter=all returns all conversations with replies" do

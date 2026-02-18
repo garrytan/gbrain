@@ -161,6 +161,45 @@ class Admin::InboxResponsesControllerTest < ActionDispatch::IntegrationTest
     assert_not UserEmail.exists?(@inbox_response.id)
   end
 
+  # ─── approve with recipient fields ─────────────────────────────
+
+  test "approve with final_to/cc/bcc/subject saves all fields" do
+    post approve_admin_inbox_response_path(@inbox_response), params: {
+      final_to: ["other@example.com"],
+      final_cc: ["cc@example.com"],
+      final_bcc: ["bcc@example.com"],
+      final_subject: "Custom subject"
+    }, as: :json
+
+    assert_response :success
+    @inbox_response.reload
+    assert_equal ["other@example.com"], @inbox_response.final_to
+    assert_equal ["cc@example.com"], @inbox_response.final_cc
+    assert_equal ["bcc@example.com"], @inbox_response.final_bcc
+    assert_equal "Custom subject", @inbox_response.final_subject
+    assert_equal "approved", @inbox_response.status
+  end
+
+  # ─── send_single with recipient fields ─────────────────────────
+
+  test "send_single with final_to/cc/bcc/subject saves all fields" do
+    SendResponseJob.expects(:perform_later).with(@inbox_response.id).once
+
+    post send_single_admin_inbox_response_path(@inbox_response), params: {
+      final_to: ["alt@example.com"],
+      final_cc: ["cc2@example.com"],
+      final_bcc: ["bcc2@example.com"],
+      final_subject: "Another subject"
+    }, as: :json
+
+    assert_response :success
+    @inbox_response.reload
+    assert_equal ["alt@example.com"], @inbox_response.final_to
+    assert_equal ["cc2@example.com"], @inbox_response.final_cc
+    assert_equal ["bcc2@example.com"], @inbox_response.final_bcc
+    assert_equal "Another subject", @inbox_response.final_subject
+  end
+
   # ─── auth guard ──────────────────────────────────────────────────
 
   test "non-admin user is rejected" do

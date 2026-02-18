@@ -20,8 +20,7 @@ class Admin::InboxResponsesController < Admin::BaseController
   # Queue only — marks approved but does NOT send.
   # Frontend [a] key uses this. Use send_single for immediate send.
   def approve
-    @response.update!(final_body: params[:final_body]) if params[:final_body].present?
-    @response.compute_diff! if @response.edited?
+    apply_edits!
     @response.mark_approved!
 
     reply = @response.in_response_to_reply
@@ -32,8 +31,7 @@ class Admin::InboxResponsesController < Admin::BaseController
 
   # Approve + send immediately (single item "Approve & Send" button)
   def send_single
-    @response.update!(final_body: params[:final_body]) if params[:final_body].present?
-    @response.compute_diff! if @response.edited?
+    apply_edits!
     @response.mark_approved!
 
     reply = @response.in_response_to_reply
@@ -74,5 +72,16 @@ class Admin::InboxResponsesController < Admin::BaseController
 
   def set_response
     @response = UserEmail.responses.find(params[:id])
+  end
+
+  def apply_edits!
+    updates = {}
+    updates[:final_body] = params[:final_body] if params[:final_body].present?
+    updates[:final_subject] = params[:final_subject] if params[:final_subject].present?
+    updates[:final_to] = params[:final_to] if params[:final_to].present?
+    updates[:final_cc] = params[:final_cc] if params[:final_cc].present?
+    updates[:final_bcc] = params[:final_bcc] if params[:final_bcc].present?
+    @response.update!(updates) if updates.any?
+    @response.compute_diff! if @response.edited?
   end
 end

@@ -61,6 +61,7 @@ class Admin::InboxController < Admin::BaseController
       return
     end
 
+    reply.update!(inbox_status: "needs_review") if reply.inbox_status == "responded"
     ProcessUserReplyJob.perform_later(reply.id)
     render json: { status: "generating" }
   end
@@ -112,7 +113,7 @@ class Admin::InboxController < Admin::BaseController
       messages = []
 
       conv_emails.each do |email|
-        next if email.email_type == "response" # responses shown as drafts
+        next if email.email_type == "response" && email.status != "sent"
 
         messages << {
           direction: "outbound",
@@ -148,7 +149,14 @@ class Admin::InboxController < Admin::BaseController
             generated_body: resp.generated_body,
             final_body: resp.final_body,
             status: resp.status,
-            response_id: resp.id
+            response_id: resp.id,
+            default_to: [reply.from_email].compact,
+            default_cc: (reply.cc_addresses || []).reject { |a| a.include?("garryslist") },
+            default_subject: "Re: #{reply.subject}",
+            final_to: resp.final_to.presence,
+            final_cc: resp.final_cc.presence,
+            final_bcc: resp.final_bcc.presence,
+            final_subject: resp.final_subject
           }
         end
       end
