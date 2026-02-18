@@ -755,4 +755,82 @@ describe('DigestReviewer', () => {
     // The body textarea should be focused
     expect(document.activeElement?.tagName).toBe('TEXTAREA');
   });
+
+  // ─── Send Single (Approve & Send) ─────────────────────────
+
+  it('Approve & Send button calls send_single API', async () => {
+    render(<DigestReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByText(/Approve & Send/)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText(/Approve & Send/));
+
+    await waitFor(() => {
+      const sendCalls = fetchMock.mock.calls.filter((c: string[]) => c[0]?.includes('/send_single'));
+      expect(sendCalls.length).toBe(1);
+    });
+  });
+
+  // ─── r key regenerate ──────────────────────────────────────
+
+  it('r key calls regenerate API', async () => {
+    render(<DigestReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByText(/Approve & Queue/)).toBeInTheDocument();
+    });
+
+    fireEvent.keyDown(window, { key: 'r' });
+
+    await waitFor(() => {
+      const regenCalls = fetchMock.mock.calls.filter((c: string[]) => c[0]?.includes('/regenerate'));
+      expect(regenCalls.length).toBe(1);
+    });
+  });
+
+  // ─── Rollback on approve failure ───────────────────────────
+
+  it('rollback on approve failure shows error toast', async () => {
+    const failApproveMock = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/emails.json') && !url.match(/\/\d+\.json/)) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(mockEmails) });
+      }
+      if (url.includes('/approve')) {
+        return Promise.reject(new Error('Network error'));
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve(mockDetail) });
+    });
+    vi.stubGlobal('fetch', failApproveMock);
+
+    render(<DigestReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByText(/Approve & Queue/)).toBeInTheDocument();
+    });
+
+    fireEvent.keyDown(window, { key: 'a' });
+
+    // After failure, error toast should appear and Jane stays in the list
+    await waitFor(() => {
+      expect(screen.getByText(/Error approving/)).toBeInTheDocument();
+    });
+
+    // Jane should still be in the user list (sidebar)
+    expect(screen.getAllByText('Jane Smith').length).toBeGreaterThanOrEqual(1);
+  });
+
+  // ─── Regenerate button click ───────────────────────────────
+
+  it('regenerate button calls API', async () => {
+    render(<DigestReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByText(/Regenerate/)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText(/Regenerate/));
+
+    await waitFor(() => {
+      const regenCalls = fetchMock.mock.calls.filter((c: string[]) => c[0]?.includes('/regenerate'));
+      expect(regenCalls.length).toBe(1);
+    });
+  });
 });

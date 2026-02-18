@@ -1,8 +1,11 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { createRoot } from 'react-dom/client';
 import autosize from 'autosize';
-import { apiFetch, scoreColor, escapeHtml, digestBodyToPreviewHtml } from './shared/helpers';
+import { apiFetch, escapeHtml, digestBodyToPreviewHtml, statusIcon, statusColor } from './shared/helpers';
 import type { EmbeddableMedia } from './shared/helpers';
+import { useToast, Toast } from './shared/useToast';
+import { ItemList } from './shared/ItemList';
+import { UserInfoPanel } from './shared/UserInfoPanel';
 
 // ─── Types ──────────────────────────────────────────────────────
 
@@ -83,69 +86,9 @@ interface DigestReviewerProps {
   csrfToken: string;
 }
 
-// ─── Status Icons ───────────────────────────────────────────────
-
-function statusIcon(status: string): string {
-  switch (status) {
-    case 'approved': return '\u25CF'; // filled circle
-    case 'pending': return '\u25CB'; // open circle
-    case 'generating': return '\u25D0'; // half circle
-    case 'generated': return '\u25CB';
-    case 'sending': return '\u25D0'; // half circle (in progress)
-    case 'skipped': return '\u2298'; // circle with line
-    case 'sent': return '\u2713'; // checkmark
-    case 'failed': return '\u2717'; // x mark
-    default: return '\u25CB';
-  }
-}
-
-function statusColor(status: string): string {
-  switch (status) {
-    case 'approved': return '#2563eb';
-    case 'pending': return '#6b7280';
-    case 'generating': return '#d97706';
-    case 'generated': return '#6b7280';
-    case 'sending': return '#d97706';
-    case 'skipped': return '#9ca3af';
-    case 'sent': return '#059669';
-    case 'failed': return '#dc2626';
-    default: return '#6b7280';
-  }
-}
-
-// (Shared helpers imported from ./shared/helpers)
+// (statusIcon, statusColor imported from ./shared/helpers)
 
 // ─── Sub-Components ─────────────────────────────────────────────
-
-function UserList({ emails, selectedId, onSelect }: {
-  emails: EmailSummary[];
-  selectedId: number | null;
-  onSelect: (id: number) => void;
-}) {
-  return (
-    <div className="overflow-y-auto flex-1">
-      {emails.map(e => (
-        <div
-          key={e.id}
-          onClick={() => onSelect(e.id)}
-          className="py-2 px-3 cursor-pointer border-b border-[var(--fog-light,#e5e7eb)] text-[13px]"
-          style={{
-            background: selectedId === e.id ? 'var(--bridge, #B04A32)' : 'transparent',
-            color: selectedId === e.id ? 'white' : undefined,
-          }}
-        >
-          <div className="flex items-center gap-1.5">
-            <span className="text-sm" style={{ color: selectedId === e.id ? 'rgba(255,255,255,0.8)' : statusColor(e.status) }}>{statusIcon(e.status)}</span>
-            <span className="font-medium truncate max-w-[180px] inline-block" style={{ color: selectedId === e.id ? 'white' : undefined }}>{e.user_name}</span>
-          </div>
-          <div className="text-[11px] mt-0.5 pl-5 truncate" style={{ color: selectedId === e.id ? 'rgba(255,255,255,0.7)' : '#9ca3af' }}>
-            {e.user_email}
-          </div>
-        </div>
-      ))}
-    </div>
-  );
-}
 
 function CollapsibleSection({ title, defaultOpen = false, children }: {
   title: string;
@@ -369,74 +312,6 @@ function GenerationProgress({ run, statusUrl, csrfToken, onComplete }: {
   );
 }
 
-// ─── Right Panel: User Context ──────────────────────────────────
-
-function DigestUserContextPanel({ detail }: { detail: EmailDetail }) {
-  return (
-    <div className="p-3">
-      {/* User header */}
-      <div className="mb-2.5 overflow-hidden">
-        <div className="text-sm font-semibold truncate">{detail.user_name}</div>
-        <div className="text-xs text-gray-500 truncate">{detail.user_email}</div>
-      </div>
-
-      {/* Score + membership */}
-      <div className="flex gap-1.5 mb-2.5 flex-wrap">
-        {detail.affinity_score != null && (
-          <span className="text-xs px-2 py-0.5 rounded-sm font-semibold" style={{
-            background: scoreColor(detail.affinity_score) + '18',
-            color: scoreColor(detail.affinity_score),
-          }}>
-            Score: {detail.affinity_score}
-          </span>
-        )}
-        {detail.membership_status && (
-          <span className="text-xs px-2 py-0.5 rounded-sm bg-gray-100 text-gray-500">
-            {detail.membership_status}
-          </span>
-        )}
-      </div>
-
-      {/* Social links */}
-      {detail.social_connections?.length > 0 && (
-        <div className="flex gap-1.5 mb-2.5 flex-wrap">
-          {detail.social_connections.map((sc, i) => (
-            <a
-              key={i}
-              href={sc.profile_url || '#'}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-xs text-blue-600 no-underline"
-            >
-              {sc.provider === 'x' ? `@${sc.username}` : sc.provider}
-            </a>
-          ))}
-        </div>
-      )}
-
-      {/* Admin summary */}
-      {detail.admin_summary && (
-        <div className="text-xs text-gray-700 italic mb-2.5 p-2 bg-gray-50 rounded">
-          {detail.admin_summary}
-        </div>
-      )}
-
-      {/* Recent memories */}
-      {detail.memories?.length > 0 && (
-        <div className="border-t border-gray-200 pt-2">
-          <div className="text-[11px] font-semibold text-gray-400 mb-1 uppercase tracking-wide">Memories</div>
-          {detail.memories.map((m, i) => (
-            <div key={i} className="text-xs mb-[3px] flex gap-1">
-              <span className="text-gray-400 shrink-0">{m.category}:</span>
-              <span className="text-gray-700">{m.content}</span>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
 // ─── Main Component ─────────────────────────────────────────────
 
 function DigestReviewer({
@@ -461,7 +336,7 @@ function DigestReviewer({
   const bodyFocusedRef = useRef(false);
   const [simulateReplyText, setSimulateReplyText] = useState('');
   const [simulateReplyStatus, setSimulateReplyStatus] = useState<string | null>(null);
-  const [actionToast, setActionToast] = useState<string | null>(null);
+  const { toast: actionToast, showToast: showActionToast } = useToast();
 
   // Debounced preview body
   const [debouncedBody, setDebouncedBody] = useState(editBody);
@@ -474,11 +349,6 @@ function DigestReviewer({
     () => digestBodyToPreviewHtml(debouncedBody, embeddableMedia),
     [debouncedBody, embeddableMedia]
   );
-
-  const showActionToast = (message: string) => {
-    setActionToast(message);
-    setTimeout(() => setActionToast(null), 2500);
-  };
 
   // Update URL hash when selection changes
   useEffect(() => {
@@ -566,19 +436,33 @@ function DigestReviewer({
   const currentStatus = currentIndex >= 0 ? emails[currentIndex].status : null;
   const isSent = currentStatus === 'sent' || currentStatus === 'sending';
 
-  // ─── Button state machine ─────────────────────────────────
+  // ─── State Machine ──────────────────────────────────────────
   //
-  // ┌─────────────┬────────────┬─────────┬──────┬────────┐
-  // │ State       │ [x]        │ [a]     │ Send │ Regen  │
-  // ├─────────────┼────────────┼─────────┼──────┼────────┤
-  // │ pending     │  -         │   -     │  -   │  -     │
-  // │ generating  │  -         │   -     │  -   │  -     │
-  // │ generated   │  Skip      │  Queue  │ Send │  ↻     │
-  // │ approved    │  Skip      │   -     │  -   │  ↻     │
-  // │ skipped     │  Unskip    │  Queue  │  -   │  ↻     │
-  // │ sending     │  -         │   -     │  -   │  -     │
-  // │ sent        │  -         │   -     │  -   │  -     │
-  // └─────────────┴────────────┴─────────┴──────┴────────┘
+  //                        DIGEST EMAIL LIFECYCLE
+  //
+  //   pending ──→ generating ──→ generated ──┬──→ approved ──→ sending ──→ sent
+  //                                ↑         │
+  //                          [r] regen    [x] skip
+  //                                ↑         │
+  //                              skipped ←───┘
+  //                            [x] unskip
+  //
+  // ┌─────────────┬────────────┬───────────┬────────────┬────────┐
+  // │ State       │ [x]        │ [a]       │ Send       │ [r]    │
+  // ├─────────────┼────────────┼───────────┼────────────┼────────┤
+  // │ pending     │  -         │  -        │  -         │  -     │
+  // │ generating  │  -         │  -        │  -         │  -     │
+  // │ generated   │  Skip  ▶   │  Queue ▶  │  Send      │  ↻     │
+  // │ approved    │  Skip  ▶   │  -        │  -         │  ↻     │
+  // │ skipped     │  Unskip    │  Queue ▶  │  -         │  ↻     │
+  // │ sending     │  -         │  -        │  -         │  -     │
+  // │ sent        │  -         │  -        │  -         │  -     │
+  // └─────────────┴────────────┴───────────┴────────────┴────────┘
+  //
+  // ▶ = auto-advance to next pending/generated item
+  // Batch: "Send All Queued (N)" sends all approved emails
+  //
+  // Keys: j/k nav · a approve · x skip · e edit · r regen · ⌘⏎
   //
   const isActionable = ['generated', 'approved', 'skipped'].includes(currentStatus || '');
 
@@ -860,11 +744,7 @@ function DigestReviewer({
 
   return (
     <div className="flex flex-col h-full font-sans relative">
-      {actionToast && (
-        <div className="fixed bottom-5 right-5 bg-green-800 text-white px-5 py-2.5 rounded-md text-sm z-[9999] flex items-center gap-2">
-          <span className="text-base">&#10003;</span> {actionToast}
-        </div>
-      )}
+      <Toast message={actionToast} />
 
       {/* Three-pane row */}
       <div className="flex flex-1 overflow-hidden">
@@ -881,7 +761,11 @@ function DigestReviewer({
               {run.total_count} users | {approvedCount} queued | {skippedCount} skipped | {pendingCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{sentCount > 0 ? ` | ${sentCount} sent` : ''}
             </div>
           </div>
-          <UserList emails={emails} selectedId={selectedId} onSelect={setSelectedId} />
+          <ItemList
+            items={emails.map(e => ({ id: e.id, label: e.user_name, subLabel: e.user_email, status: e.status }))}
+            selectedId={selectedId}
+            onSelect={setSelectedId}
+          />
         </div>
 
         {/* Center pane: email editor */}
@@ -1076,7 +960,15 @@ function DigestReviewer({
           </div>
           {detail ? (
             <div className="flex-1 overflow-y-auto">
-              <DigestUserContextPanel detail={detail} />
+              <UserInfoPanel
+                name={detail.user_name}
+                email={detail.user_email}
+                affinityScore={detail.affinity_score}
+                adminSummary={detail.admin_summary}
+                membershipStatus={detail.membership_status}
+                socialConnections={detail.social_connections || []}
+                memories={detail.memories || []}
+              />
               <div className="px-3 pb-3">
                 <EmbedsReference posts={embeddablePosts} media={embeddableMedia} />
                 <DiffPanel diff={detail.diff} />
