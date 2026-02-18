@@ -212,4 +212,48 @@ class ResponseGenerationServiceTest < ActiveSupport::TestCase
     # Should have 16 tools total (15 chat + write_reply)
     assert_equal 16, tool_names.length
   end
+
+  # ============================================
+  # Cold inbound: nil user_email
+  # ============================================
+
+  test "generates response for reply with nil user_email (cold inbound)" do
+    # Create a cold inbound reply — has user but no user_email
+    user = users(:verified_user)
+    cold_reply = UserReply.create!(
+      user: user,
+      raw_body: "Hey Garry, I have a question about housing.",
+      extracted_body: "Hey Garry, I have a question about housing.",
+      from_email: user.email_address,
+      subject: "Housing question",
+      message_id: "<cold-test-#{SecureRandom.hex(4)}@mail.example.com>",
+      processing_status: "processed",
+      inbox_status: "needs_review",
+      received_at: Time.current
+    )
+
+    AnthropicAdapter.any_instance.stubs(:chat).returns({
+      content: "",
+      tool_use: [{
+        id: "tu_1",
+        name: "write_reply",
+        input: {
+          body: "Great question about housing.\n\n-Garry",
+          reasoning: "Brief helpful response"
+        }
+      }],
+      usage: { input_tokens: 1000, output_tokens: 80 }
+    })
+
+    service = ResponseGenerationService.new(cold_reply)
+    response_email = service.generate!
+
+    assert_not_nil response_email
+    assert_equal "response", response_email.email_type
+    assert_equal "generated", response_email.status
+    assert_includes response_email.generated_body, "housing"
+    assert_equal cold_reply.id, response_email.in_response_to_reply_id
+    assert_equal cold_reply.conversation_id, response_email.conversation_id
+  end
+
 end
