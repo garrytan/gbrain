@@ -69,12 +69,20 @@ class ResponseGenerationService
   def initialize(reply)
     @reply = reply
     @user = reply.user
-    @screening = @user.applicant_screening
+    @screening = @user&.applicant_screening
   end
 
   def generate!
     original_email = @reply.user_email
-    thread = original_email.conversation_thread
+    thread = if original_email
+      original_email.conversation_thread
+    else
+      # Cold inbound: build thread from conversation_id
+      conv_id = @reply.conversation_id
+      (UserEmail.where(conversation_id: conv_id).order(:created_at).to_a +
+       UserReply.where(conversation_id: conv_id).order(:created_at).to_a)
+        .sort_by(&:created_at)
+    end
 
     prompt = ResponsePromptBuilder.new(
       reply: @reply,
@@ -122,12 +130,16 @@ class ResponseGenerationService
       duration_ms = nil
     end
 
+    # Determine conversation_id: use the existing email thread if available,
+    # otherwise let the after_create callback self-assign
+    conv_id = @reply.user_email&.conversation_id || @reply.user_email_id
+
     response_email = UserEmail.create!(
       user: @user,
       email_type: "response",
       status: "generated",
       in_response_to_reply: @reply,
-      conversation_id: @reply.conversation_id || @reply.user_email&.conversation_id || @reply.user_email_id,
+      conversation_id: conv_id,
       generated_body: body,
       generated_at: Time.current,
       llm_model: model,
@@ -136,7 +148,8 @@ class ResponseGenerationService
       llm_duration_ms: duration_ms
     )
 
-    @reply.update!(inbox_status: "needs_review")
+    # Group reply and response in the same conversation
+    @reply.update!(conversation_id: response_email.conversation_id, inbox_status: "needs_review")
     response_email
   rescue StandardError => e
     Rails.logger.warn "[ResponseGenerationService] Error generating response for reply #{@reply.id}: #{e.class}: #{e.message}"

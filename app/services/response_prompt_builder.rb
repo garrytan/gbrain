@@ -118,7 +118,7 @@ class ResponsePromptBuilder
     parts = []
 
     parts << "## Member"
-    parts << "Name: #{@user.name || 'Unknown'}"
+    parts << "Name: #{@user&.name || @reply.from_email || 'Unknown'}"
     if @screening&.admin_summary.present?
       parts << "About them: #{@screening.admin_summary}"
     end
@@ -126,10 +126,12 @@ class ResponsePromptBuilder
     parts << "\n## Conversation Thread"
     @conversation_thread.each do |message|
       if message.is_a?(UserEmail)
-        parts << "\n[Garry → #{@user.name || @user.email_address}] (#{message.created_at.strftime('%b %d')})"
+        recipient = message.user&.name || @reply.from_email || "Unknown"
+        parts << "\n[Garry → #{recipient}] (#{message.created_at.strftime('%b %d')})"
         parts << message.body.to_s
       elsif message.is_a?(UserReply)
-        parts << "\n[#{@user.name || @user.email_address} → Garry] (#{message.created_at.strftime('%b %d')})"
+        sender = message.from_email || "Unknown"
+        parts << "\n[#{sender} → Garry] (#{message.created_at.strftime('%b %d')})"
         parts << (message.extracted_body || message.raw_body)
       end
     end

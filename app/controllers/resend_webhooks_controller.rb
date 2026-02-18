@@ -146,11 +146,6 @@ class ResendWebhooksController < ApplicationController
     # Even without a matching user_email, we still create the reply (cold inbound)
     user ||= user_email&.user
 
-    if user&.blocked?
-      Rails.logger.info("[ResendWebhook] Inbound email from #{from_email} dropped — user is blocked")
-      return
-    end
-
     # Strip quoted reply text (lines starting with >) for extracted_body
     extracted_body = body.lines.reject { |line| line.start_with?(">") || line.strip == "--" }.join.strip
 
@@ -166,16 +161,14 @@ class ResendWebhooksController < ApplicationController
       to_addresses: to_addresses,
       cc_addresses: Array(data[:cc]).presence || Array(full_email&.dig(:cc)),
       html_body: full_email&.dig(:html),
-      processing_status: user ? "pending" : "processed",
+      processing_status: "pending",
       inbox_status: "needs_review",
       received_at: Time.current
     )
 
-    if user
-      ProcessUserReplyJob.perform_later(reply.id)
-    end
+    result = InboundEmailHandler.new(reply).handle!
 
-    Rails.logger.info("[ResendWebhook] Inbound reply created: UserReply ##{reply.id} for UserEmail ##{user_email&.id || 'cold'} from #{from_email}")
+    Rails.logger.info("[ResendWebhook] Inbound reply created: UserReply ##{reply.id} (#{result}) for UserEmail ##{user_email&.id || 'cold'} from #{from_email}")
   rescue ActiveRecord::RecordNotUnique
     Rails.logger.info("[ResendWebhook] Duplicate inbound email skipped: #{message_id}")
   rescue => e

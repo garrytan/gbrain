@@ -104,7 +104,7 @@ class Admin::InboxController < Admin::BaseController
         messages << {
           direction: "outbound",
           from: "garry@garryslist.org",
-          to: [user.email_address],
+          to: [user&.email_address || cold_from],
           subject: email.subject,
           body: email.body,
           timestamp: email.created_at.iso8601,
