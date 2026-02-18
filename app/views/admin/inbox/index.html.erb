@@ -1,26 +1,8 @@
-<% filter = @filter || "needs_review" %>
-
-<div class="admin-panel min-h-screen p-4 md:p-6">
-  <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
-    <h1 class="text-xl font-semibold">Inbox</h1>
-    <div class="flex gap-1 flex-wrap">
-      <%= link_to "Needs Review", admin_inbox_index_path(filter: "needs_review"),
-          class: filter == "needs_review" ? "btn btn-tab-active" : "btn btn-tab" %>
-      <%= link_to "All", admin_inbox_index_path(filter: "all"),
-          class: filter == "all" ? "btn btn-tab-active" : "btn btn-tab" %>
-      <%= link_to "Rewrites", rewrites_admin_inbox_index_path, class: "btn btn-tab" %>
-    </div>
-  </div>
-
-  <div id="inbox-queue"
-       data-react-component="InboxQueue"
-       data-inbox-url="<%= admin_inbox_index_path(format: :json, filter: filter) %>"
-       data-filter="<%= filter %>">
-  </div>
-
-  <noscript>
-    <div class="card p-8 text-center">
-      <p class="text-light">JavaScript is required for the inbox.</p>
-    </div>
-  </noscript>
+<style>.admin-main { min-height: 100vh !important; height: 100vh !important; overflow: hidden !important; }</style>
+<div id="inbox-queue"
+     data-react-component="InboxQueue"
+     data-inbox-url="<%= admin_inbox_index_path(format: :json, filter: @filter || 'needs_review') %>"
+     data-send-queued-url="<%= send_queued_admin_inbox_index_path %>"
+     data-filter="<%= @filter || 'needs_review' %>"
+     style="height: 100%;">
 </div>

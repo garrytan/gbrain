@@ -1,19 +1,13 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
-import { apiFetch, scoreColor, timeAgo } from './shared/helpers';
+import { apiFetch, timeAgo, statusIcon, statusColor } from './shared/helpers';
+import { useToast, Toast } from './shared/useToast';
+import { ItemList } from './shared/ItemList';
+import type { ListItem } from './shared/ItemList';
+import { UserInfoPanel } from './shared/UserInfoPanel';
+import type { SocialConnection, Memory } from './shared/types';
 
 // ─── Types ──────────────────────────────────────────────────────
-
-interface SocialConnection {
-  provider: string;
-  username: string | null;
-  profile_url: string | null;
-}
-
-interface Memory {
-  category: string;
-  content: string;
-}
 
 interface UserContext {
   id: number;
@@ -52,10 +46,12 @@ interface Conversation {
   subject: string | null;
   has_needs_review: boolean;
   messages: Message[];
+  status: string; // derived from messages on load, updated optimistically
 }
 
 interface InboxQueueProps {
   inboxUrl: string;
+  sendQueuedUrl: string;
   csrfToken: string;
   filter?: string;
 }
@@ -70,81 +66,53 @@ function formatDate(dateStr: string | null): string {
   });
 }
 
-/** Find the last inbound message's from_email for display in conversation list */
+/** Derive a single display status from conversation messages */
+function deriveStatus(conv: { messages: Message[] }): string {
+  const inbound = conv.messages.filter(m => m.direction === 'inbound');
+  const lastReply = inbound[inbound.length - 1];
+
+  // Reply inbox_status takes precedence
+  if (lastReply?.inbox_status === 'skipped') return 'skipped';
+  if (lastReply?.inbox_status === 'approved') return 'approved';
+  if (lastReply?.inbox_status === 'responded') return 'sent';
+
+  // Fall back to draft status
+  const drafts = conv.messages.filter(m => m.direction === 'draft');
+  const lastDraft = drafts[drafts.length - 1];
+  if (!lastDraft) return 'pending';
+
+  switch (lastDraft.status) {
+    case 'generating': return 'generating';
+    case 'approved': return 'approved';
+    case 'sending': return 'sending';
+    case 'sent': return 'sent';
+    default: return 'generated';
+  }
+}
+
 function conversationSender(conv: Conversation): string {
   const inbound = conv.messages.filter(m => m.direction === 'inbound');
   if (inbound.length > 0) return inbound[inbound.length - 1].from || 'Unknown';
   return conv.user.email;
 }
 
-/** Get the draft for the latest needs_review reply */
 function getActiveDraft(conv: Conversation): Message | null {
-  // Find the last draft message
   const drafts = conv.messages.filter(m => m.direction === 'draft');
   return drafts.length > 0 ? drafts[drafts.length - 1] : null;
 }
 
-/** Get the latest needs_review reply's response_id */
 function getActiveResponseId(conv: Conversation): number | null {
   const draft = getActiveDraft(conv);
   return draft?.response_id || null;
 }
 
-// ─── Sub-Components ─────────────────────────────────────────────
-
-function ConversationList({ conversations, selectedId, onSelect }: {
-  conversations: Conversation[];
-  selectedId: number | null;
-  onSelect: (id: number) => void;
-}) {
-  return (
-    <div className="overflow-y-auto flex-1">
-      {conversations.length === 0 && (
-        <div className="p-6 text-center text-gray-400 text-[13px]">
-          Inbox zero!
-        </div>
-      )}
-      {conversations.map(conv => {
-        const isSelected = selectedId === conv.conversation_id;
-        const sender = conversationSender(conv);
-        const preview = conv.messages.filter(m => m.direction === 'inbound').pop()?.body;
-        return (
-          <div
-            key={conv.conversation_id}
-            onClick={() => onSelect(conv.conversation_id)}
-            className="py-2.5 px-3 cursor-pointer border-b border-[var(--fog-light,#e5e7eb)] text-[13px]"
-            style={{
-              background: isSelected ? 'var(--bridge, #B04A32)' : 'transparent',
-              color: isSelected ? 'white' : undefined,
-            }}
-          >
-            <div className="flex justify-between items-center">
-              <span className="font-medium truncate max-w-[160px]">
-                {sender}
-              </span>
-              <span className="text-[11px] shrink-0" style={{ color: isSelected ? 'rgba(255,255,255,0.7)' : '#9ca3af' }}>
-                {timeAgo(conv.latest_at)}
-              </span>
-            </div>
-            {conv.subject && (
-              <div className="text-xs mt-0.5 font-medium truncate" style={{ color: isSelected ? 'rgba(255,255,255,0.9)' : '#374151' }}>
-                {conv.subject}
-              </div>
-            )}
-            <div className="text-xs mt-0.5 truncate" style={{ color: isSelected ? 'rgba(255,255,255,0.7)' : '#6b7280' }}>
-              {preview?.substring(0, 80) || '(no body)'}
-            </div>
-            {conv.has_needs_review && !isSelected && (
-              <span className="inline-block mt-[3px] text-[10px] px-[5px] py-px rounded-sm bg-red-50 text-red-600 font-semibold">
-                needs review
-              </span>
-            )}
-          </div>
-        );
-      })}
-    </div>
-  );
+function getActiveReplyId(conv: Conversation): number | null {
+  const inbound = conv.messages.filter(m => m.direction === 'inbound');
+  if (inbound.length === 0) return null;
+  return inbound[inbound.length - 1].reply_id || null;
 }
+
+// ─── Sub-Components ─────────────────────────────────────────────
 
 function EmailHeader({ msg }: { msg: Message }) {
   if (msg.direction === 'draft') return null;
@@ -230,7 +198,7 @@ function ThreadView({ conv, editing, editBody, onEditBodyChange, textareaRef }: 
         );
       })}
 
-      {conv.messages.filter(m => m.direction === 'draft').length === 0 && conv.has_needs_review && (
+      {conv.messages.filter(m => m.direction === 'draft').length === 0 && conv.status !== 'skipped' && (
         <div className="text-[13px] text-gray-400 text-center p-6 border-t-2 border-dashed border-gray-300 mt-4">
           No AI draft generated yet
         </div>
@@ -239,107 +207,99 @@ function ThreadView({ conv, editing, editBody, onEditBodyChange, textareaRef }: 
   );
 }
 
-function InboxUserContextPanel({ user }: { user: UserContext }) {
-  return (
-    <div className="overflow-y-auto flex-1 p-4">
-      <div className="mb-3">
-        <div className="text-[15px] font-semibold">{user.name}</div>
-        <div className="text-xs text-gray-500">{user.email}</div>
-      </div>
-
-      <div className="flex gap-2 mb-3 flex-wrap">
-        {user.affinity_score != null && (
-          <span className="text-xs px-2 py-0.5 rounded-sm font-semibold" style={{
-            background: scoreColor(user.affinity_score) + '18',
-            color: scoreColor(user.affinity_score),
-          }}>
-            Score: {user.affinity_score}
-          </span>
-        )}
-        {user.membership_status && (
-          <span className="text-xs px-2 py-0.5 rounded-sm bg-gray-100 text-gray-500">
-            {user.membership_status}
-          </span>
-        )}
-      </div>
-
-      {user.social_connections.length > 0 && (
-        <div className="flex gap-1.5 mb-3 flex-wrap">
-          {user.social_connections.map((sc, i) => (
-            <a key={i} href={sc.profile_url || '#'} target="_blank" rel="noopener noreferrer"
-              className="text-xs text-blue-600 no-underline">
-              {sc.provider === 'x' ? `@${sc.username}` : sc.provider}
-            </a>
-          ))}
-        </div>
-      )}
-
-      {user.admin_summary && (
-        <div className="text-xs text-gray-700 italic mb-3 p-2 bg-gray-50 rounded">
-          {user.admin_summary}
-        </div>
-      )}
-
-      {user.memories.length > 0 && (
-        <div className="border-t border-gray-200 pt-2.5">
-          <div className="text-xs font-semibold text-gray-500 mb-1.5">Recent Memories</div>
-          {user.memories.map((m, i) => (
-            <div key={i} className="text-xs mb-1 flex gap-1.5">
-              <span className="text-gray-400 shrink-0">{m.category}:</span>
-              <span className="text-gray-700">{m.content}</span>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
 // ─── Main Component ─────────────────────────────────────────────
 
-function InboxQueue({ inboxUrl, csrfToken, filter }: InboxQueueProps) {
+// ─── State Machine ──────────────────────────────────────────
+//
+//                      INBOX RESPONSE LIFECYCLE
+//
+//   (no draft) ──→ generating ──→ generated ──┬──→ approved ──→ sending ──→ sent
+//                                   ↑         │
+//                             [r] regen    [x] skip
+//                                   ↑         │
+//                                 skipped ←───┘
+//                               [x] unskip
+//
+// ┌─────────────┬────────────┬───────────┬────────────┬────────┐
+// │ Draft State │ [x]        │ [a]       │ Send       │ [r]    │
+// ├─────────────┼────────────┼───────────┼────────────┼────────┤
+// │ no draft    │  Skip  ▶   │  -        │  -         │  -     │
+// │ generating  │  Skip  ▶   │  -        │  -         │  -     │
+// │ generated   │  Skip  ▶   │  Queue ▶  │  Send      │  ↻     │
+// │ approved    │  Skip  ▶   │  -        │  -         │  ↻     │
+// │ skipped     │  Unskip    │  Queue ▶  │  -         │  ↻     │
+// │ sending     │  -         │  -        │  -         │  -     │
+// │ sent        │  -         │  -        │  -         │  -     │
+// └─────────────┴────────────┴───────────┴────────────┴────────┘
+//
+// ▶ = auto-advance to next needs-review item
+// Skip is very common — "I don't need to reply to this"
+// Batch: "Send All Queued (N)" sends all approved responses
+//
+// Keys: j/k nav · a approve · x skip · e edit · r regen · ⌘⏎
+
+function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter }: InboxQueueProps) {
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadingAction, setLoadingAction] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [editBody, setEditBody] = useState('');
-  const [actionToast, setActionToast] = useState<string | null>(null);
+  const { toast: actionToast, showToast } = useToast();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-
-  const showToast = useCallback((msg: string) => {
-    setActionToast(msg);
-    setTimeout(() => setActionToast(null), 2500);
-  }, []);
 
   // Load conversations
   useEffect(() => {
     apiFetch(inboxUrl, csrfToken)
       .then(r => r.json())
       .then((data: Conversation[]) => {
-        setConversations(data);
-        if (data.length > 0) setSelectedId(data[0].conversation_id);
+        const withStatus = data.map(c => ({ ...c, status: deriveStatus(c) }));
+        setConversations(withStatus);
+        if (withStatus.length > 0) setSelectedId(withStatus[0].conversation_id);
         setLoading(false);
       });
   }, [inboxUrl]);
 
   const selected = conversations.find(c => c.conversation_id === selectedId) || null;
   const selectedIndex = conversations.findIndex(c => c.conversation_id === selectedId);
-
-  // ─── State machine ─────────────────────────────────────────
-  //
-  // ┌──────────────────────────┬─────────┬──────┬────────┐
-  // │ State                    │ [a]     │ [x]  │ [r]    │
-  // ├──────────────────────────┼─────────┼──────┼────────┤
-  // │ needs_review, no draft   │  -      │  ✓   │  -     │
-  // │ needs_review, generating │  -      │  ✓   │  -     │
-  // │ needs_review, generated  │  Send   │  ✓   │  ↻     │
-  // │ responded                │  -      │  -   │  -     │
-  // │ skipped                  │  -      │  -   │  -     │
-  // └──────────────────────────┴─────────┴──────┴────────┘
-  //
+  const currentStatus = selected?.status || null;
   const activeDraft = selected ? getActiveDraft(selected) : null;
-  const isActionable = !!(selected?.has_needs_review && activeDraft);
+  const responseId = selected ? getActiveResponseId(selected) : null;
+  const replyId = selected ? getActiveReplyId(selected) : null;
+
+  // Counters
+  const approvedCount = conversations.filter(c => c.status === 'approved').length;
+  const pendingCount = conversations.filter(c => ['pending', 'generated'].includes(c.status)).length;
+  const skippedCount = conversations.filter(c => c.status === 'skipped').length;
+  const sendingCount = conversations.filter(c => c.status === 'sending').length;
+  const sentCount = conversations.filter(c => c.status === 'sent').length;
+
+  // Button availability per state machine
+  const canApprove = currentStatus === 'generated' || currentStatus === 'skipped';
+  const canSendSingle = currentStatus === 'generated';
+  const canSkip = currentStatus != null && !['sending', 'sent', 'skipped'].includes(currentStatus);
+  const canUnskip = currentStatus === 'skipped';
+  const canEdit = activeDraft != null && !['sending', 'sent'].includes(currentStatus || '');
+  const canRegen = activeDraft != null && !['sending', 'sent'].includes(currentStatus || '');
+
+  // Optimistic status update
+  const updateConvStatus = useCallback((convId: number, newStatus: string) => {
+    setConversations(prev => prev.map(c =>
+      c.conversation_id === convId ? { ...c, status: newStatus } : c
+    ));
+  }, []);
+
+  // Find next conversation needing review
+  const findNextToReview = useCallback(() => {
+    const currentIdx = conversations.findIndex(c => c.conversation_id === selectedId);
+    for (let i = currentIdx + 1; i < conversations.length; i++) {
+      if (['pending', 'generated'].includes(conversations[i].status)) return conversations[i].conversation_id;
+    }
+    for (let i = 0; i < currentIdx; i++) {
+      if (['pending', 'generated'].includes(conversations[i].status)) return conversations[i].conversation_id;
+    }
+    return null;
+  }, [conversations, selectedId]);
 
   // When selected changes, reset edit state
   useEffect(() => {
@@ -359,29 +319,38 @@ function InboxQueue({ inboxUrl, csrfToken, filter }: InboxQueueProps) {
     }
   }, [editing]);
 
-  const removeAndAdvance = useCallback((convId: number) => {
-    setConversations(prev => {
-      const next = prev.filter(c => c.conversation_id !== convId);
-      if (next.length === 0) {
-        setSelectedId(null);
-      } else {
-        const idx = prev.findIndex(c => c.conversation_id === convId);
-        const newIdx = Math.min(idx, next.length - 1);
-        setSelectedId(next[newIdx].conversation_id);
-      }
-      return next;
-    });
-  }, []);
+  // Poll for sending → sent transitions
+  useEffect(() => {
+    if (sendingCount === 0) return;
+    const interval = setInterval(() => {
+      apiFetch(inboxUrl, csrfToken).then(r => r.json()).then((data: Conversation[]) => {
+        const remoteByConv = new Map(data.map((c: Conversation) => [c.conversation_id, c]));
+        setConversations(prev => prev.map(local => {
+          const remote = remoteByConv.get(local.conversation_id);
+          if (remote && local.status === 'sending') {
+            const remoteStatus = deriveStatus(remote);
+            if (remoteStatus === 'sent') return { ...local, status: 'sent' };
+          }
+          return local;
+        }));
+      });
+    }, 3000);
+    return () => clearInterval(interval);
+  }, [sendingCount, inboxUrl, csrfToken]);
+
+  // ─── Actions ────────────────────────────────────────────────
 
   const handleApprove = useCallback(async () => {
-    if (!selected || loadingAction || !isActionable) return;
-    const responseId = getActiveResponseId(selected);
-    if (!responseId) return;
+    if (!selected || loadingAction || !canApprove || !responseId) return;
     const convId = selected.conversation_id;
-    setLoadingAction('approve');
-    showToast('Approved & sending');
-    removeAndAdvance(convId);
+    const prevStatus = currentStatus || 'generated';
 
+    updateConvStatus(convId, 'approved');
+    showToast('Approved');
+    const next = findNextToReview();
+    if (next) setSelectedId(next);
+
+    setLoadingAction('approve');
     try {
       const body: Record<string, string> = {};
       const draft = getActiveDraft(selected);
@@ -392,46 +361,112 @@ function InboxQueue({ inboxUrl, csrfToken, filter }: InboxQueueProps) {
         method: 'POST', body: JSON.stringify(body),
       });
     } catch {
+      updateConvStatus(convId, prevStatus);
       showToast('Error approving');
     } finally {
       setLoadingAction(null);
       setEditing(false);
     }
-  }, [selected, loadingAction, isActionable, editing, editBody, csrfToken]);
+  }, [selected, loadingAction, canApprove, responseId, currentStatus, editing, editBody, csrfToken, findNextToReview]);
+
+  const handleSendSingle = useCallback(async () => {
+    if (!selected || loadingAction || !canSendSingle || !responseId) return;
+    const convId = selected.conversation_id;
+    const prevStatus = currentStatus || 'generated';
+
+    updateConvStatus(convId, 'sending');
+    showToast('Approved & sending');
+
+    setLoadingAction('send');
+    try {
+      const body: Record<string, string> = {};
+      const draft = getActiveDraft(selected);
+      if (editing && draft && editBody !== draft.generated_body) {
+        body.final_body = editBody;
+      }
+      await apiFetch(`/admin/inbox_responses/${responseId}/send_single.json`, csrfToken, {
+        method: 'POST', body: JSON.stringify(body),
+      });
+    } catch {
+      updateConvStatus(convId, prevStatus);
+      showToast('Error sending');
+    } finally {
+      setLoadingAction(null);
+      setEditing(false);
+    }
+  }, [selected, loadingAction, canSendSingle, responseId, currentStatus, editing, editBody, csrfToken]);
 
   const handleSkip = useCallback(async () => {
-    if (!selected || loadingAction) return;
-    const responseId = getActiveResponseId(selected) || selected.conversation_id;
+    if (!selected || loadingAction || !canSkip) return;
     const convId = selected.conversation_id;
-    const prevConversations = conversations; // snapshot for rollback
-    setLoadingAction('skip');
-    showToast('Skipped');
-    removeAndAdvance(convId);
+    const prevStatus = currentStatus || 'generated';
 
+    updateConvStatus(convId, 'skipped');
+    showToast('Skipped');
+    const next = findNextToReview();
+    if (next) setSelectedId(next);
+
+    setLoadingAction('skip');
     try {
-      await apiFetch(`/admin/inbox_responses/${responseId}/skip.json`, csrfToken, { method: 'POST' });
+      if (responseId) {
+        await apiFetch(`/admin/inbox_responses/${responseId}/skip.json`, csrfToken, { method: 'POST' });
+      } else if (replyId) {
+        await apiFetch(`/admin/inbox/skip_reply.json`, csrfToken, {
+          method: 'POST', body: JSON.stringify({ reply_id: replyId }),
+        });
+      }
     } catch {
-      setConversations(prevConversations); // rollback
+      updateConvStatus(convId, prevStatus);
       setSelectedId(convId);
       showToast('Error skipping');
     } finally {
       setLoadingAction(null);
     }
-  }, [selected, loadingAction, conversations, csrfToken]);
+  }, [selected, loadingAction, canSkip, responseId, replyId, currentStatus, csrfToken, findNextToReview]);
+
+  const handleUnskip = useCallback(async () => {
+    if (!selected || loadingAction || !canUnskip) return;
+    const convId = selected.conversation_id;
+
+    updateConvStatus(convId, 'generated');
+    showToast('Unskipped');
+
+    setLoadingAction('skip');
+    try {
+      if (responseId) {
+        await apiFetch(`/admin/inbox_responses/${responseId}/unskip.json`, csrfToken, { method: 'POST' });
+      } else if (replyId) {
+        await apiFetch(`/admin/inbox/unskip_reply.json`, csrfToken, {
+          method: 'POST', body: JSON.stringify({ reply_id: replyId }),
+        });
+      }
+    } catch {
+      updateConvStatus(convId, 'skipped');
+      showToast('Error unskipping');
+    } finally {
+      setLoadingAction(null);
+    }
+  }, [selected, loadingAction, canUnskip, responseId, replyId, csrfToken]);
+
+  const handleSkipOrUnskip = useCallback(() => {
+    if (currentStatus === 'skipped') {
+      handleUnskip();
+    } else {
+      handleSkip();
+    }
+  }, [currentStatus, handleSkip, handleUnskip]);
 
   const handleRegenerate = useCallback(async () => {
-    if (!selected || loadingAction || !isActionable) return;
-    const responseId = getActiveResponseId(selected);
-    if (!responseId) return;
+    if (!selected || loadingAction || !canRegen || !responseId) return;
     setLoadingAction('regenerate');
 
     try {
       await apiFetch(`/admin/inbox_responses/${responseId}/regenerate.json`, csrfToken, { method: 'POST' });
-      // Update conversation to show generating state
       setConversations(prev => prev.map(c => {
         if (c.conversation_id !== selected.conversation_id) return c;
         return {
           ...c,
+          status: 'generating',
           messages: c.messages.map(m =>
             m.direction === 'draft' ? { ...m, status: 'generating', body: null, generated_body: null, final_body: null } : m
           ),
@@ -443,7 +478,24 @@ function InboxQueue({ inboxUrl, csrfToken, filter }: InboxQueueProps) {
     } finally {
       setLoadingAction(null);
     }
-  }, [selected, loadingAction, isActionable, csrfToken]);
+  }, [selected, loadingAction, canRegen, responseId, csrfToken]);
+
+  const handleSendQueued = useCallback(async () => {
+    const count = approvedCount;
+    if (!count || !confirm(`Send ${count} queued responses?`)) return;
+
+    setConversations(prev => prev.map(c =>
+      c.status === 'approved' ? { ...c, status: 'sending' } : c
+    ));
+    showToast(`Sending ${count} responses...`);
+
+    setLoadingAction('sendQueued');
+    try {
+      await apiFetch(sendQueuedUrl, csrfToken, { method: 'POST' });
+    } finally {
+      setLoadingAction(null);
+    }
+  }, [approvedCount, sendQueuedUrl, csrfToken]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -458,8 +510,6 @@ function InboxQueue({ inboxUrl, csrfToken, filter }: InboxQueueProps) {
 
       const target = e.target as HTMLElement;
       if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT') return;
-
-      // Never intercept browser shortcuts (Cmd+R, Ctrl+R, etc.)
       if (e.metaKey || e.ctrlKey || e.altKey) return;
 
       switch (e.key) {
@@ -479,11 +529,11 @@ function InboxQueue({ inboxUrl, csrfToken, filter }: InboxQueueProps) {
           break;
         case 'x':
           e.preventDefault();
-          handleSkip();
+          handleSkipOrUnskip();
           break;
         case 'e':
           e.preventDefault();
-          if (activeDraft) setEditing(true);
+          if (canEdit) setEditing(true);
           break;
         case 'r':
           e.preventDefault();
@@ -493,7 +543,7 @@ function InboxQueue({ inboxUrl, csrfToken, filter }: InboxQueueProps) {
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [conversations, selectedIndex, editing, loadingAction, selected, isActionable, activeDraft]);
+  }, [conversations, selectedIndex, editing, loadingAction, selected, canEdit, handleApprove, handleSkipOrUnskip, handleRegenerate]);
 
   if (loading) {
     return <div className="p-6 text-gray-400 text-center">Loading inbox...</div>;
@@ -501,7 +551,7 @@ function InboxQueue({ inboxUrl, csrfToken, filter }: InboxQueueProps) {
 
   if (conversations.length === 0) {
     return (
-      <div className="p-12 text-center">
+      <div className="flex flex-col h-full font-sans items-center justify-center">
         <div className="text-base text-gray-500 mb-2">Inbox zero!</div>
         <div className="text-[13px] text-gray-400">
           {filter === 'all' ? 'No conversations yet.' : 'No replies need review.'}
@@ -510,61 +560,103 @@ function InboxQueue({ inboxUrl, csrfToken, filter }: InboxQueueProps) {
     );
   }
 
-  const showActions = selected?.has_needs_review;
+  const isSent = currentStatus === 'sent';
 
   return (
-    <div className="flex h-[calc(100vh-200px)] font-sans relative">
-      {/* Toast */}
-      {actionToast && (
-        <div className="fixed bottom-5 right-5 bg-green-800 text-white px-5 py-2.5 rounded-md text-sm z-[9999] flex items-center gap-2">
-          <span className="text-base">&#10003;</span> {actionToast}
+    <div className="flex flex-col h-full font-sans relative">
+      <Toast message={actionToast} />
+
+      <div className="flex flex-1 overflow-hidden">
+        {/* Left: Conversation list */}
+        <div className="w-60 border-r border-[var(--fog-dark,#d1d5db)] flex flex-col bg-[var(--fog-light,#f9fafb)] shrink-0">
+          <div className="p-3 border-b border-[var(--fog-dark,#d1d5db)]">
+            <div className="text-sm font-semibold">Inbox</div>
+            <div className="text-[11px] text-gray-400 mt-1">
+              {approvedCount} queued | {skippedCount} skipped | {pendingCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{sentCount > 0 ? ` | ${sentCount} sent` : ''}
+            </div>
+          </div>
+          <ItemList
+            items={conversations.map(c => ({ id: c.conversation_id, label: c.user.name, subLabel: c.user.email, status: c.status }))}
+            selectedId={selectedId}
+            onSelect={setSelectedId}
+            emptyMessage="Inbox zero!"
+          />
         </div>
-      )}
 
-      {/* Left: Conversation list */}
-      <div className="w-[260px] border-r border-[var(--fog-dark,#d1d5db)] flex flex-col bg-[var(--fog-light,#f9fafb)] shrink-0">
-        <div className="px-3 py-2.5 border-b border-[var(--fog-dark,#d1d5db)] text-[13px] font-semibold text-gray-500">
-          {conversations.length} {conversations.length === 1 ? 'conversation' : 'conversations'}
-        </div>
-        <ConversationList conversations={conversations} selectedId={selectedId} onSelect={setSelectedId} />
-      </div>
+        {/* Center: Thread view + action bar */}
+        <div className="flex-1 flex flex-col overflow-hidden min-w-0">
+          {selected ? (
+            <>
+              {/* Top bar with counters + Send All Queued */}
+              <div className="px-4 py-2 border-b border-[var(--fog-dark,#d1d5db)] flex items-center justify-between bg-[#fafafa] shrink-0">
+                <div className="text-[13px] text-gray-500">
+                  {approvedCount} queued | {skippedCount} skipped | {pendingCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{sentCount > 0 ? ` | ${sentCount} sent` : ''}
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    onClick={handleSendQueued}
+                    disabled={approvedCount === 0 || loadingAction === 'sendQueued'}
+                    className={`px-3 py-1.5 text-[13px] rounded border-0 text-white ${
+                      approvedCount > 0 ? 'bg-emerald-600 cursor-pointer' : 'bg-gray-300 cursor-default'
+                    }`}
+                    style={{ opacity: loadingAction === 'sendQueued' ? 0.6 : 1 }}
+                  >
+                    {loadingAction === 'sendQueued' ? 'Sending...' : `Send All Queued (${approvedCount})`}
+                  </button>
+                </div>
+              </div>
 
-      {/* Center: Thread view */}
-      <div className="flex-1 flex flex-col overflow-hidden min-w-0">
-        {selected ? (
-          <>
-            <ThreadView
-              conv={selected}
-              editing={editing}
-              editBody={editBody}
-              onEditBodyChange={setEditBody}
-              textareaRef={textareaRef}
-            />
+              <ThreadView
+                conv={selected}
+                editing={editing}
+                editBody={editBody}
+                onEditBodyChange={setEditBody}
+                textareaRef={textareaRef}
+              />
 
-            {/* Action bar - only when there's a needs_review reply */}
-            {showActions && (
-              <div className="px-4 py-2.5 border-t border-gray-200 flex gap-2 items-center bg-[#fafafa] shrink-0">
+              {/* Action bar */}
+              <div className="flex gap-2 px-4 py-2 flex-wrap shrink-0 border-t border-[var(--fog-dark,#d1d5db)] bg-[#fafafa]">
+                {/* [x] Skip / Unskip */}
+                <button
+                  onClick={handleSkipOrUnskip}
+                  disabled={(!canSkip && !canUnskip) || !!loadingAction}
+                  className="px-3 py-1.5 text-[13px] border border-gray-300 rounded bg-white font-medium"
+                  style={{ cursor: (!canSkip && !canUnskip) || loadingAction ? 'default' : 'pointer', opacity: (!canSkip && !canUnskip) ? 0.4 : 1 }}
+                >
+                  {loadingAction === 'skip'
+                    ? (currentStatus === 'skipped' ? 'Unskipping...' : 'Skipping...')
+                    : currentStatus === 'skipped' ? '[x] Unskip' : '[x] Skip'}
+                </button>
+
+                {/* [a] Approve & Queue (blue) */}
                 <button
                   onClick={handleApprove}
-                  disabled={!isActionable || !!loadingAction}
-                  className={`px-3.5 py-1.5 text-[13px] border-0 rounded font-medium text-white ${
-                    isActionable ? 'bg-emerald-600 cursor-pointer' : 'bg-gray-300 cursor-default'
+                  disabled={!canApprove || !!loadingAction}
+                  className={`px-3 py-1.5 text-[13px] rounded border-0 font-medium text-white ${
+                    canApprove ? 'bg-blue-600 cursor-pointer' : 'bg-gray-300 cursor-default'
                   }`}
+                  style={{ opacity: loadingAction === 'approve' ? 0.6 : 1 }}
                 >
-                  [a] Approve & Send
+                  {loadingAction === 'approve' ? 'Approving...' : <>[a] Approve &amp; Queue {'\u25B6'}</>}
                 </button>
+
+                {/* Approve & Send (green, only for generated) */}
                 <button
-                  onClick={handleSkip}
-                  disabled={!!loadingAction}
-                  className="px-3.5 py-1.5 text-[13px] border border-gray-300 rounded bg-white font-medium"
-                  style={{ cursor: loadingAction ? 'default' : 'pointer' }}
+                  onClick={handleSendSingle}
+                  disabled={!canSendSingle || !!loadingAction}
+                  className={`px-3 py-1.5 text-[13px] rounded border-0 font-medium text-white ${
+                    canSendSingle ? 'bg-emerald-600 cursor-pointer' : 'bg-gray-300 cursor-default'
+                  }`}
+                  style={{ opacity: loadingAction === 'send' ? 0.6 : 1 }}
                 >
-                  [x] Skip
+                  {isSent ? 'Sent' : loadingAction === 'send' ? 'Sending...' : 'Approve & Send'}
                 </button>
-                {activeDraft && !editing && (
+
+                {/* [e] Edit */}
+                {canEdit && !editing && (
                   <button
                     onClick={() => setEditing(true)}
-                    className="px-3.5 py-1.5 text-[13px] border border-gray-300 rounded cursor-pointer bg-white font-medium"
+                    className="px-3 py-1.5 text-[13px] border border-gray-300 rounded cursor-pointer bg-white font-medium"
                   >
                     [e] Edit
                   </button>
@@ -572,43 +664,72 @@ function InboxQueue({ inboxUrl, csrfToken, filter }: InboxQueueProps) {
                 {editing && (
                   <button
                     onClick={() => setEditing(false)}
-                    className="px-3.5 py-1.5 text-[13px] border border-gray-300 rounded cursor-pointer bg-white font-medium"
+                    className="px-3 py-1.5 text-[13px] border border-gray-300 rounded cursor-pointer bg-white font-medium"
                   >
                     Esc Cancel
                   </button>
                 )}
-                {activeDraft && (
+
+                {/* [r] Regenerate */}
+                {canRegen && (
                   <button
                     onClick={handleRegenerate}
                     disabled={!!loadingAction}
-                    className="px-3.5 py-1.5 text-[13px] border border-gray-300 rounded bg-white font-medium"
+                    className="px-3 py-1.5 text-[13px] border border-gray-300 rounded bg-white font-medium"
                     style={{ cursor: loadingAction ? 'default' : 'pointer' }}
                   >
                     [r] Regenerate
                   </button>
                 )}
+
                 <div className="flex-1" />
-                <span className="text-[11px] text-gray-400">j/k nav | a approve | x skip | e edit | r regen</span>
+
+                {/* Send All Queued (green) */}
+                <button
+                  onClick={handleSendQueued}
+                  disabled={approvedCount === 0 || loadingAction === 'sendQueued'}
+                  className={`px-3 py-1.5 text-[13px] rounded border-0 font-medium text-white ${
+                    approvedCount > 0 ? 'bg-emerald-600 cursor-pointer' : 'bg-gray-300 cursor-default'
+                  }`}
+                  style={{ opacity: loadingAction === 'sendQueued' ? 0.6 : 1 }}
+                >
+                  {loadingAction === 'sendQueued' ? 'Sending...' : `Send All Queued (${approvedCount})`}
+                </button>
               </div>
-            )}
-          </>
-        ) : (
-          <div className="p-6 text-gray-400 text-center">Select a conversation to review</div>
-        )}
+            </>
+          ) : (
+            <div className="p-6 text-gray-400 text-center">Select a conversation to review</div>
+          )}
+        </div>
+
+        {/* Right: User context */}
+        <div className="w-[280px] border-l border-[var(--fog-dark,#d1d5db)] flex flex-col overflow-auto bg-[var(--fog-light,#f9fafb)] shrink-0">
+          <div className="px-3 py-2.5 border-b border-[var(--fog-dark,#d1d5db)] text-[13px] font-semibold text-gray-500">
+            User Context
+          </div>
+          {selected ? (
+            <div className="flex-1 overflow-y-auto">
+              <UserInfoPanel
+                name={selected.user.name}
+                email={selected.user.email}
+                affinityScore={selected.user.affinity_score}
+                adminSummary={selected.user.admin_summary}
+                membershipStatus={selected.user.membership_status}
+                socialConnections={selected.user.social_connections}
+                memories={selected.user.memories}
+              />
+            </div>
+          ) : (
+            <div className="p-6 text-gray-400 text-[13px] text-center">
+              Select a conversation
+            </div>
+          )}
+        </div>
       </div>
 
-      {/* Right: User context */}
-      <div className="w-[280px] border-l border-[var(--fog-dark,#d1d5db)] flex flex-col overflow-hidden bg-[var(--fog-light,#f9fafb)] shrink-0">
-        <div className="px-3 py-2.5 border-b border-[var(--fog-dark,#d1d5db)] text-[13px] font-semibold text-gray-500">
-          User Context
-        </div>
-        {selected ? (
-          <InboxUserContextPanel user={selected.user} />
-        ) : (
-          <div className="p-6 text-gray-400 text-[13px] text-center">
-            Select a conversation
-          </div>
-        )}
+      {/* Status bar */}
+      <div className="px-4 py-1 bg-[var(--earth-dark,#374151)] text-white/70 text-[11px] shrink-0 flex items-center gap-1">
+        {`j/k nav \u00B7 a approve \u00B7 x ${currentStatus === 'skipped' ? 'unskip' : 'skip'} \u00B7 e edit \u00B7 r regen \u00B7 \u2318\u23CE approve from editor`}
       </div>
     </div>
   );
@@ -623,6 +744,7 @@ function mountInboxQueue(el: Element) {
   const htmlEl = el as HTMLElement;
   const props: InboxQueueProps = {
     inboxUrl: htmlEl.dataset.inboxUrl || '',
+    sendQueuedUrl: htmlEl.dataset.sendQueuedUrl || '',
     csrfToken: document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '',
     filter: htmlEl.dataset.filter || 'needs_review',
   };

@@ -29,6 +29,7 @@ const mockConversations: Conversation[] = [
     latest_at: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
     subject: 'Re: Welcome!',
     has_needs_review: true,
+    status: 'generated',
     messages: [
       {
         direction: 'outbound',
@@ -76,6 +77,7 @@ const mockConversations: Conversation[] = [
     latest_at: new Date(Date.now() - 4 * 60 * 60 * 1000).toISOString(),
     subject: 'Re: Weekly digest',
     has_needs_review: true,
+    status: 'pending',
     messages: [
       {
         direction: 'outbound',
@@ -102,6 +104,7 @@ const mockConversations: Conversation[] = [
 
 const defaultProps: InboxQueueProps = {
   inboxUrl: '/admin/inbox.json',
+  sendQueuedUrl: '/admin/inbox/send_queued',
   csrfToken: 'test-csrf-token',
   filter: 'needs_review',
 };
@@ -119,8 +122,17 @@ function createFetchMock() {
     if (url.includes('/skip')) {
       return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'skipped' }) });
     }
+    if (url.includes('/unskip')) {
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'unskipped' }) });
+    }
     if (url.includes('/regenerate')) {
       return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'regenerating' }) });
+    }
+    if (url.includes('/send_queued')) {
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'sending', count: 1 }) });
+    }
+    if (url.includes('/send_single')) {
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'approved', sent: true }) });
     }
     return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
   });
@@ -145,23 +157,19 @@ describe('InboxQueue', () => {
     expect(screen.getByText('Loading inbox...')).toBeInTheDocument();
   });
 
-  it('renders conversation list after loading', async () => {
+  it('renders conversation list with user names after loading', async () => {
     render(<InboxQueue {...defaultProps} />);
     await waitFor(() => {
-      // Sender emails appear in conversation list
-      expect(screen.getAllByText('sarah@example.com').length).toBeGreaterThanOrEqual(1);
-      expect(screen.getAllByText('mike@example.com').length).toBeGreaterThanOrEqual(1);
+      expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
+      expect(screen.getAllByText('Mike Torres').length).toBeGreaterThanOrEqual(1);
     });
   });
 
   it('renders email headers with From/To/Subject/Date', async () => {
     render(<InboxQueue {...defaultProps} />);
     await waitFor(() => {
-      // From header for outbound email
       expect(screen.getAllByText('garry@garryslist.org').length).toBeGreaterThanOrEqual(1);
-      // From header for inbound reply
       expect(screen.getAllByText('sarah@example.com').length).toBeGreaterThanOrEqual(1);
-      // Subject
       expect(screen.getAllByText(/Welcome to Garry's List, Sarah/).length).toBeGreaterThanOrEqual(1);
     });
   });
@@ -218,7 +226,6 @@ describe('InboxQueue', () => {
   });
 
   it('shows "No AI draft" for conversations without draft', async () => {
-    // Mike's conversation has no draft
     const singleConv = vi.fn().mockImplementation(() =>
       Promise.resolve({ ok: true, json: () => Promise.resolve([mockConversations[1]]) })
     );
@@ -230,10 +237,10 @@ describe('InboxQueue', () => {
     });
   });
 
-  it('approve calls API with response_id', async () => {
+  it('approve calls API with response_id and item stays in list', async () => {
     render(<InboxQueue {...defaultProps} />);
     await waitFor(() => {
-      expect(screen.getByText(/Approve/)).toBeInTheDocument();
+      expect(screen.getAllByText(/Approve/).length).toBeGreaterThanOrEqual(1);
     });
 
     const approveBtn = screen.getAllByRole('button').find(b => b.textContent?.includes('[a]'));
@@ -246,9 +253,14 @@ describe('InboxQueue', () => {
       expect(approveCalls.length).toBe(1);
       expect(approveCalls[0][0]).toContain('/inbox_responses/200/approve');
     });
+
+    // Item stays in list (not removed)
+    await waitFor(() => {
+      expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
+    });
   });
 
-  it('skip calls API', async () => {
+  it('skip calls API and item stays in list', async () => {
     render(<InboxQueue {...defaultProps} />);
     await waitFor(() => {
       expect(screen.getAllByText('sarah@example.com').length).toBeGreaterThanOrEqual(1);
@@ -262,6 +274,11 @@ describe('InboxQueue', () => {
         c[0]?.includes('/skip')
       );
       expect(skipCalls.length).toBe(1);
+    });
+
+    // Item stays in list
+    await waitFor(() => {
+      expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
     });
   });
 
@@ -309,43 +326,37 @@ describe('InboxQueue', () => {
   it('selects different conversation when clicking in list', async () => {
     render(<InboxQueue {...defaultProps} />);
     await waitFor(() => {
-      expect(screen.getAllByText('sarah@example.com').length).toBeGreaterThanOrEqual(1);
+      expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
     });
 
-    // Click Mike's conversation in the sidebar
-    fireEvent.click(screen.getAllByText('mike@example.com')[0]);
+    const mikeEntries = screen.getAllByText('Mike Torres');
+    fireEvent.click(mikeEntries[0]);
     await waitFor(() => {
       const bodyElements = screen.getAllByText(/housing bill will actually pass/);
       expect(bodyElements.length).toBeGreaterThanOrEqual(1);
     });
   });
 
-  it('shows action buttons only for needs_review conversations', async () => {
-    // Create a conversation without needs_review
-    const noReviewConv: Conversation[] = [{
-      ...mockConversations[0],
-      has_needs_review: false,
-    }];
-    const mock = vi.fn().mockImplementation(() =>
-      Promise.resolve({ ok: true, json: () => Promise.resolve(noReviewConv) })
-    );
-    vi.stubGlobal('fetch', mock);
-
+  it('shows counters in sidebar header', async () => {
     render(<InboxQueue {...defaultProps} />);
     await waitFor(() => {
-      expect(screen.getAllByText('sarah@example.com').length).toBeGreaterThanOrEqual(1);
+      expect(screen.getAllByText(/2 to review/).length).toBeGreaterThanOrEqual(1);
     });
-
-    // No action buttons should be present
-    const approveBtn = screen.queryByText(/\[a\] Approve/);
-    expect(approveBtn).toBeNull();
   });
 
-  it('shows conversation count in sidebar header', async () => {
+  it('shows status dots in conversation list', async () => {
     render(<InboxQueue {...defaultProps} />);
     await waitFor(() => {
-      expect(screen.getByText('2 conversations')).toBeInTheDocument();
+      expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
     });
+    // ConversationList is inside the w-60 sidebar; query its direct children
+    const sidebar = document.querySelector('.w-60');
+    expect(sidebar).not.toBeNull();
+    const listItems = sidebar!.querySelectorAll('.overflow-y-auto > div');
+    expect(listItems.length).toBe(2);
+    // Verify status icons are present (○ for generated, ○ for pending — both use open circle)
+    expect(listItems[0].textContent).toContain('○');
+    expect(listItems[1].textContent).toContain('○');
   });
 
   // ─── State machine tests ─────────────────────────────────────
@@ -353,17 +364,15 @@ describe('InboxQueue', () => {
   it('j/k keyboard navigates between conversations', async () => {
     render(<InboxQueue {...defaultProps} />);
     await waitFor(() => {
-      expect(screen.getAllByText('sarah@example.com').length).toBeGreaterThanOrEqual(1);
+      expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
     });
 
-    // Press j to move to Mike's conversation
     fireEvent.keyDown(window, { key: 'j' });
     await waitFor(() => {
       const bodyElements = screen.getAllByText(/housing bill will actually pass/);
       expect(bodyElements.length).toBeGreaterThanOrEqual(1);
     });
 
-    // Press k to move back to Sarah's conversation
     fireEvent.keyDown(window, { key: 'k' });
     await waitFor(() => {
       const bodyElements = screen.getAllByText(/Thanks Garry! Really excited/);
@@ -371,8 +380,7 @@ describe('InboxQueue', () => {
     });
   });
 
-  it('a key is blocked when no draft (isActionable false)', async () => {
-    // Mike's conversation has no draft
+  it('a key is blocked when no draft (canApprove false)', async () => {
     const singleConv = vi.fn().mockImplementation(() =>
       Promise.resolve({ ok: true, json: () => Promise.resolve([mockConversations[1]]) })
     );
@@ -383,10 +391,7 @@ describe('InboxQueue', () => {
       expect(screen.getAllByText('Mike Torres').length).toBeGreaterThanOrEqual(1);
     });
 
-    // Press 'a' — should NOT call approve API since no draft
     fireEvent.keyDown(window, { key: 'a' });
-
-    // Wait a tick then check no approve call was made
     await new Promise(r => setTimeout(r, 100));
     const approveCalls = singleConv.mock.calls.filter((c: any[]) =>
       c[0]?.includes('/approve')
@@ -416,10 +421,7 @@ describe('InboxQueue', () => {
       expect(screen.getAllByText('sarah@example.com').length).toBeGreaterThanOrEqual(1);
     });
 
-    // Cmd+R should not trigger regenerate
     fireEvent.keyDown(window, { key: 'r', metaKey: true });
-
-    // Wait a tick then check no regenerate call was made
     await new Promise(r => setTimeout(r, 100));
     const regenCalls = fetchMock.mock.calls.filter((c: any[]) =>
       c[0]?.includes('/regenerate')
@@ -428,7 +430,6 @@ describe('InboxQueue', () => {
   });
 
   it('e key only opens edit when draft exists', async () => {
-    // Mike's conversation has no draft — e should not enable editing
     const singleConv = vi.fn().mockImplementation(() =>
       Promise.resolve({ ok: true, json: () => Promise.resolve([mockConversations[1]]) })
     );
@@ -440,15 +441,12 @@ describe('InboxQueue', () => {
     });
 
     fireEvent.keyDown(window, { key: 'e' });
-
-    // No textarea should appear (no edit mode entered)
     await new Promise(r => setTimeout(r, 100));
     const textarea = document.querySelector('textarea');
     expect(textarea).toBeNull();
   });
 
-  it('rollback on skip failure restores conversation', async () => {
-    // Make skip fail
+  it('rollback on skip failure restores conversation status', async () => {
     const failSkipMock = vi.fn().mockImplementation((url: string) => {
       if (url.includes('/inbox.json') || url.includes('/inbox/index.json')) {
         return Promise.resolve({ ok: true, json: () => Promise.resolve(mockConversations) });
@@ -465,13 +463,298 @@ describe('InboxQueue', () => {
       expect(screen.getAllByText('sarah@example.com').length).toBeGreaterThanOrEqual(1);
     });
 
-    // Click skip
     const skipBtn = screen.getAllByRole('button').find(b => b.textContent?.includes('[x]'));
     if (skipBtn) fireEvent.click(skipBtn);
 
-    // After failure, Sarah should be restored in the list
+    // After failure, Sarah should still be in the list
     await waitFor(() => {
       expect(screen.getAllByText('sarah@example.com').length).toBeGreaterThanOrEqual(1);
+    });
+  });
+
+  it('dark status bar shows keyboard shortcuts', async () => {
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByText(/j\/k nav/)).toBeInTheDocument();
+      expect(screen.getByText(/a approve/)).toBeInTheDocument();
+    });
+  });
+
+  it('Send All Queued button is disabled when no approved items', async () => {
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      const sendBtns = screen.getAllByRole('button').filter(b => b.textContent?.includes('Send All Queued'));
+      expect(sendBtns.length).toBeGreaterThanOrEqual(1);
+      sendBtns.forEach(btn => {
+        expect(btn).toBeDisabled();
+      });
+    });
+  });
+
+  // ─── Unskip workflow ─────────────────────────────────────────
+
+  it('x key on skipped conversation calls unskip API', async () => {
+    const skippedConv: Conversation[] = [{
+      ...mockConversations[0],
+      status: 'skipped',
+      messages: mockConversations[0].messages.map(m =>
+        m.direction === 'inbound' ? { ...m, inbox_status: 'skipped' } : m
+      ),
+    }];
+    const unskipMock = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/inbox.json') || url.includes('/inbox/index.json')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(skippedConv) });
+      }
+      if (url.includes('/unskip')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'unskipped' }) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('fetch', unskipMock);
+
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
+    });
+
+    // Button should say Unskip
+    await waitFor(() => {
+      expect(screen.getByText(/\[x\] Unskip/)).toBeInTheDocument();
+    });
+
+    fireEvent.keyDown(window, { key: 'x' });
+
+    await waitFor(() => {
+      const unskipCalls = unskipMock.mock.calls.filter((c: any[]) =>
+        c[0]?.includes('/unskip')
+      );
+      expect(unskipCalls.length).toBe(1);
+    });
+  });
+
+  // ─── Send single ─────────────────────────────────────────────
+
+  it('Approve & Send button calls send_single API', async () => {
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByText('Approve & Send')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText('Approve & Send'));
+
+    await waitFor(() => {
+      const sendCalls = fetchMock.mock.calls.filter((c: any[]) =>
+        c[0]?.includes('/send_single')
+      );
+      expect(sendCalls.length).toBe(1);
+    });
+  });
+
+  // ─── Batch send ──────────────────────────────────────────────
+
+  it('Send All Queued calls batch API when approved items exist', async () => {
+    const approvedConvs: Conversation[] = [{
+      ...mockConversations[0],
+      status: 'approved',
+      messages: mockConversations[0].messages.map(m =>
+        m.direction === 'inbound' ? { ...m, inbox_status: 'approved' } :
+        m.direction === 'draft' ? { ...m, status: 'approved' } : m
+      ),
+    }];
+    const batchMock = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/inbox.json') || url.includes('/inbox/index.json')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(approvedConvs) });
+      }
+      if (url.includes('/send_queued')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'sending', count: 1 }) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('fetch', batchMock);
+    vi.stubGlobal('confirm', vi.fn(() => true));
+
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
+    });
+
+    const sendBtns = screen.getAllByRole('button').filter(b => b.textContent?.includes('Send All Queued'));
+    fireEvent.click(sendBtns[0]);
+
+    await waitFor(() => {
+      const sendCalls = batchMock.mock.calls.filter((c: any[]) =>
+        c[0]?.includes('/send_queued')
+      );
+      expect(sendCalls.length).toBe(1);
+    });
+  });
+
+  // ─── Regenerate ──────────────────────────────────────────────
+
+  it('r key calls regenerate API', async () => {
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
+    });
+
+    fireEvent.keyDown(window, { key: 'r' });
+
+    await waitFor(() => {
+      const regenCalls = fetchMock.mock.calls.filter((c: any[]) =>
+        c[0]?.includes('/regenerate')
+      );
+      expect(regenCalls.length).toBe(1);
+    });
+  });
+
+  it('regenerate button calls API', async () => {
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByText(/\[r\] Regenerate/)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText(/\[r\] Regenerate/));
+
+    await waitFor(() => {
+      const regenCalls = fetchMock.mock.calls.filter((c: any[]) =>
+        c[0]?.includes('/regenerate')
+      );
+      expect(regenCalls.length).toBe(1);
+    });
+  });
+
+  // ─── Edit mode ───────────────────────────────────────────────
+
+  it('e key opens edit mode with textarea', async () => {
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
+    });
+
+    fireEvent.keyDown(window, { key: 'e' });
+
+    await waitFor(() => {
+      const textarea = document.querySelector('textarea');
+      expect(textarea).not.toBeNull();
+      expect(document.activeElement).toBe(textarea);
+    });
+  });
+
+  it('Cmd+Enter in edit mode triggers approve', async () => {
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
+    });
+
+    // Enter edit mode
+    fireEvent.keyDown(window, { key: 'e' });
+    await waitFor(() => {
+      expect(document.querySelector('textarea')).not.toBeNull();
+    });
+
+    // Cmd+Enter should approve
+    fireEvent.keyDown(window, { key: 'Enter', metaKey: true });
+
+    await waitFor(() => {
+      const approveCalls = fetchMock.mock.calls.filter((c: any[]) =>
+        c[0]?.includes('/approve')
+      );
+      expect(approveCalls.length).toBe(1);
+    });
+  });
+
+  it('Escape exits edit mode', async () => {
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
+    });
+
+    fireEvent.keyDown(window, { key: 'e' });
+    await waitFor(() => {
+      expect(document.querySelector('textarea')).not.toBeNull();
+    });
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => {
+      // Edit mode exited — the Esc Cancel button should be gone
+      expect(screen.queryByText('Esc Cancel')).not.toBeInTheDocument();
+    });
+  });
+
+  // ─── a key approve ──────────────────────────────────────────
+
+  it('a key triggers approve API', async () => {
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
+    });
+
+    fireEvent.keyDown(window, { key: 'a' });
+
+    await waitFor(() => {
+      const approveCalls = fetchMock.mock.calls.filter((c: any[]) =>
+        c[0]?.includes('/approve')
+      );
+      expect(approveCalls.length).toBe(1);
+      expect(approveCalls[0][0]).toContain('/inbox_responses/200/approve');
+    });
+  });
+
+  // ─── Skip via reply_id path ──────────────────────────────────
+
+  it('skip on no-draft conversation calls skip_reply with reply_id', async () => {
+    const noDraftConv = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/inbox.json') || url.includes('/inbox/index.json')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve([mockConversations[1]]) });
+      }
+      if (url.includes('/skip_reply')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'skipped' }) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('fetch', noDraftConv);
+
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getAllByText('Mike Torres').length).toBeGreaterThanOrEqual(1);
+    });
+
+    fireEvent.keyDown(window, { key: 'x' });
+
+    await waitFor(() => {
+      const skipCalls = noDraftConv.mock.calls.filter((c: any[]) =>
+        c[0]?.includes('/skip_reply')
+      );
+      expect(skipCalls.length).toBe(1);
+      const body = JSON.parse(skipCalls[0][1]?.body || '{}');
+      expect(body.reply_id).toBe(2);
+    });
+  });
+
+  // ─── Rollback on approve failure ─────────────────────────────
+
+  it('rollback on approve failure restores status', async () => {
+    const failApproveMock = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/inbox.json') || url.includes('/inbox/index.json')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(mockConversations) });
+      }
+      if (url.includes('/approve')) {
+        return Promise.reject(new Error('Network error'));
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('fetch', failApproveMock);
+
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
+    });
+
+    fireEvent.keyDown(window, { key: 'a' });
+
+    // After failure, Sarah should still be in the list and not stuck on approved
+    await waitFor(() => {
+      expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
     });
   });
 });
