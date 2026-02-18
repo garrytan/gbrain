@@ -2,14 +2,15 @@ class ChannelsController < ApplicationController
   allow_unauthenticated_access
 
   def index
-    # Get channels with published post counts in a single query (no N+1)
-    @channels = Channel.real.active
-      .left_joins(:posts)
-      .select("channels.*, COUNT(CASE WHEN posts.status = 'published' THEN 1 END) AS published_posts_count")
-      .group("channels.id")
-      .order("published_posts_count DESC, channels.display_name ASC")
+    @stories = Story.published
+      .includes(:channels, posts: :featured_content_media)
+      .by_latest
 
-    # Group by channel type
-    @channels_by_type = @channels.group_by(&:channel_type)
+    # Orphan posts: published posts not in any story
+    story_post_ids = StoryPost.joins(:story).where(stories: { status: "published" }).pluck(:post_id)
+    @orphan_posts = Post.published
+      .where.not(id: story_post_ids)
+      .includes(:featured_content_media)
+      .newest_first
   end
 end

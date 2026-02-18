@@ -85,8 +85,9 @@ Rails.application.routes.draw do
     resources :comments, only: %i[create destroy]
   end
 
-  # Channels (Browse by Topic)
+  # Channels (Browse by Topic) — now shows Stories
   resources :channels, only: [:index]
+  resources :stories, only: [:show]
 
   # Chat
   get "chat", to: "chat/conversations#index", as: :chat
