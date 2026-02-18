@@ -1,0 +1,66 @@
+<%= render "admin/news_bias/bias_styles" %>
+
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <%# Header %>
+  <div class="mb-4">
+    <div style="font-size: 12px; margin-bottom: 4px;">
+      <%= link_to "News Bias", admin_news_bias_path, class: "link-muted" %> /
+    </div>
+    <h1 class="text-xl font-semibold">Organizations</h1>
+    <p style="font-size: 13px; color: var(--hills); margin-top: 4px;">
+      <%= @total_entities %> organizations tracked across all publications
+    </p>
+  </div>
+
+  <%# Search %>
+  <div class="mb-4">
+    <%= form_tag(admin_news_bias_entities_path, method: :get, style: "display: flex; gap: 8px; max-width: 400px;") do %>
+      <input type="text" name="q" value="<%= params[:q] %>" placeholder="Search organizations..."
+             class="form-input" style="flex: 1; padding: 6px 10px; font-size: 13px; border: 1px solid var(--fog-dark); border-radius: 4px;">
+      <button type="submit" class="btn btn-sm">Search</button>
+    <% end %>
+  </div>
+
+  <%# Table %>
+  <div class="card">
+    <% if @entities.empty? %>
+      <div class="empty-state">
+        <% if params[:q].present? %>
+          No organizations found matching "<%= params[:q] %>".
+        <% else %>
+          No organizations tracked yet. Run an analysis to start tracking mentions.
+        <% end %>
+      </div>
+    <% else %>
+      <table>
+        <thead>
+          <tr>
+            <th>Name</th>
+            <th>Type</th>
+            <th>Mentions</th>
+            <th>Avg Bias</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @entities.each do |entity| %>
+            <tr>
+              <td>
+                <%= link_to entity.name, admin_news_bias_entities_show_path(entity), class: "link" %>
+              </td>
+              <td>
+                <% if entity.entity_type.present? %>
+                  <span class="badge badge-neutral"><%= entity.entity_type %></span>
+                <% end %>
+              </td>
+              <td><%= entity.mention_count %></td>
+              <td><%= render "admin/news_bias/bias_badge", score: entity.avg_bias&.to_i %></td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+      <% if @pagy.last > 1 %>
+        <div class="mt-4"><%== @pagy.series_nav %></div>
+      <% end %>
+    <% end %>
+  </div>
+</div>

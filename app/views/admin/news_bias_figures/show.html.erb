@@ -1,0 +1,123 @@
+<%= render "admin/news_bias/bias_styles" %>
+
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <%# Breadcrumb + Header %>
+  <div class="mb-4">
+    <div style="font-size: 12px; margin-bottom: 4px;">
+      <%= link_to "News Bias", admin_news_bias_path, class: "link-muted" %> /
+      <%= link_to "People", admin_news_bias_figures_path, class: "link-muted" %> /
+    </div>
+    <h1 class="text-xl font-semibold"><%= @figure.name %></h1>
+    <% if @figure.affiliation.present? %>
+      <p style="font-size: 13px; color: var(--hills); margin-top: 4px;"><%= @figure.affiliation %></p>
+    <% end %>
+  </div>
+
+  <%# Stats %>
+  <div class="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-6">
+    <div class="stat-card">
+      <div class="stat-label">Mentions</div>
+      <div class="stat-value"><%= @stats[:total_mentions] %></div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Avg Bias</div>
+      <div class="stat-value"><%= @stats[:avg_bias] > 0 ? "+#{@stats[:avg_bias]}" : @stats[:avg_bias] %></div>
+      <%= render "admin/news_bias/bias_spectrum", score: @stats[:avg_bias] %>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Avg Quality</div>
+      <div class="stat-value"><%= @stats[:avg_quality] %>/100</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Publications</div>
+      <div class="stat-value"><%= @stats[:publications_count] %></div>
+    </div>
+  </div>
+
+  <%# Per-Publication Breakdown %>
+  <% if @publication_stats.any? %>
+    <div class="card" style="margin-bottom: 20px;">
+      <div style="padding: 12px 16px; border-bottom: 1px solid var(--fog);">
+        <h2 style="font-size: 15px; margin: 0;">Coverage by Publication</h2>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>Publication</th>
+            <th>Mentions</th>
+            <th>Avg Bias</th>
+            <th>Avg Quality</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @publication_stats.each do |pub| %>
+            <tr>
+              <td><%= link_to pub.name, admin_news_bias_publication_path(pub), class: "link" %></td>
+              <td><%= pub.mention_count %></td>
+              <td><%= render "admin/news_bias/bias_badge", score: pub.avg_bias&.to_i %></td>
+              <td>
+                <% if pub.avg_quality.present? %>
+                  <% ql = ArticleAnalysis.quality_label(pub.avg_quality.to_i) %>
+                  <span class="badge quality-<%= ql %>"><%= pub.avg_quality.to_i %></span>
+                <% end %>
+              </td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+  <% end %>
+
+  <%# Articles Table %>
+  <div class="card">
+    <div style="padding: 12px 16px; border-bottom: 1px solid var(--fog);">
+      <h2 style="font-size: 15px; margin: 0;">Articles Mentioning <%= @figure.name %></h2>
+    </div>
+    <% if @analyses.empty? %>
+      <div class="empty-state">No articles found.</div>
+    <% else %>
+      <table>
+        <thead>
+          <tr>
+            <th>Article</th>
+            <th>Publication</th>
+            <th>Type</th>
+            <th>Bias</th>
+            <th>Quality</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @analyses.each do |analysis| %>
+            <tr>
+              <td>
+                <div style="max-width: 300px;">
+                  <%= link_to (analysis.content_source.title || "Untitled").truncate(60), admin_news_bias_show_path(analysis), class: "link" %>
+                </div>
+              </td>
+              <td>
+                <% if analysis.publication %>
+                  <%= link_to analysis.publication.name, admin_news_bias_publication_path(analysis.publication), class: "link-muted" %>
+                <% end %>
+              </td>
+              <td>
+                <% if analysis.article_type.present? %>
+                  <span class="badge badge-neutral"><%= analysis.article_type %></span>
+                <% end %>
+              </td>
+              <td><%= render "admin/news_bias/bias_badge", score: analysis.bias_score %></td>
+              <td>
+                <% if analysis.quality_score.present? %>
+                  <% ql = ArticleAnalysis.quality_label(analysis.quality_score) %>
+                  <span class="badge quality-<%= ql %>"><%= analysis.quality_score %></span>
+                <% end %>
+              </td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+      <% if @pagy.last > 1 %>
+        <div class="mt-4"><%== @pagy.series_nav %></div>
+      <% end %>
+    <% end %>
+  </div>
+</div>

@@ -217,8 +217,18 @@ Rails.application.routes.draw do
       get "publication/:id", action: :publication, as: :publication
       post "publication/:id/analyze", action: :analyze_publication, as: :analyze_publication
       get "writers", action: :writer, as: :writer
-      get ":id", action: :show, as: :show
+      get "article/:id", action: :article, as: :article
     end
+    scope "news_bias/figures", controller: "news_bias_figures", as: "news_bias_figures" do
+      get "/", action: :index
+      get "/:id", action: :show, as: :show
+    end
+    scope "news_bias/entities", controller: "news_bias_entities", as: "news_bias_entities" do
+      get "/", action: :index
+      get "/:id", action: :show, as: :show
+    end
+    # news_bias show must be AFTER figures/entities to avoid :id catch-all conflict
+    get "news_bias/:id", to: "news_bias#show", as: "news_bias_show"
 
     resources :publications do
       member do

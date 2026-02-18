@@ -140,6 +140,43 @@
     </div>
   <% end %>
 
+  <%# Mentioned People & Organizations %>
+  <% if @analysis.figures.any? || @analysis.entities.any? %>
+    <div class="card" style="padding: 16px; margin-bottom: 20px;">
+      <h2 style="font-size: 14px; margin-bottom: 8px;">Mentioned People & Organizations</h2>
+      <% if @analysis.figures.any? %>
+        <div style="margin-bottom: 10px;">
+          <div style="font-size: 11px; color: var(--hills); margin-bottom: 4px;">PEOPLE</div>
+          <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+            <% @analysis.article_figure_mentions.includes(:figure).each do |mention| %>
+              <%= link_to admin_news_bias_figures_show_path(mention.figure), class: "badge badge-neutral", style: "text-decoration: none;" do %>
+                <%= mention.figure.name %>
+                <% if mention.role == "quoted" %>
+                  <span style="font-size: 9px; opacity: 0.7; margin-left: 2px;">quoted</span>
+                <% end %>
+              <% end %>
+            <% end %>
+          </div>
+        </div>
+      <% end %>
+      <% if @analysis.entities.any? %>
+        <div>
+          <div style="font-size: 11px; color: var(--hills); margin-bottom: 4px;">ORGANIZATIONS</div>
+          <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+            <% @analysis.article_entity_mentions.includes(:entity).each do |mention| %>
+              <%= link_to admin_news_bias_entities_show_path(mention.entity), class: "badge badge-neutral", style: "text-decoration: none;" do %>
+                <%= mention.entity.name %>
+                <% if mention.entity.entity_type.present? %>
+                  <span style="font-size: 9px; opacity: 0.7; margin-left: 2px;"><%= mention.entity.entity_type %></span>
+                <% end %>
+              <% end %>
+            <% end %>
+          </div>
+        </div>
+      <% end %>
+    </div>
+  <% end %>
+
   <%# Unsubstantiated Claims %>
   <% if @analysis.unsubstantiated_claims.present? && @analysis.unsubstantiated_claims.any? %>
     <div class="card" style="padding: 16px; margin-bottom: 20px;">

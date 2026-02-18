@@ -51,6 +51,31 @@
     </div>
   </div>
 
+  <%# News Bias Analysis %>
+  <% if @bias_stats[:analyzed_count] > 0 %>
+    <div class="card mb-4" style="padding: 16px;">
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+        <h2 style="font-size: 15px; margin: 0; font-family: 'Fraunces', Georgia, serif;">News Bias Analysis</h2>
+        <%= link_to "View Full Analysis →", admin_news_bias_publication_path(@publication), class: "link", style: "font-size: 12px;" %>
+      </div>
+      <div class="grid grid-cols-3 gap-4">
+        <div>
+          <div class="stat-label">Analyzed</div>
+          <div class="stat-value"><%= @bias_stats[:analyzed_count] %> / <%= @publication.article_count || 0 %></div>
+        </div>
+        <div>
+          <div class="stat-label">Avg Bias</div>
+          <div class="stat-value"><%= @bias_stats[:avg_bias] > 0 ? "+#{@bias_stats[:avg_bias]}" : @bias_stats[:avg_bias] %></div>
+          <%= render "admin/news_bias/bias_badge", score: @bias_stats[:avg_bias] %>
+        </div>
+        <div>
+          <div class="stat-label">Avg Quality</div>
+          <div class="stat-value"><%= @bias_stats[:avg_quality] %>/100</div>
+        </div>
+      </div>
+    </div>
+  <% end %>
+
   <% if @publication.last_error.present? %>
     <div class="error-box mb-4">
       <div class="font-medium mb-1">Last Error</div>

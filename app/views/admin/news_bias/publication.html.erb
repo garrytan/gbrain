@@ -56,49 +56,67 @@
     <div style="padding: 12px 16px; border-bottom: 1px solid var(--fog);">
       <h2 style="font-size: 15px; margin: 0;">Articles (<%= @pagy.count %>)</h2>
     </div>
-    <% if @analyses.empty? %>
-      <div class="empty-state">No completed analyses yet.</div>
+    <% if @articles.empty? %>
+      <div class="empty-state">No articles found for this publication.</div>
     <% else %>
       <table>
         <thead>
           <tr>
             <th>Article</th>
             <th>Author</th>
-            <th>Type</th>
+            <th>Status</th>
             <th>Bias</th>
             <th>Quality</th>
-            <th>Issues</th>
+            <th style="text-align: right;">Actions</th>
           </tr>
         </thead>
         <tbody>
-          <% @analyses.each do |analysis| %>
+          <% @articles.each do |article| %>
+            <% has_analysis = article.analysis_id.present? %>
+            <% completed = article.analysis_status == "completed" %>
             <tr>
               <td>
                 <div style="max-width: 300px;">
-                  <%= link_to (analysis.content_source.title || "Untitled").truncate(60), admin_news_bias_show_path(analysis), class: "link" %>
+                  <%= link_to (article.title || "Untitled").truncate(60), admin_news_bias_article_path(article), class: "link" %>
+                  <div class="text-xs text-light truncate" style="max-width: 300px;"><%= article.source_url %></div>
                 </div>
               </td>
+              <td class="text-muted"><%= article.author %></td>
               <td>
-                <% if analysis.content_source.author.present? %>
-                  <%= link_to analysis.content_source.author, admin_news_bias_writer_path(author: analysis.content_source.author), class: "link-muted" %>
+                <% if completed %>
+                  <% if article.article_type.present? %>
+                    <span class="badge badge-neutral"><%= article.article_type %></span>
+                  <% else %>
+                    <span class="badge badge-success">Analyzed</span>
+                  <% end %>
+                <% elsif article.analysis_status == "analyzing" %>
+                  <span class="badge badge-warning">Analyzing...</span>
+                <% elsif article.analysis_status == "pending" %>
+                  <span class="badge badge-neutral">Pending</span>
+                <% elsif article.analysis_status == "failed" %>
+                  <span class="badge badge-danger">Failed</span>
+                <% else %>
+                  <span class="text-light">Not analyzed</span>
                 <% end %>
               </td>
               <td>
-                <% if analysis.article_type.present? %>
-                  <span class="badge badge-neutral"><%= analysis.article_type %></span>
-                <% end %>
-              </td>
-              <td><%= render "bias_badge", score: analysis.bias_score %></td>
-              <td>
-                <% if analysis.quality_score.present? %>
-                  <% ql = ArticleAnalysis.quality_label(analysis.quality_score) %>
-                  <span class="badge quality-<%= ql %>"><%= analysis.quality_score %></span>
+                <% if completed && article.bias_score.present? %>
+                  <%= render "bias_badge", score: article.bias_score %>
+                <% else %>
+                  <span class="text-light">-</span>
                 <% end %>
               </td>
               <td>
-                <% issues = analysis.fallacy_count + analysis.loaded_language_count + analysis.claim_count %>
-                <% if issues > 0 %>
-                  <span class="badge badge-warning"><%= issues %></span>
+                <% if completed && article.quality_score.present? %>
+                  <% ql = ArticleAnalysis.quality_label(article.quality_score) %>
+                  <span class="badge quality-<%= ql %>"><%= article.quality_score %></span>
+                <% else %>
+                  <span class="text-light">-</span>
+                <% end %>
+              </td>
+              <td style="text-align: right;">
+                <% unless has_analysis %>
+                  <%= button_to "Analyze", admin_news_bias_analyze_article_path(content_source_id: article.id), method: :post, class: "action-btn" %>
                 <% end %>
               </td>
             </tr>

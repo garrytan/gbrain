@@ -46,6 +46,9 @@ Tracked tasks and future work for Garry's List.
 
 ### News Bias
 - [ ] **P2: News Bias Eval Suite** — Build eval test suite for bias analysis prompts following `ApplicantAffinityEval` pattern. Create 8-12 YAML cases with known-bias articles and expected score ranges. Needed to iterate on prompt quality with confidence. Blocked by: V1 being live with enough real analyses to build cases from.
+- [ ] **P3: Figure/Entity merging admin action** — Let admins merge duplicate figures/entities ("Gov. Newsom" → "Gavin Newsom"). Blocked by: having enough data to identify duplicates.
+- [ ] **P3: Re-extract mentions with updated pipeline** — Run updated Haiku extraction on all existing articles to get comprehensive mentioned_figures + mentioned_entities (not just quoted_sources from backfill). Cost ~$30. Blocked by: V2 shipped.
+- [ ] **P3: Link Figures to Person, Entities to Organization** — Admin action to link a Figure to an existing Person record (or Entity to Organization) for cross-feature insights. Optional FKs already in place.
 - [ ] **P3: Event Comparison Across Publications** — When 3+ publications cover the same event, compare framing, sourcing, and emphasis side-by-side. Requires event clustering (embedding similarity on article titles within a date window). Highest-value feature from `docs/NEWS_BIAS_PLAN.md`. Depends on: V1 analyses populated across multiple publications.
 - [ ] **P3: Historical Bias Trending** — Track publication and writer average bias/quality scores over time. Requires either storing multiple analyses per article (re-analyze periodically) or snapshotting aggregate stats monthly. Depends on: V1 running for 2+ months with consistent data.
 

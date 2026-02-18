@@ -11,7 +11,7 @@ class Admin::NewsBiasController < Admin::BaseController
         "COUNT(DISTINCT content_sources.id) as article_count",
         "COUNT(DISTINCT article_analyses.id) as analyzed_count")
       .group("publications.id")
-      .order(Arel.sql("COUNT(DISTINCT content_sources.id) DESC"))
+      .order(Arel.sql("COUNT(DISTINCT article_analyses.id) DESC, COUNT(DISTINCT content_sources.id) DESC"))
     @pagy, @recent_analyses = pagy(
       ArticleAnalysis.completed.recent.includes(:content_source, :publication),
       limit: 25
@@ -23,15 +23,33 @@ class Admin::NewsBiasController < Admin::BaseController
     @analysis = ArticleAnalysis.includes(:content_source, :publication).find(params[:id])
   end
 
+  # GET /admin/news_bias/article/:id (content_source_id)
+  def article
+    @source = ContentSource.find(params[:id])
+    @publication = @source.publication
+    @analysis = @source.article_analysis
+    @content = @source.clean_content.presence || @source.raw_content.presence
+  end
+
   # GET /admin/news_bias/publication/:id
   def publication
     @publication = Publication.find(params[:id])
     @stats = compute_publication_stats(@publication)
     @writer_stats = ArticleAnalysis.writer_stats(@publication.id).to_a
-    @pagy, @analyses = pagy(
-      ArticleAnalysis.completed.by_publication(@publication.id)
-        .recent.includes(:content_source),
-      limit: 25
+    @pagy, @articles = pagy(
+      @publication.content_sources.articles
+        .left_joins(:article_analysis)
+        .select("content_sources.*",
+          "article_analyses.id as analysis_id",
+          "article_analyses.status as analysis_status",
+          "article_analyses.bias_score",
+          "article_analyses.quality_score",
+          "article_analyses.article_type",
+          "article_analyses.logical_fallacies",
+          "article_analyses.loaded_language",
+          "article_analyses.unsubstantiated_claims")
+        .order(Arel.sql("CASE WHEN article_analyses.status = 'completed' THEN 0 WHEN article_analyses.status IS NOT NULL THEN 1 ELSE 2 END, content_sources.created_at DESC")),
+      limit: 50
     )
   end
 

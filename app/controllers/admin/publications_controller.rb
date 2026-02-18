@@ -1,6 +1,7 @@
 class Admin::PublicationsController < Admin::BaseController
   def index
     @publications = Publication.order(updated_at: :desc)
+    @bias_stats = ArticleAnalysis.publication_stats.index_by(&:id)
   end
 
   def show
@@ -8,6 +9,12 @@ class Admin::PublicationsController < Admin::BaseController
     @current_crawl = @publication.current_crawl
     @recent_crawls = @publication.crawl_runs.recent
     @recent_sources = @publication.content_sources.order(created_at: :desc).limit(10)
+    completed = @publication.article_analyses.completed
+    @bias_stats = {
+      analyzed_count: completed.count,
+      avg_bias: completed.average(:bias_score)&.round || 0,
+      avg_quality: completed.average(:quality_score)&.round || 0
+    }
   end
 
   def new

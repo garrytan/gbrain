@@ -108,6 +108,86 @@ namespace :publications do
     end
   end
 
+  desc "Fix misattributed articles (off-domain URLs assigned to wrong publication)"
+  task fix_misattributed: :environment do
+    log_path = Rails.root.join("log/fix_misattributed.log")
+    log_file = File.open(log_path, "w")
+    log_file.sync = true
+
+    log = ->(msg) {
+      line = "[#{Time.current.strftime('%H:%M:%S.%L')}] #{msg}"
+      puts line
+      log_file.puts(line)
+    }
+
+    begin
+      task_start = Time.current
+      log.call "═" * 60
+      log.call "▶ FIX MISATTRIBUTED ARTICLES"
+      log.call "  Log file: #{log_path}"
+      log.call "═" * 60
+
+      publications = Publication.where.not(root_url: [nil, ""])
+      total_fixed = 0
+      total_checked = 0
+
+      publications.find_each do |pub|
+        next unless pub.domain.present?
+
+        sources = ContentSource.where(publication_id: pub.id).where.not(source_url: [nil, ""])
+        count = sources.count
+        next if count == 0
+
+        log.call ""
+        log.call "─" * 60
+        log.call "▶ #{pub.name} (#{pub.domain}) — #{count} articles"
+
+        misattributed = []
+        sources.find_each do |source|
+          total_checked += 1
+          unless pub.owns_url?(source.source_url)
+            misattributed << source
+          end
+        end
+
+        if misattributed.any?
+          log.call "  ✗ #{misattributed.count} misattributed articles found"
+
+          misattributed.each_with_index do |source, i|
+            if i < 10 || i == misattributed.count - 1
+              log.call "    → [#{i + 1}/#{misattributed.count}] #{source.source_url.truncate(80)}"
+            elsif i == 10
+              log.call "    → ... (#{misattributed.count - 11} more)"
+            end
+          end
+
+          # Nullify publication_id for misattributed articles
+          ids = misattributed.map(&:id)
+          ContentSource.where(id: ids).update_all(publication_id: nil)
+          total_fixed += misattributed.count
+
+          log.call "  ✓ Nullified publication_id on #{misattributed.count} articles"
+        else
+          log.call "  ✓ All articles on-domain"
+        end
+      end
+
+      total_duration = (Time.current - task_start).round(1)
+      log.call ""
+      log.call "═" * 60
+      log.call "✓ FIX MISATTRIBUTED COMPLETE (#{total_duration}s)"
+      log.call "  Checked: #{total_checked} articles"
+      log.call "  Fixed: #{total_fixed} articles (publication_id set to NULL)"
+      log.call "═" * 60
+    rescue => e
+      log.call "✗ FATAL: #{e.class}: #{e.message}"
+      log.call e.backtrace.first(5).join("\n")
+      raise
+    ensure
+      log_file.close
+    end
+  end
+
   desc "List all publications"
   task list: :environment do
     puts "Publications:"

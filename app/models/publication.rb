@@ -34,6 +34,24 @@ class Publication < ApplicationRecord
     crawl_runs.running.order(created_at: :desc).first
   end
 
+  # Extract the domain from root_url for URL ownership checks.
+  # Returns nil if root_url is blank or unparseable.
+  def domain
+    return nil unless root_url.present?
+    URI.parse(root_url).host&.sub(/\Awww\./, "")
+  rescue URI::InvalidURIError
+    nil
+  end
+
+  # Check if a URL belongs to this publication by domain match.
+  def owns_url?(url)
+    return false unless domain.present? && url.present?
+    url_host = URI.parse(url).host&.sub(/\Awww\./, "")
+    url_host&.end_with?(domain)
+  rescue URI::InvalidURIError
+    false
+  end
+
   def to_s
     name
   end

@@ -260,6 +260,45 @@ class Admin::NewsBiasControllerTest < ActionDispatch::IntegrationTest
   end
 
   # ─────────────────────────────────────────────────────────
+  # ARTICLE
+  # ─────────────────────────────────────────────────────────
+
+  test "article renders for analyzed content source" do
+    source = @analysis.content_source
+    get admin_news_bias_article_path(source)
+    assert_response :success
+    assert_select "h1", text: source.title
+    assert_select "h2", text: "Bias Score"
+    assert_select "h2", text: "Article Content"
+  end
+
+  test "article renders for unanalyzed content source" do
+    source = content_sources(:growsf_article)
+    source.article_analysis&.destroy
+    get admin_news_bias_article_path(source)
+    assert_response :success
+    assert_select "h1", text: source.title
+    assert_match "not been analyzed yet", response.body
+    assert_match "Analyze Now", response.body
+  end
+
+  test "article renders breadcrumb with publication" do
+    source = @analysis.content_source
+    get admin_news_bias_article_path(source)
+    assert_response :success
+    assert_select "a", text: "News Bias"
+    assert_select "a", text: @analysis.publication.name
+  end
+
+  test "article shows article metadata" do
+    source = @analysis.content_source
+    get admin_news_bias_article_path(source)
+    assert_response :success
+    assert_match "Article Metadata", response.body
+    assert_match source.source_type.titleize, response.body
+  end
+
+  # ─────────────────────────────────────────────────────────
   # WRITER
   # ─────────────────────────────────────────────────────────
 

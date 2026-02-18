@@ -4,6 +4,25 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.24.3.0] - 2026-02-19
+
+### Added
+- **People & Organization tracking** — Figure and Entity models for canonical people/organizations mentioned in news articles, with deduplication via canonical_name
+- **MentionExtractor service** — resolves LLM-extracted names to canonical Figure/Entity records, creates join table entries with role tracking (quoted/mentioned/subject)
+- **Extended Haiku extraction** — `mentioned_figures` and `mentioned_entities` arrays added to EXTRACTION_TOOL schema, no additional LLM call needed
+- **People admin view** (`/admin/news_bias/figures`) — ranked list with mention counts and avg bias, detail pages with per-publication breakdown
+- **Organizations admin view** (`/admin/news_bias/entities`) — same pattern with entity_type badges (company/government/nonprofit/advocacy/media/union/school)
+- **Mentions card on article detail** — linked Figure/Entity badges after Sourcing Analysis section, with "quoted" indicator for quoted sources
+- **Sidebar sub-navigation** — "People" and "Organizations" items under News Bias in admin nav
+- **Backfill rake task** (`news_bias:backfill_mentions`) — populates figures from existing `sourcing_analysis.quoted_sources` data, zero LLM cost
+- **ArticleContentCleaner concern** — shared regex cleaner replaces LLM-based clean_content extraction, fixes 18% of articles truncated by Haiku's 8k max_tokens limit
+- **Reclean data migration** — automatically fixes all truncated articles on deploy (976 articles restored to full content)
+- **Preview rake task** (`news_bias:preview_clean`) — read-only corpus analysis for iterating on regex patterns
+
+### Fixed
+- **Publication domain validation** — `Publication.valid_domain_for?` rejects URLs that don't match the publication's domain pattern, preventing misattribution from Firecrawl discover_urls outbound links
+- **Truncated article content** — article 28274 goes from 741 chars to 62,393 chars; ContentMediaProcessor now uses regex cleaning (no token limits) + small metadata-only Haiku call
+
 ## [0.24.1.0] - 2026-02-18
 
 ### Added

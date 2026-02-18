@@ -42,6 +42,8 @@
             <th>Type</th>
             <th>Status</th>
             <th>Articles</th>
+            <th>Bias Analyzed</th>
+            <th>Avg Bias</th>
             <th>Last Crawled</th>
             <th style="text-align: right;">Actions</th>
           </tr>
@@ -73,6 +75,22 @@
                 <% end %>
               </td>
               <td class="text-primary font-medium"><%= pub.article_count || 0 %></td>
+              <td>
+                <% stat = @bias_stats[pub.id] %>
+                <% if stat %>
+                  <%= link_to stat.analysis_count, admin_news_bias_publication_path(pub), class: "link" %>
+                <% else %>
+                  <span class="text-light">0</span>
+                <% end %>
+              </td>
+              <td>
+                <% stat ||= @bias_stats[pub.id] %>
+                <% if stat %>
+                  <%= render "admin/news_bias/bias_badge", score: stat.avg_bias.to_i %>
+                <% else %>
+                  <span class="text-light">-</span>
+                <% end %>
+              </td>
               <td class="text-muted">
                 <% if pub.last_crawled_at %>
                   <%= pub.last_crawled_at.strftime("%b %d, %Y %H:%M") %>
