@@ -825,7 +825,16 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
               </div>
 
               {/* Email editor: side-by-side markdown + preview */}
-              <div className="flex-1 flex overflow-hidden">
+              <div className="flex-1 flex overflow-hidden relative">
+                {/* Sending overlay */}
+                {currentStatus === 'sending' && (
+                  <div className="absolute inset-0 bg-white/70 flex items-center justify-center z-10">
+                    <div className="text-center">
+                      <div className="inline-block w-6 h-6 border-2 border-gray-300 border-t-emerald-600 rounded-full animate-spin mb-2" />
+                      <div className="text-sm text-gray-600 font-medium">Sending...</div>
+                    </div>
+                  </div>
+                )}
                 <div className="flex-1 border-r border-gray-300 flex flex-col overflow-hidden min-w-0">
                   <div className="px-3 py-2 border-b border-gray-200 text-[13px] font-semibold text-gray-500 shrink-0">
                     Markdown

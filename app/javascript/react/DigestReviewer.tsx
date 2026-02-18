@@ -801,7 +801,16 @@ function DigestReviewer({
             <div className="p-6 text-gray-400">Loading...</div>
           ) : detail ? (
             <>
-            <div className="flex-1 overflow-auto p-4">
+            <div className="flex-1 overflow-auto p-4 relative">
+              {/* Sending overlay */}
+              {currentStatus === 'sending' && (
+                <div className="absolute inset-0 bg-white/70 flex items-center justify-center z-10">
+                  <div className="text-center">
+                    <div className="inline-block w-6 h-6 border-2 border-gray-300 border-t-emerald-600 rounded-full animate-spin mb-2" />
+                    <div className="text-sm text-gray-600 font-medium">Sending...</div>
+                  </div>
+                </div>
+              )}
               {/* Header */}
               <div className="text-[13px] text-gray-500 mb-3 flex justify-between items-start">
                 <div>

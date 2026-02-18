@@ -326,8 +326,9 @@ function DraftEditor({ draft, editFields, onFieldChange, isGenerating, onGenerat
 
   if (isGenerating) {
     return (
-      <div className="text-[13px] text-amber-600 text-center py-4 border-t-2 border-dashed border-gray-300">
-        Generating draft...
+      <div className="text-center py-6 border-t-2 border-dashed border-gray-300">
+        <div className="inline-block w-6 h-6 border-2 border-gray-300 border-t-amber-600 rounded-full animate-spin mb-2" />
+        <div className="text-[13px] text-amber-600">Generating AI reply...</div>
       </div>
     );
   }
