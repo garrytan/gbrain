@@ -56,6 +56,24 @@ module Chat
       assert_equal "Completed", summary
     end
 
+    test "greeting returns created for JSON requests" do
+      ChatResponderService.stubs(:generate_greeting)
+
+      post greeting_chat_conversation_messages_path(@conversation),
+        headers: { "Accept" => "application/json" }
+
+      assert_response :created
+    end
+
+    test "greeting returns no_content if messages already exist" do
+      @conversation.chat_messages.create!(role: "assistant", content: "Hi")
+
+      post greeting_chat_conversation_messages_path(@conversation),
+        headers: { "Accept" => "application/json" }
+
+      assert_response :no_content
+    end
+
     test "stream emits error event on service failure" do
       ChatResponderService.any_instance.stubs(:call).raises(StandardError, "LLM exploded")
 

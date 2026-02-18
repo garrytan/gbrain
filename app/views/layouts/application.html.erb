@@ -97,15 +97,15 @@
     </style>
   </head>
 
-  <body class="bg-white min-h-screen flex flex-col" data-controller="flash">
+  <body class="bg-white min-h-screen" data-controller="flash">
     <%= render "shared/navbar" %>
 
 
-    <main class="flex-grow overflow-x-hidden">
+    <main class="overflow-x-hidden">
       <%= yield %>
     </main>
 
-    <footer class="bg-earth-dark mt-auto">
+    <footer class="bg-earth-dark">
       <div class="<%= @wide_layout ? 'max-w-7xl' : 'max-w-6xl' %> mx-auto px-4 sm:px-6 py-12">
         <% if has_invite? %>
           <div class="flex flex-col md:flex-row justify-between items-start md:items-center gap-6">

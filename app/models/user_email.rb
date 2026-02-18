@@ -105,7 +105,7 @@ class UserEmail < ApplicationRecord
 
   # Reply-to address for this email. Backward-compatible with old digest- prefix.
   def reply_to_address
-    "email-#{id}@reply.garryslist.org"
+    "email-#{id}@#{AppConstants.reply_domain}"
   end
 
   # Get all messages in this conversation thread (emails + replies), sorted by time

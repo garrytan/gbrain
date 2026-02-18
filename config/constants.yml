@@ -19,6 +19,7 @@ default: &default
   site:
     host: "garryslist.org"
     base_url: "https://garryslist.org"
+    reply_domain: "reply.garryslist.org"
 
   # ===========================================================================
   # EMBEDDING/RAG SYSTEM - Text chunking for vector search
@@ -200,12 +201,20 @@ default: &default
     max_prompt_tokens: 160000
     min_publish_date: "2026-01-01"
 
+staging:
+  <<: *default
+  site:
+    host: "garryslist.dev"
+    base_url: "https://garryslist.dev"
+    reply_domain: "reply.garryslist.dev"
+
 development:
   <<: *default
   site:
     host: "localhost"
     port: 3000
     base_url: "http://localhost:3000"
+    reply_domain: "reply.garryslist.org"
 
 test:
   <<: *default
@@ -213,6 +222,7 @@ test:
     host: "localhost"
     port: 3000
     base_url: "http://localhost:3000"
+    reply_domain: "reply.garryslist.org"
 
 production:
   <<: *default

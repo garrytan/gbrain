@@ -20,6 +20,11 @@ class PosthogViewSyncServiceTest < ActiveSupport::TestCase
     )
   end
 
+  test "PosthogViewSyncJob has limits_concurrency" do
+    key_proc = PosthogViewSyncJob.concurrency_key
+    assert_not_nil key_proc
+  end
+
   test "test_connection! raises without API key" do
     # Stub credentials to return nil
     Rails.application.credentials.stubs(:dig).with(:posthog, :api_key).returns(nil)

@@ -60,7 +60,7 @@
       featured_source_url = @post.featured_image_source_url.presence
       if featured_source_url.blank?
         cs_url = @post.featured_content_media.content_source&.source_url
-        featured_source_url = cs_url unless cs_url&.start_with?("upload://")
+        featured_source_url = cs_url if cs_url&.start_with?("http")
       end
       featured_source_domain = begin
         URI.parse(featured_source_url).host&.sub(/^www\./, "") if featured_source_url

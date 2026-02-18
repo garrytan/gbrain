@@ -109,7 +109,7 @@ class ExcerptRenderer
           if idx == article_id
             domain = begin
               URI.parse(article.source_url).host&.sub(/^www\./, "")
-            rescue
+            rescue StandardError
               nil
             end
             return {

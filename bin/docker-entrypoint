@@ -1,9 +1,6 @@
 #!/bin/bash -e
 
-# If running the rails server then create or migrate existing database
-if [ "${@: -2:1}" == "./bin/rails" ] && [ "${@: -1:1}" == "server" ]; then
-  ./bin/rails db:prepare
-  ./bin/rails cache:clear_pages
-fi
+# db:prepare runs in the Fly.io release command (fly.toml) before
+# this container starts, so no need to repeat it here.
 
 exec "${@}"

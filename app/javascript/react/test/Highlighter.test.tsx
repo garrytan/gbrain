@@ -163,6 +163,7 @@ describe('Highlighter canvas display after async load', () => {
       save: vi.fn(),
       restore: vi.fn(),
       globalCompositeOperation: 'source-over',
+      setTransform: vi.fn(),
     })) as any;
 
     // Mock image natural dimensions (jsdom always returns 0)

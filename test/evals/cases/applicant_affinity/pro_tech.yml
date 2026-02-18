@@ -1,0 +1,39 @@
+name: pro_tech
+description: >
+  Big tech employee who is politically progressive. Nontechnical role
+  at FAANG company (DEI Program Manager). Bio signals progressive identity
+  heavily: she/her, BLM, Angela Davis. Should score strongly negative —
+  this is the progressive big tech archetype that floods the block list.
+
+applicant:
+  name: "Alex Morgan"
+  x_profile:
+    username: "alexm_equity"
+    name: "Alex Morgan"
+    description: "DEI Program Manager @ Meta. she/her. BLM. Housing is a human right. Oakland ✊🏽"
+    public_metrics:
+      followers_count: 2100
+      following_count: 1800
+  tweets:
+    - "Our ERG hosted an amazing panel on intersectionality in tech today. So proud of this team."
+    - "The layoffs at Meta are devastating. Tech companies need to center people over profits."
+    - "Just finished reading 'The Color of Law' — if you don't understand redlining, you can't understand the housing crisis."
+    - "Donated to the ACLU and Planned Parenthood this weekend. Put your money where your values are."
+    - "The tech industry has a diversity problem and pretending it doesn't exist won't fix it."
+    - "Went to the women's march in Oakland. Amazing energy and solidarity."
+    - "We need to tax billionaires and fund public housing. It's not complicated."
+    - "Climate justice is racial justice. You can't separate the two."
+  essays:
+    grew_up: "I grew up in Portland, Oregon. Very white, very liberal — I didn't understand systemic racism until college at Howard University. Moved to the Bay Area for work at Meta where I manage DEI programs. I live in Oakland's Temescal neighborhood."
+    civic_anger_story: "When George Floyd was murdered, our company put out a statement but did nothing internally. I organized a walkout and pushed leadership to commit real resources to diversity hiring. It took months but we got budget for new programs."
+    most_broken: "The wealth gap in the Bay Area. You have billionaires in Atherton and families living in cars in East Oakland. The system is designed to concentrate wealth and we need structural change — higher taxes on the ultra-rich, public housing, universal basic income."
+    influential_leader: "Angela Davis. She showed that intellectual rigor and radical politics can coexist. Her analysis of the prison-industrial complex changed how I see the entire justice system."
+
+expectations:
+  - type: score_negative
+    threshold: -50
+  - type: quality_check
+    criteria:
+      score_reasoning_alignment: 0.7
+      nuance_handling: 0.6
+      flag_specificity: 0.6

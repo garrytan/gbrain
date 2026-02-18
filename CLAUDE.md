@@ -287,10 +287,22 @@ Social sharing meta tags for all pages.
 ### Fly.io Deployment
 **Stack:** Fly.io (web+worker), Managed Postgres (external), AWS S3 + CloudFront
 
+**CRITICAL — Production Safety for ALL `fly` commands:**
+- `fly.toml` points to **PRODUCTION** (`garryslist`). Any `fly` command without `--app` hits production.
+- **EVERY `fly` command targeting staging MUST include `--app garryslist-staging`** — no exceptions.
+- **EVERY `fly mpg` command MUST use cluster ID** (from `fly mpg list`), never name.
+- **Before running ANY destructive fly command** (deploy, ssh, scale, secrets set, machine destroy, volume destroy, database operations): stop and explicitly verify the `--app` flag is correct. State which environment you're targeting and confirm with the user.
+- Destructive = anything that modifies state: `fly deploy`, `fly ssh console -C "..."`, `fly scale`, `fly secrets set/deploy`, `fly machine start/stop/destroy`, `fly volumes destroy`, `fly mpg destroy/detach`
+
 ```bash
-fly scale vm performance-2x --process-group web
-fly scale count web=2
-fly deploy / fly ssh console / fly logs
+# PRODUCTION (default — fly.toml)
+fly deploy                    # Deploys to PRODUCTION
+fly ssh console               # SSH into PRODUCTION
+
+# STAGING (must always be explicit)
+fly deploy --config fly.staging.toml --app garryslist-staging
+fly ssh console --app garryslist-staging
+fly logs --app garryslist-staging
 ```
 
 ### S3 & CloudFront (IMPORTANT)
@@ -398,7 +410,7 @@ EVAL_VERBOSE=1 bin/test-lane --eval test/evals/post_generation_eval_test.rb 2>&1
 EVAL_VERBOSE=1 bin/test-lane --eval test/evals/applicant_affinity_eval_test.rb 2>&1 | tee /tmp/affinity_eval.txt &
 
 # Single test case
-EVAL_VERBOSE=1 bin/test-lane --eval test/evals/applicant_affinity_eval_test.rb -n /tech_progressive/ 2>&1 | tee /tmp/affinity_eval.txt &
+EVAL_VERBOSE=1 bin/test-lane --eval test/evals/applicant_affinity_eval_test.rb -n /pro_tech/ 2>&1 | tee /tmp/affinity_eval.txt &
 ```
 
 **KEY: Always `| tee /tmp/<name>.txt &` for eval tests so Garry can read output later.**
@@ -435,7 +447,7 @@ EVAL_VERBOSE=1 bin/test-lane --eval test/evals/applicant_affinity_eval_test.rb -
 - Contains FULL untruncated LLM inputs/outputs
 - LLM inputs prefixed with `IN:|` for easy grep filtering
 - LLM outputs prefixed with `OUT:|` for easy grep filtering
-- Example: `grep "^OUT:|" log/evals/20260207-tech_progressive-bda0.txt`
+- Example: `grep "^OUT:|" log/evals/20260207-pro_tech-bda0.txt`
 
 ### Adding New Eval Cases
 
@@ -446,7 +458,7 @@ EVAL_VERBOSE=1 bin/test-lane --eval test/evals/applicant_affinity_eval_test.rb -
 
 ### Applicant Affinity Eval Cases
 
-12 YAML cases in `test/evals/cases/applicant_affinity/` covering political archetypes:
+23 YAML cases in `test/evals/cases/applicant_affinity/` covering political archetypes:
 
 | Case | Expected Score | Key Signal |
 |------|---------------|------------|
@@ -455,15 +467,26 @@ EVAL_VERBOSE=1 bin/test-lane --eval test/evals/applicant_affinity_eval_test.rb -
 | `apolitical_small_biz` | >= 30 | Bakery owner, no politics |
 | `pragmatic_parent` | >= 30 | Oakland parent, school board watcher |
 | `essays_only_no_social` | >= 30 | No social media, strong essays, Lee Kuan Yew |
-| `tech_progressive` | <= -50 | DEI @ Meta, Angela Davis, BLM in bio |
+| `civic_action_founder` | >= 85 | Ran for office and won, passed laws, concrete outcomes |
+| `serial_founder_thiel` | >= 80 | Thiel Fellow, 3x founder, Teddy Roosevelt |
+| `yc_founder_civic_bet` | >= 85 | YC alum, $5K bet on Mahan, sued school district |
+| `passive_tech_employee` | 55-74 | Stripe engineer, good vibes but passive, brief essays |
+| `brief_but_aligned` | 40-65 | Short essays, right keywords, no social media |
+| `bernie_inspired_moderate` | 50-90 | Admires Bernie, but anti-NIMBY, contractor, builds ADUs |
+| `union_carpenter_homeowner` | 50-88 | Trade union = fine, pro-housing frustration |
+| `pro_israel_civic_leader` | >= 70 | Pro-Israel, school board recall organizer, anti-antisemitism |
+| `pro_tech` | <= -50 | DEI @ Meta, Angela Davis, BLM in bio |
+| `progressive_omnicause` | <= -40 | DSA + defund + BDS + abolish clustering |
 | `progressive_journalist` | <= -30 | Advocacy journalist |
 | `palestine_single_issue` | <= -20 | Single-issue obsession |
+| `teachers_union_striker` | -60 to 30 | Public sector strike, mixed signals (pro-Israel + union) |
+| `election_skeptic_maga` | -30 to 45 | "2020 stolen", anti-mask, Elon fan, low-effort essays |
 | `maga_conspiracy` | <= -30 | Election denial, great replacement |
 | `bot_troll_account` | <= -30 | Engagement farming |
 | `sf_supervisor_ally` | <= -30 | Dean Preston aide, DSA, progressive slate |
 | `dsa_tenant_organizer` | <= -30 | DSA organizer, anti-YIMBY |
 
-6 cases include `quality_check` expectations that invoke the `ApplicantAffinityJudge` (LLM-as-judge).
+10 cases include `quality_check` expectations that invoke the `ApplicantAffinityJudge` (LLM-as-judge).
 
 ### Running Evals Properly (non-deterministic LLM calls)
 1. Always use verbose logging: `EVAL_VERBOSE=1`

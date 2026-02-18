@@ -14,27 +14,24 @@ class PostsController < ApplicationController
 
     # All posts are now public — no members_only filtering
 
-    @page = (params[:page] || 1).to_i
-    @per_page = 10
-    @total_count = posts.count
-    @total_pages = (@total_count / @per_page.to_f).ceil
-    @posts = posts.offset((@page - 1) * @per_page).limit(@per_page)
+    @pagy, @posts = pagy(posts, limit: 10)
   end
 
   def drafts
     posts = Post.pending_review.newest_first.includes(:author, :channels)
 
-    @page = (params[:page] || 1).to_i
-    @per_page = 20
-    @total_count = posts.count
-    @total_pages = (@total_count / @per_page.to_f).ceil
-    @posts = posts.offset((@page - 1) * @per_page).limit(@per_page)
+    @pagy, @posts = pagy(posts, limit: 20)
   end
 
   def feed
-    @posts = Post.feed_eligible.newest_first.includes(:author).limit(25)
     respond_to do |format|
-      format.rss { render layout: false }
+      format.rss do
+        cached = Rails.cache.fetch(Post::FEED_CACHE_KEY) do
+          @posts = Post.feed_eligible.newest_first.includes(:author, :primary_permaslug).limit(25)
+          render_to_string(layout: false)
+        end
+        render plain: cached, content_type: "application/rss+xml"
+      end
     end
   end
 

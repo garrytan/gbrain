@@ -149,17 +149,8 @@
       </table>
     </div>
 
-    <%# Pagination %>
-    <% if @total_pages > 1 %>
-      <div class="mt-4 flex items-center justify-center gap-2">
-        <% if @page > 1 %>
-          <%= link_to "Previous", admin_processing_runs_path(page: @page - 1, status: params[:status], range: params[:range], job_type: params[:job_type]), class: "btn btn-secondary" %>
-        <% end %>
-        <span class="text-muted px-3">Page <%= @page %> of <%= @total_pages %></span>
-        <% if @page < @total_pages %>
-          <%= link_to "Next", admin_processing_runs_path(page: @page + 1, status: params[:status], range: params[:range], job_type: params[:job_type]), class: "btn btn-secondary" %>
-        <% end %>
-      </div>
+    <% if @pagy.last > 1 %>
+      <div class="mt-4"><%== @pagy.series_nav %></div>
     <% end %>
   <% else %>
     <div class="card p-4">

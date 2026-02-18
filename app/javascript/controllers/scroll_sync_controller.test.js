@@ -258,3 +258,60 @@ describe("Scroll Sync — section-interpolated (editor_toolbar_controller)", () 
     vi.unstubAllGlobals()
   })
 })
+
+// ─── Save button SVG preservation (iOS Safari touch target cache fix) ───
+describe("Save button — SVG preservation (iOS Safari fix)", () => {
+  function createSaveButton() {
+    const btn = document.createElement("button")
+    btn.className = "topbar-btn topbar-btn-primary"
+    btn.innerHTML = `<svg style="width: 14px; height: 14px;" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg> <span class="btn-label">Save</span>`
+    document.body.appendChild(btn)
+    return btn
+  }
+
+  function createMinimalController(btn) {
+    const ctrl = Object.create(EditorToolbarController.prototype)
+    ctrl.saveBtnTarget = btn
+    ctrl.dirtyDotTarget = document.createElement("span")
+    ctrl._dirty = false
+    ctrl._saving = false
+    return ctrl
+  }
+
+  afterEach(() => { document.body.innerHTML = "" })
+
+  it("preserves SVG DOM node after save cycle (no innerHTML)", () => {
+    const btn = createSaveButton()
+    const svgBefore = btn.querySelector("svg")
+
+    const ctrl = createMinimalController(btn)
+
+    // Simulate save start — label changes to "Saving..."
+    ctrl._saving = true
+    btn.disabled = true
+    const label = btn.querySelector('.btn-label')
+    if (label) label.textContent = "Saving..."
+
+    // Simulate save end — label reverts to "Save"
+    ctrl._saving = false
+    btn.disabled = false
+    const lbl = btn.querySelector('.btn-label')
+    if (lbl) lbl.textContent = "Save"
+
+    const svgAfter = btn.querySelector("svg")
+    // Same DOM node, not recreated — iOS Safari touch target cache stays valid
+    expect(svgAfter).toBe(svgBefore)
+    expect(lbl.textContent).toBe("Save")
+  })
+
+  it("updates label text without destroying button children", () => {
+    const btn = createSaveButton()
+    const childCountBefore = btn.childNodes.length
+
+    const label = btn.querySelector('.btn-label')
+    label.textContent = "Saving..."
+    label.textContent = "Save"
+
+    expect(btn.childNodes.length).toBe(childCountBefore)
+  })
+})

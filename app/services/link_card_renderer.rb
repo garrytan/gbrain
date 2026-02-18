@@ -32,13 +32,13 @@ class LinkCardRenderer
       path = uri.path.to_s.split("/").last
       return uri.host if path.blank?
       path.gsub(/[-_]/, " ").gsub(/\.\w+$/, "").titleize.truncate(60)
-    rescue
+    rescue StandardError
       url.truncate(60)
     end
 
     def extract_domain(url)
       URI.parse(url).host&.sub(/^www\./, "") || url
-    rescue
+    rescue StandardError
       url
     end
 
@@ -63,7 +63,7 @@ class LinkCardRenderer
     end
 
     def default_url_host
-      Rails.env.production? ? "garryslist.org" : "localhost:3000"
+      AppConstants.site_host
     end
 
     private

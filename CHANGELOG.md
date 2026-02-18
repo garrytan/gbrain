@@ -4,7 +4,7 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [0.23.7.2] - 2026-02-18
+## [0.24.3.1] - 2026-02-18
 
 ### Fixed
 - **Worker silent death** - Workers had no restart policy on Fly.io; OOM/crash left them dead until next deploy (2.5hr outage on Feb 17). Added `[[restart]] policy = 'always'` for auto-recovery
@@ -13,6 +13,123 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 - **Sentry Logs** - Enabled Sentry's structured logging (warn+ level) for production observability. Auto-correlates logs with errors and traces. 5GB/month free tier
+
+## [0.24.3.0] - 2026-02-18
+
+### Added
+- **Encouraging character counters** — membership form essay fields now show field-specific encouragement messages that cycle through 5 variations instead of generic "0/80 characters"
+- **Affinity scoring rubric** — applicant scorer now uses full -100 to 100 range with detailed rubric, fixing 69.6% of applicants clustering at exactly 75
+- **Nuanced political signals** — progressive omni-cause detection, leader calibration (Jackie Fielder=-99, AOC=-5, Bernie=neutral), union nuance (public sector=bad, trade=neutral, police=good), pro-Israel=positive
+- **11 new eval cases** — civic_action_founder, serial_founder_thiel, yc_founder_civic_bet, passive_tech_employee, brief_but_aligned, bernie_inspired_moderate, progressive_omnicause, pro_israel_civic_leader, union_carpenter_homeowner, teachers_union_striker, election_skeptic_maga
+- **`applicants:rescore` rake task** — re-scores all existing applicant screenings with updated prompt, shows distribution histogram and biggest movers
+
+### Changed
+- Renamed `tech_progressive` eval case to `pro_tech`
+
+## [0.24.2.1] - 2026-02-18
+
+### Fixed
+- **Resend rate limit errors dropping emails** — `ActionMailer::MailDeliveryJob` now retries on Resend 429 (rate limit) using the server's `retry-after` header, up to 5 attempts. Also retries on Resend 500 (server error) with polynomial backoff, 3 attempts. Previously these errors were unhandled and emails were lost.
+
+## [0.24.2.0] - 2026-02-18
+
+### Fixed
+- **2-second deploy slowness** — eliminated cold DB connection pools on new instances by adding Puma `on_worker_boot` hook that pre-warms primary + cache database connections before accepting traffic
+- **Redundant db:prepare in docker-entrypoint** — removed duplicate `db:prepare` call (release command already runs it), saving ~1-2s of boot time
+- **Stale page cache after deploy** — re-added `cache:clear_pages` to release command with rescue guard so it doesn't crash on fresh databases
+- **Deploy health check grace period** — increased from 5s to 15s so new instances have time to fully boot and warm connections before receiving traffic
+
+### Added
+- **Post-deploy smoke test** — `deploy:smoke[url]` rake task verifies health endpoint, homepage load time (<3s), RSS feed, and posts index. Also doubles as cache warmer. Wired into `bin/deploy-staging` and `bin/deploy-prod`, skippable with `NO_SMOKE=true`
+
+## [0.24.1.0] - 2026-02-17
+
+### Fixed
+- **Highlighter retina quality** — canvas buffer now scales by devicePixelRatio for crisp rendering on retina displays (mobile Safari)
+- **Highlighter mobile multi-highlight** — replaced useState with useRef for drag state tracking to fix stale closure causing lost highlights on touch; touch listeners registered imperatively with `{ passive: false }` to guarantee preventDefault works on mobile Safari
+
+## [0.24.0.0] - 2026-02-17
+
+### Added
+- **Section image generation** — select text in body textarea to generate section-specific images via flyout (desktop speech bubble) or floating bar (mobile)
+- **Multi-select concept generation** — select multiple concept cards + custom prompt, generate images in parallel with per-concept progress tracking
+- **Image caption service** — Claude Sonnet generates contextual captions connecting images to article content
+- **Auto-caption on featured star** — starring a featured image triggers caption generation with polling and confirmation banner
+- **Section image embed insertion** — generated images insert `{{media:ID|caption}}` at cursor position with clean `\n\n` spacing
+- **Image concept eval suite** — LLM judge evaluates visceral specificity, emotional punch, article relevance, renderability, and concept diversity (4 YAML test cases)
+- **Shared JS utilities** — `textarea_insert.js` and `parallel_generation.js` with full Vitest test coverage
+- **Importmap integrity test** — validates all pinned JS modules resolve correctly
+
+### Changed
+- **Image concept prompts** — rewritten for concrete, physical, tangible details over abstract metaphors; includes 5 example prompts
+- **Concept validation** — filters out meta-commentary and garbage from thinking models (min length, blocklist patterns)
+
+### Fixed
+- **Heading line-height** — h2 (1.2) and h3 (1.25) tightened for multi-line post headings
+- **GUID source attribution** — inline media renderer no longer shows `upload://UUID` as source text
+- **Body textarea autoresize** — defers initial sizing with setTimeout+RAF for layout settling
+- **Form submit button removed** — redundant "Update Post" button removed since editor toolbar handles save
+
+## [0.23.10.0] - 2026-02-17
+
+### Fixed
+- **PosthogViewSyncJob consecutive runs** — added `limits_concurrency` to prevent overlapping runs during slow API responses or deployments (Sentry #7247874640)
+- **RSS feed N+1 queries** — added `:primary_permaslug` eager loading to feed action, eliminating 50 N+1 queries per feed request (Sentry #7271032678)
+- **PublicationSyncJob N+1 queries** — pre-indexed article_crawls by URL with `index_by`, replacing 3 per-article `find_by` calls with O(1) hash lookups (Sentry #7267403879)
+
+### Added
+- **RSS feed caching** — feed responses cached using same pattern as homepage, invalidated on post publish/unpublish/destroy
+- **CronRunnable start logging** — all cron jobs now log their key at start for timing diagnostics
+
+## [0.23.9.2] - 2026-02-17
+
+### Changed
+- `bin/dev` now auto-runs `bundle install`, `npm install`, `npm run build`, `tailwindcss:build`, and `db:migrate` before starting foreman — no more manual catch-up after switching branches
+
+## [0.23.9.1] - 2026-02-17
+
+### Fixed
+- Footer no longer pins to viewport bottom — removed flexbox sticky footer pattern so footer sits naturally after page content
+
+## [0.23.9.0] - 2026-02-17
+
+### Added
+- **RAG distance analysis rake task** — `bin/rails rag:distances` runs 15 representative civic topic queries, reports distance distributions (p10-p99), histogram, and threshold recommendation. Accepts optional proposed threshold arg for what-if analysis
+- **Reingest progress indicator** — AdminBar shows a 4-segment progress bar with step labels ("Processing URLs", "Discovering content", "Fetching content", "Writing post") during reingest, replacing the generic status badge. Polls enriched `generation_status` endpoint that now returns structured step info and ProcessingRun data
+
+### Changed
+- TODOS.md cleanup: marked entity search, favicon, and RAG threshold as done; cancelled OpenAI embeddings migration
+
+## [0.23.8.1] - 2026-02-16
+
+### Fixed
+- **Staging 500 errors** — Release script now runs `db:prepare` + `db:migrate` and explicitly loads cache/cable schemas with `establish_connection` to the correct target DB. `ActiveRecord::Schema.define` always loads into the primary connection, so schemas were being created in the wrong database
+- **Docker entrypoint** — Fix arg matching for Fly.io's `bin/rails server -b 0.0.0.0 -p 3000` and remove `cache:clear_pages` that crashes when cache tables don't exist yet
+- **Staging VM OOM** — Bumped from 1GB to 2GB (worker was OOM-killed sharing a machine with web)
+
+### Added
+- **pgvector setup docs** — Must enable pgvector via Fly dashboard Extensions tab before first deploy. Tables with `vector(1536)` columns silently fail during pg_restore without it
+- **Staging troubleshooting** — New entries for missing tables, Rack::Attack cache errors, and recreating staging Postgres
+
+## [0.23.8.0] - 2026-02-16
+
+### Fixed
+- **iOS Safari post editor v2** — Replace `position: fixed` layout with flex layout. Fixed containers break iOS Safari's touch target cache after DOM mutations (save, upload, set featured), causing buttons to go dead. Flex layout avoids this entirely
+- **Save button touch targets** — Update button label text via `.btn-label` span instead of destroying DOM with `innerHTML`. SVG icon stays as same DOM node, keeping iOS touch cache valid
+- **Image upload finalize** — Use `replaceWith()` instead of `outerHTML` for atomic card swap. Use `createContextualFragment` instead of `innerHTML` for fallback card build
+- **Featured image source leak** — Only show "Source:" attribution for real HTTP URLs, not internal GUIDs or `upload://` references
+
+### Added
+- Vitest tests for save button SVG preservation, image upload `replaceWith` pattern, and media actions DOM stability
+- `touch-action: manipulation` on toolbar buttons to prevent iOS 300ms tap delay
+
+## [0.23.7.2] - 2026-02-17
+
+### Fixed
+- **Solid Queue zombie workers** — Worker threads silently died while heartbeats stayed alive, causing jobs to pile up for hours. Added SolidQueueWatchdog that detects zombie state (jobs waiting, no workers processing) and forces restart after 3 minutes. Fly.io auto-restarts the machine
+- **Queue DB connection pool** — Increased pool from 25 to 30 for the queue database to prevent connection pool exhaustion that likely caused the silent thread death
+- **Recurring command tasks** — `clear_solid_queue_finished_jobs` and `reading_channel_sync` were enqueued to `solid_queue_recurring` (unpolled queue). Added `queue: default` so workers pick them up
+- **Health endpoint** — Added Solid Queue throughput check to `/health` with per-queue stats, worker counts, and degraded detection
 
 ## [0.23.7.1] - 2026-02-16
 
@@ -169,6 +286,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [0.23.0.0] - 2026-02-14
 
+### Security
+- **Force SSL in production** - Enabled `force_ssl` and `assume_ssl` in production config
+- **Content Security Policy** - Added report-only CSP header with allowlists for known domains (PostHog, Google Maps, YouTube, Twitter, CloudFront)
+- **Avatar content type validation** - User avatar uploads now validated to image/png, image/jpeg, image/gif, image/webp
+- **Markdown XSS sanitization** - All Redcarpet-rendered markdown now sanitized through Rails `sanitize()` before `.html_safe`. Strips `<script>`, `<iframe>`, event handlers (`onclick`, `onerror`). CitationFormatter shares the same sanitized `markdown()` method
+
 ### Added
 - **Welcome email system** - AI-generated personalized welcome emails for new members. WelcomeEmailGenerator uses RAG to find relevant articles, WelcomePromptBuilder structures the prompt with GarryVoiceConcern voice rules. Emails respond to application essays, link articles, ask specific follow-up questions
 - **Response email pipeline** - ResponseGenerationService auto-drafts replies to member emails using conversation context and RAG. ResponsePromptBuilder tailors responses by reply type (thanks, question, disagreement)
@@ -184,12 +307,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Welcome email evals** - WelcomeEmailJudge + runner + 4 YAML cases (ideal_yimby_founder, moderate_democrat, apolitical_small_biz, minimal_essays)
 - **Conversation cycle integration test** - Full cycle: welcome generation, send, reply webhook, response generation, admin approve with correct threading
 - **Chat convergence** - Chat now gets application essays and channel preferences in user context for better personalization
+- **CdnUrlService** - Extracted CloudFront URL generation from Post model into a shared service. All 6 call sites (ContentMedia, PdfHostedFile, admin) now use `CdnUrlService.url(key)`
+- **Auto-classify manual posts** - New `AutoClassifyPostJob` uses Haiku LLM to assign 1-3 channels when admins create posts without specifying channels
+- **15 new test files** - Controller tests (comments, feeds, home_chat, 7 admin controllers), mailer tests (magic_link, bounce_interceptor), job tests (db_backup, evaluate_post_worthiness, publication_analyze). 100 new test cases total
+- **Pagy pagination** - Activated Pagy gem for all paginated views (10 controllers, 10 views). Replaced ~200 lines of copy-pasted pagination HTML with `@pagy.series_nav`
+
+### Fixed
+- **22 bare rescue statements** - Changed `rescue` / `rescue => e` to `rescue StandardError => e` across 8 files
+- **SQL injection via LIKE wildcards** - Wrapped user input in `sanitize_sql_like()` in admin user search and channel matching
+- **N+1 queries** - Fixed channels index (SQL COUNT in SELECT instead of loading all posts) and pages feed (added `includes(:featured_content_media, :channels)`)
+
+### Removed
+- **Dead code cleanup** - Removed `ChannelClassificationService` (all no-ops), `ClassifyPostJob`, `ClassifyContentJob`, `members_only` scope/method, `classify_if_manual` callback, `donation_receipts` migration
+- **Ferrum gem** - Removed unused headless browser gem from Gemfile
 
 ### Changed
 - **DigestEmail -> UserEmail** - Table and model rename with email_type column for multi-type support
 - **DigestReply -> UserReply** - Table and model rename with inbox_status for inbox queue
 - **Admin nav** - "Digests" renamed to "Batch Emails", added "Inbox [N]" with unread reply count badge
 - **Resend webhook** - reply-to regex extended to handle both `email-{id}@` and `digest-{id}@` patterns
+- **TODOS.md** - Added tech debt items: Candidate migration, default_scope removal, PostClassification inherited flag bug, god class decomposition suggestions
 
 ## [0.22.1.0] - 2026-02-14
 

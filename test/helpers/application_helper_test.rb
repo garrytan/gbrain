@@ -1072,4 +1072,37 @@ class ApplicationHelperTest < ActionView::TestCase
   test "tool_display_name falls back to humanize for unknown tools" do
     assert_equal "Some custom tool", tool_display_name("some_custom_tool")
   end
+
+  # ─── XSS defense: markdown sanitization ────────────────────
+
+  test "markdown strips script tags" do
+    result = markdown("<script>alert('xss')</script>Hello")
+    assert_no_match(/<script/, result)
+    assert_match(/Hello/, result)
+  end
+
+  test "markdown strips onerror attribute but keeps img tag" do
+    result = markdown('<img onerror="alert(\'xss\')" src="ok.jpg">')
+    assert_no_match(/onerror/, result)
+    assert_match(/<img/, result)
+    assert_match(/src="ok\.jpg"/, result)
+  end
+
+  test "markdown strips iframe tags entirely" do
+    result = markdown('<iframe src="https://evil.com"></iframe>')
+    assert_no_match(/<iframe/, result)
+  end
+
+  test "markdown strips onclick but keeps link" do
+    result = markdown('<a onclick="steal()" href="https://ok.com">click</a>')
+    assert_no_match(/onclick/, result)
+    assert_match(/href="https:\/\/ok\.com"/, result)
+    assert_match(/>click</, result)
+  end
+
+  test "markdown strips onmouseover but keeps div" do
+    result = markdown('<div onmouseover="bad()">content</div>')
+    assert_no_match(/onmouseover/, result)
+    assert_match(/<div>content<\/div>/, result)
+  end
 end

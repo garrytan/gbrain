@@ -121,11 +121,11 @@ function bodyToPreviewHtml(body: string): string {
   html = html.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1');
   // Bare URLs on their own line → clickable links
   html = html.replace(/^(https?:\/\/\S+)$/gm, (url) =>
-    `<a href="${escapeHtml(url)}" style="color: #1a73e8;">${escapeHtml(url)}</a>`
+    `<a href="${escapeHtml(url)}" class="text-blue-600">${escapeHtml(url)}</a>`
   );
   // Inline URLs → clickable links
   html = html.replace(/(?<!href=")(?<!>)(https?:\/\/[^\s<]+)/g, (url) =>
-    `<a href="${escapeHtml(url)}" style="color: #1a73e8;">${escapeHtml(url)}</a>`
+    `<a href="${escapeHtml(url)}" class="text-blue-600">${escapeHtml(url)}</a>`
   );
   html = html.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
   html = html.replace(/__([^_]+)__/g, '<u>$1</u>');
@@ -141,16 +141,16 @@ function ApplicantPanel({ membership }: { membership: MembershipData }) {
   const score = screening?.affinity_score;
 
   return (
-    <div style={{ overflowY: 'auto', flex: 1, padding: '16px' }}>
+    <div className="overflow-y-auto flex-1 p-4">
       {/* Header */}
-      <div style={{ marginBottom: '16px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
-          <span style={{ fontSize: '18px', fontWeight: 600 }}>{user.name || user.email}</span>
+      <div className="mb-4">
+        <div className="flex items-center gap-2 mb-1">
+          <span className="text-lg font-semibold">{user.name || user.email}</span>
           {membership.lifetime && (
-            <span style={{ fontSize: '11px', background: '#fbbf24', color: '#78350f', padding: '1px 6px', borderRadius: '3px', fontWeight: 600 }}>Lifetime</span>
+            <span className="text-xs bg-amber-400 text-amber-900 px-1.5 py-px rounded font-semibold">Lifetime</span>
           )}
         </div>
-        <div style={{ fontSize: '13px', color: '#6b7280' }}>
+        <div className="text-sm text-gray-500">
           {user.location && <span>{user.location} · </span>}
           <span>{user.email}</span>
           {membership.applied_at && <span> · Applied {timeAgo(membership.applied_at)}</span>}
@@ -159,29 +159,28 @@ function ApplicantPanel({ membership }: { membership: MembershipData }) {
 
       {/* Score */}
       {screening && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '16px' }}>
-          <span style={{
-            display: 'inline-block', padding: '2px 10px', borderRadius: '4px', fontSize: '13px', fontWeight: 600,
+        <div className="flex items-center gap-2 mb-4">
+          <span className="inline-block px-2.5 py-0.5 rounded text-sm font-semibold" style={{
             background: scoreColor(score) + '18', color: scoreColor(score),
           }}>
             {score ?? '?'} - {scoreBadge(score)}
           </span>
           {screening.recommendation && (
-            <span style={{ fontSize: '12px', color: '#6b7280' }}>{screening.recommendation}</span>
+            <span className="text-xs text-gray-500">{screening.recommendation}</span>
           )}
         </div>
       )}
 
       {/* Social links */}
       {social_connections.length > 0 && (
-        <div style={{ display: 'flex', gap: '8px', marginBottom: '16px', flexWrap: 'wrap' }}>
+        <div className="flex gap-2 mb-4 flex-wrap">
           {social_connections.map((sc, i) => (
             <a
               key={i}
               href={sc.profile_url || '#'}
               target="_blank"
               rel="noopener noreferrer"
-              style={{ fontSize: '12px', color: '#2563eb', textDecoration: 'none' }}
+              className="text-xs text-blue-600 no-underline"
             >
               {sc.provider === 'x' ? `@${sc.username}` : sc.provider}
               {sc.verified && ' \u2713'}
@@ -192,20 +191,20 @@ function ApplicantPanel({ membership }: { membership: MembershipData }) {
 
       {/* Admin summary */}
       {screening?.admin_summary && (
-        <div style={{ fontSize: '13px', color: '#374151', fontStyle: 'italic', marginBottom: '16px', padding: '8px', background: '#f9fafb', borderRadius: '4px' }}>
+        <div className="text-sm text-gray-700 italic mb-4 p-2 bg-gray-50 rounded">
           "{screening.admin_summary}"
         </div>
       )}
 
       {/* Flags */}
       {screening?.flags && screening.flags.length > 0 && (
-        <div style={{ marginBottom: '16px' }}>
+        <div className="mb-4">
           {screening.flags.map((flag, i) => {
             const isPositive = flag.severity === 'positive';
             const bg = isPositive ? '#f0fdf4' : flag.severity === 'high' ? '#fef2f2' : '#fffbeb';
             const color = isPositive ? '#059669' : flag.severity === 'high' ? '#dc2626' : '#d97706';
             return (
-              <span key={i} style={{ display: 'inline-block', fontSize: '11px', padding: '2px 6px', borderRadius: '3px', background: bg, color, marginRight: '4px', marginBottom: '2px' }}>
+              <span key={i} className="inline-block text-xs px-1.5 py-0.5 rounded mr-1 mb-0.5" style={{ background: bg, color }}>
                 {flag.detail || flag.category}
               </span>
             );
@@ -214,8 +213,8 @@ function ApplicantPanel({ membership }: { membership: MembershipData }) {
       )}
 
       {/* Essays */}
-      <div style={{ borderTop: '1px solid #e5e7eb', paddingTop: '12px' }}>
-        <div style={{ fontSize: '13px', fontWeight: 600, color: '#6b7280', marginBottom: '8px' }}>Essays</div>
+      <div className="border-t border-gray-200 pt-3">
+        <div className="text-sm font-semibold text-gray-500 mb-2">Essays</div>
         {[
           ['Why join', user.why_join],
           ['Civic issues', user.civic_issues],
@@ -224,18 +223,18 @@ function ApplicantPanel({ membership }: { membership: MembershipData }) {
           ['Grew up', user.grew_up],
           ['Civic anger story', user.civic_anger_story],
         ].filter(([, val]) => val).map(([label, val]) => (
-          <div key={label as string} style={{ marginBottom: '8px' }}>
-            <div style={{ fontSize: '11px', fontWeight: 600, color: '#9ca3af', textTransform: 'uppercase', marginBottom: '2px' }}>{label}</div>
-            <div style={{ fontSize: '13px', color: '#374151', lineHeight: '1.4' }}>{val}</div>
+          <div key={label as string} className="mb-2">
+            <div className="text-xs font-semibold text-gray-400 uppercase mb-0.5">{label}</div>
+            <div className="text-sm text-gray-700 leading-snug">{val}</div>
           </div>
         ))}
       </div>
 
       {/* Screening reasoning */}
       {screening?.affinity_reasoning && (
-        <div style={{ borderTop: '1px solid #e5e7eb', paddingTop: '12px', marginTop: '12px' }}>
-          <div style={{ fontSize: '13px', fontWeight: 600, color: '#6b7280', marginBottom: '8px' }}>Screening Reasoning</div>
-          <div style={{ fontSize: '13px', color: '#374151', lineHeight: '1.4' }}>{screening.affinity_reasoning}</div>
+        <div className="border-t border-gray-200 pt-3 mt-3">
+          <div className="text-sm font-semibold text-gray-500 mb-2">Screening Reasoning</div>
+          <div className="text-sm text-gray-700 leading-snug">{screening.affinity_reasoning}</div>
         </div>
       )}
     </div>
@@ -276,12 +275,12 @@ function WelcomeEmailEditor({ welcomeEmail, onRegenerate, loadingAction, editSub
 
   if (!welcomeEmail) {
     return (
-      <div style={{ padding: '24px', textAlign: 'center', color: '#9ca3af' }}>
-        <div style={{ fontSize: '14px', marginBottom: '8px' }}>No welcome email generated</div>
+      <div className="p-6 text-center text-gray-400">
+        <div className="text-sm mb-2">No welcome email generated</div>
         <button
           onClick={onRegenerate}
           disabled={!!loadingAction}
-          style={{ padding: '6px 12px', fontSize: '13px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: 'pointer', background: 'white' }}
+          className="px-3 py-1.5 text-sm border border-gray-300 rounded cursor-pointer bg-white"
         >
           Generate Welcome Email
         </button>
@@ -291,17 +290,16 @@ function WelcomeEmailEditor({ welcomeEmail, onRegenerate, loadingAction, editSub
 
   if (welcomeEmail.status === 'generating' || welcomeEmail.status === 'pending') {
     return (
-      <div style={{ padding: '24px', textAlign: 'center' }}>
-        <div style={{ fontSize: '14px', color: '#d97706', marginBottom: '8px' }}>Generating welcome email...</div>
-        <div style={{ width: '40px', height: '40px', border: '3px solid #e5e7eb', borderTopColor: '#d97706', borderRadius: '50%', animation: 'spin 1s linear infinite', margin: '0 auto' }} />
-        <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
+      <div className="p-6 text-center">
+        <div className="text-sm text-amber-600 mb-2">Generating welcome email...</div>
+        <div className="w-10 h-10 border-[3px] border-gray-200 border-t-amber-600 rounded-full animate-spin mx-auto" />
         {generatingElapsed > 30 && (
-          <div style={{ marginTop: '16px' }}>
-            <div style={{ fontSize: '12px', color: '#9ca3af', marginBottom: '8px' }}>Taking longer than expected</div>
+          <div className="mt-4">
+            <div className="text-xs text-gray-400 mb-2">Taking longer than expected</div>
             <button
               onClick={onRegenerate}
               disabled={!!loadingAction}
-              style={{ padding: '4px 10px', fontSize: '12px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: 'pointer', background: 'white', color: '#6b7280' }}
+              className="px-2.5 py-1 text-xs border border-gray-300 rounded cursor-pointer bg-white text-gray-500"
             >
               {loadingAction === 'regenerate' ? 'Regenerating...' : 'Try Again'}
             </button>
@@ -314,19 +312,19 @@ function WelcomeEmailEditor({ welcomeEmail, onRegenerate, loadingAction, editSub
   const isEdited = editSubject !== (welcomeEmail.generated_subject || '') || editBody !== (welcomeEmail.generated_body || '');
 
   return (
-    <div style={{ padding: '12px', overflowY: 'auto', flex: 1, display: 'flex', flexDirection: 'column', gap: '8px' }}>
+    <div className="p-3 overflow-y-auto flex-1 flex flex-col gap-2">
       {/* Header with badges and actions */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+      <div className="flex justify-between items-center">
+        <div className="flex items-center gap-1.5">
           {isEdited && (
-            <span style={{ fontSize: '11px', background: '#dbeafe', color: '#1d4ed8', padding: '1px 6px', borderRadius: '3px', fontWeight: 600 }}>Edited</span>
+            <span className="text-xs bg-blue-100 text-blue-700 px-1.5 py-px rounded font-semibold">Edited</span>
           )}
         </div>
-        <div style={{ display: 'flex', gap: '4px' }}>
+        <div className="flex gap-1">
           {isEdited && (
             <button
               onClick={onResetEdits}
-              style={{ padding: '3px 8px', fontSize: '11px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: 'pointer', background: 'white', color: '#6b7280' }}
+              className="px-2 py-0.5 text-xs border border-gray-300 rounded cursor-pointer bg-white text-gray-500"
             >
               Reset
             </button>
@@ -334,11 +332,7 @@ function WelcomeEmailEditor({ welcomeEmail, onRegenerate, loadingAction, editSub
           <button
             onClick={onRegenerate}
             disabled={!!loadingAction}
-            style={{
-              padding: '3px 8px', fontSize: '11px', border: '1px solid #d1d5db', borderRadius: '4px',
-              cursor: loadingAction ? 'default' : 'pointer', background: 'white', color: '#6b7280',
-              opacity: loadingAction === 'regenerate' ? 0.6 : 1,
-            }}
+            className={`px-2 py-0.5 text-xs border border-gray-300 rounded bg-white text-gray-500 ${loadingAction ? 'cursor-default' : 'cursor-pointer'} ${loadingAction === 'regenerate' ? 'opacity-60' : ''}`}
           >
             {loadingAction === 'regenerate' ? 'Regenerating...' : '\u21BB Regenerate'}
           </button>
@@ -347,27 +341,23 @@ function WelcomeEmailEditor({ welcomeEmail, onRegenerate, loadingAction, editSub
 
       {/* Subject input */}
       <div>
-        <label style={{ fontSize: '11px', color: '#6b7280', display: 'block', marginBottom: '2px' }}>Subject</label>
+        <label className="text-xs text-gray-500 block mb-0.5">Subject</label>
         <input
           type="text"
           value={editSubject}
           onChange={e => onEditSubject(e.target.value)}
-          style={{ width: '100%', padding: '6px 8px', border: '1px solid #d1d5db', borderRadius: '4px', fontSize: '13px', boxSizing: 'border-box', background: 'white' }}
+          className="w-full px-2 py-1.5 border border-gray-300 rounded text-sm bg-white"
         />
       </div>
 
       {/* Body textarea */}
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column' }}>
-        <label style={{ fontSize: '11px', color: '#6b7280', display: 'block', marginBottom: '2px' }}>Body</label>
+      <div className="flex-1 flex flex-col">
+        <label className="text-xs text-gray-500 block mb-0.5">Body</label>
         <textarea
           ref={bodyRef}
           value={editBody}
           onChange={e => onEditBody(e.target.value)}
-          style={{
-            width: '100%', padding: '8px', border: '1px solid #d1d5db', borderRadius: '4px',
-            fontSize: '13px', fontFamily: 'Arial, Helvetica, sans-serif', lineHeight: '1.5',
-            resize: 'none', minHeight: '300px', boxSizing: 'border-box', background: 'white', flex: 1,
-          }}
+          className="w-full p-2 border border-gray-300 rounded text-sm font-sans leading-normal resize-none min-h-[300px] bg-white flex-1"
         />
       </div>
     </div>
@@ -376,17 +366,14 @@ function WelcomeEmailEditor({ welcomeEmail, onRegenerate, loadingAction, editSub
 
 function WelcomeEmailPreview({ editSubject, editBody }: { editSubject: string; editBody: string }) {
   return (
-    <div style={{ padding: '12px', overflowY: 'auto', flex: 1 }}>
+    <div className="p-3 overflow-y-auto flex-1">
       {editSubject && (
-        <div style={{ fontSize: '14px', fontWeight: 600, marginBottom: '12px', color: '#1f2937' }}>
+        <div className="text-sm font-semibold mb-3 text-gray-800">
           {editSubject}
         </div>
       )}
       <div
-        style={{
-          fontSize: '14px', fontFamily: 'Arial, Helvetica, sans-serif', lineHeight: '1.5',
-          color: '#222', overflowWrap: 'break-word',
-        }}
+        className="text-sm font-sans leading-normal text-gray-900 break-words"
         dangerouslySetInnerHTML={{ __html: bodyToPreviewHtml(editBody) }}
       />
     </div>
@@ -702,31 +689,27 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
   }, [loadingAction, totalCount, reviewUrl, csrfToken]);
 
   if (loading) {
-    return <div style={{ padding: '24px', color: '#9ca3af', textAlign: 'center' }}>Loading applications...</div>;
+    return <div className="p-6 text-gray-400 text-center">Loading applications...</div>;
   }
 
   if (memberships.length === 0) {
     return (
-      <div style={{ padding: '48px', textAlign: 'center' }}>
-        <div style={{ fontSize: '16px', color: '#6b7280', marginBottom: '8px' }}>No applications to review</div>
-        <div style={{ fontSize: '13px', color: '#9ca3af' }}>All caught up!</div>
+      <div className="p-12 text-center">
+        <div className="text-base text-gray-500 mb-2">No applications to review</div>
+        <div className="text-sm text-gray-400">All caught up!</div>
       </div>
     );
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: 'calc(100vh - 140px)', fontFamily: 'system-ui, -apple-system, sans-serif', position: 'relative' }}>
+    <div className="flex flex-col h-[calc(100vh-140px)] font-sans relative">
       {/* Batch actions bar */}
-      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', padding: '8px 12px', borderBottom: '1px solid #e5e7eb', background: '#fafafa', flexShrink: 0 }}>
+      <div className="flex justify-end gap-2 px-3 py-2 border-b border-gray-200 bg-gray-50 shrink-0">
         {ungeneratedCount > 0 && (
           <button
             onClick={handleBatchGenerate}
             disabled={!!loadingAction}
-            style={{
-              padding: '5px 12px', fontSize: '12px', border: '1px solid #d1d5db', borderRadius: '4px',
-              cursor: loadingAction ? 'default' : 'pointer', background: 'white', fontWeight: 500,
-              opacity: loadingAction === 'batch_generate' ? 0.6 : 1,
-            }}
+            className={`px-3 py-1 text-xs border border-gray-300 rounded bg-white font-medium ${loadingAction ? 'cursor-default' : 'cursor-pointer'} ${loadingAction === 'batch_generate' ? 'opacity-60' : ''}`}
           >
             {loadingAction === 'batch_generate' ? 'Generating...' : `Generate Ungenerated (${ungeneratedCount})`}
           </button>
@@ -734,44 +717,40 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
         <button
           onClick={handleBatchRegenerate}
           disabled={!!loadingAction}
-          style={{
-            padding: '5px 12px', fontSize: '12px', border: '1px solid #d1d5db', borderRadius: '4px',
-            cursor: loadingAction ? 'default' : 'pointer', background: 'white', fontWeight: 500,
-            opacity: loadingAction === 'batch_regenerate' ? 0.6 : 1,
-          }}
+          className={`px-3 py-1 text-xs border border-gray-300 rounded bg-white font-medium ${loadingAction ? 'cursor-default' : 'cursor-pointer'} ${loadingAction === 'batch_regenerate' ? 'opacity-60' : ''}`}
         >
           {loadingAction === 'batch_regenerate' ? 'Regenerating...' : `Regenerate All (${totalCount})`}
         </button>
       </div>
 
       {/* 3-column layout */}
-      <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
+      <div className="flex flex-1 overflow-hidden">
       {/* Toast */}
       {actionToast && (
-        <div style={{ position: 'fixed', bottom: 20, right: 20, background: '#166534', color: 'white', padding: '10px 20px', borderRadius: 6, fontSize: 14, zIndex: 9999, display: 'flex', alignItems: 'center', gap: 8 }}>
-          <span style={{ fontSize: 16 }}>&#10003;</span> {actionToast}
+        <div className="fixed bottom-5 right-5 bg-green-800 text-white px-5 py-2.5 rounded-md text-sm z-[9999] flex items-center gap-2">
+          <span className="text-base">&#10003;</span> {actionToast}
         </div>
       )}
 
       {/* Left: Applicant detail (1/3) */}
-      <div style={{ flex: 1, borderRight: '1px solid #d1d5db', display: 'flex', flexDirection: 'column', overflow: 'hidden', minWidth: 0 }}>
+      <div className="flex-1 border-r border-gray-300 flex flex-col overflow-hidden min-w-0">
         {/* Top bar */}
-        <div style={{ padding: '8px 12px', borderBottom: '1px solid #e5e7eb', display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: '#fafafa', flexShrink: 0 }}>
-          <div style={{ fontSize: '13px', color: '#6b7280' }}>
+        <div className="px-3 py-2 border-b border-gray-200 flex items-center justify-between bg-gray-50 shrink-0">
+          <div className="text-sm text-gray-500">
             {currentIndex + 1} of {memberships.length} applied
           </div>
-          <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
+          <div className="flex gap-1 items-center">
             <button
               onClick={() => setCurrentIndex(prev => Math.max(0, prev - 1))}
               disabled={currentIndex <= 0}
-              style={{ padding: '3px 6px', fontSize: '11px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: currentIndex > 0 ? 'pointer' : 'default', background: 'white', opacity: currentIndex <= 0 ? 0.4 : 1 }}
+              className={`px-1.5 py-0.5 text-xs border border-gray-300 rounded bg-white ${currentIndex > 0 ? 'cursor-pointer' : 'cursor-default'} ${currentIndex <= 0 ? 'opacity-40' : ''}`}
             >
               ←
             </button>
             <button
               onClick={() => setCurrentIndex(prev => Math.min(memberships.length - 1, prev + 1))}
               disabled={currentIndex >= memberships.length - 1}
-              style={{ padding: '3px 6px', fontSize: '11px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: currentIndex < memberships.length - 1 ? 'pointer' : 'default', background: 'white', opacity: currentIndex >= memberships.length - 1 ? 0.4 : 1 }}
+              className={`px-1.5 py-0.5 text-xs border border-gray-300 rounded bg-white ${currentIndex < memberships.length - 1 ? 'cursor-pointer' : 'cursor-default'} ${currentIndex >= memberships.length - 1 ? 'opacity-40' : ''}`}
             >
               →
             </button>
@@ -781,25 +760,25 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
         <ApplicantPanel membership={current} />
 
         {/* Action bar */}
-        <div style={{ padding: '8px 12px', borderTop: '1px solid #e5e7eb', display: 'flex', gap: '6px', alignItems: 'center', background: '#fafafa', flexShrink: 0, flexWrap: 'wrap' }}>
+        <div className="px-3 py-2 border-t border-gray-200 flex gap-1.5 items-center bg-gray-50 shrink-0 flex-wrap">
           <button
             onClick={handleApproveAndSend}
             disabled={!!loadingAction || !emailReady}
-            style={{ padding: '5px 10px', fontSize: '12px', border: 'none', borderRadius: '4px', cursor: (loadingAction || !emailReady) ? 'default' : 'pointer', background: emailReady ? '#059669' : '#9ca3af', color: 'white', fontWeight: 500, opacity: emailReady ? 1 : 0.6 }}
+            className={`px-2.5 py-1 text-xs border-0 rounded text-white font-medium ${emailReady ? 'bg-emerald-600' : 'bg-gray-400 opacity-60'} ${(loadingAction || !emailReady) ? 'cursor-default' : 'cursor-pointer'}`}
           >
             {emailReady ? '[a] Approve & Send' : '[a] Waiting for email...'}
           </button>
           <button
             onClick={handleApproveOnly}
             disabled={!!loadingAction}
-            style={{ padding: '5px 10px', fontSize: '12px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: loadingAction ? 'default' : 'pointer', background: 'white', fontWeight: 500 }}
+            className={`px-2.5 py-1 text-xs border border-gray-300 rounded bg-white font-medium ${loadingAction ? 'cursor-default' : 'cursor-pointer'}`}
           >
             [s] Approve
           </button>
           <button
             onClick={handleReject}
             disabled={!!loadingAction}
-            style={{ padding: '5px 10px', fontSize: '12px', border: 'none', borderRadius: '4px', cursor: loadingAction ? 'default' : 'pointer', background: '#dc2626', color: 'white', fontWeight: 500 }}
+            className={`px-2.5 py-1 text-xs border-0 rounded bg-red-600 text-white font-medium ${loadingAction ? 'cursor-default' : 'cursor-pointer'}`}
           >
             [x] Reject
           </button>
@@ -807,8 +786,8 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
       </div>
 
       {/* Center: Welcome email editor (1/3) */}
-      <div style={{ flex: 1, borderRight: '1px solid #d1d5db', display: 'flex', flexDirection: 'column', overflow: 'hidden', minWidth: 0 }}>
-        <div style={{ padding: '8px 12px', borderBottom: '1px solid #e5e7eb', fontSize: '13px', fontWeight: 600, color: '#6b7280', flexShrink: 0 }}>
+      <div className="flex-1 border-r border-gray-300 flex flex-col overflow-hidden min-w-0">
+        <div className="px-3 py-2 border-b border-gray-200 text-sm font-semibold text-gray-500 shrink-0">
           Markdown
         </div>
         <WelcomeEmailEditor
@@ -824,14 +803,14 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
       </div>
 
       {/* Right: Welcome email preview (1/3) */}
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden', minWidth: 0 }}>
-        <div style={{ padding: '8px 12px', borderBottom: '1px solid #e5e7eb', fontSize: '13px', fontWeight: 600, color: '#6b7280', flexShrink: 0 }}>
+      <div className="flex-1 flex flex-col overflow-hidden min-w-0">
+        <div className="px-3 py-2 border-b border-gray-200 text-sm font-semibold text-gray-500 shrink-0">
           Preview
         </div>
         {current.welcome_email && current.welcome_email.status !== 'generating' && current.welcome_email.status !== 'pending' ? (
           <WelcomeEmailPreview editSubject={editSubject} editBody={editBody} />
         ) : (
-          <div style={{ padding: '24px', textAlign: 'center', color: '#9ca3af', fontSize: '13px' }}>
+          <div className="p-6 text-center text-gray-400 text-sm">
             {current.welcome_email ? 'Generating...' : 'No email to preview'}
           </div>
         )}

@@ -237,7 +237,14 @@ export default class extends Controller {
         })
         if (res.ok) {
           const html = await res.text()
-          card.outerHTML = html
+          const tmp = document.createElement('div')
+          tmp.innerHTML = html
+          const newCard = tmp.firstElementChild
+          if (newCard) {
+            card.replaceWith(newCard)
+          } else {
+            card.outerHTML = html  // fallback
+          }
           return
         }
       } catch (e) {
@@ -264,7 +271,7 @@ export default class extends Controller {
       ? `<button type="button" style="font-size: 10px; color: var(--bridge); background: none; border: none; cursor: pointer; text-decoration: underline;" onclick="this.closest('[data-controller=image-upload]').__stimulus_controller?.finalizeCard(this.closest('.upload-card'), ${JSON.stringify(data)})">Retry icons</button>`
       : ""
 
-    card.innerHTML = `
+    const fragment = document.createRange().createContextualFragment(`
       <form action="/admin/posts/${this.postIdValue}/set_featured_media?media_id=${mediaId}" method="post" style="background: none; border: none; padding: 0; cursor: pointer;">
         <input type="hidden" name="authenticity_token" value="${csrfToken}">
         <button type="submit" style="background: none; border: none; padding: 0; cursor: pointer;">
@@ -278,6 +285,8 @@ export default class extends Controller {
         ${retryBtn}
       </div>
       ${textHtml}
-    `
+    `)
+    card.textContent = ''
+    card.appendChild(fragment)
   }
 }

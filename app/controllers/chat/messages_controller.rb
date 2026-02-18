@@ -78,6 +78,7 @@ module Chat
       message = @conversation.chat_messages.last
 
       respond_to do |format|
+        format.json { head :created }
         format.turbo_stream do
           render turbo_stream: turbo_stream.append(
             "messages_#{@conversation.id}",

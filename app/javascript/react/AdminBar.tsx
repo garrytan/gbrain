@@ -42,6 +42,12 @@ interface Post {
   view_url: string;
 }
 
+interface StepInfo {
+  number: number;
+  total: number;
+  label: string;
+}
+
 interface AdminBarProps {
   post: Post;
   context: 'show' | 'edit';
@@ -128,6 +134,50 @@ function GenerationStatusBadge({ status }: { status: GenerationStatus }) {
   );
 }
 
+function ReingestProgress({ step, elapsedTime }: { step: StepInfo | null; elapsedTime: number }) {
+  const formatTime = (seconds: number) => {
+    const mins = Math.floor(seconds / 60);
+    const secs = seconds % 60;
+    return mins > 0 ? `${mins}m ${secs}s` : `${secs}s`;
+  };
+
+  const totalSteps = step?.total || 4;
+  const currentStep = step?.number || 0;
+  const label = step?.label || 'Starting...';
+
+  return (
+    <div className="flex items-center gap-3" data-testid="reingest-progress">
+      <Spinner />
+      <div className="flex items-center gap-2">
+        {/* 4-segment progress bar */}
+        <div className="flex gap-0.5" data-testid="progress-segments">
+          {Array.from({ length: totalSteps }, (_, i) => {
+            const segNum = i + 1;
+            const isFilled = segNum < currentStep;
+            const isCurrent = segNum === currentStep;
+            return (
+              <div
+                key={i}
+                className={`w-5 h-1.5 rounded-sm ${
+                  isFilled ? 'bg-green-400' :
+                  isCurrent ? 'bg-amber-400 animate-pulse' :
+                  'bg-white/20'
+                }`}
+              />
+            );
+          })}
+        </div>
+        <span className="text-sm" data-testid="step-label">
+          {currentStep > 0 ? `Step ${currentStep}/${totalSteps}: ${label}` : label}
+        </span>
+        {elapsedTime > 0 && (
+          <span className="text-xs opacity-70">{formatTime(elapsedTime)}</span>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
   const [post, setPost] = useState(initialPost);
   const [loading, setLoading] = useState<string | null>(null);
@@ -135,10 +185,16 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
   const [revisionInstructions, setRevisionInstructions] = useState(initialPost.user_prompt || '');
   const [reviseOpen, setReviseOpen] = useState(false);
   const [elapsedTime, setElapsedTime] = useState(0);
+  const [stepInfo, setStepInfo] = useState<StepInfo | null>(null);
   const pollingRef = useRef<number | null>(null);
   const startTimeRef = useRef<number | null>(null);
 
   const isGenerating = post.generation_status !== null && PROCESSING_STATUSES.includes(post.generation_status);
+  const isReingesting = isGenerating && (
+    post.generation_status === 'reingesting' ||
+    post.generation_status?.startsWith('step_') ||
+    post.generation_status?.startsWith('phase_')
+  );
 
   // Polling for generation status
   useEffect(() => {
@@ -160,6 +216,11 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
           headers: { 'Accept': 'application/json' },
         });
         const data = await response.json();
+
+        // Update step info from enriched response
+        if (data.step) {
+          setStepInfo(data.step);
+        }
 
         if (!PROCESSING_STATUSES.includes(data.status)) {
           // Generation complete - redirect or reload based on context
@@ -308,9 +369,15 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-sm font-medium opacity-80">Admin</span>
           <StatusBadge status={post.status} />
-          <GenerationStatusBadge status={post.generation_status} />
-          {isGenerating && elapsedTime > 0 && (
-            <span className="text-xs opacity-70">{formatTime(elapsedTime)}</span>
+          {isReingesting ? (
+            <ReingestProgress step={stepInfo} elapsedTime={elapsedTime} />
+          ) : (
+            <>
+              <GenerationStatusBadge status={post.generation_status} />
+              {isGenerating && elapsedTime > 0 && (
+                <span className="text-xs opacity-70">{formatTime(elapsedTime)}</span>
+              )}
+            </>
           )}
         </div>
 
@@ -319,12 +386,12 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
           {error && <span className="text-xs text-red-400 mr-2">{error}</span>}
 
           {isGenerating ? (
-            <div className="flex items-center gap-2 px-3 py-1.5 bg-white/10 rounded">
-              <Spinner />
-              <span className="text-sm">
-                {post.generation_status?.split('_').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')}...
-              </span>
-            </div>
+            !isReingesting && (
+              <div className="flex items-center gap-2 px-3 py-1.5 bg-white/10 rounded">
+                <Spinner />
+                <span className="text-sm">Generating...</span>
+              </div>
+            )
           ) : (
             <>
               {/* Navigation */}

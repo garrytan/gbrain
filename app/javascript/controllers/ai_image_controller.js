@@ -1,7 +1,9 @@
 import { Controller } from "@hotwired/stimulus"
+import { ParallelGenerator } from "utils/parallel_generation"
+import { insertAtPosition } from "utils/textarea_insert"
 
 export default class extends Controller {
-  static targets = ["button", "modal", "conceptsContainer", "progressContainer", "progressText", "elapsed", "errorContainer"]
+  static targets = ["button", "modal", "modalTitle", "sectionPreview", "conceptsContainer", "progressContainer", "progressText", "elapsed", "errorContainer", "generateBtn"]
   static values = {
     conceptsUrl: String,
     conceptStatusUrl: String,
@@ -13,12 +15,27 @@ export default class extends Controller {
 
   connect() {
     this.failedConcepts = new Set()
+    this.selectedConcepts = new Set()
     this.elapsedTimer = null
     this.pollTimer = null
+    this.sectionText = null
+    this.generator = null
+
+    // Listen for section-image:generate events from the section image controller
+    this._onSectionGenerate = (e) => {
+      this.sectionText = e.detail.sectionText
+      this._sectionInsertPosition = e.detail.insertPosition
+      this.generate()
+    }
+    document.addEventListener("section-image:generate", this._onSectionGenerate)
   }
 
   disconnect() {
     this.stopTimers()
+    if (this.generator) this.generator.cancel()
+    if (this._onSectionGenerate) {
+      document.removeEventListener("section-image:generate", this._onSectionGenerate)
+    }
   }
 
   stopTimers() {
@@ -34,21 +51,39 @@ export default class extends Controller {
   // Step 1: Generate concepts
   // ─────────────────────────────────────────────────────────
 
-  async generate() {
+  async generate(event) {
+    // Check for section mode via custom event detail
+    if (event?.detail?.sectionText) {
+      this.sectionText = event.detail.sectionText
+    }
+
     this.buttonTarget.disabled = true
     this.buttonTarget.innerHTML = `<svg class="animate-spin w-3 h-3 mr-1" fill="none" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" class="opacity-25"></circle><path fill="currentColor" class="opacity-75" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path></svg> Generating concepts...`
 
     this.openModal()
     this.showLoading("Brainstorming image concepts...")
 
+    // Update header for section mode
+    if (this.sectionText && this.hasModalTitleTarget) {
+      this.modalTitleTarget.textContent = "Generate Image for Section"
+      if (this.hasSectionPreviewTarget) {
+        this.sectionPreviewTarget.textContent = this.sectionText.substring(0, 80) + (this.sectionText.length > 80 ? "..." : "")
+        this.sectionPreviewTarget.style.display = "block"
+      }
+    }
+
     try {
+      const body = {}
+      if (this.sectionText) body.section_text = this.sectionText
+
       const res = await fetch(this.conceptsUrlValue, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           "Accept": "application/json",
           "X-CSRF-Token": this.csrfToken()
-        }
+        },
+        body: JSON.stringify(body)
       })
       const data = await res.json()
 
@@ -69,7 +104,7 @@ export default class extends Controller {
 
   pollConcepts(cacheKey) {
     let attempts = 0
-    const maxAttempts = 90 // 3 min max
+    const maxAttempts = 90
 
     const poll = async () => {
       attempts++
@@ -102,278 +137,382 @@ export default class extends Controller {
   }
 
   // ─────────────────────────────────────────────────────────
-  // Step 3: Show concept cards
+  // Step 3: Show concept cards with checkboxes
   // ─────────────────────────────────────────────────────────
 
-  showConcepts(concepts, append = false) {
-    if (!append) {
-      this.conceptsContainerTarget.innerHTML = ""
-    }
+  showConcepts(concepts) {
+    this.conceptsContainerTarget.innerHTML = ""
+    this.selectedConcepts.clear()
     this.hideLoading()
 
-    concepts.forEach((concept, i) => {
-      const index = append ? this.conceptsContainerTarget.children.length : i
-      const card = document.createElement("div")
-      card.dataset.conceptIndex = index
-      card.style.cssText = "padding: 12px; border: 1px solid var(--fog-dark, #C9C5C0); border-radius: 6px; margin-bottom: 8px; cursor: pointer; transition: border-color 0.2s;"
-      card.innerHTML = `
-        <div style="font-size: 13px; color: var(--earth, #3C3836); line-height: 1.5; margin-bottom: 8px;">${this.escapeHtml(concept)}</div>
-        <button type="button" class="admin-btn admin-btn--secondary text-xs concept-select-btn"
-                style="width: 100%; justify-content: center;">
-          Select this concept
-        </button>
-      `
-      card.querySelector(".concept-select-btn").addEventListener("click", (e) => {
-        e.stopPropagation()
-        this.selectConcept(concept, card)
-      })
-      card.addEventListener("mouseenter", () => {
-        if (!card.classList.contains("failed")) {
-          card.style.borderColor = "var(--bridge, #B04A32)"
-        }
-      })
-      card.addEventListener("mouseleave", () => {
-        if (!card.classList.contains("failed")) {
-          card.style.borderColor = "var(--fog-dark, #C9C5C0)"
-        }
-      })
+    // Generated concept cards with checkboxes
+    concepts.forEach((concept) => {
+      const card = this._createConceptCard(concept)
       this.conceptsContainerTarget.appendChild(card)
     })
 
+    // Custom prompt textarea card
+    const customCard = this._createCustomPromptCard()
+    this.conceptsContainerTarget.appendChild(customCard)
+
     this.conceptsContainerTarget.style.display = "block"
     this.progressContainerTarget.style.display = "none"
+
+    // Show generate button
+    if (this.hasGenerateBtnTarget) {
+      this.generateBtnTarget.style.display = "block"
+      this._updateGenerateButton()
+    }
   }
 
-  // ─────────────────────────────────────────────────────────
-  // Step 4: Select concept and generate image
-  // ─────────────────────────────────────────────────────────
+  _createConceptCard(concept) {
+    const card = document.createElement("div")
+    card.style.cssText = "padding: 10px 12px; border: 1px solid var(--fog-dark, #C9C5C0); border-radius: 6px; margin-bottom: 8px; cursor: pointer; transition: border-color 0.15s, background 0.15s; display: flex; align-items: flex-start; gap: 10px;"
 
-  async selectConcept(concept, selectedCard) {
-    // Disable all concept buttons
-    this.conceptsContainerTarget.querySelectorAll(".concept-select-btn").forEach(btn => {
-      btn.disabled = true
-      btn.style.opacity = "0.5"
-    })
+    const checkbox = document.createElement("input")
+    checkbox.type = "checkbox"
+    checkbox.style.cssText = "accent-color: var(--bridge, #B04A32); margin-top: 2px; flex-shrink: 0; cursor: pointer;"
 
-    // Highlight selected card
-    selectedCard.style.borderColor = "var(--bridge, #B04A32)"
-    selectedCard.style.borderWidth = "2px"
+    const text = document.createElement("div")
+    text.style.cssText = "font-size: 13px; color: var(--earth, #3C3836); line-height: 1.5; flex: 1;"
+    text.textContent = concept
 
-    // Show progress
-    this.showProgress("Generating image...")
+    card.appendChild(checkbox)
+    card.appendChild(text)
 
-    try {
-      const res = await fetch(this.generateUrlValue, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Accept": "application/json",
-          "X-CSRF-Token": this.csrfToken()
-        },
-        body: JSON.stringify({ concept: concept })
-      })
-      const data = await res.json()
+    const toggle = () => {
+      checkbox.checked = !checkbox.checked
+      this._onCheckboxChange(concept, checkbox.checked, card)
+    }
 
-      if (!res.ok) {
-        this.onGenerationError(data.error || "Failed to start generation", selectedCard)
+    // Click anywhere on card toggles checkbox
+    card.addEventListener("click", (e) => {
+      if (e.target === checkbox) {
+        // Native checkbox click — just update state
+        this._onCheckboxChange(concept, checkbox.checked, card)
         return
       }
+      toggle()
+    })
 
-      this.pollImageStatus(data.media_id, selectedCard)
-    } catch (e) {
-      this.onGenerationError("Network error: " + e.message, selectedCard)
+    card.addEventListener("mouseenter", () => {
+      if (!card.dataset.generating) card.style.borderColor = "var(--bridge, #B04A32)"
+    })
+    card.addEventListener("mouseleave", () => {
+      if (!card.dataset.generating) {
+        card.style.borderColor = checkbox.checked ? "var(--bridge, #B04A32)" : "var(--fog-dark, #C9C5C0)"
+      }
+    })
+
+    card._concept = concept
+    card._checkbox = checkbox
+    return card
+  }
+
+  _createCustomPromptCard() {
+    const card = document.createElement("div")
+    card.style.cssText = "padding: 10px 12px; border: 1px solid var(--fog-dark, #C9C5C0); border-radius: 6px; margin-bottom: 8px; display: flex; align-items: flex-start; gap: 10px;"
+
+    const checkbox = document.createElement("input")
+    checkbox.type = "checkbox"
+    checkbox.style.cssText = "accent-color: var(--bridge, #B04A32); margin-top: 2px; flex-shrink: 0; cursor: pointer;"
+
+    const wrapper = document.createElement("div")
+    wrapper.style.cssText = "flex: 1;"
+
+    const label = document.createElement("div")
+    label.style.cssText = "font-size: 11px; font-weight: 500; color: var(--hills, #7A7570); margin-bottom: 4px;"
+    label.textContent = "Custom prompt"
+
+    const textarea = document.createElement("textarea")
+    textarea.rows = 2
+    textarea.placeholder = "Write your own image concept..."
+    textarea.style.cssText = "width: 100%; padding: 6px 8px; font-size: 12px; border: 1px solid var(--fog-dark, #C9C5C0); border-radius: 4px; resize: vertical; font-family: 'Source Sans 3', -apple-system, sans-serif; box-sizing: border-box;"
+
+    wrapper.appendChild(label)
+    wrapper.appendChild(textarea)
+    card.appendChild(checkbox)
+    card.appendChild(wrapper)
+
+    // Auto-check when typing, uncheck when empty
+    textarea.addEventListener("input", () => {
+      const hasText = textarea.value.trim().length > 0
+      checkbox.checked = hasText
+      if (hasText) {
+        this.selectedConcepts.add("__custom__")
+        card.style.borderColor = "var(--bridge, #B04A32)"
+        card.style.background = "rgba(176, 74, 50, 0.04)"
+      } else {
+        this.selectedConcepts.delete("__custom__")
+        card.style.borderColor = "var(--fog-dark, #C9C5C0)"
+        card.style.background = ""
+      }
+      this._updateGenerateButton()
+    })
+
+    checkbox.addEventListener("change", () => {
+      if (checkbox.checked && textarea.value.trim().length > 0) {
+        this.selectedConcepts.add("__custom__")
+        card.style.borderColor = "var(--bridge, #B04A32)"
+        card.style.background = "rgba(176, 74, 50, 0.04)"
+      } else {
+        checkbox.checked = false
+        this.selectedConcepts.delete("__custom__")
+        card.style.borderColor = "var(--fog-dark, #C9C5C0)"
+        card.style.background = ""
+      }
+      this._updateGenerateButton()
+    })
+
+    this._customTextarea = textarea
+    this._customCard = card
+    card._checkbox = checkbox
+    return card
+  }
+
+  _onCheckboxChange(concept, checked, card) {
+    if (checked) {
+      this.selectedConcepts.add(concept)
+      card.style.borderColor = "var(--bridge, #B04A32)"
+      card.style.background = "rgba(176, 74, 50, 0.04)"
+    } else {
+      this.selectedConcepts.delete(concept)
+      card.style.borderColor = "var(--fog-dark, #C9C5C0)"
+      card.style.background = ""
     }
+    this._updateGenerateButton()
+  }
+
+  _updateGenerateButton() {
+    if (!this.hasGenerateBtnTarget) return
+    const count = this.selectedConcepts.size
+    this.generateBtnTarget.textContent = `Generate Selected (${count})`
+    this.generateBtnTarget.disabled = count === 0
+    this.generateBtnTarget.style.opacity = count === 0 ? "0.5" : "1"
+    this.generateBtnTarget.style.cursor = count === 0 ? "default" : "pointer"
   }
 
   // ─────────────────────────────────────────────────────────
-  // Step 5: Poll for image generation
+  // Step 4: Generate selected concepts in parallel
   // ─────────────────────────────────────────────────────────
 
-  pollImageStatus(mediaId, selectedCard) {
-    const statusUrl = this.statusUrlValue.replace("MEDIA_ID", mediaId)
-    let attempts = 0
-    const maxAttempts = 180 // 6 min max
-    const startTime = Date.now()
+  generateSelected() {
+    const concepts = this._getSelectedConcepts()
+    if (concepts.length === 0) return
 
-    this.startElapsedTimer(startTime)
+    // Disable cards and button
+    this.generateBtnTarget.disabled = true
+    this.generateBtnTarget.style.opacity = "0.5"
+    this.conceptsContainerTarget.querySelectorAll("input[type=checkbox]").forEach(cb => cb.disabled = true)
 
-    const poll = async () => {
-      attempts++
-      try {
-        const res = await fetch(statusUrl, {
-          headers: { "Accept": "application/json" }
-        })
-        const data = await res.json()
+    // Create parallel generator
+    this.generator = new ParallelGenerator({
+      generateUrl: this.generateUrlValue,
+      statusUrl: this.statusUrlValue.replace("MEDIA_ID", ":media_id"),
+      csrfToken: this.csrfToken(),
+      renderCardUrl: this.renderCardUrlValue.replace("MEDIA_ID", ":media_id"),
+      onProgress: (concept, state) => this._onConceptProgress(concept, state),
+      onComplete: (concept, state) => this._onConceptComplete(concept, state),
+      onError: (concept, state) => this._onConceptError(concept, state),
+      onAllDone: () => this._onAllDone()
+    })
 
-        if (data.processing_status === "complete") {
-          this.stopTimers()
-          this.onGenerationComplete(mediaId)
-          return
-        } else if (data.processing_status === "error") {
-          this.stopTimers()
-          const isContentPolicy = data.generation_error_type === "content_policy"
-          const errorMsg = isContentPolicy
-            ? "Content policy — try another concept"
-            : (data.last_error || "Generation failed")
-          this.onGenerationError(errorMsg, selectedCard, isContentPolicy)
-          return
-        } else if (attempts < maxAttempts) {
-          this.pollTimer = setTimeout(poll, 2000)
-        } else {
-          this.stopTimers()
-          this.onGenerationError("Generation timed out", selectedCard)
-        }
-      } catch (e) {
-        if (attempts < maxAttempts) {
-          this.pollTimer = setTimeout(poll, 2000)
-        } else {
-          this.stopTimers()
-          this.onGenerationError("Network error: " + e.message, selectedCard)
-        }
+    this.generator.generateAll(concepts, this.sectionText)
+  }
+
+  _getSelectedConcepts() {
+    const concepts = []
+    this.selectedConcepts.forEach(c => {
+      if (c === "__custom__") {
+        const text = this._customTextarea?.value?.trim()
+        if (text) concepts.push(text)
+      } else {
+        concepts.push(c)
+      }
+    })
+    return concepts
+  }
+
+  // ─────────────────────────────────────────────────────────
+  // Parallel generation callbacks
+  // ─────────────────────────────────────────────────────────
+
+  _onConceptProgress(concept, state) {
+    const card = this._findCardForConcept(concept)
+    if (!card) return
+
+    card.dataset.generating = "true"
+    card.style.borderColor = "var(--bridge, #B04A32)"
+
+    // Add or update status line
+    let statusEl = card.querySelector(".concept-status")
+    if (!statusEl) {
+      statusEl = document.createElement("div")
+      statusEl.className = "concept-status"
+      statusEl.style.cssText = "font-size: 11px; color: var(--hills, #7A7570); margin-top: 6px; display: flex; align-items: center; gap: 6px;"
+      card.appendChild(statusEl)
+    }
+
+    if (state.status === "generating" || state.status === "polling") {
+      statusEl.innerHTML = `<svg class="animate-spin" style="width:12px;height:12px;" fill="none" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" class="opacity-25"></circle><path fill="currentColor" class="opacity-75" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path></svg> ${state.elapsed}s`
+    }
+  }
+
+  _onConceptComplete(concept, state) {
+    const card = this._findCardForConcept(concept)
+    if (card) {
+      delete card.dataset.generating
+      card.style.borderColor = "#2E7D32"
+      card.style.background = "rgba(46, 125, 50, 0.04)"
+      const statusEl = card.querySelector(".concept-status")
+      if (statusEl) {
+        statusEl.innerHTML = `<span style="color: #2E7D32;">✓</span> Done (${state.elapsed}s)`
+        statusEl.style.color = "#2E7D32"
       }
     }
-    poll()
+
+    // Insert rendered card into gallery
+    if (state.mediaId) {
+      this._insertMediaCard(state.mediaId)
+
+      // In section mode, poll for caption then insert embed at stored position
+      if (this.sectionText && this._sectionInsertPosition != null) {
+        this._pollCaptionAndInsert(state.mediaId, state.cacheKey)
+      }
+    }
   }
 
-  // ─────────────────────────────────────────────────────────
-  // Completion + Error handlers
-  // ─────────────────────────────────────────────────────────
+  _onConceptError(concept, state) {
+    const card = this._findCardForConcept(concept)
+    if (card) {
+      delete card.dataset.generating
+      card.style.borderColor = "#991b1b"
+      card.style.background = "rgba(153, 27, 27, 0.04)"
+      card.style.opacity = "0.7"
+      const statusEl = card.querySelector(".concept-status")
+      if (statusEl) {
+        statusEl.innerHTML = `<span style="color: #991b1b;">✗</span> ${this.escapeHtml(state.error || "Failed")}`
+        statusEl.style.color = "#991b1b"
+      }
+    }
+  }
 
-  async onGenerationComplete(mediaId) {
-    this.progressTextTarget.textContent = "Done! Loading image..."
+  _onAllDone() {
+    const states = this.generator ? Array.from(this.generator.states.values()) : []
+    const completed = states.filter(s => s.status === "complete").length
+    const total = states.length
 
+    if (completed > 0) {
+      this.showToast(`${completed}/${total} image${total > 1 ? "s" : ""} generated`)
+      setTimeout(() => this.closeModal(), 2000)
+    } else {
+      // All failed — re-enable UI for retry
+      this.generateBtnTarget.disabled = false
+      this.generateBtnTarget.style.opacity = "1"
+      this.conceptsContainerTarget.querySelectorAll("input[type=checkbox]").forEach(cb => cb.disabled = false)
+    }
+  }
+
+  _findCardForConcept(concept) {
+    // Check generated concept cards (direct children of container)
+    const cards = this.conceptsContainerTarget.children
+    for (const card of cards) {
+      if (card._concept === concept) return card
+    }
+    // Check if this matches the custom prompt text
+    if (this._customTextarea && this._customTextarea.value.trim() === concept) {
+      return this._customCard
+    }
+    return null
+  }
+
+  async _pollCaptionAndInsert(mediaId, cacheKey) {
+    const textarea = document.getElementById("post-body-textarea")
+    if (!textarea) return
+
+    // Poll for caption (up to ~30s) before inserting
+    let caption = null
+    if (cacheKey) {
+      caption = await this._pollCaption(cacheKey, 30000)
+    }
+
+    const embedTag = caption
+      ? `{{media:${mediaId}|${caption}}}`
+      : `{{media:${mediaId}}}`
+
+    // Ensure exactly \n\n before and after the embed
+    const pos = this._sectionInsertPosition
+    const text = textarea.value
+
+    let prefix = ""
+    if (pos > 0) {
+      const before = text.substring(Math.max(0, pos - 2), pos)
+      if (before.endsWith("\n\n")) prefix = ""
+      else if (before.endsWith("\n")) prefix = "\n"
+      else prefix = "\n\n"
+    }
+
+    let suffix = ""
+    if (pos < text.length) {
+      const after = text.substring(pos, pos + 2)
+      if (after.startsWith("\n\n")) suffix = ""
+      else if (after.startsWith("\n")) suffix = "\n"
+      else suffix = "\n\n"
+    } else {
+      suffix = "\n"
+    }
+
+    const embed = `${prefix}${embedTag}${suffix}`
+    insertAtPosition(textarea, embed, pos)
+    this._sectionInsertPosition += embed.length
+  }
+
+  async _pollCaption(cacheKey, maxWait) {
+    const url = `/admin/posts/${this.postIdValue}/caption_status?cache_key=${encodeURIComponent(cacheKey)}`
+    const start = Date.now()
+    const delays = [2000, 3000, 5000, 5000, 5000, 5000, 5000]
+
+    for (const delay of delays) {
+      if (Date.now() - start > maxWait) break
+      await new Promise(r => setTimeout(r, delay))
+
+      try {
+        const res = await fetch(url, { headers: { "Accept": "application/json" } })
+        const data = await res.json()
+
+        if (data.status === "ready" && data.caption) {
+          return data.caption
+        } else if (data.status === "error") {
+          return null
+        }
+      } catch {
+        // Network error, continue polling
+      }
+    }
+
+    return null
+  }
+
+  async _insertMediaCard(mediaId) {
     try {
       const renderUrl = this.renderCardUrlValue.replace("MEDIA_ID", mediaId)
-      const res = await fetch(renderUrl, {
-        headers: { "Accept": "text/html" }
-      })
+      const res = await fetch(renderUrl, { headers: { "Accept": "text/html" } })
       const html = await res.text()
 
-      // Insert into media gallery grid
       const grid = document.querySelector('[data-image-upload-target="grid"]')
       if (grid) {
         grid.insertAdjacentHTML("afterbegin", html)
       }
 
-      // Update the Source Media count
-      const countSpan = document.querySelector('[data-image-upload-target="grid"]')?.closest(".admin-card")?.querySelector(".font-medium span")
+      // Update count
+      const countSpan = grid?.closest(".admin-card")?.querySelector(".font-medium span")
       if (countSpan) {
         const match = countSpan.textContent.match(/\((\d+)\)/)
-        if (match) {
-          countSpan.textContent = `Source Media (${parseInt(match[1]) + 1})`
-        }
+        if (match) countSpan.textContent = `Source Media (${parseInt(match[1]) + 1})`
       }
-
-      this.showToast("Image generated successfully!")
-      setTimeout(() => this.closeModal(), 1000)
-    } catch (e) {
-      this.showToast("Image generated but failed to load preview. Refresh to see it.", true)
-      setTimeout(() => this.closeModal(), 2000)
+    } catch {
+      // Non-critical — user can refresh
     }
-  }
-
-  onGenerationError(message, selectedCard, isContentPolicy = false) {
-    // Mark the card as failed
-    if (selectedCard) {
-      selectedCard.classList.add("failed")
-      selectedCard.style.borderColor = "#991b1b"
-      selectedCard.style.opacity = "0.7"
-      const btn = selectedCard.querySelector(".concept-select-btn")
-      if (btn) {
-        btn.textContent = message
-        btn.disabled = true
-        btn.style.color = "#991b1b"
-        btn.style.opacity = "1"
-      }
-      this.failedConcepts.add(selectedCard.dataset.conceptIndex)
-    }
-
-    // Hide progress, show concepts for retry
-    this.progressContainerTarget.style.display = "none"
-    this.conceptsContainerTarget.style.display = "block"
-
-    // Re-enable non-failed concept buttons
-    this.conceptsContainerTarget.querySelectorAll("[data-concept-index]").forEach(card => {
-      if (!card.classList.contains("failed")) {
-        const btn = card.querySelector(".concept-select-btn")
-        if (btn) {
-          btn.disabled = false
-          btn.style.opacity = "1"
-        }
-        card.style.borderWidth = "1px"
-      }
-    })
-
-    // If 2+ concepts have failed, auto-generate replacements
-    if (this.failedConcepts.size >= 2) {
-      this.generateReplacements()
-    }
-  }
-
-  async generateReplacements() {
-    // Show loading below existing concepts
-    const loadingDiv = document.createElement("div")
-    loadingDiv.id = "replacement-loading"
-    loadingDiv.style.cssText = "text-align: center; padding: 12px; color: var(--hills, #7A7570); font-size: 12px;"
-    loadingDiv.innerHTML = `<svg class="animate-spin w-4 h-4 inline-block mr-1" fill="none" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" class="opacity-25"></circle><path fill="currentColor" class="opacity-75" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path></svg> Generating replacement concepts...`
-    this.conceptsContainerTarget.appendChild(loadingDiv)
-
-    try {
-      const res = await fetch(this.conceptsUrlValue, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Accept": "application/json",
-          "X-CSRF-Token": this.csrfToken()
-        }
-      })
-      const data = await res.json()
-
-      if (!res.ok) {
-        loadingDiv.remove()
-        return
-      }
-
-      // Poll for the new concepts
-      this.pollReplacementConcepts(data.cache_key, loadingDiv)
-    } catch (e) {
-      loadingDiv.remove()
-    }
-  }
-
-  pollReplacementConcepts(cacheKey, loadingDiv) {
-    let attempts = 0
-    const maxAttempts = 90
-
-    const poll = async () => {
-      attempts++
-      try {
-        const res = await fetch(`${this.conceptStatusUrlValue}?cache_key=${encodeURIComponent(cacheKey)}`, {
-          headers: { "Accept": "application/json" }
-        })
-        const data = await res.json()
-
-        if (data.status === "ready" && data.concepts) {
-          loadingDiv.remove()
-          this.showConcepts(data.concepts, true)
-          return
-        } else if (data.status === "error") {
-          loadingDiv.remove()
-          return
-        } else if (attempts < maxAttempts) {
-          this.pollTimer = setTimeout(poll, 2000)
-        } else {
-          loadingDiv.remove()
-        }
-      } catch (e) {
-        if (attempts < maxAttempts) {
-          this.pollTimer = setTimeout(poll, 2000)
-        } else {
-          loadingDiv.remove()
-        }
-      }
-    }
-    poll()
   }
 
   // ─────────────────────────────────────────────────────────
@@ -389,15 +528,21 @@ export default class extends Controller {
 
   closeModal() {
     this.stopTimers()
+    if (this.generator) this.generator.cancel()
     this.modalTarget.close()
     this.resetButton()
     this.failedConcepts.clear()
+    this.selectedConcepts.clear()
+    this.sectionText = null
+    this._customTextarea = null
+    this._customCard = null
     this.conceptsContainerTarget.innerHTML = ""
     this.conceptsContainerTarget.style.display = "none"
     this.progressContainerTarget.style.display = "none"
-    if (this.hasErrorContainerTarget) {
-      this.errorContainerTarget.style.display = "none"
-    }
+    if (this.hasErrorContainerTarget) this.errorContainerTarget.style.display = "none"
+    if (this.hasGenerateBtnTarget) this.generateBtnTarget.style.display = "none"
+    if (this.hasModalTitleTarget) this.modalTitleTarget.textContent = "Generate Image with AI"
+    if (this.hasSectionPreviewTarget) this.sectionPreviewTarget.style.display = "none"
   }
 
   resetButton() {
@@ -415,16 +560,11 @@ export default class extends Controller {
     this.progressTextTarget.textContent = message
     if (this.hasElapsedTarget) this.elapsedTarget.textContent = ""
     if (this.hasErrorContainerTarget) this.errorContainerTarget.style.display = "none"
+    if (this.hasGenerateBtnTarget) this.generateBtnTarget.style.display = "none"
   }
 
   hideLoading() {
     this.progressContainerTarget.style.display = "none"
-  }
-
-  showProgress(message) {
-    this.conceptsContainerTarget.style.display = "none"
-    this.progressContainerTarget.style.display = "flex"
-    this.progressTextTarget.textContent = message
   }
 
   showError(message) {
@@ -434,17 +574,8 @@ export default class extends Controller {
       this.errorContainerTarget.style.display = "block"
       this.errorContainerTarget.textContent = message
     }
+    if (this.hasGenerateBtnTarget) this.generateBtnTarget.style.display = "none"
     this.resetButton()
-  }
-
-  startElapsedTimer(startTime) {
-    if (this.elapsedTimer) clearInterval(this.elapsedTimer)
-    this.elapsedTimer = setInterval(() => {
-      const seconds = Math.floor((Date.now() - startTime) / 1000)
-      if (this.hasElapsedTarget) {
-        this.elapsedTarget.textContent = `${seconds}s`
-      }
-    }, 1000)
   }
 
   showToast(message, isError = false) {

@@ -66,6 +66,10 @@ module AppConstants
     site[:base_url]
   end
 
+  def self.reply_domain
+    site[:reply_domain]
+  end
+
   # Convenience accessors
   def self.chunk_size
     chunking[:chunk_size]

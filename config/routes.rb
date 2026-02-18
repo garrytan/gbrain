@@ -41,7 +41,6 @@ Rails.application.routes.draw do
   get "team", to: redirect("/about-us", status: 301) # legacy URL
   post "invite", to: "invite_codes#create", as: :invite
   delete "invite", to: "invite_codes#destroy", as: :forget_invite
-  post "subscribe", to: "email_subscribers#create", as: :subscribe
   post "article-join", to: "applications#quick_start", as: :article_join
   get "terms", to: "pages#terms"
   get "privacy", to: "pages#privacy"
@@ -155,6 +154,7 @@ Rails.application.routes.draw do
         post :generate_image_concepts
         get :concept_generation_status
         post :generate_image
+        get :caption_status
         get "render_media_card/:media_id", action: :render_media_card, as: :render_media_card
         # Editor preview + rendered media
         get :preview
@@ -244,11 +244,6 @@ Rails.application.routes.draw do
     resources :content_media, only: [] do
       member do
         post :set_thumbnail
-      end
-    end
-    resources :email_subscribers, only: [:index, :destroy] do
-      collection do
-        get :export
       end
     end
     resources :feature_flags, only: [:index, :update]

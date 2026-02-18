@@ -38,7 +38,7 @@ else
   puts "Election data already exists, skipping..."
 end
 
-# Load channels (required by ChannelClassificationService)
+# Load channels
 puts "\n=== Loading Channels ==="
 load Rails.root.join("db/seeds/channels.rb")
 

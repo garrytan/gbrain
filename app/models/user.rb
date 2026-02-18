@@ -4,6 +4,7 @@ class User < ApplicationRecord
 
   has_secure_password validations: false
   has_one_attached :avatar
+  validates :avatar, content_type: %w[image/png image/jpeg image/gif image/webp]
 
   has_many :sessions, dependent: :destroy
   has_many :posts, foreign_key: :author_id, dependent: :destroy

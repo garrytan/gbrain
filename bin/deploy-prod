@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+echo "Deploying to PRODUCTION: $(git log --oneline -1)"
+read -p "Confirm? (y/N) " confirm
+[[ "$confirm" == "y" ]] || exit 1
+fly deploy --app garryslist "$@"
+echo "Done: https://garryslist.org"
+
+if [[ "${NO_SMOKE:-}" != "true" ]]; then
+  echo ""
+  echo "Waiting 10s for new instance to boot..."
+  sleep 10
+  bin/rails "deploy:smoke[https://garryslist.org]"
+fi

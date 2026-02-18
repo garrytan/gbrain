@@ -138,10 +138,12 @@
       .admin-panel a.link-muted { color: var(--hills); }
       .admin-panel a.link-muted:hover { color: var(--earth-mid); }
 
-      /* ═══ Pagination ═══ */
-      .admin-panel .pagination { display: flex; align-items: center; justify-content: center; gap: 8px; margin-top: 16px; }
-      .admin-panel .pagination a { padding: 6px 12px; font-size: 12px; background: white; border: 1px solid var(--fog-dark); border-radius: 4px; color: var(--earth-mid); }
-      .admin-panel .pagination a:hover { background: var(--fog); }
+      /* ═══ Pagination (Pagy) ═══ */
+      .admin-panel .series-nav { display: flex; align-items: center; justify-content: center; gap: 4px; margin-top: 16px; }
+      .admin-panel .series-nav a { padding: 6px 12px; font-size: 12px; background: white; border: 1px solid var(--fog-dark); border-radius: 4px; color: var(--earth-mid); text-decoration: none; }
+      .admin-panel .series-nav a:hover:not([aria-disabled="true"]) { background: var(--fog); }
+      .admin-panel .series-nav a[aria-current="page"] { background: var(--earth-dark); color: white; border-color: var(--earth-dark); }
+      .admin-panel .series-nav a[aria-disabled="true"] { opacity: 0.4; cursor: default; }
 
       /* ═══ Stats ═══ */
       .admin-panel .stat-value { font-size: 20px; font-weight: 600; color: var(--earth-dark); font-family: 'Fraunces', Georgia, serif; }
@@ -332,12 +334,6 @@
             <% if @unread_replies_count&.positive? %>
               <span style="background: var(--bridge); color: white; padding: 2px 6px; border-radius: 10px; font-size: 11px; margin-left: auto;"><%= @unread_replies_count %></span>
             <% end %>
-          <% end %>
-          <%= link_to admin_email_subscribers_path, class: "nav-item #{controller_name == 'email_subscribers' ? 'active' : ''}" do %>
-            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
-            </svg>
-            Subscribers
           <% end %>
           <%= link_to admin_highlighter_path, class: "nav-item #{controller_name == 'highlighter' ? 'active' : ''}" do %>
             <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">

@@ -5,12 +5,34 @@ if ! gem list foreman -i --silent; then
   gem install foreman
 fi
 
+# Catch up: deps, assets, migrations
+bundle install --quiet
+npm install --silent
+npm run build
+bin/rails tailwindcss:build 1>/dev/null
+bin/rails db:migrate
+
 # Load instance-specific config if present
 if [ -f .env.local ]; then
   set -a
   . .env.local
   set +a
 fi
+
+# Kill leftover servers and clean up PID files
+for pidfile in tmp/pids/*.pid; do
+  [ -f "$pidfile" ] || continue
+  pid=$(cat "$pidfile" 2>/dev/null)
+  if [ -n "$pid" ]; then
+    if kill -0 "$pid" 2>/dev/null; then
+      echo "Killing leftover process: pid $pid ($pidfile)"
+      kill "$pid" 2>/dev/null
+      sleep 1
+      kill -0 "$pid" 2>/dev/null && kill -9 "$pid" 2>/dev/null
+    fi
+    rm -f "$pidfile"
+  fi
+done
 
 # Use Conductor's assigned port, fall back to 3000
 export PORT="${CONDUCTOR_PORT:-${PORT:-3000}}"

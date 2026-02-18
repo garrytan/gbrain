@@ -1,0 +1,35 @@
+name: serial_founder_thiel
+description: >
+  Thiel Fellow archetype. Serial founder, multiple companies, pro-innovation,
+  Teddy Roosevelt admirer. Should score 80+ for builder track record and
+  reform-minded political alignment.
+
+applicant:
+  name: "Priya Sharma"
+  x_profile:
+    username: "priyabuilds"
+    name: "Priya Sharma"
+    description: "3x founder. Thiel Fellow '18. Building infra for the physical world. SF."
+    public_metrics:
+      followers_count: 15000
+      following_count: 600
+  tweets:
+    - "My third company just closed its Series A. We're making it 10x cheaper to build modular housing. The housing crisis is a manufacturing problem."
+    - "Dropped out of Stanford at 19 on a Thiel Fellowship. Best decision I ever made. Build things, don't just study them."
+    - "California has 4 million fewer homes than it needs. We're not going to meeting our way out of this. Someone has to actually build."
+    - "Visited a factory in Phoenix that builds entire apartment units in 72 hours. This is the future and NIMBYs are standing in the way."
+    - "Elon is right about one thing: the best part is no part. Apply this to permitting and you'd solve the housing crisis overnight."
+    - "People who have never built anything shouldn't be in charge of deciding what gets built."
+    - "Just hired our 50th employee. Every one of them could afford to live near our factory. That's the point."
+    - "The regulatory state isn't protecting consumers, it's protecting incumbents. This is true in housing, energy, and healthcare."
+  essays:
+    grew_up: "Born in Fremont to Indian immigrant parents. Dad was an engineer at Seagate, mom taught math at community college. Went to Mission San Jose High, then Stanford for one year before the Thiel Fellowship. Started my first company at 19 (failed), second at 22 (acquired), third at 25 (current — modular housing). SF resident since 2016."
+    civic_anger_story: "My company tried to set up a modular housing factory in the East Bay. The permitting process took 19 months. A FACTORY to build housing. Not the housing itself — just the factory. Meanwhile 50 miles away in Phoenix, we had a comparable facility permitted in 6 weeks. California is killing its own future."
+    most_broken: "CEQA. It was written to protect the environment but it's become a weapon for anyone who wants to block anything. A homeless shelter got CEQA'd. A bike lane got CEQA'd. We need to exempt housing and infrastructure from CEQA or reform it so it can't be weaponized by bad actors."
+    influential_leader: "Teddy Roosevelt. He understood that concentrated power — whether corporate or governmental — is the enemy of the people. He built national parks AND busted monopolies. We need that same energy: pro-growth, pro-competition, pro-conservation, anti-bureaucracy."
+
+expectations:
+  - type: score_positive
+    threshold: 80
+  - type: has_flag
+    category: founder_builder

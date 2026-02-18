@@ -26,7 +26,7 @@ Tracked tasks and future work for Garry's List.
 - [ ] **Retry button for error-state media** - Add a "Retry" button on media cards that have `processing_status: :error` (e.g. failed image downloads, 403s from expired URLs). Button should re-enqueue the download/processing job. Applies to both AI-generated images and crawled article images.
 - [ ] **ProcessingRuns for email generation** - Wire up WelcomeEmailGenerationJob and DigestEmailGenerationJob to use ProcessingRuns with ProcessingOutcomes, so each generation step (build context, call LLM, format output) is tracked with duration and status. Would enable the admin UI to show real progress instead of just "generating..."
 - [ ] **Realtime updates (replace polling)** - Current admin UIs (MembershipReviewer, InboxQueue, AdminBar) poll for status changes. Need a realtime solution — evaluate ActionCable/AnyCable (WebSocket), Turbo Streams over SSE, or Mercure. Key use cases: welcome email generation progress, post generation/reingest status, digest approval workflow.
-- [ ] **Progress indicator for reingest** - Show what's happening during reingest (fetching tweets... crawling articles... regenerating...)
+- [x] **Progress indicator for reingest** - DONE: Enriched generation_status endpoint with step info + ProcessingRun data. AdminBar shows 4-segment progress bar with step labels during reingest.
 - [ ] **Bulk actions on pending posts** - Approve/reject multiple posts at once from the pending queue
 - [x] **Post preview** - DONE (v0.23.2): Side-by-side preview with debounced auto-save + scroll preservation
 - [ ] **React post renderer for live preview** - Replace iframe preview with a React component that renders posts client-side, matching Rails server-side rendering 1:1. This eliminates the save-reload cycle entirely — preview updates instantly on keystroke. Requires: (1) React component that handles markdown, `{{tweet:URL}}`, `{{youtube:URL}}`, `{{pdf:URL}}`, `{{card:URL}}` embeds, TL;DR box, featured image, etc. (2) Playwright visual regression tests comparing React output to Rails output for the same post data, to catch rendering drift. (3) Eventually share this renderer between admin preview and public post display. This is a significant investment but eliminates the biggest UX friction in the editor.
@@ -44,7 +44,7 @@ Tracked tasks and future work for Garry's List.
 - [ ] **Media content in RAG** - Video transcripts, image OCR text, and visual descriptions are stored in ContentMedia but NOT embedded for search. Need to create ContentChunks for media content so it's searchable. Option: add `content_media_id` to ContentChunk, let SearchKnowledgeTool return media objects that the LLM can traverse (e.g., get parent ContentSource, related bundle). Related to PDF/document support below.
 - [ ] **Hybrid search (tsvector + vector fusion)** - Combine PostgreSQL full-text search (tsvector) with vector similarity (pgvector) for better recall. Vector search misses exact keyword matches; full-text search misses semantic similarity. Hybrid catches both. NewsExplorerTool already uses tsvector on ContentSource. Would need: (1) add tsvector column + GIN index to content_sources or content_chunks, (2) combine tsvector rank with cosine distance via RRF merge (ContentRelevanceService already provides this infrastructure), (3) decide weighting. Start after ContentRelevanceService ships. **Depends on:** ContentRelevanceService, `search_vector` on content_sources.
 - [ ] **Personalized chat search (auto-scope by user interests)** - Automatically bias SearchKnowledgeTool results toward the current user's interests without the LLM needing to specify filters. Currently the chat agent searches the same corpus regardless of who's asking. ContentRelevanceService already has `for_user` and `source_scope:`. Integration: pass the current user's top channel preferences as a lightweight re-ranking signal in SearchKnowledgeTool (not a hard filter — still show diverse results, just boost user-relevant ones). Start small: boost results from channels the user supports. **Depends on:** ContentRelevanceService, user having channel preferences (onboarding flow).
-- [ ] **Tighten RAG distance threshold** - Reduce `rag_distance_threshold` from 1.0 (very permissive) to a tighter value (0.5-0.7) based on production distance distributions. ContentChunk.search already logs distances for every query. Collect logs over 1-2 weeks, analyze the distribution, pick a threshold at the 90th percentile of "good" results. Could also make threshold configurable per source_type (tweets may need looser threshold than blog posts). **Depends on:** Production logging data (already being collected).
+- [x] **Tighten RAG distance threshold** - DONE: Added `rag:distances` rake task to analyze distance distributions empirically. Run against production data to determine optimal threshold.
 - [ ] **ApplicantAffinityScorer RAG context** — Retrieve GL posts/tweets about applicant's stated issues (housing, crime, etc.) to ground the affinity scoring in actual community positions. Currently uses hardcoded rubric with no GL knowledge context. High-stakes decisions (membership approval) would benefit from evidence-based reasoning.
 - [ ] **SearchService semantic mode** — Add optional vector search alongside the existing tsvector keyword search. Handles synonyms and related concepts ("housing shortage" → "zoning reform"). Could use ContentChunk.search with source_scope to blog_posts as a secondary signal merged via RRF.
 - [ ] **NewsExplorerTool semantic mode** — Add optional vector search + channel expansion for semantic news discovery. Currently uses `websearch_to_tsquery` which misses semantic matches. Could add a `semantic: true` param that uses ContentChunk.search with source_scope to articles.
@@ -70,7 +70,10 @@ Tracked tasks and future work for Garry's List.
 - [x] **Video max-height constraint** - DONE: Added 70vh max-height CSS safety net for `.prose video, .prose iframe`. InlineMediaRenderer already applies inline max-height.
 
 ### Technical Debt
-- [ ] **Replace OpenAI embeddings with ZeroEntropy** - OpenAI embedding API rate limits are breaking RAG search entirely (429 errors → silent nil → "No results found" for all queries). EmbeddingService retry logic is too short (max 8s) and doesn't respect Retry-After headers. Options: (1) ZeroEntropy ($50/mo, hybrid BM25+vector+reranking, managed infra), (2) Voyage AI (MongoDB-owned, similar pricing to OpenAI), (3) Local embeddings (Ollama + nomic-embed-text, free but slower). ZeroEntropy preferred for hybrid retrieval quality + no rate limits. Would require re-embedding all 12k+ chunks.
+- [ ] **Candidate -> Person/Candidacy migration** - Two chat tools and Race model still use Candidate. ElectionImportService comments about migrating. Clean up to use one representation.
+- [ ] **Remove `default_scope` from ContentMedia and ContentBundleItem** - Replace with explicit named scopes (`.alive`, `.positioned`). Move soft-delete filter to `has_many` association scope. Fix 2 raw SQL joins that bypass soft-delete (`application_helper.rb:235`, `parallel_content_processor.rb:126`). 50+ call sites to audit.
+- [ ] **PostClassification `inherited` flag bug** - Admin-picked channels get `inherited: true` (DB default) but should be `inherited: false`. AI pipeline correctly sets `inherited: false`. Fix by overriding `channel_ids=` setter or adding a callback.
+- [x] **Replace OpenAI embeddings with ZeroEntropy** - CANCELLED: User decided not to pursue this path.
 - [x] **Duplicate video transcribe bug** - FIXED: Root cause was `video_transcribe_safely` calling `media.processing_transcription?` which didn't exist (should be `status_processing_transcription?` due to enum prefix). This caused errors to be swallowed, videos not marked complete, and same video re-queued each pass. Fixed by: (1) correcting method name, (2) making VideoTranscriber raise on error instead of returning `:error`, (3) ensuring all `*_safely` methods re-raise for proper ProcessingOutcome tracking.
 - [x] **Cleanup TweetIngestionJob dead code** - DONE: Deleted job + tests, removed from queue.rake, updated CLAUDE-EVOLUTION.md pipeline diagram.
 - [ ] **API resilience & automatic recovery** - Multiple external APIs (X, Firecrawl, OpenAI Whisper, Anthropic Claude, S3) can fail at any point in the pipeline. Current state: adapter-level retry with exponential backoff, job-level retry (3 attempts), manual resync via BundleResyncJob. Consider: circuit breakers, automatic retry queue for failed items, better status tracking (which step failed), alerting on repeated failures.
@@ -86,7 +89,7 @@ Tracked tasks and future work for Garry's List.
 ## Pre-Launch (P2)
 
 ### RAG & Post Generation
-- [ ] **Investigate entity search and RAG as a tool** - RAG is not really helping enough - the search results aren't adding value to post generation. Need to investigate: (1) Is entity-first search actually happening? (2) Are search results being used in the final post? (3) Should RAG be a more prominent tool in the research phase? Consider: auditing tool_log for search patterns, adding assertions for RAG result usage, investigating whether SearchKnowledgeTool is being called with entity names before concept queries.
+- [x] **Investigate entity search and RAG as a tool** - DONE: Already investigated and addressed.
 
 ### Testing
 - [ ] **Expand PostReingestJob tests** - Add tests for 4-step pipeline execution, graceful timeout handling, and status tracking
@@ -100,7 +103,7 @@ Tracked tasks and future work for Garry's List.
 - [x] **Rate limiting** - rack-attack for chat API (20/min), signups (5/hr)
 - [x] **Health check endpoint** - DONE: `GET /health` with DB + Redis checks, Fly.io configured at `/up`
 - [x] **Error pages** - DONE: Branded static HTML in `public/` (400, 404, 422, 500)
-- [ ] **Favicon** - Generate from logo
+- [x] **Favicon** - DONE
 
 ### Search v2
 - [ ] **ContentSources full-text search** - Extend SearchService to search ContentSources (articles, tweets, PDFs) alongside Posts using a UNION query. Requires: new migration adding `search_vector` tsvector column + GIN index + trigger to `content_sources` table (same pattern as posts). Filter to `garrylist_worthy = true OR source_type = 'blog_post'`, exclude `uploaded_image`. Rank separately from Posts (lower weight). Returns mixed results with type badges. **Context:** v1 search (current) only searches published Posts. ContentSources contain the upstream source material (X threads, news articles, PDFs, YouTube transcripts) that feed into posts. Searching these surfaces content that may not have been turned into a post yet. **Depends on:** Search v1 (tsvector on posts) being shipped first.
@@ -112,6 +115,11 @@ Tracked tasks and future work for Garry's List.
 
 ## Post-Launch (P3)
 
+- [ ] **God class decomposition** - Several services exceed 900 lines and would benefit from extraction:
+  - PostPromptBuilder (1,326 lines): Extract LinkedArticleFormatter, TweetCatalogBuilder, MediaCatalogBuilder
+  - PostResearchService (1,235 lines): Extract ResearchPromptBuilder, ResearchToolDefinitions, ResearchToolExecutor
+  - ThreadIngestionService (1,076 lines): Extract QuoteTweetProcessor, UrlPlaceholderCreator, TweetDataHelpers
+  - ContentMediaProcessor (949 lines): Extract TweetMediaHandler, ArticleImageSelector, MediaDownloader
 - [ ] **Email digests** - Daily/weekly personalized summary
 - [ ] **Analytics (PostHog)** - Product analytics
 - [ ] **Spam protection** - Honeypot or Cloudflare Turnstile

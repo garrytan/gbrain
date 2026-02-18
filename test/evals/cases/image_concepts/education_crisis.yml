@@ -1,0 +1,60 @@
+name: education_crisis
+
+description: |
+  Tests concept generation for an education article about school closures
+  and their impact on communities. Should produce visceral concepts about
+  empty buildings, displaced families, and institutional failure.
+
+title: "Oakland's Ghost Schools"
+
+article_text: |
+  Drive through East Oakland on a Tuesday afternoon and count the empty
+  schools. There are eleven of them now — shuttered buildings with
+  chain-link fences and faded murals, playgrounds where weeds push
+  through cracked asphalt.
+
+  Oakland Unified School District closed these schools between 2022 and
+  2024, citing declining enrollment and a $100 million budget deficit.
+  The closures hit Black and Latino neighborhoods hardest. Brookfield
+  Elementary, which served 200 students in the Eastmont Hills, was
+  consolidated into a school 2.3 miles away — a distance that requires
+  two bus transfers for families without cars.
+
+  For Maria Gonzalez, whose two daughters attended Brookfield, the
+  closure meant a choice: spend 90 minutes each way on public transit
+  with an 8-year-old and a 6-year-old, or pull them out of OUSD entirely.
+  She chose a charter school three blocks from their apartment. So did
+  most Brookfield families.
+
+  The irony is structural. OUSD closes schools because enrollment drops.
+  Enrollment drops because families leave for charters. Families leave
+  for charters because OUSD can't maintain its schools. The death spiral
+  accelerates with each closure.
+
+  Meanwhile, the closed buildings sit empty. The district lacks funds to
+  maintain them but can't sell them without community approval. Brookfield's
+  building was assessed at $4.2 million. Its annual maintenance cost is
+  $180,000. The playground equipment rusts. The library books sit in boxes
+  in a district warehouse.
+
+  Three blocks away, Maria's daughters are thriving at their charter school.
+  But she still walks past Brookfield every morning. The mural her oldest
+  daughter helped paint — a sun rising over the Oakland hills — is starting
+  to peel.
+
+expectations:
+  - type: min_concepts
+    count: 2
+
+  - type: quality_check
+    criteria:
+      visceral_specificity: 0.7
+      emotional_punch: 0.6
+      article_relevance: 0.7
+      renderability: 0.7
+      concept_diversity: 0.6
+
+tags:
+  - education
+  - oakland
+  - school_closures

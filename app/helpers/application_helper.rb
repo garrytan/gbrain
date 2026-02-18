@@ -1,4 +1,15 @@
 module ApplicationHelper
+  # Allowlist for sanitizing Redcarpet-rendered markdown.
+  # Sanitize BEFORE embed replacement — embeds are trusted HTML, markdown body is not.
+  MARKDOWN_SANITIZE_TAGS = %w[
+    p h1 h2 h3 h4 h5 h6 a em strong b i u ul ol li
+    blockquote code pre br hr img table thead tbody tfoot tr th td
+    sup sub del div span dd dl dt caption colgroup col
+  ].freeze
+  MARKDOWN_SANITIZE_ATTRS = %w[
+    href src alt title target rel class width height style
+  ].freeze
+
   # Validate that a URL is safe for use in link_to href (prevents javascript: XSS)
   # Returns the URL if it's HTTP(S), nil otherwise
   def safe_external_url(url)
@@ -67,7 +78,15 @@ module ApplicationHelper
     )
 
     html = markdown.render(text)
-    Redcarpet::Render::SmartyPants.render(html).html_safe
+    html = Redcarpet::Render::SmartyPants.render(html)
+    sanitize_markdown(html).html_safe
+  end
+
+  # Sanitize HTML produced by Redcarpet. Uses Rails::Html::SafeListSanitizer directly
+  # so it works both in views and in plain Ruby classes (e.g. CitationFormatter).
+  def sanitize_markdown(html)
+    @_markdown_sanitizer ||= Rails::Html::SafeListSanitizer.new
+    @_markdown_sanitizer.sanitize(html, tags: MARKDOWN_SANITIZE_TAGS, attributes: MARKDOWN_SANITIZE_ATTRS)
   end
 
   # Render markdown with tweet embeds and inline media

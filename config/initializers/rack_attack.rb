@@ -1,8 +1,8 @@
 # Rack::Attack configuration for rate limiting
 # https://github.com/rack/rack-attack
 
-# Disable in test and development environments
-Rack::Attack.enabled = Rails.env.production?
+# Enable in production-like environments (production + staging)
+Rack::Attack.enabled = !Rails.env.local?
 
 class Rack::Attack
   ### Configure Cache ###

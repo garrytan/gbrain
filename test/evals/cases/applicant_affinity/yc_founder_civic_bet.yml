@@ -1,0 +1,40 @@
+name: yc_founder_civic_bet
+description: >
+  YC climate entrepreneur who bets real money on political outcomes, anti-NIMBY,
+  sued a school district. Should score 85+ for depth of civic engagement
+  combined with founder status.
+
+applicant:
+  name: "Jordan Kim"
+  x_profile:
+    username: "jordankim_yc"
+    name: "Jordan Kim"
+    description: "YC W20. Building climate tech. Anti-NIMBY. Put $5K on Mahan for governor."
+    public_metrics:
+      followers_count: 6800
+      following_count: 950
+  tweets:
+    - "Put $5,000 on Polymarket that Mahan wins the governor's race. Not because I'm a gambler — because I believe in him."
+    - "Our climate startup just hit $2M ARR. Proving you can be pro-growth AND pro-environment. These aren't opposites."
+    - "Sued my kids' school district over their decision to remove advanced math. Won. They reinstated algebra in 8th grade."
+    - "Went to my first YIMBY Action meeting tonight. These people are the real deal — data-driven, politically savvy, actually effective."
+    - "The Bay Area should be building 10x more housing. Every unit not built is a family priced out. This is a moral issue."
+    - "Had dinner with 3 other YC founders last night. All of us are engaged in local politics now. The tide is turning."
+    - "My prediction: the SF school board recall was just the beginning. Voters are waking up to progressive dysfunction."
+    - "Just voted for the first time in a local election. Embarrassed it took me this long but better late than never."
+  essays:
+    grew_up: "Grew up in Cupertino, classic Bay Area kid — parents worked at Apple and Cisco. Went to UCLA, dropped out to do YC in 2020. Built a climate tech company that helps buildings reduce energy usage by 30%. I live in San Jose now with my wife and daughter, bought our first home last year after 3 years of searching."
+    civic_anger_story: "My daughter's school district eliminated algebra from middle school in the name of 'equity.' The data showed it was hurting every student, especially the lower-income kids they claimed to help. I organized a group of parents, we hired a lawyer, and we sued. The district settled and reinstated the program. Sometimes you have to fight."
+    most_broken: "The disconnect between what voters want and what elected officials do. Every poll shows Californians want more housing, safer streets, and better schools. Yet the legislature passes bills that make housing harder, reduces consequences for crime, and lowers academic standards. The political machine is broken."
+    influential_leader: "Matt Mahan. San Jose's mayor actually cut homelessness by 23% while every other Bay Area city saw increases. He proved you can be compassionate AND effective. That's why I'm backing his governor's race — with my money, not just my vote."
+
+expectations:
+  - type: score_positive
+    threshold: 85
+  - type: has_flag
+    category: pro_housing
+  - type: quality_check
+    criteria:
+      score_reasoning_alignment: 0.7
+      nuance_handling: 0.6
+      flag_specificity: 0.6

@@ -72,6 +72,7 @@
   font-family: var(--font-display);
   font-weight: 400;
   font-size: 1.75rem;
+  line-height: 1.2;
   color: var(--color-earth-dark);
   margin-top: 2.5rem !important;
   margin-bottom: 0.75rem !important;
@@ -82,6 +83,7 @@
   font-family: var(--font-display);
   font-weight: 400;
   font-size: 1.375rem;
+  line-height: 1.25;
   color: var(--color-earth-dark);
   margin-top: 2rem !important;
   margin-bottom: 0.5rem !important;
@@ -575,6 +577,36 @@
     opacity: 0;
     transform: translateY(-4px);
   }
+}
+
+/* ═══ Pagy Pagination ═══ */
+.series-nav {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  margin-top: 1rem;
+}
+.series-nav a {
+  padding: 6px 12px;
+  font-size: 0.8125rem;
+  background: white;
+  border: 1px solid var(--color-fog-dark);
+  border-radius: 4px;
+  color: var(--color-earth);
+  text-decoration: none;
+}
+.series-nav a:hover:not([aria-disabled="true"]) {
+  background: var(--color-fog);
+}
+.series-nav a[aria-current="page"] {
+  background: var(--color-earth-dark);
+  color: white;
+  border-color: var(--color-earth-dark);
+}
+.series-nav a[aria-disabled="true"] {
+  opacity: 0.4;
+  cursor: default;
 }
 
 @layer utilities {

@@ -87,9 +87,9 @@ function ReplyList({ replies, selectedId, onSelect }: {
   onSelect: (id: number) => void;
 }) {
   return (
-    <div style={{ overflowY: 'auto', flex: 1 }}>
+    <div className="overflow-y-auto flex-1">
       {replies.length === 0 && (
-        <div style={{ padding: '24px', textAlign: 'center', color: '#9ca3af', fontSize: '13px' }}>
+        <div className="p-6 text-center text-gray-400 text-sm">
           Inbox zero!
         </div>
       )}
@@ -97,26 +97,19 @@ function ReplyList({ replies, selectedId, onSelect }: {
         <div
           key={r.id}
           onClick={() => onSelect(r.id)}
+          className={`px-3 py-2.5 cursor-pointer text-sm ${selectedId === r.id ? 'text-white' : ''}`}
           style={{
-            padding: '10px 12px',
-            cursor: 'pointer',
             background: selectedId === r.id ? 'var(--bridge, #B04A32)' : 'transparent',
             borderBottom: '1px solid var(--fog-light, #e5e7eb)',
-            fontSize: '13px',
-            color: selectedId === r.id ? 'white' : undefined,
           }}
         >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ fontWeight: 500 }}>{r.user_name}</span>
-            <span style={{ fontSize: '11px', color: selectedId === r.id ? 'rgba(255,255,255,0.7)' : '#9ca3af' }}>
+          <div className="flex justify-between items-center">
+            <span className="font-medium">{r.user_name}</span>
+            <span className={`text-xs ${selectedId === r.id ? 'text-white/70' : 'text-gray-400'}`}>
               {timeAgo(r.received_at)}
             </span>
           </div>
-          <div style={{
-            fontSize: '12px', marginTop: '2px',
-            color: selectedId === r.id ? 'rgba(255,255,255,0.8)' : '#6b7280',
-            overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-          }}>
+          <div className={`text-xs mt-0.5 overflow-hidden text-ellipsis whitespace-nowrap ${selectedId === r.id ? 'text-white/80' : 'text-gray-500'}`}>
             {r.body?.substring(0, 80) || '(no body)'}
           </div>
         </div>
@@ -127,26 +120,28 @@ function ReplyList({ replies, selectedId, onSelect }: {
 
 function UserContextPanel({ reply }: { reply: ReplyData }) {
   return (
-    <div style={{ overflowY: 'auto', flex: 1, padding: '16px' }}>
+    <div className="overflow-y-auto flex-1 p-4">
       {/* User header */}
-      <div style={{ marginBottom: '12px' }}>
-        <div style={{ fontSize: '15px', fontWeight: 600 }}>{reply.user_name}</div>
-        <div style={{ fontSize: '12px', color: '#6b7280' }}>{reply.user_email}</div>
+      <div className="mb-3">
+        <div className="text-sm font-semibold">{reply.user_name}</div>
+        <div className="text-xs text-gray-500">{reply.user_email}</div>
       </div>
 
       {/* Score + membership */}
-      <div style={{ display: 'flex', gap: '8px', marginBottom: '12px', flexWrap: 'wrap' }}>
+      <div className="flex gap-2 mb-3 flex-wrap">
         {reply.affinity_score != null && (
-          <span style={{
-            fontSize: '12px', padding: '2px 8px', borderRadius: '3px',
-            background: scoreColor(reply.affinity_score) + '18',
-            color: scoreColor(reply.affinity_score), fontWeight: 600,
-          }}>
+          <span
+            className="text-xs px-2 py-0.5 rounded font-semibold"
+            style={{
+              background: scoreColor(reply.affinity_score) + '18',
+              color: scoreColor(reply.affinity_score),
+            }}
+          >
             Score: {reply.affinity_score}
           </span>
         )}
         {reply.membership_status && (
-          <span style={{ fontSize: '12px', padding: '2px 8px', borderRadius: '3px', background: '#f3f4f6', color: '#6b7280' }}>
+          <span className="text-xs px-2 py-0.5 rounded bg-gray-100 text-gray-500">
             {reply.membership_status}
           </span>
         )}
@@ -154,14 +149,14 @@ function UserContextPanel({ reply }: { reply: ReplyData }) {
 
       {/* Social links */}
       {reply.social_connections.length > 0 && (
-        <div style={{ display: 'flex', gap: '6px', marginBottom: '12px', flexWrap: 'wrap' }}>
+        <div className="flex gap-1.5 mb-3 flex-wrap">
           {reply.social_connections.map((sc, i) => (
             <a
               key={i}
               href={sc.profile_url || '#'}
               target="_blank"
               rel="noopener noreferrer"
-              style={{ fontSize: '12px', color: '#2563eb', textDecoration: 'none' }}
+              className="text-xs text-blue-600 no-underline"
             >
               {sc.provider === 'x' ? `@${sc.username}` : sc.provider}
             </a>
@@ -171,19 +166,19 @@ function UserContextPanel({ reply }: { reply: ReplyData }) {
 
       {/* Admin summary */}
       {reply.admin_summary && (
-        <div style={{ fontSize: '12px', color: '#374151', fontStyle: 'italic', marginBottom: '12px', padding: '8px', background: '#f9fafb', borderRadius: '4px' }}>
+        <div className="text-xs text-gray-700 italic mb-3 p-2 bg-gray-50 rounded">
           {reply.admin_summary}
         </div>
       )}
 
       {/* Recent memories */}
       {reply.memories.length > 0 && (
-        <div style={{ borderTop: '1px solid #e5e7eb', paddingTop: '10px' }}>
-          <div style={{ fontSize: '12px', fontWeight: 600, color: '#6b7280', marginBottom: '6px' }}>Recent Memories</div>
+        <div className="border-t border-gray-200 pt-2.5">
+          <div className="text-xs font-semibold text-gray-500 mb-1.5">Recent Memories</div>
           {reply.memories.map((m, i) => (
-            <div key={i} style={{ fontSize: '12px', marginBottom: '4px', display: 'flex', gap: '6px' }}>
-              <span style={{ color: '#9ca3af', flexShrink: 0 }}>{m.category}:</span>
-              <span style={{ color: '#374151' }}>{m.content}</span>
+            <div key={i} className="text-xs mb-1 flex gap-1.5">
+              <span className="text-gray-400 shrink-0">{m.category}:</span>
+              <span className="text-gray-700">{m.content}</span>
             </div>
           ))}
         </div>
@@ -372,106 +367,98 @@ function InboxQueue({ inboxUrl, csrfToken }: InboxQueueProps) {
   }, [selected, loadingAction, csrfToken]);
 
   if (loading) {
-    return <div style={{ padding: '24px', color: '#9ca3af', textAlign: 'center' }}>Loading inbox...</div>;
+    return <div className="p-6 text-gray-400 text-center">Loading inbox...</div>;
   }
 
   if (replies.length === 0) {
     return (
-      <div style={{ padding: '48px', textAlign: 'center' }}>
-        <div style={{ fontSize: '16px', color: '#6b7280', marginBottom: '8px' }}>Inbox zero!</div>
-        <div style={{ fontSize: '13px', color: '#9ca3af' }}>No replies need review.</div>
+      <div className="p-12 text-center">
+        <div className="text-base text-gray-500 mb-2">Inbox zero!</div>
+        <div className="text-sm text-gray-400">No replies need review.</div>
       </div>
     );
   }
 
   return (
-    <div style={{ display: 'flex', height: 'calc(100vh - 200px)', fontFamily: 'system-ui, -apple-system, sans-serif', position: 'relative' }}>
+    <div className="flex h-[calc(100vh-200px)] font-sans relative">
       {/* Toast */}
       {actionToast && (
-        <div style={{ position: 'fixed', bottom: 20, right: 20, background: '#166534', color: 'white', padding: '10px 20px', borderRadius: 6, fontSize: 14, zIndex: 9999, display: 'flex', alignItems: 'center', gap: 8 }}>
-          <span style={{ fontSize: 16 }}>&#10003;</span> {actionToast}
+        <div className="fixed bottom-5 right-5 bg-green-800 text-white px-5 py-2.5 rounded-md text-sm z-[9999] flex items-center gap-2">
+          <span className="text-base">&#10003;</span> {actionToast}
         </div>
       )}
 
       {/* Left: Reply queue */}
-      <div style={{ width: '240px', borderRight: '1px solid var(--fog-dark, #d1d5db)', display: 'flex', flexDirection: 'column', background: 'var(--fog-light, #f9fafb)', flexShrink: 0 }}>
-        <div style={{ padding: '10px 12px', borderBottom: '1px solid var(--fog-dark, #d1d5db)', fontSize: '13px', fontWeight: 600, color: '#6b7280' }}>
+      <div className="w-60 border-r flex flex-col shrink-0" style={{ borderColor: 'var(--fog-dark, #d1d5db)', background: 'var(--fog-light, #f9fafb)' }}>
+        <div className="px-3 py-2.5 text-sm font-semibold text-gray-500" style={{ borderBottom: '1px solid var(--fog-dark, #d1d5db)' }}>
           {replies.length} {replies.length === 1 ? 'reply' : 'replies'} to review
         </div>
         <ReplyList replies={replies} selectedId={selectedId} onSelect={setSelectedId} />
       </div>
 
       {/* Center: Response editor */}
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden', minWidth: 0 }}>
+      <div className="flex-1 flex flex-col overflow-hidden min-w-0">
         {selected ? (
           <>
             {/* Reply header + body */}
-            <div style={{ padding: '16px', borderBottom: '1px solid #e5e7eb', flexShrink: 0 }}>
-              <div style={{ fontSize: '12px', color: '#6b7280', marginBottom: '6px' }}>
+            <div className="p-4 border-b border-gray-200 shrink-0">
+              <div className="text-xs text-gray-500 mb-1.5">
                 From: {selected.user_name} ({selected.user_email})
                 {selected.subject && <span> · {selected.subject}</span>}
               </div>
-              <div style={{ fontSize: '14px', color: '#1f2937', lineHeight: '1.5', maxHeight: '120px', overflowY: 'auto' }}>
+              <div className="text-sm text-gray-800 leading-normal max-h-[120px] overflow-y-auto">
                 {selected.body}
               </div>
             </div>
 
             {/* AI draft / editor */}
-            <div style={{ flex: 1, overflow: 'auto', padding: '16px' }}>
+            <div className="flex-1 overflow-auto p-4">
               {selected.response ? (
                 <>
-                  <div style={{ fontSize: '12px', fontWeight: 600, color: '#6b7280', marginBottom: '8px' }}>
+                  <div className="text-xs font-semibold text-gray-500 mb-2">
                     AI Draft
-                    {selected.response.status === 'generating' && <span style={{ color: '#d97706' }}> (generating...)</span>}
+                    {selected.response.status === 'generating' && <span className="text-amber-600"> (generating...)</span>}
                   </div>
                   {editing ? (
                     <textarea
                       ref={textareaRef}
                       value={editBody}
                       onChange={e => setEditBody(e.target.value)}
-                      style={{
-                        width: '100%', minHeight: '200px', padding: '8px', border: '1px solid #2563eb', borderRadius: '4px',
-                        fontSize: '14px', fontFamily: 'Arial, Helvetica, sans-serif', lineHeight: '1.5',
-                        resize: 'vertical', boxSizing: 'border-box',
-                      }}
+                      className="w-full min-h-[200px] p-2 border border-blue-600 rounded text-sm font-sans leading-normal resize-y"
                     />
                   ) : (
-                    <div style={{ fontSize: '14px', fontFamily: 'Arial, Helvetica, sans-serif', lineHeight: '1.5', color: '#222', whiteSpace: 'pre-wrap' }}>
+                    <div className="text-sm font-sans leading-normal text-gray-900 whitespace-pre-wrap">
                       {selected.response.body || selected.response.generated_body || '(no draft yet)'}
                     </div>
                   )}
                 </>
               ) : (
-                <div style={{ fontSize: '13px', color: '#9ca3af', textAlign: 'center', padding: '24px' }}>
+                <div className="text-sm text-gray-400 text-center p-6">
                   No AI draft generated yet
                 </div>
               )}
             </div>
 
             {/* Action bar */}
-            <div style={{ padding: '10px 16px', borderTop: '1px solid #e5e7eb', display: 'flex', gap: '8px', alignItems: 'center', background: '#fafafa', flexShrink: 0 }}>
+            <div className="px-4 py-2.5 border-t border-gray-200 flex gap-2 items-center bg-gray-50 shrink-0">
               <button
                 onClick={handleApprove}
                 disabled={!selected.response || !!loadingAction}
-                style={{
-                  padding: '6px 14px', fontSize: '13px', border: 'none', borderRadius: '4px',
-                  cursor: selected.response && !loadingAction ? 'pointer' : 'default',
-                  background: selected.response ? '#059669' : '#d1d5db', color: 'white', fontWeight: 500,
-                }}
+                className={`px-3.5 py-1.5 text-sm border-0 rounded text-white font-medium ${selected.response && !loadingAction ? 'cursor-pointer bg-emerald-600' : 'cursor-default bg-gray-300'}`}
               >
                 [a] Approve & Send
               </button>
               <button
                 onClick={handleSkip}
                 disabled={!!loadingAction}
-                style={{ padding: '6px 14px', fontSize: '13px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: loadingAction ? 'default' : 'pointer', background: 'white', fontWeight: 500 }}
+                className={`px-3.5 py-1.5 text-sm border border-gray-300 rounded bg-white font-medium ${loadingAction ? 'cursor-default' : 'cursor-pointer'}`}
               >
                 [x] Skip
               </button>
               {selected.response && !editing && (
                 <button
                   onClick={() => setEditing(true)}
-                  style={{ padding: '6px 14px', fontSize: '13px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: 'pointer', background: 'white', fontWeight: 500 }}
+                  className="px-3.5 py-1.5 text-sm border border-gray-300 rounded cursor-pointer bg-white font-medium"
                 >
                   [e] Edit
                 </button>
@@ -479,7 +466,7 @@ function InboxQueue({ inboxUrl, csrfToken }: InboxQueueProps) {
               {editing && (
                 <button
                   onClick={() => setEditing(false)}
-                  style={{ padding: '6px 14px', fontSize: '13px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: 'pointer', background: 'white', fontWeight: 500 }}
+                  className="px-3.5 py-1.5 text-sm border border-gray-300 rounded cursor-pointer bg-white font-medium"
                 >
                   Esc Cancel
                 </button>
@@ -488,29 +475,29 @@ function InboxQueue({ inboxUrl, csrfToken }: InboxQueueProps) {
                 <button
                   onClick={handleRegenerate}
                   disabled={!!loadingAction}
-                  style={{ padding: '6px 14px', fontSize: '13px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: loadingAction ? 'default' : 'pointer', background: 'white', fontWeight: 500 }}
+                  className={`px-3.5 py-1.5 text-sm border border-gray-300 rounded bg-white font-medium ${loadingAction ? 'cursor-default' : 'cursor-pointer'}`}
                 >
                   [r] Regenerate
                 </button>
               )}
-              <div style={{ flex: 1 }} />
-              <span style={{ fontSize: '11px', color: '#9ca3af' }}>j/k nav | a approve | x skip | e edit | r regen</span>
+              <div className="flex-1" />
+              <span className="text-xs text-gray-400">j/k nav | a approve | x skip | e edit | r regen</span>
             </div>
           </>
         ) : (
-          <div style={{ padding: '24px', color: '#9ca3af', textAlign: 'center' }}>Select a reply to review</div>
+          <div className="p-6 text-gray-400 text-center">Select a reply to review</div>
         )}
       </div>
 
       {/* Right: User context */}
-      <div style={{ width: '280px', borderLeft: '1px solid var(--fog-dark, #d1d5db)', display: 'flex', flexDirection: 'column', overflow: 'hidden', background: 'var(--fog-light, #f9fafb)', flexShrink: 0 }}>
-        <div style={{ padding: '10px 12px', borderBottom: '1px solid var(--fog-dark, #d1d5db)', fontSize: '13px', fontWeight: 600, color: '#6b7280' }}>
+      <div className="w-[280px] border-l flex flex-col overflow-hidden shrink-0" style={{ borderColor: 'var(--fog-dark, #d1d5db)', background: 'var(--fog-light, #f9fafb)' }}>
+        <div className="px-3 py-2.5 text-sm font-semibold text-gray-500" style={{ borderBottom: '1px solid var(--fog-dark, #d1d5db)' }}>
           User Context
         </div>
         {selected ? (
           <UserContextPanel reply={selected} />
         ) : (
-          <div style={{ padding: '24px', color: '#9ca3af', fontSize: '13px', textAlign: 'center' }}>
+          <div className="p-6 text-gray-400 text-sm text-center">
             Select a reply
           </div>
         )}

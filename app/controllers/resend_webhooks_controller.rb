@@ -4,7 +4,11 @@ class ResendWebhooksController < ApplicationController
 
   def create
     payload = request.body.read
-    webhook_secret = Rails.application.credentials.dig(:resend, :webhook_secret)
+    webhook_secret = if Rails.env.staging?
+      Rails.application.credentials.dig(:resend, :staging_webhook_secret)
+    else
+      Rails.application.credentials.dig(:resend, :webhook_secret)
+    end
 
     if webhook_secret.present?
       begin
@@ -92,12 +96,22 @@ class ResendWebhooksController < ApplicationController
   end
 
   def handle_inbound_email(data)
+    to_addresses = Array(data[:to])
+
+    # Only process inbound emails addressed to this environment's reply domain.
+    # Resend sends all inbound events to all webhook endpoints, so production
+    # must ignore replies to reply.garryslist.dev and vice versa.
+    expected_domain = AppConstants.reply_domain
+    unless to_addresses.any? { |addr| addr.to_s.include?("@#{expected_domain}") }
+      Rails.logger.info("[ResendWebhook] Ignoring inbound email — to #{to_addresses.join(", ")} doesn't match #{expected_domain}")
+      return
+    end
+
     # Webhook payload only contains metadata — fetch full email content from Resend API
     email_id = data[:email_id]
     full_email = fetch_received_email(email_id) if email_id.present?
 
     from_email = data[:from]
-    to_addresses = Array(data[:to])
     subject = data[:subject]
     body = full_email&.dig(:text).presence || full_email&.dig(:html).presence || data[:text].presence || data[:html].presence || ""
     message_id = data[:message_id]

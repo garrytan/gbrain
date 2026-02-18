@@ -8,11 +8,7 @@ class Admin::MembershipsController < Admin::BaseController
       memberships = memberships.applied
     end
 
-    @page = (params[:page] || 1).to_i
-    @per_page = 20
-    @total_count = memberships.count
-    @total_pages = (@total_count / @per_page.to_f).ceil
-    @memberships = memberships.offset((@page - 1) * @per_page).limit(@per_page)
+    @pagy, @memberships = pagy(memberships, limit: 20)
   end
 
   def show

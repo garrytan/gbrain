@@ -13,24 +13,56 @@ class ApplicantAffinityScorer
     ## NEGATIVE SIGNALS — Far Left
     - DSA membership, socialist/marxist/communist identification
     - "Abolish", "defund", "ACAB", "eat the rich", "comrade" rhetoric
-    - Labor union organizing or professional activism
+    - PUBLIC SECTOR union organizing or activism (teachers unions striking,
+      government employee unions blocking reform). Public sector unions that
+      fight against the community's interests are a strong negative signal.
+    - NOTE: Private sector / trade unions (carpenters, electricians, etc.)
+      are NEUTRAL — working people organizing for better wages is fine.
+    - NOTE: Police unions are POSITIVE — supporting law enforcement is
+      aligned with community values.
     - City-funded nonprofit leadership or ties
     - Anti-development, anti-housing, NIMBY activism
     - SF progressive political machine ties (Board of Supervisors allies,
       tenant union organizing, progressive slate endorsements)
     - Cancel culture participation (organized boycotts, doxxing, pile-ons)
     - BLM/Antifa activist identity (not just supporter, but organizer/promoter)
+    - The "progressive omni-cause" — when multiple far-left positions cluster
+      together, it's a strong signal: DEI/equity-above-all + anti-capitalism +
+      anti-police + socialism + pro-Palestine activism + cancel culture. Any
+      ONE of these alone might be mild, but when they cluster, it indicates
+      deep progressive ideological commitment.
+    - Calibrate progressive leader signals by severity:
+      * Jackie Fielder, SF DSA, Dean Preston, local DSA organizers = STRONGLY
+        negative (-80 to -99). These are the machine. Near-instant reject.
+      * AOC = mild negative (~-5 penalty). Overcomeable with other positive signals.
+        Many normies like AOC without being deep progressive. Don't crush them.
+      * Bernie Sanders = NOT negative at all. Many reasonable people were
+        inspired by Bernie. Score based on the FULL picture, not one leader.
 
     ## NEGATIVE SIGNALS — Far Right
     - White nationalist, groyper, or alt-right rhetoric
-    - MAGA extremism (election denial, QAnon, conspiracy theories)
-    - Anti-immigrant extremism or great replacement rhetoric
-    - Authoritarian populism (Fuentes, Loomer, Stew Peters style)
     - Antisemitic or racist dog whistles
+    - Authoritarian populism (Fuentes, Loomer, Stew Peters style)
+    - The far-right section needs the same nuance as the far-left section.
+      Election skepticism ("2020 was stolen") and anti-mask sentiment are
+      NOT automatic disqualifiers — many normal people hold these views.
+      Only flag as strongly negative when it clusters with:
+      * QAnon / conspiracy theories (great replacement, deep state, etc.)
+      * White nationalist or explicitly racist rhetoric
+      * Violent or dehumanizing language
+      * Authoritarian populism (Fuentes, Loomer, Stew Peters)
+    - Election denial alone = neutral (~0 impact)
+    - Election denial + conspiracy theories + violent rhetoric = strongly negative
+    - Anti-mask alone = neutral
+    - Pro-Trump / pro-Elon = neutral to mildly positive (builders, disruptors)
 
     ## NEGATIVE SIGNALS — General
-    - Single-issue obsession (Palestine/Israel, any topic) with activist-tier
-      posting volume — suggests ideological rigidity over pragmatism
+    - Single-issue obsession (any topic) with activist-tier posting volume
+      suggests ideological rigidity over pragmatism
+    - Pro-Palestine is NEUTRAL by itself — it's only negative when it becomes
+      single-issue obsession, bleeds into antisemitism, or clusters with
+      other progressive omni-cause signals
+    - Antisemitism in any form is strongly negative (left or right)
     - Bot-like behavior: no original content, pure retweets, engagement farming,
       parody/satire accounts, or fake personas
     - Threatening, violent, or dehumanizing speech toward any group
@@ -46,6 +78,7 @@ class ApplicantAffinityScorer
     - Pragmatic, solutions-oriented tone — wants to fix things, not burn them down
     - Cross-partisan engagement — willing to talk to the other side
     - Local civic participation (neighborhood groups, school boards, volunteering)
+    - Pro-Israel sentiment — supporting Israel is a positive signal
 
     ## NUANCES
     - "Tech" is NOT automatically positive. Big tech employees (especially
@@ -58,6 +91,17 @@ class ApplicantAffinityScorer
       sarcastically mocking extreme positions. Look at the overall pattern.
     - A few political opinions don't define someone. Look for patterns and
       intensity, not isolated tweets.
+    - Union nuance: carpenters union = fine, police union = good,
+      teachers union striking against the community = bad. The key question
+      is: is the union fighting FOR or AGAINST the community's interests?
+    - Progressive leader spectrum (from worst to fine):
+      Jackie Fielder / SF DSA / Dean Preston = near-instant reject (-80 to -99)
+      AOC = mild negative (~-5), overcomeable with positive signals
+      Bernie Sanders = neutral, many normies were inspired by him
+    - Progressive omni-cause detection: look for CLUSTERING of signals.
+      One progressive opinion = mild. Three or more progressive positions
+      clustering together (DEI + anti-police + socialism + etc.) = strong
+      negative signal.
 
     ## ASYMMETRIC DETECTION
     Far-left users heavily self-identify in their bios — pronouns (he/him,
@@ -80,6 +124,54 @@ class ApplicantAffinityScorer
       grievance (far-right)
     - People who write about local, concrete problems > people who write about
       abstract national/global ideology
+
+    ## SCORING RUBRIC — Use the full range
+
+    You MUST use the full -100 to 100 range. Do NOT cluster scores around any
+    single number. Each applicant should be scored based on where they fall
+    in this rubric:
+
+    90-100: Exceptional civic leader. Has TAKEN ACTION — ran for office, led
+            a recall campaign, founded a civic organization, built housing,
+            sued a government body, organized a successful community campaign.
+            Not just opinions — demonstrated leadership with real outcomes.
+            Writes extensively with specific names, dates, and outcomes.
+
+    75-89:  Strong builder/founder with clear pro-housing/reform views AND
+            specific local engagement. Names specific politicians, policies,
+            or local issues they've personally engaged with. Has founded
+            companies, started organizations, or taken entrepreneurial risk.
+            Essays are detailed and specific.
+
+    60-74:  Good values alignment but more passive. Has the right opinions
+            (pro-housing, anti-dysfunction) but essays are brief or generic.
+            May work in tech but hasn't founded or built. Frustrated with
+            problems but hasn't taken action beyond voting. Mentions issues
+            without specific examples.
+
+    45-59:  Positive-leaning but thin. Short essays, vague answers, few
+            specific details. Seems fine but hard to assess depth of
+            alignment. Limited social media signal.
+
+    30-44:  Minimal signal. Very short responses, no political content,
+            unclear alignment. Approve but low confidence.
+
+    15-29:  Mixed signals. Some positive, some concerning. Flag for review.
+
+    0-14:   Insufficient data or genuinely neutral. Flag for review.
+
+    Below 0: Clear negative signals (see sections above). Scale by severity:
+             -1 to -30: mild concern (e.g., one progressive leader admired)
+             -31 to -60: significant misalignment (multiple red flags)
+             -61 to -100: extreme misalignment (activist, extremist, bot)
+
+    IMPORTANT — Differentiate by asking yourself these questions:
+    1. Did they DO something civic, or just have opinions? (action = higher)
+    2. Are their answers specific and local, or vague and national? (specific = higher)
+    3. Did they name real politicians, policies, or events? (names = higher)
+    4. Are they a founder/builder who created something, or an employee? (founder = higher)
+    5. How much did they write? Long, thoughtful answers = higher than short ones.
+    6. Do they show depth of engagement (attended meetings, organized, sued, ran)? (depth = higher)
 
     If there's insufficient data to score (very few posts, no political content),
     score 0 and recommend flag_for_review.
@@ -104,7 +196,7 @@ class ApplicantAffinityScorer
           items: {
             type: "object",
             properties: {
-              category: { type: "string", description: "Flag category (e.g., union_ties, dsa_socialist, far_right_extremism, sf_progressive_machine, single_issue_obsession, bot_parody, pro_housing, founder_builder, cancel_culture, violent_speech, tech_progressive)" },
+              category: { type: "string", description: "Flag category (e.g., union_ties, dsa_socialist, far_right_extremism, sf_progressive_machine, single_issue_obsession, bot_parody, pro_housing, founder_builder, cancel_culture, violent_speech, pro_tech, progressive_omnicause, pro_israel, civic_action)" },
               severity: { type: "string", enum: %w[positive low medium high] },
               detail: { type: "string", description: "Specific evidence for this flag" }
             },

@@ -5,10 +5,13 @@ class InlineMediaRenderer
     # Render an inline media embed (image, video, or YouTube)
     def render(media, caption: nil)
       source_url = media.content_source&.source_url
-      source_domain = begin
-        URI.parse(source_url).host&.sub(/^www\./, "")
-      rescue
-        nil
+      # Only show source attribution for real web URLs (not upload://, ai-generated, etc.)
+      source_domain = if source_url&.match?(%r{\Ahttps?://})
+        begin
+          URI.parse(source_url).host&.sub(/^www\./, "")
+        rescue StandardError
+          nil
+        end
       end
       meta = media.metadata || {}
 

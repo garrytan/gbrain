@@ -1143,41 +1143,6 @@ ALTER SEQUENCE public.districts_id_seq OWNED BY public.districts.id;
 
 
 --
--- Name: donation_receipts; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.donation_receipts (
-    id bigint NOT NULL,
-    amount_cents integer NOT NULL,
-    created_at timestamp(6) without time zone NOT NULL,
-    donation_date date NOT NULL,
-    organization_name character varying NOT NULL,
-    status character varying DEFAULT 'pending'::character varying NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL,
-    user_id bigint NOT NULL
-);
-
-
---
--- Name: donation_receipts_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.donation_receipts_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: donation_receipts_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.donation_receipts_id_seq OWNED BY public.donation_receipts.id;
-
-
---
 -- Name: elections; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1253,39 +1218,6 @@ CREATE SEQUENCE public.email_events_id_seq
 --
 
 ALTER SEQUENCE public.email_events_id_seq OWNED BY public.email_events.id;
-
-
---
--- Name: email_subscribers; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.email_subscribers (
-    id bigint NOT NULL,
-    email character varying,
-    created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL,
-    source_url character varying,
-    utm_params jsonb DEFAULT '{}'::jsonb
-);
-
-
---
--- Name: email_subscribers_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.email_subscribers_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: email_subscribers_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.email_subscribers_id_seq OWNED BY public.email_subscribers.id;
 
 
 --
@@ -2784,13 +2716,6 @@ ALTER TABLE ONLY public.districts ALTER COLUMN id SET DEFAULT nextval('public.di
 
 
 --
--- Name: donation_receipts id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.donation_receipts ALTER COLUMN id SET DEFAULT nextval('public.donation_receipts_id_seq'::regclass);
-
-
---
 -- Name: elections id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -2802,13 +2727,6 @@ ALTER TABLE ONLY public.elections ALTER COLUMN id SET DEFAULT nextval('public.el
 --
 
 ALTER TABLE ONLY public.email_events ALTER COLUMN id SET DEFAULT nextval('public.email_events_id_seq'::regclass);
-
-
---
--- Name: email_subscribers id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.email_subscribers ALTER COLUMN id SET DEFAULT nextval('public.email_subscribers_id_seq'::regclass);
 
 
 --
@@ -3236,14 +3154,6 @@ ALTER TABLE ONLY public.districts
 
 
 --
--- Name: donation_receipts donation_receipts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.donation_receipts
-    ADD CONSTRAINT donation_receipts_pkey PRIMARY KEY (id);
-
-
---
 -- Name: elections elections_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3257,14 +3167,6 @@ ALTER TABLE ONLY public.elections
 
 ALTER TABLE ONLY public.email_events
     ADD CONSTRAINT email_events_pkey PRIMARY KEY (id);
-
-
---
--- Name: email_subscribers email_subscribers_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.email_subscribers
-    ADD CONSTRAINT email_subscribers_pkey PRIMARY KEY (id);
 
 
 --
@@ -4148,20 +4050,6 @@ CREATE UNIQUE INDEX index_districts_on_jurisdiction_id_and_district_type_and_cod
 
 
 --
--- Name: index_donation_receipts_on_status; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX index_donation_receipts_on_status ON public.donation_receipts USING btree (status);
-
-
---
--- Name: index_donation_receipts_on_user_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX index_donation_receipts_on_user_id ON public.donation_receipts USING btree (user_id);
-
-
---
 -- Name: index_elections_on_jurisdiction_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4208,13 +4096,6 @@ CREATE INDEX index_email_events_on_resend_email_id_and_event_type ON public.emai
 --
 
 CREATE INDEX index_email_events_on_user_id ON public.email_events USING btree (user_id);
-
-
---
--- Name: index_email_subscribers_on_email; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX index_email_subscribers_on_email ON public.email_subscribers USING btree (email);
 
 
 --
@@ -5478,14 +5359,6 @@ ALTER TABLE ONLY public.content_sources
 
 
 --
--- Name: donation_receipts fk_rails_5a54d800de; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.donation_receipts
-    ADD CONSTRAINT fk_rails_5a54d800de FOREIGN KEY (user_id) REFERENCES public.users(id);
-
-
---
 -- Name: user_channel_preferences fk_rails_61da68148e; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5908,7 +5781,9 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260217055148'),
 ('20260216161721'),
+('20260215060447'),
 ('20260215035604'),
 ('20260215000001'),
 ('20260214225321'),
