@@ -157,6 +157,7 @@ Rails.application.routes.draw do
         post :generate_image_concepts
         get :concept_generation_status
         post :generate_image
+        get :caption_status
         get "render_media_card/:media_id", action: :render_media_card, as: :render_media_card
         # Editor preview + rendered media
         get :preview

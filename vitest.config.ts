@@ -10,6 +10,7 @@ export default defineConfig({
     include: [
       'app/javascript/react/**/*.test.{ts,tsx}',
       'app/javascript/controllers/**/*.test.{js,ts}',
+      'app/javascript/utils/**/*.test.{js,ts}',
     ],
   },
 });

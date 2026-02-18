@@ -19,7 +19,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Resend diagnostics per-environment** — `rake resend:debug` now shows separate sections for production (garryslist.org) and staging (garryslist.dev) with Resend API domain verification, DNS MX record checks, and recent emails per environment. DB stats labeled as blended across envs
 - **Fix webhook secret detection** — Webhook secrets now read from production credentials file directly (was incorrectly reading current env credentials, showing MISSING in development)
 
-## [0.24.2.0] - 2026-02-17
+## [0.24.2.0] - 2026-02-18
+
+### Fixed
+- **2-second deploy slowness** — eliminated cold DB connection pools on new instances by adding Puma `on_worker_boot` hook that pre-warms primary + cache database connections before accepting traffic
+- **Redundant db:prepare in docker-entrypoint** — removed duplicate `db:prepare` call (release command already runs it), saving ~1-2s of boot time
+- **Stale page cache after deploy** — re-added `cache:clear_pages` to release command with rescue guard so it doesn't crash on fresh databases
+- **Deploy health check grace period** — increased from 5s to 15s so new instances have time to fully boot and warm connections before receiving traffic
 
 ### Added
 - **Full-screen queue layouts** — All three queue views (MembershipReviewer, DigestReviewer, InboxQueue) render full-screen with slim "Back to Admin" top bar instead of sidebar
@@ -28,6 +34,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **InboxQueue split-pane editor** — Always-visible editor/preview panes when a draft exists (no toggle). Shows (edited) indicator on approve/send buttons when content is modified
 - **Multi-turn inbox seed** — 8 thread templates with realistic back-and-forth conversations (follow-ups, disagreements, policy corrections, long volleys)
 - **Resend diagnostic tools** — `ResendDiagnosticService` with rake tasks: `resend:debug` (full report), `resend:test_webhook` (local POST), `resend:send_test[email]` (send via API)
+- **Post-deploy smoke test** — `deploy:smoke[url]` rake task verifies health endpoint, homepage load time (<3s), RSS feed, and posts index. Also doubles as cache warmer. Wired into `bin/deploy-staging` and `bin/deploy-prod`, skippable with `NO_SMOKE=true`
 
 ## [0.24.1.1] - 2026-02-17
 
@@ -44,6 +51,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Inbox approve-queue backend** — send_queued batch endpoint, skip_reply/unskip_reply, send_single for immediate send. "approved" added to UserReply inbox statuses
 - **inbox:seed rake task** — Creates fake replies with AI drafts for dev testing. Backfills conversation_id on old emails
 
+### Fixed
+- **Highlighter retina quality** — canvas buffer now scales by devicePixelRatio for crisp rendering on retina displays (mobile Safari)
+- **Highlighter mobile multi-highlight** — replaced useState with useRef for drag state tracking to fix stale closure causing lost highlights on touch; touch listeners registered imperatively with `{ passive: false }` to guarantee preventDefault works on mobile Safari
+
 ### Changed
 - **DigestReviewer refactored** — Now uses shared ItemList, UserInfoPanel, useToast instead of inline duplicates (~90 lines removed)
 - **Full-viewport layouts** — Inbox and membership review pages use 100vh layout instead of content-dependent sizing
@@ -57,10 +68,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Shared helpers consolidation** — `scoreBadge` extracted to `shared/helpers.ts`, `scoreColor` type accepts undefined
 - **inbox_responses controller tests** — 8 new tests covering show, update, approve, skip, regenerate, and auth guard
 - **Welcome email batch send endpoint** — `POST /admin/memberships/send_queued_welcomes` sends all approved welcome emails in one batch
+- **Section image generation** — select text in body textarea to generate section-specific images via flyout (desktop speech bubble) or floating bar (mobile)
+- **Multi-select concept generation** — select multiple concept cards + custom prompt, generate images in parallel with per-concept progress tracking
+- **Image caption service** — Claude Sonnet generates contextual captions connecting images to article content
+- **Auto-caption on featured star** — starring a featured image triggers caption generation with polling and confirmation banner
+- **Section image embed insertion** — generated images insert `{{media:ID|caption}}` at cursor position with clean `\n\n` spacing
+- **Image concept eval suite** — LLM judge evaluates visceral specificity, emotional punch, article relevance, renderability, and concept diversity (4 YAML test cases)
+- **Shared JS utilities** — `textarea_insert.js` and `parallel_generation.js` with full Vitest test coverage
+- **Importmap integrity test** — validates all pinned JS modules resolve correctly
+
+### Changed
+- **Image concept prompts** — rewritten for concrete, physical, tangible details over abstract metaphors; includes 5 example prompts
+- **Concept validation** — filters out meta-commentary and garbage from thinking models (min length, blocklist patterns)
 
 ### Fixed
 - **inbox_responses skip bug** — skip action no longer crashes on `UserReply.find(params[:id])` with mismatched UserEmail ID; uses `@response.in_response_to_reply` directly
 - **MembershipReviewer `x` key consistency** — `x` now means "skip" (advance to next) matching DigestReviewer and InboxQueue behavior. Reject is button-only (no keyboard shortcut) to prevent accidental rejections
+- **Heading line-height** — h2 (1.2) and h3 (1.25) tightened for multi-line post headings
+- **GUID source attribution** — inline media renderer no longer shows `upload://UUID` as source text
+- **Body textarea autoresize** — defers initial sizing with setTimeout+RAF for layout settling
+- **Form submit button removed** — redundant "Update Post" button removed since editor toolbar handles save
 
 ## [0.23.11.0] - 2026-02-17
 

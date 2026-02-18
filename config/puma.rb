@@ -34,6 +34,29 @@ threads threads_count, threads_count
 workers ENV.fetch("WEB_CONCURRENCY", 2) if ENV["RAILS_ENV"] == "production"
 preload_app! if ENV["RAILS_ENV"] == "production"
 
+# Pre-warm database connections after fork so first requests aren't slow.
+# With preload_app!, workers inherit code but NOT DB connections — they
+# establish lazily on first use. Checkout + release creates TCP connections
+# in the pool, ready for request threads.
+#
+#   on_worker_boot
+#     ├─ primary DB: checkout → TCP+TLS+auth → release to pool (MUST succeed)
+#     └─ cache DB:   checkout → TCP+TLS+auth → release to pool (warn on failure)
+#
+if ENV["RAILS_ENV"] == "production"
+  on_worker_boot do
+    ActiveRecord::Base.connection.execute("SELECT 1")
+    ActiveRecord::Base.connection_pool.release_connection
+
+    begin
+      SolidCache::Record.connection.execute("SELECT 1")
+      SolidCache::Record.connection_pool.release_connection
+    rescue => e
+      Rails.logger.warn "[BOOT] Cache DB warmup failed: #{e.message}"
+    end
+  end
+end
+
 # Specifies the `port` that Puma will listen on to receive requests; default is 3000.
 port ENV.fetch("PORT", 3000)
 

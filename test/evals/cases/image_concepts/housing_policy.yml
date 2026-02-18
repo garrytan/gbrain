@@ -1,0 +1,55 @@
+name: housing_policy
+
+description: |
+  Tests concept generation for a housing policy article about California's
+  affordable housing fee crisis. Should produce visceral, physically specific
+  concepts about construction, fees, and the gap between policy and reality.
+
+title: "The Fee Machine That Kills Affordable Housing"
+
+article_text: |
+  California's affordable housing crisis isn't just about NIMBYs and zoning.
+  There's a quieter villain: the fee machine.
+
+  When a developer wants to build affordable housing in San Francisco, they face
+  a gauntlet of fees that can add $150,000 per unit before a single nail is driven.
+  Affordable housing impact fees. Transit fees. School fees. Parks fees. Art fees.
+  And the cruelest irony: affordable housing linkage fees charged on affordable
+  housing projects.
+
+  The math is simple and devastating. A 100-unit affordable housing project in
+  the Tenderloin faces approximately $15 million in fees alone. That's before
+  land, construction, or financing costs. The total development cost per unit
+  now exceeds $700,000 in San Francisco — making it cheaper to buy existing
+  market-rate condos and convert them.
+
+  Meanwhile, the nonprofit industrial complex that administers these fee programs
+  employs thousands of people whose jobs depend on the fees continuing to flow.
+  They have zero incentive to simplify or reduce fees, because their salaries
+  come from the administrative overhead.
+
+  The result: California builds roughly 10% of the affordable housing it needs
+  each year. The waiting list for Section 8 vouchers in Los Angeles is over
+  10 years long. Families sleep in cars while fee administrators collect six-figure
+  salaries to process paperwork for buildings that will never be built.
+
+  Governor Newsom's latest housing package proposes fee reform, but the nonprofit
+  lobby is already fighting it. They call fee reduction "an attack on affordable
+  housing" — the same affordable housing their fees prevent from being built.
+
+expectations:
+  - type: min_concepts
+    count: 2
+
+  - type: quality_check
+    criteria:
+      visceral_specificity: 0.7
+      emotional_punch: 0.6
+      article_relevance: 0.7
+      renderability: 0.7
+      concept_diversity: 0.6
+
+tags:
+  - housing
+  - policy
+  - california

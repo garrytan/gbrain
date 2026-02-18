@@ -217,9 +217,9 @@ function Highlighter({ postContext: initialPostContext, highlightSetId: initialS
   const [contentMediaId, setContentMediaId] = useState<number | null>(null);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
 
-  // Drag state
-  const [dragMode, setDragMode] = useState<'select' | 'resize-left' | 'resize-right' | null>(null);
-  const [dragState, setDragState] = useState<{ laneIndex: number; startX: number; regionIndex?: number } | null>(null);
+  // Drag state (refs for synchronous read in touch handlers — avoids stale closure on mobile)
+  const dragModeRef = useRef<'select' | 'resize-left' | 'resize-right' | null>(null);
+  const dragStateRef = useRef<{ laneIndex: number; startX: number; regionIndex?: number } | null>(null);
   const [hoveredLane, setHoveredLane] = useState<number | null>(null);
 
   // Error
@@ -229,6 +229,7 @@ function Highlighter({ postContext: initialPostContext, highlightSetId: initialS
   const imageRef = useRef<HTMLImageElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const dprRef = useRef<number>(window.devicePixelRatio || 1);
 
   // ─────────────────────────────────────────────────
   // Load existing HighlightSet
@@ -559,8 +560,8 @@ function Highlighter({ postContext: initialPostContext, highlightSetId: initialS
     // Check for edge drag (resize)
     const edge = findEdgeAt(coords.x, coords.y);
     if (edge) {
-      setDragMode(edge.side === 'left' ? 'resize-left' : 'resize-right');
-      setDragState({ laneIndex: highlights[edge.regionIndex].laneIndex, startX: coords.x, regionIndex: edge.regionIndex });
+      dragModeRef.current = edge.side === 'left' ? 'resize-left' : 'resize-right';
+      dragStateRef.current = { laneIndex: highlights[edge.regionIndex].laneIndex, startX: coords.x, regionIndex: edge.regionIndex };
       setSelectedRegionIndex(edge.regionIndex);
       return;
     }
@@ -575,8 +576,8 @@ function Highlighter({ postContext: initialPostContext, highlightSetId: initialS
     // Start new selection drag
     const laneIdx = findLaneAt(coords.y);
     if (laneIdx >= 0) {
-      setDragMode('select');
-      setDragState({ laneIndex: laneIdx, startX: coords.x });
+      dragModeRef.current = 'select';
+      dragStateRef.current = { laneIndex: laneIdx, startX: coords.x };
       setSelectedRegionIndex(null);
     } else {
       setSelectedRegionIndex(null);
@@ -587,15 +588,17 @@ function Highlighter({ postContext: initialPostContext, highlightSetId: initialS
     const coords = getCanvasCoords(clientX, clientY);
     if (!coords) return;
 
-    if (!dragState || !dragMode) return;
+    const currentDragState = dragStateRef.current;
+    const currentDragMode = dragModeRef.current;
+    if (!currentDragState || !currentDragMode) return;
 
-    if (dragMode === 'select') {
+    if (currentDragMode === 'select') {
       // Live preview: update temporary region
-      const lane = lanes[dragState.laneIndex];
+      const lane = lanes[currentDragState.laneIndex];
       if (!lane) return;
 
-      const xMin = Math.min(dragState.startX, coords.x);
-      const xMax = Math.max(dragState.startX, coords.x);
+      const xMin = Math.min(currentDragState.startX, coords.x);
+      const xMax = Math.max(currentDragState.startX, coords.x);
 
       // Snap to word boundaries
       const laneWords = lane.word_indices.map(i => words[i]).filter(Boolean);
@@ -606,41 +609,39 @@ function Highlighter({ postContext: initialPostContext, highlightSetId: initialS
       if (selectedWords.length > 0) {
         const xStart = Math.min(...selectedWords.map(w => w.bbox.x));
         const xEnd = Math.max(...selectedWords.map(w => w.bbox.x + w.bbox.w));
-        // Update highlights with temporary selection
         const tempRegion: HighlightRegion = {
-          laneIndex: dragState.laneIndex,
+          laneIndex: currentDragState.laneIndex,
           xStart, xEnd,
           yTop: lane.y_top,
           yBottom: lane.y_bottom,
         };
-        // Replace any in-progress temp region
+        // Replace any in-progress temp region, or append new one
         setHighlights(prev => {
-          const existing = prev.filter((_, i) => i !== prev.length); // keep all
-          // Check if last region is our temp
-          if (dragState.regionIndex !== undefined) {
+          if (currentDragState.regionIndex !== undefined) {
             return [...prev.slice(0, -1), tempRegion];
           }
           // First frame of drag — add temp
-          if (prev.length === 0 || prev[prev.length - 1].laneIndex !== dragState.laneIndex ||
+          if (prev.length === 0 || prev[prev.length - 1].laneIndex !== currentDragState.laneIndex ||
               Math.abs(prev[prev.length - 1].xStart - xStart) > 0.001) {
             return [...prev, tempRegion];
           }
           return [...prev.slice(0, -1), tempRegion];
         });
-        dragState.regionIndex = highlights.length; // track temp index
+        // Mark that we've added a temp region (value irrelevant, just !== undefined)
+        currentDragState.regionIndex = 0;
       }
-    } else if (dragMode === 'resize-left' || dragMode === 'resize-right') {
-      const regionIdx = dragState.regionIndex!;
+    } else if (currentDragMode === 'resize-left' || currentDragMode === 'resize-right') {
+      const regionIdx = currentDragState.regionIndex!;
 
       let newX = coords.x;
       if (!altKey) {
-        newX = findNearestCharBoundary(coords.x, dragState.laneIndex, words, lanes);
+        newX = findNearestCharBoundary(coords.x, currentDragState.laneIndex, words, lanes);
       }
 
       setHighlights(prev => {
         const updated = [...prev];
         const region = { ...updated[regionIdx] };
-        if (dragMode === 'resize-left') {
+        if (currentDragMode === 'resize-left') {
           region.xStart = Math.min(newX, region.xEnd - 0.005);
         } else {
           region.xEnd = Math.max(newX, region.xStart + 0.005);
@@ -649,11 +650,11 @@ function Highlighter({ postContext: initialPostContext, highlightSetId: initialS
         return updated;
       });
     }
-  }, [getCanvasCoords, dragState, dragMode, lanes, words, highlights]);
+  }, [getCanvasCoords, lanes, words]);
 
   const handlePointerUp = useCallback(() => {
-    setDragMode(null);
-    setDragState(null);
+    dragModeRef.current = null;
+    dragStateRef.current = null;
   }, []);
 
   // Mouse handlers (delegate to shared pointer logic)
@@ -679,24 +680,38 @@ function Highlighter({ postContext: initialPostContext, highlightSetId: initialS
     handlePointerUp();
   }, [handlePointerUp]);
 
-  // Touch handlers (delegate to shared pointer logic, prevent scroll during drag)
-  const handleTouchStart = useCallback((e: React.TouchEvent) => {
-    if (e.touches.length !== 1) return;
-    e.preventDefault();
-    const touch = e.touches[0];
-    handlePointerDown(touch.clientX, touch.clientY);
-  }, [handlePointerDown]);
+  // Touch handlers: registered imperatively with { passive: false } to guarantee
+  // preventDefault() works on mobile Safari (React may register as passive)
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
 
-  const handleTouchMove = useCallback((e: React.TouchEvent) => {
-    if (e.touches.length !== 1) return;
-    e.preventDefault();
-    const touch = e.touches[0];
-    handlePointerMove(touch.clientX, touch.clientY);
-  }, [handlePointerMove]);
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1) return;
+      e.preventDefault();
+      const touch = e.touches[0];
+      handlePointerDown(touch.clientX, touch.clientY);
+    };
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length !== 1) return;
+      e.preventDefault();
+      const touch = e.touches[0];
+      handlePointerMove(touch.clientX, touch.clientY);
+    };
+    const onTouchEnd = () => {
+      handlePointerUp();
+    };
 
-  const handleTouchEnd = useCallback(() => {
-    handlePointerUp();
-  }, [handlePointerUp]);
+    canvas.addEventListener('touchstart', onTouchStart, { passive: false });
+    canvas.addEventListener('touchmove', onTouchMove, { passive: false });
+    canvas.addEventListener('touchend', onTouchEnd, { passive: false });
+
+    return () => {
+      canvas.removeEventListener('touchstart', onTouchStart);
+      canvas.removeEventListener('touchmove', onTouchMove);
+      canvas.removeEventListener('touchend', onTouchEnd);
+    };
+  }, [handlePointerDown, handlePointerMove, handlePointerUp]);
 
   // ─────────────────────────────────────────────────
   // Keyboard: delete selected region
@@ -724,8 +739,12 @@ function Highlighter({ postContext: initialPostContext, highlightSetId: initialS
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const w = canvas.width;
-    const h = canvas.height;
+    const dpr = dprRef.current;
+    const w = imageDimensions.w;
+    const h = imageDimensions.h;
+
+    // Scale context so all drawing ops use CSS-pixel coordinates (retina-aware)
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
     // Clear
     ctx.clearRect(0, 0, w, h);
@@ -822,8 +841,11 @@ function Highlighter({ postContext: initialPostContext, highlightSetId: initialS
     const w = Math.round(naturalDimensions.w * scale);
     const h = Math.round(naturalDimensions.h * scale);
 
-    canvas.width = w;
-    canvas.height = h;
+    // Scale canvas buffer by devicePixelRatio for retina-crisp rendering
+    const dpr = window.devicePixelRatio || 1;
+    dprRef.current = dpr;
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
     canvas.style.width = `${w}px`;
     canvas.style.height = `${h}px`;
 
@@ -902,9 +924,6 @@ function Highlighter({ postContext: initialPostContext, highlightSetId: initialS
                   onMouseMove={handleMouseMove}
                   onMouseUp={handleMouseUp}
                   onMouseLeave={handleMouseUp}
-                  onTouchStart={handleTouchStart}
-                  onTouchMove={handleTouchMove}
-                  onTouchEnd={handleTouchEnd}
                   style={{ display: imageDimensions ? 'block' : 'none', userSelect: 'none', touchAction: 'none' }}
                 />
               </div>
