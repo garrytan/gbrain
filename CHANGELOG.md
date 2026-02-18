@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.24.1.0] - 2026-02-17
+
+### Fixed
+- **Highlighter retina quality** — canvas buffer now scales by devicePixelRatio for crisp rendering on retina displays (mobile Safari)
+- **Highlighter mobile multi-highlight** — replaced useState with useRef for drag state tracking to fix stale closure causing lost highlights on touch; touch listeners registered imperatively with `{ passive: false }` to guarantee preventDefault works on mobile Safari
+
 ## [0.24.0.0] - 2026-02-17
 
 ### Added
