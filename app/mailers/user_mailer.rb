@@ -25,9 +25,13 @@ class UserMailer < ApplicationMailer
     @magic_link_urls = user_email.user ? build_magic_link_urls(user_email.user) : {}
     @body = user_email.body
 
-    # Recipient: user's email or fall back to inbound reply sender
-    recipient = user_email.user&.email_address ||
-                user_email.in_response_to_reply&.from_email
+    # Recipient: admin-edited final_to, or derive from user/reply
+    default_recipient = [user_email.user&.email_address ||
+                          user_email.in_response_to_reply&.from_email].compact
+    recipient = user_email.final_to.presence || default_recipient
+
+    cc_list = user_email.final_cc.presence
+    bcc_list = user_email.final_bcc.presence
 
     # Build threading headers for correct Gmail conversation grouping
     headers = {}
@@ -43,11 +47,16 @@ class UserMailer < ApplicationMailer
       headers["References"] = inbound_reply.message_id
     end
 
+    subj = user_email.final_subject.presence ||
+           "Re: #{thread_root&.subject || inbound_reply&.subject || user_email.subject}"
+
     mail(
       to: recipient,
+      cc: cc_list,
+      bcc: bcc_list,
       from: "Garry Tan <garry@garryslist.org>",
       reply_to: (thread_root || user_email).reply_to_address,
-      subject: "Re: #{thread_root&.subject || inbound_reply&.subject || user_email.subject}",
+      subject: subj,
       **headers
     ) do |format|
       format.html
