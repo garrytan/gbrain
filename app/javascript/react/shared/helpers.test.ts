@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest';
-import { scoreColor, scoreBadge, timeAgo, escapeHtml, digestBodyToPreviewHtml } from './helpers';
+import { describe, it, expect, vi } from 'vitest';
+import { scoreColor, scoreBadge, timeAgo, escapeHtml, digestBodyToPreviewHtml, statusIcon, statusColor, apiFetch } from './helpers';
 
 describe('scoreColor', () => {
   it('returns gray for null', () => {
@@ -127,5 +127,105 @@ describe('digestBodyToPreviewHtml', () => {
   it('strips unknown media tags', () => {
     const result = digestBodyToPreviewHtml('Missing: {{media:999}}', []);
     expect(result).not.toContain('{{media:999}}');
+  });
+});
+
+describe('statusIcon', () => {
+  it('returns filled circle for approved', () => {
+    expect(statusIcon('approved')).toBe('\u25CF');
+  });
+
+  it('returns open circle for generated and pending', () => {
+    expect(statusIcon('generated')).toBe('\u25CB');
+    expect(statusIcon('pending')).toBe('\u25CB');
+  });
+
+  it('returns half circle for generating and sending', () => {
+    expect(statusIcon('generating')).toBe('\u25D0');
+    expect(statusIcon('sending')).toBe('\u25D0');
+  });
+
+  it('returns circle with line for skipped', () => {
+    expect(statusIcon('skipped')).toBe('\u2298');
+  });
+
+  it('returns checkmark for sent', () => {
+    expect(statusIcon('sent')).toBe('\u2713');
+  });
+
+  it('returns x mark for failed', () => {
+    expect(statusIcon('failed')).toBe('\u2717');
+  });
+
+  it('returns open circle for unknown status', () => {
+    expect(statusIcon('unknown')).toBe('\u25CB');
+  });
+});
+
+describe('statusColor', () => {
+  it('returns blue for approved', () => {
+    expect(statusColor('approved')).toBe('#2563eb');
+  });
+
+  it('returns gray for pending and generated', () => {
+    expect(statusColor('pending')).toBe('#6b7280');
+    expect(statusColor('generated')).toBe('#6b7280');
+  });
+
+  it('returns amber for generating and sending', () => {
+    expect(statusColor('generating')).toBe('#d97706');
+    expect(statusColor('sending')).toBe('#d97706');
+  });
+
+  it('returns light gray for skipped', () => {
+    expect(statusColor('skipped')).toBe('#9ca3af');
+  });
+
+  it('returns green for sent', () => {
+    expect(statusColor('sent')).toBe('#059669');
+  });
+
+  it('returns red for failed', () => {
+    expect(statusColor('failed')).toBe('#dc2626');
+  });
+
+  it('returns gray for unknown status', () => {
+    expect(statusColor('unknown')).toBe('#6b7280');
+  });
+});
+
+describe('apiFetch', () => {
+  it('calls fetch with JSON content type and CSRF token', async () => {
+    const mockFetch = vi.fn().mockResolvedValue({ ok: true });
+    vi.stubGlobal('fetch', mockFetch);
+
+    await apiFetch('/api/test', 'my-csrf-token');
+
+    expect(mockFetch).toHaveBeenCalledWith('/api/test', {
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': 'my-csrf-token',
+      },
+    });
+
+    vi.restoreAllMocks();
+  });
+
+  it('merges additional options', async () => {
+    const mockFetch = vi.fn().mockResolvedValue({ ok: true });
+    vi.stubGlobal('fetch', mockFetch);
+
+    await apiFetch('/api/test', 'token', { method: 'POST', body: '{"a":1}' });
+
+    expect(mockFetch).toHaveBeenCalledWith('/api/test', {
+      method: 'POST',
+      body: '{"a":1}',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': 'token',
+      },
+    });
+
+    vi.restoreAllMocks();
   });
 });

@@ -41,6 +41,36 @@ export function scoreBadge(score: number | null | undefined): string {
   return 'Low';
 }
 
+// ─── Status helpers (shared across DigestReviewer, InboxQueue, MembershipReviewer) ───
+
+export function statusIcon(status: string): string {
+  switch (status) {
+    case 'approved': return '\u25CF'; // filled circle
+    case 'pending': return '\u25CB'; // open circle
+    case 'generating': return '\u25D0'; // half circle
+    case 'generated': return '\u25CB';
+    case 'sending': return '\u25D0';
+    case 'skipped': return '\u2298'; // circle with line
+    case 'sent': return '\u2713'; // checkmark
+    case 'failed': return '\u2717'; // x mark
+    default: return '\u25CB';
+  }
+}
+
+export function statusColor(status: string): string {
+  switch (status) {
+    case 'approved': return '#2563eb';
+    case 'pending': return '#6b7280';
+    case 'generating': return '#d97706';
+    case 'generated': return '#6b7280';
+    case 'sending': return '#d97706';
+    case 'skipped': return '#9ca3af';
+    case 'sent': return '#059669';
+    case 'failed': return '#dc2626';
+    default: return '#6b7280';
+  }
+}
+
 export function escapeHtml(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
