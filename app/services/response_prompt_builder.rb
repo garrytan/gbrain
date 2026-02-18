@@ -1,5 +1,9 @@
 # Builds the system + user prompt for response email generation.
 # Standalone builder. Uses GarryVoiceConcern for voice rules.
+#
+# The articles parameter is kept for backward compatibility with the
+# LlmEmailWriter fallback path, but is empty by default since the
+# tool-calling loop finds articles via SearchKnowledgeTool.
 class ResponsePromptBuilder
   include GarryVoiceConcern
 
@@ -25,6 +29,7 @@ class ResponsePromptBuilder
     [
       identity_section,
       guidelines_section,
+      tool_instructions_section,
       rewrite_examples_section,
       voice_dna,
       email_voice_section
@@ -55,6 +60,23 @@ class ResponsePromptBuilder
 
       **Links**: If referencing a garryslist.org article, use [Title](url) format.
       Use garryslist.org/chat for chat mentions.
+    SECTION
+  end
+
+  def tool_instructions_section
+    <<~SECTION
+      ## Tools
+
+      You have access to research tools. Use them BEFORE calling write_reply:
+
+      - **search_knowledge**: Search our articles and content for relevant info to reference
+      - **recall_memories**: Check what we know about this member from previous interactions
+      - **save_memory**: Save important facts the member shares (interests, location, profession)
+      - **get_profile_context**: Get the member's full profile and political context
+
+      **Workflow**: Read the member's reply → use 1-2 tools if useful → call write_reply.
+      For simple "thanks!" replies, skip tools and call write_reply directly.
+      For substantive questions, search for relevant content first.
     SECTION
   end
 
