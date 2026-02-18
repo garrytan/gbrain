@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.24.2.0] - 2026-02-17
+
+### Added
+- **Full-screen queue layouts** — All three queue views (MembershipReviewer, DigestReviewer, InboxQueue) render full-screen with slim "Back to Admin" top bar instead of sidebar
+- **ToolCallingLoop concern** — Generic multi-turn tool-calling loop extracted from ChatResponderService, reusable by any service needing LLM tool use
+- **ResponseGenerationService with tools** — Email response generation now uses all 15 chat tools (search knowledge, recall memories, lookup candidates/measures, etc.) via ToolCallingLoop before writing the reply. Falls back to forced single-shot if tool loop doesn't call write_reply
+- **InboxQueue split-pane editor** — Always-visible editor/preview panes when a draft exists (no toggle). Shows (edited) indicator on approve/send buttons when content is modified
+- **Multi-turn inbox seed** — 8 thread templates with realistic back-and-forth conversations (follow-ups, disagreements, policy corrections, long volleys)
+- **Resend diagnostic tools** — `ResendDiagnosticService` with rake tasks: `resend:debug` (full report), `resend:test_webhook` (local POST), `resend:send_test[email]` (send via API)
+
 ## [0.24.1.1] - 2026-02-17
 
 ### Changed
