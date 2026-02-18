@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.0.1.0] - 2026-02-18
+
+### Fixed
+- **Welcome emails no longer get stuck in "sending"** — New `WelcomeMailJob` uses synchronous `deliver_now` + `mark_sent!` (mirroring DigestMailJob) instead of fire-and-forget `deliver_later` that relied on Resend webhooks
+- **Welcome email generation no longer gets stuck in "generating"** — `WelcomeEmailGenerationJob` now rescues unexpected exceptions and marks the email as "failed" instead of leaving it stuck forever
+- **DigestReviewer test isolation** — Fixed flaky test caused by nested `vi.stubGlobal('fetch')` calls conflicting with `vi.restoreAllMocks()`
+
+### Added
+- **Rake tasks for stuck email recovery** — `rake emails:fix_stuck_sending` (checks EmailEvent records for delivery confirmation) and `rake emails:fix_stuck_generating` (fails emails stuck >10 min)
+
 ## [1.0.0.0] - 2026-02-18
 
 Garry's List 1.0 -- the admin inbox is ready for production scale.
