@@ -4,14 +4,14 @@ class Admin::NewsBiasController < Admin::BaseController
     @stats = compute_global_stats
     @bias_distribution = ArticleAnalysis.bias_distribution
     @publication_stats = ArticleAnalysis.publication_stats.to_a
-    @all_publications = Publication.joins(:content_sources)
-      .merge(ContentSource.articles)
+    @all_publications = Publication
+      .joins("INNER JOIN content_sources ON content_sources.publication_id = publications.id AND content_sources.source_type = 'article'")
+      .joins("LEFT JOIN article_analyses ON article_analyses.content_source_id = content_sources.id")
       .select("publications.*",
-        "COUNT(content_sources.id) as article_count",
-        "COUNT(article_analyses.id) as analyzed_count")
-      .left_joins(content_sources: :article_analysis)
+        "COUNT(DISTINCT content_sources.id) as article_count",
+        "COUNT(DISTINCT article_analyses.id) as analyzed_count")
       .group("publications.id")
-      .order(Arel.sql("COUNT(content_sources.id) DESC"))
+      .order(Arel.sql("COUNT(DISTINCT content_sources.id) DESC"))
     @pagy, @recent_analyses = pagy(
       ArticleAnalysis.completed.recent.includes(:content_source, :publication),
       limit: 25

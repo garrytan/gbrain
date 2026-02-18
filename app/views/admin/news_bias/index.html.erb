@@ -190,7 +190,9 @@
           <% end %>
         </tbody>
       </table>
-      <%== pagy_nav(@pagy) if @pagy.pages > 1 %>
+      <% if @pagy.last > 1 %>
+        <div class="mt-4"><%== @pagy.series_nav %></div>
+      <% end %>
     <% end %>
   </div>
 </div>

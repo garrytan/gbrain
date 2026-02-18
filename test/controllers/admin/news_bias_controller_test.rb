@@ -4,6 +4,9 @@ class Admin::NewsBiasControllerTest < ActionDispatch::IntegrationTest
   setup do
     @admin = users(:admin_user)
     @analysis = article_analyses(:growsf_housing_analysis)
+    @opposition = article_analyses(:opposition_analysis)
+    @pending = article_analyses(:pending_analysis)
+    @failed = article_analyses(:failed_analysis)
     @publication = publications(:growsf_pub)
     sign_in_as @admin
   end
@@ -20,27 +23,268 @@ class Admin::NewsBiasControllerTest < ActionDispatch::IntegrationTest
   end
 
   # ─────────────────────────────────────────────────────────
-  # GET actions
+  # INDEX
   # ─────────────────────────────────────────────────────────
 
-  test "index renders successfully" do
+  test "index renders stat cards" do
     get admin_news_bias_path
     assert_response :success
+    assert_select ".stat-card", minimum: 6
+    assert_select ".stat-label", text: "Analyzed"
+    assert_select ".stat-label", text: "Avg Bias"
+    assert_select ".stat-label", text: "Avg Quality"
+    assert_select ".stat-label", text: "Unanalyzed"
+    assert_select ".stat-label", text: "Pending"
+    assert_select ".stat-label", text: "Failed"
   end
 
-  test "show renders successfully" do
+  test "index renders publications table" do
+    get admin_news_bias_path
+    assert_response :success
+    assert_select "h2", text: "Publications"
+    assert_select "th", text: "Publication"
+    assert_select "th", text: "Articles"
+    assert_select "th", text: "Analyzed"
+    assert_select "th", text: "Remaining"
+  end
+
+  test "index renders recent analyses table with content" do
+    get admin_news_bias_path
+    assert_response :success
+    assert_select "h2", text: "Recent Analyses"
+    assert_select "th", text: "Article"
+    assert_select "th", text: "Bias"
+    assert_select "th", text: "Quality"
+    assert_select "th", text: "Issues"
+  end
+
+  test "index renders bias distribution when analyses exist" do
+    get admin_news_bias_path
+    assert_response :success
+    assert_select "h2", text: "Bias Distribution"
+    assert_select ".dist-bar"
+  end
+
+  test "index renders analyze all button" do
+    get admin_news_bias_path
+    assert_response :success
+    assert_match "Analyze All Unanalyzed", response.body
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # SHOW — completed analysis with full data
+  # ─────────────────────────────────────────────────────────
+
+  test "show renders bias and quality score cards" do
     get admin_news_bias_show_path(@analysis)
     assert_response :success
+    assert_select "h2", text: "Bias Score"
+    assert_select "h2", text: "Quality Score"
+    assert_select ".bias-spectrum"
   end
 
-  test "publication renders successfully" do
+  test "show renders bias reasoning" do
+    get admin_news_bias_show_path(@analysis)
+    assert_response :success
+    assert_select "h2", text: "Bias Reasoning"
+    assert_match @analysis.bias_reasoning, response.body
+  end
+
+  test "show renders key concerns" do
+    get admin_news_bias_show_path(@analysis)
+    assert_response :success
+    assert_select "h2", text: "Key Concerns"
+    assert_select ".concern-tag", minimum: 1
+  end
+
+  test "show renders loaded language with alternatives" do
+    get admin_news_bias_show_path(@analysis)
+    assert_response :success
+    assert_select "h2", text: /Loaded Language/
+  end
+
+  test "show renders sourcing analysis with quoted sources" do
+    get admin_news_bias_show_path(@analysis)
+    assert_response :success
+    assert_select "h2", text: /Sourcing Analysis/
+    assert_match "SF Planning", response.body
+  end
+
+  test "show renders framing analysis" do
+    get admin_news_bias_show_path(@analysis)
+    assert_response :success
+    assert_select "h2", text: "Framing Analysis"
+  end
+
+  test "show renders metadata section" do
+    get admin_news_bias_show_path(@analysis)
+    assert_response :success
+    assert_select "h2", text: "Analysis Metadata"
+    assert_match "haiku+sonnet", response.body
+  end
+
+  test "show renders breadcrumb with publication" do
+    get admin_news_bias_show_path(@analysis)
+    assert_response :success
+    assert_select "a", text: "News Bias"
+    assert_select "a", text: @analysis.publication.name
+  end
+
+  test "show renders article type badge" do
+    get admin_news_bias_show_path(@analysis)
+    assert_response :success
+    assert_select ".badge", text: @analysis.article_type
+  end
+
+  test "show renders view original link" do
+    get admin_news_bias_show_path(@analysis)
+    assert_response :success
+    source_url = @analysis.content_source.source_url
+    if source_url.present?
+      assert_select "a[href='#{source_url}']"
+    end
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # SHOW — analysis with fallacies and one-sided sourcing
+  # ─────────────────────────────────────────────────────────
+
+  test "show renders logical fallacies with chips" do
+    get admin_news_bias_show_path(@opposition)
+    assert_response :success
+    assert_select "h2", text: /Logical Fallacies/
+    assert_select ".fallacy-chip", minimum: 1
+  end
+
+  test "show renders one-sided sourcing badge" do
+    get admin_news_bias_show_path(@opposition)
+    assert_response :success
+    assert_select ".badge", text: "One-Sided"
+  end
+
+  test "show renders unsubstantiated claims" do
+    get admin_news_bias_show_path(@opposition)
+    assert_response :success
+    assert_select "h2", text: /Unsubstantiated Claims/
+  end
+
+  test "show renders missing perspectives" do
+    get admin_news_bias_show_path(@opposition)
+    assert_response :success
+    assert_match "housing advocates", response.body
+  end
+
+  test "show renders analysis without publication breadcrumb" do
+    get admin_news_bias_show_path(@opposition)
+    assert_response :success
+    assert_select "a", text: "News Bias"
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # SHOW — pending analysis (nil scores, empty data)
+  # ─────────────────────────────────────────────────────────
+
+  test "show renders pending analysis without crashing on nil scores" do
+    get admin_news_bias_show_path(@pending)
+    assert_response :success
+    assert_select "h2", text: "Bias Score"
+    assert_select "h2", text: "Quality Score"
+    assert_match "N/A", response.body
+  end
+
+  test "show skips empty sections for pending analysis" do
+    get admin_news_bias_show_path(@pending)
+    assert_response :success
+    assert_select "h2", text: /Logical Fallacies/, count: 0
+    assert_select "h2", text: /Loaded Language/, count: 0
+    assert_select "h2", text: /Unsubstantiated Claims/, count: 0
+    assert_select "h2", text: /Sourcing Analysis/, count: 0
+    assert_select "h2", text: "Framing Analysis", count: 0
+    assert_select "h2", text: "Key Concerns", count: 0
+    assert_select "h2", text: "Bias Reasoning", count: 0
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # SHOW — failed analysis
+  # ─────────────────────────────────────────────────────────
+
+  test "show renders failed analysis with error" do
+    get admin_news_bias_show_path(@failed)
+    assert_response :success
+    assert_match "Content too short", response.body
+    assert_select ".badge", text: "failed"
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # PUBLICATION
+  # ─────────────────────────────────────────────────────────
+
+  test "publication renders stat cards with spectrum" do
     get admin_news_bias_publication_path(@publication)
     assert_response :success
+    assert_select ".stat-card", minimum: 4
+    assert_select ".stat-label", text: "Analyzed"
+    assert_select ".stat-label", text: "Avg Bias"
+    assert_select ".stat-label", text: "Avg Quality"
+    assert_select ".stat-label", text: "Writers"
+    assert_select ".bias-spectrum"
   end
 
-  test "writer renders successfully" do
+  test "publication renders writer breakdown with bias badges" do
+    get admin_news_bias_publication_path(@publication)
+    assert_response :success
+    assert_select "h2", text: "Writers"
+    assert_select ".writer-row", minimum: 1
+    assert_select ".badge", minimum: 1
+  end
+
+  test "publication renders articles table" do
+    get admin_news_bias_publication_path(@publication)
+    assert_response :success
+    assert_select "h2", text: /Articles/
+    assert_select "th", text: "Author"
+    assert_select "th", text: "Bias"
+  end
+
+  test "publication renders breadcrumb" do
+    get admin_news_bias_publication_path(@publication)
+    assert_response :success
+    assert_select "a", text: "News Bias"
+    assert_select "h1", text: @publication.name
+  end
+
+  test "publication renders analyze button" do
+    get admin_news_bias_publication_path(@publication)
+    assert_response :success
+    assert_match "Analyze Unanalyzed", response.body
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # WRITER
+  # ─────────────────────────────────────────────────────────
+
+  test "writer renders stat cards" do
     get admin_news_bias_writer_path(author: "GrowSF")
     assert_response :success
+    assert_select ".stat-card", minimum: 4
+    assert_select ".stat-label", text: "Articles"
+    assert_select ".stat-label", text: "Avg Bias"
+    assert_select ".stat-label", text: "Avg Quality"
+    assert_select ".stat-label", text: "Publications"
+  end
+
+  test "writer renders articles with publication links" do
+    get admin_news_bias_writer_path(author: "GrowSF")
+    assert_response :success
+    assert_select "th", text: "Article"
+    assert_select "th", text: "Publication"
+  end
+
+  test "writer renders breadcrumb with author name" do
+    get admin_news_bias_writer_path(author: "GrowSF")
+    assert_response :success
+    assert_select "a", text: "News Bias"
+    assert_select "h1", text: "GrowSF"
   end
 
   test "writer redirects when author is blank" do
@@ -48,11 +292,23 @@ class Admin::NewsBiasControllerTest < ActionDispatch::IntegrationTest
     assert_redirected_to admin_news_bias_path
   end
 
+  test "writer renders empty state for unknown author" do
+    get admin_news_bias_writer_path(author: "NonexistentAuthor999")
+    assert_response :success
+    assert_select ".empty-state", text: /No analyses found/
+  end
+
+  test "writer renders bias spectrum in stats" do
+    get admin_news_bias_writer_path(author: "GrowSF")
+    assert_response :success
+    assert_select ".bias-spectrum"
+  end
+
   # ─────────────────────────────────────────────────────────
   # POST actions
   # ─────────────────────────────────────────────────────────
 
-  test "analyze_article queues job" do
+  test "analyze_article queues job and redirects" do
     source = content_sources(:growsf_police_article)
     assert_enqueued_with(job: ArticleBiasAnalysisJob) do
       post admin_news_bias_analyze_article_path, params: { content_source_id: source.id }
@@ -61,40 +317,15 @@ class Admin::NewsBiasControllerTest < ActionDispatch::IntegrationTest
     assert_match(/queued/, flash[:notice])
   end
 
-  test "analyze_publication queues bulk jobs" do
-    source = content_sources(:growsf_police_article)
-    assert source.publication_id == @publication.id
-
+  test "analyze_publication queues bulk jobs and redirects to publication" do
     post admin_news_bias_analyze_publication_path(@publication)
     assert_redirected_to admin_news_bias_publication_path(@publication)
     assert_match(/queued/, flash[:notice])
   end
 
-  test "analyze_all queues bulk jobs" do
+  test "analyze_all queues bulk jobs and redirects to index" do
     post admin_news_bias_analyze_all_path
     assert_redirected_to admin_news_bias_path
     assert_match(/queued/, flash[:notice])
-  end
-
-  # ─────────────────────────────────────────────────────────
-  # Content verification
-  # ─────────────────────────────────────────────────────────
-
-  test "index shows stats" do
-    get admin_news_bias_path
-    assert_response :success
-    assert_select "body"
-  end
-
-  test "show displays analysis" do
-    get admin_news_bias_show_path(@analysis)
-    assert_response :success
-    assert_select "body"
-  end
-
-  test "publication shows writer breakdown" do
-    get admin_news_bias_publication_path(@publication)
-    assert_response :success
-    assert_select "body"
   end
 end
