@@ -1,0 +1,16 @@
+# Join: article analyses ↔ entities
+
+growsf_yc:
+  article_analysis: growsf_housing_analysis
+  entity: y_combinator
+  role: mentioned
+
+sfstandard_planning:
+  article_analysis: sfstandard_housing_analysis
+  entity: sf_planning
+  role: source
+
+sfstandard_housing_rights:
+  article_analysis: sfstandard_housing_analysis
+  entity: housing_rights
+  role: mentioned

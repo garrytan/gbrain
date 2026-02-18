@@ -17,6 +17,11 @@ class ArticleAnalysis < ApplicationRecord
   belongs_to :content_source
   belongs_to :publication, optional: true
 
+  has_many :article_figure_mentions, dependent: :destroy
+  has_many :figures, through: :article_figure_mentions
+  has_many :article_entity_mentions, dependent: :destroy
+  has_many :entities, through: :article_entity_mentions
+
   validates :content_source_id, uniqueness: true
   validates :bias_score, inclusion: { in: -100..100 }, allow_nil: true
   validates :quality_score, inclusion: { in: 0..100 }, allow_nil: true

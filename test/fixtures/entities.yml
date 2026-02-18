@@ -1,0 +1,19 @@
+# Entities — canonical organizations mentioned in news articles
+
+y_combinator:
+  name: Y Combinator
+  canonical_name: y combinator
+  slug: y-combinator
+  entity_type: company
+
+sf_planning:
+  name: SF Planning Department
+  canonical_name: sf planning department
+  slug: sf-planning-department
+  entity_type: government
+
+housing_rights:
+  name: Housing Rights Committee
+  canonical_name: housing rights committee
+  slug: housing-rights-committee
+  entity_type: advocacy

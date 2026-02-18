@@ -1,0 +1,16 @@
+# Join: article analyses ↔ figures
+
+growsf_garry:
+  article_analysis: growsf_housing_analysis
+  figure: garry_tan
+  role: quoted
+
+sfstandard_breed:
+  article_analysis: sfstandard_housing_analysis
+  figure: london_breed
+  role: mentioned
+
+sfstandard_newsom:
+  article_analysis: sfstandard_housing_analysis
+  figure: gavin_newsom
+  role: mentioned
