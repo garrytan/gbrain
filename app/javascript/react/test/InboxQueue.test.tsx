@@ -59,6 +59,13 @@ const mockConversations: Conversation[] = [
         final_body: null,
         status: 'generated',
         response_id: 200,
+        default_to: ['sarah@example.com'],
+        default_cc: ['friend@example.com'],
+        default_subject: 'Re: Re: Welcome!',
+        final_to: null,
+        final_cc: null,
+        final_bcc: null,
+        final_subject: null,
       },
     ],
   },
@@ -628,6 +635,49 @@ describe('InboxQueue', () => {
         c[0]?.includes('/regenerate')
       );
       expect(regenCalls.length).toBe(1);
+    });
+  });
+
+  // ─── Header fields (To/CC/BCC/Subject) ────────────────────────
+
+  it('pre-fills To/CC/Subject fields from draft defaults', async () => {
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      const toInput = screen.getByTestId('draft-to') as HTMLInputElement;
+      expect(toInput.value).toBe('sarah@example.com');
+
+      const ccInput = screen.getByTestId('draft-cc') as HTMLInputElement;
+      expect(ccInput.value).toBe('friend@example.com');
+
+      const bccInput = screen.getByTestId('draft-bcc') as HTMLInputElement;
+      expect(bccInput.value).toBe('');
+
+      const subjectInput = screen.getByTestId('draft-subject') as HTMLInputElement;
+      expect(subjectInput.value).toBe('Re: Re: Welcome!');
+    });
+  });
+
+  it('approve sends edited header fields to API', async () => {
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByTestId('draft-cc')).toBeInTheDocument();
+    });
+
+    // Edit CC field
+    const ccInput = screen.getByTestId('draft-cc') as HTMLInputElement;
+    fireEvent.change(ccInput, { target: { value: 'new-cc@example.com, another@example.com' } });
+
+    // Click approve
+    const approveBtn = screen.getAllByRole('button').find(b => b.textContent?.includes('[a]'));
+    if (approveBtn) fireEvent.click(approveBtn);
+
+    await waitFor(() => {
+      const approveCalls = fetchMock.mock.calls.filter((c: any[]) =>
+        c[0]?.includes('/approve')
+      );
+      expect(approveCalls.length).toBe(1);
+      const body = JSON.parse(approveCalls[0][1]?.body || '{}');
+      expect(body.final_cc).toEqual(['new-cc@example.com', 'another@example.com']);
     });
   });
 

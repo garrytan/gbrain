@@ -1,5 +1,7 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { createRoot } from 'react-dom/client';
+import { marked } from 'marked';
+import DOMPurify from 'dompurify';
 import { apiFetch, timeAgo, statusIcon, statusColor } from './shared/helpers';
 import { useToast, Toast } from './shared/useToast';
 import { ItemList } from './shared/ItemList';
@@ -37,6 +39,14 @@ interface Message {
   final_body?: string | null;
   status?: string;
   response_id?: number;
+  // Header fields (To/CC/BCC/Subject) editable in: generated, skipped
+  default_to?: string[];
+  default_cc?: string[];
+  default_subject?: string | null;
+  final_to?: string[] | null;
+  final_cc?: string[] | null;
+  final_bcc?: string[] | null;
+  final_subject?: string | null;
 }
 
 interface Conversation {
@@ -55,6 +65,16 @@ interface InboxQueueProps {
   csrfToken: string;
   filter?: string;
 }
+
+interface EditFields {
+  to: string;
+  cc: string;
+  bcc: string;
+  subject: string;
+  body: string;
+}
+
+const emptyEditFields: EditFields = { to: '', cc: '', bcc: '', subject: '', body: '' };
 
 // ─── Helpers ────────────────────────────────────────────────────
 
@@ -112,6 +132,23 @@ function getActiveReplyId(conv: Conversation): number | null {
   return inbound[inbound.length - 1].reply_id || null;
 }
 
+/** Build initial edit fields from a draft message */
+function buildEditFields(draft: Message | null): EditFields {
+  if (!draft) return emptyEditFields;
+  return {
+    to: (draft.final_to || draft.default_to || []).join(', '),
+    cc: (draft.final_cc || draft.default_cc || []).join(', '),
+    bcc: (draft.final_bcc || []).join(', '),
+    subject: draft.final_subject || draft.default_subject || '',
+    body: draft.body || draft.generated_body || '',
+  };
+}
+
+/** Parse comma-separated emails to array, filtering blanks */
+function parseEmails(s: string): string[] {
+  return s.split(',').map(e => e.trim()).filter(Boolean);
+}
+
 // ─── Sub-Components ─────────────────────────────────────────────
 
 function EmailHeader({ msg }: { msg: Message }) {
@@ -149,16 +186,16 @@ function EmailHeader({ msg }: { msg: Message }) {
   );
 }
 
-/** Thread messages only — no draft rendering */
+/** Thread messages only — no draft rendering. Reverse chronological (newest first). */
 function ThreadMessages({ conv }: { conv: Conversation }) {
-  const threadMessages = conv.messages.filter(m => m.direction !== 'draft');
+  const threadMessages = [...conv.messages.filter(m => m.direction !== 'draft')].reverse();
 
   return (
-    <div className="overflow-y-auto flex-1 p-4">
+    <div className="overflow-y-auto flex-1 p-4 bg-[#f5f5f5]">
       {threadMessages.map((msg, i) => {
         const isInbound = msg.direction === 'inbound';
         return (
-          <div key={`msg-${i}`} className="mb-4">
+          <div key={`msg-${i}`} className={`mb-4 ${isInbound ? 'bg-white rounded-lg p-3 -mx-1 shadow-sm' : ''}`}>
             {i > 0 && <hr className="border-0 border-t border-gray-200 mb-3" />}
             <EmailHeader msg={msg} />
             <div
@@ -180,15 +217,51 @@ function ThreadMessages({ conv }: { conv: Conversation }) {
   );
 }
 
+/** Compact editable header row for To/CC/BCC/Subject */
+function DraftHeaderFields({ fields, onChange }: {
+  fields: EditFields;
+  onChange: (patch: Partial<EditFields>) => void;
+}) {
+  const inputClass = "flex-1 text-[13px] px-1.5 py-0.5 border border-gray-200 rounded bg-white outline-none focus:border-blue-400 font-[Arial,Helvetica,sans-serif]";
+  const labelClass = "text-gray-400 text-[11px] min-w-[52px] shrink-0 pt-0.5";
+
+  return (
+    <div className="px-3 py-2 bg-gray-50 border-b border-gray-200 space-y-1">
+      <div className="flex items-center gap-1">
+        <span className={labelClass}>To:</span>
+        <input data-testid="draft-to" className={inputClass} value={fields.to} onChange={e => onChange({ to: e.target.value })} />
+      </div>
+      <div className="flex items-center gap-1">
+        <span className={labelClass}>CC:</span>
+        <input data-testid="draft-cc" className={inputClass} value={fields.cc} onChange={e => onChange({ cc: e.target.value })} />
+      </div>
+      <div className="flex items-center gap-1">
+        <span className={labelClass}>BCC:</span>
+        <input data-testid="draft-bcc" className={inputClass} value={fields.bcc} onChange={e => onChange({ bcc: e.target.value })} />
+      </div>
+      <div className="flex items-center gap-1">
+        <span className={labelClass}>Subject:</span>
+        <input data-testid="draft-subject" className={inputClass} value={fields.subject} onChange={e => onChange({ subject: e.target.value })} />
+      </div>
+    </div>
+  );
+}
+
 /** Split-pane editor (left) + preview (right) for the AI draft */
-function DraftEditor({ draft, editBody, onEditBodyChange, isGenerating, onGenerate, textareaRef }: {
+function DraftEditor({ draft, editFields, onFieldChange, isGenerating, onGenerate, textareaRef }: {
   draft: Message | null;
-  editBody: string;
-  onEditBodyChange: (v: string) => void;
+  editFields: EditFields;
+  onFieldChange: (patch: Partial<EditFields>) => void;
   isGenerating: boolean;
   onGenerate?: () => void;
   textareaRef: React.RefObject<HTMLTextAreaElement | null>;
 }) {
+  const previewHtml = useMemo(() => {
+    if (!editFields.body) return '';
+    const raw = marked.parse(editFields.body, { async: false }) as string;
+    return DOMPurify.sanitize(raw);
+  }, [editFields.body]);
+
   if (!draft && !isGenerating) {
     return (
       <div className="text-[13px] text-gray-400 text-center py-4 border-t-2 border-dashed border-gray-300">
@@ -218,6 +291,7 @@ function DraftEditor({ draft, editBody, onEditBodyChange, isGenerating, onGenera
       <div className="text-xs font-semibold text-gray-500 px-3 py-1.5 bg-gray-50 border-b border-gray-200 shrink-0">
         AI Draft
       </div>
+      <DraftHeaderFields fields={editFields} onChange={onFieldChange} />
       <div className="flex flex-1 overflow-hidden">
         {/* Left: Markdown editor */}
         <div className="flex-1 flex flex-col border-r border-gray-200">
@@ -226,20 +300,27 @@ function DraftEditor({ draft, editBody, onEditBodyChange, isGenerating, onGenera
           </div>
           <textarea
             ref={textareaRef}
-            value={editBody}
-            onChange={e => onEditBodyChange(e.target.value)}
+            value={editFields.body}
+            onChange={e => onFieldChange({ body: e.target.value })}
             className="flex-1 p-2 text-sm font-[Arial,Helvetica,sans-serif] leading-normal resize-none border-0 outline-none"
             style={{ minHeight: '120px' }}
           />
         </div>
-        {/* Right: Preview */}
+        {/* Right: Preview (rendered markdown) */}
         <div className="flex-1 flex flex-col">
           <div className="text-[10px] text-gray-400 px-2 py-1 bg-gray-50 border-b border-gray-100 shrink-0">
             Preview
           </div>
-          <div className="flex-1 overflow-y-auto p-2 text-sm font-[Arial,Helvetica,sans-serif] leading-normal text-[#222] whitespace-pre-wrap">
-            {editBody || '(empty)'}
-          </div>
+          {previewHtml ? (
+            <div
+              className="flex-1 overflow-y-auto p-2 text-sm font-[Arial,Helvetica,sans-serif] leading-normal text-[#222] prose prose-sm max-w-none"
+              dangerouslySetInnerHTML={{ __html: previewHtml }}
+            />
+          ) : (
+            <div className="flex-1 overflow-y-auto p-2 text-sm font-[Arial,Helvetica,sans-serif] leading-normal text-gray-400">
+              (empty)
+            </div>
+          )}
         </div>
       </div>
     </div>
@@ -253,11 +334,12 @@ function DraftEditor({ draft, editBody, onEditBodyChange, isGenerating, onGenera
 //                      INBOX RESPONSE LIFECYCLE
 //
 //   (no draft) ──→ generating ──→ generated ──┬──→ approved ──→ sending ──→ sent
-//                                   ↑         │
-//                             [r] regen    [x] skip
-//                                   ↑         │
-//                                 skipped ←───┘
-//                               [x] unskip
+//        ↑                          ↑         │                              │
+//        │                    [r] regen    [x] skip                 [r] follow-up
+//        │                          ↑         │                              │
+//        │                        skipped ←───┘                              │
+//        │                      [x] unskip                                   │
+//        └───────────────────────────────────────────────────────────────────┘
 //
 // ┌─────────────┬────────────┬───────────┬────────────┬────────┐
 // │ Draft State │ [x]        │ [a]       │ Send       │ [r]    │
@@ -268,7 +350,7 @@ function DraftEditor({ draft, editBody, onEditBodyChange, isGenerating, onGenera
 // │ approved    │  Skip  ▶   │  -        │  -         │  ↻     │
 // │ skipped     │  Unskip    │  Queue ▶  │  -         │  ↻     │
 // │ sending     │  -         │  -        │  -         │  -     │
-// │ sent        │  -         │  -        │  -         │  -     │
+// │ sent        │  -         │  -        │  -         │  ↻ flup│
 // └─────────────┴────────────┴───────────┴────────────┴────────┘
 //
 // ▶ = auto-advance to next needs-review item
@@ -282,8 +364,11 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter }: InboxQueuePr
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadingAction, setLoadingAction] = useState<string | null>(null);
-  const [editBody, setEditBody] = useState('');
+  const [editFields, setEditFields] = useState<EditFields>(emptyEditFields);
   const { toast: actionToast, showToast } = useToast();
+  const handleFieldChange = useCallback((patch: Partial<EditFields>) => {
+    setEditFields(prev => ({ ...prev, ...patch }));
+  }, []);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   // Load conversations
@@ -321,8 +406,12 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter }: InboxQueuePr
   const isGenerating = currentStatus === 'generating';
 
   // Track whether editor content has been modified from the original draft
-  const draftOriginalBody = activeDraft?.body || activeDraft?.generated_body || '';
-  const hasEdits = editBody !== draftOriginalBody;
+  const draftDefaults = useMemo(() => buildEditFields(activeDraft), [activeDraft]);
+  const hasEdits = editFields.body !== draftDefaults.body ||
+    editFields.to !== draftDefaults.to ||
+    editFields.cc !== draftDefaults.cc ||
+    editFields.bcc !== draftDefaults.bcc ||
+    editFields.subject !== draftDefaults.subject;
 
   // Optimistic status update
   const updateConvStatus = useCallback((convId: number, newStatus: string) => {
@@ -347,11 +436,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter }: InboxQueuePr
   useEffect(() => {
     if (selected) {
       const draft = getActiveDraft(selected);
-      if (draft) {
-        setEditBody(draft.body || draft.generated_body || '');
-      } else {
-        setEditBody('');
-      }
+      setEditFields(buildEditFields(draft));
     }
   }, [selectedId]);
 
@@ -388,10 +473,12 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter }: InboxQueuePr
 
     setLoadingAction('approve');
     try {
-      const body: Record<string, string> = {};
-      if (hasEdits) {
-        body.final_body = editBody;
-      }
+      const body: Record<string, unknown> = {};
+      if (editFields.body !== draftDefaults.body) body.final_body = editFields.body;
+      if (editFields.to !== draftDefaults.to) body.final_to = parseEmails(editFields.to);
+      if (editFields.cc !== draftDefaults.cc) body.final_cc = parseEmails(editFields.cc);
+      if (editFields.bcc !== draftDefaults.bcc) body.final_bcc = parseEmails(editFields.bcc);
+      if (editFields.subject !== draftDefaults.subject) body.final_subject = editFields.subject;
       await apiFetch(`/admin/inbox_responses/${responseId}/approve.json`, csrfToken, {
         method: 'POST', body: JSON.stringify(body),
       });
@@ -401,7 +488,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter }: InboxQueuePr
     } finally {
       setLoadingAction(null);
     }
-  }, [selected, loadingAction, canApprove, responseId, currentStatus, hasEdits, editBody, csrfToken, findNextToReview]);
+  }, [selected, loadingAction, canApprove, responseId, currentStatus, hasEdits, editFields, draftDefaults, csrfToken, findNextToReview]);
 
   const handleSendSingle = useCallback(async () => {
     if (!selected || loadingAction || !canSendSingle || !responseId) return;
@@ -413,10 +500,12 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter }: InboxQueuePr
 
     setLoadingAction('send');
     try {
-      const body: Record<string, string> = {};
-      if (hasEdits) {
-        body.final_body = editBody;
-      }
+      const body: Record<string, unknown> = {};
+      if (editFields.body !== draftDefaults.body) body.final_body = editFields.body;
+      if (editFields.to !== draftDefaults.to) body.final_to = parseEmails(editFields.to);
+      if (editFields.cc !== draftDefaults.cc) body.final_cc = parseEmails(editFields.cc);
+      if (editFields.bcc !== draftDefaults.bcc) body.final_bcc = parseEmails(editFields.bcc);
+      if (editFields.subject !== draftDefaults.subject) body.final_subject = editFields.subject;
       await apiFetch(`/admin/inbox_responses/${responseId}/send_single.json`, csrfToken, {
         method: 'POST', body: JSON.stringify(body),
       });
@@ -426,7 +515,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter }: InboxQueuePr
     } finally {
       setLoadingAction(null);
     }
-  }, [selected, loadingAction, canSendSingle, responseId, currentStatus, hasEdits, editBody, csrfToken]);
+  }, [selected, loadingAction, canSendSingle, responseId, currentStatus, hasEdits, editFields, draftDefaults, csrfToken]);
 
   const handleSkip = useCallback(async () => {
     if (!selected || loadingAction || !canSkip) return;
@@ -504,7 +593,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter }: InboxQueuePr
           ),
         };
       }));
-      setEditBody('');
+      setEditFields(emptyEditFields);
       showToast('Regenerating...');
     } catch {
       showToast('Error regenerating');
@@ -532,24 +621,24 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter }: InboxQueuePr
 
   const handleGenerate = useCallback(async () => {
     if (!selected || loadingAction || !replyId) return;
-    // Don't generate if draft already exists
-    if (activeDraft) return;
+    // Don't generate if draft already exists (but allow follow-ups when sent)
+    if (activeDraft && currentStatus !== 'sent') return;
 
     setLoadingAction('generate');
     updateConvStatus(selected.conversation_id, 'generating');
-    showToast('Generating AI reply...');
+    showToast(currentStatus === 'sent' ? 'Generating follow-up...' : 'Generating AI reply...');
 
     try {
       await apiFetch(`/admin/inbox/generate_response.json`, csrfToken, {
         method: 'POST', body: JSON.stringify({ reply_id: replyId }),
       });
     } catch {
-      updateConvStatus(selected.conversation_id, 'pending');
+      updateConvStatus(selected.conversation_id, currentStatus === 'sent' ? 'sent' : 'pending');
       showToast('Error generating');
     } finally {
       setLoadingAction(null);
     }
-  }, [selected, loadingAction, replyId, activeDraft, csrfToken]);
+  }, [selected, loadingAction, replyId, activeDraft, currentStatus, csrfToken]);
 
   // Poll for generating → generated transitions
   const generatingCount = conversations.filter(c => c.status === 'generating').length;
@@ -609,7 +698,9 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter }: InboxQueuePr
           break;
         case 'r':
           e.preventDefault();
-          if (activeDraft) {
+          if (currentStatus === 'sent') {
+            handleGenerate();
+          } else if (activeDraft) {
             handleRegenerate();
           } else {
             handleGenerate();
@@ -619,7 +710,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter }: InboxQueuePr
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [conversations, selectedIndex, loadingAction, selected, activeDraft, handleApprove, handleSkipOrUnskip, handleRegenerate, handleGenerate]);
+  }, [conversations, selectedIndex, loadingAction, selected, activeDraft, currentStatus, handleApprove, handleSkipOrUnskip, handleRegenerate, handleGenerate]);
 
   if (loading) {
     return <div className="p-6 text-gray-400 text-center">Loading inbox...</div>;
@@ -682,20 +773,44 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter }: InboxQueuePr
                 </div>
               </div>
 
-              {/* Thread messages (scrollable) */}
-              <ThreadMessages conv={selected} />
+              {/* Thread + draft area — relative container for sending overlay */}
+              <div className="flex-1 flex flex-col overflow-hidden relative">
+                {/* Thread messages (scrollable) */}
+                <ThreadMessages conv={selected} />
 
-              {/* Draft editor/preview (fixed at bottom of center pane) */}
-              {(activeDraft || isGenerating || currentStatus === 'pending') && (
-                <DraftEditor
-                  draft={activeDraft}
-                  editBody={editBody}
-                  onEditBodyChange={setEditBody}
-                  isGenerating={isGenerating}
-                  onGenerate={!activeDraft && !isGenerating && replyId ? handleGenerate : undefined}
-                  textareaRef={textareaRef}
-                />
-              )}
+                {/* Draft editor/preview (fixed at bottom of center pane) */}
+                {currentStatus === 'sent' ? (
+                  <div className="text-center py-6 border-t-2 border-dashed border-gray-300">
+                    <div className="text-emerald-600 text-lg mb-2">&#10003; Sent</div>
+                    <button
+                      onClick={handleGenerate}
+                      disabled={!!loadingAction}
+                      className="text-[13px] text-rose-700 hover:underline font-medium cursor-pointer bg-transparent border-0"
+                    >
+                      [r] Generate Follow-up
+                    </button>
+                  </div>
+                ) : (activeDraft || isGenerating || currentStatus === 'pending') ? (
+                  <DraftEditor
+                    draft={activeDraft}
+                    editFields={editFields}
+                    onFieldChange={handleFieldChange}
+                    isGenerating={isGenerating}
+                    onGenerate={!activeDraft && !isGenerating && replyId ? handleGenerate : undefined}
+                    textareaRef={textareaRef}
+                  />
+                ) : null}
+
+                {/* Sending overlay */}
+                {currentStatus === 'sending' && (
+                  <div className="absolute inset-0 bg-white/70 flex items-center justify-center z-10">
+                    <div className="text-center">
+                      <div className="inline-block w-6 h-6 border-2 border-gray-300 border-t-emerald-600 rounded-full animate-spin mb-2" />
+                      <div className="text-sm text-gray-600 font-medium">Sending...</div>
+                    </div>
+                  </div>
+                )}
+              </div>
 
               {/* Action bar */}
               <div className="flex gap-2 px-4 py-2 flex-wrap shrink-0 border-t border-[var(--fog-dark,#d1d5db)] bg-[#fafafa]">
@@ -782,6 +897,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter }: InboxQueuePr
                 membershipStatus={selected.user.membership_status}
                 socialConnections={selected.user.social_connections}
                 memories={selected.user.memories}
+                userId={selected.user.id}
               />
             </div>
           ) : (
@@ -794,7 +910,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter }: InboxQueuePr
 
       {/* Status bar */}
       <div className="px-4 py-1 bg-[var(--earth-dark,#374151)] text-white/70 text-[11px] shrink-0 flex items-center gap-1">
-        {`j/k nav \u00B7 a approve \u00B7 x ${currentStatus === 'skipped' ? 'unskip' : 'skip'} \u00B7 r ${activeDraft ? 'regen' : 'generate'} \u00B7 \u2318\u23CE approve from editor`}
+        {`j/k nav \u00B7 a approve \u00B7 x ${currentStatus === 'skipped' ? 'unskip' : 'skip'} \u00B7 r ${currentStatus === 'sent' ? 'follow-up' : activeDraft ? 'regen' : 'generate'} \u00B7 \u2318\u23CE approve from editor`}
       </div>
     </div>
   );
