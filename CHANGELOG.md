@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.24.3.3] - 2026-02-18
+
+### Added
+- **Sending spinner overlay** — MembershipReviewer and DigestReviewer now show the same spinning overlay as InboxQueue when emails are being sent
+- **Generating spinner in inbox** — "Generate AI Reply" now shows a spinning indicator while the AI draft is being created, instead of plain text
+
 ## [0.24.3.2] - 2026-02-18
 
 ### Fixed
