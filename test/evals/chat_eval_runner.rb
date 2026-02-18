@@ -217,42 +217,28 @@ class ChatEvalRunner
       user_message: @test_case["user_message"]
     )
 
-    # Capture tool calls AND results during execution
+    # Capture tool calls AND results via the ToolCallingLoop callback block
     tool_calls = []
     tool_results = []
-    original_handle = ChatResponderService.instance_method(:handle_tool_calls)
-
-    # Track tool call rounds for LLM counting
     llm_call_tracker = self
 
-    # Monkey-patch to capture tool calls and results (restored after)
-    ChatResponderService.define_method(:handle_tool_calls) do |tool_uses|
-      tool_uses = [tool_uses] unless tool_uses.is_a?(Array)
-      # Each batch of tool calls followed by responses = 1 additional LLM round trip
-      llm_call_tracker.instance_variable_set(:@llm_call_count, llm_call_tracker.instance_variable_get(:@llm_call_count) + 1)
-      tool_uses.each do |tool_use|
-        tool_calls << { name: tool_use[:name], input: tool_use[:input] || {} }
+    result = service.call(stream: false) do |event|
+      case event[:type]
+      when :tool_execute
+        tool_calls << { name: event[:name], input: event[:input] || {} }
         if verbose
-          puts "  [TOOL CALL] #{tool_use[:name]}: #{tool_use[:input].to_s.truncate(100)}"
+          puts "  [TOOL CALL] #{event[:name]}: #{event[:input].to_s.truncate(100)}"
         end
+      when :tool_result
+        result_preview = event[:result].to_s.truncate(500)
+        tool_results << { tool: event[:name], result: result_preview }
+        if verbose
+          puts "  [TOOL RESULT] #{event[:name]}: #{result_preview&.truncate(300)}"
+        end
+      when :iteration
+        # Each tool loop iteration = 1 additional LLM round trip
+        llm_call_tracker.instance_variable_set(:@llm_call_count, llm_call_tracker.instance_variable_get(:@llm_call_count) + 1)
       end
-      results = original_handle.bind(self).call(tool_uses)
-      # Capture results - handle_tool_calls returns array of {id:, name:, result:}
-      results.each_with_index do |r, i|
-        result_preview = r[:result].to_s.truncate(500) if r[:result]
-        tool_results << { tool: r[:name] || tool_calls[tool_calls.length - tool_uses.length + i][:name], result: result_preview }
-        if verbose
-          puts "  [TOOL RESULT] #{r[:name]}: #{result_preview&.truncate(300)}"
-        end
-      end if results.is_a?(Array)
-      results
-    end
-
-    begin
-      result = service.call(stream: false)
-    ensure
-      # Restore original method
-      ChatResponderService.define_method(:handle_tool_calls, original_handle)
     end
 
     api_duration = Time.current - api_start_time

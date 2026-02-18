@@ -73,6 +73,7 @@ module ToolCallingLoop
 
       # Check if we need to handle tool calls
       if response[:tool_use].present?
+        block&.call({ type: :iteration, iteration: iterations })
         tool_results = execute_tool_calls(response[:tool_use], tool_call_log, &block)
 
         # Build assistant content with both text and tool_use blocks
