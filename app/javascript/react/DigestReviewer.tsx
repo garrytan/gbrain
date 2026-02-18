@@ -4,7 +4,7 @@ import autosize from 'autosize';
 import { apiFetch, escapeHtml, digestBodyToPreviewHtml, statusIcon, statusColor } from './shared/helpers';
 import type { EmbeddableMedia } from './shared/helpers';
 import { useToast, Toast } from './shared/useToast';
-import { ItemList } from './shared/ItemList';
+import { ItemList, FilterTabs, SidebarSearch } from './shared/ItemList';
 import { UserInfoPanel } from './shared/UserInfoPanel';
 
 // ─── Types ──────────────────────────────────────────────────────
@@ -336,6 +336,8 @@ function DigestReviewer({
   const bodyFocusedRef = useRef(false);
   const [simulateReplyText, setSimulateReplyText] = useState('');
   const [simulateReplyStatus, setSimulateReplyStatus] = useState<string | null>(null);
+  const [digestFilter, setDigestFilter] = useState<string>('to_review');
+  const [digestSearch, setDigestSearch] = useState('');
   const { toast: actionToast, showToast: showActionToast } = useToast();
 
   // Debounced preview body
@@ -712,6 +714,18 @@ function DigestReviewer({
     return () => window.removeEventListener('keydown', handler);
   }, [emails, selectedId, editSubject, editBody, loadingAction, isActionable, handleApprove, handleSkip, handleRegenerate]);
 
+  // Client-side filtering for sidebar
+  const filteredEmails = emails.filter(e => {
+    if (digestFilter === 'to_review') {
+      if (!['pending', 'generating', 'generated'].includes(e.status)) return false;
+    }
+    if (digestSearch) {
+      const q = digestSearch.toLowerCase();
+      if (!e.user_name.toLowerCase().includes(q) && !e.user_email.toLowerCase().includes(q)) return false;
+    }
+    return true;
+  });
+
   const approvedCount = emails.filter(e => e.status === 'approved').length;
   const pendingCount = emails.filter(e => ['pending', 'generated'].includes(e.status)).length;
   const skippedCount = emails.filter(e => e.status === 'skipped').length;
@@ -757,12 +771,18 @@ function DigestReviewer({
             <div className="text-xs text-gray-500 mt-0.5">
               {new Date(run.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
             </div>
-            <div className="text-[11px] text-gray-400 mt-1">
+            <FilterTabs
+              active={digestFilter}
+              onChange={setDigestFilter}
+              tabs={[{ key: 'to_review', label: 'To Review' }, { key: 'all', label: 'All' }]}
+            />
+            <div className="text-[11px] text-gray-400 mt-1 mb-1.5">
               {run.total_count} users | {approvedCount} queued | {skippedCount} skipped | {pendingCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{sentCount > 0 ? ` | ${sentCount} sent` : ''}
             </div>
+            <SidebarSearch value={digestSearch} onChange={setDigestSearch} placeholder="Search by name or email..." />
           </div>
           <ItemList
-            items={emails.map(e => ({ id: e.id, label: e.user_name, subLabel: e.user_email, status: e.status }))}
+            items={filteredEmails.map(e => ({ id: e.id, label: e.user_name, subLabel: e.user_email, status: e.status }))}
             selectedId={selectedId}
             onSelect={setSelectedId}
           />

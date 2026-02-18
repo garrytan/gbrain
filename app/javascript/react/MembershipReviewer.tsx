@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import { apiFetch, scoreColor, scoreBadge, timeAgo, statusIcon, statusColor } from './shared/helpers';
 import { useToast, Toast } from './shared/useToast';
-import { ItemList } from './shared/ItemList';
+import { ItemList, FilterTabs, SidebarSearch } from './shared/ItemList';
 
 // ─── Types ──────────────────────────────────────────────────────
 
@@ -55,6 +55,7 @@ interface ApplicantUser {
 
 interface MembershipData {
   id: number;
+  status: string;
   user: ApplicantUser;
   applied_at: string | null;
   lifetime: boolean;
@@ -370,6 +371,8 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
   const [editBody, setEditBody] = useState('');
   const [skippedIds, setSkippedIds] = useState<Set<number>>(new Set());
   const pollingRef = useRef<number | null>(null);
+  const [activeFilter, setActiveFilter] = useState<string>('to_review');
+  const [searchText, setSearchText] = useState('');
 
   // Status helper
   const getStatus = useCallback((m: MembershipData) => getDisplayStatus(m, skippedIds), [skippedIds]);
@@ -427,6 +430,23 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
     const s = m.welcome_email?.status;
     return !s || s === 'generating' || s === 'pending' || s === 'generated';
   }).length;
+
+  // Client-side filtering for sidebar
+  const filteredMemberships = memberships.filter(m => {
+    // Status filter
+    if (activeFilter === 'to_review') {
+      const emailStatus = m.welcome_email?.status;
+      if (emailStatus === 'sent' || emailStatus === 'sending') return false;
+    }
+    // Search filter
+    if (searchText) {
+      const q = searchText.toLowerCase();
+      const name = (m.user.name || '').toLowerCase();
+      const email = m.user.email.toLowerCase();
+      if (!name.includes(q) && !email.includes(q)) return false;
+    }
+    return true;
+  });
 
   // Button availability
   const emailReady = emailStatus === 'generated';
@@ -773,13 +793,18 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
         {/* Left: Applicant list */}
         <div className="w-60 border-r border-[var(--fog-dark,#d1d5db)] flex flex-col bg-[var(--fog-light,#f9fafb)] shrink-0">
           <div className="p-3 border-b border-[var(--fog-dark,#d1d5db)]">
-            <div className="text-sm font-semibold">Review Applications</div>
-            <div className="text-[11px] text-gray-400 mt-1">
+            <FilterTabs
+              active={activeFilter}
+              onChange={setActiveFilter}
+              tabs={[{ key: 'to_review', label: 'To Review' }, { key: 'all', label: 'All' }]}
+            />
+            <div className="text-[11px] text-gray-400 mt-1 mb-1.5">
               {approvedCount > 0 && `${approvedCount} queued | `}{skippedCount > 0 && `${skippedCount} skipped | `}{toReviewCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{sentCount > 0 ? ` | ${sentCount} sent` : ''}
             </div>
+            <SidebarSearch value={searchText} onChange={setSearchText} placeholder="Search by name or email..." />
           </div>
           <ItemList
-            items={memberships.map(m => ({ id: m.id, label: m.user.name || m.user.email, subLabel: m.user.email, status: getDisplayStatus(m, skippedIds) }))}
+            items={filteredMemberships.map(m => ({ id: m.id, label: m.user.name || m.user.email, subLabel: m.user.email, status: getDisplayStatus(m, skippedIds) }))}
             selectedId={selectedId}
             onSelect={setSelectedId}
           />

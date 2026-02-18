@@ -10,6 +10,7 @@ import type { MembershipReviewerProps, MembershipData } from '../MembershipRevie
 const mockMemberships: MembershipData[] = [
   {
     id: 1,
+    status: 'applied',
     user: {
       id: 10,
       name: 'Jane Chen',
@@ -53,6 +54,7 @@ const mockMemberships: MembershipData[] = [
   },
   {
     id: 2,
+    status: 'applied',
     user: {
       id: 11,
       name: 'Tom Park',
@@ -260,9 +262,9 @@ describe('MembershipReviewer', () => {
       expect(screen.getByDisplayValue(/ADU nightmares/)).toBeInTheDocument();
     });
 
-    // Click Tom's entry in sidebar (cursor-pointer items are the clickable entries)
+    // Click Tom's entry in sidebar (list items inside overflow-y-auto)
     const sidebar = document.querySelector('.w-60');
-    const sidebarEntries = sidebar!.querySelectorAll('.cursor-pointer');
+    const sidebarEntries = sidebar!.querySelectorAll('.overflow-y-auto > div');
     expect(sidebarEntries.length).toBe(2);
     // Tom is the second entry
     fireEvent.click(sidebarEntries[1]);
@@ -429,6 +431,7 @@ describe('MembershipReviewer', () => {
       },
       {
         id: 2,
+        status: 'applied',
         user: {
           id: 11,
           name: 'Tom Park',
@@ -563,6 +566,7 @@ describe('MembershipReviewer', () => {
       },
       {
         id: 2,
+        status: 'applied',
         user: { id: 11, name: 'Tom Park', email: 'tom@example.com', location: 'Berkeley, CA', why_join: 'Looks interesting.', civic_issues: null, most_broken: null, influential_leader: null, grew_up: null, civic_anger_story: null },
         applied_at: '2026-02-02T12:00:00Z',
         lifetime: false,
@@ -704,6 +708,7 @@ describe('MembershipReviewer', () => {
       { ...mockMemberships[0] },
       {
         id: 2,
+        status: 'applied',
         user: { id: 11, name: 'Tom Park', email: 'tom@example.com', location: 'Berkeley, CA', why_join: 'Looks interesting.', civic_issues: null, most_broken: null, influential_leader: null, grew_up: null, civic_anger_story: null },
         applied_at: '2026-02-02T12:00:00Z',
         lifetime: false,
@@ -758,6 +763,7 @@ describe('MembershipReviewer', () => {
       },
       {
         id: 2,
+        status: 'applied',
         user: { id: 11, name: 'Tom Park', email: 'tom@example.com', location: 'Berkeley, CA', why_join: 'Looks interesting.', civic_issues: null, most_broken: null, influential_leader: null, grew_up: null, civic_anger_story: null },
         applied_at: '2026-02-02T12:00:00Z',
         lifetime: false,
@@ -848,6 +854,12 @@ describe('MembershipReviewer', () => {
 
     render(<MembershipReviewer {...defaultProps} />);
 
+    // Switch to "All" filter so sending/sent items are visible
+    await waitFor(() => {
+      expect(screen.getByText('All')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByText('All'));
+
     // Initially shows sending status
     await waitFor(() => {
       const sidebar = document.querySelector('.w-60');
@@ -895,9 +907,9 @@ describe('MembershipReviewer', () => {
       expect(screen.getByText('Generate Welcome Email')).toBeInTheDocument();
     });
 
-    // Navigate back to Jane via sidebar click (first cursor-pointer entry)
+    // Navigate back to Jane via sidebar click (first list item)
     const sidebar = document.querySelector('.w-60');
-    const sidebarEntries = sidebar!.querySelectorAll('.cursor-pointer');
+    const sidebarEntries = sidebar!.querySelectorAll('.overflow-y-auto > div');
     fireEvent.click(sidebarEntries[0]); // Jane is first
 
     await waitFor(() => {
@@ -1078,5 +1090,138 @@ describe('MembershipReviewer', () => {
 
     fireEvent.keyDown(input, { key: 'Escape' });
     expect(document.activeElement).not.toBe(input);
+  });
+
+  // ─── Sidebar search & filter tests ────────────────────────────
+
+  it('search filters sidebar by name', async () => {
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      const sidebar = document.querySelector('.w-60');
+      expect(sidebar!.textContent).toContain('Jane Chen');
+      expect(sidebar!.textContent).toContain('Tom Park');
+    });
+
+    const searchInput = screen.getByPlaceholderText('Search by name or email...');
+    fireEvent.change(searchInput, { target: { value: 'Jane' } });
+
+    await waitFor(() => {
+      const sidebar = document.querySelector('.w-60');
+      expect(sidebar!.textContent).toContain('Jane Chen');
+      expect(sidebar!.textContent).not.toContain('Tom Park');
+    });
+  });
+
+  it('search filters sidebar by email', async () => {
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      const sidebar = document.querySelector('.w-60');
+      expect(sidebar!.textContent).toContain('Jane Chen');
+    });
+
+    const searchInput = screen.getByPlaceholderText('Search by name or email...');
+    fireEvent.change(searchInput, { target: { value: 'tom@' } });
+
+    await waitFor(() => {
+      const sidebar = document.querySelector('.w-60');
+      expect(sidebar!.textContent).toContain('Tom Park');
+      expect(sidebar!.textContent).not.toContain('Jane Chen');
+    });
+  });
+
+  it('"To Review" filter hides sent welcome emails', async () => {
+    const withSent: MembershipData[] = [
+      { ...mockMemberships[0] }, // Jane: generated email → visible
+      {
+        id: 3,
+        status: 'approved',
+        user: { id: 12, name: 'Sent User', email: 'sent@example.com', location: null, why_join: null, civic_issues: null, most_broken: null, influential_leader: null, grew_up: null, civic_anger_story: null },
+        applied_at: '2026-02-03T12:00:00Z',
+        lifetime: false,
+        screening: null,
+        social_connections: [],
+        welcome_email: { ...mockMemberships[0].welcome_email!, status: 'sent' },
+      },
+    ];
+    const sentFetch = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/review.json')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(withSent) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('fetch', sentFetch);
+
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      const sidebar = document.querySelector('.w-60');
+      expect(sidebar!.textContent).toContain('Jane Chen');
+      // "To Review" is default filter — sent user should be hidden
+      expect(sidebar!.textContent).not.toContain('Sent User');
+    });
+  });
+
+  it('"All" filter shows everything including sent', async () => {
+    const withSent: MembershipData[] = [
+      { ...mockMemberships[0] },
+      {
+        id: 3,
+        status: 'approved',
+        user: { id: 12, name: 'Sent User', email: 'sent@example.com', location: null, why_join: null, civic_issues: null, most_broken: null, influential_leader: null, grew_up: null, civic_anger_story: null },
+        applied_at: '2026-02-03T12:00:00Z',
+        lifetime: false,
+        screening: null,
+        social_connections: [],
+        welcome_email: { ...mockMemberships[0].welcome_email!, status: 'sent' },
+      },
+    ];
+    const sentFetch = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/review.json')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(withSent) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('fetch', sentFetch);
+
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getAllByText('Jane Chen').length).toBeGreaterThanOrEqual(1);
+    });
+
+    // Click "All" tab
+    fireEvent.click(screen.getByText('All'));
+
+    await waitFor(() => {
+      const sidebar = document.querySelector('.w-60');
+      expect(sidebar!.textContent).toContain('Jane Chen');
+      expect(sidebar!.textContent).toContain('Sent User');
+    });
+  });
+
+  it('approved membership with queued email appears in sidebar on reload', async () => {
+    const withApproved: MembershipData[] = [
+      {
+        id: 5,
+        status: 'approved',
+        user: { id: 15, name: 'Queued User', email: 'queued@example.com', location: null, why_join: null, civic_issues: null, most_broken: null, influential_leader: null, grew_up: null, civic_anger_story: null },
+        applied_at: '2026-02-04T12:00:00Z',
+        lifetime: false,
+        screening: null,
+        social_connections: [],
+        welcome_email: { ...mockMemberships[0].welcome_email!, status: 'approved' },
+      },
+    ];
+    const approvedFetch = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/review.json')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(withApproved) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('fetch', approvedFetch);
+
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      const sidebar = document.querySelector('.w-60');
+      expect(sidebar!.textContent).toContain('Queued User');
+    });
   });
 });
