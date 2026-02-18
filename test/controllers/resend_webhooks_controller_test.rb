@@ -234,7 +234,7 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
     assert_equal sent_email.id, reply.digest_email_id
   end
 
-  test "inbound email returns ok when no matching digest email found" do
+  test "inbound email from unknown sender still creates UserReply" do
     payload = {
       type: "email.received",
       data: {
@@ -246,11 +246,48 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
       }
     }
 
-    assert_no_difference "UserReply.count" do
+    assert_difference "UserReply.count", 1 do
       post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
     end
 
     assert_response :ok
+    reply = UserReply.last
+    assert_nil reply.user_email_id
+    assert_nil reply.user_id
+    assert_equal "stranger@example.com", reply.from_email
+    assert_equal "Who is this?", reply.raw_body
+    assert_equal "needs_review", reply.inbox_status
+    assert_equal "processed", reply.processing_status
+    assert_not_nil reply.conversation_id  # self-assigned
+  end
+
+  test "cold inbound from known user creates reply with user but no user_email" do
+    # verified_user has an approved_email (status=approved), not sent/sending
+    # So the fallback won't find a matching user_email
+    user = users(:verified_user)
+    # Ensure no sent/sending emails for this user
+    user.user_emails.where(status: %w[sent sending]).destroy_all
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: user.email_address,
+        to: ["post@reply.garryslist.org"],
+        subject: "Hey Garry",
+        text: "Just wanted to reach out!",
+        message_id: "<cold-known-user@mail.example.com>"
+      }
+    }
+
+    assert_difference "UserReply.count", 1 do
+      post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    end
+
+    reply = UserReply.last
+    assert_nil reply.user_email_id
+    assert_equal user.id, reply.user_id
+    assert_equal "needs_review", reply.inbox_status
+    assert_equal "pending", reply.processing_status  # has user, will process
   end
 
   test "inbound email queues ProcessUserReplyJob" do

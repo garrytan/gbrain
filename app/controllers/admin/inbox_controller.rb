@@ -87,12 +87,12 @@ class Admin::InboxController < Admin::BaseController
       conv_emails = emails_by_conv[conv_id] || []
       conv_replies = replies_by_conv[conv_id] || []
 
-      # Find the primary user (from the first outbound email)
+      # Find the primary user (from the first outbound email, or first reply)
       first_email = conv_emails.first
       user = first_email ? users_by_id[first_email.user_id] : users_by_id[conv_replies.first&.user_id]
-      next unless user
 
-      screening = user.applicant_screening
+      # Cold inbound emails may have no user — use from_email for display
+      screening = user&.applicant_screening
       has_needs_review = conv_replies.any? { |r| r.inbox_status == "needs_review" }
 
       # Build chronological message list
@@ -148,9 +148,11 @@ class Admin::InboxController < Admin::BaseController
       # Determine subject from latest reply or first email
       conv_subject = conv_replies.last&.subject || conv_emails.first&.subject
 
-      {
-        conversation_id: conv_id,
-        user: {
+      # For cold inbound, derive display info from the reply
+      cold_from = conv_replies.first&.from_email
+
+      user_data = if user
+        {
           id: user.id,
           name: user.name || user.email_address,
           email: user.email_address,
@@ -163,7 +165,23 @@ class Admin::InboxController < Admin::BaseController
           memories: user.memories.active.high_confidence.order(created_at: :desc).limit(5).map { |m|
             { category: m.category, content: m.content }
           }
-        },
+        }
+      else
+        {
+          id: nil,
+          name: cold_from || "Unknown sender",
+          email: cold_from,
+          affinity_score: nil,
+          admin_summary: nil,
+          membership_status: nil,
+          social_connections: [],
+          memories: []
+        }
+      end
+
+      {
+        conversation_id: conv_id,
+        user: user_data,
         latest_at: latest_at&.iso8601,
         subject: conv_subject,
         has_needs_review: has_needs_review,

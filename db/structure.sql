@@ -2352,8 +2352,8 @@ ALTER SEQUENCE public.user_political_profiles_id_seq OWNED BY public.user_politi
 
 CREATE TABLE public.user_replies (
     id bigint NOT NULL,
-    user_email_id bigint NOT NULL,
-    user_id bigint NOT NULL,
+    user_email_id bigint,
+    user_id bigint,
     raw_body text NOT NULL,
     extracted_body text,
     from_email character varying,
@@ -5579,14 +5579,6 @@ ALTER TABLE ONLY public.content_bundle_items
 
 
 --
--- Name: user_replies fk_rails_be681bbeac; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.user_replies
-    ADD CONSTRAINT fk_rails_be681bbeac FOREIGN KEY (conversation_id) REFERENCES public.user_emails(id);
-
-
---
 -- Name: content_bundles fk_rails_be967f39b8; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5801,6 +5793,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260218150433'),
 ('20260217055148'),
 ('20260216161721'),
 ('20260216090951'),

@@ -137,17 +137,16 @@ class ResendWebhooksController < ApplicationController
     end
 
     # Fallback: match by from email → user → most recent sent/sending email
+    user = nil
     if user_email.nil?
       user = User.find_by(email_address: from_email&.strip&.downcase)
       user_email = user&.user_emails&.where(status: %w[sent sending])&.order(created_at: :desc)&.first
     end
 
-    unless user_email
-      Rails.logger.info("[ResendWebhook] Inbound email from #{from_email} — no matching user email found (user_email_id=#{user_email_id.inspect})")
-      return
-    end
+    # Even without a matching user_email, we still create the reply (cold inbound)
+    user ||= user_email&.user
 
-    if user_email.user&.blocked?
+    if user&.blocked?
       Rails.logger.info("[ResendWebhook] Inbound email from #{from_email} dropped — user is blocked")
       return
     end
@@ -157,7 +156,7 @@ class ResendWebhooksController < ApplicationController
 
     reply = UserReply.create!(
       user_email: user_email,
-      user: user_email.user,
+      user: user,
       raw_body: body,
       extracted_body: extracted_body.presence || body,
       from_email: from_email,
@@ -167,12 +166,16 @@ class ResendWebhooksController < ApplicationController
       to_addresses: to_addresses,
       cc_addresses: Array(data[:cc]).presence || Array(full_email&.dig(:cc)),
       html_body: full_email&.dig(:html),
-      processing_status: "pending",
+      processing_status: user ? "pending" : "processed",
+      inbox_status: "needs_review",
       received_at: Time.current
     )
 
-    ProcessUserReplyJob.perform_later(reply.id)
-    Rails.logger.info("[ResendWebhook] Inbound reply created: UserReply ##{reply.id} for UserEmail ##{user_email.id} from #{from_email}")
+    if user
+      ProcessUserReplyJob.perform_later(reply.id)
+    end
+
+    Rails.logger.info("[ResendWebhook] Inbound reply created: UserReply ##{reply.id} for UserEmail ##{user_email&.id || 'cold'} from #{from_email}")
   rescue ActiveRecord::RecordNotUnique
     Rails.logger.info("[ResendWebhook] Duplicate inbound email skipped: #{message_id}")
   rescue => e
