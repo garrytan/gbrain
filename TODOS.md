@@ -44,6 +44,11 @@ Tracked tasks and future work for Garry's List.
 - [x] **Drag-and-drop photo upload** - DONE (v0.23.2): Drag-and-drop images/videos/PDFs into media gallery on admin edit page
 - [ ] **Browse unknown failures** - Add a stack/list in admin processing runs view to browse all ProcessingOutcomes with outcome="unknown_failure". These indicate timeout/DB issues mid-write that need investigation.
 
+### News Bias
+- [ ] **P2: News Bias Eval Suite** — Build eval test suite for bias analysis prompts following `ApplicantAffinityEval` pattern. Create 8-12 YAML cases with known-bias articles and expected score ranges. Needed to iterate on prompt quality with confidence. Blocked by: V1 being live with enough real analyses to build cases from.
+- [ ] **P3: Event Comparison Across Publications** — When 3+ publications cover the same event, compare framing, sourcing, and emphasis side-by-side. Requires event clustering (embedding similarity on article titles within a date window). Highest-value feature from `docs/NEWS_BIAS_PLAN.md`. Depends on: V1 analyses populated across multiple publications.
+- [ ] **P3: Historical Bias Trending** — Track publication and writer average bias/quality scores over time. Requires either storing multiple analyses per article (re-analyze periodically) or snapshotting aggregate stats monthly. Depends on: V1 running for 2+ months with consistent data.
+
 ### Eval Tests
 - [x] **Featured image selection eval test** - DONE: Created `test/evals/cases/post_generation/featured_image_selection.yml` using bundle 10001 (UC Regents SAT)
 - [ ] **Analyze meta.confusion from LLM responses** - Both Phase 1 and Phase 2 have a 'meta' field in their response JSON. Run generator on multiple drafts, collect all meta.confusion feedback, and identify 10 improvements needed for prompts/data. Add 'meta' response to Phase 1 if not already present.
