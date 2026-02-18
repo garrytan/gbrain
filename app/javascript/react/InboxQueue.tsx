@@ -404,12 +404,13 @@ function DraftEditor({ draft, editFields, onFieldChange, isGenerating, onGenerat
 //
 // Keys: j/k nav · a approve · x skip · r regen · ⌘⏎ approve
 
-function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter }: InboxQueueProps) {
+function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter: initialFilter }: InboxQueueProps) {
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadingAction, setLoadingAction] = useState<string | null>(null);
   const [editFields, setEditFields] = useState<EditFields>(emptyEditFields);
+  const [activeFilter, setActiveFilter] = useState<string>(initialFilter || 'needs_review');
   const { toast: actionToast, showToast } = useToast();
   const handleFieldChange = useCallback((patch: Partial<EditFields>) => {
     setEditFields(prev => ({ ...prev, ...patch }));
@@ -418,17 +419,29 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter }: InboxQueuePr
   const splitContainerRef = useRef<HTMLDivElement>(null);
   const { splitPct, onMouseDown: onSplitterMouseDown } = useDraftSplitter(splitContainerRef);
 
+  /** Build fetch URL with current filter */
+  const buildInboxUrl = useCallback((filterValue: string) => {
+    const url = new URL(inboxUrl, window.location.origin);
+    url.searchParams.set('filter', filterValue);
+    return url.pathname + url.search;
+  }, [inboxUrl]);
+
+  const currentInboxUrl = useMemo(() => buildInboxUrl(activeFilter), [buildInboxUrl, activeFilter]);
+
   // Load conversations
   useEffect(() => {
-    apiFetch(inboxUrl, csrfToken)
+    setLoading(true);
+    apiFetch(currentInboxUrl, csrfToken)
       .then(r => r.json())
       .then((data: Conversation[]) => {
         const withStatus = data.map(c => ({ ...c, status: deriveStatus(c) }));
         setConversations(withStatus);
-        if (withStatus.length > 0) setSelectedId(withStatus[0].conversation_id);
+        if (withStatus.length > 0 && !withStatus.find(c => c.conversation_id === selectedId)) {
+          setSelectedId(withStatus[0].conversation_id);
+        }
         setLoading(false);
       });
-  }, [inboxUrl]);
+  }, [currentInboxUrl]);
 
   const selected = conversations.find(c => c.conversation_id === selectedId) || null;
   const selectedIndex = conversations.findIndex(c => c.conversation_id === selectedId);
@@ -491,20 +504,25 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter }: InboxQueuePr
   useEffect(() => {
     if (sendingCount === 0) return;
     const interval = setInterval(() => {
-      apiFetch(inboxUrl, csrfToken).then(r => r.json()).then((data: Conversation[]) => {
+      apiFetch(currentInboxUrl, csrfToken).then(r => r.json()).then((data: Conversation[]) => {
         const remoteByConv = new Map(data.map((c: Conversation) => [c.conversation_id, c]));
         setConversations(prev => prev.map(local => {
           const remote = remoteByConv.get(local.conversation_id);
-          if (remote && local.status === 'sending') {
-            const remoteStatus = deriveStatus(remote);
-            if (remoteStatus === 'sent') return { ...remote, status: 'sent' };
+          if (local.status === 'sending') {
+            if (remote) {
+              const remoteStatus = deriveStatus(remote);
+              if (remoteStatus === 'sent') return { ...remote, status: 'sent' };
+            } else {
+              // Conversation left the current filter (e.g. moved to "responded") — treat as sent
+              return { ...local, status: 'sent' };
+            }
           }
           return local;
         }));
       });
     }, 3000);
     return () => clearInterval(interval);
-  }, [sendingCount, inboxUrl, csrfToken]);
+  }, [sendingCount, currentInboxUrl, csrfToken]);
 
   // ─── Actions ────────────────────────────────────────────────
 
@@ -692,7 +710,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter }: InboxQueuePr
   useEffect(() => {
     if (generatingCount === 0) return;
     const interval = setInterval(() => {
-      apiFetch(inboxUrl, csrfToken).then(r => r.json()).then((data: Conversation[]) => {
+      apiFetch(currentInboxUrl, csrfToken).then(r => r.json()).then((data: Conversation[]) => {
         const remoteByConv = new Map(data.map((c: Conversation) => [c.conversation_id, c]));
         setConversations(prev => prev.map(local => {
           const remote = remoteByConv.get(local.conversation_id);
@@ -707,7 +725,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter }: InboxQueuePr
       });
     }, 3000);
     return () => clearInterval(interval);
-  }, [generatingCount, inboxUrl, csrfToken]);
+  }, [generatingCount, currentInboxUrl, csrfToken]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -768,7 +786,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter }: InboxQueuePr
       <div className="flex flex-col h-full font-sans items-center justify-center">
         <div className="text-base text-gray-500 mb-2">Inbox zero!</div>
         <div className="text-[13px] text-gray-400">
-          {filter === 'all' ? 'No conversations yet.' : 'No replies need review.'}
+          {activeFilter === 'all' ? 'No conversations yet.' : 'No replies need review.'}
         </div>
       </div>
     );
@@ -784,8 +802,29 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter }: InboxQueuePr
         {/* Left: Conversation list */}
         <div className="w-60 border-r border-[var(--fog-dark,#d1d5db)] flex flex-col bg-[var(--fog-light,#f9fafb)] shrink-0">
           <div className="p-3 border-b border-[var(--fog-dark,#d1d5db)]">
-            <div className="text-sm font-semibold">Inbox</div>
-            <div className="text-[11px] text-gray-400 mt-1">
+            <div className="flex items-center gap-3 mb-1">
+              <button
+                onClick={() => setActiveFilter('needs_review')}
+                className={`text-sm border-0 bg-transparent cursor-pointer px-0 pb-0.5 ${
+                  activeFilter === 'needs_review'
+                    ? 'font-semibold text-gray-800 border-b-2 border-gray-800'
+                    : 'font-normal text-gray-400 hover:text-gray-600'
+                }`}
+              >
+                To Review
+              </button>
+              <button
+                onClick={() => setActiveFilter('all')}
+                className={`text-sm border-0 bg-transparent cursor-pointer px-0 pb-0.5 ${
+                  activeFilter === 'all'
+                    ? 'font-semibold text-gray-800 border-b-2 border-gray-800'
+                    : 'font-normal text-gray-400 hover:text-gray-600'
+                }`}
+              >
+                All
+              </button>
+            </div>
+            <div className="text-[11px] text-gray-400">
               {approvedCount} queued | {skippedCount} skipped | {pendingCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{sentCount > 0 ? ` | ${sentCount} sent` : ''}
             </div>
           </div>
