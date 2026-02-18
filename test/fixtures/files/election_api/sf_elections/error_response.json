@@ -1,0 +1,7 @@
+{
+  "error": true,
+  "message": "Invalid SoQL query",
+  "data": {
+    "query": "SELECT * WHERE invalid_column = 'x'"
+  }
+}

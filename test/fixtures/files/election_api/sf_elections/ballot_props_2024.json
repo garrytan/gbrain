@@ -1,0 +1,62 @@
+[
+  {
+    "propletter": "A",
+    "proptitle": "Affordable Housing Bonds",
+    "month": "March",
+    "day": "5",
+    "year": "2024",
+    "date": "2024-03-05T00:00:00.000",
+    "description": "To construct, develop, acquire, and improve affordable rental housing for qualifying seniors, families, and individuals, and supportive housing and shelter for people experiencing homelessness, shall the City and County of San Francisco issue $300,000,000 in general obligation bonds, with independent citizen oversight?",
+    "pass_fail": "P",
+    "vote_counts_yes": "158,391",
+    "vote_counts_no": "66,630",
+    "percent_vote_yes": "0.7038943031983681",
+    "percent_vote_no": "0.29610569680163185",
+    "percent_required_to_pass": "66 2/3%",
+    "kind": "Bond",
+    "howplaced": "Supervisors",
+    "voter_information_pamphlet": {
+      "url": "https://webbie1.sfpl.org/multimedia/pdf/elections/March5_2024.pdf"
+    }
+  },
+  {
+    "propletter": "B",
+    "proptitle": "Police Staffing and Deferred Retirement",
+    "month": "March",
+    "day": "5",
+    "year": "2024",
+    "date": "2024-03-05T00:00:00.000",
+    "description": "Shall the City amend the Charter to set a minimum police staffing target and allow officers who retire and are rehired to defer retirement benefits while re-employed?",
+    "pass_fail": "P",
+    "vote_counts_yes": "141,892",
+    "vote_counts_no": "82,098",
+    "percent_vote_yes": "0.6335002906127507",
+    "percent_vote_no": "0.36649970938724926",
+    "percent_required_to_pass": "50%+1",
+    "kind": "Charter Amendment",
+    "howplaced": "Supervisors",
+    "voter_information_pamphlet": {
+      "url": "https://webbie1.sfpl.org/multimedia/pdf/elections/March5_2024.pdf"
+    }
+  },
+  {
+    "propletter": "C",
+    "proptitle": "Real Estate Transfer Tax Exemption and Office Space Conversion",
+    "month": "March",
+    "day": "5",
+    "year": "2024",
+    "date": "2024-03-05T00:00:00.000",
+    "description": "Shall the City amend the Business and Tax Regulations Code to provide a real estate transfer tax exemption for conversions of commercial buildings to residential use?",
+    "pass_fail": "P",
+    "vote_counts_yes": "161,120",
+    "vote_counts_no": "57,791",
+    "percent_vote_yes": "0.7360478131068236",
+    "percent_vote_no": "0.26395218689317635",
+    "percent_required_to_pass": "66 2/3%",
+    "kind": "Ordinance",
+    "howplaced": "Supervisors",
+    "voter_information_pamphlet": {
+      "url": "https://webbie1.sfpl.org/multimedia/pdf/elections/March5_2024.pdf"
+    }
+  }
+]

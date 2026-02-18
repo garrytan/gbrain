@@ -1,0 +1,75 @@
+{
+  "candidateRating": {
+    "candidate": {
+      "candidateId": "15723",
+      "firstName": "Gavin",
+      "lastName": "Newsom"
+    },
+    "rating": [
+      {
+        "ratingId": "12345",
+        "timespan": "2023",
+        "rating": "92",
+        "ratingName": "Lifetime Score",
+        "sigId": "1234",
+        "categories": {
+          "category": [
+            {
+              "categoryId": "2",
+              "name": "Environment"
+            }
+          ]
+        },
+        "sigName": "Sierra Club"
+      },
+      {
+        "ratingId": "12346",
+        "timespan": "2023",
+        "rating": "7",
+        "ratingName": "2023 Rating",
+        "sigId": "1235",
+        "categories": {
+          "category": [
+            {
+              "categoryId": "13",
+              "name": "Gun Rights"
+            }
+          ]
+        },
+        "sigName": "National Rifle Association"
+      },
+      {
+        "ratingId": "12347",
+        "timespan": "2022",
+        "rating": "95",
+        "ratingName": "2022 Rating",
+        "sigId": "1236",
+        "categories": {
+          "category": [
+            {
+              "categoryId": "36",
+              "name": "Civil Liberties"
+            }
+          ]
+        },
+        "sigName": "American Civil Liberties Union"
+      },
+      {
+        "ratingId": "12348",
+        "timespan": "2023",
+        "rating": "100",
+        "ratingName": "2023 Rating",
+        "sigId": "1237",
+        "categories": {
+          "category": [
+            {
+              "categoryId": "68",
+              "name": "Reproductive Issues"
+            }
+          ]
+        },
+        "sigName": "Planned Parenthood"
+      }
+    ]
+  }
+}

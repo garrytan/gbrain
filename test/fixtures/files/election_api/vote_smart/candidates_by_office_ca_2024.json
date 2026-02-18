@@ -1,0 +1,46 @@
+{
+  "candidateList": {
+    "candidate": [
+      {
+        "candidateId": "15723",
+        "firstName": "Gavin",
+        "nickName": "",
+        "middleName": "C.",
+        "lastName": "Newsom",
+        "suffix": "",
+        "electionParties": "Democratic",
+        "electionDistrictId": "0",
+        "electionDistrictName": "California",
+        "electionOffice": "Governor",
+        "electionOfficeId": "3",
+        "electionStateId": "CA",
+        "electionYear": "2022",
+        "electionSpecial": "false",
+        "electionDate": "11/08/2022",
+        "officeParties": "Democratic",
+        "runningMateId": "",
+        "runningMateName": ""
+      },
+      {
+        "candidateId": "192345",
+        "firstName": "Brian",
+        "nickName": "",
+        "middleName": "",
+        "lastName": "Dahle",
+        "suffix": "",
+        "electionParties": "Republican",
+        "electionDistrictId": "0",
+        "electionDistrictName": "California",
+        "electionOffice": "Governor",
+        "electionOfficeId": "3",
+        "electionStateId": "CA",
+        "electionYear": "2022",
+        "electionSpecial": "false",
+        "electionDate": "11/08/2022",
+        "officeParties": "Republican",
+        "runningMateId": "",
+        "runningMateName": ""
+      }
+    ]
+  }
+}
