@@ -1,0 +1,51 @@
+<div class="py-3">
+  <div class="flex items-start justify-between gap-3">
+    <div>
+      <p class="font-display text-lg text-earth-dark">
+        <%= link_to office.title, office_path(office), class: "hover:text-bridge hover:underline" %>
+      </p>
+      <div class="flex items-center gap-2 mt-1 text-sm text-hills flex-wrap">
+        <% if office.term_years.present? %>
+          <span><%= office.term_years %>-year term</span>
+        <% end %>
+        <% if office.voting_method.present? %>
+          <span class="text-fog-dark">&middot;</span>
+          <span><%= office.voting_method.titleize %></span>
+        <% end %>
+        <% if office.is_districted && office.district_count.present? %>
+          <span class="text-fog-dark">&middot;</span>
+          <span><%= office.district_count %> districts</span>
+        <% end %>
+      </div>
+    </div>
+    <% unless office.is_districted %>
+      <% incumbent = office.incumbents.select(&:active?).first %>
+      <% if incumbent %>
+        <div class="text-right shrink-0">
+          <span class="text-[11px] font-medium text-hills uppercase">Incumbent</span>
+          <p class="text-sm font-medium text-earth-dark">
+            <%= link_to incumbent.person.name, candidate_path(incumbent.person.slug),
+                class: "hover:text-bridge hover:underline" %>
+          </p>
+        </div>
+      <% end %>
+    <% end %>
+  </div>
+
+  <% if office.is_districted %>
+    <% active_incumbents = office.incumbents.select(&:active?).sort_by { |i| i.district&.number.to_i } %>
+    <% if active_incumbents.any? %>
+      <div class="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1">
+        <% active_incumbents.each do |inc| %>
+          <div class="flex items-center justify-between text-sm py-0.5">
+            <span class="text-hills"><%= inc.district || "At Large" %></span>
+            <span class="font-medium text-earth-dark">
+              <%= link_to inc.person.name, candidate_path(inc.person.slug),
+                  class: "hover:text-bridge hover:underline" %>
+            </span>
+          </div>
+        <% end %>
+      </div>
+    <% end %>
+  <% end %>
+</div>

@@ -1,0 +1,37 @@
+<% content_for :title, "Offices — Garry's List" %>
+
+<%
+  level_order = %w[municipal county state federal regional judicial]
+  level_labels = {
+    "municipal" => "San Francisco",
+    "county" => "County",
+    "state" => "California",
+    "federal" => "Federal",
+    "regional" => "Regional",
+    "judicial" => "Judicial"
+  }
+%>
+
+<div class="max-w-4xl mx-auto px-4 sm:px-6 py-8">
+
+  <h1 class="font-display text-3xl text-earth-dark mb-2" style="line-height: 1.1;">Elected Offices</h1>
+  <p class="text-sm text-hills mb-8">Who represents you and what offices are on the ballot.</p>
+
+  <% level_order.each do |level| %>
+    <% offices = @offices_by_level[level] %>
+    <% next unless offices.present? %>
+
+    <div class="mt-10">
+      <div class="border-t-[3px] border-hills/30 pt-2">
+        <h2 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4"><%= level_labels[level] || level.titleize %></h2>
+      </div>
+
+      <div class="divide-y divide-fog-dark/60">
+        <% offices.each do |office| %>
+          <%= render "offices/office_card", office: office %>
+        <% end %>
+      </div>
+    </div>
+  <% end %>
+
+</div>

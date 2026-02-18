@@ -1,0 +1,39 @@
+require "test_helper"
+
+class CandidatesControllerTest < ActionDispatch::IntegrationTest
+  test "show displays person with race history" do
+    get candidate_path("daniel-lurie")
+    assert_response :success
+    body = response.body.force_encoding("UTF-8")
+    assert_match "Daniel Lurie", body
+    # Shows both 2024 and 2026 candidacies
+    assert_match "November 2026", body
+    assert_match "November 2024", body
+  end
+
+  test "show orders races newest first" do
+    get candidate_path("daniel-lurie")
+    assert_response :success
+    body = response.body.force_encoding("UTF-8")
+    pos_2026 = body.index("November 2026")
+    pos_2024 = body.index("November 2024")
+    assert pos_2026 < pos_2024, "2026 should appear before 2024"
+  end
+
+  test "show displays person bio and website" do
+    get candidate_path("daniel-lurie")
+    assert_response :success
+    assert_match "Nonprofit leader", response.body
+    assert_match "daniellurie.com", response.body
+  end
+
+  test "show returns 404 for nonexistent slug" do
+    get candidate_path("nonexistent-person")
+    assert_response :not_found
+  end
+
+  test "show is publicly accessible" do
+    get candidate_path("daniel-lurie")
+    assert_response :success
+  end
+end

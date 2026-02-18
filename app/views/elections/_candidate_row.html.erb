@@ -1,0 +1,33 @@
+<div class="py-3">
+  <div class="flex items-start justify-between gap-3">
+    <div>
+      <p class="font-semibold text-earth-dark">
+        <%= link_to candidacy.person.name, candidate_path(candidacy.person.slug), class: "hover:text-bridge hover:underline" %>
+        <% if candidacy.is_incumbent %>
+          <span class="text-[11px] font-medium text-hills bg-fog px-1.5 py-0.5 rounded ml-1">Incumbent</span>
+        <% end %>
+        <% if candidacy.withdrew %>
+          <span class="text-[11px] font-medium text-water bg-fog px-1.5 py-0.5 rounded ml-1 line-through">Withdrew</span>
+        <% end %>
+      </p>
+      <% if candidacy.person.party.present? %>
+        <p class="text-sm text-hills mt-0.5"><%= candidacy.person.party.titleize %></p>
+      <% end %>
+    </div>
+    <div class="flex items-center gap-2">
+      <% if candidacy.endorsed? %>
+        <span class="text-[11px] font-semibold text-bridge bg-bridge/10 px-2 py-0.5 rounded whitespace-nowrap">GL ENDORSED</span>
+      <% end %>
+      <% if candidacy.vote_share %>
+        <span class="text-sm font-medium text-earth-dark"><%= candidacy.vote_share %></span>
+      <% end %>
+    </div>
+  </div>
+  <% if candidacy.policy_positions.present? %>
+    <div class="flex flex-wrap gap-1.5 mt-2">
+      <% candidacy.policy_positions.each do |area, position| %>
+        <span class="text-[11px] text-hills bg-fog px-2 py-0.5 rounded"><%= area.to_s.titleize %>: <%= position %></span>
+      <% end %>
+    </div>
+  <% end %>
+</div>

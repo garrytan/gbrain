@@ -1,0 +1,62 @@
+<% content_for :title, "#{@election.name} — Garry's List Voter Guide" %>
+
+<div class="max-w-4xl mx-auto px-4 sm:px-6 py-8">
+
+  <%= render "elections/countdown_banner", election: @election %>
+
+  <%# ── Our Endorsements ── %>
+  <% if @endorsed.any? %>
+    <div class="mt-10">
+      <div class="border-t-[3px] border-hills/30 pt-2">
+        <h2 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4">Our Endorsements</h2>
+      </div>
+
+      <div class="space-y-0 divide-y divide-fog-dark/60">
+        <% @endorsed.each do |candidacy| %>
+          <%= render "elections/endorsement_item", candidacy: candidacy %>
+        <% end %>
+      </div>
+
+      <%= link_to "See all races →", offices_path, class: "inline-block mt-4 text-sm text-bridge hover:text-bridge-dark hover:underline" %>
+    </div>
+  <% end %>
+
+  <%# ── Ballot Measures ── %>
+  <% if @measures.any? %>
+    <div class="mt-10">
+      <div class="border-t-[3px] border-hills/30 pt-2">
+        <h2 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4">Ballot Measures</h2>
+      </div>
+
+      <div class="divide-y divide-fog-dark/60">
+        <% @measures.each do |measure| %>
+          <%= render "elections/measure_item", measure: measure %>
+        <% end %>
+      </div>
+
+      <% if @all_measures_count > @measures.size %>
+        <%= link_to "See all #{@all_measures_count} measures →", ballots_path, class: "inline-block mt-4 text-sm text-bridge hover:text-bridge-dark hover:underline" %>
+      <% end %>
+    </div>
+  <% end %>
+
+  <%# ── Your Ballot CTA ── %>
+  <div class="mt-10">
+    <div class="border-t-[3px] border-hills/30 pt-2">
+      <h2 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4">Your Ballot</h2>
+    </div>
+
+    <div class="bg-fog/50 rounded-lg p-6">
+      <% if authenticated? %>
+        <p class="text-earth-dark font-semibold">See what's on your ballot</p>
+        <p class="text-sm text-hills mt-1">View races and measures personalized to your district.</p>
+        <%= link_to "View your ballot →", election_ballot_path, class: "inline-block mt-3 text-sm font-semibold text-bridge hover:text-bridge-dark hover:underline" %>
+      <% else %>
+        <p class="text-earth-dark font-semibold">See what's on your ballot</p>
+        <p class="text-sm text-hills mt-1">Sign in to see races and measures personalized to your district.</p>
+        <%= link_to "Sign in →", new_session_path, class: "inline-block mt-3 text-sm font-semibold text-bridge hover:text-bridge-dark hover:underline" %>
+      <% end %>
+    </div>
+  </div>
+
+</div>

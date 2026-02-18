@@ -1,0 +1,94 @@
+<% content_for :title, "#{@office.full_title} — Race History — Garry's List" %>
+
+<div class="max-w-4xl mx-auto px-4 sm:px-6 py-8">
+
+  <%# ── Breadcrumb ── %>
+  <div class="mb-6 text-sm text-hills">
+    <%= link_to "Offices", offices_path, class: "hover:text-bridge" %>
+    <span class="mx-1">/</span>
+    <%= link_to @office.title, office_path(@office), class: "hover:text-bridge" %>
+    <span class="mx-1">/</span>
+    <span class="text-earth-dark">Race History</span>
+  </div>
+
+  <h1 class="font-display text-3xl text-earth-dark mb-8" style="line-height: 1.1;"><%= @office.full_title %> — Race History</h1>
+
+  <%# ── Upcoming Race (prominent) ── %>
+  <% if @upcoming_race %>
+    <div class="border-l-[3px] border-bridge bg-fog/50 p-4 sm:p-5 mb-8 rounded-r-lg">
+      <p class="text-sm font-semibold text-bridge uppercase tracking-wide">Upcoming</p>
+      <p class="font-display text-xl text-earth-dark mt-1"><%= @upcoming_race.election.name %></p>
+      <p class="text-sm text-hills mt-1"><%= @upcoming_race.election.date.strftime("%B %-d, %Y") %></p>
+      <% if @upcoming_race.candidacies.active.any? %>
+        <p class="text-sm text-hills mt-2">
+          <%= pluralize(@upcoming_race.candidacies.active.size, "candidate") %> filed
+        </p>
+      <% end %>
+      <% endorsed = @upcoming_race.endorsed_candidate %>
+      <% if endorsed %>
+        <p class="text-sm mt-2">
+          <span class="text-[11px] font-semibold text-bridge">GL ENDORSED</span>
+          <span class="font-medium text-earth-dark ml-1">
+            <%= link_to endorsed.person.name, candidate_path(endorsed.person.slug), class: "hover:underline" %>
+          </span>
+        </p>
+      <% end %>
+      <%= link_to "View race detail →", election_race_path(@upcoming_race),
+          class: "inline-block mt-3 text-sm text-bridge hover:text-bridge-dark hover:underline" %>
+    </div>
+  <% end %>
+
+  <%# ── Historical Timeline ── %>
+  <div class="border-t-[3px] border-hills/30 pt-2">
+    <h2 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4">Past Races</h2>
+  </div>
+
+  <% past_races = @races.reject { |r| r == @upcoming_race } %>
+  <% if past_races.any? %>
+    <div class="space-y-0">
+      <% past_races.each do |race| %>
+        <div class="border-l-[3px] border-fog-dark pl-4 py-4">
+          <div class="flex items-start justify-between gap-3">
+            <div>
+              <p class="font-semibold text-earth-dark">
+                <%= link_to race.election.name, election_race_path(race), class: "hover:text-bridge hover:underline" %>
+              </p>
+              <p class="text-sm text-hills mt-0.5">
+                <%= race.election.date.strftime("%B %Y") %>
+                <% if race.district %>
+                  <span class="text-fog-dark">&middot;</span>
+                  <%= race.district %>
+                <% end %>
+              </p>
+            </div>
+            <% if race.status.present? %>
+              <span class="text-[11px] font-medium px-1.5 py-0.5 rounded
+                <%= case race.status
+                    when 'completed', 'certified' then 'text-earth bg-fog-dark'
+                    when 'canceled' then 'text-water bg-fog'
+                    else 'text-earth-dark bg-fog'
+                    end %>
+              "><%= race.status.titleize %></span>
+            <% end %>
+          </div>
+          <% race.candidacies.includes(:person).sort_by { |c| -(c.final_pct || 0) }.each do |c| %>
+            <div class="flex items-center justify-between text-sm mt-1.5 pl-2">
+              <span class="<%= c.endorsed? ? 'text-bridge font-medium' : 'text-earth' %>">
+                <%= link_to c.person.name, candidate_path(c.person.slug), class: "hover:underline" %>
+                <% if c.endorsed? %>
+                  <span class="text-[10px] text-bridge ml-1">GL</span>
+                <% end %>
+              </span>
+              <% if c.vote_share %>
+                <span class="text-hills"><%= c.vote_share %></span>
+              <% end %>
+            </div>
+          <% end %>
+        </div>
+      <% end %>
+    </div>
+  <% else %>
+    <p class="text-hills py-4">No past races on record for this office.</p>
+  <% end %>
+
+</div>

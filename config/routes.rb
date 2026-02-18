@@ -32,6 +32,29 @@ Rails.application.routes.draw do
     patch :update_password, on: :member
   end
 
+  # Elections (voter guide + personalized ballot + race detail)
+  scope "/elections" do
+    get "/", to: "elections#index", as: :elections
+    get "/races/:id", to: "elections#show_race", as: :election_race
+    get "/ballot", to: "elections#ballot", as: :election_ballot
+  end
+
+  # Offices (permanent civic reference)
+  resources :offices, only: [:index, :show], param: :slug do
+    get :races, on: :member
+  end
+
+  # Candidates (person profiles)
+  get "/candidates/:slug", to: "candidates#show", as: :candidate
+
+  # Ballot measures
+  get "/ballots", to: "ballots#index", as: :ballots
+
+  # Redirects from old election URLs
+  get "/elections/races", to: redirect("/offices", status: 301)
+  get "/elections/candidates/:slug", to: redirect("/candidates/%{slug}", status: 301)
+  get "/elections/measures", to: redirect("/ballots", status: 301)
+
   # Public pages
   root "pages#home"
   post "join", to: "pages#capture_email", as: :capture_email

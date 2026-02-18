@@ -1,0 +1,76 @@
+<% content_for :title, "#{@race} — #{@election.name} — Garry's List" %>
+
+<div class="max-w-4xl mx-auto px-4 sm:px-6 py-8">
+
+  <%# ── Breadcrumb ── %>
+  <div class="mb-6 text-sm text-hills">
+    <%= link_to "Elections", elections_path, class: "hover:text-bridge" %>
+    <span class="mx-1">/</span>
+    <%= link_to "Offices", offices_path, class: "hover:text-bridge" %>
+    <span class="mx-1">/</span>
+    <span class="text-earth-dark"><%= @race %></span>
+  </div>
+
+  <%# ── Race Header ── %>
+  <div class="mb-8">
+    <h1 class="font-display text-3xl text-earth-dark" style="line-height: 1.1;"><%= @race %></h1>
+    <div class="flex items-center gap-2 mt-3 text-sm text-hills flex-wrap">
+      <span><%= @election.name %></span>
+      <span class="text-fog-dark">&middot;</span>
+      <span><%= @election.date.strftime("%B %-d, %Y") %></span>
+      <% if @race.office&.voting_method.present? %>
+        <span class="text-fog-dark">&middot;</span>
+        <span><%= @race.office.voting_method.titleize %></span>
+      <% end %>
+      <% if @race.status.present? %>
+        <span class="text-[11px] font-medium px-1.5 py-0.5 rounded
+          <%= case @race.status
+              when 'filing_open' then 'text-bridge bg-bridge/10'
+              when 'upcoming' then 'text-earth-dark bg-fog'
+              when 'counting' then 'text-bridge bg-bridge/10'
+              when 'completed', 'certified' then 'text-earth bg-fog-dark'
+              when 'canceled' then 'text-water bg-fog'
+              end %>
+        "><%= @race.status.titleize %></span>
+      <% end %>
+    </div>
+  </div>
+
+  <%# ── GL Endorsement Banner ── %>
+  <% endorsed = @race.endorsed_candidate %>
+  <% if endorsed %>
+    <div class="border-l-[3px] border-bridge bg-fog/50 p-4 sm:p-5 mb-8 rounded-r-lg">
+      <p class="text-sm font-semibold text-bridge uppercase tracking-wide">Garry's List Endorses</p>
+      <p class="font-display text-xl text-earth-dark mt-1">
+        <%= link_to endorsed.person.name, candidate_path(endorsed.person.slug), class: "hover:underline" %>
+      </p>
+      <% if endorsed.gl_reasoning.present? %>
+        <p class="text-sm text-earth mt-2 leading-relaxed"><%= endorsed.gl_reasoning %></p>
+      <% end %>
+    </div>
+  <% end %>
+
+  <%# ── Candidates ── %>
+  <div class="border-t-[3px] border-hills/30 pt-2">
+    <h2 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4">Candidates</h2>
+  </div>
+
+  <div class="divide-y divide-fog-dark/60">
+    <% @race.candidacies.active.includes(:person).each do |candidacy| %>
+      <%= render "elections/candidate_row", candidacy: candidacy %>
+    <% end %>
+  </div>
+
+  <% withdrew = @race.candidacies.where(withdrew: true).includes(:person) %>
+  <% if withdrew.any? %>
+    <div class="mt-6">
+      <p class="text-sm text-hills mb-2">Withdrew</p>
+      <div class="divide-y divide-fog-dark/60 opacity-60">
+        <% withdrew.each do |candidacy| %>
+          <%= render "elections/candidate_row", candidacy: candidacy %>
+        <% end %>
+      </div>
+    </div>
+  <% end %>
+
+</div>
