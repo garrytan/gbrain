@@ -3,7 +3,7 @@
 # ApplicantAffinityJudge uses LLM-as-judge to evaluate the scorer's output quality
 # beyond simple score ranges. Evaluates reasoning, flag quality, and calibration.
 class ApplicantAffinityJudge
-  MODEL = "claude-sonnet-4-20250514"
+  MODEL = AnthropicAdapter::MODEL_SONNET
 
   CRITERIA = {
     score_reasoning_alignment: {

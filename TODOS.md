@@ -21,6 +21,11 @@ Tracked tasks and future work for Garry's List.
 - [ ] **Auto-improving response prompts** - Analyze rewrites tab diffs and suggest prompt changes (P2)
 - [ ] **Confidence-based auto-send** - Auto-send simple replies that score >0.9 on eval criteria (P3). Blocked by response evals
 
+### Email Tooling
+- [ ] **inbox_responses error path tests** — Error paths (API failures, invalid IDs, concurrent approve/skip) remain untested
+- [ ] **InboxQueue edit-mode tests** — Edit mode (enter/exit, Cmd+Enter submit) is untested
+- [ ] **Stuck 'sending' email detection** — None of the three email components handle `deliver_later` failures (job dies, email bounces). The `sending` state persists forever. A background job or cron to detect stuck `sending` emails would catch this
+
 ### Admin UI
 - [x] **Copy buttons for prompt/response** - DONE: Inline `copyTextarea()` JS on all prompt/response textareas in AI Logs tab
 - [ ] **Retry button for error-state media** - Add a "Retry" button on media cards that have `processing_status: :error` (e.g. failed image downloads, 403s from expired URLs). Button should re-enqueue the download/processing job. Applies to both AI-generated images and crawled article images.

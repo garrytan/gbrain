@@ -44,3 +44,11 @@ passwordless_user:
   email_address: passwordless@example.com
   name: Passwordless User
   admin: false
+
+blocked_user:
+  email_address: blocked@example.com
+  password_digest: <%= password_digest %>
+  name: Blocked Bot
+  admin: false
+  blocked_at: <%= 1.day.ago.to_fs(:db) %>
+  blocked_by: admin_user

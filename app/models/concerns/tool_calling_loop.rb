@@ -1,0 +1,167 @@
+# Generic tool-calling loop for LLM interactions that require multi-turn
+# tool use. Extracted from ChatResponderService to be reusable across
+# chat, email response generation, and other tool-using services.
+#
+#   TOOL-CALLING LOOP
+#
+#   ┌──────────────────┐
+#   │  LLM call        │◄──────────────────────┐
+#   └────────┬─────────┘                       │
+#            │                                  │
+#      ┌─────▼──────┐    YES   ┌────────────┐  │
+#      │ tool_use?  ├─────────►│ execute    │──┘
+#      └─────┬──────┘          │ tools      │
+#            │ NO              └────────────┘
+#            ▼
+#   ┌──────────────────┐
+#   │  return response │
+#   └──────────────────┘
+#
+# Including class must implement:
+#   - tool_classes       → Array of tool class constants (e.g., [ChatTools::SearchKnowledgeTool])
+#   - loop_system_prompt → String (system prompt for the LLM)
+#   - loop_llm_client    → LlmClient or AnthropicAdapter instance (responds to .chat)
+#   - loop_user          → User (passed to tool constructors)
+#
+# Optional overrides:
+#   - loop_max_iterations → Integer (default 5)
+#   - loop_max_tokens     → Integer or nil (default nil = adapter default)
+#
+module ToolCallingLoop
+  extend ActiveSupport::Concern
+
+  # Run the tool-calling loop with the given messages.
+  #
+  # @param messages [Array<Hash>] Conversation messages in API format
+  # @param stream [Boolean] Whether to stream the response
+  # @param block [Proc] Optional callback for streaming/tool progress
+  # @return [Hash] { content:, metadata:, tool_call_log: }
+  def run_tool_loop(messages, stream: false, &block)
+    iterations = 0
+    max_iterations = loop_max_iterations
+    current_messages = messages.dup
+    final_response = nil
+    accumulated_content = ""
+    tool_call_log = []
+    tool_defs = tool_classes.map(&:to_tool_definition)
+
+    loop do
+      iterations += 1
+      break if iterations > max_iterations
+
+      response = if stream && block_given?
+        loop_llm_client.chat(
+          messages: current_messages,
+          system: loop_system_prompt,
+          tools: tool_defs,
+          max_tokens: loop_max_tokens,
+          stream: true,
+          &block
+        )
+      else
+        loop_llm_client.chat(
+          messages: current_messages,
+          system: loop_system_prompt,
+          tools: tool_defs,
+          max_tokens: loop_max_tokens,
+          stream: false
+        )
+      end
+
+      # Accumulate any text content from this response
+      accumulated_content += response[:content] if response[:content].present?
+
+      # Check if we need to handle tool calls
+      if response[:tool_use].present?
+        block&.call({ type: :iteration, iteration: iterations })
+        tool_results = execute_tool_calls(response[:tool_use], tool_call_log, &block)
+
+        # Build assistant content with both text and tool_use blocks
+        assistant_content = []
+        assistant_content << { type: "text", text: response[:content] } if response[:content].present?
+        response[:tool_use].each do |tool|
+          assistant_content << {
+            type: "tool_use",
+            id: tool[:id],
+            name: tool[:name],
+            input: tool[:input]
+          }
+        end
+
+        current_messages << { role: "assistant", content: assistant_content }
+
+        # Add tool results as user message with tool_result blocks
+        tool_result_content = tool_results.map do |result|
+          {
+            type: "tool_result",
+            tool_use_id: result[:id],
+            content: result[:result].to_s
+          }
+        end
+
+        current_messages << { role: "user", content: tool_result_content }
+        next
+      end
+
+      # No tool calls, we're done
+      final_response = response
+      break
+    end
+
+    # Handle empty or missing final response
+    if final_response.nil? || final_response[:content].blank?
+      if accumulated_content.present?
+        final_response = { content: accumulated_content, metadata: final_response&.dig(:metadata) || {} }
+      else
+        return {
+          content: nil,
+          metadata: { error: "empty_response", iterations: iterations },
+          tool_call_log: tool_call_log
+        }
+      end
+    end
+
+    final_response.merge(tool_call_log: tool_call_log)
+  end
+
+  private
+
+  def execute_tool_calls(tool_uses, tool_call_log, &block)
+    tool_uses = [tool_uses] unless tool_uses.is_a?(Array)
+
+    tool_uses.map do |tool_use|
+      tool_class = tool_classes.find { |t| t.name == tool_use[:name] }
+
+      block&.call({ type: :tool_execute, name: tool_use[:name], input: tool_use[:input] })
+
+      start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      result = if tool_class
+        tool_class.new(user: loop_user).call(tool_use[:input] || {})
+      else
+        "Unknown tool: #{tool_use[:name]}"
+      end
+      duration_ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time) * 1000).round
+
+      tool_call_log << {
+        name: tool_use[:name],
+        input: tool_use[:input],
+        duration_ms: duration_ms,
+        result_length: result.to_s.length
+      }
+
+      block&.call({ type: :tool_result, name: tool_use[:name], result: result, duration_ms: duration_ms })
+
+      { id: tool_use[:id], name: tool_use[:name], result: result }
+    end
+  end
+
+  # Default implementations — override in including class as needed
+
+  def loop_max_iterations
+    5
+  end
+
+  def loop_max_tokens
+    nil
+  end
+end

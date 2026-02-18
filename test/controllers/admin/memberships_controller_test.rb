@@ -384,6 +384,16 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     assert_select "[data-csrf-token]"
   end
 
+  test "review renders in fullscreen mode without sidebar" do
+    get review_admin_memberships_path
+    assert_response :success
+    assert_select "body.admin-fullscreen"
+    assert_select ".admin-fullscreen-bar"
+    assert_select ".admin-fullscreen-bar a", text: /Back to Admin/
+    assert_select ".admin-fullscreen-bar .page-title", text: "Membership Review"
+    assert_select ".admin-sidebar", false, "Sidebar should not render in fullscreen mode"
+  end
+
   test "review returns JSON with applied memberships" do
     get review_admin_memberships_path(format: :json)
     assert_response :success
@@ -892,6 +902,84 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     # Other user's email should not have been touched
     other_welcome.reload
     assert_equal "generated", other_welcome.status
+  end
+
+  # ============================================
+  # Queue Welcome (approve without sending)
+  # ============================================
+
+  test "queue_welcome sets status to approved without sending" do
+    welcome = UserEmail.create!(
+      user: @user, email_type: "welcome", status: "generated",
+      generated_subject: "Welcome #{@user.first_name}",
+      generated_body: "Hi #{@user.first_name}, welcome to the list."
+    )
+
+    post approve_admin_membership_path(@membership),
+      params: { queue_welcome: true, welcome_email_id: welcome.id },
+      as: :json
+
+    assert_response :success
+    welcome.reload
+    assert_equal "approved", welcome.status
+    assert_not_nil welcome.approved_at
+    assert_equal welcome.generated_subject, welcome.final_subject
+    assert_equal welcome.generated_body, welcome.final_body
+  end
+
+  test "queue_welcome saves edits and computes diff" do
+    welcome = UserEmail.create!(
+      user: @user, email_type: "welcome", status: "generated",
+      generated_subject: "Welcome #{@user.first_name}",
+      generated_body: "Hi #{@user.first_name}, welcome to the list."
+    )
+
+    edited_body = "Hi #{@user.first_name}, really glad you joined!"
+
+    post approve_admin_membership_path(@membership),
+      params: {
+        queue_welcome: true, welcome_email_id: welcome.id,
+        final_body: edited_body
+      },
+      as: :json
+
+    assert_response :success
+    welcome.reload
+    assert_equal "approved", welcome.status
+    assert_equal edited_body, welcome.final_body
+    assert_not_nil welcome.diff
+  end
+
+  # ============================================
+  # Send Queued Welcomes (batch send)
+  # ============================================
+
+  test "send_queued_welcomes marks all approved as sending and enqueues jobs" do
+    w1 = UserEmail.create!(
+      user: @user, email_type: "welcome", status: "approved",
+      approved_at: Time.current,
+      generated_subject: "Welcome #{@user.first_name}",
+      generated_body: "Hi #{@user.first_name}, welcome.",
+      final_subject: "Welcome #{@user.first_name}",
+      final_body: "Hi #{@user.first_name}, welcome."
+    )
+
+    assert_enqueued_with(job: ActionMailer::MailDeliveryJob) do
+      post send_queued_welcomes_admin_memberships_path, as: :json
+    end
+
+    assert_response :success
+    body = JSON.parse(response.body)
+    assert_equal 1, body["sent"]
+    assert_equal "sending", w1.reload.status
+  end
+
+  test "send_queued_welcomes with no approved emails returns zero" do
+    post send_queued_welcomes_admin_memberships_path, as: :json
+
+    assert_response :success
+    body = JSON.parse(response.body)
+    assert_equal 0, body["sent"]
   end
 
   test "non-admin user cannot access admin memberships" do

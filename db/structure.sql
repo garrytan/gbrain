@@ -2178,7 +2178,7 @@ ALTER SEQUENCE public.user_channel_preferences_id_seq OWNED BY public.user_chann
 CREATE TABLE public.user_emails (
     id bigint NOT NULL,
     digest_run_id bigint,
-    user_id bigint NOT NULL,
+    user_id bigint,
     status character varying DEFAULT 'pending'::character varying NOT NULL,
     generated_subject character varying,
     generated_body text,
@@ -2204,7 +2204,10 @@ CREATE TABLE public.user_emails (
     email_type character varying DEFAULT 'digest'::character varying NOT NULL,
     conversation_id bigint,
     in_response_to_reply_id bigint,
-    sent_message_id character varying
+    sent_message_id character varying,
+    final_to jsonb DEFAULT '[]'::jsonb,
+    final_cc jsonb DEFAULT '[]'::jsonb,
+    final_bcc jsonb DEFAULT '[]'::jsonb
 );
 
 
@@ -2352,8 +2355,8 @@ ALTER SEQUENCE public.user_political_profiles_id_seq OWNED BY public.user_politi
 
 CREATE TABLE public.user_replies (
     id bigint NOT NULL,
-    user_email_id bigint NOT NULL,
-    user_id bigint NOT NULL,
+    user_email_id bigint,
+    user_id bigint,
     raw_body text NOT NULL,
     extracted_body text,
     from_email character varying,
@@ -2367,7 +2370,10 @@ CREATE TABLE public.user_replies (
     updated_at timestamp(6) without time zone NOT NULL,
     admin_read_at timestamp(6) without time zone,
     conversation_id bigint,
-    inbox_status character varying DEFAULT 'pending'::character varying
+    inbox_status character varying DEFAULT 'pending'::character varying,
+    to_addresses jsonb DEFAULT '[]'::jsonb,
+    cc_addresses jsonb DEFAULT '[]'::jsonb,
+    html_body text
 );
 
 
@@ -2427,7 +2433,9 @@ CREATE TABLE public.users (
     email_verified_at timestamp(6) without time zone,
     signup_metadata jsonb DEFAULT '{}'::jsonb,
     last_digest_sent_at timestamp(6) without time zone,
-    first_name_extracted character varying
+    first_name_extracted character varying,
+    blocked_at timestamp(6) without time zone,
+    blocked_by_id bigint
 );
 
 
@@ -4911,6 +4919,13 @@ CREATE INDEX index_user_replies_on_user_id ON public.user_replies USING btree (u
 
 
 --
+-- Name: index_users_on_blocked; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_users_on_blocked ON public.users USING btree (blocked_at) WHERE (blocked_at IS NOT NULL);
+
+
+--
 -- Name: index_users_on_email_address; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -5567,14 +5582,6 @@ ALTER TABLE ONLY public.content_bundle_items
 
 
 --
--- Name: user_replies fk_rails_be681bbeac; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.user_replies
-    ADD CONSTRAINT fk_rails_be681bbeac FOREIGN KEY (conversation_id) REFERENCES public.user_emails(id);
-
-
---
 -- Name: content_bundles fk_rails_be967f39b8; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5743,6 +5750,14 @@ ALTER TABLE ONLY public.content_media
 
 
 --
+-- Name: users fk_rails_f986d95c2c; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.users
+    ADD CONSTRAINT fk_rails_f986d95c2c FOREIGN KEY (blocked_by_id) REFERENCES public.users(id);
+
+
+--
 -- Name: races fk_rails_fb2a4df63e; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5781,8 +5796,13 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260218202220'),
+('20260218160502'),
+('20260218150433'),
 ('20260217055148'),
 ('20260216161721'),
+('20260216090951'),
+('20260216075656'),
 ('20260215060447'),
 ('20260215035604'),
 ('20260215000001'),

@@ -4,7 +4,7 @@
 # per-step evaluation output. Evaluates pass/fail correctness, comment quality,
 # question quality, and voice consistency.
 class MembershipGateJudge
-  MODEL = "claude-sonnet-4-20250514"
+  MODEL = AnthropicAdapter::MODEL_SONNET
 
   CRITERIA = {
     pass_fail_correctness: {

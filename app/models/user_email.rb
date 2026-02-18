@@ -5,7 +5,7 @@ class UserEmail < ApplicationRecord
   EMAIL_TYPES = %w[digest welcome response].freeze
 
   belongs_to :digest_run, optional: true
-  belongs_to :user
+  belongs_to :user, optional: true
   belongs_to :in_response_to_reply, class_name: "UserReply", optional: true
   has_many :user_replies, dependent: :destroy
   has_many :digest_replies, class_name: "UserReply", foreign_key: :user_email_id
