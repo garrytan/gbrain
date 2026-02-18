@@ -40,10 +40,10 @@ class Admin::InboxResponsesControllerTest < ActionDispatch::IntegrationTest
     assert @inbox_response.diff.present?, "Expected diff to be computed"
   end
 
-  # ─── approve ─────────────────────────────────────────────────────
+  # ─── approve (queue only — does NOT send) ──────────────────────
 
-  test "approve sets status to approved and enqueues SendResponseJob" do
-    SendResponseJob.expects(:perform_later).with(@inbox_response.id).once
+  test "approve queues response without sending" do
+    SendResponseJob.expects(:perform_later).never
 
     post approve_admin_inbox_response_path(@inbox_response), as: :json
     assert_response :success
@@ -53,9 +53,15 @@ class Admin::InboxResponsesControllerTest < ActionDispatch::IntegrationTest
     assert @inbox_response.approved_at.present?
   end
 
-  test "approve with edited final_body saves edits and computes diff" do
-    SendResponseJob.expects(:perform_later).with(@inbox_response.id).once
+  test "approve sets reply inbox_status to approved" do
+    post approve_admin_inbox_response_path(@inbox_response), as: :json
+    assert_response :success
 
+    @reply.reload
+    assert_equal "approved", @reply.inbox_status
+  end
+
+  test "approve with edited final_body saves edits and computes diff" do
     post approve_admin_inbox_response_path(@inbox_response), params: {
       final_body: "Edited response for approve"
     }, as: :json
@@ -66,14 +72,42 @@ class Admin::InboxResponsesControllerTest < ActionDispatch::IntegrationTest
     assert @inbox_response.diff.present?
   end
 
-  test "approve updates reply inbox_status to responded" do
+  # ─── send_single (approve + send immediately) ─────────────────
+
+  test "send_single approves and enqueues SendResponseJob" do
     SendResponseJob.expects(:perform_later).with(@inbox_response.id).once
 
-    post approve_admin_inbox_response_path(@inbox_response), as: :json
+    post send_single_admin_inbox_response_path(@inbox_response), as: :json
+    assert_response :success
+
+    @inbox_response.reload
+    assert_equal "approved", @inbox_response.status
+    assert @inbox_response.approved_at.present?
+
+    data = JSON.parse(response.body)
+    assert_equal true, data["sent"]
+  end
+
+  test "send_single sets reply inbox_status to responded" do
+    SendResponseJob.expects(:perform_later).with(@inbox_response.id).once
+
+    post send_single_admin_inbox_response_path(@inbox_response), as: :json
     assert_response :success
 
     @reply.reload
     assert_equal "responded", @reply.inbox_status
+  end
+
+  test "send_single with final_body saves edits" do
+    SendResponseJob.expects(:perform_later).with(@inbox_response.id).once
+
+    post send_single_admin_inbox_response_path(@inbox_response), params: {
+      final_body: "Edited before sending"
+    }, as: :json
+
+    assert_response :success
+    @inbox_response.reload
+    assert_equal "Edited before sending", @inbox_response.final_body
   end
 
   # ─── skip ────────────────────────────────────────────────────────
@@ -85,6 +119,33 @@ class Admin::InboxResponsesControllerTest < ActionDispatch::IntegrationTest
     @reply.reload
     assert_equal "skipped", @reply.inbox_status
     assert @reply.admin_read_at.present?
+  end
+
+  # ─── unskip ──────────────────────────────────────────────────────
+
+  test "unskip sets reply back to needs_review" do
+    @reply.update!(inbox_status: "skipped")
+
+    post unskip_admin_inbox_response_path(@inbox_response), as: :json
+    assert_response :success
+
+    @reply.reload
+    assert_equal "needs_review", @reply.inbox_status
+  end
+
+  test "unskip resets approved response back to generated" do
+    @inbox_response.update!(status: "approved", approved_at: Time.current)
+    @reply.update!(inbox_status: "approved")
+
+    post unskip_admin_inbox_response_path(@inbox_response), as: :json
+    assert_response :success
+
+    @inbox_response.reload
+    assert_equal "generated", @inbox_response.status
+    assert_nil @inbox_response.approved_at
+
+    @reply.reload
+    assert_equal "needs_review", @reply.inbox_status
   end
 
   # ─── regenerate ──────────────────────────────────────────────────

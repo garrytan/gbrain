@@ -9,14 +9,7 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
   test "index renders successfully" do
     get admin_inbox_index_path
     assert_response :success
-    assert_select "h1", "Inbox"
-  end
-
-  test "index renders All tab link" do
-    get admin_inbox_index_path
-    assert_response :success
-    assert_select "a", text: "All"
-    assert_select "a", text: "Needs Review"
+    assert_select "[data-react-component='InboxQueue']"
   end
 
   test "index returns JSON with conversation data" do
@@ -194,6 +187,50 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
     assert_equal 0, drafts.length
   end
 
+  # ─── send_queued ─────────────────────────────────────────────────
+
+  test "send_queued sends all approved responses" do
+    user = users(:verified_user)
+
+    email = UserEmail.create!(
+      user: user, email_type: "welcome", status: "sent",
+      generated_subject: "Welcome!", generated_body: "Hi", generated_at: 1.day.ago, sent_at: 1.day.ago
+    )
+    reply = UserReply.create!(
+      user_email: email, user: user, inbox_status: "approved",
+      raw_body: "Thanks!", from_email: "verified@example.com",
+      message_id: "<send-q-test@mail.example.com>", processing_status: "processed",
+      received_at: 1.hour.ago
+    )
+    resp = UserEmail.create!(
+      user: user, email_type: "response", status: "approved",
+      generated_body: "Great!", in_response_to_reply: reply,
+      conversation_id: email.id, approved_at: Time.current
+    )
+
+    SendResponseJob.expects(:perform_later).with(resp.id).once
+
+    post send_queued_admin_inbox_index_path, as: :json
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert_equal "sending", data["status"]
+    assert data["count"] >= 1
+
+    reply.reload
+    assert_equal "responded", reply.inbox_status
+  end
+
+  test "send_queued with no approved responses returns count 0" do
+    post send_queued_admin_inbox_index_path, as: :json
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert_equal 0, data["count"]
+  end
+
+  # ─── rewrites ──────────────────────────────────────────────────
+
   test "rewrites renders successfully" do
     get rewrites_admin_inbox_index_path
     assert_response :success
@@ -204,6 +241,59 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
     user = users(:verified_user)
     get admin_inbox_path(user)
     assert_response :success
+  end
+
+  # ─── skip_reply ──────────────────────────────────────────────────
+
+  test "skip_reply marks reply as skipped" do
+    user = users(:verified_user)
+
+    email = UserEmail.create!(
+      user: user, email_type: "welcome", status: "sent",
+      generated_subject: "Welcome!", generated_body: "Hi", generated_at: 1.day.ago, sent_at: 1.day.ago
+    )
+    reply = UserReply.create!(
+      user_email: email, user: user, inbox_status: "needs_review",
+      raw_body: "Thanks!", from_email: "verified@example.com",
+      message_id: "<skip-reply-test@mail.example.com>", processing_status: "processed",
+      received_at: 1.hour.ago
+    )
+
+    post skip_reply_admin_inbox_index_path, params: { reply_id: reply.id }, as: :json
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert_equal "skipped", data["status"]
+
+    reply.reload
+    assert_equal "skipped", reply.inbox_status
+    assert reply.admin_read_at.present?
+  end
+
+  # ─── unskip_reply ───────────────────────────────────────────────
+
+  test "unskip_reply sets reply back to needs_review" do
+    user = users(:verified_user)
+
+    email = UserEmail.create!(
+      user: user, email_type: "welcome", status: "sent",
+      generated_subject: "Welcome!", generated_body: "Hi", generated_at: 1.day.ago, sent_at: 1.day.ago
+    )
+    reply = UserReply.create!(
+      user_email: email, user: user, inbox_status: "skipped",
+      raw_body: "Thanks!", from_email: "verified@example.com",
+      message_id: "<unskip-reply-test@mail.example.com>", processing_status: "processed",
+      received_at: 1.hour.ago
+    )
+
+    post unskip_reply_admin_inbox_index_path, params: { reply_id: reply.id }, as: :json
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert_equal "unskipped", data["status"]
+
+    reply.reload
+    assert_equal "needs_review", reply.inbox_status
   end
 
   test "requires admin" do

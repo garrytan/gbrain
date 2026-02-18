@@ -6,7 +6,9 @@ class Admin::InboxController < Admin::BaseController
     when "all"
       UserReply.distinct.pluck(:conversation_id).compact
     else
-      UserReply.where(inbox_status: "needs_review").distinct.pluck(:conversation_id).compact
+      # Active conversations: needs_review + approved (queued) + skipped (can unskip)
+      UserReply.where(inbox_status: %w[needs_review approved skipped])
+               .distinct.pluck(:conversation_id).compact
     end
 
     respond_to do |format|
@@ -20,6 +22,34 @@ class Admin::InboxController < Admin::BaseController
     @emails = @user.user_emails.order(created_at: :desc).limit(20)
     @replies = @user.user_replies.order(created_at: :desc).limit(20)
     @thread = (@emails + @replies).sort_by(&:created_at)
+  end
+
+  # Batch-send all approved responses
+  def send_queued
+    approved_responses = UserEmail.where(email_type: "response", status: "approved")
+    count = approved_responses.count
+
+    approved_responses.find_each do |resp|
+      reply = resp.in_response_to_reply
+      reply.update!(inbox_status: "responded") if reply
+      SendResponseJob.perform_later(resp.id)
+    end
+
+    render json: { status: "sending", count: count }
+  end
+
+  # Skip a reply directly (for conversations with no response draft)
+  def skip_reply
+    reply = UserReply.find(params[:reply_id])
+    reply.update!(inbox_status: "skipped", admin_read_at: Time.current)
+    render json: { status: "skipped" }
+  end
+
+  # Unskip a reply directly (for conversations with no response draft)
+  def unskip_reply
+    reply = UserReply.find(params[:reply_id])
+    reply.update!(inbox_status: "needs_review")
+    render json: { status: "unskipped" }
   end
 
   def rewrites

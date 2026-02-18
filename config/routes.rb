@@ -273,12 +273,17 @@ Rails.application.routes.draw do
     resources :inbox, only: [:index, :show], controller: "inbox" do
       collection do
         get :rewrites
+        post :send_queued
+        post :skip_reply
+        post :unskip_reply
       end
     end
     resources :inbox_responses, only: [:show, :update] do
       member do
         post :approve
+        post :send_single
         post :skip
+        post :unskip
         post :regenerate
       end
     end

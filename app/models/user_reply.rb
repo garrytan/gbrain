@@ -2,7 +2,7 @@ class UserReply < ApplicationRecord
   self.table_name = "user_replies"
 
   PROCESSING_STATUSES = %w[pending processed failed].freeze
-  INBOX_STATUSES = %w[pending needs_review responded skipped].freeze
+  INBOX_STATUSES = %w[pending needs_review approved responded skipped].freeze
 
   belongs_to :user_email
   belongs_to :user
