@@ -921,4 +921,39 @@ describe('InboxQueue', () => {
       expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
     });
   });
+
+  // ─── Sidebar search tests ──────────────────────────────────────
+
+  it('search filters conversation list by name', async () => {
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
+      expect(screen.getAllByText('Mike Torres').length).toBeGreaterThanOrEqual(1);
+    });
+
+    const searchInput = screen.getByPlaceholderText('Search by name or email...');
+    fireEvent.change(searchInput, { target: { value: 'Sarah' } });
+
+    await waitFor(() => {
+      const sidebar = document.querySelector('.w-60');
+      expect(sidebar!.textContent).toContain('Sarah Martinez');
+      expect(sidebar!.textContent).not.toContain('Mike Torres');
+    });
+  });
+
+  it('search filters conversation list by email', async () => {
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
+    });
+
+    const searchInput = screen.getByPlaceholderText('Search by name or email...');
+    fireEvent.change(searchInput, { target: { value: 'mike@' } });
+
+    await waitFor(() => {
+      const sidebar = document.querySelector('.w-60');
+      expect(sidebar!.textContent).toContain('Mike Torres');
+      expect(sidebar!.textContent).not.toContain('Sarah Martinez');
+    });
+  });
 });

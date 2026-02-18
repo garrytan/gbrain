@@ -4,7 +4,7 @@ import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { apiFetch, timeAgo, statusIcon, statusColor } from './shared/helpers';
 import { useToast, Toast } from './shared/useToast';
-import { ItemList } from './shared/ItemList';
+import { ItemList, FilterTabs, SidebarSearch } from './shared/ItemList';
 import type { ListItem } from './shared/ItemList';
 import { UserInfoPanel } from './shared/UserInfoPanel';
 import type { SocialConnection, Memory } from './shared/types';
@@ -412,6 +412,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter: initialFilter 
   const [loadingAction, setLoadingAction] = useState<string | null>(null);
   const [editFields, setEditFields] = useState<EditFields>(emptyEditFields);
   const [activeFilter, setActiveFilter] = useState<string>(initialFilter || 'needs_review');
+  const [searchText, setSearchText] = useState('');
   const { toast: actionToast, showToast } = useToast();
   const handleFieldChange = useCallback((patch: Partial<EditFields>) => {
     setEditFields(prev => ({ ...prev, ...patch }));
@@ -457,6 +458,13 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter: initialFilter 
   const skippedCount = conversations.filter(c => c.status === 'skipped').length;
   const sendingCount = conversations.filter(c => c.status === 'sending').length;
   const sentCount = conversations.filter(c => c.status === 'sent').length;
+
+  // Client-side search filtering for sidebar
+  const filteredConversations = conversations.filter(c => {
+    if (!searchText) return true;
+    const q = searchText.toLowerCase();
+    return c.user.name.toLowerCase().includes(q) || c.user.email.toLowerCase().includes(q);
+  });
 
   // Button availability per state machine
   const canApprove = currentStatus === 'generated' || currentStatus === 'skipped';
@@ -803,34 +811,18 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter: initialFilter 
         {/* Left: Conversation list */}
         <div className="w-60 border-r border-[var(--fog-dark,#d1d5db)] flex flex-col bg-[var(--fog-light,#f9fafb)] shrink-0">
           <div className="p-3 border-b border-[var(--fog-dark,#d1d5db)]">
-            <div className="flex items-center gap-3 mb-1">
-              <button
-                onClick={() => setActiveFilter('needs_review')}
-                className={`text-sm border-0 bg-transparent cursor-pointer px-0 pb-0.5 ${
-                  activeFilter === 'needs_review'
-                    ? 'font-semibold text-gray-800 border-b-2 border-gray-800'
-                    : 'font-normal text-gray-400 hover:text-gray-600'
-                }`}
-              >
-                To Review
-              </button>
-              <button
-                onClick={() => setActiveFilter('all')}
-                className={`text-sm border-0 bg-transparent cursor-pointer px-0 pb-0.5 ${
-                  activeFilter === 'all'
-                    ? 'font-semibold text-gray-800 border-b-2 border-gray-800'
-                    : 'font-normal text-gray-400 hover:text-gray-600'
-                }`}
-              >
-                All
-              </button>
-            </div>
-            <div className="text-[11px] text-gray-400">
+            <FilterTabs
+              active={activeFilter}
+              onChange={setActiveFilter}
+              tabs={[{ key: 'needs_review', label: 'To Review' }, { key: 'all', label: 'All' }]}
+            />
+            <div className="text-[11px] text-gray-400 mt-1 mb-1.5">
               {approvedCount} queued | {skippedCount} skipped | {pendingCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{sentCount > 0 ? ` | ${sentCount} sent` : ''}
             </div>
+            <SidebarSearch value={searchText} onChange={setSearchText} placeholder="Search by name or email..." />
           </div>
           <ItemList
-            items={conversations.map(c => ({ id: c.conversation_id, label: c.user.name, subLabel: c.user.email, status: c.status }))}
+            items={filteredConversations.map(c => ({ id: c.conversation_id, label: c.user.name, subLabel: c.user.email, status: c.status }))}
             selectedId={selectedId}
             onSelect={setSelectedId}
             emptyMessage="Inbox zero!"
