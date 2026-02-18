@@ -9,6 +9,9 @@ Sentry.init do |config|
   # Send application logs to Sentry (5GB/month free)
   config.enable_logs = true
 
+  # Route Rails.logger calls to Sentry Logs
+  config.enabled_patches << :logger
+
   # Only send warn+ to stay under free tier and avoid noise
   config.before_send_log = lambda do |log|
     return if log.level == :info || log.level == :debug
