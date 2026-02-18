@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.24.3.0] - 2026-02-18
+
+### Added
+- **Editable To/CC/BCC/Subject in inbox** — Admin can now see and edit recipient fields before sending response emails. Pre-filled from inbound reply, with comma-separated editing and per-field override on approve/send
+- **UserInfoPanel admin links** — User names in inbox and digest reviewer now link to their admin profile page
+
+### Changed
+- **Response prompt improvements** — Replies now always end with a question to keep conversations going; `save_memory` is mandatory when member reveals personal info
+- **UserReply response_email scope** — Excludes already-sent responses so follow-up drafts don't get hidden
+
 ## [0.24.2.3] - 2026-02-18
 
 ### Fixed
