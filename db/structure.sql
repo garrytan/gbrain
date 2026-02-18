@@ -2178,7 +2178,7 @@ ALTER SEQUENCE public.user_channel_preferences_id_seq OWNED BY public.user_chann
 CREATE TABLE public.user_emails (
     id bigint NOT NULL,
     digest_run_id bigint,
-    user_id bigint NOT NULL,
+    user_id bigint,
     status character varying DEFAULT 'pending'::character varying NOT NULL,
     generated_subject character varying,
     generated_body text,
@@ -5793,6 +5793,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260218160502'),
 ('20260218150433'),
 ('20260217055148'),
 ('20260216161721'),
