@@ -26,7 +26,7 @@ class ArticleBiasAnalyzerTest < ActiveSupport::TestCase
           }
         }
       }],
-      usage: { input_tokens: 1500, output_tokens: 400 }
+      metadata: { input_tokens: 1500, output_tokens: 400 }
     }
 
     @judgment_response = {
@@ -53,7 +53,7 @@ class ArticleBiasAnalyzerTest < ActiveSupport::TestCase
           key_concerns: ["mildly one-sided sourcing"]
         }
       }],
-      usage: { input_tokens: 2000, output_tokens: 600 }
+      metadata: { input_tokens: 2000, output_tokens: 600 }
     }
 
     # Stub both passes using sequence
@@ -146,7 +146,7 @@ class ArticleBiasAnalyzerTest < ActiveSupport::TestCase
     AnthropicAdapter.any_instance.stubs(:chat).returns({
       content: "I can't analyze this",
       tool_use: nil,
-      usage: { input_tokens: 100, output_tokens: 50 }
+      metadata: { input_tokens: 100, output_tokens: 50 }
     })
 
     assert_raises(ArticleBiasAnalyzer::Error) do
@@ -157,7 +157,7 @@ class ArticleBiasAnalyzerTest < ActiveSupport::TestCase
   test "raises Error when judgment returns no tool_use" do
     AnthropicAdapter.any_instance.stubs(:chat)
       .returns(@extraction_response).then
-      .returns({ content: "", tool_use: nil, usage: {} })
+      .returns({ content: "", tool_use: nil, metadata: {} })
 
     assert_raises(ArticleBiasAnalyzer::Error) do
       ArticleBiasAnalyzer.new(@source).analyze!

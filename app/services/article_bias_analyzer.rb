@@ -421,8 +421,8 @@ class ArticleBiasAnalyzer
   end
 
   def track_tokens(response)
-    usage = response[:usage] || {}
-    @total_input_tokens += (usage[:input_tokens] || 0)
-    @total_output_tokens += (usage[:output_tokens] || 0)
+    metadata = response[:metadata] || {}
+    @total_input_tokens += (metadata[:input_tokens] || 0)
+    @total_output_tokens += (metadata[:output_tokens] || 0)
   end
 end
