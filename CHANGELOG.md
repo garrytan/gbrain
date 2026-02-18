@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.24.2.1] - 2026-02-18
+
+### Fixed
+- **Resend rate limit errors dropping emails** — `ActionMailer::MailDeliveryJob` now retries on Resend 429 (rate limit) using the server's `retry-after` header, up to 5 attempts. Also retries on Resend 500 (server error) with polynomial backoff, 3 attempts. Previously these errors were unhandled and emails were lost.
+
 ## [0.24.2.0] - 2026-02-18
 
 ### Fixed
