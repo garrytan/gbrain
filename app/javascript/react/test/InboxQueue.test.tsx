@@ -217,11 +217,20 @@ describe('InboxQueue', () => {
     });
   });
 
-  it('renders AI draft response in thread', async () => {
+  it('renders AI draft in split-pane editor/preview', async () => {
     render(<InboxQueue {...defaultProps} />);
     await waitFor(() => {
-      expect(screen.getByText(/ADU nightmares really resonated/)).toBeInTheDocument();
+      // Draft body in editor textarea
+      const textarea = document.querySelector('textarea') as HTMLTextAreaElement;
+      expect(textarea).not.toBeNull();
+      expect(textarea.value).toContain('ADU nightmares really resonated');
+      // Labels
       expect(screen.getByText('AI Draft')).toBeInTheDocument();
+      expect(screen.getByText('Editor')).toBeInTheDocument();
+      expect(screen.getByText('Preview')).toBeInTheDocument();
+      // Preview pane shows same content
+      const previewPane = screen.getByText('Preview').parentElement?.parentElement;
+      expect(previewPane?.textContent).toContain('ADU nightmares really resonated');
     });
   });
 
@@ -429,7 +438,7 @@ describe('InboxQueue', () => {
     expect(regenCalls.length).toBe(0);
   });
 
-  it('e key only opens edit when draft exists', async () => {
+  it('no textarea shown when conversation has no draft', async () => {
     const singleConv = vi.fn().mockImplementation(() =>
       Promise.resolve({ ok: true, json: () => Promise.resolve([mockConversations[1]]) })
     );
@@ -440,8 +449,6 @@ describe('InboxQueue', () => {
       expect(screen.getAllByText('Mike Torres').length).toBeGreaterThanOrEqual(1);
     });
 
-    fireEvent.keyDown(window, { key: 'e' });
-    await new Promise(r => setTimeout(r, 100));
     const textarea = document.querySelector('textarea');
     expect(textarea).toBeNull();
   });
@@ -477,6 +484,7 @@ describe('InboxQueue', () => {
     await waitFor(() => {
       expect(screen.getByText(/j\/k nav/)).toBeInTheDocument();
       expect(screen.getByText(/a approve/)).toBeInTheDocument();
+      expect(screen.getByText(/approve from editor/)).toBeInTheDocument();
     });
   });
 
@@ -625,35 +633,36 @@ describe('InboxQueue', () => {
 
   // ─── Edit mode ───────────────────────────────────────────────
 
-  it('e key opens edit mode with textarea', async () => {
+  it('textarea is always present when draft exists (no edit toggle)', async () => {
     render(<InboxQueue {...defaultProps} />);
     await waitFor(() => {
       expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
     });
 
-    fireEvent.keyDown(window, { key: 'e' });
-
+    // Editor textarea is immediately visible (no e key needed)
     await waitFor(() => {
       const textarea = document.querySelector('textarea');
       expect(textarea).not.toBeNull();
-      expect(document.activeElement).toBe(textarea);
+      expect((textarea as HTMLTextAreaElement).value).toContain('ADU nightmares');
     });
   });
 
-  it('Cmd+Enter in edit mode triggers approve', async () => {
+  it('Cmd+Enter from textarea triggers approve', async () => {
     render(<InboxQueue {...defaultProps} />);
     await waitFor(() => {
       expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
     });
 
-    // Enter edit mode
-    fireEvent.keyDown(window, { key: 'e' });
-    await waitFor(() => {
-      expect(document.querySelector('textarea')).not.toBeNull();
+    // Textarea is always visible with draft
+    const textarea = await waitFor(() => {
+      const ta = document.querySelector('textarea');
+      expect(ta).not.toBeNull();
+      return ta!;
     });
 
-    // Cmd+Enter should approve
-    fireEvent.keyDown(window, { key: 'Enter', metaKey: true });
+    // Focus textarea and Cmd+Enter should approve
+    textarea.focus();
+    fireEvent.keyDown(textarea, { key: 'Enter', metaKey: true });
 
     await waitFor(() => {
       const approveCalls = fetchMock.mock.calls.filter((c: any[]) =>
@@ -663,21 +672,28 @@ describe('InboxQueue', () => {
     });
   });
 
-  it('Escape exits edit mode', async () => {
+  it('shows (edited) indicator when draft body is modified', async () => {
     render(<InboxQueue {...defaultProps} />);
     await waitFor(() => {
       expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
     });
 
-    fireEvent.keyDown(window, { key: 'e' });
-    await waitFor(() => {
-      expect(document.querySelector('textarea')).not.toBeNull();
+    const textarea = await waitFor(() => {
+      const ta = document.querySelector('textarea');
+      expect(ta).not.toBeNull();
+      return ta!;
     });
 
-    fireEvent.keyDown(window, { key: 'Escape' });
+    // Initially no (edited) indicator
+    expect(screen.queryByText(/\(edited\)/)).not.toBeInTheDocument();
+
+    // Type in the editor
+    fireEvent.change(textarea, { target: { value: 'Modified draft body' } });
+
+    // Now (edited) should appear on both approve and send buttons
     await waitFor(() => {
-      // Edit mode exited — the Esc Cancel button should be gone
-      expect(screen.queryByText('Esc Cancel')).not.toBeInTheDocument();
+      const editedElements = screen.getAllByText(/\(edited\)/);
+      expect(editedElements.length).toBe(2);
     });
   });
 
