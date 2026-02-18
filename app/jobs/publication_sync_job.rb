@@ -1,6 +1,7 @@
 class PublicationSyncJob < ApplicationJob
   include ProcessingRunnable
   include IngestLoggable
+  include ArticleContentCleaner
 
   queue_as :low
 
@@ -203,6 +204,7 @@ class PublicationSyncJob < ApplicationJob
           title: article_data[:title],
           author: article_data[:author] || publication.name,
           raw_content: article_data[:content],
+          clean_content: clean_markdown_content(article_data[:content]),
           published_at: article_data[:published_at],
           metadata: article_data[:metadata]
         )
@@ -216,6 +218,7 @@ class PublicationSyncJob < ApplicationJob
             title: article_data[:title],
             author: article_data[:author] || publication.name,
             raw_content: article_data[:content],
+            clean_content: clean_markdown_content(article_data[:content]),
             published_at: article_data[:published_at],
             metadata: article_data[:metadata]
           )

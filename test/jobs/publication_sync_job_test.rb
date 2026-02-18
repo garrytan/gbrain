@@ -56,6 +56,8 @@ class PublicationSyncJobTest < ActiveJob::TestCase
     existing_source.reload
     assert_equal "New Title", existing_source.title
     assert_equal "New content from Firecrawl", existing_source.raw_content
+    assert existing_source.clean_content.present?, "clean_content should be populated"
+    assert existing_source.clean_content.length <= existing_source.raw_content.length
   end
 
   test "process_article handles race condition when another worker creates source" do
