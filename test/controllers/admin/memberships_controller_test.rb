@@ -496,6 +496,42 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     assert_equal "Hi there, great to have you.", we["body"]
   end
 
+  test "review JSON includes approved memberships with queued welcome email" do
+    # Simulate the "Approve & Queue" workflow: membership becomes approved,
+    # welcome email status becomes "approved" (queued for sending)
+    @membership.approve!
+    UserEmail.create!(
+      user: @user,
+      email_type: "welcome",
+      status: "approved",
+      approved_at: Time.current,
+      generated_subject: "Welcome!",
+      generated_body: "Hi there",
+      final_subject: "Welcome!",
+      final_body: "Hi there"
+    )
+
+    get review_admin_memberships_path(format: :json)
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    entry = data.find { |m| m["id"] == @membership.id }
+    assert_not_nil entry, "Approved membership should appear in review JSON"
+    assert_equal "approved", entry["status"]
+    assert_not_nil entry["welcome_email"]
+    assert_equal "approved", entry["welcome_email"]["status"]
+  end
+
+  test "review JSON includes membership status field" do
+    get review_admin_memberships_path(format: :json)
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    entry = data.find { |m| m["id"] == @membership.id }
+    assert_not_nil entry
+    assert_equal "applied", entry["status"]
+  end
+
   test "review JSON handles nil screening gracefully" do
     get review_admin_memberships_path(format: :json)
     data = JSON.parse(response.body)
@@ -545,7 +581,7 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     assert_redirected_to admin_membership_path(@membership)
   end
 
-  test "approve with send_welcome sends welcome email" do
+  test "approve with send_welcome enqueues WelcomeMailJob" do
     welcome = UserEmail.create!(
       user: @user,
       email_type: "welcome",
@@ -555,11 +591,13 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
       generated_at: Time.current
     )
 
-    post approve_admin_membership_path(@membership), params: { send_welcome: true }, as: :json
+    assert_enqueued_with(job: WelcomeMailJob) do
+      post approve_admin_membership_path(@membership), params: { send_welcome: true }, as: :json
+    end
     assert_response :success
 
     welcome.reload
-    assert_equal "sending", welcome.status
+    assert_equal "approved", welcome.status
   end
 
   test "approve with edits saves final_body and computes diff" do
@@ -580,14 +618,14 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
 
     welcome.reload
-    assert_equal "sending", welcome.status
+    assert_equal "approved", welcome.status
     assert_equal "Welcome, friend!", welcome.final_subject
     assert_equal "Regular, welcome to our amazing community.", welcome.final_body
     assert welcome.edited?
     assert_not_nil welcome.diff
   end
 
-  test "approve without edits leaves final_body nil" do
+  test "approve without edits populates final fields from generated" do
     welcome = UserEmail.create!(
       user: @user,
       email_type: "welcome",
@@ -601,9 +639,8 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
 
     welcome.reload
-    assert_nil welcome.final_body
-    assert_nil welcome.final_subject
-    assert_not welcome.edited?
+    assert_equal "Welcome!", welcome.final_subject
+    assert_equal "Hi there", welcome.final_body
   end
 
   test "review JSON includes edit fields for welcome email" do
@@ -845,7 +882,7 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
 
     assert_response :success
     welcome.reload
-    assert_equal "sending", welcome.status
+    assert_equal "approved", welcome.status
     assert_equal "Regular, your essay about housing resonated with me.", welcome.final_body
   end
 
@@ -866,7 +903,7 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
 
     assert_response :success
     welcome.reload
-    assert_equal "sending", welcome.status
+    assert_equal "approved", welcome.status
   end
 
   test "approve rejects welcome_email_id belonging to another user" do
@@ -954,7 +991,7 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
   # Send Queued Welcomes (batch send)
   # ============================================
 
-  test "send_queued_welcomes marks all approved as sending and enqueues jobs" do
+  test "send_queued_welcomes enqueues WelcomeMailJob for approved emails" do
     w1 = UserEmail.create!(
       user: @user, email_type: "welcome", status: "approved",
       approved_at: Time.current,
@@ -964,14 +1001,15 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
       final_body: "Hi #{@user.first_name}, welcome."
     )
 
-    assert_enqueued_with(job: ActionMailer::MailDeliveryJob) do
+    assert_enqueued_with(job: WelcomeMailJob) do
       post send_queued_welcomes_admin_memberships_path, as: :json
     end
 
     assert_response :success
     body = JSON.parse(response.body)
     assert_equal 1, body["sent"]
-    assert_equal "sending", w1.reload.status
+    # Status stays approved until the job runs and transitions it
+    assert_equal "approved", w1.reload.status
   end
 
   test "send_queued_welcomes with no approved emails returns zero" do
