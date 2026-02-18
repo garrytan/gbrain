@@ -2204,7 +2204,10 @@ CREATE TABLE public.user_emails (
     email_type character varying DEFAULT 'digest'::character varying NOT NULL,
     conversation_id bigint,
     in_response_to_reply_id bigint,
-    sent_message_id character varying
+    sent_message_id character varying,
+    final_to jsonb DEFAULT '[]'::jsonb,
+    final_cc jsonb DEFAULT '[]'::jsonb,
+    final_bcc jsonb DEFAULT '[]'::jsonb
 );
 
 
@@ -5793,6 +5796,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260218202220'),
 ('20260218160502'),
 ('20260218150433'),
 ('20260217055148'),
