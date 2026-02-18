@@ -186,6 +186,52 @@ function EmailHeader({ msg }: { msg: Message }) {
   );
 }
 
+const SPLITTER_KEY = 'inbox-draft-split-pct';
+const DEFAULT_SPLIT_PCT = 55; // thread gets 55%, draft gets 45%
+
+function readSplitPct(): number {
+  try { const v = localStorage.getItem(SPLITTER_KEY); return v ? Math.max(20, Math.min(80, parseFloat(v))) : DEFAULT_SPLIT_PCT; }
+  catch { return DEFAULT_SPLIT_PCT; }
+}
+
+function saveSplitPct(pct: number) {
+  try { localStorage.setItem(SPLITTER_KEY, String(pct)); } catch { /* noop */ }
+}
+
+/** Draggable horizontal splitter between thread and draft */
+function useDraftSplitter(containerRef: React.RefObject<HTMLDivElement | null>) {
+  const [splitPct, setSplitPct] = useState(readSplitPct);
+  const dragging = useRef(false);
+
+  const onMouseDown = useCallback((e: React.MouseEvent) => {
+    e.preventDefault();
+    dragging.current = true;
+
+    const onMouseMove = (ev: MouseEvent) => {
+      if (!dragging.current || !containerRef.current) return;
+      const rect = containerRef.current.getBoundingClientRect();
+      const pct = ((ev.clientY - rect.top) / rect.height) * 100;
+      const clamped = Math.max(20, Math.min(80, pct));
+      setSplitPct(clamped);
+    };
+
+    const onMouseUp = () => {
+      dragging.current = false;
+      setSplitPct(prev => {
+        saveSplitPct(prev);
+        return prev;
+      });
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
+
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+  }, [containerRef]);
+
+  return { splitPct, onMouseDown };
+}
+
 /** Thread messages only — no draft rendering. Reverse chronological (newest first). */
 function ThreadMessages({ conv }: { conv: Conversation }) {
   const threadMessages = [...conv.messages.filter(m => m.direction !== 'draft')].reverse();
@@ -287,7 +333,7 @@ function DraftEditor({ draft, editFields, onFieldChange, isGenerating, onGenerat
   }
 
   return (
-    <div className="border-t-2 border-dashed border-gray-300 flex flex-col" style={{ minHeight: '180px', maxHeight: '50%' }}>
+    <div className="flex flex-col flex-1 overflow-hidden">
       <div className="text-xs font-semibold text-gray-500 px-3 py-1.5 bg-gray-50 border-b border-gray-200 shrink-0">
         AI Draft
       </div>
@@ -302,8 +348,7 @@ function DraftEditor({ draft, editFields, onFieldChange, isGenerating, onGenerat
             ref={textareaRef}
             value={editFields.body}
             onChange={e => onFieldChange({ body: e.target.value })}
-            className="flex-1 p-2 text-sm font-[Arial,Helvetica,sans-serif] leading-normal resize-none border-0 outline-none"
-            style={{ minHeight: '120px' }}
+            className="flex-1 p-2 text-[13px] font-[Arial,Helvetica,sans-serif] leading-[1.5] resize-none border-0 outline-none"
           />
         </div>
         {/* Right: Preview (rendered markdown) */}
@@ -313,11 +358,11 @@ function DraftEditor({ draft, editFields, onFieldChange, isGenerating, onGenerat
           </div>
           {previewHtml ? (
             <div
-              className="flex-1 overflow-y-auto p-2 text-sm font-[Arial,Helvetica,sans-serif] leading-normal text-[#222] prose prose-sm max-w-none"
+              className="flex-1 overflow-y-auto p-2 text-[13px] font-[Arial,Helvetica,sans-serif] leading-[1.5] text-[#222]"
               dangerouslySetInnerHTML={{ __html: previewHtml }}
             />
           ) : (
-            <div className="flex-1 overflow-y-auto p-2 text-sm font-[Arial,Helvetica,sans-serif] leading-normal text-gray-400">
+            <div className="flex-1 overflow-y-auto p-2 text-[13px] font-[Arial,Helvetica,sans-serif] leading-[1.5] text-gray-400">
               (empty)
             </div>
           )}
@@ -370,6 +415,8 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter }: InboxQueuePr
     setEditFields(prev => ({ ...prev, ...patch }));
   }, []);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const splitContainerRef = useRef<HTMLDivElement>(null);
+  const { splitPct, onMouseDown: onSplitterMouseDown } = useDraftSplitter(splitContainerRef);
 
   // Load conversations
   useEffect(() => {
@@ -774,43 +821,66 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter }: InboxQueuePr
               </div>
 
               {/* Thread + draft area — relative container for sending overlay */}
-              <div className="flex-1 flex flex-col overflow-hidden relative">
-                {/* Thread messages (scrollable) */}
-                <ThreadMessages conv={selected} />
+              {(() => {
+                const showDraft = !!(activeDraft || isGenerating || currentStatus === 'pending');
+                const showSent = currentStatus === 'sent';
+                const showSplitter = showDraft && !showSent;
 
-                {/* Draft editor/preview (fixed at bottom of center pane) */}
-                {currentStatus === 'sent' ? (
-                  <div className="text-center py-6 border-t-2 border-dashed border-gray-300">
-                    <div className="text-emerald-600 text-lg mb-2">&#10003; Sent</div>
-                    <button
-                      onClick={handleGenerate}
-                      disabled={!!loadingAction}
-                      className="text-[13px] text-rose-700 hover:underline font-medium cursor-pointer bg-transparent border-0"
-                    >
-                      [r] Generate Follow-up
-                    </button>
-                  </div>
-                ) : (activeDraft || isGenerating || currentStatus === 'pending') ? (
-                  <DraftEditor
-                    draft={activeDraft}
-                    editFields={editFields}
-                    onFieldChange={handleFieldChange}
-                    isGenerating={isGenerating}
-                    onGenerate={!activeDraft && !isGenerating && replyId ? handleGenerate : undefined}
-                    textareaRef={textareaRef}
-                  />
-                ) : null}
-
-                {/* Sending overlay */}
-                {currentStatus === 'sending' && (
-                  <div className="absolute inset-0 bg-white/70 flex items-center justify-center z-10">
-                    <div className="text-center">
-                      <div className="inline-block w-6 h-6 border-2 border-gray-300 border-t-emerald-600 rounded-full animate-spin mb-2" />
-                      <div className="text-sm text-gray-600 font-medium">Sending...</div>
+                return (
+                  <div ref={splitContainerRef} className="flex-1 flex flex-col overflow-hidden relative">
+                    {/* Thread messages (scrollable) */}
+                    <div style={showSplitter ? { height: `${splitPct}%` } : { flex: 1 }} className="overflow-hidden flex flex-col">
+                      <ThreadMessages conv={selected} />
                     </div>
+
+                    {/* Draggable splitter handle */}
+                    {showSplitter && (
+                      <div
+                        onMouseDown={onSplitterMouseDown}
+                        className="shrink-0 h-1.5 bg-gray-200 hover:bg-blue-300 cursor-row-resize transition-colors flex items-center justify-center"
+                        title="Drag to resize"
+                      >
+                        <div className="w-8 h-0.5 bg-gray-400 rounded-full" />
+                      </div>
+                    )}
+
+                    {/* Draft editor/preview */}
+                    {showSent ? (
+                      <div className="text-center py-6 border-t-2 border-dashed border-gray-300">
+                        <div className="text-emerald-600 text-lg mb-2">&#10003; Sent</div>
+                        <button
+                          onClick={handleGenerate}
+                          disabled={!!loadingAction}
+                          className="text-[13px] text-rose-700 hover:underline font-medium cursor-pointer bg-transparent border-0"
+                        >
+                          [r] Generate Follow-up
+                        </button>
+                      </div>
+                    ) : showDraft ? (
+                      <div style={{ height: `${100 - splitPct}%` }} className="overflow-hidden flex flex-col">
+                        <DraftEditor
+                          draft={activeDraft}
+                          editFields={editFields}
+                          onFieldChange={handleFieldChange}
+                          isGenerating={isGenerating}
+                          onGenerate={!activeDraft && !isGenerating && replyId ? handleGenerate : undefined}
+                          textareaRef={textareaRef}
+                        />
+                      </div>
+                    ) : null}
+
+                    {/* Sending overlay */}
+                    {currentStatus === 'sending' && (
+                      <div className="absolute inset-0 bg-white/70 flex items-center justify-center z-10">
+                        <div className="text-center">
+                          <div className="inline-block w-6 h-6 border-2 border-gray-300 border-t-emerald-600 rounded-full animate-spin mb-2" />
+                          <div className="text-sm text-gray-600 font-medium">Sending...</div>
+                        </div>
+                      </div>
+                    )}
                   </div>
-                )}
-              </div>
+                );
+              })()}
 
               {/* Action bar */}
               <div className="flex gap-2 px-4 py-2 flex-wrap shrink-0 border-t border-[var(--fog-dark,#d1d5db)] bg-[#fafafa]">
