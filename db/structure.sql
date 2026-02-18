@@ -2372,10 +2372,7 @@ CREATE TABLE public.user_replies (
     updated_at timestamp(6) without time zone NOT NULL,
     admin_read_at timestamp(6) without time zone,
     conversation_id bigint,
-    inbox_status character varying DEFAULT 'pending'::character varying,
-    to_addresses jsonb DEFAULT '[]'::jsonb,
-    cc_addresses jsonb DEFAULT '[]'::jsonb,
-    html_body text
+    inbox_status character varying DEFAULT 'pending'::character varying
 );
 
 
@@ -5793,7 +5790,6 @@ INSERT INTO "schema_migrations" (version) VALUES
 ('20260218043957'),
 ('20260217055148'),
 ('20260216161721'),
-('20260216090951'),
 ('20260215060447'),
 ('20260215035604'),
 ('20260215000001'),

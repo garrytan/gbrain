@@ -31,20 +31,20 @@ module ChatTools
 
       lines = []
 
-      # Get endorsed candidates
-      candidates = Candidate.endorsed.includes(race: :election)
-      candidates = candidates.joins(:race).where("races.name ILIKE ?", "%#{ActiveRecord::Base.sanitize_sql_like(race_filter)}%") if race_filter.present?
-      candidates = candidates.joins(race: :election).where("elections.name ILIKE ?", "%#{ActiveRecord::Base.sanitize_sql_like(election_filter)}%") if election_filter.present?
+      # Get endorsed candidacies
+      candidacies = Candidacy.endorsed.includes(:person, race: :election)
+      candidacies = candidacies.joins(:race).where("races.name ILIKE ?", "%#{ActiveRecord::Base.sanitize_sql_like(race_filter)}%") if race_filter.present?
+      candidacies = candidacies.joins(race: :election).where("elections.name ILIKE ?", "%#{ActiveRecord::Base.sanitize_sql_like(election_filter)}%") if election_filter.present?
 
-      if candidates.any?
+      if candidacies.any?
         lines << "## Endorsed Candidates"
         lines << ""
 
-        candidates.group_by { |c| c.race.election }.each do |election, election_candidates|
+        candidacies.group_by { |c| c.race.election }.each do |election, election_candidacies|
           lines << "### #{election.name}"
-          election_candidates.each do |candidate|
-            lines << "- **#{candidate.race.name}:** #{candidate.name}"
-            lines << "  #{candidate.endorsement_reasoning.truncate(150)}" if candidate.endorsement_reasoning.present?
+          election_candidacies.each do |candidacy|
+            lines << "- **#{candidacy.race.name}:** #{candidacy.person.name}"
+            lines << "  #{candidacy.gl_reasoning.truncate(150)}" if candidacy.gl_reasoning.present?
           end
           lines << ""
         end
