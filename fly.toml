@@ -20,7 +20,7 @@ primary_region = 'sjc'
 
 # Give Solid Queue 30s to finish current jobs before SIGKILL during deploys
 kill_signal = 'SIGTERM'
-kill_timeout = 30
+kill_timeout = '30s'
 
 # Auto-restart worker if it exits (OOM, crash, etc.)
 [[restart]]
