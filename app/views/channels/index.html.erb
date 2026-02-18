@@ -1,38 +1,34 @@
 <div class="max-w-4xl mx-auto px-4 sm:px-6 py-8">
   <div class="mb-8">
-    <h1 class="font-display text-3xl text-earth-dark">Issues</h1>
+    <h1 class="font-display text-3xl text-earth-dark">What's Happening</h1>
   </div>
 
-  <div class="space-y-8">
-    <% %w[issue race proposition politician region].each do |type| %>
-      <% channels = @channels_by_type[type] %>
-      <% next unless channels.present? %>
-      <% channels.each do |channel| %>
-        <% posts_count = channel.published_posts_count.to_i %>
-        <% next if posts_count == 0 %>
-        <hr class="border-hills mb-2">
-        <div class="group">
+  <% if @stories.any? %>
+    <div class="space-y-10">
+      <% @stories.each do |story| %>
+        <div>
           <div class="flex items-start justify-between gap-4">
             <div class="flex-1">
-              <h3 class="text-lg font-semibold text-earth-dark group-hover:text-bridge transition-colors">
-                <%= link_to channel.display_name, posts_path(channel: channel.name) %>
-              </h3>
-              <% if channel.summary.present? %>
-                <p class="text-earth mt-2"><%= channel.summary %></p>
+              <h2 class="text-xl font-semibold text-earth-dark">
+                <%= link_to story.title, story_path(story), class: "hover:text-bridge transition-colors" %>
+              </h2>
+              <% if story.tldr.present? %>
+                <p class="text-earth mt-1 text-sm leading-relaxed"><%= story.tldr %></p>
               <% end %>
+              <div class="mt-2 flex flex-wrap gap-1.5">
+                <% story.channels.limit(5).each do |channel| %>
+                  <span class="text-xs text-hills bg-fog/70 px-2 py-0.5 rounded"><%= channel.display_name %></span>
+                <% end %>
+              </div>
             </div>
             <div class="flex-shrink-0 text-right">
-              <span class="text-sm text-hills"><%= posts_count %> <%= "post".pluralize(posts_count) %></span>
-              <% if current_user&.admin? %>
-                <%= link_to "Edit", edit_admin_channel_path(channel), class: "ml-2 text-xs text-bridge hover:underline" %>
-              <% end %>
+              <span class="text-sm text-hills"><%= story.post_count %> <%= "post".pluralize(story.post_count) %></span>
             </div>
           </div>
 
-          <%# Show up to 4 recent posts for this channel %>
-          <% recent_posts = channel.posts.published.newest_first.limit(4) %>
+          <% recent_posts = story.posts.published.newest_first.limit(3) %>
           <% if recent_posts.any? %>
-            <div class="mt-4 grid gap-4 grid-cols-2 lg:grid-cols-4">
+            <div class="mt-4 grid gap-4 grid-cols-2 lg:grid-cols-3">
               <% recent_posts.each do |post| %>
                 <%= link_to post_path(post), class: "block bg-fog/50 rounded-lg overflow-hidden hover:bg-fog transition-colors group/card" do %>
                   <% if (img_url = post.featured_content_media&.display_image_url).present? %>
@@ -53,19 +49,46 @@
             </div>
           <% end %>
 
-          <% if posts_count > 4 %>
+          <% if story.post_count > 3 %>
             <div class="mt-3">
-              <%= link_to "See all #{posts_count} posts →", posts_path(channel: channel.name), class: "text-sm text-bridge hover:text-bridge-dark" %>
+              <%= link_to "See all #{story.post_count} posts →", story_path(story), class: "text-sm text-bridge hover:text-bridge-dark" %>
             </div>
           <% end %>
+
+          <hr class="mt-8 border-hills/20">
         </div>
       <% end %>
-    <% end %>
-  </div>
+    </div>
+  <% end %>
 
-  <% if @channels.empty? %>
+  <% if @orphan_posts.any? %>
+    <div class="mt-10">
+      <h2 class="text-lg font-semibold text-earth-dark mb-4">More Posts</h2>
+      <div class="grid gap-4 grid-cols-2 lg:grid-cols-4">
+        <% @orphan_posts.limit(8).each do |post| %>
+          <%= link_to post_path(post), class: "block bg-fog/50 rounded-lg overflow-hidden hover:bg-fog transition-colors group/card" do %>
+            <% if (img_url = post.featured_content_media&.display_image_url).present? %>
+              <div class="aspect-[16/9] overflow-hidden">
+                <%= image_tag img_url, class: "w-full h-full object-cover" %>
+              </div>
+            <% end %>
+            <div class="p-3">
+              <h4 class="text-sm font-medium text-earth-dark line-clamp-2 group-hover/card:text-bridge transition-colors">
+                <%= post.title %>
+              </h4>
+              <p class="text-xs text-hills mt-1">
+                <%= (post.display_date || post.published_at)&.strftime("%b %d, %Y") %>
+              </p>
+            </div>
+          <% end %>
+        <% end %>
+      </div>
+    </div>
+  <% end %>
+
+  <% if @stories.empty? && @orphan_posts.empty? %>
     <div class="text-center py-12 bg-fog rounded-lg">
-      <p class="text-hills">No topics yet. Check back soon.</p>
+      <p class="text-hills">No stories yet. Check back soon.</p>
     </div>
   <% end %>
 </div>

@@ -4,6 +4,14 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.24.2.0] - 2026-02-17
+
+### Added
+- **Stories** — cross-channel narrative grouping for posts. Story model with many-to-many relationships to Posts and Channels, daily LLM-based clustering via `stories:compute` rake task
+- **StoryClusteringService** — single Sonnet LLM call clusters all published posts into developing narratives, creating/updating/archiving Stories with titles and TLDRs
+- **/issues page redesign** — now shows Stories (with TLDRs, channel tags, and 3 recent post thumbnails) instead of flat channel lists. Orphan posts shown separately below
+- **Story detail page** — `/stories/:id` shows all posts in a story with back navigation
+
 ## [0.24.1.0] - 2026-02-17
 
 ### Fixed
