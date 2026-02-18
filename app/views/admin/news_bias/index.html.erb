@@ -37,6 +37,66 @@
     </div>
   </div>
 
+  <%# All Publications (always visible, even with 0 analyses) %>
+  <% if @all_publications.any? %>
+    <div class="card" style="margin-bottom: 20px;">
+      <div style="padding: 12px 16px; border-bottom: 1px solid var(--fog);">
+        <h2 style="font-size: 15px; margin: 0;">Publications</h2>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>Publication</th>
+            <th>Articles</th>
+            <th>Analyzed</th>
+            <th>Remaining</th>
+            <% if @publication_stats.any? %>
+              <th>Avg Bias</th>
+            <% end %>
+            <th style="text-align: right;">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @all_publications.each do |pub| %>
+            <% analyzed = pub.analyzed_count.to_i %>
+            <% remaining = pub.article_count.to_i - analyzed %>
+            <% stat = @publication_stats.find { |s| s.id == pub.id } %>
+            <tr>
+              <td>
+                <%= link_to pub.name, admin_news_bias_publication_path(pub), class: "link" %>
+              </td>
+              <td><%= pub.article_count %></td>
+              <td><%= analyzed %></td>
+              <td>
+                <% if remaining > 0 %>
+                  <span style="color: var(--clay);"><%= remaining %></span>
+                <% else %>
+                  <span class="text-light">0</span>
+                <% end %>
+              </td>
+              <% if @publication_stats.any? %>
+                <td>
+                  <% if stat %>
+                    <%= render "bias_badge", score: stat.avg_bias.to_i %>
+                  <% else %>
+                    <span class="text-light">-</span>
+                  <% end %>
+                </td>
+              <% end %>
+              <td style="text-align: right;">
+                <% if remaining > 0 %>
+                  <%= button_to "Analyze (#{remaining})", admin_news_bias_analyze_publication_path(pub), method: :post, class: "action-btn", data: { turbo_confirm: "Queue #{remaining} articles from #{pub.name} for bias analysis?" } %>
+                <% else %>
+                  <span class="text-light">All analyzed</span>
+                <% end %>
+              </td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+  <% end %>
+
   <%# Bias Distribution %>
   <% if @bias_distribution.any? %>
     <div class="card" style="padding: 16px; margin-bottom: 20px;">
@@ -61,50 +121,6 @@
           <span>Far Right</span>
         </div>
       <% end %>
-    </div>
-  <% end %>
-
-  <%# Publication Leaderboard %>
-  <% if @publication_stats.any? %>
-    <div class="card" style="margin-bottom: 20px;">
-      <div style="padding: 12px 16px; border-bottom: 1px solid var(--fog);">
-        <h2 style="font-size: 15px; margin: 0;">Publications</h2>
-      </div>
-      <table>
-        <thead>
-          <tr>
-            <th>Publication</th>
-            <th>Articles</th>
-            <th>Avg Bias</th>
-            <th>Left / Center / Right</th>
-            <th style="text-align: right;">Actions</th>
-          </tr>
-        </thead>
-        <tbody>
-          <% @publication_stats.each do |pub| %>
-            <tr>
-              <td>
-                <%= link_to pub.name, admin_news_bias_publication_path(pub), class: "link" %>
-              </td>
-              <td><%= pub.analysis_count %></td>
-              <td>
-                <% avg = pub.avg_bias.to_i %>
-                <%= render "bias_badge", score: avg %>
-              </td>
-              <td>
-                <span style="font-size: 12px;">
-                  <span style="color: #1565C0;"><%= pub.left_count %></span> /
-                  <span style="color: var(--earth-mid);"><%= pub.center_count %></span> /
-                  <span style="color: #C62828;"><%= pub.right_count %></span>
-                </span>
-              </td>
-              <td style="text-align: right;">
-                <%= button_to "Analyze New", admin_news_bias_analyze_publication_path(pub), method: :post, class: "action-btn" %>
-              </td>
-            </tr>
-          <% end %>
-        </tbody>
-      </table>
     </div>
   <% end %>
 
