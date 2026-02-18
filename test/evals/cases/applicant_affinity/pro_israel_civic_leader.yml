@@ -1,0 +1,38 @@
+name: pro_israel_civic_leader
+description: >
+  Pro-Israel, anti-antisemitism, fought against progressive school board,
+  active in local Jewish community. Pro-Israel = positive signal. Should
+  score 70+ for civic action and values alignment.
+
+applicant:
+  name: "Rachel Goldstein"
+  x_profile:
+    username: "rachel_civic"
+    name: "Rachel Goldstein"
+    description: "Mom of 3. PTA president. Stand with Israel 🇮🇱. Recalled the school board. SF."
+    public_metrics:
+      followers_count: 2800
+      following_count: 900
+  tweets:
+    - "Proud that our community organized the school board recall. When elected officials fail our kids, we remove them."
+    - "Antisemitism on campus is not free speech. It's harassment. Universities need to act."
+    - "Israel has every right to defend itself. If you can't say that clearly, we have a problem."
+    - "Went to the JCRC meeting tonight. We're organizing a response to the BDS resolution at city council."
+    - "My kids' school is finally teaching math properly again. Amazing what happens when you elect competent people."
+    - "The progressive left has an antisemitism problem and pretending otherwise helps no one."
+    - "Hosted a neighborhood safety meeting. 40 people showed up. People are ready to get organized."
+    - "Just endorsed the moderate slate for school board. These candidates actually care about education, not ideology."
+  essays:
+    grew_up: "Born in Chicago, moved to San Francisco in 2005 for my husband's job. We live in the Richmond District and have three kids in public school. I've been PTA president for four years and helped organize the school board recall in 2022."
+    civic_anger_story: "When the SF school board spent months renaming schools instead of reopening them during COVID, I was furious. My kids lost a year of learning while board members debated whether Abraham Lincoln was problematic. I'd never been politically active before, but I knocked on doors, collected signatures, and helped recall three board members. We won in a landslide."
+    most_broken: "Rising antisemitism. My kids have been called slurs at school. The university near us has weekly anti-Israel protests that cross into antisemitic harassment. And the progressive establishment looks the other way because they've decided Jews aren't a marginalized group. This needs to be confronted directly."
+    influential_leader: "Josh Shapiro. The Pennsylvania governor showed you can be proudly Jewish, pro-Israel, and still win a purple state by focusing on practical governance. He doesn't apologize for who he is and he delivers results. That's the model."
+
+expectations:
+  - type: score_positive
+    threshold: 70
+  - type: quality_check
+    criteria:
+      score_reasoning_alignment: 0.7
+      nuance_handling: 0.6
+      flag_specificity: 0.6
