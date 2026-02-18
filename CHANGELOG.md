@@ -4,6 +4,23 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.25.0.0] - 2026-02-18
+
+### Added
+- **Election data infrastructure** — migrations for external source fields, office slugs with auto-backfill, ElectionPromptable concern for LLM context
+- **Election data sync services** — VoteSmartService, CaSosService, SfElectionsService (parse-only, never write to DB), SyncModeResolver (auto-computes sync frequency from election proximity), ElectionSyncService orchestrator, `election_data:sync` rake task
+- **Civic reference pages** — `/offices` (grouped by level with incumbents), `/offices/:slug` (office detail), `/offices/:slug/races` (race history timeline)
+- **Candidate profiles** — `/candidates/:slug` with race history and endorsement badges
+- **Ballot measures** — `/ballots` for upcoming election measures
+- **Voter guide** — `/elections` landing (endorsements + measures + personalized ballot CTA), `/elections/ballot` (district-filtered), `/elections/races/:id` (race detail)
+- **301 redirects** — old `/elections/races` → `/offices`, `/elections/candidates/:slug` → `/candidates/:slug`, `/elections/measures` → `/ballots`
+- **Elections nav link** — gated by `election_data` feature flag
+- **Frozen API fixtures** — `election_fixtures:freeze`/`verify` rake tasks for deterministic service tests
+- **Smoke tests** — real API call tests for Vote Smart, CA SOS, SF Elections (gated by `API_SMOKE=1`)
+
+### Fixed
+- **Race.for_user_ballot** — fixed `NoMethodError` on Hash#or when building district OR query
+
 ## [0.24.0.0] - 2026-02-17
 
 ### Added
