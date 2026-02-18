@@ -12,6 +12,16 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
     assert_select "[data-react-component='InboxQueue']"
   end
 
+  test "index renders in fullscreen mode without sidebar" do
+    get admin_inbox_index_path
+    assert_response :success
+    assert_select "body.admin-fullscreen"
+    assert_select ".admin-fullscreen-bar"
+    assert_select ".admin-fullscreen-bar a", text: /Back to Admin/
+    assert_select ".admin-fullscreen-bar .page-title", text: "Inbox"
+    assert_select ".admin-sidebar", false, "Sidebar should not render in fullscreen mode"
+  end
+
   test "index returns JSON with conversation data" do
     get admin_inbox_index_path(format: :json)
     assert_response :success

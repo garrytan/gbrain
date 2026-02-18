@@ -384,6 +384,16 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     assert_select "[data-csrf-token]"
   end
 
+  test "review renders in fullscreen mode without sidebar" do
+    get review_admin_memberships_path
+    assert_response :success
+    assert_select "body.admin-fullscreen"
+    assert_select ".admin-fullscreen-bar"
+    assert_select ".admin-fullscreen-bar a", text: /Back to Admin/
+    assert_select ".admin-fullscreen-bar .page-title", text: "Membership Review"
+    assert_select ".admin-sidebar", false, "Sidebar should not render in fullscreen mode"
+  end
+
   test "review returns JSON with applied memberships" do
     get review_admin_memberships_path(format: :json)
     assert_response :success

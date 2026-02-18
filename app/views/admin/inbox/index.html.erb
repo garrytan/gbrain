@@ -1,4 +1,5 @@
-<style>.admin-main { min-height: 100vh !important; height: 100vh !important; overflow: hidden !important; }</style>
+<% content_for :fullscreen, true %>
+<% content_for :fullscreen_title, "Inbox" %>
 <div id="inbox-queue"
      data-react-component="InboxQueue"
      data-inbox-url="<%= admin_inbox_index_path(format: :json, filter: @filter || 'needs_review') %>"
