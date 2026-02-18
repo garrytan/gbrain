@@ -62,7 +62,13 @@ class Admin::InboxController < Admin::BaseController
     end
 
     reply.update!(inbox_status: "needs_review") if reply.inbox_status == "responded"
-    ProcessUserReplyJob.perform_later(reply.id)
+
+    if reply.processing_status == "pending"
+      ProcessUserReplyJob.perform_later(reply.id)
+    else
+      GenerateResponseJob.perform_later(reply.id)
+    end
+
     render json: { status: "generating" }
   end
 

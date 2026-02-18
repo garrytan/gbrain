@@ -313,7 +313,7 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
 
   # ─── generate_response ──────────────────────────────────────────
 
-  test "generate_response queues AI generation for reply without draft" do
+  test "generate_response queues ProcessUserReplyJob for pending reply" do
     user = users(:verified_user)
 
     email = UserEmail.create!(
@@ -323,11 +323,36 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
     reply = UserReply.create!(
       user_email: email, user: user, inbox_status: "needs_review",
       raw_body: "Question about membership", from_email: "verified@example.com",
-      message_id: "<gen-resp-test@mail.example.com>", processing_status: "processed",
+      message_id: "<gen-resp-pending@mail.example.com>", processing_status: "pending",
       received_at: 1.hour.ago
     )
 
     ProcessUserReplyJob.expects(:perform_later).with(reply.id).once
+    GenerateResponseJob.expects(:perform_later).never
+
+    post generate_response_admin_inbox_index_path, params: { reply_id: reply.id }, as: :json
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert_equal "generating", data["status"]
+  end
+
+  test "generate_response queues GenerateResponseJob directly for already-processed reply" do
+    user = users(:verified_user)
+
+    email = UserEmail.create!(
+      user: user, email_type: "welcome", status: "sent",
+      generated_subject: "Welcome!", generated_body: "Hi", generated_at: 1.day.ago, sent_at: 1.day.ago
+    )
+    reply = UserReply.create!(
+      user_email: email, user: user, inbox_status: "needs_review",
+      raw_body: "Question about membership", from_email: "verified@example.com",
+      message_id: "<gen-resp-processed@mail.example.com>", processing_status: "processed",
+      received_at: 1.hour.ago
+    )
+
+    ProcessUserReplyJob.expects(:perform_later).never
+    GenerateResponseJob.expects(:perform_later).with(reply.id).once
 
     post generate_response_admin_inbox_index_path, params: { reply_id: reply.id }, as: :json
     assert_response :success
