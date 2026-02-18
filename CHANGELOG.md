@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.24.3.2] - 2026-02-18
+
+### Fixed
+- **"Generate AI Reply" now works on processed replies** — Clicking the button previously silently failed because the controller always queued `ProcessUserReplyJob`, which exits early on already-processed replies. Now routes to `GenerateResponseJob` directly when the reply is already processed
+- **Sent emails no longer disappear from inbox** — After "Send All Queued", conversations vanished because the default filter excluded responded conversations and the poll couldn't detect the transition. Fixed the sending→sent poll to treat missing-from-filter conversations as sent
+
+### Added
+- **Inbox filter tabs** — "To Review" / "All" toggle in the sidebar lets admins switch between active conversations and the full history
+
 ## [0.24.3.1] - 2026-02-18
 
 ### Fixed
