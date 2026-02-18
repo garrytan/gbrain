@@ -4,6 +4,18 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.24.3.0] - 2026-02-18
+
+### Added
+- **Encouraging character counters** — membership form essay fields now show field-specific encouragement messages that cycle through 5 variations instead of generic "0/80 characters"
+- **Affinity scoring rubric** — applicant scorer now uses full -100 to 100 range with detailed rubric, fixing 69.6% of applicants clustering at exactly 75
+- **Nuanced political signals** — progressive omni-cause detection, leader calibration (Jackie Fielder=-99, AOC=-5, Bernie=neutral), union nuance (public sector=bad, trade=neutral, police=good), pro-Israel=positive
+- **11 new eval cases** — civic_action_founder, serial_founder_thiel, yc_founder_civic_bet, passive_tech_employee, brief_but_aligned, bernie_inspired_moderate, progressive_omnicause, pro_israel_civic_leader, union_carpenter_homeowner, teachers_union_striker, election_skeptic_maga
+- **`applicants:rescore` rake task** — re-scores all existing applicant screenings with updated prompt, shows distribution histogram and biggest movers
+
+### Changed
+- Renamed `tech_progressive` eval case to `pro_tech`
+
 ## [0.24.2.1] - 2026-02-18
 
 ### Fixed
