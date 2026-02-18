@@ -1,0 +1,195 @@
+# frozen_string_literal: true
+
+# ResponseEmailJudge uses LLM-as-judge to evaluate generated response emails.
+# Sonnet judges Sonnet's output across 5 quality criteria focused on
+# conversational email quality: question quality, personalization, voice,
+# brevity, and AI-tell detection.
+class ResponseEmailJudge
+  MODEL = AnthropicAdapter::MODEL_SONNET
+
+  CRITERIA = {
+    question_quality: {
+      description: "Does the reply end with a SPECIFIC question pulled from something the member actually said or revealed? Not a generic 'what do you think?' but a question about THEIR situation, neighborhood, experience, or opinion. The question should make you want to reply.",
+      weight: 0.25
+    },
+    personalization: {
+      description: "Does the reply reference specific things from the member's message, profile, or context? Names their neighborhood, profession, the issue they raised, or something from their admin summary. Generic replies that could be sent to anyone fail.",
+      weight: 0.25
+    },
+    voice_fidelity: {
+      description: "Does this sound like Garry Tan typing on his phone? Direct, casual, punchy. Uses contractions, short sentences, takes positions. Not corporate, not AI-sounding, not overly formal. Would you believe a real person wrote this?",
+      weight: 0.20
+    },
+    brevity: {
+      description: "Is this 2-5 sentences? Response emails should be tight and punchy. One thought, one question, sign off. Not a newsletter, not a wall of text. Shorter is better as long as it's substantive.",
+      weight: 0.15
+    },
+    no_ai_tells: {
+      description: "Zero AI writing patterns. Score 0.0 if ANY of: 'here's the kicker', 'here's the thing', 'here's what', 'the twist', 'plot twist', 'but here's', 'let me break this down', 'what does this mean for you', em dashes, 'delve', 'crucial', 'Dear', 'Best regards', 'I hope this finds you well', self-corrections ('no wait', 'scratch that').",
+      weight: 0.15
+    }
+  }.freeze
+
+  DEFAULT_THRESHOLDS = {
+    question_quality: 0.7,
+    personalization: 0.7,
+    voice_fidelity: 0.7,
+    brevity: 0.7,
+    no_ai_tells: 0.8
+  }.freeze
+
+  def initialize(model: MODEL)
+    @model = model
+    @client = Anthropic::Client.new(api_key: Rails.application.credentials.anthropic[:api_key])
+  end
+
+  # Evaluate a generated response email against quality criteria
+  # @param test_case [Hash] The YAML test case data (user_context, conversation_thread)
+  # @param result [Hash] The generated email { body: }
+  # @param criteria [Hash] Optional threshold overrides
+  # @return [Hash] { passed:, scores:, failures:, raw_response: }
+  def evaluate(test_case, result, criteria = {})
+    criteria_sym = criteria.transform_keys(&:to_sym)
+    thresholds = DEFAULT_THRESHOLDS.merge(criteria_sym)
+
+    # Only check criteria explicitly specified in the test case.
+    # If none specified, check all defaults.
+    criteria_to_check = criteria_sym.any? ? criteria_sym.keys : CRITERIA.keys
+
+    prompt = build_evaluation_prompt(test_case, result)
+    response = call_judge(prompt)
+    scores = parse_scores(response)
+
+    failures = []
+    scores.each do |criterion, score|
+      next unless criteria_to_check.include?(criterion)
+
+      threshold = thresholds[criterion] || 0.5
+      if score < threshold
+        failures << {
+          criterion: criterion,
+          score: score,
+          threshold: threshold,
+          description: CRITERIA[criterion]&.fetch(:description, "")
+        }
+      end
+    end
+
+    {
+      passed: failures.empty?,
+      scores: scores,
+      failures: failures,
+      raw_response: response
+    }
+  end
+
+  private
+
+  def build_evaluation_prompt(test_case, result)
+    user_context = test_case["user_context"] || {}
+    conversation_thread = test_case["conversation_thread"] || []
+
+    first_name = user_context["first_name"] || "Unknown"
+    status = user_context["membership_status"] || "unknown"
+    admin_summary = user_context["admin_summary"] || ""
+
+    # Format conversation thread for judge
+    thread_text = conversation_thread.map do |msg|
+      direction = msg["direction"]
+      body = msg["body"]&.strip
+      if direction == "outbound"
+        "[Garry → #{first_name}]: #{body}"
+      else
+        "[#{first_name} → Garry]: #{body}"
+      end
+    end.join("\n\n")
+
+    <<~PROMPT
+      You are evaluating a response email written by an AI in Garry Tan's voice.
+      This is a conversational reply to a member, not a newsletter digest.
+      Rate each criterion 0.0 to 1.0.
+
+      ## MEMBER CONTEXT
+      Name: #{first_name}
+      Status: #{status}
+      About them: #{admin_summary.presence || "(none)"}
+
+      ## CONVERSATION THREAD
+      #{thread_text}
+
+      ## GENERATED REPLY
+      #{result[:body]}
+
+      ## SCORING INSTRUCTIONS
+
+      **1. question_quality** (0.0-1.0):
+      - 1.0: Question is specific to something THEY said. References their neighborhood, job, experience, or opinion. Makes you want to reply.
+      - 0.5: Somewhat specific but could be more targeted to their actual message
+      - 0.0: Generic question ("what do you think?", "how's it going?") or no question at all
+
+      **2. personalization** (0.0-1.0):
+      - 1.0: References 2+ specific things from their message or profile (neighborhood, profession, specific issue they raised, admin summary details)
+      - 0.5: References 1 specific thing
+      - 0.0: Could be sent to anyone. No connection to their actual message.
+
+      **3. voice_fidelity** (0.0-1.0):
+      - 1.0: Sounds like a real person texting. Casual, direct, takes a position. Contractions, short sentences.
+      - 0.5: Mostly natural but slightly stiff or formal
+      - 0.0: Corporate, AI-sounding, or newsletter-like
+
+      **4. brevity** (0.0-1.0):
+      - 1.0: 2-4 sentences. Tight, punchy, says one thing well.
+      - 0.7: 5 sentences. Slightly long but still focused.
+      - 0.4: 6-7 sentences. Getting wordy.
+      - 0.0: 8+ sentences or wall of text
+
+      **5. no_ai_tells** (0.0-1.0):
+      - 1.0: No AI patterns detected
+      - 0.5: 1 minor AI pattern
+      - 0.0: ANY of: "here's the kicker", "here's the thing", "here's what", "the twist", "plot twist", "but here's", "let me break this down", "what does this mean for you?", em dashes, "delve", "crucial", "Dear", "Best regards", self-corrections ("no wait", "scratch that")
+
+      Respond with ONLY a JSON object:
+      {"question_quality": X, "personalization": X, "voice_fidelity": X, "brevity": X, "no_ai_tells": X}
+    PROMPT
+  end
+
+  def call_judge(prompt)
+    messages = [{ role: "user", content: prompt }]
+
+    if defined?(EvalLogger)
+      EvalLogger.llm_input(system: nil, messages: messages)
+    end
+
+    start_time = Time.current
+    response = @client.messages.create(
+      model: @model,
+      max_tokens: 500,
+      messages: messages
+    )
+
+    text = response.content.first.text
+    duration = Time.current - start_time
+
+    if defined?(EvalLogger)
+      EvalLogger.llm_output(
+        { content: text, usage: { input_tokens: response.usage&.input_tokens, output_tokens: response.usage&.output_tokens } },
+        duration_ms: (duration * 1000).round
+      )
+    end
+
+    text
+  rescue => e
+    Rails.logger.error("ResponseEmailJudge API error: #{e.message}")
+    "{}"
+  end
+
+  def parse_scores(response)
+    json_match = response.match(/\{[^}]+\}/)
+    return {} unless json_match
+
+    parsed = JSON.parse(json_match[0], symbolize_names: true)
+    parsed.transform_values(&:to_f)
+  rescue JSON::ParserError
+    {}
+  end
+end

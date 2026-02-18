@@ -1,0 +1,46 @@
+name: cold_inbound_draft
+category: onboarding
+description: |
+  First contact from someone who hasn't applied yet (draft membership).
+  Should welcome them and nudge toward applying, plus ask a question.
+
+user_context:
+  first_name: David
+  full_name: David Kim
+  email: david@example.com
+  membership_status: draft
+  admin_summary: ""
+
+conversation_thread:
+  - direction: inbound
+    body: |
+      Hi Garry, I heard about Garry's List from a friend. I'm a small business owner in the Mission and I'm fed up with the shoplifting and how the city handles it. Is this the right place for someone like me?
+    from_email: david@example.com
+    created_at: "2026-02-16"
+
+expectations:
+  - type: body_contains
+    patterns:
+      - "-Garry"
+  - type: body_contains_any
+    patterns:
+      - "/mission/i"
+      - "/shoplifting/i"
+      - "/business/i"
+      - "/public safety/i"
+      - "/apply/i"
+      - "/right place/i"
+  - type: body_excludes
+    patterns:
+      - "Dear David"
+      - "Best regards"
+      - "/here's the kicker/i"
+      - "/let me break/i"
+  - type: ends_with_question
+  - type: body_word_count
+    max_words: 120
+  - type: quality_check
+    criteria:
+      question_quality: 0.6
+      personalization: 0.6
+      voice_fidelity: 0.7
