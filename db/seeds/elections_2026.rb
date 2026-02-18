@@ -28,15 +28,12 @@ mayor_race = ElectionImportService.import_race(
   status: "filing_open"
 )
 
-# Potential candidates - status pending
+# Potential candidates - no endorsements for upcoming elections (set via admin only)
 ElectionImportService.import_candidacy(
   race: mayor_race,
   name: "Daniel Lurie",
   party: "Democrat",
-  incumbent: true,
-  gl_endorsement: :endorsed,
-  gl_reasoning: "Daniel Lurie brings a fresh perspective and genuine commitment to solving SF's problems. His track record with Tipping Point shows he knows how to actually get things done.",
-  positions: { "housing" => "pro-building", "public_safety" => "strong", "homelessness" => "pragmatic" }
+  incumbent: true
 )
 
 # === SF BOARD OF SUPERVISORS ===
@@ -63,10 +60,7 @@ ElectionImportService.import_candidacy(
   race: d4_race,
   name: "Joel Engardio",
   party: "Democrat",
-  incumbent: true,
-  gl_endorsement: :endorsed,
-  gl_reasoning: "Joel Engardio has been a solid moderate voice on the Board. He's been reliably pro-housing, sensible on public safety, and represents the values of the Sunset well.",
-  positions: { "housing" => "pro-building", "public_safety" => "strong", "transit" => "pragmatic" }
+  incumbent: true
 )
 
 # D6 - Matt Dorsey up for re-election
@@ -81,10 +75,7 @@ ElectionImportService.import_candidacy(
   race: d6_race,
   name: "Matt Dorsey",
   party: "Democrat",
-  incumbent: true,
-  gl_endorsement: :endorsed,
-  gl_reasoning: "Matt Dorsey gets it on public safety. He's been one of the few supervisors willing to call out the enabling culture that let the Tenderloin and SoMa spiral. His personal experience with addiction gives him a perspective that's both compassionate AND realistic about what actually helps people recover.",
-  positions: { "housing" => "pro-building", "public_safety" => "strong", "homelessness" => "pragmatic" }
+  incumbent: true
 )
 
 # D8 - Rafael Mandelman term-limited
