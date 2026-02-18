@@ -6,6 +6,15 @@ Sentry.init do |config|
   # Only enable in production
   config.enabled_environments = %w[production]
 
+  # Send application logs to Sentry (5GB/month free)
+  config.enable_logs = true
+
+  # Only send warn+ to stay under free tier and avoid noise
+  config.before_send_log = lambda do |log|
+    return if log.level == :info || log.level == :debug
+    log
+  end
+
   # Performance monitoring - sample more for background jobs
   config.traces_sampler = lambda do |sampling_context|
     transaction = sampling_context[:transaction_context]
