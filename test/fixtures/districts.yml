@@ -1,0 +1,15 @@
+# District fixtures for testing
+
+supervisor_6:
+  jurisdiction: san_francisco
+  district_type: supervisor
+  code: "6"
+  number: 6
+  name: District 6
+
+supervisor_8:
+  jurisdiction: san_francisco
+  district_type: supervisor
+  code: "8"
+  number: 8
+  name: District 8

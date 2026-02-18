@@ -1,6 +1,5 @@
 class Race < ApplicationRecord
   belongs_to :election
-  belongs_to :gl_endorsed_candidate, class_name: "Candidate", optional: true
   belongs_to :office, optional: true
   belongs_to :district, optional: true
   belongs_to :primary_race, class_name: "Race", optional: true
@@ -22,7 +21,27 @@ class Race < ApplicationRecord
   scope :completed, -> { where(status: %w[completed certified]) }
 
   def endorsed_candidate
-    gl_endorsed_candidate || candidates.find_by(gl_endorsement: :endorsed)
+    candidacies.find_by(gl_endorsement: :endorsed)
+  end
+
+  # Returns races relevant to a user's ballot for a given election.
+  # Includes all citywide races + district-specific races matching user's districts.
+  # If user has no districts or is nil, returns all races.
+  def self.for_user_ballot(election, user = nil)
+    races = election.races.includes(:office, :district, candidacies: :person)
+
+    user_districts = user&.districts&.compact_blank
+    if user_districts.present?
+      # Build OR query for each district type the user belongs to
+      district_ids = user_districts
+        .map { |type, code| District.where(district_type: type, code: code.to_s) }
+        .reduce { |combined, scope| combined.or(scope) }
+        .pluck(:id)
+
+      races.where(district_id: [nil] + district_ids)
+    else
+      races
+    end
   end
 
   def to_s

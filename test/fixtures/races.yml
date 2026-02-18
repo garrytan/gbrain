@@ -2,28 +2,47 @@
 
 sf_mayor_2024:
   election: november_2024
+  office: sf_mayor
   name: Mayor
   jurisdiction: San Francisco
   district_type: citywide
   district_number:
+  status: certified
 
 sf_d6_2024:
   election: november_2024
+  office: sf_board_of_supervisors
+  district: supervisor_6
   name: Supervisor District 6
   jurisdiction: San Francisco
   district_type: supervisor
   district_number: 6
+  status: certified
 
 sf_d8_2024:
   election: november_2024
+  office: sf_board_of_supervisors
+  district: supervisor_8
   name: Supervisor District 8
   jurisdiction: San Francisco
   district_type: supervisor
   district_number: 8
+  status: certified
 
 sf_mayor_2022:
   election: november_2022
+  office: sf_mayor
   name: Mayor
   jurisdiction: San Francisco
   district_type: citywide
   district_number:
+  status: certified
+
+sf_mayor_2026:
+  election: november_2026
+  office: sf_mayor
+  name: Mayor
+  jurisdiction: San Francisco
+  district_type: citywide
+  district_number:
+  status: filing_open

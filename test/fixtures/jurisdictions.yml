@@ -1,0 +1,19 @@
+# Jurisdiction fixtures for testing
+
+united_states:
+  code: us
+  name: United States
+  jurisdiction_type: federal
+
+california:
+  code: ca
+  name: California
+  jurisdiction_type: state
+  parent: united_states
+
+san_francisco:
+  code: ca_sf
+  name: San Francisco
+  jurisdiction_type: municipal
+  parent: california
+  is_consolidated_city_county: true
