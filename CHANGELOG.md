@@ -4,6 +4,14 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.24.3.1] - 2026-02-18
+
+### Fixed
+- **Sent responses now appear in thread** — After Approve & Send, the sending→sent poller now uses fresh server data instead of stale local messages, so the sent response appears in the thread area and the draft clears to show "[r] Reply Again"
+
+### Changed
+- **"Generate Follow-up" → "Reply Again"** — Renamed the post-send button and related labels for clarity
+
 ## [0.24.3.0] - 2026-02-18
 
 ### Added

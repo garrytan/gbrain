@@ -797,6 +797,104 @@ describe('InboxQueue', () => {
     });
   });
 
+  // ─── Sending → Sent poller ─────────────────────────────────────
+
+  it('sending→sent poller replaces conversation with fresh server data', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+
+    // Initial load: conversation with a draft in 'generated' status
+    const initialConvs: Conversation[] = [{
+      ...mockConversations[0],
+      status: 'generated',
+    }];
+
+    // After send: server returns fresh data with inbox_status 'responded', no draft, sent response as outbound
+    const sentConvs: Conversation[] = [{
+      conversation_id: 100,
+      user: mockConversations[0].user,
+      latest_at: new Date().toISOString(),
+      subject: 'Re: Welcome!',
+      has_needs_review: false,
+      status: 'sent',
+      messages: [
+        {
+          direction: 'outbound',
+          from: 'garry@garryslist.org',
+          to: ['sarah@example.com'],
+          subject: 'Welcome to Garry\'s List, Sarah',
+          body: 'Hi Sarah, welcome aboard!',
+          timestamp: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),
+          email_type: 'welcome',
+        },
+        {
+          direction: 'inbound',
+          from: 'sarah@example.com',
+          to: ['email-100@reply.garryslist.org'],
+          subject: 'Re: Welcome!',
+          body: 'Thanks Garry! Really excited to be part of this community.',
+          timestamp: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
+          inbox_status: 'responded',
+          reply_id: 1,
+        },
+        {
+          direction: 'outbound',
+          from: 'garry@garryslist.org',
+          to: ['sarah@example.com'],
+          subject: 'Re: Re: Welcome!',
+          body: 'Great to have you! Your ADU essay really resonated with us.',
+          timestamp: new Date().toISOString(),
+          email_type: 'inbox_response',
+        },
+      ],
+    }];
+
+    let callCount = 0;
+    const pollerMock = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/inbox.json') || url.includes('/inbox/index.json')) {
+        callCount++;
+        if (callCount === 1) {
+          // Initial load
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(initialConvs) });
+        }
+        // Subsequent polls: return sent data
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(sentConvs) });
+      }
+      if (url.includes('/send_single')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'approved', sent: true }) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('fetch', pollerMock);
+
+    render(<InboxQueue {...defaultProps} />);
+
+    // Wait for initial load
+    await vi.waitFor(() => {
+      expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
+    });
+
+    // Click "Approve & Send" to set status to 'sending'
+    await vi.waitFor(() => {
+      expect(screen.getByText('Approve & Send')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByText('Approve & Send'));
+
+    // Advance timers to trigger the 3s poll
+    await vi.advanceTimersByTimeAsync(3500);
+
+    // After poller picks up 'sent', the "[r] Reply Again" button should appear
+    await vi.waitFor(() => {
+      expect(screen.getByText(/Reply Again/)).toBeInTheDocument();
+    });
+
+    // The sent outbound message should appear in the thread
+    await vi.waitFor(() => {
+      expect(screen.getByText(/ADU essay really resonated/)).toBeInTheDocument();
+    });
+
+    vi.useRealTimers();
+  });
+
   // ─── Rollback on approve failure ─────────────────────────────
 
   it('rollback on approve failure restores status', async () => {

@@ -380,7 +380,7 @@ function DraftEditor({ draft, editFields, onFieldChange, isGenerating, onGenerat
 //
 //   (no draft) ──→ generating ──→ generated ──┬──→ approved ──→ sending ──→ sent
 //        ↑                          ↑         │                              │
-//        │                    [r] regen    [x] skip                 [r] follow-up
+//        │                    [r] regen    [x] skip                [r] reply again
 //        │                          ↑         │                              │
 //        │                        skipped ←───┘                              │
 //        │                      [x] unskip                                   │
@@ -395,7 +395,7 @@ function DraftEditor({ draft, editFields, onFieldChange, isGenerating, onGenerat
 // │ approved    │  Skip  ▶   │  -        │  -         │  ↻     │
 // │ skipped     │  Unskip    │  Queue ▶  │  -         │  ↻     │
 // │ sending     │  -         │  -        │  -         │  -     │
-// │ sent        │  -         │  -        │  -         │  ↻ flup│
+// │ sent        │  -         │  -        │  -         │ ↻ reply│
 // └─────────────┴────────────┴───────────┴────────────┴────────┘
 //
 // ▶ = auto-advance to next needs-review item
@@ -497,7 +497,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter }: InboxQueuePr
           const remote = remoteByConv.get(local.conversation_id);
           if (remote && local.status === 'sending') {
             const remoteStatus = deriveStatus(remote);
-            if (remoteStatus === 'sent') return { ...local, status: 'sent' };
+            if (remoteStatus === 'sent') return { ...remote, status: 'sent' };
           }
           return local;
         }));
@@ -673,7 +673,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter }: InboxQueuePr
 
     setLoadingAction('generate');
     updateConvStatus(selected.conversation_id, 'generating');
-    showToast(currentStatus === 'sent' ? 'Generating follow-up...' : 'Generating AI reply...');
+    showToast(currentStatus === 'sent' ? 'Generating reply...' : 'Generating AI reply...');
 
     try {
       await apiFetch(`/admin/inbox/generate_response.json`, csrfToken, {
@@ -853,7 +853,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter }: InboxQueuePr
                           disabled={!!loadingAction}
                           className="text-[13px] text-rose-700 hover:underline font-medium cursor-pointer bg-transparent border-0"
                         >
-                          [r] Generate Follow-up
+                          [r] Reply Again
                         </button>
                       </div>
                     ) : showDraft ? (
@@ -980,7 +980,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter }: InboxQueuePr
 
       {/* Status bar */}
       <div className="px-4 py-1 bg-[var(--earth-dark,#374151)] text-white/70 text-[11px] shrink-0 flex items-center gap-1">
-        {`j/k nav \u00B7 a approve \u00B7 x ${currentStatus === 'skipped' ? 'unskip' : 'skip'} \u00B7 r ${currentStatus === 'sent' ? 'follow-up' : activeDraft ? 'regen' : 'generate'} \u00B7 \u2318\u23CE approve from editor`}
+        {`j/k nav \u00B7 a approve \u00B7 x ${currentStatus === 'skipped' ? 'unskip' : 'skip'} \u00B7 r ${currentStatus === 'sent' ? 'reply again' : activeDraft ? 'regen' : 'generate'} \u00B7 \u2318\u23CE approve from editor`}
       </div>
     </div>
   );
