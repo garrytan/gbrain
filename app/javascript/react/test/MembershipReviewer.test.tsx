@@ -122,9 +122,11 @@ describe('MembershipReviewer', () => {
   it('renders applicant data after loading', async () => {
     render(<MembershipReviewer {...defaultProps} />);
     await waitFor(() => {
-      expect(screen.getByText('Jane Chen')).toBeInTheDocument();
-      expect(screen.getByText(/Oakland, CA/)).toBeInTheDocument();
-      expect(screen.getByText(/jane@example.com/)).toBeInTheDocument();
+      // Email appears in both sidebar and context panel
+      expect(screen.getAllByText(/jane@example.com/).length).toBeGreaterThanOrEqual(1);
+      // Location shows in context panel
+      const contextPanel = document.querySelector('.w-\\[280px\\]');
+      expect(contextPanel!.textContent).toContain('Oakland, CA');
     });
   });
 
@@ -251,26 +253,48 @@ describe('MembershipReviewer', () => {
     });
   });
 
-  it('navigates between applicants with prev/next buttons', async () => {
+  it('navigates between applicants via sidebar click', async () => {
     render(<MembershipReviewer {...defaultProps} />);
     await waitFor(() => {
-      expect(screen.getByText('Jane Chen')).toBeInTheDocument();
-      expect(screen.getByText('1 of 2 applied')).toBeInTheDocument();
+      // Jane is auto-selected first; her email editor shows
+      expect(screen.getByDisplayValue(/ADU nightmares/)).toBeInTheDocument();
     });
 
-    // Compact nav buttons: just → and ←
-    const nextBtn = screen.getAllByText('→').find(el => el.tagName === 'BUTTON')!;
-    fireEvent.click(nextBtn);
+    // Click Tom's entry in sidebar (cursor-pointer items are the clickable entries)
+    const sidebar = document.querySelector('.w-60');
+    const sidebarEntries = sidebar!.querySelectorAll('.cursor-pointer');
+    expect(sidebarEntries.length).toBe(2);
+    // Tom is the second entry
+    fireEvent.click(sidebarEntries[1]);
+
     await waitFor(() => {
-      expect(screen.getByText('Tom Park')).toBeInTheDocument();
-      expect(screen.getByText('2 of 2 applied')).toBeInTheDocument();
+      // Tom has no welcome email — shows Generate button
+      expect(screen.getByText('Generate Welcome Email')).toBeInTheDocument();
+      // Context panel shows Tom's info
+      const contextPanel = document.querySelector('.w-\\[280px\\]');
+      expect(contextPanel!.textContent).toContain('Berkeley, CA');
+    });
+  });
+
+  it('navigates with j/k keyboard shortcuts', async () => {
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      // Jane is first selected, her email shows
+      expect(screen.getByDisplayValue(/ADU nightmares/)).toBeInTheDocument();
     });
 
-    const prevBtn = screen.getAllByText('←').find(el => el.tagName === 'BUTTON')!;
-    fireEvent.click(prevBtn);
+    // Press j to go to next (Tom — no welcome email)
+    fireEvent.keyDown(window, { key: 'j' });
+
     await waitFor(() => {
-      expect(screen.getByText('Jane Chen')).toBeInTheDocument();
-      expect(screen.getByText('1 of 2 applied')).toBeInTheDocument();
+      expect(screen.getByText('Generate Welcome Email')).toBeInTheDocument();
+    });
+
+    // Press k to go back (Jane — has welcome email)
+    fireEvent.keyDown(window, { key: 'k' });
+
+    await waitFor(() => {
+      expect(screen.getByDisplayValue(/ADU nightmares/)).toBeInTheDocument();
     });
   });
 
@@ -290,16 +314,18 @@ describe('MembershipReviewer', () => {
   it('approve-queue keeps applicant in list and advances to next', async () => {
     render(<MembershipReviewer {...defaultProps} />);
     await waitFor(() => {
-      expect(screen.getByText('1 of 2 applied')).toBeInTheDocument();
+      // Jane is selected initially, her email shows
+      expect(screen.getByDisplayValue(/ADU nightmares/)).toBeInTheDocument();
     });
 
     fireEvent.click(screen.getByText(/Approve & Queue/));
 
     await waitFor(() => {
-      // After approve-queue, Jane stays in list but we advance to Tom
-      expect(screen.getByText('Tom Park')).toBeInTheDocument();
-      // Count unchanged — Jane is still in the list
-      expect(screen.getByText('2 of 2 applied')).toBeInTheDocument();
+      // After approve-queue, advances to Tom (no welcome email)
+      expect(screen.getByText('Generate Welcome Email')).toBeInTheDocument();
+      // Jane stays in sidebar
+      const sidebar = document.querySelector('.w-60');
+      expect(sidebar!.textContent).toContain('Jane Chen');
     });
   });
 
@@ -321,7 +347,8 @@ describe('MembershipReviewer', () => {
 
     render(<MembershipReviewer {...defaultProps} />);
     await waitFor(() => {
-      expect(screen.getByText('Tom Park')).toBeInTheDocument();
+      // Tom appears in sidebar + context panel
+      expect(screen.getAllByText('Tom Park').length).toBeGreaterThanOrEqual(1);
       // Should NOT crash — no score badge, no flags, no admin summary
       const container = document.body;
       expect(container.textContent).not.toContain('undefined');
@@ -392,7 +419,7 @@ describe('MembershipReviewer', () => {
     });
   });
 
-  it('keyboard approve after navigation sends correct membership ID and no stale body', async () => {
+  it('keyboard approve after sidebar navigation sends correct membership ID and no stale body', async () => {
     // Regression test for cross-person contamination bug:
     // Navigating from person A to person B, then pressing 'a' should send
     // the approve request to person B's endpoint, NOT with person A's body.
@@ -448,16 +475,13 @@ describe('MembershipReviewer', () => {
 
     // Wait for Jane to load
     await waitFor(() => {
-      expect(screen.getByText('Jane Chen')).toBeInTheDocument();
       expect(screen.getByDisplayValue(/ADU nightmares/)).toBeInTheDocument();
     });
 
-    // Navigate to Tom using arrow button
-    const nextBtn = screen.getAllByText('→').find(el => el.tagName === 'BUTTON')!;
-    fireEvent.click(nextBtn);
+    // Navigate to Tom using j keyboard shortcut
+    fireEvent.keyDown(window, { key: 'j' });
 
     await waitFor(() => {
-      expect(screen.getByText('Tom Park')).toBeInTheDocument();
       expect(screen.getByDisplayValue(/great to have you aboard/)).toBeInTheDocument();
     });
 
@@ -560,7 +584,6 @@ describe('MembershipReviewer', () => {
 
     render(<MembershipReviewer {...defaultProps} />);
     await waitFor(() => {
-      expect(screen.getByText('Jane Chen')).toBeInTheDocument();
       expect(screen.getByText(/\[a\] Approve & Queue/)).toBeInTheDocument();
     });
 
@@ -569,7 +592,9 @@ describe('MembershipReviewer', () => {
 
     // Tom becomes current — his email is still generating
     await waitFor(() => {
-      expect(screen.getByText('Tom Park')).toBeInTheDocument();
+      // Tom's context should show
+      const contextPanel = document.querySelector('.w-\\[280px\\]');
+      expect(contextPanel!.textContent).toContain('Tom Park');
       const btn = screen.getByText(/Waiting for email/);
       expect(btn).toBeDisabled();
     });
@@ -655,7 +680,8 @@ describe('MembershipReviewer', () => {
   it('approve-queue updates welcome email status to approved in local state', async () => {
     render(<MembershipReviewer {...defaultProps} />);
     await waitFor(() => {
-      expect(screen.getByText('Jane Chen')).toBeInTheDocument();
+      // Jane selected, her email shows
+      expect(screen.getByDisplayValue(/ADU nightmares/)).toBeInTheDocument();
     });
 
     fireEvent.click(screen.getByText(/Approve & Queue/));
@@ -707,7 +733,8 @@ describe('MembershipReviewer', () => {
 
     render(<MembershipReviewer {...defaultProps} />);
     await waitFor(() => {
-      expect(screen.getByText('Jane Chen')).toBeInTheDocument();
+      // Jane selected — both have emails, Jane's shows first
+      expect(screen.getByDisplayValue(/ADU nightmares/)).toBeInTheDocument();
     });
 
     // Approve Jane
@@ -715,7 +742,7 @@ describe('MembershipReviewer', () => {
 
     // Should advance to Tom (next un-queued applicant)
     await waitFor(() => {
-      expect(screen.getByText('Tom Park')).toBeInTheDocument();
+      expect(screen.getByDisplayValue(/great to have you aboard/)).toBeInTheDocument();
     });
   });
 
@@ -756,7 +783,9 @@ describe('MembershipReviewer', () => {
 
     render(<MembershipReviewer {...defaultProps} />);
     await waitFor(() => {
-      expect(screen.getByText(/Send All Queued \(1\)/)).toBeInTheDocument();
+      // Button appears in top bar AND action bar
+      const btns = screen.getAllByText(/Send All Queued \(1\)/);
+      expect(btns.length).toBeGreaterThanOrEqual(1);
     });
   });
 
@@ -782,10 +811,11 @@ describe('MembershipReviewer', () => {
 
     render(<MembershipReviewer {...defaultProps} />);
     await waitFor(() => {
-      expect(screen.getByText(/Send All Queued \(1\)/)).toBeInTheDocument();
+      // Button appears in top bar AND action bar
+      expect(screen.getAllByText(/Send All Queued \(1\)/).length).toBeGreaterThanOrEqual(1);
     });
 
-    fireEvent.click(screen.getByText(/Send All Queued \(1\)/));
+    fireEvent.click(screen.getAllByText(/Send All Queued \(1\)/)[0]);
 
     await waitFor(() => {
       const sendCalls = batchFetch.mock.calls.filter((c: any[]) =>
@@ -820,7 +850,8 @@ describe('MembershipReviewer', () => {
 
     // Initially shows sending status
     await waitFor(() => {
-      expect(screen.getByText('Jane Chen')).toBeInTheDocument();
+      const sidebar = document.querySelector('.w-60');
+      expect(sidebar!.textContent).toContain('Jane Chen');
     });
 
     // Wait for polling to update sending → sent
@@ -832,4 +863,220 @@ describe('MembershipReviewer', () => {
       expect(fetchCalls.length).toBeGreaterThanOrEqual(2);
     }, { timeout: 8000 });
   }, 10000);
+
+  // ─── Skip / Unskip tests ──────────────────────────────────────
+
+  it('x key skips current applicant and advances', async () => {
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      // Jane selected, her email shows
+      expect(screen.getByDisplayValue(/ADU nightmares/)).toBeInTheDocument();
+    });
+
+    fireEvent.keyDown(window, { key: 'x' });
+
+    await waitFor(() => {
+      // Should advance to Tom (no welcome email)
+      expect(screen.getByText('Generate Welcome Email')).toBeInTheDocument();
+    });
+  });
+
+  it('x key on skipped item unskips it', async () => {
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      // Jane is selected, her email editor shows
+      expect(screen.getByDisplayValue(/ADU nightmares/)).toBeInTheDocument();
+    });
+
+    // Skip Jane
+    fireEvent.keyDown(window, { key: 'x' });
+    await waitFor(() => {
+      // Advances to Tom who has no email
+      expect(screen.getByText('Generate Welcome Email')).toBeInTheDocument();
+    });
+
+    // Navigate back to Jane via sidebar click (first cursor-pointer entry)
+    const sidebar = document.querySelector('.w-60');
+    const sidebarEntries = sidebar!.querySelectorAll('.cursor-pointer');
+    fireEvent.click(sidebarEntries[0]); // Jane is first
+
+    await waitFor(() => {
+      // Button should say Unskip
+      expect(screen.getByText(/\[x\] Unskip/)).toBeInTheDocument();
+    });
+
+    // Unskip Jane
+    fireEvent.keyDown(window, { key: 'x' });
+
+    await waitFor(() => {
+      // Button should say Skip again
+      expect(screen.getByText(/\[x\] Skip/)).toBeInTheDocument();
+    });
+  });
+
+  it('shows status dots in sidebar', async () => {
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      const sidebar = document.querySelector('.w-60');
+      expect(sidebar).not.toBeNull();
+      // Jane has generated email → ○, Tom has no email → ○ (pending)
+      const listItems = sidebar!.querySelectorAll('.overflow-y-auto > div');
+      expect(listItems.length).toBe(2);
+      expect(listItems[0].textContent).toContain('○');
+      expect(listItems[1].textContent).toContain('○');
+    });
+  });
+
+  it('dark status bar shows keyboard shortcuts', async () => {
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      const statusBar = document.querySelector('.bg-\\[var\\(--earth-dark\\,\\#374151\\)\\]');
+      expect(statusBar).not.toBeNull();
+      expect(statusBar!.textContent).toContain('j/k nav');
+      expect(statusBar!.textContent).toContain('a queue');
+      expect(statusBar!.textContent).toContain('x skip');
+    });
+  });
+
+  // ─── [s] Approve Only (no welcome) ─────────────────────────
+
+  it('s key calls approve without queue_welcome', async () => {
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByDisplayValue(/ADU nightmares/)).toBeInTheDocument();
+    });
+
+    fireEvent.keyDown(window, { key: 's' });
+
+    await waitFor(() => {
+      const approveCalls = fetchMock.mock.calls.filter((c: any[]) =>
+        c[0]?.includes('/approve')
+      );
+      expect(approveCalls.length).toBe(1);
+      // [s] approve-only should NOT include queue_welcome
+      const body = JSON.parse(approveCalls[0][1]?.body || '{}');
+      expect(body.queue_welcome).toBeUndefined();
+    });
+  });
+
+  it('[s] Approve button removes applicant from list', async () => {
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByDisplayValue(/ADU nightmares/)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText(/\[s\] Approve/));
+
+    await waitFor(() => {
+      // Jane should be removed, Tom should be selected
+      const sidebar = document.querySelector('.w-60');
+      expect(sidebar!.textContent).not.toContain('Jane Chen');
+      expect(sidebar!.textContent).toContain('Tom Park');
+    });
+  });
+
+  // ─── [r] Regenerate ────────────────────────────────────────
+
+  it('r key calls regenerate_welcome API', async () => {
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByDisplayValue(/ADU nightmares/)).toBeInTheDocument();
+    });
+
+    fireEvent.keyDown(window, { key: 'r' });
+
+    await waitFor(() => {
+      const regenCalls = fetchMock.mock.calls.filter((c: any[]) =>
+        c[0]?.includes('/regenerate_welcome')
+      );
+      expect(regenCalls.length).toBe(1);
+    });
+  });
+
+  it('regenerate sets email to generating state', async () => {
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByDisplayValue(/ADU nightmares/)).toBeInTheDocument();
+    });
+
+    fireEvent.keyDown(window, { key: 'r' });
+
+    await waitFor(() => {
+      expect(screen.getByText('Generating welcome email...')).toBeInTheDocument();
+    });
+  });
+
+  // ─── Modifier keys ─────────────────────────────────────────
+
+  it('modifier keys (Cmd+A, Cmd+X) do not trigger actions', async () => {
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByDisplayValue(/ADU nightmares/)).toBeInTheDocument();
+    });
+
+    fireEvent.keyDown(window, { key: 'a', metaKey: true });
+    fireEvent.keyDown(window, { key: 'x', metaKey: true });
+    fireEvent.keyDown(window, { key: 'r', metaKey: true });
+
+    await new Promise(r => setTimeout(r, 50));
+    const approveCalls = fetchMock.mock.calls.filter((c: any[]) => c[0]?.includes('/approve'));
+    expect(approveCalls.length).toBe(0);
+  });
+
+  // ─── Cmd+Enter from editor ─────────────────────────────────
+
+  it('Cmd+Enter in input triggers approve', async () => {
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByDisplayValue("Welcome to Garry's List, Jane")).toBeInTheDocument();
+    });
+
+    const input = screen.getByDisplayValue("Welcome to Garry's List, Jane");
+    input.focus();
+
+    fireEvent.keyDown(input, { key: 'Enter', metaKey: true });
+
+    await waitFor(() => {
+      const approveCalls = fetchMock.mock.calls.filter((c: any[]) =>
+        c[0]?.includes('/approve')
+      );
+      expect(approveCalls.length).toBe(1);
+    });
+  });
+
+  // ─── Keyboard suppression in inputs ────────────────────────
+
+  it('keyboard shortcuts suppressed when input is focused', async () => {
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByDisplayValue("Welcome to Garry's List, Jane")).toBeInTheDocument();
+    });
+
+    const input = screen.getByDisplayValue("Welcome to Garry's List, Jane");
+    input.focus();
+
+    fireEvent.keyDown(input, { key: 'a' });
+    await new Promise(r => setTimeout(r, 50));
+
+    const approveCalls = fetchMock.mock.calls.filter((c: any[]) =>
+      c[0]?.includes('/approve')
+    );
+    expect(approveCalls.length).toBe(0);
+  });
+
+  // ─── Escape blurs input ────────────────────────────────────
+
+  it('Escape blurs focused input', async () => {
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByDisplayValue("Welcome to Garry's List, Jane")).toBeInTheDocument();
+    });
+
+    const input = screen.getByDisplayValue("Welcome to Garry's List, Jane");
+    input.focus();
+    expect(document.activeElement).toBe(input);
+
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(document.activeElement).not.toBe(input);
+  });
 });
