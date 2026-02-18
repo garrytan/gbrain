@@ -22,20 +22,38 @@ class ResendWebhookTest < ActiveSupport::TestCase
   end
 
   test "can send test email via Resend API" do
-    result = Resend::Emails.send({
-      from: "Garry's List <garry@garryslist.org>",
-      to: ["garry@garryslist.org"],
-      subject: "[Smoke Test] Resend API - #{Rails.env} - #{Time.current.strftime('%Y-%m-%d %H:%M')}",
-      html: "<p>Smoke test email from #{Rails.env} at #{Time.current}.</p>"
-    })
+    # Retry once on rate limit (other smoke tests may have just hit Resend API)
+    retries = 0
+    begin
+      result = Resend::Emails.send({
+        from: "Garry's List <garry@garryslist.org>",
+        to: ["garry@garryslist.org"],
+        subject: "[Smoke Test] Resend API - #{Rails.env} - #{Time.current.strftime('%Y-%m-%d %H:%M')}",
+        html: "<p>Smoke test email from #{Rails.env} at #{Time.current}.</p>"
+      })
+    rescue Resend::Error::RateLimitExceededError
+      retries += 1
+      if retries <= 2
+        sleep 1.5
+        retry
+      else
+        raise
+      end
+    end
 
-    assert result["id"].present?, "Resend should return an email ID"
-    puts "  Sent test email with Resend ID: #{result['id']}"
+    email_id = result[:id] || result["id"]
+    assert email_id.present?, "Resend should return an email ID"
+    puts "  Sent test email with Resend ID: #{email_id}"
   end
 
-  test "webhook secret is configured" do
-    secret = Rails.application.credentials.dig(:resend, :webhook_secret)
-    assert secret.present?, "Webhook secret must be configured for production"
+  test "webhook secret is configured for production" do
+    diag = ResendDiagnosticService.new
+    result = diag.run_all
+    prod_secret = result.dig(:environments, :production, :webhook_secret)
+    assert prod_secret[:present], "Production webhook secret must be configured"
+
+    staging_secret = result.dig(:environments, :staging, :webhook_secret)
+    assert staging_secret[:present], "Staging webhook secret must be configured"
   end
 
   test "diagnostic service runs without errors" do
@@ -44,8 +62,14 @@ class ResendWebhookTest < ActiveSupport::TestCase
 
     assert result[:api_key][:present], "API key should be present"
     puts "  API key: #{result[:api_key][:prefix]}"
-    puts "  Reply domain: #{result[:reply_domain]}"
-    puts "  Email events: #{result[:email_event_stats][:total]}"
-    puts "  User replies: #{result[:user_reply_stats][:total]}"
+
+    # Environment data is nested under :environments
+    prod_env = result.dig(:environments, :production)
+    puts "  Reply domain: #{prod_env&.dig(:reply_domain)}"
+
+    # DB stats are nested under :db_stats
+    db_stats = result[:db_stats] || {}
+    puts "  Email events: #{db_stats.dig(:email_event_stats, :total)}"
+    puts "  User replies: #{db_stats.dig(:user_reply_stats, :total)}"
   end
 end
