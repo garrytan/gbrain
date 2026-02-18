@@ -8,7 +8,7 @@ primary_region = 'sjc'
   dockerfile = 'Dockerfile'
 
 [deploy]
-  release_command = 'bin/rails db:prepare && bin/rails cache:clear_pages'
+  release_command = '/bin/bash -c "bin/rails db:prepare && bin/rails cache:clear_pages"'
 
 [env]
   RAILS_LOG_TO_STDOUT = 'true'
