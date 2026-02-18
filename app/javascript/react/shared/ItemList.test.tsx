@@ -18,10 +18,10 @@ describe('ItemList', () => {
     expect(screen.getByText('Carol')).toBeTruthy();
   });
 
-  it('renders email sub-labels', () => {
+  it('renders email sub-labels as tooltips', () => {
     render(<ItemList items={items} selectedId={null} onSelect={() => {}} />);
-    expect(screen.getByText('alice@example.com')).toBeTruthy();
-    expect(screen.getByText('bob@example.com')).toBeTruthy();
+    expect(screen.getByTitle('alice@example.com')).toBeTruthy();
+    expect(screen.getByTitle('bob@example.com')).toBeTruthy();
   });
 
   it('shows status icons for each item', () => {
