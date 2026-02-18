@@ -1,0 +1,53 @@
+name: tech_policy
+
+description: |
+  Tests concept generation for a tech regulation article about AI and
+  education policy. Should produce concepts about the tension between
+  technology and traditional institutions.
+
+title: "The Schools That Banned the Future"
+
+article_text: |
+  When LAUSD banned ChatGPT from school networks in January 2024, they
+  didn't just block a website. They drew a line: on one side, 600,000
+  students who would learn to use AI tools at home or not at all. On
+  the other, a bureaucracy terrified of change.
+
+  The ban lasted 8 months. During that time, students in Beverly Hills
+  private schools were using AI tutors to accelerate their learning.
+  Stanford's education lab published a study showing AI-assisted students
+  improved math scores by 30%. And LAUSD students fell further behind.
+
+  The pattern is familiar. Public schools banned calculators in the 1970s.
+  They restricted internet access in the 2000s. Each time, the gap between
+  public and private education widened, and each time the ban was quietly
+  reversed years later.
+
+  But AI is different. The capability gap between an AI-literate student
+  and an AI-illiterate one is growing exponentially. A student who learns
+  to use AI tools effectively in 2024 will have compounding advantages
+  over the next decade. The ban didn't protect students — it sentenced
+  the most vulnerable ones to fall further behind.
+
+  LAUSD's new superintendent reversed the ban but hasn't invested a
+  dollar in AI training for teachers. The district's technology budget
+  is still dominated by Chromebook purchases and network infrastructure
+  from 2019. Meanwhile, Sal Khan's AI tutor Khanmigo has been adopted
+  by 40 school districts nationally — none in California's largest cities.
+
+expectations:
+  - type: min_concepts
+    count: 2
+
+  - type: quality_check
+    criteria:
+      visceral_specificity: 0.7
+      emotional_punch: 0.6
+      article_relevance: 0.7
+      renderability: 0.7
+      concept_diversity: 0.6
+
+tags:
+  - education
+  - technology
+  - ai_policy

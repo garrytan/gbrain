@@ -72,6 +72,7 @@
   font-family: var(--font-display);
   font-weight: 400;
   font-size: 1.75rem;
+  line-height: 1.2;
   color: var(--color-earth-dark);
   margin-top: 2.5rem !important;
   margin-bottom: 0.75rem !important;
@@ -82,6 +83,7 @@
   font-family: var(--font-display);
   font-weight: 400;
   font-size: 1.375rem;
+  line-height: 1.25;
   color: var(--color-earth-dark);
   margin-top: 2rem !important;
   margin-bottom: 0.5rem !important;

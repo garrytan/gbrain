@@ -6,11 +6,14 @@
   <div style="padding: 20px; position: relative;">
     <%# Header %>
     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
-      <div style="font-size: 14px; font-weight: 600; color: var(--earth, #3C3836);">Generate Image with AI</div>
+      <div data-ai-image-target="modalTitle" style="font-size: 14px; font-weight: 600; color: var(--earth, #3C3836);">Generate Image with AI</div>
       <button type="button" data-action="click->ai-image#closeModal"
         style="background: none; border: none; font-size: 20px; cursor: pointer; color: var(--hills, #7A7570); padding: 4px 8px; border-radius: 4px;"
         onmouseover="this.style.background='var(--fog, #E2DFDA)'" onmouseout="this.style.background='none'">&times;</button>
     </div>
+
+    <%# Section text preview (hidden by default, shown in section mode) %>
+    <div data-ai-image-target="sectionPreview" style="display: none; font-size: 11px; color: var(--hills, #7A7570); margin-bottom: 12px; font-style: italic; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"></div>
 
     <%# Error container %>
     <div data-ai-image-target="errorContainer"
@@ -31,6 +34,13 @@
     <%# Concepts container (populated by JS) %>
     <div data-ai-image-target="conceptsContainer" style="display: none;">
     </div>
+
+    <%# Generate Selected button (hidden until concepts loaded) %>
+    <button type="button" data-ai-image-target="generateBtn" data-action="click->ai-image#generateSelected"
+      disabled
+      style="display: none; width: 100%; margin-top: 12px; padding: 10px; background: var(--bridge, #B04A32); color: white; border: none; border-radius: 6px; font-size: 13px; font-weight: 500; cursor: pointer; opacity: 0.5; font-family: 'Source Sans 3', -apple-system, sans-serif;">
+      Generate Selected (0)
+    </button>
 
     <%# Footer hint %>
     <div style="margin-top: 12px; font-size: 11px; color: var(--water, #9E9A94); text-align: center;">

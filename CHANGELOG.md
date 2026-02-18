@@ -4,13 +4,41 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [0.24.0.0] - 2026-02-17
+## [0.24.2.0] - 2026-02-17
 
 ### Added
 - **Stories** — cross-channel narrative grouping for posts. Story model with many-to-many relationships to Posts and Channels, daily LLM-based clustering via `stories:compute` rake task
 - **StoryClusteringService** — single Sonnet LLM call clusters all published posts into developing narratives, creating/updating/archiving Stories with titles and TLDRs
 - **/issues page redesign** — now shows Stories (with TLDRs, channel tags, and 3 recent post thumbnails) instead of flat channel lists. Orphan posts shown separately below
 - **Story detail page** — `/stories/:id` shows all posts in a story with back navigation
+
+## [0.24.1.0] - 2026-02-17
+
+### Fixed
+- **Highlighter retina quality** — canvas buffer now scales by devicePixelRatio for crisp rendering on retina displays (mobile Safari)
+- **Highlighter mobile multi-highlight** — replaced useState with useRef for drag state tracking to fix stale closure causing lost highlights on touch; touch listeners registered imperatively with `{ passive: false }` to guarantee preventDefault works on mobile Safari
+
+## [0.24.0.0] - 2026-02-17
+
+### Added
+- **Section image generation** — select text in body textarea to generate section-specific images via flyout (desktop speech bubble) or floating bar (mobile)
+- **Multi-select concept generation** — select multiple concept cards + custom prompt, generate images in parallel with per-concept progress tracking
+- **Image caption service** — Claude Sonnet generates contextual captions connecting images to article content
+- **Auto-caption on featured star** — starring a featured image triggers caption generation with polling and confirmation banner
+- **Section image embed insertion** — generated images insert `{{media:ID|caption}}` at cursor position with clean `\n\n` spacing
+- **Image concept eval suite** — LLM judge evaluates visceral specificity, emotional punch, article relevance, renderability, and concept diversity (4 YAML test cases)
+- **Shared JS utilities** — `textarea_insert.js` and `parallel_generation.js` with full Vitest test coverage
+- **Importmap integrity test** — validates all pinned JS modules resolve correctly
+
+### Changed
+- **Image concept prompts** — rewritten for concrete, physical, tangible details over abstract metaphors; includes 5 example prompts
+- **Concept validation** — filters out meta-commentary and garbage from thinking models (min length, blocklist patterns)
+
+### Fixed
+- **Heading line-height** — h2 (1.2) and h3 (1.25) tightened for multi-line post headings
+- **GUID source attribution** — inline media renderer no longer shows `upload://UUID` as source text
+- **Body textarea autoresize** — defers initial sizing with setTimeout+RAF for layout settling
+- **Form submit button removed** — redundant "Update Post" button removed since editor toolbar handles save
 
 ## [0.23.10.0] - 2026-02-17
 

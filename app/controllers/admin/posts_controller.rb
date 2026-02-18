@@ -1,7 +1,7 @@
 class Admin::PostsController < Admin::BaseController
   layout -> { action_name.in?(%w[edit update]) ? "post_editor" : "admin" }
 
-  before_action :set_post, only: [ :show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :hide, :unhide, :pin, :unpin, :pinned_positions, :regenerate, :reingest, :generation_status, :set_featured_media, :clear_featured_media, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision, :upload_media, :media_status, :generate_image_concepts, :concept_generation_status, :generate_image, :render_media_card, :preview, :rendered_media ]
+  before_action :set_post, only: [ :show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :hide, :unhide, :pin, :unpin, :pinned_positions, :regenerate, :reingest, :generation_status, :set_featured_media, :clear_featured_media, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision, :upload_media, :media_status, :generate_image_concepts, :concept_generation_status, :generate_image, :render_media_card, :preview, :rendered_media, :caption_status ]
 
   def index
     posts = Post.newest_first.includes(:author)
@@ -381,8 +381,12 @@ class Admin::PostsController < Admin::BaseController
     @post.structured_content["featured_media_id"] = media.id
     @post.save!
 
+    # Enqueue caption generation
+    caption_cache_key = "ai_caption:#{@post.id}:#{SecureRandom.hex(8)}"
+    GenerateCaptionJob.perform_later(@post.id, media.id, caption_cache_key)
+
     respond_to do |format|
-      format.json { render json: { success: true, media_id: media.id } }
+      format.json { render json: { success: true, media_id: media.id, caption_cache_key: caption_cache_key } }
       format.html { redirect_to edit_admin_post_path(@post), notice: "Featured media updated" }
     end
   rescue ActiveRecord::RecordNotFound
@@ -616,7 +620,8 @@ class Admin::PostsController < Admin::BaseController
     end
 
     cache_key = "ai_concepts:#{@post.id}:#{SecureRandom.hex(8)}"
-    GenerateConceptsJob.perform_later(@post.id, cache_key)
+    section_text = params[:section_text].presence
+    GenerateConceptsJob.perform_later(@post.id, cache_key, section_text: section_text)
 
     render json: { cache_key: cache_key }
   end
@@ -664,9 +669,13 @@ class Admin::PostsController < Admin::BaseController
       metadata: { "source" => "ai_generated", "concept" => concept.truncate(500) }
     )
 
+    # Enqueue caption generation (will run after image completes)
+    caption_cache_key = "ai_caption:#{@post.id}:#{SecureRandom.hex(8)}"
+    GenerateCaptionJob.perform_later(@post.id, media.id, caption_cache_key, section_text: params[:section_text].presence)
+
     GenerateImageJob.perform_later(media.id, concept)
 
-    render json: { media_id: media.id }
+    render json: { media_id: media.id, caption_cache_key: caption_cache_key }
   rescue => e
     Rails.logger.error("[generate_image] #{e.class}: #{e.message}")
     render json: { error: e.message }, status: :unprocessable_entity
@@ -678,6 +687,17 @@ class Admin::PostsController < Admin::BaseController
     is_featured = current_featured_id == media.id
 
     render partial: "admin/posts/source_media", locals: { media: media, post: @post, is_featured: is_featured }
+  end
+
+  def caption_status
+    cache_key = params[:cache_key].to_s
+    cached = Rails.cache.read(cache_key)
+
+    if cached.nil?
+      render json: { status: "pending" }
+    else
+      render json: cached
+    end
   end
 
   private

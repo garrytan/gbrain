@@ -85,7 +85,7 @@
         <p class="form-hint">1-2 sentence summary shown at the top of the post</p>
       </div>
 
-      <div style="margin-bottom: 16px; position: relative;" data-scroll-sync-section="body">
+      <div style="margin-bottom: 16px; position: relative;" data-scroll-sync-section="body" data-controller="section-image">
         <div style="display: flex; justify-content: space-between; align-items: center;">
           <%= form.label :body, "Body (Markdown)", class: "form-label" %>
           <div style="position: relative; display: inline-block;">
@@ -105,8 +105,28 @@
             </div>
           </div>
         </div>
-        <%= form.text_area :body, value: post.body, rows: 12, class: "form-input", id: "post-body-textarea", style: "font-family: monospace; min-height: 200px; overflow: hidden;", name: "post[structured_content][body]", data: { controller: "autoresize embed-expander" } %>
+        <%= form.text_area :body, value: post.body, rows: 12, class: "form-input", id: "post-body-textarea", style: "font-family: monospace; min-height: 200px; overflow: hidden;", name: "post[structured_content][body]", data: { controller: "autoresize embed-expander", section_image_target: "textarea" } %>
         <p class="form-hint">Full post content in markdown format</p>
+
+        <%# Desktop flyout (speech bubble to the right, positioned via JS as fixed) %>
+        <div data-section-image-target="flyout" style="display: none; width: 220px; z-index: 9999; background: white; border: 1px solid var(--fog-dark, #C9C5C0); border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,0.12); padding: 12px;">
+          <div style="position: absolute; left: -8px; top: 20px; width: 0; height: 0; border-top: 8px solid transparent; border-bottom: 8px solid transparent; border-right: 8px solid var(--fog-dark, #C9C5C0);"></div>
+          <div style="position: absolute; left: -7px; top: 20px; width: 0; height: 0; border-top: 8px solid transparent; border-bottom: 8px solid transparent; border-right: 8px solid white;"></div>
+          <button type="button" data-action="click->section-image#generateForSection"
+            style="width: 100%; padding: 6px 10px; background: var(--bridge, #B04A32); color: white; border: none; border-radius: 4px; font-size: 12px; cursor: pointer; font-family: 'Source Sans 3', -apple-system, sans-serif; display: flex; align-items: center; justify-content: center; gap: 4px;">
+            <span>&#x2728;</span> Generate for Section
+          </button>
+          <div data-preview style="margin-top: 6px; font-size: 11px; color: var(--hills, #7A7570); line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;"></div>
+        </div>
+
+        <%# Mobile floating bar %>
+        <div data-section-image-target="mobileBar" style="display: none; position: fixed; bottom: 0; left: 0; right: 0; z-index: 30; background: white; border-top: 1px solid var(--fog-dark, #C9C5C0); box-shadow: 0 -2px 8px rgba(0,0,0,0.08); height: 52px; padding: 0 16px; align-items: center; justify-content: space-between; gap: 12px;">
+          <div data-preview style="flex: 1; font-size: 12px; color: var(--hills, #7A7570); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"></div>
+          <button type="button" data-action="click->section-image#generateForSection"
+            style="padding: 6px 14px; background: var(--bridge, #B04A32); color: white; border: none; border-radius: 4px; font-size: 12px; cursor: pointer; font-family: 'Source Sans 3', -apple-system, sans-serif; white-space: nowrap;">
+            Generate
+          </button>
+        </div>
         <style>
           .embed-syntax-tooltip {
             display: none;
@@ -177,9 +197,6 @@
       <p class="form-hint">Date shown to readers (defaults to source tweet date)</p>
     </div>
 
-    <div class="flex gap-3">
-      <%= form.submit class: "btn btn-primary" %>
-      <%= link_to "Cancel", admin_posts_path, class: "btn btn-secondary" %>
-    </div>
+    <%# Submit button removed — use the Save button in the editor toolbar %>
   <% end %>
 </div>
