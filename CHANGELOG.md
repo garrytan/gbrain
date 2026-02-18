@@ -8,7 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 - **Editable To/CC/BCC/Subject in inbox** — Admin can now see and edit recipient fields before sending response emails. Pre-filled from inbound reply, with comma-separated editing and per-field override on approve/send
+- **Draggable thread/draft splitter** — The divider between email thread and AI Draft is now draggable up/down, with position saved to localStorage as % of viewport
 - **UserInfoPanel admin links** — User names in inbox and digest reviewer now link to their admin profile page
+
+### Fixed
+- **Preview font matches Gmail** — Draft preview pane now uses 13px Arial (matching Gmail) instead of inflated prose-sm sizing
 
 ### Changed
 - **Response prompt improvements** — Replies now always end with a question to keep conversations going; `save_memory` is mandatory when member reveals personal info
