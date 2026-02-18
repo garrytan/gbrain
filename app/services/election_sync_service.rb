@@ -2,8 +2,9 @@
 # Parse-only services return hashes; this service feeds them to ElectionImportService.
 #
 # Usage:
-#   ElectionSyncService.new.run                    # Auto-detect mode
+#   ElectionSyncService.new.run                       # Auto-detect mode
 #   ElectionSyncService.new(mode: :pre_election).run  # Force mode
+#   ElectionSyncService.new(mode: :force).run         # Sync all sources, skip checks
 #
 #   ┌─────────────────────┐
 #   │ Determine sync mode │
@@ -11,8 +12,8 @@
 #            │
 #   ┌────────┴────────────┐
 #   │ Vote Smart sync     │ (if mode allows)
-#   │  • candidate bios   │
-#   │  • interest ratings  │
+#   │  • candidate lookup │
+#   │  • bios + ratings   │
 #   └────────┬────────────┘
 #            │
 #   ┌────────┴────────────┐
@@ -29,6 +30,18 @@ class ElectionSyncService
   include VerboseLogging
 
   attr_reader :mode, :election, :stats
+
+  # Vote Smart office IDs for California offices we track
+  # See: http://api.votesmart.org/Office.getOfficesByType
+  VOTE_SMART_OFFICE_IDS = {
+    "Governor" => 3,
+    "U.S. Senate" => 6,
+    "U.S. House of Representatives" => 5,
+    "State Assembly" => 7,
+    "State Senate" => 9,
+    "Mayor" => 60,
+    "Board of Supervisors" => 369
+  }.freeze
 
   def initialize(mode: nil, election: nil, logger: nil)
     @election = election || Election.upcoming.first
@@ -93,12 +106,14 @@ class ElectionSyncService
     log "[ElectionSyncService].sync_ca_sos - starting"
 
     status = service.fetch_status
-    unless status[:reporting_pct]&.positive?
+    unless force_mode? || status[:reporting_pct]&.positive?
       log "[ElectionSyncService].sync_ca_sos - no active election data, skipping"
       return
     end
 
-    @election&.update!(reporting_pct: status[:reporting_pct])
+    if status[:reporting_pct]&.positive?
+      @election&.update!(reporting_pct: status[:reporting_pct])
+    end
 
     # Sync SF measures
     measures = service.fetch_sf_measures
@@ -151,9 +166,63 @@ class ElectionSyncService
   end
 
   def enrich_person(service, person)
-    # TODO: Implement candidate ID lookup via search_candidates
-    # For now, skip -- this requires Vote Smart office/state ID mapping
-    log "[ElectionSyncService].enrich_person - #{person.name} (TODO: implement ID lookup)"
+    # Find the office this person is running for to look up their Vote Smart ID
+    candidacy = person.candidacies
+      .joins(race: :election)
+      .where(elections: { id: @election.id })
+      .includes(race: :office)
+      .first
+    return unless candidacy&.race&.office
+
+    office_title = candidacy.race.office.title
+    office_id = VOTE_SMART_OFFICE_IDS[office_title]
+    unless office_id
+      log "[ElectionSyncService].enrich_person - #{person.name}: no Vote Smart office ID for '#{office_title}'"
+      return
+    end
+
+    state_id = candidacy.race.office.jurisdiction.code == "us" ? "NA" : "CA"
+    year = @election.date.year
+
+    candidates = service.search_candidates(office_id: office_id, state_id: state_id, year: year)
+    return if candidates.empty?
+
+    # Match by last name (Vote Smart may have different first name formatting)
+    last_name = person.name.split.last&.downcase
+    match = candidates.find { |c| c[:name].split.last&.downcase == last_name }
+
+    unless match
+      log "[ElectionSyncService].enrich_person - #{person.name}: no Vote Smart match found"
+      return
+    end
+
+    person.update!(vote_smart_id: match[:candidate_id])
+    log "[ElectionSyncService].enrich_person - #{person.name}: matched to Vote Smart ID #{match[:candidate_id]}"
+
+    # Now fetch bio and ratings
+    enrich_bio(service, person)
+    refresh_ratings(service, person)
+    @stats[:vote_smart] += 1
+  rescue => e
+    log "[ElectionSyncService].enrich_person - #{person.name} error: #{e.class}: #{e.message}"
+    @stats[:errors] += 1
+  end
+
+  def enrich_bio(service, person)
+    bio = service.fetch_candidate_bio(person.vote_smart_id)
+    return unless bio
+
+    # Only update fields that are currently blank
+    updates = {}
+    updates[:bio] = bio[:name] && bio_summary(bio) if person.bio.blank?
+    updates[:photo_url] = bio[:photo_url] if person.photo_url.blank? && bio[:photo_url].present?
+    updates[:party] = bio[:party]&.downcase if person.party.blank? && bio[:party].present?
+    updates[:previous_offices] = bio[:political] if person.previous_offices.blank? && bio[:political].present?
+
+    person.update!(updates.compact) if updates.compact.any?
+    log "[ElectionSyncService].enrich_bio - #{person.name}: updated #{updates.compact.keys.join(', ')}"
+  rescue => e
+    log "[ElectionSyncService].enrich_bio - #{person.name} error: #{e.class}: #{e.message}"
   end
 
   def refresh_ratings(service, person)
@@ -172,7 +241,19 @@ class ElectionSyncService
   end
 
   def should_sync?(source)
+    return true if force_mode?
     SyncModeResolver.should_sync?(source, @mode)
+  end
+
+  def force_mode?
+    @mode == :force
+  end
+
+  def bio_summary(bio)
+    parts = []
+    parts << bio[:education].first if bio[:education]&.any?
+    parts << bio[:profession].first if bio[:profession]&.any?
+    parts.join(". ").presence
   end
 
   def log(msg)
