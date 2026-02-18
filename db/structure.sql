@@ -2031,107 +2031,6 @@ ALTER SEQUENCE public.social_connections_id_seq OWNED BY public.social_connectio
 
 
 --
--- Name: stories; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.stories (
-    id bigint NOT NULL,
-    title character varying NOT NULL,
-    tldr text,
-    status character varying DEFAULT 'draft'::character varying NOT NULL,
-    "position" integer DEFAULT 0,
-    generated_at timestamp(6) without time zone,
-    post_count integer DEFAULT 0,
-    latest_post_at timestamp(6) without time zone,
-    created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL
-);
-
-
---
--- Name: stories_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.stories_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: stories_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.stories_id_seq OWNED BY public.stories.id;
-
-
---
--- Name: story_channels; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.story_channels (
-    id bigint NOT NULL,
-    story_id bigint NOT NULL,
-    channel_id bigint NOT NULL,
-    created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL
-);
-
-
---
--- Name: story_channels_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.story_channels_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: story_channels_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.story_channels_id_seq OWNED BY public.story_channels.id;
-
-
---
--- Name: story_posts; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.story_posts (
-    id bigint NOT NULL,
-    story_id bigint NOT NULL,
-    post_id bigint NOT NULL,
-    created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL
-);
-
-
---
--- Name: story_posts_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.story_posts_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: story_posts_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.story_posts_id_seq OWNED BY public.story_posts.id;
-
-
---
 -- Name: stripe_payments; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2971,27 +2870,6 @@ ALTER TABLE ONLY public.social_connections ALTER COLUMN id SET DEFAULT nextval('
 
 
 --
--- Name: stories id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.stories ALTER COLUMN id SET DEFAULT nextval('public.stories_id_seq'::regclass);
-
-
---
--- Name: story_channels id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.story_channels ALTER COLUMN id SET DEFAULT nextval('public.story_channels_id_seq'::regclass);
-
-
---
--- Name: story_posts id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.story_posts ALTER COLUMN id SET DEFAULT nextval('public.story_posts_id_seq'::regclass);
-
-
---
 -- Name: stripe_payments id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -3460,30 +3338,6 @@ ALTER TABLE ONLY public.social_connections
 
 
 --
--- Name: stories stories_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.stories
-    ADD CONSTRAINT stories_pkey PRIMARY KEY (id);
-
-
---
--- Name: story_channels story_channels_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.story_channels
-    ADD CONSTRAINT story_channels_pkey PRIMARY KEY (id);
-
-
---
--- Name: story_posts story_posts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.story_posts
-    ADD CONSTRAINT story_posts_pkey PRIMARY KEY (id);
-
-
---
 -- Name: stripe_payments stripe_payments_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3647,20 +3501,6 @@ CREATE UNIQUE INDEX idx_social_connections_active_provider_uid ON public.social_
 --
 
 CREATE UNIQUE INDEX idx_social_connections_active_user_provider ON public.social_connections USING btree (user_id, provider) WHERE (disconnected_at IS NULL);
-
-
---
--- Name: idx_story_channels_unique; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX idx_story_channels_unique ON public.story_channels USING btree (story_id, channel_id);
-
-
---
--- Name: idx_story_posts_unique; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX idx_story_posts_unique ON public.story_posts USING btree (story_id, post_id);
 
 
 --
@@ -4819,48 +4659,6 @@ CREATE INDEX index_social_connections_on_user_id ON public.social_connections US
 
 
 --
--- Name: index_stories_on_latest_post_at; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX index_stories_on_latest_post_at ON public.stories USING btree (latest_post_at);
-
-
---
--- Name: index_stories_on_status; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX index_stories_on_status ON public.stories USING btree (status);
-
-
---
--- Name: index_story_channels_on_channel_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX index_story_channels_on_channel_id ON public.story_channels USING btree (channel_id);
-
-
---
--- Name: index_story_channels_on_story_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX index_story_channels_on_story_id ON public.story_channels USING btree (story_id);
-
-
---
--- Name: index_story_posts_on_post_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX index_story_posts_on_post_id ON public.story_posts USING btree (post_id);
-
-
---
--- Name: index_story_posts_on_story_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX index_story_posts_on_story_id ON public.story_posts USING btree (story_id);
-
-
---
 -- Name: index_stripe_payments_on_stripe_session_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -5385,14 +5183,6 @@ ALTER TABLE ONLY public.post_bundle_associations
 
 
 --
--- Name: story_channels fk_rails_1a65bed0c6; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.story_channels
-    ADD CONSTRAINT fk_rails_1a65bed0c6 FOREIGN KEY (story_id) REFERENCES public.stories(id);
-
-
---
 -- Name: incumbents fk_rails_2284251647; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5585,14 +5375,6 @@ ALTER TABLE ONLY public.user_memories
 
 
 --
--- Name: story_posts fk_rails_67737c3054; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.story_posts
-    ADD CONSTRAINT fk_rails_67737c3054 FOREIGN KEY (post_id) REFERENCES public.posts(id);
-
-
---
 -- Name: user_organization_matches fk_rails_6fec66fb62; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5745,14 +5527,6 @@ ALTER TABLE ONLY public.content_sources
 
 
 --
--- Name: story_channels fk_rails_a57ed32345; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.story_channels
-    ADD CONSTRAINT fk_rails_a57ed32345 FOREIGN KEY (channel_id) REFERENCES public.channels(id);
-
-
---
 -- Name: user_political_profiles fk_rails_a6843fae1e; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5774,14 +5548,6 @@ ALTER TABLE ONLY public.chat_conversations
 
 ALTER TABLE ONLY public.article_crawls
     ADD CONSTRAINT fk_rails_b07f3837a0 FOREIGN KEY (content_source_id) REFERENCES public.content_sources(id);
-
-
---
--- Name: story_posts fk_rails_b3a0b1dbb3; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.story_posts
-    ADD CONSTRAINT fk_rails_b3a0b1dbb3 FOREIGN KEY (story_id) REFERENCES public.stories(id);
 
 
 --
@@ -6015,7 +5781,6 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
-('20260218000000'),
 ('20260217055148'),
 ('20260216161721'),
 ('20260215060447'),
