@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.24.2.2] - 2026-02-18
+
+### Added
+- **Cold inbound email support** — All inbound emails now create UserReply records and show up in the admin inbox, even from unknown senders or addresses that don't match the `email-{id}@` reply pattern. Previously these were silently dropped
+
+### Changed
+- **UserReply associations optional** — `user_email_id` and `user_id` are now nullable, allowing replies without a parent email or known user
+- **Inbox handles unknown senders** — Admin inbox displays `from_email` for conversations from users not in the system
+
 ## [0.24.2.1] - 2026-02-18
 
 ### Changed
