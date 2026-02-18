@@ -2,6 +2,7 @@ class PostPromptBuilder
   include TokenBudgetEnforcement
   include AntiAiWritingConcern
   include GarryVoiceConcern
+  include ArticleContentCleaner
 
   TWEET_TRUNCATION_THRESHOLD = 280 # Twitter embeds truncate around this length
   ARTICLE_ROLES = %w[linked_article rag_discovered].freeze
@@ -662,54 +663,19 @@ class PostPromptBuilder
     format_linked_articles_json
   end
 
-  # Clean article content by removing common junk patterns
-  # Used as fallback when clean_content is not available
+  # Clean article content by removing common junk patterns.
+  # Delegates to shared ArticleContentCleaner, then applies Chronicle-specific patterns.
+  # Used as fallback when clean_content is not available.
   def clean_article_content(content)
     return "" if content.blank?
 
-    cleaned = content.dup
+    cleaned = clean_markdown_content(content)
 
-    # Remove URL-encoded sharing links and surrounding brackets
-    cleaned.gsub!(/\[Share[^\]]*\]\([^)]+\)/i, "")
-
-    # Remove raw URL-encoded junk (e.g., %26utm_source%3D...)
-    cleaned.gsub!(/%[0-9A-Fa-f]{2}[^)\s]{50,}/, "")
-
-    # Remove orphaned closing parens and brackets from removed sharing links
-    cleaned.gsub!(/^[)\]]+$/, "")
-
-    # Remove logo/header text patterns
-    cleaned.gsub!(/^.*Logo.*Newspapers Logo\n?/i, "")
-    cleaned.gsub!(/San Francisco Chronicle Logo.*?Logo\n?/i, "")
-
-    # Remove "Advertisement" and "Article continues below" patterns
-    cleaned.gsub!(/Advertisement\n?/i, "")
-    cleaned.gsub!(/Article continues below this ad\n?/i, "")
-
-    # Remove Google Preferred Source prompts
+    # Chronicle-specific patterns (not in shared concern)
     cleaned.gsub!(/### See more.*?Preferred Source\]\([^)]+\)/m, "")
-
-    # Remove "Most Popular" and "Top of the News" sections
-    cleaned.gsub!(/Most Popular\n[\s\S]*?(?=\n##|\n---|\z)/m, "")
-    cleaned.gsub!(/Top of the News\n[\s\S]*?(?=\n##|\n---|\z)/m, "")
-    cleaned.gsub!(/Your Daily Puzzles[\s\S]*$/m, "")
-    cleaned.gsub!(/Let's Play[\s\S]*$/m, "")
-
-    # Remove reporter bio sections
     cleaned.gsub!(/Reporter\n\n[\s\S]*?(?=\n##|\n---|\z)/m, "")
 
-    # Remove lines that are just URLs or URL-encoded text
-    cleaned = cleaned.lines.reject { |line|
-      line.strip.start_with?("http") ||
-      line.strip.start_with?("%") ||
-      line.strip.match?(/^[&=\w%]{100,}$/) ||
-      line.strip.match?(/^find .* on (facebook|twitter|email)$/i)
-    }.join
-
-    # Remove excessive whitespace
-    cleaned.gsub!(/\n{3,}/, "\n\n")
     cleaned.strip!
-
     cleaned
   end
 
