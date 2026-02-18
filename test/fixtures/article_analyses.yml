@@ -1,0 +1,121 @@
+# Article analysis fixtures for testing aggregation, scopes, and views
+# Covers: multiple publications, multiple authors, different statuses and bias scores
+
+# ─── GrowSF articles (positive bias, high quality) ───
+
+growsf_housing_analysis:
+  content_source: growsf_article
+  publication: growsf_pub
+  article_type: advocacy
+  bias_score: 35
+  quality_score: 72
+  bias_reasoning: "Pro-housing advocacy with good sourcing"
+  logical_fallacies: <%= [].to_json %>
+  loaded_language: <%= [{"phrase" => "great progress", "neutral_alternative" => "progress", "context" => "housing approvals"}].to_json %>
+  sourcing_analysis: <%= {"quoted_sources" => [{"name" => "SF Planning", "affiliation" => "City Government"}], "missing_perspectives" => ["housing opponents"], "one_sided" => false}.to_json %>
+  unsubstantiated_claims: <%= [].to_json %>
+  framing_analysis: <%= {"frame_description" => "Housing as progress", "alternative_frames" => ["displacement concern"], "headline_vs_content" => "aligned"}.to_json %>
+  key_concerns: <%= ["mildly one-sided sourcing", "loaded language in headline"].to_json %>
+  model_used: haiku+sonnet
+  status: completed
+  input_token_count: 2500
+  output_token_count: 800
+
+growsf_transit_analysis:
+  content_source: growsf_article_2
+  publication: growsf_pub
+  article_type: news
+  bias_score: 20
+  quality_score: 80
+  bias_reasoning: "Fairly balanced transit coverage with slight pro-reform lean"
+  logical_fallacies: <%= [].to_json %>
+  loaded_language: <%= [].to_json %>
+  sourcing_analysis: <%= {"quoted_sources" => [], "missing_perspectives" => [], "one_sided" => false}.to_json %>
+  unsubstantiated_claims: <%= [].to_json %>
+  framing_analysis: <%= {"frame_description" => "Transit improvement story", "alternative_frames" => [], "headline_vs_content" => "aligned"}.to_json %>
+  key_concerns: <%= [].to_json %>
+  model_used: haiku+sonnet
+  status: completed
+  input_token_count: 1800
+  output_token_count: 600
+
+# ─── SF Standard articles (center, mixed quality) ───
+
+sfstandard_housing_analysis:
+  content_source: news_article
+  publication: sf_standard
+  article_type: news
+  bias_score: -5
+  quality_score: 85
+  bias_reasoning: "Balanced coverage of housing debate"
+  logical_fallacies: <%= [].to_json %>
+  loaded_language: <%= [].to_json %>
+  sourcing_analysis: <%= {"quoted_sources" => [{"name" => "City Hall spokesperson", "affiliation" => "City"}, {"name" => "Tenant advocate", "affiliation" => "Housing Rights"}], "missing_perspectives" => [], "one_sided" => false}.to_json %>
+  unsubstantiated_claims: <%= [].to_json %>
+  framing_analysis: <%= {"frame_description" => "Neutral policy coverage", "alternative_frames" => ["crisis framing", "progress framing"], "headline_vs_content" => "aligned"}.to_json %>
+  key_concerns: <%= [].to_json %>
+  model_used: haiku+sonnet
+  status: completed
+  input_token_count: 3200
+  output_token_count: 900
+
+# ─── Opposition article (negative bias, low quality) ───
+
+opposition_analysis:
+  content_source: opposition_tweet
+  publication: null
+  article_type: opinion
+  bias_score: -65
+  quality_score: 25
+  bias_reasoning: "Anti-development stance with no sourcing and loaded language"
+  logical_fallacies: <%= [{"type" => "appeal_to_emotion", "evidence" => "Stop all development!", "explanation" => "Emotional appeal without substantive argument"}, {"type" => "false_dichotomy", "evidence" => "No more housing!", "explanation" => "Presents only two options"}].to_json %>
+  loaded_language: <%= [{"phrase" => "Stop all development", "neutral_alternative" => "Pause new construction", "context" => "opening statement"}].to_json %>
+  sourcing_analysis: <%= {"quoted_sources" => [], "missing_perspectives" => ["housing advocates", "economists"], "one_sided" => true}.to_json %>
+  unsubstantiated_claims: <%= [{"claim" => "Development destroys communities", "context" => "Implied throughout", "claim_type" => "opinion_as_fact"}].to_json %>
+  framing_analysis: <%= {"frame_description" => "Development as threat", "alternative_frames" => ["development as opportunity"], "headline_vs_content" => "aligned"}.to_json %>
+  key_concerns: <%= ["no sourcing", "two logical fallacies", "one-sided perspective"].to_json %>
+  model_used: haiku+sonnet
+  status: completed
+  input_token_count: 800
+  output_token_count: 700
+
+# ─── Pending analysis (not yet processed) ───
+
+pending_analysis:
+  content_source: unscored_article
+  publication: null
+  article_type: null
+  bias_score: null
+  quality_score: null
+  bias_reasoning: null
+  logical_fallacies: <%= [].to_json %>
+  loaded_language: <%= [].to_json %>
+  sourcing_analysis: <%= {}.to_json %>
+  unsubstantiated_claims: <%= [].to_json %>
+  framing_analysis: <%= {}.to_json %>
+  key_concerns: <%= [].to_json %>
+  model_used: null
+  status: pending
+  input_token_count: null
+  output_token_count: null
+
+# ─── Failed analysis ───
+
+failed_analysis:
+  content_source: article_without_author
+  publication: null
+  article_type: null
+  bias_score: null
+  quality_score: null
+  bias_reasoning: null
+  logical_fallacies: <%= [].to_json %>
+  loaded_language: <%= [].to_json %>
+  sourcing_analysis: <%= {}.to_json %>
+  unsubstantiated_claims: <%= [].to_json %>
+  framing_analysis: <%= {}.to_json %>
+  key_concerns: <%= [].to_json %>
+  model_used: haiku+sonnet
+  status: failed
+  last_error: "Content too short (45 chars)"
+  input_token_count: null
+  output_token_count: null

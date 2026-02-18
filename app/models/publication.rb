@@ -2,6 +2,7 @@ class Publication < ApplicationRecord
   belongs_to :organization, optional: true
   has_many :content_sources, dependent: :nullify
   has_many :crawl_runs, dependent: :destroy
+  has_many :article_analyses, dependent: :nullify
 
   enum :status, {
     idle: 0,

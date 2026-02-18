@@ -407,6 +407,53 @@ CREATE TABLE public.ar_internal_metadata (
 
 
 --
+-- Name: article_analyses; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.article_analyses (
+    id bigint NOT NULL,
+    content_source_id bigint NOT NULL,
+    publication_id bigint,
+    article_type character varying,
+    bias_score integer,
+    quality_score integer,
+    bias_reasoning text,
+    logical_fallacies jsonb DEFAULT '[]'::jsonb,
+    loaded_language jsonb DEFAULT '[]'::jsonb,
+    sourcing_analysis jsonb DEFAULT '{}'::jsonb,
+    unsubstantiated_claims jsonb DEFAULT '[]'::jsonb,
+    framing_analysis jsonb DEFAULT '{}'::jsonb,
+    key_concerns jsonb DEFAULT '[]'::jsonb,
+    model_used character varying,
+    status character varying DEFAULT 'pending'::character varying NOT NULL,
+    last_error text,
+    input_token_count integer,
+    output_token_count integer,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: article_analyses_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.article_analyses_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: article_analyses_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.article_analyses_id_seq OWNED BY public.article_analyses.id;
+
+
+--
 -- Name: article_crawls; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2592,6 +2639,13 @@ ALTER TABLE ONLY public.applicant_screenings ALTER COLUMN id SET DEFAULT nextval
 
 
 --
+-- Name: article_analyses id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.article_analyses ALTER COLUMN id SET DEFAULT nextval('public.article_analyses_id_seq'::regclass);
+
+
+--
 -- Name: article_crawls id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -3008,6 +3062,14 @@ ALTER TABLE ONLY public.applicant_screenings
 
 ALTER TABLE ONLY public.ar_internal_metadata
     ADD CONSTRAINT ar_internal_metadata_pkey PRIMARY KEY (key);
+
+
+--
+-- Name: article_analyses article_analyses_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.article_analyses
+    ADD CONSTRAINT article_analyses_pkey PRIMARY KEY (id);
 
 
 --
@@ -3566,6 +3628,34 @@ CREATE INDEX index_applicant_screenings_on_screening_status ON public.applicant_
 --
 
 CREATE UNIQUE INDEX index_applicant_screenings_on_user_id ON public.applicant_screenings USING btree (user_id);
+
+
+--
+-- Name: index_article_analyses_on_content_source_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_article_analyses_on_content_source_id ON public.article_analyses USING btree (content_source_id);
+
+
+--
+-- Name: index_article_analyses_on_publication_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_article_analyses_on_publication_id ON public.article_analyses USING btree (publication_id);
+
+
+--
+-- Name: index_article_analyses_on_publication_id_and_status; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_article_analyses_on_publication_id_and_status ON public.article_analyses USING btree (publication_id, status);
+
+
+--
+-- Name: index_article_analyses_on_status; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_article_analyses_on_status ON public.article_analyses USING btree (status);
 
 
 --
@@ -5375,6 +5465,14 @@ ALTER TABLE ONLY public.content_sources
 
 
 --
+-- Name: article_analyses fk_rails_60f02c6969; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.article_analyses
+    ADD CONSTRAINT fk_rails_60f02c6969 FOREIGN KEY (publication_id) REFERENCES public.publications(id);
+
+
+--
 -- Name: user_channel_preferences fk_rails_61da68148e; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5703,6 +5801,14 @@ ALTER TABLE ONLY public.user_emails
 
 
 --
+-- Name: article_analyses fk_rails_e9a209b49f; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.article_analyses
+    ADD CONSTRAINT fk_rails_e9a209b49f FOREIGN KEY (content_source_id) REFERENCES public.content_sources(id);
+
+
+--
 -- Name: user_channel_preferences fk_rails_ef26e8572f; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5801,6 +5907,7 @@ INSERT INTO "schema_migrations" (version) VALUES
 ('20260218202220'),
 ('20260218160502'),
 ('20260218150433'),
+('20260218045559'),
 ('20260217055148'),
 ('20260216161721'),
 ('20260216090951'),

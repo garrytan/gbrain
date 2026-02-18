@@ -28,6 +28,7 @@ class ContentSource < ApplicationRecord
   has_many :content_bundles, through: :content_bundle_items
   has_many :content_media, class_name: "ContentMedia", dependent: :destroy
   has_one :x_post, dependent: :nullify  # Reverse of XPost.belongs_to :content_source
+  has_one :article_analysis, dependent: :destroy
   has_one_attached :archived_screenshot
   belongs_to :pdf_hosted_file, optional: true
 
