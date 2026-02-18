@@ -4,6 +4,20 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.24.1.0] - 2026-02-17
+
+### Added
+- **InboxQueue 3-pane redesign** — Left conversation list, center thread view, right user context panel. Keyboard shortcuts, approve queue with batch send, skip/unskip toggle
+- **MembershipReviewer 3-pane rewrite** — Matches DigestReviewer layout with applicant list, review panel, context panel. Welcome email queue with batch send
+- **Shared React modules** — Extracted useToast hook, ItemList, UserInfoPanel, shared types for DRY reuse across all three review components
+- **Shared statusIcon/statusColor helpers** — Status dot rendering consolidated in shared/helpers.ts
+- **Inbox approve-queue backend** — send_queued batch endpoint, skip_reply/unskip_reply, send_single for immediate send. "approved" added to UserReply inbox statuses
+- **inbox:seed rake task** — Creates fake replies with AI drafts for dev testing. Backfills conversation_id on old emails
+
+### Changed
+- **DigestReviewer refactored** — Now uses shared ItemList, UserInfoPanel, useToast instead of inline duplicates (~90 lines removed)
+- **Full-viewport layouts** — Inbox and membership review pages use 100vh layout instead of content-dependent sizing
+
 ## [0.24.0.0] - 2026-02-17
 
 ### Added
