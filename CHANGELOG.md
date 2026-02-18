@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.23.7.2] - 2026-02-18
+
+### Fixed
+- **Worker silent death** - Workers had no restart policy on Fly.io; OOM/crash left them dead until next deploy (2.5hr outage on Feb 17). Added `[[restart]] policy = 'always'` for auto-recovery
+- **Web/worker memory isolation** - Separated `[[vm]]` blocks so web and worker can't OOM each other
+- **Graceful shutdown** - Added `kill_timeout = 30` so Solid Queue gets 30s to finish jobs during deploys
+
+### Added
+- **Sentry Logs** - Enabled Sentry's structured logging (warn+ level) for production observability. Auto-correlates logs with errors and traces. 5GB/month free tier
+
 ## [0.23.7.1] - 2026-02-16
 
 ### Fixed
