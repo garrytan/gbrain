@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.24.4.0] - 2026-02-18
+
+### Fixed
+- **Pipeline bug: clean_content never populated** — PublicationSyncJob and UrlContentFetcher now call ArticleContentCleaner when creating/updating articles (was always nil because FirecrawlService doesn't return a `:clean_content` key)
+- **Backfill 586 nil articles** — migration re-cleans articles that were saved without clean_content
+
+### Changed
+- **Publication show page** — replaced boxy stat cards with clean inline stats, proper admin-* CSS classes, better table formatting
+
 ## [0.24.3.0] - 2026-02-19
 
 ### Added
