@@ -6,6 +6,7 @@
 # tool-calling loop finds articles via SearchKnowledgeTool.
 class ResponsePromptBuilder
   include GarryVoiceConcern
+  include Rails.application.routes.url_helpers
 
   def initialize(reply:, conversation_thread:, user:, screening:, articles: [])
     @reply = reply
@@ -122,6 +123,17 @@ class ResponsePromptBuilder
     if @screening&.admin_summary.present?
       parts << "About them: #{@screening.admin_summary}"
     end
+    if @user
+      membership_status = @user.membership&.status || "none"
+      parts << "Membership status: #{membership_status}"
+      case membership_status
+      when "draft", "none"
+        parts << "CTA: They haven't applied yet. Include link to apply: #{apply_url(host: default_url_host)}"
+      when "expired"
+        token = @user.generate_token_for(:magic_link)
+        parts << "CTA: Their membership has expired. Include link to renew: #{magic_link_token_url(token: token, host: default_url_host)}"
+      end
+    end
 
     parts << "\n## Conversation Thread"
     @conversation_thread.each do |message|
@@ -147,6 +159,10 @@ class ResponsePromptBuilder
     end
 
     parts.join("\n")
+  end
+
+  def default_url_host
+    AppConstants.site_host || "garryslist.org"
   end
 
   def tool_definition

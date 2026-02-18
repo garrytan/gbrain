@@ -181,17 +181,26 @@ function ThreadMessages({ conv }: { conv: Conversation }) {
 }
 
 /** Split-pane editor (left) + preview (right) for the AI draft */
-function DraftEditor({ draft, editBody, onEditBodyChange, isGenerating, textareaRef }: {
+function DraftEditor({ draft, editBody, onEditBodyChange, isGenerating, onGenerate, textareaRef }: {
   draft: Message | null;
   editBody: string;
   onEditBodyChange: (v: string) => void;
   isGenerating: boolean;
+  onGenerate?: () => void;
   textareaRef: React.RefObject<HTMLTextAreaElement | null>;
 }) {
   if (!draft && !isGenerating) {
     return (
       <div className="text-[13px] text-gray-400 text-center py-4 border-t-2 border-dashed border-gray-300">
         No AI draft generated yet
+        {onGenerate && (
+          <button
+            onClick={onGenerate}
+            className="ml-2 text-rose-700 hover:underline font-medium cursor-pointer"
+          >
+            [r] Generate AI Reply
+          </button>
+        )}
       </div>
     );
   }
@@ -521,6 +530,49 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter }: InboxQueuePr
     }
   }, [approvedCount, sendQueuedUrl, csrfToken]);
 
+  const handleGenerate = useCallback(async () => {
+    if (!selected || loadingAction || !replyId) return;
+    // Don't generate if draft already exists
+    if (activeDraft) return;
+
+    setLoadingAction('generate');
+    updateConvStatus(selected.conversation_id, 'generating');
+    showToast('Generating AI reply...');
+
+    try {
+      await apiFetch(`/admin/inbox/generate_response.json`, csrfToken, {
+        method: 'POST', body: JSON.stringify({ reply_id: replyId }),
+      });
+    } catch {
+      updateConvStatus(selected.conversation_id, 'pending');
+      showToast('Error generating');
+    } finally {
+      setLoadingAction(null);
+    }
+  }, [selected, loadingAction, replyId, activeDraft, csrfToken]);
+
+  // Poll for generating → generated transitions
+  const generatingCount = conversations.filter(c => c.status === 'generating').length;
+  useEffect(() => {
+    if (generatingCount === 0) return;
+    const interval = setInterval(() => {
+      apiFetch(inboxUrl, csrfToken).then(r => r.json()).then((data: Conversation[]) => {
+        const remoteByConv = new Map(data.map((c: Conversation) => [c.conversation_id, c]));
+        setConversations(prev => prev.map(local => {
+          const remote = remoteByConv.get(local.conversation_id);
+          if (remote && local.status === 'generating') {
+            const remoteStatus = deriveStatus(remote);
+            if (remoteStatus === 'generated' || remoteStatus === 'pending') {
+              return { ...remote, status: remoteStatus };
+            }
+          }
+          return local;
+        }));
+      });
+    }, 3000);
+    return () => clearInterval(interval);
+  }, [generatingCount, inboxUrl, csrfToken]);
+
   // Keyboard shortcuts
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -557,13 +609,17 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter }: InboxQueuePr
           break;
         case 'r':
           e.preventDefault();
-          handleRegenerate();
+          if (activeDraft) {
+            handleRegenerate();
+          } else {
+            handleGenerate();
+          }
           break;
       }
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [conversations, selectedIndex, loadingAction, selected, handleApprove, handleSkipOrUnskip, handleRegenerate]);
+  }, [conversations, selectedIndex, loadingAction, selected, activeDraft, handleApprove, handleSkipOrUnskip, handleRegenerate, handleGenerate]);
 
   if (loading) {
     return <div className="p-6 text-gray-400 text-center">Loading inbox...</div>;
@@ -636,6 +692,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter }: InboxQueuePr
                   editBody={editBody}
                   onEditBodyChange={setEditBody}
                   isGenerating={isGenerating}
+                  onGenerate={!activeDraft && !isGenerating && replyId ? handleGenerate : undefined}
                   textareaRef={textareaRef}
                 />
               )}
@@ -737,7 +794,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter }: InboxQueuePr
 
       {/* Status bar */}
       <div className="px-4 py-1 bg-[var(--earth-dark,#374151)] text-white/70 text-[11px] shrink-0 flex items-center gap-1">
-        {`j/k nav \u00B7 a approve \u00B7 x ${currentStatus === 'skipped' ? 'unskip' : 'skip'} \u00B7 r regen \u00B7 \u2318\u23CE approve from editor`}
+        {`j/k nav \u00B7 a approve \u00B7 x ${currentStatus === 'skipped' ? 'unskip' : 'skip'} \u00B7 r ${activeDraft ? 'regen' : 'generate'} \u00B7 \u2318\u23CE approve from editor`}
       </div>
     </div>
   );

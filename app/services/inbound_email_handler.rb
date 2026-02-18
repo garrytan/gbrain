@@ -4,10 +4,7 @@
 #
 #   blocked?       → :dropped
 #   rejected?      → :dropped
-#   replying to    → :ai_response  (always AI when replying to our email)
-#     our email?
-#   member?        → :ai_response  (applied/approved/active)
-#   known user     → :cold_reply   (draft/expired/no membership, cold inbound)
+#   known user     → :ai_response  (any membership status, cold or reply)
 #   unknown        → :cold_reply   (no user record)
 #
 class InboundEmailHandler
@@ -34,15 +31,7 @@ class InboundEmailHandler
   private
 
   def should_ai_generate?
-    return false unless @user
-    # Replying to an email we sent → always AI, regardless of membership
-    return true if @reply.user_email.present?
-    # Active/applied/approved membership → AI
-    member_status?
-  end
-
-  def member_status?
-    %w[applied approved active].include?(@user.membership&.status)
+    @user.present?
   end
 
   def create_cold_reply_draft

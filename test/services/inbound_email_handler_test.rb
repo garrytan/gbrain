@@ -87,55 +87,42 @@ class InboundEmailHandlerTest < ActiveSupport::TestCase
   end
 
   # ============================================
-  # Cold inbound from known non-member → cold template
+  # Cold inbound from known non-member → AI response
   # ============================================
 
-  test "creates cold reply draft for known user with draft membership" do
+  test "routes draft member cold inbound to AI response" do
     user = users(:regular_user)
     user.create_membership!(status: "draft")
 
     reply = create_reply(user: user) # no user_email — cold inbound
 
-    assert_difference "UserEmail.count", 1 do
-      result = InboundEmailHandler.new(reply).handle!
-      assert_equal :cold_reply, result
-    end
+    ProcessUserReplyJob.expects(:perform_later).with(reply.id).once
+    result = InboundEmailHandler.new(reply).handle!
 
-    draft = UserEmail.last
-    assert_equal "response", draft.email_type
-    assert_equal "generated", draft.status
-    assert_equal user.id, draft.user_id
-    assert_equal reply.id, draft.in_response_to_reply_id
-    assert_includes draft.generated_body, "Continue your application"
-    assert_includes draft.generated_body, reply.from_email
-
-    assert_equal "needs_review", reply.reload.inbox_status
+    assert_equal :ai_response, result
   end
 
-  test "creates cold reply draft for known user with expired membership" do
+  test "routes expired member cold inbound to AI response" do
     user = users(:regular_user)
     user.create_membership!(status: "expired", activation_source: "admin")
 
     reply = create_reply(user: user)
 
+    ProcessUserReplyJob.expects(:perform_later).with(reply.id).once
     result = InboundEmailHandler.new(reply).handle!
-    assert_equal :cold_reply, result
 
-    draft = UserEmail.last
-    assert_includes draft.generated_body, "expired"
-    assert_includes draft.generated_body, "Renew"
+    assert_equal :ai_response, result
   end
 
-  test "creates cold reply draft for known user with no membership" do
+  test "routes known user with no membership cold inbound to AI response" do
     user = users(:passwordless_user) # no membership
 
     reply = create_reply(user: user)
 
+    ProcessUserReplyJob.expects(:perform_later).with(reply.id).once
     result = InboundEmailHandler.new(reply).handle!
-    assert_equal :cold_reply, result
 
-    draft = UserEmail.last
-    assert_includes draft.generated_body, "Continue your application"
+    assert_equal :ai_response, result
   end
 
   # ============================================

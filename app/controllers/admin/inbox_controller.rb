@@ -52,6 +52,19 @@ class Admin::InboxController < Admin::BaseController
     render json: { status: "unskipped" }
   end
 
+  # Trigger AI response generation for a reply that has no draft
+  def generate_response
+    reply = UserReply.find(params[:reply_id])
+
+    if reply.response_email.present?
+      render json: { status: "already_exists", response_id: reply.response_email.id }
+      return
+    end
+
+    ProcessUserReplyJob.perform_later(reply.id)
+    render json: { status: "generating" }
+  end
+
   def rewrites
     @rewrites = UserEmail.where(email_type: "response")
       .where.not(final_body: nil)

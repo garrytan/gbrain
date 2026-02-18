@@ -306,6 +306,60 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
     assert_equal "needs_review", reply.inbox_status
   end
 
+  # ─── generate_response ──────────────────────────────────────────
+
+  test "generate_response queues AI generation for reply without draft" do
+    user = users(:verified_user)
+
+    email = UserEmail.create!(
+      user: user, email_type: "welcome", status: "sent",
+      generated_subject: "Welcome!", generated_body: "Hi", generated_at: 1.day.ago, sent_at: 1.day.ago
+    )
+    reply = UserReply.create!(
+      user_email: email, user: user, inbox_status: "needs_review",
+      raw_body: "Question about membership", from_email: "verified@example.com",
+      message_id: "<gen-resp-test@mail.example.com>", processing_status: "processed",
+      received_at: 1.hour.ago
+    )
+
+    ProcessUserReplyJob.expects(:perform_later).with(reply.id).once
+
+    post generate_response_admin_inbox_index_path, params: { reply_id: reply.id }, as: :json
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert_equal "generating", data["status"]
+  end
+
+  test "generate_response returns already_exists when draft exists" do
+    user = users(:verified_user)
+
+    email = UserEmail.create!(
+      user: user, email_type: "welcome", status: "sent",
+      generated_subject: "Welcome!", generated_body: "Hi", generated_at: 1.day.ago, sent_at: 1.day.ago
+    )
+    reply = UserReply.create!(
+      user_email: email, user: user, inbox_status: "needs_review",
+      raw_body: "Thanks!", from_email: "verified@example.com",
+      message_id: "<gen-resp-exists@mail.example.com>", processing_status: "processed",
+      received_at: 1.hour.ago
+    )
+    resp = UserEmail.create!(
+      user: user, email_type: "response", status: "generated",
+      generated_body: "Great!", in_response_to_reply: reply,
+      conversation_id: email.id
+    )
+
+    ProcessUserReplyJob.expects(:perform_later).never
+
+    post generate_response_admin_inbox_index_path, params: { reply_id: reply.id }, as: :json
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert_equal "already_exists", data["status"]
+    assert_equal resp.id, data["response_id"]
+  end
+
   test "requires admin" do
     sign_out
     get admin_inbox_index_path

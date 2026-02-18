@@ -277,6 +277,7 @@ Rails.application.routes.draw do
         post :send_queued
         post :skip_reply
         post :unskip_reply
+        post :generate_response
       end
     end
     resources :inbox_responses, only: [:show, :update] do
