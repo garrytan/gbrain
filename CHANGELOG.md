@@ -4,6 +4,17 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.24.2.0] - 2026-02-18
+
+### Fixed
+- **2-second deploy slowness** — eliminated cold DB connection pools on new instances by adding Puma `on_worker_boot` hook that pre-warms primary + cache database connections before accepting traffic
+- **Redundant db:prepare in docker-entrypoint** — removed duplicate `db:prepare` call (release command already runs it), saving ~1-2s of boot time
+- **Stale page cache after deploy** — re-added `cache:clear_pages` to release command with rescue guard so it doesn't crash on fresh databases
+- **Deploy health check grace period** — increased from 5s to 15s so new instances have time to fully boot and warm connections before receiving traffic
+
+### Added
+- **Post-deploy smoke test** — `deploy:smoke[url]` rake task verifies health endpoint, homepage load time (<3s), RSS feed, and posts index. Also doubles as cache warmer. Wired into `bin/deploy-staging` and `bin/deploy-prod`, skippable with `NO_SMOKE=true`
+
 ## [0.24.1.0] - 2026-02-17
 
 ### Fixed
