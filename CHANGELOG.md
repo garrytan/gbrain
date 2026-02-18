@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.24.1.1] - 2026-02-17
+
+### Changed
+- **Upgrade Sonnet to 4.6** — All LLM calls using Sonnet now use `claude-sonnet-4-6` (was `claude-sonnet-4-20250514`). Judges and services reference `AnthropicAdapter::MODEL_SONNET` constant instead of hardcoded strings
+
 ## [0.24.1.0] - 2026-02-17
 
 ### Added

@@ -3,7 +3,7 @@
 # WelcomeEmailJudge uses LLM-as-judge to evaluate welcome email quality.
 # Evaluates personalization, voice authenticity, article relevance, and more.
 class WelcomeEmailJudge
-  MODEL = "claude-sonnet-4-20250514"
+  MODEL = AnthropicAdapter::MODEL_SONNET
 
   CRITERIA = {
     personalization_depth: {

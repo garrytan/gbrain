@@ -2,7 +2,7 @@ require "test_helper"
 
 class AnthropicAdapterTest < ActiveSupport::TestCase
   test "defines model constants" do
-    assert_equal "claude-sonnet-4-20250514", AnthropicAdapter::MODEL_SONNET
+    assert_equal "claude-sonnet-4-6", AnthropicAdapter::MODEL_SONNET
     assert_equal "claude-opus-4-5-20251101", AnthropicAdapter::MODEL_OPUS
     assert_equal "claude-haiku-4-5-20251001", AnthropicAdapter::MODEL_HAIKU
   end
@@ -200,7 +200,7 @@ class AnthropicAdapterTest < ActiveSupport::TestCase
     mock_response = stub(
       content: [stub(type: "text", text: "Success after retry")],
       stop_reason: "end_turn",
-      model: "claude-sonnet-4-20250514",
+      model: "claude-sonnet-4-6",
       usage: stub(input_tokens: 10, output_tokens: 20)
     )
 
@@ -219,7 +219,7 @@ class AnthropicAdapterTest < ActiveSupport::TestCase
     adapter.instance_variable_set(:@client, mock_client)
 
     result = adapter.send(:single_response, {
-      model: "claude-sonnet-4-20250514",
+      model: "claude-sonnet-4-6",
       max_tokens: 100,
       messages: [{ role: "user", content: "Hello" }]
     })
@@ -234,7 +234,7 @@ class AnthropicAdapterTest < ActiveSupport::TestCase
     mock_response = stub(
       content: [stub(type: "text", text: "Success")],
       stop_reason: "end_turn",
-      model: "claude-sonnet-4-20250514",
+      model: "claude-sonnet-4-6",
       usage: stub(input_tokens: 10, output_tokens: 20)
     )
 
@@ -254,7 +254,7 @@ class AnthropicAdapterTest < ActiveSupport::TestCase
     adapter.instance_variable_set(:@client, mock_client)
 
     result = adapter.send(:single_response, {
-      model: "claude-sonnet-4-20250514",
+      model: "claude-sonnet-4-6",
       max_tokens: 100,
       messages: [{ role: "user", content: "Hello" }]
     })
@@ -279,7 +279,7 @@ class AnthropicAdapterTest < ActiveSupport::TestCase
 
     assert_raises(Anthropic::Errors::RateLimitError) do
       adapter.send(:single_response, {
-        model: "claude-sonnet-4-20250514",
+        model: "claude-sonnet-4-6",
         max_tokens: 100,
         messages: [{ role: "user", content: "Hello" }]
       })
@@ -304,7 +304,7 @@ class AnthropicAdapterTest < ActiveSupport::TestCase
 
     assert_raises(Anthropic::Errors::BadRequestError) do
       adapter.send(:single_response, {
-        model: "claude-sonnet-4-20250514",
+        model: "claude-sonnet-4-6",
         max_tokens: 100,
         messages: [{ role: "user", content: "Hello" }]
       })
@@ -331,7 +331,7 @@ class AnthropicAdapterTest < ActiveSupport::TestCase
 
     assert_raises(Anthropic::Errors::RateLimitError) do
       adapter.send(:single_response, {
-        model: "claude-sonnet-4-20250514",
+        model: "claude-sonnet-4-6",
         max_tokens: 100,
         messages: [{ role: "user", content: "Hello" }]
       })
