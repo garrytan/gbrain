@@ -10,13 +10,20 @@ export interface UserInfoPanelProps {
   membershipStatus?: string | null;
   socialConnections: SocialConnection[];
   memories: Memory[];
+  userId?: number | null;
 }
 
-export function UserInfoPanel({ name, email, affinityScore, adminSummary, membershipStatus, socialConnections, memories }: UserInfoPanelProps) {
+export function UserInfoPanel({ name, email, affinityScore, adminSummary, membershipStatus, socialConnections, memories, userId }: UserInfoPanelProps) {
   return (
     <div className="p-3">
       <div className="mb-2.5 overflow-hidden">
-        <div className="text-sm font-semibold truncate">{name}</div>
+        <div className="text-sm font-semibold truncate">
+          {userId ? (
+            <a href={`/admin/users/${userId}`} target="_blank" rel="noopener noreferrer" className="text-inherit no-underline hover:underline">
+              {name}
+            </a>
+          ) : name}
+        </div>
         <div className="text-xs text-gray-500 truncate">{email}</div>
       </div>
 

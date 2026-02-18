@@ -968,6 +968,7 @@ function DigestReviewer({
                 membershipStatus={detail.membership_status}
                 socialConnections={detail.social_connections || []}
                 memories={detail.memories || []}
+                userId={detail.user_id}
               />
               <div className="px-3 pb-3">
                 <EmbedsReference posts={embeddablePosts} media={embeddableMedia} />

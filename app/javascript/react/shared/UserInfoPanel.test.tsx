@@ -94,4 +94,18 @@ describe('UserInfoPanel', () => {
     const badge = screen.getByText('Score: -15');
     expect(badge.style.color).toBe('rgb(220, 38, 38)');
   });
+
+  it('links name to admin user page when userId provided', () => {
+    render(<UserInfoPanel {...fullProps} userId={42} />);
+    const link = screen.getByText('Jane Doe').closest('a');
+    expect(link).toBeTruthy();
+    expect(link!.getAttribute('href')).toBe('/admin/users/42');
+    expect(link!.getAttribute('target')).toBe('_blank');
+  });
+
+  it('renders plain text name when no userId', () => {
+    render(<UserInfoPanel {...fullProps} userId={undefined} />);
+    const nameEl = screen.getByText('Jane Doe');
+    expect(nameEl.closest('a')).toBeNull();
+  });
 });
