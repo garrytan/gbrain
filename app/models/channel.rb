@@ -3,8 +3,6 @@ class Channel < ApplicationRecord
   has_many :posts, through: :post_classifications
   has_many :user_channel_preferences, dependent: :destroy
   has_many :x_posts
-  has_many :story_channels, dependent: :destroy
-  has_many :stories, through: :story_channels
   has_neighbors :embedding
 
   CHANNEL_TYPES = %w[issue race proposition politician region system].freeze
