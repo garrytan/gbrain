@@ -358,7 +358,7 @@ function DraftEditor({ draft, editFields, onFieldChange, isGenerating, onGenerat
           </div>
           {previewHtml ? (
             <div
-              className="flex-1 overflow-y-auto p-2 text-[13px] font-[Arial,Helvetica,sans-serif] leading-[1.5] text-[#222]"
+              className="flex-1 overflow-y-auto p-2 text-[13px] font-[Arial,Helvetica,sans-serif] leading-[1.5] text-[#222] [&_p]:mb-[1em] [&_p:last-child]:mb-0"
               dangerouslySetInnerHTML={{ __html: previewHtml }}
             />
           ) : (
