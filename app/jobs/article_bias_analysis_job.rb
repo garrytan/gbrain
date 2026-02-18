@@ -38,6 +38,13 @@ class ArticleBiasAnalysisJob < ApplicationJob
       output_token_count: result[:output_token_count],
       last_error: nil
     )
+
+    # Resolve extracted people/organizations to canonical Figure/Entity records
+    MentionExtractor.extract!(
+      analysis,
+      mentioned_figures: result[:mentioned_figures] || [],
+      mentioned_entities: result[:mentioned_entities] || []
+    )
   rescue => e
     analysis&.update!(status: "failed", last_error: e.message.truncate(5000))
     Sentry.capture_exception(e) if defined?(Sentry)

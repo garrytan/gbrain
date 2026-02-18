@@ -99,6 +99,125 @@ class PublicationSyncJobTest < ActiveJob::TestCase
     assert_equal "Race Condition Article", existing.title
   end
 
+  # ─────────────────────────────────────────────────────────
+  # Domain validation
+  # ─────────────────────────────────────────────────────────
+
+  test "process_article skips off-domain URLs" do
+    off_domain_url = "https://rollingstone.com/politics/some-article"
+
+    crawl_run = @publication.crawl_runs.create!(status: :crawling, started_at: Time.current)
+    crawl_run.article_crawls.create!(url: off_domain_url, status: :pending)
+
+    ContentIngestionService.any_instance.stubs(:ingest).returns(true)
+
+    article_data = {
+      url: off_domain_url,
+      title: "Off-Domain Article",
+      content: "Some content",
+      author: "External Author",
+      published_at: Time.current,
+      metadata: {}
+    }
+
+    job = PublicationSyncJob.new
+
+    assert_no_difference "ContentSource.count" do
+      job.send(:process_article, @publication, crawl_run, article_data)
+    end
+
+    # Article crawl should be marked as failed
+    article_crawl = crawl_run.article_crawls.find_by(url: off_domain_url)
+    assert_equal "failed", article_crawl.status
+    assert_match(/Off-domain/, article_crawl.error_message)
+  end
+
+  test "process_article does not reassign existing source to wrong publication" do
+    off_domain_url = "https://foxnews.com/politics/some-article"
+
+    # Create existing source with no publication (from tweet pipeline)
+    existing_source = ContentSource.create!(
+      source_url: off_domain_url,
+      source_type: "article",
+      title: "Fox News Article",
+      raw_content: "Content from tweet ingestion"
+    )
+    assert_nil existing_source.publication_id
+
+    crawl_run = @publication.crawl_runs.create!(status: :crawling, started_at: Time.current)
+    crawl_run.article_crawls.create!(url: off_domain_url, status: :pending)
+
+    article_data = {
+      url: off_domain_url,
+      title: "Fox News Article Updated",
+      content: "New content",
+      author: "Fox Author",
+      published_at: Time.current,
+      metadata: {}
+    }
+
+    job = PublicationSyncJob.new
+    job.send(:process_article, @publication, crawl_run, article_data)
+
+    # Source publication should NOT have been changed
+    existing_source.reload
+    assert_nil existing_source.publication_id
+    # Title should NOT have been updated either
+    assert_equal "Fox News Article", existing_source.title
+  end
+
+  test "process_article allows on-domain URLs" do
+    on_domain_url = "https://example.com/blog/valid-article"
+
+    crawl_run = @publication.crawl_runs.create!(status: :crawling, started_at: Time.current)
+    crawl_run.article_crawls.create!(url: on_domain_url, status: :pending)
+
+    ContentIngestionService.any_instance.stubs(:ingest).returns(true)
+
+    article_data = {
+      url: on_domain_url,
+      title: "Valid Article",
+      content: "Some content",
+      author: "Author",
+      published_at: Time.current,
+      metadata: {}
+    }
+
+    job = PublicationSyncJob.new
+
+    assert_difference "ContentSource.count", 1 do
+      job.send(:process_article, @publication, crawl_run, article_data)
+    end
+
+    source = ContentSource.find_by(source_url: on_domain_url)
+    assert_equal @publication.id, source.publication_id
+  end
+
+  test "process_article allows www subdomain variants" do
+    # Publication root_url is https://example.com/blog/
+    www_url = "https://www.example.com/blog/article-with-www"
+
+    crawl_run = @publication.crawl_runs.create!(status: :crawling, started_at: Time.current)
+    crawl_run.article_crawls.create!(url: www_url, status: :pending)
+
+    ContentIngestionService.any_instance.stubs(:ingest).returns(true)
+
+    article_data = {
+      url: www_url,
+      title: "WWW Article",
+      content: "Some content",
+      author: "Author",
+      published_at: Time.current,
+      metadata: {}
+    }
+
+    job = PublicationSyncJob.new
+
+    assert_difference "ContentSource.count", 1 do
+      job.send(:process_article, @publication, crawl_run, article_data)
+    end
+  end
+
   test "creates IngestLog records during sync" do
     # Stub discover to return 1 URL
     FirecrawlService.stubs(:discover_urls).returns(["https://example.com/blog/article-1"])

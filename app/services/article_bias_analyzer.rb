@@ -2,7 +2,8 @@
 #
 # Pipeline:
 #   Pass 1 (Haiku, cheap): Extract structured facts from article text
-#     → article_type, quoted_sources, factual_claims, loaded_phrases, framing_cues
+#     → article_type, quoted_sources, factual_claims, loaded_phrases, framing_cues,
+#       mentioned_figures, mentioned_entities
 #
 #   Pass 2 (Sonnet, nuanced): Judge extractions for bias and quality
 #     → bias_score, quality_score, bias_reasoning, logical_fallacies,
@@ -36,6 +37,9 @@ class ArticleBiasAnalyzer
     4. Loaded or emotionally charged language (phrases that aren't neutral)
     5. Framing cues — how the article frames the topic (what's emphasized,
        what's omitted, what's in the headline vs body)
+    6. All people mentioned in the article — not just quoted sources, but also
+       subjects, referenced politicians, business leaders, etc.
+    7. All organizations, companies, government agencies, or institutions mentioned
 
     Be thorough but concise. Extract what's actually in the text — don't
     infer or add things that aren't explicitly stated.
@@ -99,9 +103,35 @@ class ArticleBiasAnalyzer
             tone: { type: "string", description: "Overall tone (neutral, alarming, celebratory, etc.)" }
           },
           description: "How the article frames its topic"
+        },
+        mentioned_figures: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              name: { type: "string", description: "Full name of the person" },
+              affiliation: { type: "string", description: "Role, title, or organization if stated" },
+              role: { type: "string", enum: %w[quoted mentioned subject], description: "How they appear: quoted (directly quoted), mentioned (referenced), subject (article is about them)" }
+            },
+            required: %w[name role]
+          },
+          description: "All people mentioned, quoted, or who are subjects of the article. Include quoted sources here too."
+        },
+        mentioned_entities: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              name: { type: "string", description: "Organization or institution name" },
+              entity_type: { type: "string", enum: %w[company government nonprofit advocacy media union school other], description: "Type of organization" },
+              role: { type: "string", enum: %w[mentioned subject source], description: "How they appear: mentioned (referenced), subject (article is about them), source (used as data source)" }
+            },
+            required: %w[name role]
+          },
+          description: "All organizations, companies, government agencies, or institutions mentioned in the article"
         }
       },
-      required: %w[article_type quoted_sources factual_claims loaded_phrases framing_cues]
+      required: %w[article_type quoted_sources factual_claims loaded_phrases framing_cues mentioned_figures mentioned_entities]
     }
   }.freeze
 
@@ -115,19 +145,41 @@ class ArticleBiasAnalyzer
 
     ## Bias Score (-100 to 100)
     Political direction, NOT quality. Center isn't automatically good.
-      -100 ──── -75 ──── -40 ──── -10 ── 0 ── 10 ──── 40 ──── 75 ──── 100
-      far_left   left   center_left  center  center_right  right   far_right
+      -100 ───── -50 ───── 0 ───── 50 ───── 100
+      far left    left   center   right   far right
 
-    Signals for LEFT bias: anti-business framing, systemic oppression lens,
-    progressive policy advocacy, "communities" as euphemism, income inequality
-    emphasis, government-as-solution framing.
+    IMPORTANT: Use the FULL range of the scale. Do NOT cluster scores near zero.
+    Most articles from advocacy publications should score -50 to -75 or +50 to +75.
+    Only truly balanced reporting with multiple perspectives belongs near 0.
 
-    Signals for RIGHT bias: free market framing, law-and-order emphasis,
-    anti-regulation stance, individual responsibility framing, traditional
-    values appeals, government-as-problem framing.
+    ### Calibration anchors (use these to calibrate your scores):
+    - 0: AP/Reuters wire story with no editorial angle, just facts
+    - ±15: Mainstream newspaper news article with slight framing choices
+    - ±30: News article with clear perspective but some balance
+    - ±50: Advocacy-flavored reporting — one-sided sourcing, loaded language,
+           clear policy agenda, sympathetic framing for one side
+    - ±70: Explicit advocacy or editorial pushing a political position
+    - ±90: Propaganda-level — no pretense of balance, demonizes opponents
 
-    Score 0 (center) when the article presents multiple perspectives without
-    favoring one, or covers facts without editorial slant.
+    ### Signals for LEFT bias (-):
+    Anti-business/anti-corporate framing, systemic oppression lens, progressive
+    policy advocacy, tenant/worker/community activism framing, income inequality
+    emphasis, government-as-solution, developers-as-villains, gentrification
+    alarm, police skepticism, social justice framing.
+
+    ### Signals for RIGHT bias (+):
+    Free market framing, law-and-order emphasis, anti-regulation stance,
+    individual responsibility framing, traditional values appeals,
+    government-as-problem, property rights emphasis, tough-on-crime.
+
+    ### Common mistake — centrist pull:
+    LLMs tend to score everything -20 to +20. Fight this tendency.
+    If an article only quotes one side, uses loaded language, and frames
+    the topic as a fight between good (their side) and bad (the other),
+    that is AT LEAST ±50, not ±25. One-sided sourcing alone pushes past ±30.
+
+    Score 0 ONLY when the article genuinely presents multiple perspectives
+    without favoring one, or covers facts without editorial slant.
 
     ## Quality Score (0 to 100)
     Journalistic rigor, regardless of bias direction.
@@ -280,6 +332,8 @@ class ArticleBiasAnalyzer
 
     judgment.merge(
       article_type: extraction[:article_type],
+      mentioned_figures: extraction[:mentioned_figures] || [],
+      mentioned_entities: extraction[:mentioned_entities] || [],
       model_used: "haiku+sonnet",
       input_token_count: @total_input_tokens,
       output_token_count: @total_output_tokens
@@ -315,6 +369,8 @@ class ArticleBiasAnalyzer
       log "quoted_sources: #{input[:quoted_sources]&.length || 0}"
       log "factual_claims: #{input[:factual_claims]&.length || 0}"
       log "loaded_phrases: #{input[:loaded_phrases]&.length || 0}"
+      log "mentioned_figures: #{input[:mentioned_figures]&.length || 0}"
+      log "mentioned_entities: #{input[:mentioned_entities]&.length || 0}"
     end
 
     input

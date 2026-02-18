@@ -23,7 +23,14 @@ class ArticleBiasAnalyzerTest < ActiveSupport::TestCase
             "emphasis" => "Permit numbers",
             "omissions" => "Displacement concerns",
             "tone" => "optimistic"
-          }
+          },
+          mentioned_figures: [
+            { "name" => "Garry Tan", "affiliation" => "Y Combinator CEO", "role" => "quoted" },
+            { "name" => "London Breed", "affiliation" => "Mayor", "role" => "mentioned" }
+          ],
+          mentioned_entities: [
+            { "name" => "SF Planning", "entity_type" => "government", "role" => "source" }
+          ]
         }
       }],
       metadata: { input_tokens: 1500, output_tokens: 400 }
@@ -264,5 +271,37 @@ class ArticleBiasAnalyzerTest < ActiveSupport::TestCase
     result = ArticleBiasAnalyzer.new(@source).analyze!
     # Ensure keys are strings (for JSONB storage consistency)
     assert result[:sourcing_analysis].keys.all? { |k| k.is_a?(String) }
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Entity extraction (mentioned_figures / mentioned_entities)
+  # ─────────────────────────────────────────────────────────
+
+  test "analyze! returns mentioned_figures from extraction" do
+    result = ArticleBiasAnalyzer.new(@source).analyze!
+
+    assert_kind_of Array, result[:mentioned_figures]
+    assert_equal 2, result[:mentioned_figures].length
+    assert_equal "Garry Tan", result[:mentioned_figures].first["name"]
+  end
+
+  test "analyze! returns mentioned_entities from extraction" do
+    result = ArticleBiasAnalyzer.new(@source).analyze!
+
+    assert_kind_of Array, result[:mentioned_entities]
+    assert_equal 1, result[:mentioned_entities].length
+    assert_equal "SF Planning", result[:mentioned_entities].first["name"]
+  end
+
+  test "analyze! returns empty arrays when extraction has no mentions" do
+    @extraction_response[:tool_use].first[:input].delete(:mentioned_figures)
+    @extraction_response[:tool_use].first[:input].delete(:mentioned_entities)
+    AnthropicAdapter.any_instance.stubs(:chat)
+      .returns(@extraction_response).then
+      .returns(@judgment_response)
+
+    result = ArticleBiasAnalyzer.new(@source).analyze!
+    assert_equal [], result[:mentioned_figures]
+    assert_equal [], result[:mentioned_entities]
   end
 end

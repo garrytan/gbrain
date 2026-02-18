@@ -18,6 +18,12 @@ class ArticleBiasAnalysisJobTest < ActiveSupport::TestCase
       unsubstantiated_claims: [],
       framing_analysis: { "frame_description" => "Public safety narrative", "alternative_frames" => [], "headline_vs_content" => "aligned" },
       key_concerns: [],
+      mentioned_figures: [
+        { "name" => "Chief Scott", "affiliation" => "SFPD", "role" => "quoted" }
+      ],
+      mentioned_entities: [
+        { "name" => "SFPD", "entity_type" => "government", "role" => "subject" }
+      ],
       model_used: "haiku+sonnet",
       input_token_count: 2000,
       output_token_count: 500
@@ -109,6 +115,30 @@ class ArticleBiasAnalysisJobTest < ActiveSupport::TestCase
 
     analysis = ArticleAnalysis.find_by(content_source: @source)
     assert_equal @source.publication_id, analysis.publication_id
+  ensure
+    analysis&.destroy
+  end
+
+  test "creates figure and entity mentions after analysis" do
+    ArticleBiasAnalysisJob.perform_now(@source.id)
+
+    analysis = ArticleAnalysis.find_by(content_source: @source)
+    assert_equal 1, analysis.figures.count
+    assert_equal "Chief Scott", analysis.figures.first.name
+    assert_equal 1, analysis.entities.count
+    assert_equal "SFPD", analysis.entities.first.name
+  ensure
+    analysis&.destroy
+  end
+
+  test "mentions are not created when analysis fails" do
+    ArticleBiasAnalyzer.any_instance.stubs(:analyze!).raises(StandardError.new("Boom"))
+
+    ArticleBiasAnalysisJob.perform_now(@source.id)
+
+    analysis = ArticleAnalysis.find_by(content_source: @source)
+    assert_equal 0, analysis.figures.count
+    assert_equal 0, analysis.entities.count
   ensure
     analysis&.destroy
   end
