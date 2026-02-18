@@ -4,6 +4,17 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.25.0.1] - 2026-02-18
+
+### Added
+- **Vote Smart enrichment** — `ElectionSyncService` now searches Vote Smart by last name + office to find `vote_smart_id`, fetches bios and interest group ratings
+- **Force sync mode** — `SYNC_MODE=force bin/rails election_data:sync` bypasses mode-gating and CA SOS reporting check for backfilling
+- **`election_data:sync_measures[year]`** — standalone task to sync ballot measures from SF Elections SODA
+- **`election_data:status`** — diagnostic task showing data counts, API key status, enrichment stats
+
+### Fixed
+- **2026 seed endorsements** — removed bogus GL endorsements from seed file; endorsements should only be set via admin
+
 ## [0.25.0.0] - 2026-02-18
 
 ### Added
