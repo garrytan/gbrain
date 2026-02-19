@@ -107,6 +107,113 @@ class ProcessUserReplyJobTest < ActiveSupport::TestCase
     assert_equal 60, memory.confidence
   end
 
+  # ─── Cold inbound discovery ────────────────────────────────
+
+  test "cold inbound discovers sender and extracts memories" do
+    # Create a reply with no user linked
+    cold_reply = UserReply.create!(
+      raw_body: "I'm a housing advocate in Oakland",
+      extracted_body: "I'm a housing advocate in Oakland",
+      from_email: "coldperson@example.com",
+      subject: "Hey Garry",
+      message_id: "<cold-discovery-test@mail.example.com>",
+      processing_status: "pending",
+      inbox_status: "needs_review",
+      received_at: Time.current,
+      to_addresses: ["post@reply.garryslist.org"]
+    )
+    assert_nil cold_reply.user
+
+    mock_response = {
+      content: '[{"content":"Is a housing advocate in Oakland","category":"civic","confidence":75}]'
+    }
+    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+
+    assert_difference "UserMemory.count", 1 do
+      ProcessUserReplyJob.perform_now(cold_reply.id)
+    end
+
+    cold_reply.reload
+    assert_equal "processed", cold_reply.processing_status
+    assert cold_reply.user.present?
+    assert_equal "coldperson@example.com", cold_reply.user.email_address
+    assert_equal "inbox_sender", cold_reply.user.discovered_via
+
+    memory = cold_reply.user.memories.last
+    assert_equal "Is a housing advocate in Oakland", memory.content
+  end
+
+  # ─── Multi-target memory attribution ───────────────────────
+
+  test "for_email attributes memory to CC'd participant" do
+    cc_email = "alice-cc-#{SecureRandom.hex(4)}@example.com"
+    @reply.update!(
+      cc_addresses: [cc_email],
+      to_addresses: ["email-123@reply.garryslist.org"]
+    )
+
+    mock_response = {
+      content: "[{\"content\":\"Alice works at City Hall\",\"category\":\"civic\",\"confidence\":70,\"for_email\":\"#{cc_email}\"}," \
+               "{\"content\":\"Supports housing reform\",\"category\":\"issue\",\"confidence\":65}]"
+    }
+    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+
+    assert_difference "UserMemory.count", 2 do
+      ProcessUserReplyJob.perform_now(@reply.id)
+    end
+
+    # Memory about Alice should be on Alice's discovered user
+    alice = User.find_by(email_address: cc_email)
+    assert alice.present?
+    assert_equal "inbox_cc", alice.discovered_via
+    alice_memory = alice.memories.last
+    assert_equal "Alice works at City Hall", alice_memory.content
+
+    # Memory without for_email goes to sender
+    sender_memory = @user.memories.order(:created_at).last
+    assert_equal "Supports housing reform", sender_memory.content
+  end
+
+  test "for_email not in TO/CC is ignored as hallucination" do
+    @reply.update!(
+      cc_addresses: ["real-cc@example.com"],
+      to_addresses: ["email-123@reply.garryslist.org"]
+    )
+
+    mock_response = {
+      content: '[{"content":"Bob likes pizza","category":"personal","confidence":60,"for_email":"hallucinated@notreal.com"}]'
+    }
+    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+
+    assert_difference "UserMemory.count", 1 do
+      ProcessUserReplyJob.perform_now(@reply.id)
+    end
+
+    # Should fall back to sender since hallucinated email not in TO/CC
+    memory = UserMemory.order(:created_at).last
+    assert_equal @user.id, memory.user_id
+    assert_equal "Bob likes pizza", memory.content
+  end
+
+  test "for_email matching sender falls back to sender user" do
+    @reply.update!(
+      cc_addresses: ["someone@example.com"],
+      to_addresses: ["email-123@reply.garryslist.org"]
+    )
+
+    mock_response = {
+      content: "[{\"content\":\"Enjoys hiking\",\"category\":\"personal\",\"confidence\":55,\"for_email\":\"#{@reply.from_email}\"}]"
+    }
+    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+
+    assert_difference "UserMemory.count", 1 do
+      ProcessUserReplyJob.perform_now(@reply.id)
+    end
+
+    memory = UserMemory.order(:created_at).last
+    assert_equal @user.id, memory.user_id
+  end
+
   test "LLM extraction error is caught and returns empty array" do
     AnthropicAdapter.any_instance.stubs(:chat).raises(StandardError.new("API down"))
 

@@ -45,7 +45,11 @@ class MagicLinksController < ApplicationController
     if user
       user.update!(email_verified_at: Time.current) if user.email_verified_at.blank?
       start_new_session_for(user)
-      redirect_to resolve_redirect_url
+      if user.force_password_reset?
+        redirect_to set_password_account_path
+      else
+        redirect_to resolve_redirect_url
+      end
     else
       redirect_to new_session_path, alert: "This link has expired or is invalid. Please try again."
     end
@@ -61,7 +65,7 @@ class MagicLinksController < ApplicationController
     user = User.find_by(email_address: email) if email.present?
     created = false
 
-    if user && user.password_digest.present?
+    if user && user.password_digest.present? && !user.force_password_reset?
       render json: { method: "password" }
     else
       unless user

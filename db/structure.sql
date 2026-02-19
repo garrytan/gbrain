@@ -2583,7 +2583,10 @@ CREATE TABLE public.users (
     last_digest_sent_at timestamp(6) without time zone,
     first_name_extracted character varying,
     blocked_at timestamp(6) without time zone,
-    blocked_by_id bigint
+    blocked_by_id bigint,
+    discovered_via character varying,
+    discovered_at timestamp(6) without time zone,
+    force_password_reset boolean DEFAULT false NOT NULL
 );
 
 
@@ -6136,6 +6139,7 @@ SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
 ('20260219201656'),
+('20260219130000'),
 ('20260219040000'),
 ('20260219033751'),
 ('20260219010939'),

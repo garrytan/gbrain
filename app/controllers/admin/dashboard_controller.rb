@@ -1,6 +1,6 @@
 class Admin::DashboardController < Admin::BaseController
   def index
-    @total_users = User.count
+    @total_users = User.real.count
     @active_members = Membership.active.count
     @pending_applications = Membership.applied.count
     @total_posts = Post.count
