@@ -30,6 +30,7 @@ Rails.application.routes.draw do
   # Account settings
   resource :account, only: %i[show update] do
     patch :update_password, on: :member
+    get :set_password, on: :member
   end
 
   # Public pages

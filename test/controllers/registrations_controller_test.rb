@@ -24,12 +24,12 @@ class DiscoveredUserSignupTest < ActionDispatch::IntegrationTest
     token = discovered.generate_token_for(:magic_link)
     get magic_link_token_path(token: token)
 
-    # Set password (no current_password needed since digest is nil)
+    # Set password (no current_password needed since force_password_reset)
     patch update_password_account_path, params: {
       user: { password: "newpassword123" }
     }
 
-    assert_redirected_to account_path
+    assert_redirected_to root_path
 
     discovered.reload
     assert_nil discovered.discovered_via

@@ -43,15 +43,14 @@ class SessionsControllerTest < ActionDispatch::IntegrationTest
     assert_not Session.exists?(session_record.id)
   end
 
-  test "create redirects force_password_reset user to account path" do
+  test "create redirects force_password_reset user to set_password page" do
     user = users(:regular_user)
     user.update!(force_password_reset: true)
 
     post session_path, params: { email_address: user.email_address, password: "password" }
 
-    assert_redirected_to account_path
-    assert_equal "Please choose a new password.", flash[:alert]
-    # Session IS started (user is logged in, just redirected to change password)
+    assert_redirected_to set_password_account_path
+    # Session IS started (user is logged in, just redirected to set password)
     assert cookies[:session_id].present?
   end
 

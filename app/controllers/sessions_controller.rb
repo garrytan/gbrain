@@ -13,7 +13,7 @@ class SessionsController < ApplicationController
       end
       if user.force_password_reset?
         start_new_session_for user
-        redirect_to account_path, alert: "Please choose a new password."
+        redirect_to set_password_account_path
         return
       end
       start_new_session_for user
