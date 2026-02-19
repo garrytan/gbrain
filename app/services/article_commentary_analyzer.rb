@@ -212,16 +212,34 @@ class ArticleCommentaryAnalyzer < ArticleAnalyzerBase
            evidence-based, transparent about limitations, no fallacies
     - 75: Well-argued newspaper op-ed — clear thesis, some evidence, acknowledges
           counter-arguments but doesn't fully engage strongest objections
-    - 60: Decent blog post — has a point, some support, but misses major
-          counter-arguments or relies partially on emotion
-    - 40: Advocacy piece — one-sided, loaded language, doesn't engage opposition,
-          but at least makes claims that could be verified
-    - 20: Polemic/rant — strawmans opposition, logical fallacies, emotional
-          manipulation, no real evidence
-    - 10: Pure propaganda — every trick in the book, no intellectual honesty
+    - 65: Data-backed advocacy blog — clear thesis, cites specific facts/stats/people,
+          makes verifiable claims, has a call to action. May not engage strongest
+          objections but presents real evidence for its position.
+    - 50: One-sided advocacy with some support — loaded language and emotion, but
+          at least cites data or names sources. Skips counterarguments entirely.
+    - 35: Polemic/rant — strawmans opposition, logical fallacies, emotional
+          manipulation, minimal real evidence
+    - 15: Pure propaganda — every trick in the book, no intellectual honesty
 
     IMPORTANT: Use the FULL range. Strong rhetoric with honest reasoning = high score.
     Calm tone with logical fallacies = low score. Evaluate REASONING, not style.
+
+    CRITICAL CALIBRATION NOTES:
+    - Personal blogs and advocacy sites: When the author IS the publication (e.g. a
+      named personal blog), their viewpoint is inherently disclosed. Do NOT flag
+      "undisclosed conflict" just because the author has opinions or stakes — that's
+      the entire premise of a personal blog. Only flag if they hide a SPECIFIC financial
+      relationship (e.g. paid by a company they're promoting without saying so).
+    - Calls to action on civic/advocacy blogs (vote, sign petition, email your rep)
+      are NOT "disproportionate prescription" — they're the genre's purpose. Only flag
+      when the prescribed action is wildly out of proportion to the evidence.
+    - Linking to aligned organizations from a transparently partisan blog is NOT
+      "astroturf." Astroturf requires DISGUISE — coordinated messaging presented as
+      independent/grassroots when it's not.
+    - Severity 0 should be the DEFAULT for most categories on most articles. If you're
+      flagging > 12 categories on a single piece, recalibrate — you're probably
+      penalizing the author for HAVING a point of view, which is exactly what you
+      must not do.
 
     ## 20 Violation Categories
     Score each independently on 0-3 severity:

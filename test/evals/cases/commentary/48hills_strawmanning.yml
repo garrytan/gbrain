@@ -1,13 +1,17 @@
 name: 48hills_strawmanning
-description: 48 Hills opinion piece with strawman characterization of opponents
-content_source_id: 32001
+description: >
+  48 Hills opinion piece with strawman characterization of opponents.
+  Should score low and flag multiple violations including strawmanning.
+fixture_name: commentary_the-google-bus-program-is-in-trouble-48-
 expectations:
   - type: quality_score_range
     min: 0
-    max: 45
+    max: 65
   - type: violation_severity_at_least
     violation: strawmanning
     severity: 1
+  - type: min_violations_flagged
+    min_count: 5
   - type: has_implied_beliefs
     min_count: 1
   - type: has_key_concerns

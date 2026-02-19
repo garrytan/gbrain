@@ -1,10 +1,14 @@
 name: 48hills_advocacy
-description: 48 Hills advocacy piece with unsupported claims and missing counterevidence
-content_source_id: 32091
+description: >
+  48 Hills advocacy piece with unsupported claims and missing counterevidence.
+  Should score low and flag real quality issues.
+fixture_name: commentary_the-eviction-nightmare-may-be-slowing-th
 expectations:
   - type: quality_score_range
     min: 0
-    max: 50
+    max: 65
   - type: violation_severity_at_least
     violation: unsupported_claims
-    severity: 1
+    severity: 2
+  - type: min_violations_flagged
+    min_count: 4

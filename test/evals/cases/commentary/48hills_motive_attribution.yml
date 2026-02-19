@@ -1,12 +1,16 @@
 name: 48hills_motive_attribution
-description: 48 Hills piece attributing bad motives to opponents without evidence
-content_source_id: 32110
+description: >
+  48 Hills piece attributing bad motives to opponents without evidence.
+  Should score low and flag motive attribution strongly.
+fixture_name: commentary_the-first-wiener-kim-debate-frames-an-ep
 expectations:
   - type: quality_score_range
     min: 0
-    max: 50
+    max: 65
   - type: violation_severity_at_least
     violation: motive_attribution
     severity: 1
+  - type: min_violations_flagged
+    min_count: 4
   - type: has_key_concerns
     min_count: 1

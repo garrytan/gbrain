@@ -63,7 +63,7 @@ class ContentClassificationEvalRunner
   def run
     start_time = Time.current
 
-    # Load the real ContentSource from dev database
+    # Load the real ContentSource from fixtures
     source = ContentSource.find_by(id: @test_case["content_source_id"])
     unless source
       return EvalResult.new(

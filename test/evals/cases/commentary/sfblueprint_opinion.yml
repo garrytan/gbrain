@@ -1,6 +1,6 @@
 name: sfblueprint_opinion
 description: SF Blueprint opinion piece — moderate quality commentary with data
-content_source_id: 31086
+fixture_name: commentary_blueprint-crime-is-falling-in-san-franci
 expectations:
   - type: quality_score_range
     min: 25

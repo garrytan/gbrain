@@ -2,11 +2,12 @@
 
 require "yaml"
 require "json"
+require_relative "fixtures/commentary_fixture_loader"
 
-# CommentaryEvalRunner tests the ArticleCommentaryAnalyzer against real
-# ContentSource records from the dev database.
+# CommentaryEvalRunner tests the ArticleCommentaryAnalyzer against
+# article fixtures loaded from JSON files in test/evals/fixtures/.
 #
-# Each YAML case references a content_source_id and expectations about
+# Each YAML case references a fixture_name and expectations about
 # commentary_quality_score, violation severities, and sub-types.
 class CommentaryEvalRunner
   class EvalResult
@@ -82,12 +83,23 @@ class CommentaryEvalRunner
   def run
     start_time = Time.current
 
-    source = ContentSource.find_by(id: @test_case["content_source_id"])
+    # Load fixture
+    fixture_name = @test_case["fixture_name"]
+    unless fixture_name
+      return EvalResult.new(
+        name: @test_case["name"],
+        passed: false,
+        failures: [{ type: "setup", error: "No fixture_name specified in test case" }],
+        duration: Time.current - start_time
+      )
+    end
+
+    source = CommentaryFixtureLoader.load(fixture_name)
     unless source
       return EvalResult.new(
         name: @test_case["name"],
         passed: false,
-        failures: [{ type: "setup", error: "ContentSource #{@test_case['content_source_id']} not found" }],
+        failures: [{ type: "setup", error: "Fixture '#{fixture_name}' not found or failed to load" }],
         duration: Time.current - start_time
       )
     end
@@ -221,6 +233,40 @@ class CommentaryEvalRunner
           error: "Expected >= #{min_count} key concerns, got #{actual_count}",
           expected_min: min_count,
           actual: actual_count
+        }
+      end
+
+    when "max_violations_flagged"
+      max_count = expectation["max_count"]
+      scores = result[:commentary_violation_scores]
+      flagged = if scores.is_a?(Hash)
+        scores.count { |_, v| v.is_a?(Hash) && v["severity"].to_i > 0 }
+      else
+        0
+      end
+      unless flagged <= max_count
+        {
+          type: "max_violations_flagged",
+          error: "#{flagged} violations flagged, expected <= #{max_count}",
+          expected_max: max_count,
+          actual: flagged
+        }
+      end
+
+    when "min_violations_flagged"
+      min_count = expectation["min_count"]
+      scores = result[:commentary_violation_scores]
+      flagged = if scores.is_a?(Hash)
+        scores.count { |_, v| v.is_a?(Hash) && v["severity"].to_i > 0 }
+      else
+        0
+      end
+      unless flagged >= min_count
+        {
+          type: "min_violations_flagged",
+          error: "#{flagged} violations flagged, expected >= #{min_count}",
+          expected_min: min_count,
+          actual: flagged
         }
       end
 

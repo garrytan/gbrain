@@ -346,6 +346,12 @@ This keeps RAG simple and ensures we always render current data, not stale copie
 
 **CRITICAL: All eval tests make real LLM API calls and cost money. They take a long time.**
 
+**CRITICAL: Eval tests NEVER touch the development database.** All test data must come from
+fixtures (JSON files in `test/evals/fixtures/`). Use fixture loaders (e.g. `BundleFixtureLoader`,
+`CommentaryFixtureLoader`) to populate the test lane database from fixture files. To add a new
+eval case, export the needed data to a JSON fixture file, then reference it by `fixture_name`
+in the YAML case.
+
 ### Eval Suites
 
 | Suite | Test File | Runner | Judge | Cases Dir |
