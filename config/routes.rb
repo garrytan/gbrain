@@ -256,7 +256,7 @@ Rails.application.routes.draw do
         post :set_thumbnail
       end
     end
-    resources :events, only: [:index, :show]
+    resources :events
     resources :feature_flags, only: [:index, :update]
     resources :digests, only: [:index, :show, :create] do
       member do

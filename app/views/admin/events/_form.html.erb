@@ -1,0 +1,96 @@
+<style>
+  .event-form .form-label {
+    display: block;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--hills, #7A7570);
+    margin-bottom: 4px;
+  }
+  .event-form .form-input {
+    width: 100%;
+    padding: 8px 10px;
+    font-size: 13px;
+    border: 1px solid var(--fog-dark, #C9C5C0);
+    border-radius: 4px;
+    background: white;
+    color: var(--earth-dark, #2F2C27);
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+  }
+  .event-form .form-input:focus {
+    outline: none;
+    border-color: var(--bridge, #B04A32);
+    box-shadow: 0 0 0 2px rgba(176, 74, 50, 0.1);
+  }
+  .event-form .form-hint {
+    font-size: 11px;
+    color: var(--water, #9E9A94);
+    margin-top: 4px;
+  }
+  .event-form .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 8px 16px;
+    font-size: 13px;
+    font-weight: 500;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: all 0.15s;
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+  }
+  .event-form .btn-primary { background: var(--bridge, #B04A32); color: white; border-color: var(--bridge, #B04A32); }
+  .event-form .btn-primary:hover { background: var(--bridge-dark, #8A3A28); border-color: var(--bridge-dark, #8A3A28); }
+  .event-form .btn-secondary { background: var(--fog, #E2DFDA); color: var(--earth-mid, #4A4840); border-color: var(--fog-dark, #C9C5C0); }
+  .event-form .btn-secondary:hover { background: var(--fog-dark, #C9C5C0); }
+  .event-form .error-box {
+    background: #FFEBEE;
+    border: 1px solid #FFCDD2;
+    color: #C62828;
+    padding: 12px;
+    border-radius: 4px;
+    margin-bottom: 16px;
+    font-size: 12px;
+  }
+  .event-form .error-box ul { margin: 0; padding-left: 16px; }
+</style>
+
+<div class="event-form">
+  <%= form_with model: [:admin, event] do |form| %>
+    <% if event.errors.any? %>
+      <div class="error-box">
+        <ul>
+          <% event.errors.full_messages.each do |message| %>
+            <li><%= message %></li>
+          <% end %>
+        </ul>
+      </div>
+    <% end %>
+
+    <div style="margin-bottom: 16px;">
+      <%= form.label :name, class: "form-label" %>
+      <%= form.text_field :name, class: "form-input", placeholder: "e.g., Bay Area Meetup" %>
+    </div>
+
+    <div style="margin-bottom: 16px;">
+      <%= form.label :description, class: "form-label" %>
+      <%= form.text_area :description, rows: 4, class: "form-input", placeholder: "Event description..." %>
+    </div>
+
+    <div style="margin-bottom: 16px;">
+      <%= form.label :event_date, "Date & Time", class: "form-label" %>
+      <%= form.datetime_local_field :event_date, class: "form-input" %>
+    </div>
+
+    <div style="margin-bottom: 20px;">
+      <%= form.label :capacity, class: "form-label" %>
+      <%= form.number_field :capacity, class: "form-input", min: 1 %>
+      <p class="form-hint">Maximum number of confirmed attendees</p>
+    </div>
+
+    <div class="flex gap-3">
+      <%= form.submit class: "btn btn-primary" %>
+      <%= link_to "Cancel", admin_events_path, class: "btn btn-secondary" %>
+    </div>
+  <% end %>
+</div>

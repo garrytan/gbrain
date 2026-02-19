@@ -6,6 +6,9 @@
         <p class="text-muted text-sm"><%= @event.event_date.strftime("%B %d, %Y at %l:%M %p") %></p>
       <% end %>
     </div>
+    <div class="flex gap-2">
+      <%= link_to "Edit", edit_admin_event_path(@event), class: "btn btn-secondary" %>
+    </div>
   </div>
 
   <%# ═══ Stats Bar ═══ %>

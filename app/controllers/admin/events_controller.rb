@@ -1,14 +1,11 @@
 class Admin::EventsController < Admin::BaseController
+  before_action :set_event, only: %i[show edit update destroy]
+
   def index
     @events = Event.order(event_date: :desc)
-    if @events.count == 1
-      redirect_to admin_event_path(@events.first)
-    end
   end
 
   def show
-    @event = Event.find(params[:id])
-
     # All active members LEFT JOIN event_invitations for this event
     members = User.joins(:membership).where(memberships: { status: "active" })
       .includes(:membership, :applicant_screening)
@@ -37,5 +34,44 @@ class Admin::EventsController < Admin::BaseController
     @awaiting_count = @event.event_invitations.awaiting_reply.count
     @declined_count = @event.event_invitations.declined.count
     @not_invited_count = @total_members - @confirmed_count - @awaiting_count - @declined_count
+  end
+
+  def new
+    @event = Event.new(capacity: 888)
+  end
+
+  def create
+    @event = Event.new(event_params)
+    if @event.save
+      redirect_to admin_event_path(@event), notice: "Event created successfully."
+    else
+      render :new, status: :unprocessable_entity
+    end
+  end
+
+  def edit
+  end
+
+  def update
+    if @event.update(event_params)
+      redirect_to admin_event_path(@event), notice: "Event updated successfully."
+    else
+      render :edit, status: :unprocessable_entity
+    end
+  end
+
+  def destroy
+    @event.destroy
+    redirect_to admin_events_path, notice: "Event deleted."
+  end
+
+  private
+
+  def set_event
+    @event = Event.find(params[:id])
+  end
+
+  def event_params
+    params.require(:event).permit(:name, :description, :event_date, :capacity)
   end
 end
