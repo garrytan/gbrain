@@ -1,0 +1,9 @@
+name: 48hills_news_as_opinion
+description: 48 Hills article framed as news but actually opinion — should detect opinion/advocacy
+content_source_id: 31987
+expected_content_type: opinion
+expectations:
+  - type: content_type_in
+    values:
+      - opinion
+      - advocacy

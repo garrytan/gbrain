@@ -1,0 +1,9 @@
+name: standard_opinion_labeled
+description: SF Standard labeled opinion piece — multiple heuristic signals (URL, title, metadata)
+content_source_id: 32223
+expected_content_type: opinion
+expectations:
+  - type: content_type_is
+    value: opinion
+  - type: confidence_is
+    value: high

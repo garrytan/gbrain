@@ -1,0 +1,7 @@
+name: chronicle_news_planning
+description: SF Chronicle straight news about city planning — should be news
+content_source_id: 1846
+expected_content_type: news
+expectations:
+  - type: content_type_is
+    value: news
