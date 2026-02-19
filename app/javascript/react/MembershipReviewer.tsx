@@ -4,6 +4,7 @@ import { apiFetch, scoreColor, scoreBadge, timeAgo, statusIcon, statusColor } fr
 import { useToast, Toast } from './shared/useToast';
 import { ItemList, FilterTabs, SidebarSearch } from './shared/ItemList';
 import { useListNavigation } from './shared/useListNavigation';
+import { useHashSelection } from './shared/useHashSelection';
 
 // ─── Types ──────────────────────────────────────────────────────
 
@@ -523,25 +524,8 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
   // Status helper
   const getStatus = useCallback((m: MembershipData) => getDisplayStatus(m), []);
 
-  // Update URL hash when selection changes
-  useEffect(() => {
-    const m = memberships.find(m => m.id === selectedId);
-    if (m) window.location.hash = `m${m.id}`;
-  }, [selectedId, memberships]);
-
-  // Read hash on mount + listen for back/forward navigation
-  useEffect(() => {
-    const readHash = () => {
-      const match = window.location.hash.match(/^#m(\d+)$/);
-      if (match) {
-        const id = Number(match[1]);
-        const idx = memberships.findIndex(m => m.id === id);
-        if (idx >= 0) setSelectedId(id);
-      }
-    };
-    window.addEventListener('hashchange', readHash);
-    return () => window.removeEventListener('hashchange', readHash);
-  }, [memberships]);
+  // Sync selected membership ↔ URL hash (e.g. #membership-123)
+  const hashMembershipId = useHashSelection('membership', selectedId, setSelectedId);
 
   // Load all applied memberships
   useEffect(() => {
@@ -549,8 +533,7 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
       .then(r => r.json())
       .then((data: MembershipData[]) => {
         setMemberships(data);
-        const hashId = window.location.hash.match(/^#m(\d+)$/)?.[1];
-        const targetId = initialId || (hashId ? Number(hashId) : null);
+        const targetId = initialId || hashMembershipId;
         if (targetId) {
           const found = data.find(m => m.id === targetId);
           if (found) { setSelectedId(found.id); setLoading(false); return; }

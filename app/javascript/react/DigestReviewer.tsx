@@ -7,6 +7,7 @@ import { useToast, Toast } from './shared/useToast';
 import { ItemList, FilterTabs, SidebarSearch } from './shared/ItemList';
 import { UserInfoPanel } from './shared/UserInfoPanel';
 import { useListNavigation } from './shared/useListNavigation';
+import { useHashSelection } from './shared/useHashSelection';
 
 // ─── Types ──────────────────────────────────────────────────────
 
@@ -355,23 +356,8 @@ function DigestReviewer({
     [debouncedBody, embeddableMedia]
   );
 
-  // Update URL hash when selection changes
-  useEffect(() => {
-    if (selectedId) {
-      window.location.hash = `email-${selectedId}`;
-    }
-  }, [selectedId]);
-
-  // Read hash on mount to auto-select, and listen for hashchange
-  useEffect(() => {
-    const readHash = () => {
-      const match = window.location.hash.match(/^#email-(\d+)$/);
-      if (match) setSelectedId(Number(match[1]));
-    };
-    readHash();
-    window.addEventListener('hashchange', readHash);
-    return () => window.removeEventListener('hashchange', readHash);
-  }, []);
+  // Sync selected email ↔ URL hash (e.g. #email-42)
+  useHashSelection('email', selectedId, setSelectedId);
 
   // Load email list (refetch when run status changes, e.g. generation completes)
   useEffect(() => {
