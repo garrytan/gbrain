@@ -1324,7 +1324,10 @@ CREATE TABLE public.events (
     drip_2_subject character varying,
     drip_2_body text,
     drip_3_subject character varying,
-    drip_3_body text
+    drip_3_body text,
+    location character varying,
+    confirmation_subject character varying,
+    confirmation_body text
 );
 
 
@@ -6066,6 +6069,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260219214306'),
 ('20260219070000'),
 ('20260219060000'),
 ('20260219040000'),

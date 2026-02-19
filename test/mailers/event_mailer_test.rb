@@ -175,4 +175,97 @@ class EventMailerTest < ActionMailer::TestCase
     assert_match %r{/rsvp/}, text_body
     assert_match "Custom body for #{@user.name.split.first}", text_body
   end
+
+  # ─── Confirmation ──────────────────────────────────────
+
+  test "confirmation renders with event details" do
+    email = EventMailer.confirmation(@invitation)
+
+    assert_equal ["garry@garryslist.org"], email.from
+    assert_equal [@user.email_address], email.to
+    assert_equal "You're confirmed: #{@event.name}", email.subject
+  end
+
+  test "confirmation includes event name and date" do
+    email = EventMailer.confirmation(@invitation)
+    html_body = email.html_part.body.to_s
+
+    assert_match @event.name, html_body
+    assert_match @event.event_date.strftime("%B %d, %Y"), html_body
+    assert_match @user.name.split.first, html_body
+  end
+
+  test "confirmation includes location when present" do
+    @event.update!(location: "The Pearl, 601 19th St, SF")
+    email = EventMailer.confirmation(@invitation)
+    html_body = email.html_part.body.to_s
+    text_body = email.text_part.body.to_s
+
+    assert_match "The Pearl", html_body
+    assert_match "The Pearl", text_body
+  end
+
+  test "confirmation does NOT include RSVP button" do
+    email = EventMailer.confirmation(@invitation)
+    html_body = email.html_part.body.to_s
+    text_body = email.text_part.body.to_s
+
+    assert_no_match "RSVP Now", html_body
+    assert_no_match %r{/rsvp/}, text_body
+  end
+
+  test "drip emails still include RSVP button after confirmation refactor" do
+    email = EventMailer.drip_1(@invitation)
+    html_body = email.html_part.body.to_s
+    text_body = email.text_part.body.to_s
+
+    assert_match "RSVP Now", html_body
+    assert_match %r{/rsvp/}, text_body
+  end
+
+  test "custom confirmation renders interpolated content" do
+    @event.update!(
+      location: "City Hall, SF",
+      confirmation_subject: "See you there, {{first_name}}!",
+      confirmation_body: "You're confirmed for {{event_name}} at {{location}} on {{event_date}}."
+    )
+
+    email = EventMailer.confirmation(@invitation)
+    first_name = @user.name.split.first
+
+    assert_equal "See you there, #{first_name}!", email.subject
+    html_body = email.html_part.body.to_s
+    assert_match "City Hall, SF", html_body
+    assert_match @event.name, html_body
+    assert_no_match "RSVP Now", html_body
+  end
+
+  test "custom confirmation does not include RSVP button" do
+    @event.update!(
+      confirmation_subject: "Confirmed!",
+      confirmation_body: "You're in for {{event_name}}."
+    )
+
+    email = EventMailer.confirmation(@invitation)
+    html_body = email.html_part.body.to_s
+    text_body = email.text_part.body.to_s
+
+    assert_no_match "RSVP Now", html_body
+    assert_no_match %r{/rsvp/}, text_body
+  end
+
+  # ─── {{location}} in drip emails ───────────────────────
+
+  test "location variable works in drip templates" do
+    @event.update!(
+      location: "City Hall, SF",
+      drip_1_subject: "Join us at {{location}}",
+      drip_1_body: "Event at {{location}} on {{event_date}}"
+    )
+
+    email = EventMailer.drip_1(@invitation)
+    assert_equal "Join us at City Hall, SF", email.subject
+    html_body = email.html_part.body.to_s
+    assert_match "City Hall, SF", html_body
+  end
 end

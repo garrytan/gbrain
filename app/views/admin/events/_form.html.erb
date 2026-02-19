@@ -83,6 +83,11 @@
     </div>
 
     <div style="margin-bottom: 16px;">
+      <%= form.label :location, class: "form-label" %>
+      <%= form.text_field :location, class: "form-input", placeholder: "e.g., The Pearl, 601 19th St, San Francisco" %>
+    </div>
+
+    <div style="margin-bottom: 16px;">
       <%= form.label :capacity, class: "form-label" %>
       <%= form.number_field :capacity, class: "form-input", min: 1 %>
       <p class="form-hint">Maximum number of confirmed attendees</p>

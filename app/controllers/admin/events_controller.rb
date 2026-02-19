@@ -120,7 +120,7 @@ class Admin::EventsController < Admin::BaseController
   end
 
   def event_params
-    params.require(:event).permit(:name, :description, :event_date, :capacity)
+    params.require(:event).permit(:name, :description, :event_date, :capacity, :location)
   end
 
   def campaign_settings_params
@@ -131,7 +131,8 @@ class Admin::EventsController < Admin::BaseController
     params.require(:event).permit(
       :drip_1_subject, :drip_1_body,
       :drip_2_subject, :drip_2_body,
-      :drip_3_subject, :drip_3_body
+      :drip_3_subject, :drip_3_body,
+      :confirmation_subject, :confirmation_body
     )
   end
 

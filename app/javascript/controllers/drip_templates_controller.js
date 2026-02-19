@@ -1,7 +1,7 @@
 import { Controller } from "@hotwired/stimulus"
 
 export default class extends Controller {
-  static targets = ["dialog", "subject1", "body1", "subject2", "body2", "subject3", "body3"]
+  static targets = ["dialog", "subject1", "body1", "subject2", "body2", "subject3", "body3", "subjectConfirmation", "bodyConfirmation"]
 
   open() {
     const dialog = document.getElementById("drip-templates-dialog")

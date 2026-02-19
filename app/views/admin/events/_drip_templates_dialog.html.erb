@@ -28,7 +28,8 @@
       Available variables: <code style="background: var(--fog, #E2DFDA); padding: 1px 4px; border-radius: 3px; font-size: 11px;">{{first_name}}</code>
       <code style="background: var(--fog, #E2DFDA); padding: 1px 4px; border-radius: 3px; font-size: 11px;">{{event_name}}</code>
       <code style="background: var(--fog, #E2DFDA); padding: 1px 4px; border-radius: 3px; font-size: 11px;">{{event_date}}</code>
-      &mdash; RSVP button is automatically included in all emails.
+      <code style="background: var(--fog, #E2DFDA); padding: 1px 4px; border-radius: 3px; font-size: 11px;">{{location}}</code>
+      &mdash; RSVP button is automatically included in drip emails.
     </p>
 
     <%= form_with model: [:admin, event], url: update_drip_templates_admin_event_path(event), method: :patch do |form| %>
@@ -59,6 +60,37 @@
             data: { drip_templates_target: "body#{step}" } %>
         </div>
       <% end %>
+
+      <%# Confirmation email (sent on RSVP confirm — no RSVP button) %>
+      <% confirmation_defaults = Event::DEFAULT_CONFIRMATION_TEMPLATE %>
+      <div class="drip-section" data-drip-templates-target="section" data-step="confirmation">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+          <span style="font-size: 13px; font-weight: 600; color: var(--earth, #3C3836);">Confirmation: RSVP Confirmed</span>
+          <button type="button" class="btn btn-secondary btn-sm" style="font-size: 11px; padding: 2px 8px;"
+            data-action="click->drip-templates#reset"
+            data-drip-templates-step-param="Confirmation"
+            data-default-subject="<%= confirmation_defaults[:subject] %>"
+            data-default-body="<%= confirmation_defaults[:body] %>">
+            Reset to Default
+          </button>
+        </div>
+
+        <p style="font-size: 11px; color: var(--water, #9E9A94); margin-bottom: 8px;">
+          Sent when a member confirms. No RSVP button included.
+        </p>
+
+        <label class="drip-label">Subject</label>
+        <%= form.text_field :confirmation_subject,
+          value: event.confirmation_subject.presence || confirmation_defaults[:subject],
+          class: "drip-input",
+          data: { drip_templates_target: "subjectConfirmation" } %>
+
+        <label class="drip-label" style="margin-top: 8px;">Body</label>
+        <%= form.text_area :confirmation_body,
+          value: event.confirmation_body.presence || confirmation_defaults[:body],
+          class: "drip-input drip-textarea",
+          data: { drip_templates_target: "bodyConfirmation" } %>
+      </div>
 
       <div style="display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px;">
         <button type="button" class="btn btn-secondary" data-action="click->drip-templates#close">Cancel</button>

@@ -63,6 +63,7 @@ class EventRsvpsController < ApplicationController
         return render :show, status: :unprocessable_entity
       end
       @invitation.confirm!
+      EventMailer.confirmation(@invitation).deliver_later
     when "decline"
       @invitation.decline!
     else

@@ -260,6 +260,41 @@ class Admin::EventsControllerTest < ActionDispatch::IntegrationTest
     assert_in_delta 5.days.from_now, invitation.next_drip_at, 5.seconds
   end
 
+  # ─── Location ──────────────────────────────────────────
+
+  test "create accepts location" do
+    assert_difference "Event.count" do
+      post admin_events_path, params: {
+        event: { name: "Location Test", location: "The Pearl, SF" }
+      }
+    end
+    assert_equal "The Pearl, SF", Event.last.location
+  end
+
+  test "update accepts location" do
+    patch admin_event_path(@event), params: {
+      event: { location: "City Hall, SF" }
+    }
+    assert_redirected_to admin_event_path(@event)
+    assert_equal "City Hall, SF", @event.reload.location
+  end
+
+  # ─── Confirmation templates ──────────────────────────────
+
+  test "update_drip_templates saves confirmation fields" do
+    patch update_drip_templates_admin_event_path(@event), params: {
+      event: {
+        confirmation_subject: "You're in, {{first_name}}!",
+        confirmation_body: "See you at {{event_name}} at {{location}}."
+      }
+    }
+
+    assert_redirected_to admin_event_path(@event)
+    @event.reload
+    assert_equal "You're in, {{first_name}}!", @event.confirmation_subject
+    assert_equal "See you at {{event_name}} at {{location}}.", @event.confirmation_body
+  end
+
   # ─── Empty state ─────────────────────────────────────────
 
   test "show with no invitations shows all members as not invited" do

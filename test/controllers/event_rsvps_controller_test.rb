@@ -158,4 +158,43 @@ class EventRsvpsControllerTest < ActionDispatch::IntegrationTest
     post event_rsvp_path(token: @token), params: { response: "maybe" }
     assert_response :unprocessable_entity
   end
+
+  # ─── Confirmation email ──────────────────────────────────
+
+  test "confirm queues confirmation email" do
+    assert_enqueued_emails 1 do
+      post event_rsvp_path(token: @token), params: { response: "confirm" }
+    end
+  end
+
+  test "decline does not queue confirmation email" do
+    assert_no_enqueued_emails do
+      post event_rsvp_path(token: @token), params: { response: "decline" }
+    end
+  end
+
+  # ─── Location display ────────────────────────────────────
+
+  test "show displays location on landing page" do
+    @event.update!(location: "The Pearl, 601 19th St, SF")
+    get event_rsvp_path(token: @token)
+    assert_response :success
+    assert_match "The Pearl", response.body
+  end
+
+  test "show displays location on confirmed page" do
+    @event.update!(location: "The Pearl, 601 19th St, SF")
+    @invitation.confirm!
+    get event_rsvp_path(token: @token)
+    assert_response :success
+    assert_match "The Pearl", response.body
+  end
+
+  # ─── 21+ affirmation ────────────────────────────────────
+
+  test "landing page shows 21+ affirmation" do
+    get event_rsvp_path(token: @token)
+    assert_response :success
+    assert_match "21+", response.body
+  end
 end
