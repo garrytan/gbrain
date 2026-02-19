@@ -9,7 +9,14 @@
       </div>
       <h1 class="text-xl font-semibold"><%= @publication.name %></h1>
     </div>
-    <div class="flex gap-2 flex-wrap">
+    <div class="flex gap-2 flex-wrap items-center">
+      <% if @stats[:unworthy_count] > 0 %>
+        <% if params[:show_unworthy] %>
+          <%= link_to "Hide Unworthy", admin_news_bias_publication_path(@publication), class: "btn btn-sm" %>
+        <% else %>
+          <%= link_to "Show Unworthy (#{@stats[:unworthy_count]})", admin_news_bias_publication_path(@publication, show_unworthy: 1), class: "btn btn-sm" %>
+        <% end %>
+      <% end %>
       <%= button_to "Analyze Unanalyzed", admin_news_bias_analyze_publication_path(@publication), method: :post, class: "btn btn-primary" %>
     </div>
   </div>
@@ -34,6 +41,41 @@
       <div class="stat-value"><%= @writer_stats.length %></div>
     </div>
   </div>
+
+  <%# v2: Writer Comparison Spider Charts %>
+  <% if @writer_profiles.length >= 2 %>
+    <%
+      colors = ["#C62828", "#1565C0", "#2E7D32", "#E65100", "#6A1B9A"]
+      bias_axes = @writer_profiles.first[:profile][:spider_bias].keys
+      quality_axes = @writer_profiles.first[:profile][:spider_quality].keys
+      bias_overlay = @writer_profiles.each_with_index.map { |wp, i|
+        { label: wp[:name], values: bias_axes.map { |k| wp[:profile][:spider_bias][k] || 0 }, color: colors[i % colors.length], fill_opacity: "0.08" }
+      }
+      quality_overlay = @writer_profiles.each_with_index.map { |wp, i|
+        { label: wp[:name], values: quality_axes.map { |k| wp[:profile][:spider_quality][k] || 0 }, color: colors[i % colors.length], fill_opacity: "0.08" }
+      }
+    %>
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6">
+      <div class="card" style="padding: 16px; text-align: center;">
+        <h2 style="font-size: 14px; margin-bottom: 4px;">Writer Bias Comparison</h2>
+        <div style="font-size: 11px; color: var(--hills); margin-bottom: 8px;">Higher = more bias detected</div>
+        <div data-controller="radar-chart"
+             data-radar-chart-axes-value="<%= bias_axes.to_json %>"
+             data-radar-chart-overlay-value="<%= bias_overlay.to_json %>"
+             data-radar-chart-size-value="400"
+             style="display: inline-block;"></div>
+      </div>
+      <div class="card" style="padding: 16px; text-align: center;">
+        <h2 style="font-size: 14px; margin-bottom: 4px;">Writer Quality Comparison</h2>
+        <div style="font-size: 11px; color: var(--hills); margin-bottom: 8px;">Higher = better journalism</div>
+        <div data-controller="radar-chart"
+             data-radar-chart-axes-value="<%= quality_axes.to_json %>"
+             data-radar-chart-overlay-value="<%= quality_overlay.to_json %>"
+             data-radar-chart-size-value="400"
+             style="display: inline-block;"></div>
+      </div>
+    </div>
+  <% end %>
 
   <%# Writer Breakdown %>
   <% if @writer_stats.any? %>
@@ -95,6 +137,8 @@
                   <span class="badge badge-neutral">Pending</span>
                 <% elsif article.analysis_status == "failed" %>
                   <span class="badge badge-danger">Failed</span>
+                <% elsif article.analysis_status == "unworthy" %>
+                  <span class="badge badge-neutral" style="opacity: 0.6;">Unworthy</span>
                 <% else %>
                   <span class="text-light">Not analyzed</span>
                 <% end %>
@@ -115,8 +159,8 @@
                 <% end %>
               </td>
               <td style="text-align: right;">
-                <% unless has_analysis %>
-                  <%= button_to "Analyze", admin_news_bias_analyze_article_path(content_source_id: article.id), method: :post, class: "action-btn" %>
+                <% if !has_analysis || article.analysis_status == "failed" %>
+                  <%= button_to(has_analysis ? "Retry" : "Analyze", admin_news_bias_analyze_article_path(content_source_id: article.id), method: :post, class: "action-btn") %>
                 <% end %>
               </td>
             </tr>

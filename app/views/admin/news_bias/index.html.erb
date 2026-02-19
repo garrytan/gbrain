@@ -35,6 +35,10 @@
       <div class="stat-label">Failed</div>
       <div class="stat-value" style="color: #C62828;"><%= @stats[:failed_count] %></div>
     </div>
+    <div class="stat-card">
+      <div class="stat-label">Unworthy</div>
+      <div class="stat-value text-light"><%= @stats[:unworthy_count] %></div>
+    </div>
   </div>
 
   <%# All Publications (always visible, even with 0 analyses) %>

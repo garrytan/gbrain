@@ -33,7 +33,155 @@
     </div>
   </div>
 
-  <%# Common Fallacies %>
+  <% if @profile && @profile[:article_count] >= 3 %>
+    <%# v2: Spider Charts %>
+    <% if @profile[:spider_bias].any? || @profile[:spider_quality].any? %>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6">
+        <% if @profile[:spider_bias].any? %>
+          <div class="card" style="padding: 16px; text-align: center;">
+            <h2 style="font-size: 14px; margin-bottom: 4px;">Bias Pattern (avg across articles)</h2>
+            <div style="font-size: 11px; color: var(--hills); margin-bottom: 8px;">Higher = more bias detected</div>
+            <div data-controller="radar-chart"
+                 data-radar-chart-axes-value="<%= @profile[:spider_bias].keys.to_json %>"
+                 data-radar-chart-values-value="<%= @profile[:spider_bias].values.to_json %>"
+                 data-radar-chart-color-value="#C62828"
+                 data-radar-chart-size-value="380"
+                 style="display: inline-block;"></div>
+          </div>
+        <% end %>
+        <% if @profile[:spider_quality].any? %>
+          <div class="card" style="padding: 16px; text-align: center;">
+            <h2 style="font-size: 14px; margin-bottom: 4px;">Quality Profile (avg across articles)</h2>
+            <div style="font-size: 11px; color: var(--hills); margin-bottom: 8px;">Higher = better journalism</div>
+            <div data-controller="radar-chart"
+                 data-radar-chart-axes-value="<%= @profile[:spider_quality].keys.to_json %>"
+                 data-radar-chart-values-value="<%= @profile[:spider_quality].values.to_json %>"
+                 data-radar-chart-color-value="#2E7D32"
+                 data-radar-chart-size-value="380"
+                 style="display: inline-block;"></div>
+          </div>
+        <% end %>
+      </div>
+    <% end %>
+
+    <%# v2: Hobby Horses %>
+    <% if @profile[:hobby_horses].any? %>
+      <div class="card" style="padding: 16px; margin-bottom: 20px;">
+        <h2 style="font-size: 15px; margin-bottom: 10px;">Hobby Horses</h2>
+        <div style="font-size: 11px; color: var(--hills); margin-bottom: 8px;">Topics this writer covers disproportionately</div>
+        <div style="display: flex; flex-wrap: wrap; gap: 8px;">
+          <% @profile[:hobby_horses].first(10).each do |hh| %>
+            <span class="badge badge-neutral" style="font-size: 12px;">
+              <%= hh["topic"].tr("_", " ").titleize %>
+              <span style="opacity: 0.6; margin-left: 4px;"><%= hh["pct"] %>% of articles</span>
+            </span>
+          <% end %>
+        </div>
+      </div>
+    <% end %>
+
+    <%# v2: Targets + Sacred Cows side by side %>
+    <% if @profile[:targets].any? || @profile[:sacred_cows].any? %>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6">
+        <% if @profile[:targets].any? %>
+          <div class="card" style="padding: 16px;">
+            <h2 style="font-size: 14px; margin-bottom: 4px;">Consistent Targets</h2>
+            <div style="font-size: 11px; color: var(--hills); margin-bottom: 8px;">Figures with negative sentiment >60%</div>
+            <% @profile[:targets].first(8).each do |t| %>
+              <div style="display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--fog);">
+                <span style="font-size: 13px; font-weight: 500; color: var(--earth-dark); flex: 1;"><%= t["name"] %></span>
+                <span class="badge" style="background: #FFEBEE; color: #C62828; font-size: 10px;">
+                  <%= t["negative_pct"] %>% negative
+                </span>
+                <span style="font-size: 10px; color: var(--hills);"><%= t["total_mentions"] %> mentions</span>
+              </div>
+            <% end %>
+          </div>
+        <% end %>
+        <% if @profile[:sacred_cows].any? %>
+          <div class="card" style="padding: 16px;">
+            <h2 style="font-size: 14px; margin-bottom: 4px;">Sacred Cows</h2>
+            <div style="font-size: 11px; color: var(--hills); margin-bottom: 8px;">Figures with positive sentiment >60%</div>
+            <% @profile[:sacred_cows].first(8).each do |sc| %>
+              <div style="display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--fog);">
+                <span style="font-size: 13px; font-weight: 500; color: var(--earth-dark); flex: 1;"><%= sc["name"] %></span>
+                <span class="badge" style="background: #E8F5E9; color: #2E7D32; font-size: 10px;">
+                  <%= sc["positive_pct"] %>% positive
+                </span>
+                <span style="font-size: 10px; color: var(--hills);"><%= sc["total_mentions"] %> mentions</span>
+              </div>
+            <% end %>
+          </div>
+        <% end %>
+      </div>
+    <% end %>
+
+    <%# v2: Core Beliefs %>
+    <% if @profile[:core_beliefs].any? %>
+      <div class="card" style="padding: 16px; margin-bottom: 20px;">
+        <h2 style="font-size: 15px; margin-bottom: 4px;">Core Beliefs</h2>
+        <div style="font-size: 11px; color: var(--hills); margin-bottom: 8px;">Implied beliefs appearing in >30% of articles</div>
+        <% @profile[:core_beliefs].each do |belief| %>
+          <div style="display: flex; align-items: baseline; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--fog);">
+            <span style="font-size: 13px; color: var(--earth-dark); flex: 1;">&bull; <%= belief["label"] %></span>
+            <span style="font-size: 11px; color: var(--hills); white-space: nowrap;"><%= belief["count"] %> articles</span>
+          </div>
+        <% end %>
+      </div>
+    <% end %>
+
+    <%# v2: Violation Fingerprint %>
+    <% if @profile[:violation_fingerprint].any? %>
+      <div class="card" style="padding: 16px; margin-bottom: 20px;">
+        <h2 style="font-size: 15px; margin-bottom: 4px;">Violation Fingerprint</h2>
+        <div style="font-size: 11px; color: var(--hills); margin-bottom: 8px;">Most common violations across all articles</div>
+        <% @profile[:violation_fingerprint].first(8).each do |v| %>
+          <div style="display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--fog);">
+            <span style="font-size: 13px; font-weight: 500; color: var(--earth-dark); flex: 1;"><%= v["violation"].tr("_", " ").titleize %></span>
+            <div style="width: 80px; height: 6px; background: var(--fog); border-radius: 3px; overflow: hidden;">
+              <div style="width: <%= v["pct"] %>%; height: 100%; background: #E65100; border-radius: 3px;"></div>
+            </div>
+            <span style="font-size: 11px; color: var(--hills); min-width: 50px; text-align: right;"><%= v["pct"] %>%</span>
+            <span style="font-size: 10px; color: var(--hills);">avg sev: <%= v["avg_severity"] %></span>
+          </div>
+        <% end %>
+      </div>
+    <% end %>
+
+    <%# v2: Go-to Sources + Missing Source Bench %>
+    <% if @profile[:go_to_sources].any? || @profile[:missing_source_bench].any? %>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6">
+        <% if @profile[:go_to_sources].any? %>
+          <div class="card" style="padding: 16px;">
+            <h2 style="font-size: 14px; margin-bottom: 8px;">Go-to Sources</h2>
+            <% @profile[:go_to_sources].each do |s| %>
+              <div style="display: flex; align-items: center; gap: 8px; padding: 4px 0;">
+                <span style="font-size: 12px; color: var(--earth-dark); flex: 1;"><%= s["name"] %></span>
+                <span style="font-size: 11px; color: var(--hills);"><%= s["count"] %> articles</span>
+              </div>
+            <% end %>
+          </div>
+        <% end %>
+        <% if @profile[:missing_source_bench].any? %>
+          <div class="card" style="padding: 16px;">
+            <h2 style="font-size: 14px; margin-bottom: 8px;">Consistently Missing Perspectives</h2>
+            <% @profile[:missing_source_bench].each do |m| %>
+              <div style="display: flex; align-items: center; gap: 8px; padding: 4px 0;">
+                <span style="font-size: 12px; color: #E65100; flex: 1;">&bull; <%= m["perspective"] %></span>
+                <span style="font-size: 11px; color: var(--hills);"><%= m["count"] %> articles</span>
+              </div>
+            <% end %>
+          </div>
+        <% end %>
+      </div>
+    <% end %>
+  <% elsif @profile %>
+    <div style="font-size: 13px; color: var(--hills); margin-bottom: 20px; padding: 12px; background: rgba(0,0,0,0.02); border-radius: 4px;">
+      Writer profile requires at least 3 analyzed articles. Currently: <%= @profile[:article_count] %>.
+    </div>
+  <% end %>
+
+  <%# Common Fallacies (v1) %>
   <% if @common_fallacies.any? %>
     <div class="card" style="padding: 16px; margin-bottom: 20px;">
       <h2 style="font-size: 15px; margin-bottom: 10px;">Common Fallacy Patterns</h2>

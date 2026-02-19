@@ -123,6 +123,11 @@
         <% if @analysis.last_error.present? %>
           <div style="font-size: 12px; color: #C62828; margin-bottom: 12px;"><%= @analysis.last_error %></div>
         <% end %>
+      <% elsif @analysis&.status == "unworthy" %>
+        <div style="font-size: 14px; color: var(--hills); margin-bottom: 8px;">Article too short for analysis</div>
+        <% if @analysis.last_error.present? %>
+          <div style="font-size: 12px; color: var(--hills); margin-bottom: 4px;"><%= @analysis.last_error %></div>
+        <% end %>
       <% else %>
         <div style="font-size: 14px; color: var(--hills); margin-bottom: 12px;">This article has not been analyzed yet.</div>
         <%= button_to "Analyze Now", admin_news_bias_analyze_article_path(content_source_id: @source.id), method: :post, class: "btn btn-primary" %>
@@ -172,7 +177,13 @@
       <% if @analysis %>
         <div>
           <div style="font-size: 10px; color: var(--hills); text-transform: uppercase;">Analysis Status</div>
-          <span class="badge badge-<%= @analysis.status == 'completed' ? 'success' : (@analysis.status == 'failed' ? 'danger' : 'warning') %>"><%= @analysis.status %></span>
+          <% badge_type = case @analysis.status
+              when 'completed' then 'success'
+              when 'failed' then 'danger'
+              when 'unworthy' then 'neutral'
+              else 'warning'
+            end %>
+          <span class="badge badge-<%= badge_type %>"><%= @analysis.status %></span>
         </div>
       <% end %>
     </div>
