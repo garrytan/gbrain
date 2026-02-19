@@ -9,6 +9,7 @@
 #              :tweet_media reads from XPost.raw_api_response
 #   3. CHECK COMPLETENESS - Verify all work succeeded
 #   4. EVALUATE - LLM worthiness check (skipped for pre-2026 corpus mode)
+#   4.5. PROMOTE RELATED - Embed worthy bundle, find/promote rejected neighbors
 #   5. GENERATE - LLM post generation (skipped for pre-2026 corpus mode)
 #
 # Graceful Degradation:
@@ -83,6 +84,9 @@ class ProcessJob < ApplicationJob
 
       @current_step = :evaluate
       with_timing("Step 4: Evaluate worthiness") { step_4_evaluate }
+
+      @current_step = :promote_related
+      with_timing("Step 4.5: Promote related bundles") { step_4_5_promote_related }
 
       @current_step = :generate
       with_timing("Step 5: Generate post") { step_5_generate }
@@ -225,6 +229,43 @@ class ProcessJob < ApplicationJob
   end
 
   # ═══════════════════════════════════════════════════════════════════════════
+  # STEP 4.5: PROMOTE RELATED BUNDLES
+  # If this bundle is newly worthy, embed it and find rejected neighbors
+  # that might deserve their own posts now that we have related content.
+  # ═══════════════════════════════════════════════════════════════════════════
+  def step_4_5_promote_related
+    bundle = @xpost.content_bundle
+    return unless bundle
+    return unless bundle.post_worthy?
+    return if should_stop?
+
+    # Generate topic summary + embedding if missing
+    unless bundle.embedding.present?
+      BundlePromotionEvaluator.generate_embedding!(bundle)
+      ilog "Generated embedding for bundle"
+    end
+
+    # Find and promote related rejected bundles
+    evaluator = BundlePromotionEvaluator.new(bundle)
+    promoted = evaluator.evaluate!
+
+    if promoted.any?
+      ilog "Promoted #{promoted.size} related bundle(s): #{promoted.map { |b| "ContentBundle##{b.id}" }.join(', ')}"
+
+      # Queue ProcessJob for each promoted bundle's XPost
+      promoted.each do |promoted_bundle|
+        xpost = promoted_bundle.root_content_source&.x_post
+        if xpost
+          ProcessJob.perform_later(xpost.id, xpost.conversation_id || xpost.tweet_id)
+          ilog "Queued ProcessJob for promoted XPost##{xpost.id}"
+        end
+      end
+    else
+      ilog "No related bundles to promote"
+    end
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
   # STEP 5: GENERATE POST (skipped for corpus mode and non-worthy)
   # IMPORTANT: Must always update processing_step to avoid limbo state
   # ═══════════════════════════════════════════════════════════════════════════
@@ -275,6 +316,7 @@ class ProcessJob < ApplicationJob
         post_generated_at: Time.current
       )
       ilog "Generated Post##{post.id}: #{post.title.truncate(50)}"
+      bundle.embed_from_post!
     elsif post&.generation_status_failed?
       # Look up actual error (just logged by PostGenerationService)
       actual_error = find_previous_error_for_post(post) || "Post generation failed (no details available)"
@@ -434,6 +476,7 @@ class ProcessJob < ApplicationJob
         post_generated_at: Time.current
       )
       ilog "Generated degraded Post##{post.id}: #{post.title.truncate(50)}"
+      bundle.embed_from_post!
     elsif post&.generation_status_failed?
       actual_error = find_previous_error_for_post(post) || "Post generation failed (no details available)"
       @xpost.update!(processing_step: :failed, processing_error: actual_error, post_id: post.id)

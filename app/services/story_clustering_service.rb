@@ -8,7 +8,8 @@ class StoryClusteringService
 
   # Main entry point: cluster all published posts into stories
   # Returns { created: N, updated: N, archived: N }
-  def compute!
+  # Optional revision_instructions: editor guidance appended to the LLM prompt
+  def compute!(revision_instructions: nil)
     posts = Post.published.includes(:channels).order(display_date: :desc)
     existing_stories = Story.active.includes(:posts, :channels)
 
@@ -24,7 +25,7 @@ class StoryClusteringService
     story_context = format_existing_stories(existing_stories)
 
     # Single LLM call to cluster
-    result = cluster_with_llm(post_context, story_context)
+    result = cluster_with_llm(post_context, story_context, revision_instructions)
     return { created: 0, updated: 0, archived: 0 } unless result
 
     # Apply clustering results
@@ -33,9 +34,9 @@ class StoryClusteringService
 
   private
 
-  def cluster_with_llm(post_context, story_context)
+  def cluster_with_llm(post_context, story_context, revision_instructions = nil)
     response = @llm.chat(
-      messages: [{ role: :user, content: build_prompt(post_context, story_context) }],
+      messages: [{ role: :user, content: build_prompt(post_context, story_context, revision_instructions) }],
       tools: [clustering_tool],
       tool_choice: { type: "tool", name: "cluster_stories" },
       max_tokens: 8192
@@ -59,6 +60,26 @@ class StoryClusteringService
     stories
   end
 
+  # ─────────────────────────────────────────────────────────
+  # apply_results decision tree:
+  #
+  #   story_id present? ─── NO ──→ Create new story
+  #        │
+  #       YES
+  #        │
+  #   admin_edited_at? ─── NO ──→ Full update (title/tldr/posts)
+  #        │
+  #       YES
+  #        │
+  #   ├─ Skip title/tldr overwrite
+  #   └─ Post IDs = (current ∪ llm_suggested) - excluded_post_ids
+  #
+  #   For stories NOT in LLM output:
+  #
+  #   admin_edited_at? ─── NO ──→ Archive
+  #        │
+  #       YES ──→ Preserve (skip archive)
+  # ─────────────────────────────────────────────────────────
   def apply_results(story_data_list, existing_stories, all_posts)
     post_lookup = all_posts.index_by(&:id)
     touched_story_ids = []
@@ -79,13 +100,22 @@ class StoryClusteringService
         story = existing_stories.find { |s| s.id == story_id.to_i }
         next unless story
 
-        story.update!(title: title, tldr: tldr, status: "published", generated_at: Time.current)
-        story.post_ids = post_ids
+        if story.admin_edited_at?
+          # Admin-edited: preserve title/tldr, merge post_ids
+          merged_post_ids = (story.post_ids | post_ids) - (story.excluded_post_ids || [])
+          story.update!(status: "published", generated_at: Time.current)
+          story.post_ids = merged_post_ids
+          log "[StoryClusteringService].apply - preserved admin-edited Story##{story.id}: #{story.title} (#{merged_post_ids.length} posts)"
+        else
+          # Not admin-edited: full update
+          story.update!(title: title, tldr: tldr, status: "published", generated_at: Time.current)
+          story.post_ids = post_ids
+        end
         story.recompute_channels!
         story.recompute_stats!
         touched_story_ids << story.id
         updated += 1
-        log "[StoryClusteringService].apply - updated Story##{story.id}: #{title} (#{post_ids.length} posts)"
+        log "[StoryClusteringService].apply - updated Story##{story.id}: #{story.title} (#{story.post_ids.length} posts)" unless story.admin_edited_at?
       else
         # Create new story
         story = Story.create!(
@@ -106,9 +136,13 @@ class StoryClusteringService
     # Archive stories that weren't in the LLM output
     archived = 0
     existing_stories.reject { |s| touched_story_ids.include?(s.id) }.each do |story|
-      story.update!(status: "archived")
-      archived += 1
-      log "[StoryClusteringService].apply - archived Story##{story.id}: #{story.title}"
+      if story.admin_edited_at?
+        log "[StoryClusteringService].apply - preserved admin-edited Story##{story.id}: #{story.title} (not in LLM output)"
+      else
+        story.update!(status: "archived")
+        archived += 1
+        log "[StoryClusteringService].apply - archived Story##{story.id}: #{story.title}"
+      end
     end
 
     { created: created, updated: updated, archived: archived }
@@ -126,14 +160,23 @@ class StoryClusteringService
   def format_existing_stories(stories)
     return "None yet." if stories.empty?
 
-    stories.map do |story|
-      post_ids = story.post_ids.sort.join(", ")
-      "- Story ##{story.id}: \"#{story.title}\" (posts: #{post_ids})\n  TLDR: #{story.tldr}"
-    end.join("\n")
+    stories.map { |story| format_single_story(story) }.join("\n")
   end
 
-  def build_prompt(post_context, story_context)
-    <<~PROMPT
+  def format_single_story(story)
+    post_ids = story.post_ids.sort.join(", ")
+    admin_marker = story.admin_edited_at? ? " [ADMIN EDITED - preserve title and TLDR]" : ""
+    lines = ["- Story ##{story.id}: \"#{story.title}\" (posts: #{post_ids})#{admin_marker}"]
+    lines << "  TLDR: #{story.tldr}" if story.tldr.present?
+    lines << "  Editor notes: #{story.revision_instructions}" if story.revision_instructions.present?
+    if story.admin_edited_at? && story.excluded_post_ids.present?
+      lines << "  Excluded posts: #{story.excluded_post_ids.join(', ')}"
+    end
+    lines.join("\n")
+  end
+
+  def build_prompt(post_context, story_context, revision_instructions = nil)
+    prompt = <<~PROMPT
       You are organizing blog posts into developing Stories for Garry's List, a civic engagement platform.
 
       ## All Published Posts
@@ -155,6 +198,9 @@ class StoryClusteringService
       4. Standalone essays that don't cluster with anything should NOT be forced into a story.
       5. Stories should be SPECIFIC: "Matt Mahan's Governor Campaign" not "California Politics". "The Vicha Ratanapakdee Verdict" not "Crime".
       6. Write TLDRs in a sharp, direct voice. Name specific harms, specific failures, specific people. No both-sides-ism. 2-3 sentences max.
+      7. Stories marked [ADMIN EDITED] MUST keep their exact title and TLDR unchanged. You MAY suggest new post_ids for them. You MUST include them in your output.
+      8. Respect per-story "Editor notes" when deciding post assignments and title framing.
+      9. Per-story editor notes apply to that story only. Global editor instructions (below) override when they conflict.
 
       Examples of good Story titles:
       - "California's Wealth Tax Will Destroy the Golden Goose"
@@ -169,6 +215,17 @@ class StoryClusteringService
 
       Use the cluster_stories tool to return your groupings.
     PROMPT
+
+    if revision_instructions.present?
+      prompt += <<~REVISION
+
+        ═══ FINAL INSTRUCTIONS FROM EDITOR ═══
+        These override any conflicting instructions above:
+        #{revision_instructions}
+      REVISION
+    end
+
+    prompt
   end
 
   def clustering_tool
