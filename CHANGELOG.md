@@ -4,6 +4,13 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.0.0.2] - 2026-02-18
+
+### Fixed
+- **Sentry environment tagging** - Derive Sentry environment from `FLY_APP_NAME` instead of `RAILS_ENV` so local dev can't pollute production/staging logs
+- **Sentry structured logging** - Use sentry-ruby/sentry-rails git master for Rails log subscriber integration (action_controller, active_record, active_job, action_mailer auto-forwarded)
+- **Staging SENTRY_DSN** - Document as REQUIRED in MAINTENANCE.md setup steps (was empty on staging)
+
 ## [1.0.0.1] - 2026-02-18
 
 ### Fixed
