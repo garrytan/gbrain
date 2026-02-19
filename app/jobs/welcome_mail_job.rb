@@ -1,4 +1,5 @@
 class WelcomeMailJob < ApplicationJob
+  include ResendRetryable
   queue_as :low
 
   def perform(user_email_id)
@@ -7,8 +8,12 @@ class WelcomeMailJob < ApplicationJob
     return unless user_email.status.in?(%w[approved sending])
 
     user_email.mark_sending! if user_email.status == "approved"
-    UserMailer.welcome(user_email).deliver_now
+    message = UserMailer.welcome(user_email).deliver_now
+    resend_id = message.message_id&.delete("<>")
+    user_email.update!(sent_message_id: resend_id) if resend_id.present?
     user_email.mark_sent!
+  rescue Resend::Error::RateLimitExceededError, Resend::Error::InternalServerError
+    raise # Let retry_on handle
   rescue => e
     Rails.logger.error("[WelcomeMailJob] Failed for email ##{user_email_id}: #{e.class} - #{e.message}")
     user_email&.update!(status: "failed", error_message: "#{e.class}: #{e.message}".truncate(500))

@@ -50,6 +50,13 @@ const mockMemberships: MembershipData[] = [
       final_body: null,
       edited: false,
       diff: null,
+      generated_at: '2026-02-17T10:00:00Z',
+      approved_at: null,
+      sent_at: null,
+      error_message: null,
+      sent_message_id: null,
+      retry_count: 0,
+      delivery_events: [],
     },
   },
   {
@@ -208,7 +215,7 @@ describe('MembershipReviewer', () => {
   it('renders generating spinner when welcome email is generating', async () => {
     const generating = [{
       ...mockMemberships[0],
-      welcome_email: { id: 0, status: 'generating', subject: null, body: null, generated_subject: null, generated_body: null, final_subject: null, final_body: null, edited: false, diff: null },
+      welcome_email: { id: 0, status: 'generating', subject: null, body: null, generated_subject: null, generated_body: null, final_subject: null, final_body: null, edited: false, diff: null, generated_at: null, approved_at: null, sent_at: null, error_message: null, sent_message_id: null, retry_count: 0, delivery_events: [] },
     }];
     const genMock = vi.fn().mockImplementation(() =>
       Promise.resolve({ ok: true, json: () => Promise.resolve(generating) })
@@ -459,6 +466,7 @@ describe('MembershipReviewer', () => {
           final_body: null,
           edited: false,
           diff: null,
+          generated_at: '2026-02-17T10:00:00Z', approved_at: null, sent_at: null, error_message: null, sent_message_id: null, retry_count: 0, delivery_events: [],
         },
       },
     ];
@@ -517,7 +525,7 @@ describe('MembershipReviewer', () => {
   it('button shows "Waiting for email..." and is disabled when email is generating', async () => {
     const generating: MembershipData[] = [{
       ...mockMemberships[0],
-      welcome_email: { id: 101, status: 'generating', subject: null, body: null, generated_subject: null, generated_body: null, final_subject: null, final_body: null, edited: false, diff: null },
+      welcome_email: { id: 101, status: 'generating', subject: null, body: null, generated_subject: null, generated_body: null, final_subject: null, final_body: null, edited: false, diff: null, generated_at: null, approved_at: null, sent_at: null, error_message: null, sent_message_id: null, retry_count: 0, delivery_events: [] },
     }];
     const genFetch = vi.fn().mockImplementation(() =>
       Promise.resolve({ ok: true, json: () => Promise.resolve(generating) })
@@ -535,7 +543,7 @@ describe('MembershipReviewer', () => {
   it('keyboard "a" does not fire approve when email is generating', async () => {
     const generating: MembershipData[] = [{
       ...mockMemberships[0],
-      welcome_email: { id: 101, status: 'generating', subject: null, body: null, generated_subject: null, generated_body: null, final_subject: null, final_body: null, edited: false, diff: null },
+      welcome_email: { id: 101, status: 'generating', subject: null, body: null, generated_subject: null, generated_body: null, final_subject: null, final_body: null, edited: false, diff: null, generated_at: null, approved_at: null, sent_at: null, error_message: null, sent_message_id: null, retry_count: 0, delivery_events: [] },
     }];
     const genFetch = vi.fn().mockImplementation(() =>
       Promise.resolve({ ok: true, json: () => Promise.resolve(generating) })
@@ -572,7 +580,7 @@ describe('MembershipReviewer', () => {
         lifetime: false,
         screening: null,
         social_connections: [],
-        welcome_email: { id: 201, status: 'generating', subject: null, body: null, generated_subject: null, generated_body: null, final_subject: null, final_body: null, edited: false, diff: null },
+        welcome_email: { id: 201, status: 'generating', subject: null, body: null, generated_subject: null, generated_body: null, final_subject: null, final_body: null, edited: false, diff: null, generated_at: null, approved_at: null, sent_at: null, error_message: null, sent_message_id: null, retry_count: 0, delivery_events: [] },
       },
     ];
     const mixedFetch = vi.fn().mockImplementation((url: string) => {
@@ -616,7 +624,7 @@ describe('MembershipReviewer', () => {
     // Start with generating email; polling every 3s will pick up the change.
     const generating: MembershipData[] = [{
       ...mockMemberships[0],
-      welcome_email: { id: 101, status: 'generating', subject: null, body: null, generated_subject: null, generated_body: null, final_subject: null, final_body: null, edited: false, diff: null },
+      welcome_email: { id: 101, status: 'generating', subject: null, body: null, generated_subject: null, generated_body: null, final_subject: null, final_body: null, edited: false, diff: null, generated_at: null, approved_at: null, sent_at: null, error_message: null, sent_message_id: null, retry_count: 0, delivery_events: [] },
     }];
     const completedData: MembershipData[] = [{
       ...mockMemberships[0],
@@ -627,6 +635,7 @@ describe('MembershipReviewer', () => {
         generated_subject: "Welcome to Garry's List, Jane",
         generated_body: 'Hi Jane, welcome!\n\n-Garry',
         final_subject: null, final_body: null, edited: false, diff: null,
+        generated_at: '2026-02-17T10:00:00Z', approved_at: null, sent_at: null, error_message: null, sent_message_id: null, retry_count: 0, delivery_events: [],
       },
     }];
 
@@ -721,6 +730,7 @@ describe('MembershipReviewer', () => {
           generated_subject: "Welcome to Garry's List, Tom",
           generated_body: 'Tom, great to have you aboard.\n\n-Garry',
           final_subject: null, final_body: null, edited: false, diff: null,
+          generated_at: '2026-02-17T10:00:00Z', approved_at: null, sent_at: null, error_message: null, sent_message_id: null, retry_count: 0, delivery_events: [],
         },
       },
     ];
@@ -776,6 +786,7 @@ describe('MembershipReviewer', () => {
           generated_subject: "Welcome to Garry's List, Tom",
           generated_body: 'Tom body.\n\n-Garry',
           final_subject: null, final_body: null, edited: false, diff: null,
+          generated_at: '2026-02-17T10:00:00Z', approved_at: null, sent_at: null, error_message: null, sent_message_id: null, retry_count: 0, delivery_events: [],
         },
       },
     ];
@@ -948,6 +959,112 @@ describe('MembershipReviewer', () => {
       expect(statusBar!.textContent).toContain('a queue');
       expect(statusBar!.textContent).toContain('x skip');
     });
+  });
+
+  // ─── j/k navigates only filtered list ─────────────────────────
+
+  it('j/k only navigates filtered items in "To Review" tab', async () => {
+    // Jane: applied (visible in "To Review"), Tom: applied (visible),
+    // Sent User: sent (hidden in "To Review")
+    const mixed: MembershipData[] = [
+      { ...mockMemberships[0] }, // Jane, id:1, applied
+      {
+        id: 3,
+        status: 'approved',
+        user: { id: 12, name: 'Sent User', email: 'sent@example.com', location: null, why_join: null, civic_issues: null, most_broken: null, influential_leader: null, grew_up: null, civic_anger_story: null },
+        applied_at: '2026-02-02T10:00:00Z',
+        lifetime: false,
+        screening: null,
+        social_connections: [],
+        welcome_email: { ...mockMemberships[0].welcome_email!, id: 300, status: 'sent', sent_at: '2026-02-17T12:00:00Z' },
+      },
+      { ...mockMemberships[1] }, // Tom, id:2, applied
+    ];
+    const mixedFetch = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/review.json')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(mixed) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('fetch', mixedFetch);
+
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      // Jane is first in "To Review" filter
+      expect(screen.getByDisplayValue(/ADU nightmares/)).toBeInTheDocument();
+    });
+
+    // "To Review" is the default filter — Sent User should be hidden
+    const sidebar = document.querySelector('.w-60');
+    expect(sidebar!.textContent).not.toContain('Sent User');
+
+    // Press j — should skip Sent User and go to Tom
+    fireEvent.keyDown(window, { key: 'j' });
+
+    await waitFor(() => {
+      // Tom has no welcome email — shows Generate button
+      expect(screen.getByText('Generate Welcome Email')).toBeInTheDocument();
+      const contextPanel = document.querySelector('.w-\\[280px\\]');
+      expect(contextPanel!.textContent).toContain('Tom Park');
+    });
+
+    // Press j again — should do nothing (Tom is last in filtered list)
+    fireEvent.keyDown(window, { key: 'j' });
+    await new Promise(r => setTimeout(r, 50));
+    // Still on Tom
+    expect(screen.getByText('Generate Welcome Email')).toBeInTheDocument();
+  });
+
+  it('j/k only navigates search-filtered items', async () => {
+    // Three applicants; search for "Jane" should only show Jane
+    const three: MembershipData[] = [
+      { ...mockMemberships[0] }, // Jane
+      { ...mockMemberships[1] }, // Tom
+      {
+        id: 3,
+        status: 'applied',
+        user: { id: 12, name: 'Carol Wu', email: 'carol@example.com', location: 'Palo Alto', why_join: 'Housing', civic_issues: null, most_broken: null, influential_leader: null, grew_up: null, civic_anger_story: null },
+        applied_at: '2026-02-03T12:00:00Z',
+        lifetime: false,
+        screening: null,
+        social_connections: [],
+        welcome_email: null,
+      },
+    ];
+    const threeFetch = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/review.json')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(three) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('fetch', threeFetch);
+
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      const sidebar = document.querySelector('.w-60');
+      expect(sidebar!.textContent).toContain('Jane Chen');
+      expect(sidebar!.textContent).toContain('Tom Park');
+      expect(sidebar!.textContent).toContain('Carol Wu');
+    });
+
+    // Search for "Carol" — only Carol should be visible
+    const searchInput = screen.getByPlaceholderText('Search by name or email...');
+    fireEvent.change(searchInput, { target: { value: 'Carol' } });
+
+    await waitFor(() => {
+      const sidebar = document.querySelector('.w-60');
+      expect(sidebar!.textContent).toContain('Carol Wu');
+      expect(sidebar!.textContent).not.toContain('Jane Chen');
+      expect(sidebar!.textContent).not.toContain('Tom Park');
+    });
+
+    // j should do nothing (Carol is the only item)
+    fireEvent.keyDown(window, { key: 'j' });
+    await new Promise(r => setTimeout(r, 50));
+
+    // Should still show Carol's context
+    const contextPanel = document.querySelector('.w-\\[280px\\]');
+    expect(contextPanel!.textContent).toContain('Carol Wu');
   });
 
   // ─── [s] Approve Only (no welcome) ─────────────────────────
@@ -1222,6 +1339,98 @@ describe('MembershipReviewer', () => {
     await waitFor(() => {
       const sidebar = document.querySelector('.w-60');
       expect(sidebar!.textContent).toContain('Queued User');
+    });
+  });
+
+  // ─── StatusPane tests ─────────────────────────────────────────
+
+  it('status pane collapsed for happy-path generated email', async () => {
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByTestId('status-pane-collapsed')).toBeInTheDocument();
+      expect(screen.queryByTestId('status-pane-expanded')).not.toBeInTheDocument();
+    });
+  });
+
+  it('status pane hidden when no welcome email', async () => {
+    const noEmailFetch = vi.fn().mockImplementation(() =>
+      Promise.resolve({ ok: true, json: () => Promise.resolve([mockMemberships[1]]) })
+    );
+    vi.stubGlobal('fetch', noEmailFetch);
+
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByText('Generate Welcome Email')).toBeInTheDocument();
+      expect(screen.queryByTestId('status-pane-collapsed')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('status-pane-expanded')).not.toBeInTheDocument();
+    });
+  });
+
+  it('status pane auto-expands on error/failed', async () => {
+    const failedData: MembershipData[] = [{
+      ...mockMemberships[0],
+      welcome_email: {
+        ...mockMemberships[0].welcome_email!,
+        status: 'failed',
+        error_message: 'RateLimitExceededError: Too many requests (after 5 retries)',
+        retry_count: 5,
+      },
+    }];
+    vi.stubGlobal('fetch', vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/review.json')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(failedData) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    }));
+
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByTestId('status-pane-expanded')).toBeInTheDocument();
+      expect(screen.getByText(/RateLimitExceededError/)).toBeInTheDocument();
+      expect(screen.getByText(/5\/5/)).toBeInTheDocument();
+      expect(screen.getByText(/exhausted/)).toBeInTheDocument();
+    });
+  });
+
+  it('status pane shows delivery timeline', async () => {
+    const sentData: MembershipData[] = [{
+      ...mockMemberships[0],
+      status: 'approved',
+      welcome_email: {
+        ...mockMemberships[0].welcome_email!,
+        status: 'sent',
+        approved_at: '2026-02-17T14:00:00Z',
+        sent_at: '2026-02-17T14:30:00Z',
+        sent_message_id: 're_test_123',
+        delivery_events: [
+          { event_type: 'delivered', at: '2026-02-17T14:31:00Z' },
+          { event_type: 'opened', at: '2026-02-17T15:15:00Z' },
+        ],
+      },
+    }];
+    vi.stubGlobal('fetch', vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/review.json')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(sentData) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    }));
+
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      // Collapsed summary should show delivery status
+      const collapsed = screen.getByTestId('status-pane-collapsed');
+      expect(collapsed.textContent).toContain('Sent');
+      expect(collapsed.textContent).toContain('Delivered');
+      expect(collapsed.textContent).toContain('Opened');
+    });
+
+    // Click to expand
+    fireEvent.click(screen.getByTestId('status-pane-collapsed'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('status-pane-expanded')).toBeInTheDocument();
+      expect(screen.getByText(/Delivered/)).toBeInTheDocument();
+      expect(screen.getByText(/Opened/)).toBeInTheDocument();
     });
   });
 });

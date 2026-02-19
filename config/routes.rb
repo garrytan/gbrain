@@ -180,6 +180,8 @@ Rails.application.routes.draw do
         post :batch_generate_welcome
         post :batch_regenerate_welcome
         post :send_queued_welcomes
+        post :retry_failed_welcomes
+        post :retry_stuck_sending
       end
       member do
         post :approve
@@ -255,6 +257,7 @@ Rails.application.routes.draw do
       member do
         get :generation_status
         post :send_queued
+        post :retry_failed
         post :regenerate
       end
       resources :emails, controller: "user_emails", only: [:index, :show, :update] do
@@ -275,6 +278,7 @@ Rails.application.routes.draw do
       collection do
         get :rewrites
         post :send_queued
+        post :retry_failed
         post :skip_reply
         post :unskip_reply
         post :generate_response

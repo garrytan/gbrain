@@ -204,7 +204,7 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
 
   # ─── send_queued ─────────────────────────────────────────────────
 
-  test "send_queued sends all approved responses" do
+  test "send_queued sends all approved responses via batch sender" do
     user = users(:verified_user)
 
     email = UserEmail.create!(
@@ -223,25 +223,25 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
       conversation_id: email.id, approved_at: Time.current
     )
 
-    SendResponseJob.expects(:perform_later).with(resp.id).once
+    batch_results = { sent: 1, failed: 0, skipped: 0, errors: [] }
+    ResendBatchSender.any_instance.stubs(:send_batch!).returns(batch_results)
 
     post send_queued_admin_inbox_index_path, as: :json
     assert_response :success
 
     data = JSON.parse(response.body)
-    assert_equal "sending", data["status"]
-    assert data["count"] >= 1
-
-    reply.reload
-    assert_equal "responded", reply.inbox_status
+    assert_equal 1, data["sent"]
   end
 
-  test "send_queued with no approved responses returns count 0" do
+  test "send_queued with no approved responses returns sent 0" do
+    batch_results = { sent: 0, failed: 0, skipped: 0, errors: [] }
+    ResendBatchSender.any_instance.stubs(:send_batch!).returns(batch_results)
+
     post send_queued_admin_inbox_index_path, as: :json
     assert_response :success
 
     data = JSON.parse(response.body)
-    assert_equal 0, data["count"]
+    assert_equal 0, data["sent"]
   end
 
   # ─── rewrites ──────────────────────────────────────────────────

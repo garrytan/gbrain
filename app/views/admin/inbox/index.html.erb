@@ -4,6 +4,7 @@
      data-react-component="InboxQueue"
      data-inbox-url="<%= admin_inbox_index_path(format: :json, filter: @filter || 'needs_review') %>"
      data-send-queued-url="<%= send_queued_admin_inbox_index_path %>"
+     data-retry-failed-url="<%= retry_failed_admin_inbox_index_path %>"
      data-filter="<%= @filter || 'needs_review' %>"
      style="height: 100%;">
 </div>

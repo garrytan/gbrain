@@ -888,4 +888,33 @@ describe('DigestReviewer', () => {
       expect(sidebar!.textContent).toContain('Sarah Lee');
     });
   });
+
+  // ─── j/k navigates only filtered list ─────────────────────────
+
+  it('j/k only navigates filtered items in "To Review" tab', async () => {
+    // Default mockEmails: Jane (generated), Mike (generated), Sarah (approved)
+    // "To Review" hides Sarah. j/k should only walk Jane & Mike.
+    render(<DigestReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(window.location.hash).toBe('#email-1'); // Jane selected
+    });
+
+    // j → Mike (id:2, generated, visible)
+    fireEvent.keyDown(window, { key: 'j' });
+    await waitFor(() => {
+      expect(window.location.hash).toBe('#email-2');
+    });
+
+    // j again → should NOT go to Sarah (id:3, approved, hidden in "To Review")
+    fireEvent.keyDown(window, { key: 'j' });
+    await new Promise(r => setTimeout(r, 50));
+    // Still on Mike
+    expect(window.location.hash).toBe('#email-2');
+
+    // k → back to Jane
+    fireEvent.keyDown(window, { key: 'k' });
+    await waitFor(() => {
+      expect(window.location.hash).toBe('#email-1');
+    });
+  });
 });

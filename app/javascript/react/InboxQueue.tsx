@@ -8,6 +8,7 @@ import { ItemList, FilterTabs, SidebarSearch } from './shared/ItemList';
 import type { ListItem } from './shared/ItemList';
 import { UserInfoPanel } from './shared/UserInfoPanel';
 import type { SocialConnection, Memory } from './shared/types';
+import { useListNavigation } from './shared/useListNavigation';
 
 // ─── Types ──────────────────────────────────────────────────────
 
@@ -62,6 +63,7 @@ interface Conversation {
 interface InboxQueueProps {
   inboxUrl: string;
   sendQueuedUrl: string;
+  retryFailedUrl: string;
   csrfToken: string;
   filter?: string;
 }
@@ -405,7 +407,7 @@ function DraftEditor({ draft, editFields, onFieldChange, isGenerating, onGenerat
 //
 // Keys: j/k nav · a approve · x skip · r regen · ⌘⏎ approve
 
-function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter: initialFilter }: InboxQueueProps) {
+function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter: initialFilter }: InboxQueueProps) {
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
@@ -446,7 +448,6 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter: initialFilter 
   }, [currentInboxUrl]);
 
   const selected = conversations.find(c => c.conversation_id === selectedId) || null;
-  const selectedIndex = conversations.findIndex(c => c.conversation_id === selectedId);
   const currentStatus = selected?.status || null;
   const activeDraft = selected ? getActiveDraft(selected) : null;
   const responseId = selected ? getActiveResponseId(selected) : null;
@@ -458,6 +459,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter: initialFilter 
   const skippedCount = conversations.filter(c => c.status === 'skipped').length;
   const sendingCount = conversations.filter(c => c.status === 'sending').length;
   const sentCount = conversations.filter(c => c.status === 'sent').length;
+  const failedCount = conversations.filter(c => c.status === 'failed').length;
 
   // Client-side search filtering for sidebar
   const filteredConversations = conversations.filter(c => {
@@ -465,6 +467,10 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter: initialFilter 
     const q = searchText.toLowerCase();
     return c.user.name.toLowerCase().includes(q) || c.user.email.toLowerCase().includes(q);
   });
+
+  const { navigateNext, navigatePrev } = useListNavigation(
+    filteredConversations, selectedId, setSelectedId, c => c.conversation_id
+  );
 
   // Button availability per state machine
   const canApprove = currentStatus === 'generated' || currentStatus === 'skipped';
@@ -693,6 +699,19 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter: initialFilter 
     }
   }, [approvedCount, sendQueuedUrl, csrfToken]);
 
+  const handleRetryFailed = useCallback(async () => {
+    if (!failedCount || !confirm(`Retry ${failedCount} failed responses?`)) return;
+    setLoadingAction('retryFailed');
+    showToast(`Retrying ${failedCount} failed responses...`);
+    try {
+      const res = await apiFetch(retryFailedUrl, csrfToken, { method: 'POST' });
+      const data = await res.json();
+      showToast(`Sent ${data.sent}${data.failed ? `, ${data.failed} failed` : ''}`);
+    } finally {
+      setLoadingAction(null);
+    }
+  }, [failedCount, retryFailedUrl, csrfToken]);
+
   const handleGenerate = useCallback(async () => {
     if (!selected || loadingAction || !replyId) return;
     // Don't generate if draft already exists (but allow follow-ups when sent)
@@ -755,12 +774,12 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter: initialFilter 
         case 'j':
         case 'ArrowDown':
           e.preventDefault();
-          if (selectedIndex < conversations.length - 1) setSelectedId(conversations[selectedIndex + 1].conversation_id);
+          navigateNext();
           break;
         case 'k':
         case 'ArrowUp':
           e.preventDefault();
-          if (selectedIndex > 0) setSelectedId(conversations[selectedIndex - 1].conversation_id);
+          navigatePrev();
           break;
         case 'a':
           e.preventDefault();
@@ -784,7 +803,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter: initialFilter 
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [conversations, selectedIndex, loadingAction, selected, activeDraft, currentStatus, handleApprove, handleSkipOrUnskip, handleRegenerate, handleGenerate]);
+  }, [navigateNext, navigatePrev, loadingAction, selected, activeDraft, currentStatus, handleApprove, handleSkipOrUnskip, handleRegenerate, handleGenerate]);
 
   if (loading) {
     return <div className="p-6 text-gray-400 text-center">Loading inbox...</div>;
@@ -849,6 +868,16 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter: initialFilter 
                   >
                     {loadingAction === 'sendQueued' ? 'Sending...' : `Send All Queued (${approvedCount})`}
                   </button>
+                  {failedCount > 0 && (
+                    <button
+                      onClick={handleRetryFailed}
+                      disabled={loadingAction === 'retryFailed'}
+                      className="px-3 py-1.5 text-[13px] rounded border-0 text-white bg-amber-600 cursor-pointer"
+                      style={{ opacity: loadingAction === 'retryFailed' ? 0.6 : 1 }}
+                    >
+                      {loadingAction === 'retryFailed' ? 'Retrying...' : `Retry ${failedCount} Failed`}
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -977,6 +1006,16 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, csrfToken, filter: initialFilter 
                 >
                   {loadingAction === 'sendQueued' ? 'Sending...' : `Send All Queued (${approvedCount})`}
                 </button>
+                {failedCount > 0 && (
+                  <button
+                    onClick={handleRetryFailed}
+                    disabled={loadingAction === 'retryFailed'}
+                    className="px-3 py-1.5 text-[13px] rounded border-0 text-white font-medium bg-amber-600 cursor-pointer"
+                    style={{ opacity: loadingAction === 'retryFailed' ? 0.6 : 1 }}
+                  >
+                    {loadingAction === 'retryFailed' ? 'Retrying...' : `Retry ${failedCount} Failed`}
+                  </button>
+                )}
               </div>
             </>
           ) : (
@@ -1028,6 +1067,7 @@ function mountInboxQueue(el: Element) {
   const props: InboxQueueProps = {
     inboxUrl: htmlEl.dataset.inboxUrl || '',
     sendQueuedUrl: htmlEl.dataset.sendQueuedUrl || '',
+    retryFailedUrl: htmlEl.dataset.retryFailedUrl || '',
     csrfToken: document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '',
     filter: htmlEl.dataset.filter || 'needs_review',
   };
