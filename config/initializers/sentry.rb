@@ -6,17 +6,10 @@ Sentry.init do |config|
   # Enable in production and staging
   config.enabled_environments = %w[production staging]
 
-  # Send application logs to Sentry (5GB/month free)
+  # Send structured logs to Sentry (5GB/month free)
+  # Use Sentry.logger.warn/error directly — the :logger patch
+  # (auto-forward Rails.logger) doesn't exist in sentry-ruby 6.3.x yet
   config.enable_logs = true
-
-  # Route Rails.logger calls to Sentry Logs
-  config.enabled_patches = [:logger]
-
-  # Only send warn+ to stay under free tier and avoid noise
-  config.before_send_log = lambda do |log|
-    return if log.level == :info || log.level == :debug
-    log
-  end
 
   # Performance monitoring - sample more for background jobs
   config.traces_sampler = lambda do |sampling_context|
