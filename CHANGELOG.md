@@ -4,6 +4,19 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.25.4.0] - 2026-02-19
+
+### Added
+- **Analyze URL widget** — paste any article URL at top of news bias index; known publications queue analysis instantly via Turbo Stream, unknown domains open a modal to create a new publication inline
+- **Publication creation modal** — `<dialog>` with `.showModal()` for proper backdrop, pre-filled name/root_url/source_type, Active checkbox for crawl opt-in, slug collision avoidance via `SecureRandom.hex(4)`
+- **Recently Processed sidebar** — sticky right sidebar on news bias index showing last 20 completed analyses with article title, author, and publication
+- **`Publication.find_by_domain(url)`** — SQL-narrowed domain lookup with Ruby `owns_url?` verification for URL→publication matching
+- **`affinity_score` column on publications** — Garry's List set to 100; `inherited_affinity_score` now checks own column before falling back to organization
+- **Crawl config in publication admin** — scraper_type dropdown and max_articles_per_sync field in edit form, badges on show page
+
+### Fixed
+- **`NameError: uninitialized constant PublicationAnalyticsService::OpenStruct`** — added `require "ostruct"` for Ruby 3.3+ compatibility
+
 ## [0.25.3.0] - 2026-02-19
 
 ### Added
