@@ -158,7 +158,7 @@ class Admin::InboxController < Admin::BaseController
           cc: reply.cc_addresses.presence || [],
           subject: reply.subject,
           body: reply.extracted_body || reply.raw_body,
-          html_body: reply.html_body.present? ? sanitize_html(reply.html_body) : nil,
+          html_body: resolve_html_body(reply),
           timestamp: reply.received_at&.iso8601 || reply.created_at.iso8601,
           inbox_status: reply.inbox_status,
           reply_id: reply.id
@@ -192,7 +192,7 @@ class Admin::InboxController < Admin::BaseController
             status: resp.status,
             response_id: resp.id,
             default_to: [reply.from_email].compact,
-            default_cc: (reply.cc_addresses || []).reject { |a| a.include?("garryslist") },
+            default_cc: reply.other_recipients,
             default_subject: "Re: #{reply.subject}",
             final_to: resp.final_to.presence,
             final_cc: resp.final_cc.presence,
@@ -253,6 +253,18 @@ class Admin::InboxController < Admin::BaseController
 
     # Sort by latest_at desc
     conversations.sort_by { |c| c[:latest_at] || "" }.reverse
+  end
+
+  def resolve_html_body(reply)
+    raw_html = reply.html_body.presence
+    # For old records (pre-Feb 16 migration) where html_body is nil but body contains HTML
+    plain_body = reply.extracted_body || reply.raw_body
+    raw_html ||= plain_body if looks_like_html?(plain_body)
+    raw_html ? sanitize_html(raw_html) : nil
+  end
+
+  def looks_like_html?(text)
+    text.present? && text.match?(/<[a-z][^>]*>/i)
   end
 
   def sanitize_html(html)
