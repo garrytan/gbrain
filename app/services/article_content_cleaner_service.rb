@@ -34,6 +34,15 @@ class ArticleContentCleanerService
 
     text = raw_text.dup
 
+    # ── Phase 0: Strip header/nav junk before article content ──
+    # Firecrawl sometimes includes site nav, login forms, and category menus
+    # before the article heading. Strip everything before the first # heading.
+    # Affects: 48 Hills (100%), GrowSF (90%), Mission Local (20%).
+    if text =~ /^(#\s+.+)$/m
+      heading_pos = text.index($1)
+      text = text[heading_pos..] if heading_pos && heading_pos > 100
+    end
+
     # ── Phase 1: Block-level removal (multi-line patterns) ──
 
     # Audio/video player widgets (SF Chronicle Everlit, generic)
@@ -63,12 +72,27 @@ class ArticleContentCleanerService
     text.gsub!(/^Your Daily Puzzles[\s\S]*\z/m, "")
     text.gsub!(/^Let's Play[\s\S]*\z/m, "")
 
-    # "Related" / "Read more" sections
-    text.gsub!(/^(?:Related|Read more|More from|You might also like|Recommended)[:\s].*?(?=\n\n[A-Z]|\n##|\z)/mi, "")
+    # "Related" / "Read more" / "You might also like" sections (everything after)
+    text.sub!(/^(?:\#{1,4}\s+)?(?:You might also like|Recommended).*\z/mi, "")
+    text.gsub!(/^(?:Related|Read more|More from)[:\s].*?(?=\n\n[A-Z]|\n##|\z)/mi, "")
+
+    # Site footer: "official publication of..." and everything after (48 Hills, others)
+    text.sub!(/^[^\n]*(?:official publication|is a project) of (?:the )?(?:non-profit|nonprofit).*\z/mi, "")
+
+    # Pagination / related article blocks: prev-page/next-page links signal end of article
+    # Must run before Phase 3 strips link text, since prev-page is inside a link
+    text.sub!(/^[^\n]*prev-page[^\n]*\n?[\s\S]*\z/mi, "")
+
+    # Pagination with images: "Previous![...](...)1![...](...)...Next" (GrowSF)
+    text.sub!(/^Previous!\[.*\z/mi, "")
+
+    # Related article listings: consecutive ### headings that are links (48 Hills sidebar)
+    # Pattern: ### [Title](url) followed by short description and [Author](url)-
+    text.gsub!(/(?:^###\s+\[.+?\]\(https?:\/\/[^\)]+\)\s*\n(?:[^\n#]{0,200}\n){0,3}){2,}/m, "")
 
     # Footer navigation blocks (48 Hills category links)
-    # Detect: multiple consecutive lines that are just markdown links to category pages
-    text.gsub!(/(?:^\#{4}\s+\w+\s*\n(?:\s*\[[\w\s&]+\]\(https?:\/\/[^\)]+\)\s*)+\n?){2,}/m, "")
+    # Pattern: #### Category heading followed by a line of [Link](url) [Link](url) ...
+    text.gsub!(/(?:^\#{4}\s+\w+\s*\n(?:\s*\[[^\]]+\]\(https?:\/\/[^\)]+\)\s*)+\n?){2,}/m, "")
 
     # Footer "Connect" / "Special Sections" blocks (48 Hills)
     text.gsub!(/^(?:Special Sections|Connect)\s*\n(?:\s*\[.*?\]\(.*?\)\s*\n?)+/m, "")
@@ -94,9 +118,9 @@ class ArticleContentCleanerService
     text.gsub!(/Trinity Player\s*\n.*?(?:Trinity Audio.*?\n)/m, "")
     text.gsub!(/\*\*Powered by\*\*\s*\[?Trinity Audio\]?\(?.*?\)?\s*\n/m, "")
 
-    # "The Latest" / "Tags" article listing sections (SF Examiner footer)
-    text.gsub!(/^\#{1,4} The Latest\s*\n[\s\S]*?\z/m, "")
-    text.gsub!(/^\#{1,4} Tags\s*\n[\s\S]*?(?=\n\#{1,4} [A-Z]|\z)/m, "")
+    # "The Latest" / "Latest" / "Tags" article listing sections (SF Examiner, 48 Hills footer)
+    text.sub!(/^\#{1,4}\s+(?:The )?Latest\s*\n[\s\S]*\z/m, "")
+    text.gsub!(/^\#{1,4}\s+Tags\s*\n[\s\S]*?(?=\n\#{1,4}\s+[A-Z]|\z)/m, "")
 
     # Comment sections (Mission Local - full block including Reply links)
     text.gsub!(/Please keep your comments.*?Cancel reply.*?\n/m, "")
@@ -105,6 +129,22 @@ class ArticleContentCleanerService
 
     # Author bio blocks (Mission Local gravatar + author link pattern)
     text.gsub!(/\[!\[.*?gravatar\.com.*?\].*?More by.*?\n/m, "")
+
+    # Tag list blocks: "- Tags" followed by many "- [Tag](url)" or "- Tag" lines (48 Hills)
+    text.gsub!(/^-\s+Tags\s*\n(?:-\s+(?:\[[\w\s&]+\]\(https?:\/\/[^\)]+\)|[\w\s&]+)\s*\n){3,}/m, "")
+
+    # Social sharing blocks: [Share on Facebook](url) [Share on X](url) ... (48 Hills, others)
+    text.gsub!(/^\[Share on (?:Facebook|X|Twitter).*\n/m, "")
+    text.gsub!(/^Share on (?:Facebook|X|Twitter).*\n/m, "")
+
+    # "welcomes comments" / "join the conversation" editorial footers (48 Hills)
+    text.sub!(/^[^\n]*welcomes comments[^\n]*\n?[\s\S]{0,200}(?:conversation|Instagram|Twitter|Facebook)[^\n]*\n?/mi, "")
+
+    # Newsletter signup blocks: "Sign up for the..." + description (GrowSF, others)
+    text.sub!(/^Sign up for the \w.*(?:newsletter|report|roundup).*\n[\s\S]*\z/mi, "")
+
+    # Action widgets: "Generate a Personalized Email..." + form fields (GrowSF)
+    text.sub!(/^\#{1,4}\s+Generate a Personalized Email.*\n[\s\S]*\z/mi, "")
 
     # ── Phase 2: Line-level filtering ──
 
@@ -135,11 +175,14 @@ class ArticleContentCleanerService
 
       # Share/follow/social lines
       stripped.match?(/^Share (?:This|this|to Facebook|on)/i) ||
+      stripped.match?(/^Share on Facebook/i) ||
       stripped.match?(/^(?:Follow us on|Find .* on (?:Facebook|Twitter|Email))/i) ||
 
       # Subscribe/newsletter CTAs
       stripped.match?(/^(?:Subscribe|Sign up for|Get our|Join our)\s.*(?:newsletter|updates|email)/i) ||
+      stripped.match?(/^(?:Sign up|Subscribe)$/i) ||
       stripped.match?(/^(?:Newsletter|Become a Member|Advertise|Privacy Policy|Contact)$/i) ||
+      stripped.match?(/^Your email address$/i) ||
 
       # "Advertisement" / "Sponsored" markers
       stripped.match?(/^(?:Advertisement|Sponsored|Article continues (?:below|after))/i) ||
@@ -189,13 +232,15 @@ class ArticleContentCleanerService
       # Lines that are just escaped backslashes (markdown artifacts)
       stripped.match?(/^\\+$/) ||
 
-      # Single short words that are UI artifacts
+      # Single short words / UI artifacts
       stripped == "Search" ||
       stripped == "Back" ||
       stripped == "Link" ||
       stripped == "Copy link" ||
       stripped == "Δ" ||
       stripped == "Or" ||
+      stripped == "To:" ||
+      stripped == "Generate Email" ||
 
       # Standalone date stamps (in article listing sections): "Jan 26, 2026"
       stripped.match?(/^(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2},\s+\d{4}$/) ||
@@ -250,7 +295,14 @@ class ArticleContentCleanerService
       stripped.match?(/^\*?\*?Powered by\*?\*?/i) ||
 
       # Trinity Audio remnants
-      stripped.match?(/^Trinity (?:Audio|Player)$/i)
+      stripped.match?(/^Trinity (?:Audio|Player)$/i) ||
+
+      # Standalone section labels (48 Hills related article sections)
+      stripped.match?(/^(?:News \+ Politics|Arts \+ Culture|Culture)$/) ||
+
+      # Pagination fragments ("Previous1181920Next", "Read more](url)")
+      stripped.match?(/^Previous\d+Next$/i) ||
+      stripped.match?(/^Read more\]\(https?:\/\//)
     }.join
 
     # ── Phase 3: Inline cleanup ──

@@ -268,6 +268,184 @@ class ArticleContentCleanerServiceTest < ActiveSupport::TestCase
     refute_includes cleaned, "%26utm_source"
   end
 
+  # ── Phase 0: Header/nav junk stripping ──
+
+  test "strips header nav junk before first heading" do
+    content = "[Home](https://48hills.org)\n[News](https://48hills.org/news)\n[Arts](https://48hills.org/arts)\nSign in\nWelcome!Log into your account\nyour username\nyour password\n\n# SFBARF and the politics of housing\n\nArticle body here."
+    cleaned = ArticleContentCleanerService.clean(content)
+    assert_includes cleaned, "SFBARF and the politics"
+    assert_includes cleaned, "Article body here"
+    refute_includes cleaned, "[Home]"
+    refute_includes cleaned, "[News]"
+    refute_includes cleaned, "your username"
+  end
+
+  test "does not strip content before heading when junk is less than 100 chars" do
+    content = "By Author Name\n\n# Article Title\n\nBody."
+    cleaned = ArticleContentCleanerService.clean(content)
+    assert_includes cleaned, "By Author Name"
+    assert_includes cleaned, "Article Title"
+  end
+
+  # ── Footer: official publication / site footer ──
+
+  test "removes official publication footer and everything after" do
+    content = "Article ending.\n\n48hills.org is the official publication of the non-profit San Francisco Progressive Media Center.\n\nWe are community supported."
+    cleaned = ArticleContentCleanerService.clean(content)
+    assert_includes cleaned, "Article ending"
+    refute_includes cleaned, "official publication"
+    refute_includes cleaned, "community supported"
+  end
+
+  # ── Footer: pagination / prev-page ──
+
+  test "removes prev-page pagination and everything after" do
+    content = "Article ending.\n\n[prev-page](https://example.com/#)[next-page](https://example.com/#)\n\nFooter nav junk."
+    cleaned = ArticleContentCleanerService.clean(content)
+    assert_includes cleaned, "Article ending"
+    refute_includes cleaned, "prev-page"
+    refute_includes cleaned, "Footer nav junk"
+  end
+
+  test "removes GrowSF pagination with images" do
+    content = "Article ending.\n\nPrevious![previous](<Base64-Image-Removed>)1![dots](<Base64-Image-Removed>)20Next"
+    cleaned = ArticleContentCleanerService.clean(content)
+    assert_includes cleaned, "Article ending"
+    refute_includes cleaned, "Previous"
+  end
+
+  # ── Footer: related article listings ──
+
+  test "removes consecutive related article heading blocks" do
+    # Real 48 Hills pattern: ### [Title](url) on one line, blurb and author on next lines (no blank lines)
+    content = "Article ending.\n\n### [First Related](https://example.com/first)\nShort blurb about first article.\n[Author One](https://example.com/a1)-\n### [Second Related](https://example.com/second)\nAnother blurb about second article.\n[Author Two](https://example.com/a2)-"
+    cleaned = ArticleContentCleanerService.clean(content)
+    assert_includes cleaned, "Article ending"
+    refute_includes cleaned, "First Related"
+    refute_includes cleaned, "Second Related"
+  end
+
+  # ── Footer: tag lists ──
+
+  test "removes tag list blocks with linked tags" do
+    content = "Article ending.\n\n- Tags\n- [Housing](https://48hills.org/tag/housing/)\n- [Planning](https://48hills.org/tag/planning/)\n- [Development](https://48hills.org/tag/development/)\n- [BART](https://48hills.org/tag/bart/)\n\nMore footer."
+    cleaned = ArticleContentCleanerService.clean(content)
+    assert_includes cleaned, "Article ending"
+    refute_match(/^- Tags$/m, cleaned)
+    refute_match(/^- Housing$/m, cleaned)
+  end
+
+  # ── Footer: social sharing blocks ──
+
+  test "removes social sharing link blocks" do
+    content = "Article ending.\n\n[Share on Facebook](https://facebook.com/share) [Share on X (Twitter)](https://twitter.com/intent) [Share on LinkedIn](https://linkedin.com)\n\nMore junk."
+    cleaned = ArticleContentCleanerService.clean(content)
+    assert_includes cleaned, "Article ending"
+    refute_includes cleaned, "Share on Facebook"
+  end
+
+  # ── Footer: welcomes comments editorial ──
+
+  test "removes welcomes comments editorial footer" do
+    content = "Article ending.\n\n48 Hills welcomes comments in the form of letters to the editor, which you can submit here. We also invite you to join the conversation on our Facebook, Twitter, and Instagram.\n\nMore junk."
+    cleaned = ArticleContentCleanerService.clean(content)
+    assert_includes cleaned, "Article ending"
+    refute_includes cleaned, "welcomes comments"
+  end
+
+  # ── Footer: newsletter signup ──
+
+  test "removes newsletter signup block and everything after" do
+    content = "Article ending.\n\nSign up for the GrowSF Report\n\nOur weekly roundup of news & Insights\n\nOur weekly newsletter is a roundup of news and insights."
+    cleaned = ArticleContentCleanerService.clean(content)
+    assert_includes cleaned, "Article ending"
+    refute_includes cleaned, "Sign up for the GrowSF"
+    refute_includes cleaned, "weekly roundup"
+  end
+
+  # ── Footer: action widgets ──
+
+  test "removes GrowSF email action widget and everything after" do
+    content = "Article ending.\n\n### Generate a Personalized Email to the Board of Supervisors\n\nYour Name\n\nYour Address\n\nAdditional Context"
+    cleaned = ArticleContentCleanerService.clean(content)
+    assert_includes cleaned, "Article ending"
+    refute_includes cleaned, "Generate a Personalized"
+    refute_includes cleaned, "Your Name"
+    refute_includes cleaned, "Additional Context"
+  end
+
+  # ── Footer: "You might also like" / "Latest" sections ──
+
+  test "removes You might also like section and everything after" do
+    content = "Article ending.\n\n#### You might also likeRELATED\n\nNews + Politics\n\n[Some Article](https://example.com)"
+    cleaned = ArticleContentCleanerService.clean(content)
+    assert_includes cleaned, "Article ending"
+    refute_includes cleaned, "You might also like"
+    refute_includes cleaned, "Some Article"
+  end
+
+  test "removes Latest section and everything after" do
+    content = "Article ending.\n\n#### Latest\n\n[Some Article](https://example.com)\n\nAnother article title."
+    cleaned = ArticleContentCleanerService.clean(content)
+    assert_includes cleaned, "Article ending"
+    refute_includes cleaned, "Latest"
+    refute_includes cleaned, "Some Article"
+  end
+
+  # ── Footer: footer nav blocks ──
+
+  test "removes footer category navigation blocks" do
+    # Real 48 Hills pattern: #### Category heading, then links on same line
+    content = "Article ending.\n\n#### News\n[Business + Tech](https://48hills.org/category/news/business-tech/) [Education](https://48hills.org/category/news/education/)\n#### Politics\n[City Hall](https://48hills.org/category/news/city-hall/) [Elections](https://48hills.org/category/news/elections/)"
+    cleaned = ArticleContentCleanerService.clean(content)
+    assert_includes cleaned, "Article ending"
+    refute_includes cleaned, "Business + Tech"
+    refute_includes cleaned, "City Hall"
+  end
+
+  # ── Line-level: new filters ──
+
+  test "removes standalone Sign up and Subscribe lines" do
+    content = "Article.\n\nSign up\n\nSubscribe\n\nMore article."
+    cleaned = ArticleContentCleanerService.clean(content)
+    assert_includes cleaned, "Article"
+    assert_includes cleaned, "More article"
+    refute_match(/^Sign up$/m, cleaned)
+    refute_match(/^Subscribe$/m, cleaned)
+  end
+
+  test "removes Your email address line" do
+    content = "Article.\n\nYour email address\n\nMore article."
+    cleaned = ArticleContentCleanerService.clean(content)
+    assert_includes cleaned, "Article"
+    refute_includes cleaned, "Your email address"
+  end
+
+  test "removes UI artifact lines: To: and Generate Email" do
+    content = "Article.\n\nGenerate Email\n\nTo:\n\nMore article."
+    cleaned = ArticleContentCleanerService.clean(content)
+    assert_includes cleaned, "Article"
+    assert_includes cleaned, "More article"
+    refute_match(/^Generate Email$/m, cleaned)
+    refute_match(/^To:$/m, cleaned)
+  end
+
+  test "removes standalone section labels" do
+    content = "Article.\n\nNews + Politics\n\nArts + Culture\n\nMore article."
+    cleaned = ArticleContentCleanerService.clean(content)
+    assert_includes cleaned, "Article"
+    assert_includes cleaned, "More article"
+    refute_match(/^News \+ Politics$/m, cleaned)
+    refute_match(/^Arts \+ Culture$/m, cleaned)
+  end
+
+  test "removes pagination fragments" do
+    content = "Article.\n\nPrevious1181920Next\n\nMore content."
+    cleaned = ArticleContentCleanerService.clean(content)
+    assert_includes cleaned, "Article"
+    refute_includes cleaned, "Previous1181920Next"
+  end
+
   # ── Integration: realistic content ──
 
   test "preserves article substance while removing chrome from mixed content" do
