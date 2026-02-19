@@ -1,6 +1,26 @@
 class Story < ApplicationRecord
+  # ═══ State Machine ═══
+  #
+  #                  publish
+  #     ┌─────────┐ ────────► ┌───────────┐
+  #     │  draft  │           │ published │ ◄── pin/unpin
+  #     └─────────┘ ◄──────── └───────────┘     (only published)
+  #                 unarchive        │
+  #                     ▲            │ archive (auto-unpins)
+  #                     │            ▼
+  #                     │      ┌──────────┐
+  #                     └───── │ archived │
+  #                            └──────────┘
+  #
+  #     Regenerate: draft or published (active)
+  #     Reingest:   global (re-clusters all)
+
+  include Positionable
+  include Featurable
+
   STATUSES = %w[draft published archived].freeze
 
+  belongs_to :representative_post, class_name: "Post", optional: true
   has_many :story_posts, dependent: :destroy
   has_many :posts, through: :story_posts
   has_many :story_channels, dependent: :destroy
@@ -16,13 +36,71 @@ class Story < ApplicationRecord
   scope :by_latest, -> { order(latest_post_at: :desc) }
   scope :by_position, -> { order(position: :asc) }
 
+  after_commit :invalidate_homepage_cache, on: [:update, :destroy], if: :should_invalidate_homepage_cache?
+
+  # ─────────────────────────────────────────────────────────
+  # Admin Edit Tracking
+  # ─────────────────────────────────────────────────────────
+
+  def admin_edited_at?
+    admin_edited_at.present?
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Status Methods
+  # ─────────────────────────────────────────────────────────
+
   def published?
     status == "published"
+  end
+
+  def draft?
+    status == "draft"
   end
 
   def archived?
     status == "archived"
   end
+
+  def publish!
+    update!(status: "published")
+  end
+
+  # Archive auto-unpins from homepage
+  def archive!
+    transaction do
+      unpin! if pinned?
+      update!(status: "archived")
+    end
+  end
+
+  def unarchive!
+    update!(status: "draft")
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Featurable (homepage card rendering)
+  # ─────────────────────────────────────────────────────────
+
+  def featured_title = title
+  def featured_tldr = tldr
+  def featured_image_url = representative_post&.featured_content_media&.display_image_url
+  def featured_path = "/stories/#{id}"
+  def featured_type = :story
+
+  # Duck-type methods for homepage partials shared with Post
+  def featured_content_media = representative_post&.featured_content_media
+  def hero_youtube? = false
+  def hero_video? = false
+  def hero_media = nil
+  def subtitle = nil
+  def display_date = latest_post_at
+  def published_at = created_at
+  def read_time_minutes = nil
+
+  # ─────────────────────────────────────────────────────────
+  # Post Management
+  # ─────────────────────────────────────────────────────────
 
   # Recompute story_channels from constituent posts' channel assignments
   def recompute_channels!
@@ -39,5 +117,33 @@ class Story < ApplicationRecord
       post_count: story_posts.count,
       latest_post_at: posts.maximum(:display_date) || posts.maximum(:published_at)
     )
+  end
+
+  # Add a post to this story, recompute stats
+  def add_post!(post)
+    story_posts.find_or_create_by!(post: post)
+    recompute_stats!
+    recompute_channels!
+  end
+
+  # Remove a post from this story, recompute stats
+  def remove_post!(post)
+    story_posts.where(post: post).destroy_all
+    recompute_stats!
+    recompute_channels!
+  end
+
+  private
+
+  def should_invalidate_homepage_cache?
+    return true if destroyed?
+    saved_change_to_status? # Affects "Top Stories" section
+  end
+
+  def invalidate_homepage_cache
+    Rails.cache.delete(Post::HOMEPAGE_CACHE_KEY)
+    Rails.cache.delete(Post::FEED_CACHE_KEY)
+  rescue => e
+    Rails.logger.error("Story#invalidate_homepage_cache failed: #{e.message}")
   end
 end

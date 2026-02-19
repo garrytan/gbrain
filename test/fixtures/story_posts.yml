@@ -1,10 +1,12 @@
 wealth_tax_published:
   story: wealth_tax
   post: published_post
+  commentary: "This is where the bleeding started — California's proposed wealth tax would be the first of its kind in the nation."
 
 wealth_tax_rag:
   story: wealth_tax
   post: rag_test_housing_post
+  commentary: "The housing crisis is the other side of the same coin — tax the builders AND the wealthy, and watch the exodus accelerate."
 
 mahan_published:
   story: mahan_governor
