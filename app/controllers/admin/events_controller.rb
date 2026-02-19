@@ -1,5 +1,5 @@
 class Admin::EventsController < Admin::BaseController
-  before_action :set_event, only: %i[show edit update destroy invite campaign_settings update_drip_templates batch_invite_above_threshold]
+  before_action :set_event, only: %i[show edit update destroy invite reset_invitation campaign_settings update_drip_templates batch_invite_above_threshold]
 
   def index
     @events = Event.order(event_date: :desc)
@@ -81,6 +81,14 @@ class Admin::EventsController < Admin::BaseController
 
     redirect_back fallback_location: admin_event_path(@event),
       notice: "Invitation sent to #{user.name || user.email_address}."
+  end
+
+  def reset_invitation
+    user = User.find(params[:user_id])
+    invitation = EventInvitation.find_by!(event: @event, user: user)
+    invitation.destroy
+    redirect_back fallback_location: admin_event_path(@event),
+      notice: "Invitation reset for #{user.name || user.email_address}."
   end
 
   def campaign_settings

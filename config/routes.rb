@@ -263,6 +263,7 @@ Rails.application.routes.draw do
     resources :events do
       member do
         post :invite
+        post :reset_invitation
         patch :campaign_settings
         patch :update_drip_templates
         post :batch_invite_above_threshold

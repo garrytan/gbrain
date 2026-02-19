@@ -194,6 +194,8 @@
                 <% status = member.try(:invitation_status) unless local_assigns.key?(:status) %>
                 <% if status.nil? %>
                   <%= button_to "Invite", invite_admin_event_path(@event, user_id: member.id), method: :post, class: "btn btn-secondary btn-sm", data: { turbo_confirm: "Send RSVP email to #{member.name || member.email_address}?" } %>
+                <% else %>
+                  <%= button_to "Reset", reset_invitation_admin_event_path(@event, user_id: member.id), method: :post, class: "btn btn-sm", style: "font-size: 11px; padding: 2px 8px; color: var(--earth-mid); border: 1px solid var(--fog-dark);", data: { turbo_confirm: "Reset invitation for #{member.name || member.email_address}? This will delete their RSVP status." } %>
                 <% end %>
               </td>
             </tr>
@@ -235,6 +237,8 @@
             <% mobile_status = member.try(:invitation_status) %>
             <% if mobile_status.nil? %>
               <%= button_to "Invite", invite_admin_event_path(@event, user_id: member.id), method: :post, class: "btn btn-secondary btn-sm", data: { turbo_confirm: "Send RSVP email to #{member.name || member.email_address}?" } %>
+            <% else %>
+              <%= button_to "Reset", reset_invitation_admin_event_path(@event, user_id: member.id), method: :post, class: "btn btn-sm", style: "font-size: 11px; padding: 2px 8px; color: var(--earth-mid); border: 1px solid var(--fog-dark);", data: { turbo_confirm: "Reset invitation for #{member.name || member.email_address}? This will delete their RSVP status." } %>
             <% end %>
           </div>
         </div>
