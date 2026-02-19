@@ -12,9 +12,8 @@ class Admin::InboxResponsesController < Admin::BaseController
   end
 
   def update
-    @response.update!(final_body: params[:final_body])
-    @response.compute_diff!
-    render json: { status: "updated", diff: @response.diff }
+    apply_edits!
+    render json: { status: "updated" }
   end
 
   # Queue only — marks approved but does NOT send.
@@ -49,6 +48,21 @@ class Admin::InboxResponsesController < Admin::BaseController
     @response.update!(status: "generated", approved_at: nil) if @response.status == "approved"
 
     render json: { status: "skipped" }
+  end
+
+  # Reverse an approve — sets reply back to needs_review, response back to generated
+  def unapprove
+    unless @response.status == "approved"
+      render json: { error: "Cannot unapprove — status is #{@response.status}" }, status: :unprocessable_entity
+      return
+    end
+
+    @response.update!(status: "generated", approved_at: nil)
+
+    reply = @response.in_response_to_reply
+    reply.update!(inbox_status: "needs_review") if reply
+
+    render json: { status: "unapproved" }
   end
 
   # Reverse a skip — sets reply back to needs_review, response back to generated

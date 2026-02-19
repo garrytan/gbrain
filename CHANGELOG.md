@@ -4,6 +4,17 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.1.1.1] - 2026-02-19
+
+### Added
+- **Inbox edit persistence** — Edits to response body, To/CC/BCC/Subject survive j/k navigation (in-memory map) and page reload (1500ms debounced auto-save to server)
+- **Unapprove toggle** — Press `a` on an approved response to unapprove it (resets to generated, clears approved_at, sets reply back to needs_review)
+- **Inbox hash routing** — Link to specific conversations via `#conv-{id}` in URL; browser back/forward navigates between conversations
+- **Shared `useHashSelection` hook** — Unified hash-based selection across InboxQueue (`#conv-`), DigestReviewer (`#email-`), and MembershipReviewer (`#membership-`)
+
+### Fixed
+- **Edited responses restored on reload** — `buildEditFields` now prefers `final_body` (server-saved edit) over `generated_body`
+
 ## [1.1.1.0] - 2026-02-19
 
 ### Added

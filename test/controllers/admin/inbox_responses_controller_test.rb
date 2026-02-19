@@ -148,6 +148,52 @@ class Admin::InboxResponsesControllerTest < ActionDispatch::IntegrationTest
     assert_equal "needs_review", @reply.inbox_status
   end
 
+  # ─── unapprove ──────────────────────────────────────────────────
+
+  test "unapprove resets status to generated and clears approved_at" do
+    @inbox_response.update!(status: "approved", approved_at: Time.current)
+    @reply.update!(inbox_status: "approved")
+
+    post unapprove_admin_inbox_response_path(@inbox_response), as: :json
+    assert_response :success
+
+    @inbox_response.reload
+    assert_equal "generated", @inbox_response.status
+    assert_nil @inbox_response.approved_at
+
+    @reply.reload
+    assert_equal "needs_review", @reply.inbox_status
+  end
+
+  test "unapprove rejects non-approved response" do
+    assert_equal "generated", @inbox_response.status
+
+    post unapprove_admin_inbox_response_path(@inbox_response), as: :json
+    assert_response :unprocessable_entity
+
+    data = JSON.parse(response.body)
+    assert data["error"].include?("Cannot unapprove")
+  end
+
+  # ─── update (auto-save, all fields) ────────────────────────────
+
+  test "update saves all editable fields via apply_edits" do
+    patch admin_inbox_response_path(@inbox_response), params: {
+      final_body: "Auto-saved body",
+      final_to: ["alt@example.com"],
+      final_cc: ["cc@example.com"],
+      final_subject: "New subject"
+    }, as: :json
+
+    assert_response :success
+    @inbox_response.reload
+    assert_equal "Auto-saved body", @inbox_response.final_body
+    assert_equal ["alt@example.com"], @inbox_response.final_to
+    assert_equal ["cc@example.com"], @inbox_response.final_cc
+    assert_equal "New subject", @inbox_response.final_subject
+    assert @inbox_response.diff.present?, "Expected diff to be computed"
+  end
+
   # ─── regenerate ──────────────────────────────────────────────────
 
   test "regenerate destroys response and queues GenerateResponseJob" do

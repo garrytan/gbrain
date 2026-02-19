@@ -9,6 +9,7 @@ import type { ListItem } from './shared/ItemList';
 import { UserInfoPanel } from './shared/UserInfoPanel';
 import type { SocialConnection, Memory } from './shared/types';
 import { useListNavigation } from './shared/useListNavigation';
+import { useHashSelection } from './shared/useHashSelection';
 
 // ─── Types ──────────────────────────────────────────────────────
 
@@ -142,13 +143,24 @@ function buildEditFields(draft: Message | null): EditFields {
     cc: (draft.final_cc || draft.default_cc || []).join(', '),
     bcc: (draft.final_bcc || []).join(', '),
     subject: draft.final_subject || draft.default_subject || '',
-    body: draft.body || draft.generated_body || '',
+    body: draft.final_body || draft.body || draft.generated_body || '',
   };
 }
 
 /** Parse comma-separated emails to array, filtering blanks */
 function parseEmails(s: string): string[] {
   return s.split(',').map(e => e.trim()).filter(Boolean);
+}
+
+/** Build a payload of only changed edit fields (DRY helper for approve, send, auto-save) */
+function buildEditPayload(editFields: EditFields, defaults: EditFields): Record<string, unknown> {
+  const body: Record<string, unknown> = {};
+  if (editFields.body !== defaults.body) body.final_body = editFields.body;
+  if (editFields.to !== defaults.to) body.final_to = parseEmails(editFields.to);
+  if (editFields.cc !== defaults.cc) body.final_cc = parseEmails(editFields.cc);
+  if (editFields.bcc !== defaults.bcc) body.final_bcc = parseEmails(editFields.bcc);
+  if (editFields.subject !== defaults.subject) body.final_subject = editFields.subject;
+  return body;
 }
 
 // ─── Sub-Components ─────────────────────────────────────────────
@@ -382,30 +394,30 @@ function DraftEditor({ draft, editFields, onFieldChange, isGenerating, onGenerat
 //                      INBOX RESPONSE LIFECYCLE
 //
 //   (no draft) ──→ generating ──→ generated ──┬──→ approved ──→ sending ──→ sent
-//        ↑                          ↑         │                              │
-//        │                    [r] regen    [x] skip                [r] reply again
-//        │                          ↑         │                              │
-//        │                        skipped ←───┘                              │
-//        │                      [x] unskip                                   │
-//        └───────────────────────────────────────────────────────────────────┘
+//        ↑                          ↑         │       ↑ │                      │
+//        │                    [r] regen    [x] skip   │ │          [r] reply again
+//        │                          ↑         │    [a]│ │[a]                   │
+//        │                        skipped ←───┘       │ ↓                     │
+//        │                      [x] unskip      (unapprove)                   │
+//        └────────────────────────────────────────────────────────────────────┘
 //
-// ┌─────────────┬────────────┬───────────┬────────────┬────────┐
-// │ Draft State │ [x]        │ [a]       │ Send       │ [r]    │
-// ├─────────────┼────────────┼───────────┼────────────┼────────┤
-// │ no draft    │  Skip  ▶   │  -        │  -         │  -     │
-// │ generating  │  Skip  ▶   │  -        │  -         │  -     │
-// │ generated   │  Skip  ▶   │  Queue ▶  │  Send      │  ↻     │
-// │ approved    │  Skip  ▶   │  -        │  -         │  ↻     │
-// │ skipped     │  Unskip    │  Queue ▶  │  -         │  ↻     │
-// │ sending     │  -         │  -        │  -         │  -     │
-// │ sent        │  -         │  -        │  -         │ ↻ reply│
-// └─────────────┴────────────┴───────────┴────────────┴────────┘
+// ┌─────────────┬────────────┬─────────────┬────────────┬────────┐
+// │ Draft State │ [x]        │ [a]         │ Send       │ [r]    │
+// ├─────────────┼────────────┼─────────────┼────────────┼────────┤
+// │ no draft    │  Skip  ▶   │  -          │  -         │  -     │
+// │ generating  │  Skip  ▶   │  -          │  -         │  -     │
+// │ generated   │  Skip  ▶   │  Queue ▶    │  Send      │  ↻     │
+// │ approved    │  Skip  ▶   │  Unapprove  │  -         │  ↻     │
+// │ skipped     │  Unskip    │  Queue ▶    │  -         │  ↻     │
+// │ sending     │  -         │  -          │  -         │  -     │
+// │ sent        │  -         │  -          │  -         │ ↻ reply│
+// └─────────────┴────────────┴─────────────┴────────────┴────────┘
 //
 // ▶ = auto-advance to next needs-review item
 // Skip is very common — "I don't need to reply to this"
 // Batch: "Send All Queued (N)" sends all approved responses
 //
-// Keys: j/k nav · a approve · x skip · r regen · ⌘⏎ approve
+// Keys: j/k nav · a approve/unapprove · x skip · r regen · ⌘⏎ approve
 
 function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter: initialFilter }: InboxQueueProps) {
   const [conversations, setConversations] = useState<Conversation[]>([]);
@@ -416,12 +428,20 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
   const [activeFilter, setActiveFilter] = useState<string>(initialFilter || 'needs_review');
   const [searchText, setSearchText] = useState('');
   const { toast: actionToast, showToast } = useToast();
+  const editMapRef = useRef<Map<number, EditFields>>(new Map());
   const handleFieldChange = useCallback((patch: Partial<EditFields>) => {
-    setEditFields(prev => ({ ...prev, ...patch }));
-  }, []);
+    setEditFields(prev => {
+      const next = { ...prev, ...patch };
+      if (selectedId !== null) editMapRef.current.set(selectedId, next);
+      return next;
+    });
+  }, [selectedId]);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const splitContainerRef = useRef<HTMLDivElement>(null);
   const { splitPct, onMouseDown: onSplitterMouseDown } = useDraftSplitter(splitContainerRef);
+
+  // Sync selected conversation ↔ URL hash (e.g. #conv-100)
+  const hashConvId = useHashSelection('conv', selectedId, setSelectedId);
 
   /** Build fetch URL with current filter */
   const buildInboxUrl = useCallback((filterValue: string) => {
@@ -440,8 +460,12 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
       .then((data: Conversation[]) => {
         const withStatus = data.map(c => ({ ...c, status: deriveStatus(c) }));
         setConversations(withStatus);
-        if (withStatus.length > 0 && !withStatus.find(c => c.conversation_id === selectedId)) {
+        // Prefer hash-specified conversation, then current selection, then first item
+        const preferredId = hashConvId ?? selectedId;
+        if (withStatus.length > 0 && !withStatus.find(c => c.conversation_id === preferredId)) {
           setSelectedId(withStatus[0].conversation_id);
+        } else if (preferredId !== null && preferredId !== selectedId) {
+          setSelectedId(preferredId);
         }
         setLoading(false);
       });
@@ -474,6 +498,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
 
   // Button availability per state machine
   const canApprove = currentStatus === 'generated' || currentStatus === 'skipped';
+  const canUnapprove = currentStatus === 'approved';
   const canSendSingle = currentStatus === 'generated';
   const canSkip = currentStatus != null && !['sending', 'sent', 'skipped'].includes(currentStatus);
   const canUnskip = currentStatus === 'skipped';
@@ -507,13 +532,20 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
     return null;
   }, [conversations, selectedId]);
 
-  // When selected changes, sync editor content with draft
+  // When selected changes (or a new draft arrives after regen), load editor content
+  // from map (or fall back to draft defaults). activeDraft?.response_id changes when
+  // the old response is destroyed and a new one is generated.
   useEffect(() => {
     if (selected) {
-      const draft = getActiveDraft(selected);
-      setEditFields(buildEditFields(draft));
+      const stored = editMapRef.current.get(selected.conversation_id);
+      if (stored) {
+        setEditFields(stored);
+      } else {
+        const draft = getActiveDraft(selected);
+        setEditFields(buildEditFields(draft));
+      }
     }
-  }, [selectedId]);
+  }, [selectedId, activeDraft?.response_id]);
 
   // Poll for sending → sent transitions
   useEffect(() => {
@@ -553,12 +585,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
 
     setLoadingAction('approve');
     try {
-      const body: Record<string, unknown> = {};
-      if (editFields.body !== draftDefaults.body) body.final_body = editFields.body;
-      if (editFields.to !== draftDefaults.to) body.final_to = parseEmails(editFields.to);
-      if (editFields.cc !== draftDefaults.cc) body.final_cc = parseEmails(editFields.cc);
-      if (editFields.bcc !== draftDefaults.bcc) body.final_bcc = parseEmails(editFields.bcc);
-      if (editFields.subject !== draftDefaults.subject) body.final_subject = editFields.subject;
+      const body = buildEditPayload(editFields, draftDefaults);
       await apiFetch(`/admin/inbox_responses/${responseId}/approve.json`, csrfToken, {
         method: 'POST', body: JSON.stringify(body),
       });
@@ -580,12 +607,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
 
     setLoadingAction('send');
     try {
-      const body: Record<string, unknown> = {};
-      if (editFields.body !== draftDefaults.body) body.final_body = editFields.body;
-      if (editFields.to !== draftDefaults.to) body.final_to = parseEmails(editFields.to);
-      if (editFields.cc !== draftDefaults.cc) body.final_cc = parseEmails(editFields.cc);
-      if (editFields.bcc !== draftDefaults.bcc) body.final_bcc = parseEmails(editFields.bcc);
-      if (editFields.subject !== draftDefaults.subject) body.final_subject = editFields.subject;
+      const body = buildEditPayload(editFields, draftDefaults);
       await apiFetch(`/admin/inbox_responses/${responseId}/send_single.json`, csrfToken, {
         method: 'POST', body: JSON.stringify(body),
       });
@@ -657,6 +679,32 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
     }
   }, [currentStatus, handleSkip, handleUnskip]);
 
+  const handleUnapprove = useCallback(async () => {
+    if (!selected || loadingAction || !canUnapprove || !responseId) return;
+    const convId = selected.conversation_id;
+
+    updateConvStatus(convId, 'generated');
+    showToast('Unapproved');
+
+    setLoadingAction('unapprove');
+    try {
+      await apiFetch(`/admin/inbox_responses/${responseId}/unapprove.json`, csrfToken, { method: 'POST' });
+    } catch {
+      updateConvStatus(convId, 'approved');
+      showToast('Error unapproving');
+    } finally {
+      setLoadingAction(null);
+    }
+  }, [selected, loadingAction, canUnapprove, responseId, csrfToken]);
+
+  const handleApproveOrUnapprove = useCallback(() => {
+    if (canUnapprove) {
+      handleUnapprove();
+    } else {
+      handleApprove();
+    }
+  }, [canUnapprove, handleUnapprove, handleApprove]);
+
   const handleRegenerate = useCallback(async () => {
     if (!selected || loadingAction || !canRegen || !responseId) return;
     setLoadingAction('regenerate');
@@ -674,6 +722,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
         };
       }));
       setEditFields(emptyEditFields);
+      editMapRef.current.delete(selected.conversation_id);
       showToast('Regenerating...');
     } catch {
       showToast('Error regenerating');
@@ -755,6 +804,25 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
     return () => clearInterval(interval);
   }, [generatingCount, currentInboxUrl, csrfToken]);
 
+  // Auto-save edits to server (debounced 1500ms)
+  const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    if (!responseId) return;
+    const payload = buildEditPayload(editFields, draftDefaults);
+    if (Object.keys(payload).length === 0) return;
+
+    if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+    autoSaveTimerRef.current = setTimeout(async () => {
+      try {
+        await apiFetch(`/admin/inbox_responses/${responseId}`, csrfToken, {
+          method: 'PATCH', body: JSON.stringify(payload),
+        });
+      } catch { /* silent — edits still in map, sent on approve */ }
+    }, 1500);
+
+    return () => { if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current); };
+  }, [editFields, responseId, draftDefaults, csrfToken]);
+
   // Keyboard shortcuts
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -783,7 +851,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
           break;
         case 'a':
           e.preventDefault();
-          handleApprove();
+          handleApproveOrUnapprove();
           break;
         case 'x':
           e.preventDefault();
@@ -803,7 +871,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [navigateNext, navigatePrev, loadingAction, selected, activeDraft, currentStatus, handleApprove, handleSkipOrUnskip, handleRegenerate, handleGenerate]);
+  }, [navigateNext, navigatePrev, loadingAction, selected, activeDraft, currentStatus, handleApproveOrUnapprove, handleSkipOrUnskip, handleRegenerate, handleGenerate]);
 
   if (loading) {
     return <div className="p-6 text-gray-400 text-center">Loading inbox...</div>;
@@ -957,16 +1025,19 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
                     : currentStatus === 'skipped' ? '[x] Unskip' : '[x] Skip'}
                 </button>
 
-                {/* [a] Approve & Queue (blue) */}
+                {/* [a] Approve & Queue / Unapprove toggle (blue) */}
                 <button
-                  onClick={handleApprove}
-                  disabled={!canApprove || !!loadingAction}
+                  onClick={handleApproveOrUnapprove}
+                  disabled={(!canApprove && !canUnapprove) || !!loadingAction}
                   className={`px-3 py-1.5 text-[13px] rounded border-0 font-medium text-white ${
-                    canApprove ? 'bg-blue-600 cursor-pointer' : 'bg-gray-300 cursor-default'
+                    canApprove || canUnapprove ? 'bg-blue-600 cursor-pointer' : 'bg-gray-300 cursor-default'
                   }`}
-                  style={{ opacity: loadingAction === 'approve' ? 0.6 : 1 }}
+                  style={{ opacity: loadingAction === 'approve' || loadingAction === 'unapprove' ? 0.6 : 1 }}
                 >
-                  {loadingAction === 'approve' ? 'Approving...' : <>[a] Approve &amp; Queue {hasEdits ? '(edited)' : ''} {'\u25B6'}</>}
+                  {loadingAction === 'approve' ? 'Approving...'
+                    : loadingAction === 'unapprove' ? 'Unapproving...'
+                    : canUnapprove ? '[a] Unapprove'
+                    : <>[a] Approve &amp; Queue {hasEdits ? '(edited)' : ''} {'\u25B6'}</>}
                 </button>
 
                 {/* Approve & Send (green, only for generated) */}
@@ -1051,7 +1122,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
 
       {/* Status bar */}
       <div className="px-4 py-1 bg-[var(--earth-dark,#374151)] text-white/70 text-[11px] shrink-0 flex items-center gap-1">
-        {`j/k nav \u00B7 a approve \u00B7 x ${currentStatus === 'skipped' ? 'unskip' : 'skip'} \u00B7 r ${currentStatus === 'sent' ? 'reply again' : activeDraft ? 'regen' : 'generate'} \u00B7 \u2318\u23CE approve from editor`}
+        {`j/k nav \u00B7 a ${canUnapprove ? 'unapprove' : 'approve'} \u00B7 x ${currentStatus === 'skipped' ? 'unskip' : 'skip'} \u00B7 r ${currentStatus === 'sent' ? 'reply again' : activeDraft ? 'regen' : 'generate'} \u00B7 \u2318\u23CE approve from editor`}
       </div>
     </div>
   );
