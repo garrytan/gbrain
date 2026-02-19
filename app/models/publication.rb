@@ -13,8 +13,11 @@ class Publication < ApplicationRecord
     failed: 4
   }
 
+  OUTLET_MODES = %w[news commentary dual].freeze
+
   validates :name, :slug, :root_url, :source_type, presence: true
   validates :slug, uniqueness: true
+  validates :outlet_mode, inclusion: { in: OUTLET_MODES }
 
   before_validation :generate_slug, on: :create
 

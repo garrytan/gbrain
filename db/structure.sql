@@ -438,7 +438,11 @@ CREATE TABLE public.article_analyses (
     implied_beliefs jsonb DEFAULT '[]'::jsonb,
     bias_sub_scores jsonb DEFAULT '{}'::jsonb,
     quality_sub_scores jsonb DEFAULT '{}'::jsonb,
-    writer_id bigint
+    writer_id bigint,
+    analysis_mode character varying DEFAULT 'news'::character varying,
+    commentary_violation_scores jsonb,
+    commentary_quality_sub_scores jsonb,
+    commentary_quality_score integer
 );
 
 
@@ -2103,7 +2107,8 @@ CREATE TABLE public.publications (
     rss_url character varying,
     scraper_type character varying DEFAULT 'firecrawl'::character varying,
     max_articles_per_sync integer DEFAULT 50,
-    affinity_score integer
+    affinity_score integer,
+    outlet_mode character varying DEFAULT 'news'::character varying
 );
 
 
@@ -3949,6 +3954,13 @@ CREATE INDEX index_applicant_screenings_on_screening_status ON public.applicant_
 --
 
 CREATE UNIQUE INDEX index_applicant_screenings_on_user_id ON public.applicant_screenings USING btree (user_id);
+
+
+--
+-- Name: index_article_analyses_on_analysis_mode; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_article_analyses_on_analysis_mode ON public.article_analyses USING btree (analysis_mode);
 
 
 --
@@ -6416,6 +6428,8 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260219100007'),
+('20260219100006'),
 ('20260219100005'),
 ('20260219100004'),
 ('20260219100003'),

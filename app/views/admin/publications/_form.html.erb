@@ -42,6 +42,16 @@
           <%= f.label :source_type %>
           <%= f.select :source_type, ContentSource.source_types.keys.map { |t| [t.titleize, t] } %>
         </div>
+
+        <div>
+          <%= f.label :outlet_mode, "Analysis Mode" %>
+          <%= f.select :outlet_mode, [
+            ["News (classify per article)", "news"],
+            ["Commentary only", "commentary"],
+            ["Dual scan (both)", "dual"]
+          ] %>
+          <div class="hint">Controls which analysis pipeline runs. News classifies each article individually.</div>
+        </div>
       </div>
 
       <div class="mt-4">
