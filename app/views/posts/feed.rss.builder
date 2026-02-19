@@ -15,7 +15,7 @@ xml.rss version: "2.0", "xmlns:atom" => "http://www.w3.org/2005/Atom" do
         xml.description post.tldr || post.subtitle
         xml.pubDate (post.display_date || post.created_at).to_fs(:rfc822)
         xml.guid post_url(post), isPermaLink: "true"
-        xml.author post.author&.name
+        xml.author post.byline_text
       end
     end
   end

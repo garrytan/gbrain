@@ -20,7 +20,7 @@
         <span class="badge badge-neutral">Archived</span>
       <% end %>
       <%# Members Only badge removed — all posts are now public %>
-      <span class="text-muted">by <%= @post.author.name || @post.author.email_address %></span>
+      <span class="text-muted">by <%= @post.byline_text %></span>
       <% if @post.published_at %>
         <span class="text-light">· Published <%= @post.published_at.strftime("%d %b %Y at %H:%M") %></span>
       <% end %>
