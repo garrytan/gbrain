@@ -18,6 +18,15 @@ primary_region = 'sjc'
   web = 'bin/rails server -b 0.0.0.0 -p 3000'
   worker = 'bin/rails solid_queue:start'
 
+# Give Solid Queue 30s to finish current jobs before SIGKILL during deploys
+kill_signal = 'SIGTERM'
+kill_timeout = '30s'
+
+# Auto-restart worker if it exits (OOM, crash, etc.)
+[[restart]]
+  policy = 'always'
+  processes = ['worker']
+
 [[services]]
   internal_port = 3000
   protocol = 'tcp'
@@ -45,8 +54,15 @@ primary_region = 'sjc'
     path = '/up'
     protocol = 'http'
 
+# Separate VMs so web and worker can't OOM each other
 [[vm]]
   memory = '4gb'
   cpu_kind = 'performance'
   cpus = 2
-  processes = ['web', 'worker']
+  processes = ['web']
+
+[[vm]]
+  memory = '4gb'
+  cpu_kind = 'performance'
+  cpus = 2
+  processes = ['worker']

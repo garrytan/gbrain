@@ -4,6 +4,19 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.0.1.1] - 2026-02-18
+
+### Fixed
+- **Sentry environment tagging** - Derive Sentry environment from `FLY_APP_NAME` instead of `RAILS_ENV` so local dev can't pollute production/staging logs
+- **Sentry structured logging** - Use sentry-ruby/sentry-rails git master for Rails log subscriber integration (action_controller, active_record, active_job, action_mailer auto-forwarded)
+- **Staging SENTRY_DSN** - Document as REQUIRED in MAINTENANCE.md setup steps (was empty on staging)
+- **Worker silent death** - Workers had no restart policy on Fly.io; OOM/crash left them dead until next deploy (2.5hr outage on Feb 17). Added `[[restart]] policy = 'always'` for auto-recovery
+- **Web/worker memory isolation** - Separated `[[vm]]` blocks so web and worker can't OOM each other
+- **Graceful shutdown** - Added `kill_timeout = 30` so Solid Queue gets 30s to finish jobs during deploys
+
+### Added
+- **Sentry Logs** - Enabled Sentry's structured logging (warn+ level) for production observability. Auto-correlates logs with errors and traces. 5GB/month free tier
+
 ## [1.0.1.0] - 2026-02-18
 
 ### Fixed
