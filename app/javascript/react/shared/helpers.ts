@@ -136,9 +136,13 @@ export function digestBodyToPreviewHtml(body: string, media: EmbeddableMedia[]):
   html = html.replace(/\n+(<img )/g, '\n$1');
   html = html.replace(/(margin: 4px 0 2px 0;">)\n+/g, '$1\n');
 
-  // 9-10. Convert newlines to <br> tags
-  html = html.replace(/\n\n/g, '<br><br>');
-  html = html.replace(/\n/g, '<br>');
+  // 9. Convert to Gmail compose format (<div> per line, not <br>)
+  const lines = html.split('\n');
+  const firstLine = lines.shift() || '';
+  const divs = lines.map(line =>
+    line.trim() === '' ? '<div><br></div>' : `<div>${line}</div>`
+  );
+  html = [firstLine, ...divs].join('\n');
 
   return html;
 }

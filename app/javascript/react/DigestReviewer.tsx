@@ -708,10 +708,14 @@ function DigestReviewer({
     return () => window.removeEventListener('keydown', handler);
   }, [emails, selectedId, editSubject, editBody, loadingAction, isActionable, handleApprove, handleSkip, handleRegenerate]);
 
-  // Client-side filtering for sidebar
+  // Client-side filtering for sidebar (status + search)
   const filteredEmails = emails.filter(e => {
     if (digestFilter === 'to_review') {
       if (!['pending', 'generating', 'generated'].includes(e.status)) return false;
+    } else if (digestFilter === 'skipped') {
+      if (e.status !== 'skipped') return false;
+    } else if (digestFilter === 'sent') {
+      if (e.status !== 'sent') return false;
     }
     if (digestSearch) {
       const q = digestSearch.toLowerCase();
@@ -772,7 +776,12 @@ function DigestReviewer({
             <FilterTabs
               active={digestFilter}
               onChange={setDigestFilter}
-              tabs={[{ key: 'to_review', label: 'To Review' }, { key: 'all', label: 'All' }]}
+              tabs={[
+                { key: 'to_review', label: 'To Review' },
+                { key: 'skipped', label: 'Skipped' },
+                { key: 'sent', label: 'Sent' },
+                { key: 'all', label: 'All' },
+              ]}
             />
             <div className="text-[11px] text-gray-400 mt-1 mb-1.5">
               {run.total_count} users | {approvedCount} queued | {skippedCount} skipped | {pendingCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{sentCount > 0 ? ` | ${sentCount} sent` : ''}

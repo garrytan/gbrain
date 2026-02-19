@@ -277,7 +277,7 @@ describe('InboxQueue', () => {
     });
   });
 
-  it('skip calls API and item stays in list', async () => {
+  it('skip calls API and hides item from To Review', async () => {
     render(<InboxQueue {...defaultProps} />);
     await waitFor(() => {
       expect(screen.getAllByText('sarah@example.com').length).toBeGreaterThanOrEqual(1);
@@ -293,9 +293,10 @@ describe('InboxQueue', () => {
       expect(skipCalls.length).toBe(1);
     });
 
-    // Item stays in list
+    // Skipped item should be hidden from To Review tab
     await waitFor(() => {
-      expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
+      const sidebar = document.querySelector('.w-60');
+      expect(sidebar!.textContent).not.toContain('Sarah Martinez');
     });
   });
 
@@ -1254,5 +1255,48 @@ describe('InboxQueue', () => {
     // Sarah should still be selected (thread body visible)
     const bodyElements = screen.getAllByText(/Thanks Garry! Really excited/);
     expect(bodyElements.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('renders all four filter tabs', async () => {
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByText('To Review')).toBeInTheDocument();
+      expect(screen.getByText('Skipped')).toBeInTheDocument();
+      expect(screen.getByText('Sent')).toBeInTheDocument();
+      expect(screen.getByText('All')).toBeInTheDocument();
+    });
+  });
+
+  it('hides sent conversations from To Review tab', async () => {
+    // Mock data where one conversation has transitioned to sent
+    const mixedConversations: Conversation[] = [
+      {
+        ...mockConversations[0],
+        // Sarah's last reply is responded → deriveStatus returns 'sent'
+        messages: mockConversations[0].messages.map(m =>
+          m.direction === 'inbound' ? { ...m, inbox_status: 'responded' } :
+          m.direction === 'draft' ? { ...m, status: 'sent' } : m
+        ),
+      },
+      mockConversations[1], // Mike is still pending
+    ];
+
+    const mixedFetchMock = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/inbox')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(mixedConversations) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('fetch', mixedFetchMock);
+
+    render(<InboxQueue {...defaultProps} />);
+
+    await waitFor(() => {
+      const sidebar = document.querySelector('.w-60');
+      // Mike (pending) should be visible
+      expect(sidebar!.textContent).toContain('Mike Torres');
+      // Sarah (sent) should be hidden from To Review
+      expect(sidebar!.textContent).not.toContain('Sarah Martinez');
+    });
   });
 });

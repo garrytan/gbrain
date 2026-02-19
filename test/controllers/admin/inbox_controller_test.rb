@@ -149,6 +149,52 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
     assert_not_nil conv, "Responded reply should appear in all filter"
   end
 
+  test "index filter=sent returns responded conversations" do
+    user = users(:verified_user)
+
+    email = UserEmail.create!(
+      user: user, email_type: "welcome", status: "sent",
+      generated_subject: "Welcome!", generated_body: "Hi", generated_at: 1.day.ago, sent_at: 1.day.ago
+    )
+    UserReply.create!(
+      user_email: email, user: user, inbox_status: "responded",
+      raw_body: "Thanks!", from_email: "verified@example.com",
+      message_id: "<sent-filter@mail.example.com>", processing_status: "processed",
+      received_at: 1.hour.ago
+    )
+
+    get admin_inbox_index_path(format: :json, filter: "sent")
+    data = JSON.parse(response.body)
+    conv = data.find { |c| c["conversation_id"] == email.conversation_id }
+    assert_not_nil conv, "Responded conversation should appear in sent filter"
+  end
+
+  test "index filter=skipped returns skipped conversations" do
+    user = users(:verified_user)
+
+    email = UserEmail.create!(
+      user: user, email_type: "welcome", status: "sent",
+      generated_subject: "Welcome!", generated_body: "Hi", generated_at: 1.day.ago, sent_at: 1.day.ago
+    )
+    UserReply.create!(
+      user_email: email, user: user, inbox_status: "skipped",
+      raw_body: "Spam!", from_email: "verified@example.com",
+      message_id: "<skipped-filter@mail.example.com>", processing_status: "processed",
+      received_at: 1.hour.ago
+    )
+
+    get admin_inbox_index_path(format: :json, filter: "skipped")
+    data = JSON.parse(response.body)
+    conv = data.find { |c| c["conversation_id"] == email.conversation_id }
+    assert_not_nil conv, "Skipped conversation should appear in skipped filter"
+
+    # Should NOT appear in needs_review (skipped now excluded)
+    get admin_inbox_index_path(format: :json)
+    data = JSON.parse(response.body)
+    assert data.none? { |c| c["conversation_id"] == email.conversation_id },
+      "Skipped conversation should not appear in needs_review filter"
+  end
+
   test "index JSON sanitizes html_body" do
     user = users(:verified_user)
 

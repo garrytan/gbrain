@@ -5,9 +5,14 @@ class Admin::InboxController < Admin::BaseController
     conv_ids = case @filter
     when "all"
       UserReply.distinct.pluck(:conversation_id).compact
-    else
-      # Active conversations: needs_review + approved (queued) + skipped (can unskip)
-      UserReply.where(inbox_status: %w[needs_review approved skipped])
+    when "sent"
+      UserReply.where(inbox_status: "responded")
+               .distinct.pluck(:conversation_id).compact
+    when "skipped"
+      UserReply.where(inbox_status: "skipped")
+               .distinct.pluck(:conversation_id).compact
+    else # needs_review — actionable conversations only
+      UserReply.where(inbox_status: %w[needs_review approved])
                .distinct.pluck(:conversation_id).compact
     end
 
