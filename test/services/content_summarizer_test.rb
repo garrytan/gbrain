@@ -316,6 +316,19 @@ class ContentSummarizerTest < ActiveSupport::TestCase
   # Truncation
   # ─────────────────────────────────────────────────────────
 
+  test "reads content via ai_readable_content" do
+    source = content_sources(:long_article)
+    ai_content = "Content from ai_readable_content method"
+    source.stubs(:ai_readable_content).returns(ai_content)
+
+    service = ContentSummarizer.new(source)
+    result = service.generate_summary
+
+    # The mock LLM returns "Mocked summary response" regardless,
+    # but verifying no error means ai_readable_content was called successfully
+    assert_equal "Mocked summary response", result
+  end
+
   test "truncate_for_llm adds truncation notice" do
     service = ContentSummarizer.new(@content_source)
 

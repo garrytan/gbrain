@@ -198,6 +198,23 @@ class ArticleBiasAnalysisJobTest < ActiveSupport::TestCase
     Writer.find_by(canonical_name: "job writer beta")&.destroy
   end
 
+  test "works with blog_post source type" do
+    blog_source = content_sources(:garryslist_housing_post)
+    # Set raw_content directly (exercises ai_readable_content without mocking)
+    blog_source.update_column(:raw_content, LONG_CONTENT)
+
+    assert_difference "ArticleAnalysis.count", 1 do
+      ArticleBiasAnalysisJob.perform_now(blog_source.id)
+    end
+
+    analysis = ArticleAnalysis.find_by(content_source: blog_source)
+    assert_equal "completed", analysis.status
+    assert_equal 30, analysis.bias_score
+    assert_equal blog_source.publication_id, analysis.publication_id
+  ensure
+    analysis&.destroy
+  end
+
   test "creates figure and entity mentions after analysis" do
     ArticleBiasAnalysisJob.perform_now(@source.id)
 

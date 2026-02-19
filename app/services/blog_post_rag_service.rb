@@ -48,7 +48,7 @@ class BlogPostRagService
     end
 
     # Check if content has changed
-    body_text = @post.content.to_plain_text
+    body_text = post_body_text
     return :skipped if body_text.blank?  # Skip posts with no body content
 
     content_text = extract_content
@@ -64,6 +64,7 @@ class BlogPostRagService
     source.assign_attributes(
       source_url: post_url,
       source_type: :blog_post,
+      publication_id: garryslist_publication_id,
       title: @post.title,
       author: @post.author&.name || @post.author&.email_address,
       raw_content: content_text,
@@ -139,11 +140,11 @@ class BlogPostRagService
   end
 
   def extract_content
-    # Get plain text from ActionText content
-    text = @post.content.to_plain_text
+    "#{@post.title}\n\n#{post_body_text}"
+  end
 
-    # Prepend title for better context
-    "#{@post.title}\n\n#{text}"
+  def post_body_text
+    @post.body.presence || @post.content&.to_plain_text
   end
 
   def chunk_text(text)
@@ -163,5 +164,9 @@ class BlogPostRagService
 
   def estimate_tokens(text)
     (text.length / 4.0).ceil
+  end
+
+  def garryslist_publication_id
+    @garryslist_publication_id ||= Publication.find_by(slug: "garryslist")&.id
   end
 end

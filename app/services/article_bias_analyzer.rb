@@ -541,7 +541,7 @@ class ArticleBiasAnalyzer
   private
 
   def effective_content
-    content = @source.clean_content.presence || @source.raw_content.presence
+    content = @source.ai_readable_content
     content&.truncate(MAX_CONTENT_LENGTH)
   end
 
