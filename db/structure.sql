@@ -1158,7 +1158,10 @@ CREATE TABLE public.elections (
     metadata jsonb DEFAULT '{}'::jsonb,
     name character varying,
     registration_deadline date,
-    updated_at timestamp(6) without time zone NOT NULL
+    updated_at timestamp(6) without time zone NOT NULL,
+    ca_sos_race_ids jsonb DEFAULT '{}'::jsonb,
+    reporting_pct numeric(5,2),
+    last_synced_at timestamp(6) without time zone
 );
 
 
@@ -1259,6 +1262,77 @@ CREATE SEQUENCE public.email_events_id_seq
 --
 
 ALTER SEQUENCE public.email_events_id_seq OWNED BY public.email_events.id;
+
+
+--
+-- Name: event_invitations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.event_invitations (
+    id bigint NOT NULL,
+    event_id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    status character varying DEFAULT 'awaiting_reply'::character varying NOT NULL,
+    invited_at timestamp(6) without time zone,
+    responded_at timestamp(6) without time zone,
+    confirmed_at timestamp(6) without time zone,
+    declined_at timestamp(6) without time zone,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: event_invitations_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.event_invitations_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: event_invitations_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.event_invitations_id_seq OWNED BY public.event_invitations.id;
+
+
+--
+-- Name: events; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.events (
+    id bigint NOT NULL,
+    name character varying NOT NULL,
+    description text,
+    event_date timestamp(6) without time zone,
+    capacity integer DEFAULT 888,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: events_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.events_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: events_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.events_id_seq OWNED BY public.events.id;
 
 
 --
@@ -1518,7 +1592,8 @@ CREATE TABLE public.offices (
     term_years integer,
     title character varying NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL,
-    voting_method character varying
+    voting_method character varying,
+    slug character varying
 );
 
 
@@ -1635,7 +1710,9 @@ CREATE TABLE public.people (
     slug character varying NOT NULL,
     social_links jsonb DEFAULT '{}'::jsonb,
     updated_at timestamp(6) without time zone NOT NULL,
-    website character varying
+    website character varying,
+    vote_smart_id integer,
+    interest_group_ratings jsonb DEFAULT '{}'::jsonb
 );
 
 
@@ -1950,7 +2027,6 @@ CREATE TABLE public.races (
     district_number integer,
     district_type character varying,
     election_id bigint NOT NULL,
-    gl_endorsed_candidate_id bigint,
     is_recall boolean DEFAULT false,
     is_runoff boolean DEFAULT false,
     is_special boolean DEFAULT false,
@@ -2789,6 +2865,20 @@ ALTER TABLE ONLY public.email_events ALTER COLUMN id SET DEFAULT nextval('public
 
 
 --
+-- Name: event_invitations id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.event_invitations ALTER COLUMN id SET DEFAULT nextval('public.event_invitations_id_seq'::regclass);
+
+
+--
+-- Name: events id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.events ALTER COLUMN id SET DEFAULT nextval('public.events_id_seq'::regclass);
+
+
+--
 -- Name: feature_flags id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -3234,6 +3324,22 @@ ALTER TABLE ONLY public.email_attachments
 
 ALTER TABLE ONLY public.email_events
     ADD CONSTRAINT email_events_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: event_invitations event_invitations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.event_invitations
+    ADD CONSTRAINT event_invitations_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: events events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.events
+    ADD CONSTRAINT events_pkey PRIMARY KEY (id);
 
 
 --
@@ -4187,6 +4293,41 @@ CREATE INDEX index_email_events_on_user_id ON public.email_events USING btree (u
 
 
 --
+-- Name: index_event_invitations_on_event_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_event_invitations_on_event_id ON public.event_invitations USING btree (event_id);
+
+
+--
+-- Name: index_event_invitations_on_event_id_and_status; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_event_invitations_on_event_id_and_status ON public.event_invitations USING btree (event_id, status);
+
+
+--
+-- Name: index_event_invitations_on_event_id_and_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_event_invitations_on_event_id_and_user_id ON public.event_invitations USING btree (event_id, user_id);
+
+
+--
+-- Name: index_event_invitations_on_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_event_invitations_on_user_id ON public.event_invitations USING btree (user_id);
+
+
+--
+-- Name: index_events_on_name; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_events_on_name ON public.events USING btree (name);
+
+
+--
 -- Name: index_feature_flags_on_key; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4348,6 +4489,13 @@ CREATE UNIQUE INDEX index_offices_on_jurisdiction_id_and_title ON public.offices
 
 
 --
+-- Name: index_offices_on_slug; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_offices_on_slug ON public.offices USING btree (slug);
+
+
+--
 -- Name: index_organizations_on_active; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4408,6 +4556,13 @@ CREATE INDEX index_pdf_hosted_files_on_source_url ON public.pdf_hosted_files USI
 --
 
 CREATE UNIQUE INDEX index_people_on_slug ON public.people USING btree (slug);
+
+
+--
+-- Name: index_people_on_vote_smart_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_people_on_vote_smart_id ON public.people USING btree (vote_smart_id);
 
 
 --
@@ -4709,13 +4864,6 @@ CREATE INDEX index_races_on_election_id ON public.races USING btree (election_id
 --
 
 CREATE UNIQUE INDEX index_races_on_election_id_and_office_id_and_district_id ON public.races USING btree (election_id, office_id, district_id) WHERE (office_id IS NOT NULL);
-
-
---
--- Name: index_races_on_gl_endorsed_candidate_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX index_races_on_gl_endorsed_candidate_id ON public.races USING btree (gl_endorsed_candidate_id);
 
 
 --
@@ -5405,14 +5553,6 @@ ALTER TABLE ONLY public.publications
 
 
 --
--- Name: races fk_rails_39c618632e; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.races
-    ADD CONSTRAINT fk_rails_39c618632e FOREIGN KEY (gl_endorsed_candidate_id) REFERENCES public.candidates(id);
-
-
---
 -- Name: content_sources fk_rails_3e8a661022; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5618,6 +5758,14 @@ ALTER TABLE ONLY public.active_storage_variant_records
 
 ALTER TABLE ONLY public.ballot_measures
     ADD CONSTRAINT fk_rails_9d1106d978 FOREIGN KEY (jurisdiction_id) REFERENCES public.jurisdictions(id);
+
+
+--
+-- Name: event_invitations fk_rails_9d17290119; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.event_invitations
+    ADD CONSTRAINT fk_rails_9d17290119 FOREIGN KEY (user_id) REFERENCES public.users(id);
 
 
 --
@@ -5837,6 +5985,14 @@ ALTER TABLE ONLY public.highlight_sets
 
 
 --
+-- Name: event_invitations fk_rails_f85852b8c8; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.event_invitations
+    ADD CONSTRAINT fk_rails_f85852b8c8 FOREIGN KEY (event_id) REFERENCES public.events(id);
+
+
+--
 -- Name: content_media fk_rails_f95bb219cf; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5891,13 +6047,17 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260219040000'),
 ('20260219033751'),
 ('20260219010939'),
 ('20260219001054'),
 ('20260219001053'),
 ('20260218202220'),
 ('20260218160502'),
+('20260218155643'),
 ('20260218150433'),
+('20260218044002'),
+('20260218043957'),
 ('20260217055148'),
 ('20260216161721'),
 ('20260216090951'),
