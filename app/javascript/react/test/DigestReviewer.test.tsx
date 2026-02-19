@@ -257,8 +257,9 @@ describe('DigestReviewer', () => {
       expect(screen.getByText(/Approve & Queue/)).toBeInTheDocument();
     });
 
+    // Find the action bar skip button (contains "[x] Skip"), not the filter tab "Skipped"
     const buttons = screen.getAllByRole('button');
-    const skipButton = buttons.find(b => b.textContent?.includes('Skip'));
+    const skipButton = buttons.find(b => b.textContent?.match(/\[x\]\s*Skip/));
     if (skipButton) fireEvent.click(skipButton);
 
     await waitFor(() => {
@@ -278,11 +279,18 @@ describe('DigestReviewer', () => {
       return Promise.resolve({ ok: true, json: () => Promise.resolve({ ...mockDetail, status: 'sent' }) });
     });
 
+    // Render with "all" filter so sent items are visible (they're filtered out of to_review)
     render(<DigestReviewer {...defaultProps} />);
     await waitFor(() => {
-      const btn = screen.getByText('Sent');
-      expect(btn).toBeInTheDocument();
-      expect(btn).toBeDisabled();
+      // Click the "All" tab to show sent items
+      const allTab = screen.getByText('All');
+      fireEvent.click(allTab);
+    });
+    await waitFor(() => {
+      // The action bar should show a disabled "Sent" button (not the tab)
+      const actionButtons = screen.getAllByRole('button');
+      const sentBtn = actionButtons.find(b => b.textContent === 'Sent' && b.disabled);
+      expect(sentBtn).toBeTruthy();
     });
   });
 
@@ -564,7 +572,8 @@ describe('DigestReviewer', () => {
     await waitFor(() => {
       const approveBtn = screen.queryByText(/Approve & Queue/);
       if (approveBtn) expect(approveBtn).toBeDisabled();
-      const skipBtn = screen.getAllByRole('button').find(b => b.textContent?.includes('Skip'));
+      // Find the action bar skip button ([x] Skip), not the filter tab "Skipped"
+      const skipBtn = screen.getAllByRole('button').find(b => b.textContent?.match(/\[x\]\s*Skip/));
       if (skipBtn) expect(skipBtn).toBeDisabled();
     });
   });

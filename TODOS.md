@@ -155,6 +155,10 @@ Tracked tasks and future work for Garry's List.
 - [ ] **Feed ranking algorithm** - Rank posts by relevance to user's interests + location
 - [ ] **AI-curated digest** - Daily/weekly personalized summary of what matters to each user
 
+### Admin UI Consistency
+- [ ] **MembershipReviewer "Sent" tab** — Members has To Review / Skipped / All but no explicit Sent tab. Sent items vanish from "To Review" and only appear in "All". Adding a dedicated Sent tab would match the Inbox and Digest reviewer UIs. Start in `app/javascript/react/MembershipReviewer.tsx` line 1051 (tab definitions) and line 566 (filtering logic). Client-side only — no server changes needed.
+- [ ] **Server-rendered inbox show view markdown** — `app/views/admin/inbox/show.html.erb` lines 22 and 28 display `message.body` with `white-space: pre-wrap` (raw text). Should use the existing `markdown()` helper from `ApplicationHelper` (line 62). Low priority — the React inbox is the primary UI; this ERB view is the fallback.
+
 ### Attribution Improvement
 - [x] **Generation cites Related Context sources** - FIXED: Added mandatory citation instruction to post_prompt_builder.rb. Eval test verified.
 - [ ] **Two-tier attribution in prompt** - Explicitly tell LLM which sources have full content vs. just URLs

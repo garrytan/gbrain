@@ -323,11 +323,16 @@ function ThreadMessages({ conv }: { conv: Conversation }) {
             {i > 0 && <hr className="border-0 border-t border-gray-200 mb-3" />}
             <EmailHeader msg={msg} />
             <div
-              className="text-sm leading-normal text-gray-800 whitespace-pre-wrap pl-3"
+              className="text-sm leading-normal text-gray-800 pl-3"
               style={{ borderLeft: isInbound ? '3px solid var(--bridge, #B04A32)' : '3px solid #d1d5db' }}
-            >
-              {msg.body}
-            </div>
+              dangerouslySetInnerHTML={{
+                __html: msg.html_body
+                  ? msg.html_body
+                  : msg.body
+                    ? DOMPurify.sanitize(marked.parse(msg.body, { async: false }) as string)
+                    : ''
+              }}
+            />
             {isInbound && msg.attachments && msg.attachments.length > 0 && (
               <div className="mt-2 pl-3 space-y-2">
                 {msg.attachments.map(att => (
@@ -556,8 +561,17 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
   const sentCount = conversations.filter(c => c.status === 'sent').length;
   const failedCount = conversations.filter(c => c.status === 'failed').length;
 
-  // Client-side search filtering for sidebar
+  // Client-side filtering for sidebar (status + search)
   const filteredConversations = conversations.filter(c => {
+    // Status filter — handles optimistic transitions (e.g. sent item still in memory)
+    if (activeFilter === 'needs_review') {
+      if (['sent', 'sending', 'skipped'].includes(c.status)) return false;
+    } else if (activeFilter === 'skipped') {
+      if (c.status !== 'skipped') return false;
+    } else if (activeFilter === 'sent') {
+      if (c.status !== 'sent') return false;
+    }
+    // Search filter
     if (!searchText) return true;
     const q = searchText.toLowerCase();
     return c.user.name.toLowerCase().includes(q) || c.user.email.toLowerCase().includes(q);
@@ -972,7 +986,12 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
             <FilterTabs
               active={activeFilter}
               onChange={setActiveFilter}
-              tabs={[{ key: 'needs_review', label: 'To Review' }, { key: 'all', label: 'All' }]}
+              tabs={[
+                { key: 'needs_review', label: 'To Review' },
+                { key: 'skipped', label: 'Skipped' },
+                { key: 'sent', label: 'Sent' },
+                { key: 'all', label: 'All' },
+              ]}
             />
             <div className="text-[11px] text-gray-400 mt-1 mb-1.5">
               {approvedCount} queued | {skippedCount} skipped | {pendingCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{sentCount > 0 ? ` | ${sentCount} sent` : ''}
