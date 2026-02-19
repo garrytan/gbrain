@@ -416,4 +416,162 @@ namespace :news_bias do
       log_file.close
     end
   end
+
+  desc "Backfill missing author bylines from article markdown and metadata"
+  task backfill_authors: :environment do
+    log_path = Rails.root.join("log/news_bias_backfill_authors.log")
+    log_file = File.open(log_path, "w")
+    log_file.sync = true
+    log = ->(msg) {
+      line = "[#{Time.current.strftime('%H:%M:%S.%L')}] #{msg}"
+      puts line
+      log_file.puts(line)
+    }
+
+    begin
+      task_start = Time.current
+      log.call "=" * 60
+      log.call "▶ NEWS BIAS: BACKFILL AUTHORS"
+      log.call "  Log file: #{log_path}"
+      log.call "=" * 60
+
+      total_fixed = 0
+
+      Publication.where(active: true).order(:name).each do |pub|
+        scope = pub.content_sources.articles
+                   .where(author: pub.name)
+                   .where.not(raw_content: nil)
+        count = scope.count
+        next if count == 0
+
+        log.call ""
+        log.call "▶ #{pub.name}: #{count} articles missing author"
+        log.call "-" * 60
+
+        fixed = 0
+        # Try metadata first (sailthru.author, article:author, og:author)
+        scope.find_each do |s|
+          meta = s.metadata || {}
+          raw_author = meta["sailthru.author"] || meta["article:author"] || meta["og:author"]
+          # Skip Facebook URLs masquerading as authors
+          if raw_author.present? && !raw_author.to_s.start_with?("http")
+            real_author = raw_author.is_a?(Array) ? raw_author.join(", ") : raw_author
+            s.update_column(:author, real_author)
+            fixed += 1
+            next
+          end
+
+          # Fall back to markdown byline extraction
+          byline = FirecrawlService.send(:extract_byline_from_markdown, s.raw_content)
+          if byline.present?
+            s.update_column(:author, byline)
+            fixed += 1
+          end
+        end
+
+        log.call "  ✓ Fixed #{fixed}/#{count} articles"
+        total_fixed += fixed
+      end
+
+      total_duration = (Time.current - task_start).round(1)
+      log.call ""
+      log.call "=" * 60
+      log.call "✓ BACKFILL AUTHORS COMPLETE: #{total_fixed} fixed (#{total_duration}s)"
+      log.call "=" * 60
+    rescue => e
+      log.call "✗ FATAL: #{e.class}: #{e.message}"
+      log.call e.backtrace.first(5).join("\n")
+      raise
+    ensure
+      log_file.close
+    end
+  end
+
+  desc "Re-analyze all completed articles with v2 prompts (violation_scores, figure_sentiments, topic_tags)"
+  task reanalyze_v2: :environment do
+    include GracefulShutdown
+    log_path = Rails.root.join("log/reanalyze_v2.log")
+    log_file = File.open(log_path, "w")
+    log_file.sync = true
+    log = ->(msg) {
+      line = "[#{Time.current.strftime('%H:%M:%S.%L')}] #{msg}"
+      puts line
+      log_file.puts(line)
+    }
+    def kill_file_name; "reanalyze_v2"; end
+
+    begin
+      task_start = Time.current
+      log.call "═" * 60
+      log.call "▶ NEWS BIAS: RE-ANALYZE V2"
+      log.call "  Log file: #{log_path}"
+      log.call "  Kill file: touch tmp/.kill.reanalyze_v2"
+      log.call "═" * 60
+
+      # Step 1: Link all writers
+      log.call ""
+      log.call "▶ Step 1: Link writers"
+      log.call "─" * 60
+      result = Writer.link_all!(logger: log)
+      log.call "✓ Linked #{result[:linked]} content sources to writers (#{result[:skipped]} skipped, #{result[:denormalized]} analyses denormalized)"
+
+      # Step 2: Reset completed analyses to pending for re-analysis
+      log.call ""
+      log.call "▶ Step 2: Queue re-analysis"
+      log.call "─" * 60
+
+      analyses = ArticleAnalysis.completed.where(violation_scores: {})
+      total = analyses.count
+      log.call "  #{total} completed analyses without v2 data"
+
+      if total == 0
+        log.call "  Nothing to re-analyze. All articles already have v2 data."
+      else
+        queued = 0
+        analyses.find_each do |analysis|
+          break if should_stop?
+          queued += 1
+
+          BulkJob.perform_later("ArticleBiasAnalysisJob", analysis.content_source_id)
+
+          if queued <= 10 || queued % 100 == 0 || queued == total
+            pct = ((queued.to_f / total) * 100).round(1)
+            log.call "  → [#{queued}/#{total}] (#{pct}%) queued [ArticleAnalysis:#{analysis.id}]"
+          end
+        end
+
+        log.call "✓ Queued #{queued} articles for v2 re-analysis via BulkJob (concurrency 2)"
+        log.call "  Estimated time: ~#{(queued * 2.5 / 60).round} minutes"
+      end
+
+      total_duration = (Time.current - task_start).round(1)
+      log.call ""
+      log.call "═" * 60
+      log.call "✓ RE-ANALYZE V2 COMPLETE (#{total_duration}s)"
+      log.call "═" * 60
+    rescue => e
+      log.call "✗ FATAL: #{e.class}: #{e.message}"
+      log.call e.backtrace.first(5).join("\n")
+      raise
+    ensure
+      log_file.close
+    end
+  end
+
+  desc "Convert failed analyses with content errors to unworthy status"
+  task backfill_unworthy: :environment do
+    puts "=" * 60
+    puts "▶ NEWS BIAS: BACKFILL UNWORTHY"
+    puts "=" * 60
+
+    count = ArticleAnalysis.where(status: "failed")
+      .where("last_error LIKE ? OR last_error LIKE ?", "Content too short%", "No content%")
+      .update_all(status: "unworthy")
+
+    puts "✓ Converted #{count} failed analyses to unworthy"
+    puts ""
+    puts "  Remaining failed: #{ArticleAnalysis.where(status: 'failed').count}"
+    puts "  Total unworthy:   #{ArticleAnalysis.where(status: 'unworthy').count}"
+    puts "=" * 60
+  end
 end

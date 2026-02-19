@@ -40,6 +40,7 @@ class MentionExtractor
   private
 
   def process_figures(figures_data)
+    figures_data = Array.wrap(figures_data).select { |f| f.is_a?(Hash) }
     count = 0
     figures_data.each do |fd|
       name = fd[:name] || fd["name"]
@@ -65,6 +66,7 @@ class MentionExtractor
   end
 
   def process_entities(entities_data)
+    entities_data = Array.wrap(entities_data).select { |e| e.is_a?(Hash) }
     count = 0
     entities_data.each do |ed|
       name = ed[:name] || ed["name"]

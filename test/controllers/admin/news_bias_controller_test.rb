@@ -7,6 +7,7 @@ class Admin::NewsBiasControllerTest < ActionDispatch::IntegrationTest
     @opposition = article_analyses(:opposition_analysis)
     @pending = article_analyses(:pending_analysis)
     @failed = article_analyses(:failed_analysis)
+    @unworthy = article_analyses(:unworthy_analysis)
     @publication = publications(:growsf_pub)
     sign_in_as @admin
   end
@@ -29,13 +30,14 @@ class Admin::NewsBiasControllerTest < ActionDispatch::IntegrationTest
   test "index renders stat cards" do
     get admin_news_bias_path
     assert_response :success
-    assert_select ".stat-card", minimum: 6
+    assert_select ".stat-card", minimum: 7
     assert_select ".stat-label", text: "Analyzed"
     assert_select ".stat-label", text: "Avg Bias"
     assert_select ".stat-label", text: "Avg Quality"
     assert_select ".stat-label", text: "Unanalyzed"
     assert_select ".stat-label", text: "Pending"
     assert_select ".stat-label", text: "Failed"
+    assert_select ".stat-label", text: "Unworthy"
   end
 
   test "index renders publications table" do
@@ -211,8 +213,19 @@ class Admin::NewsBiasControllerTest < ActionDispatch::IntegrationTest
   test "show renders failed analysis with error" do
     get admin_news_bias_show_path(@failed)
     assert_response :success
-    assert_match "Content too short", response.body
+    assert_match "rate limited", response.body
     assert_select ".badge", text: "failed"
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # SHOW — unworthy analysis
+  # ─────────────────────────────────────────────────────────
+
+  test "show renders unworthy analysis with error" do
+    get admin_news_bias_show_path(@unworthy)
+    assert_response :success
+    assert_match "Content too short", response.body
+    assert_select ".badge", text: "unworthy"
   end
 
   # ─────────────────────────────────────────────────────────

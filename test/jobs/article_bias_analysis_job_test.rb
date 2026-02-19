@@ -24,6 +24,16 @@ class ArticleBiasAnalysisJobTest < ActiveSupport::TestCase
       mentioned_entities: [
         { "name" => "SFPD", "entity_type" => "government", "role" => "subject" }
       ],
+      # v2 fields
+      violation_scores: {
+        "source_imbalance" => { "severity" => 1, "evidence" => ["one source type"] },
+        "loaded_language" => { "severity" => 0, "evidence" => [] }
+      },
+      figure_sentiments: [
+        { "name" => "Chief Scott", "sentiment" => "positive", "intensity" => 2, "evidence" => "favorable quotes" }
+      ],
+      topic_tags: ["policing", "criminal_justice"],
+      implied_beliefs: ["Police leadership is competent"],
       model_used: "haiku+sonnet",
       input_token_count: 2000,
       output_token_count: 500
@@ -82,7 +92,7 @@ class ArticleBiasAnalysisJobTest < ActiveSupport::TestCase
     ArticleAnalysis.find_by(content_source: @source)&.destroy
   end
 
-  test "sets status to failed on error" do
+  test "sets status to unworthy for content errors" do
     ArticleBiasAnalyzer.any_instance.stubs(:analyze!).raises(
       ArticleBiasAnalyzer::Error.new("Content too short (45 chars, minimum 200)")
     )
@@ -90,8 +100,22 @@ class ArticleBiasAnalysisJobTest < ActiveSupport::TestCase
     ArticleBiasAnalysisJob.perform_now(@source.id)
 
     analysis = ArticleAnalysis.find_by(content_source: @source)
-    assert_equal "failed", analysis.status
+    assert_equal "unworthy", analysis.status
     assert_match(/Content too short/, analysis.last_error)
+  ensure
+    analysis&.destroy
+  end
+
+  test "sets status to failed for non-content errors" do
+    ArticleBiasAnalyzer.any_instance.stubs(:analyze!).raises(
+      StandardError.new("Anthropic API error: rate limited")
+    )
+
+    ArticleBiasAnalysisJob.perform_now(@source.id)
+
+    analysis = ArticleAnalysis.find_by(content_source: @source)
+    assert_equal "failed", analysis.status
+    assert_match(/rate limited/, analysis.last_error)
   ensure
     analysis&.destroy
   end
@@ -117,6 +141,61 @@ class ArticleBiasAnalysisJobTest < ActiveSupport::TestCase
     assert_equal @source.publication_id, analysis.publication_id
   ensure
     analysis&.destroy
+  end
+
+  test "persists v2 fields (violation_scores, figure_sentiments, topic_tags, implied_beliefs)" do
+    ArticleBiasAnalysisJob.perform_now(@source.id)
+
+    analysis = ArticleAnalysis.find_by(content_source: @source)
+    assert_equal({ "source_imbalance" => { "severity" => 1, "evidence" => ["one source type"] },
+                   "loaded_language" => { "severity" => 0, "evidence" => [] } },
+                 analysis.violation_scores)
+    assert_equal 1, analysis.figure_sentiments.length
+    assert_equal "Chief Scott", analysis.figure_sentiments.first["name"]
+    assert_equal ["policing", "criminal_justice"], analysis.topic_tags
+    assert_equal ["Police leadership is competent"], analysis.implied_beliefs
+
+    # SpiderScoring should have derived sub-scores
+    assert analysis.bias_sub_scores.present?, "Expected bias_sub_scores to be computed"
+    assert analysis.quality_sub_scores.present?, "Expected quality_sub_scores to be computed"
+  ensure
+    analysis&.destroy
+  end
+
+  test "links writer_id on content source" do
+    # Ensure source has an author
+    @source.update_column(:author, "Test Job Writer") if @source.author.blank?
+    ArticleBiasAnalysisJob.perform_now(@source.id)
+
+    @source.reload
+    if @source.author.present?
+      assert_not_nil @source.writer_id, "Expected writer_id to be set"
+      writer = Writer.find(@source.writer_id)
+      assert_equal Writer.canonicalize(@source.author), writer.canonical_name
+    end
+  ensure
+    ArticleAnalysis.find_by(content_source: @source)&.destroy
+    Writer.find_by(canonical_name: Writer.canonicalize("Test Job Writer"))&.destroy
+  end
+
+  test "creates individual writer records for multi-author sources" do
+    @source.update_columns(author: "Job Writer Alpha, Job Writer Beta", writer_id: nil)
+
+    ArticleBiasAnalysisJob.perform_now(@source.id)
+
+    # Both authors should have individual Writer records
+    alpha = Writer.find_by(canonical_name: "job writer alpha")
+    beta = Writer.find_by(canonical_name: "job writer beta")
+    assert_not_nil alpha, "Expected Writer record for 'Job Writer Alpha'"
+    assert_not_nil beta, "Expected Writer record for 'Job Writer Beta'"
+
+    # FK points to first (primary) author
+    @source.reload
+    assert_equal alpha.id, @source.writer_id
+  ensure
+    ArticleAnalysis.find_by(content_source: @source)&.destroy
+    Writer.find_by(canonical_name: "job writer alpha")&.destroy
+    Writer.find_by(canonical_name: "job writer beta")&.destroy
   end
 
   test "creates figure and entity mentions after analysis" do
