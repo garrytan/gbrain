@@ -1,0 +1,13 @@
+verified_user_launch:
+  event: launch_party
+  user: verified_user
+  status: awaiting_reply
+  invited_at: <%= 5.days.ago.to_fs(:db) %>
+
+admin_user_launch:
+  event: launch_party
+  user: admin_user
+  status: confirmed
+  invited_at: <%= 5.days.ago.to_fs(:db) %>
+  responded_at: <%= 3.days.ago.to_fs(:db) %>
+  confirmed_at: <%= 3.days.ago.to_fs(:db) %>

@@ -1,0 +1,5 @@
+launch_party:
+  name: "Launch Party"
+  description: "Garry's List launch celebration"
+  event_date: <%= 30.days.from_now.to_fs(:db) %>
+  capacity: 888
