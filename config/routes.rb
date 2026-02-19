@@ -117,6 +117,7 @@ Rails.application.routes.draw do
     resources :users, only: %i[index show edit update] do
       collection do
         get :search
+        get :export
       end
       member do
         post :impersonate
@@ -191,6 +192,9 @@ Rails.application.routes.draw do
         post :resync_x
         post :resync_linkedin
         post :regenerate_welcome
+        post :skip
+        post :unskip
+        patch :save_welcome_edits
       end
     end
     resources :team_members
@@ -290,6 +294,7 @@ Rails.application.routes.draw do
         post :send_single
         post :skip
         post :unskip
+        post :unapprove
         post :regenerate
       end
     end

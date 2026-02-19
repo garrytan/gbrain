@@ -1,4 +1,5 @@
 require "test_helper"
+require "csv"
 
 class Admin::UsersControllerTest < ActionDispatch::IntegrationTest
   setup do
@@ -148,6 +149,34 @@ class Admin::UsersControllerTest < ActionDispatch::IntegrationTest
   end
 
   # ─────────────────────────────────────────────────
+  # Clear bounce
+  # ─────────────────────────────────────────────────
+
+  test "clear_bounce creates synthetic delivered event and redirects" do
+    user = users(:regular_user)
+
+    # Create a bounce event first
+    EmailEvent.create!(
+      email_address: user.email_address,
+      event_type: "bounced",
+      payload: { reason: "mailbox full" }
+    )
+    assert EmailEvent.bounced?(user.email_address), "precondition: user should be bounced"
+
+    post clear_bounce_admin_user_path(user)
+
+    assert_redirected_to admin_user_path(user)
+    assert flash[:notice].include?("Bounce cleared")
+    assert_not EmailEvent.bounced?(user.email_address), "bounce should be cleared"
+
+    # Verify synthetic delivered event was created
+    synthetic = EmailEvent.where(email_address: user.email_address, event_type: "delivered").last
+    assert synthetic.present?
+    assert_equal true, synthetic.payload["synthetic"]
+    assert_equal @admin.email_address, synthetic.payload["cleared_by"]
+  end
+
+  # ─────────────────────────────────────────────────
   # Index tabs
   # ─────────────────────────────────────────────────
 
@@ -178,6 +207,56 @@ class Admin::UsersControllerTest < ActionDispatch::IntegrationTest
   test "index lifetime tab works" do
     get admin_users_path(status: "lifetime")
     assert_response :success
+  end
+
+  # ─────────────────────────────────────────────────
+  # CSV Export
+  # ─────────────────────────────────────────────────
+
+  test "export csv returns all users with correct headers" do
+    get export_admin_users_path
+    assert_response :success
+    assert_equal "text/csv", response.media_type
+
+    csv = CSV.parse(response.body, headers: true)
+    assert_equal Admin::UsersController::CSV_HEADERS, csv.headers
+    assert csv.length >= 2 # at least admin_user + regular_user
+  end
+
+  test "export csv with active filter returns only active members" do
+    get export_admin_users_path(status: "active")
+    assert_response :success
+
+    csv = CSV.parse(response.body, headers: true)
+    csv.each do |row|
+      assert_equal "active", row["Membership Status"]
+    end
+    emails = csv.map { |r| r["Email"] }
+    assert_includes emails, users(:verified_user).email_address
+    assert_not_includes emails, users(:regular_user).email_address
+  end
+
+  test "export csv handles users with no membership or screening" do
+    get export_admin_users_path(status: "no_application")
+    assert_response :success
+
+    csv = CSV.parse(response.body, headers: true)
+    assert csv.length >= 1
+    row = csv.find { |r| r["Email"] == users(:regular_user).email_address }
+    assert_not_nil row
+    assert_nil row["Membership Status"]
+    assert_nil row["Affinity Score"]
+    assert_equal "No", row["Email Verified"]
+  end
+
+  test "export csv filename contains filter name and date" do
+    get export_admin_users_path(status: "applied")
+    assert_response :success
+
+    disposition = response.headers["Content-Disposition"]
+    # Apostrophe gets URL-encoded in Content-Disposition
+    assert_match(/Garry.*List Users - Applied/, disposition)
+    assert_includes disposition, Date.current.iso8601
   end
 
   # ─────────────────────────────────────────────────

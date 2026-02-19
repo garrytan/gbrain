@@ -4,7 +4,7 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [1.1.1.0] - 2026-02-19
+## [1.1.2.0] - 2026-02-19
 
 ### Added
 - **Inbound email attachment support** — Downloads attachments from Resend inbound emails, re-hosts on S3/CloudFront under `inbox_attachments/`, OCRs images via Claude Vision, and feeds descriptions into AI response prompts
@@ -20,6 +20,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **InboundEmailHandler** — Conditionally chains ProcessEmailAttachmentsJob before ProcessUserReplyJob when attachments are present
 - **ResponsePromptBuilder** — Includes attachment descriptions in conversation thread and latest reply sections
 - **Eval system** — EphemeralUserReply supports `email_attachments`, new `attachment_screenshot` eval case
+
+## [1.1.1.1] - 2026-02-19
+
+### Added
+- **Inbox edit persistence** — Edits to response body, To/CC/BCC/Subject survive j/k navigation (in-memory map) and page reload (1500ms debounced auto-save to server)
+- **Unapprove toggle** — Press `a` on an approved response to unapprove it (resets to generated, clears approved_at, sets reply back to needs_review)
+- **Inbox hash routing** — Link to specific conversations via `#conv-{id}` in URL; browser back/forward navigates between conversations
+- **Shared `useHashSelection` hook** — Unified hash-based selection across InboxQueue (`#conv-`), DigestReviewer (`#email-`), and MembershipReviewer (`#membership-`)
+
+### Fixed
+- **Edited responses restored on reload** — `buildEditFields` now prefers `final_body` (server-saved edit) over `generated_body`
+
+## [1.1.1.0] - 2026-02-19
+
+### Added
+- **Admin user CSV export** — Export button on `/admin/users` for every filter tab (All, Active, Approved, Applied, No App, Blocked, Admins, Lifetime). CSV includes 28 columns: user info, membership status/dates, affinity score/reasoning/flags, block list matches, social handles, essays, and more. Filename: `Garry's List Users - [filter] - [date].csv`
+
+## [1.1.0.2] - 2026-02-19
+
+### Added
+- **Persistent skips** — Skip state persisted to DB (`skipped_at` column) instead of client-only; survives page reload
+- **"Skipped" filter tab** — Shows skipped + rejected + bounced applicants; "To Review" hides them
+- **Autosave welcome email edits** — Debounced 1.5s save with "Saving..."/"Saved" indicator; cancels on navigation/approve
+- **Address-level bounce visibility** — StatusPane shows bounces from previous emails (not just current welcome), auto-expands on bounce events
+- **`bounced` email status** — Terminal status for bounced recipients (was silently `skipped`); `mark_bounced!` method on UserEmail
+- **`save_welcome_edits` endpoint** — PATCH action persists edits + computes diff without approving
+- **`clear_bounce` controller test** — Previously untested admin action now has coverage
+
+### Fixed
+- **Bounced recipients no longer stuck as "queued"** — `ResendBatchSender` marks them as `bounced` instead of `skipped`
 
 ## [1.1.0.1] - 2026-02-19
 
