@@ -85,9 +85,10 @@ Rails.application.routes.draw do
     resources :comments, only: %i[create destroy]
   end
 
-  # Channels (Browse by Topic) — now shows Stories
+  # Channels (Browse by Topic)
   resources :channels, only: [:index]
-  resources :stories, only: [:show]
+  # Stories (Top Stories index + detail)
+  resources :stories, only: [:index, :show]
 
   # Chat
   get "chat", to: "chat/conversations#index", as: :chat
@@ -212,6 +213,24 @@ Rails.application.routes.draw do
       end
       collection do
         post :sync_all
+      end
+    end
+    resources :stories do
+      member do
+        patch :publish
+        patch :archive
+        patch :unarchive
+        patch :pin
+        patch :unpin
+        get :pinned_positions
+        post :regenerate
+        get :generation_status
+        post :add_post
+        delete :remove_post
+        patch :set_representative
+      end
+      collection do
+        post :reingest_all
       end
     end
     resources :channels, only: [:index, :edit, :update] do

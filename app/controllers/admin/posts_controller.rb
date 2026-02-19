@@ -270,13 +270,16 @@ class Admin::PostsController < Admin::BaseController
 
   # Returns current pinned positions for the flyout UI
   def pinned_positions
-    positions_data = Post::PINNED_POSITIONS.map do |pos, name|
-      post_at_pos = Post.at_position(pos)
+    occupied = PagePosition.where(page: "homepage").includes(:positionable).index_by(&:position)
+
+    positions_data = PagePosition.positions_for("homepage").map do |pos, name|
+      pp = occupied[pos]
+      item = pp&.positionable
       {
         position: pos,
         name: name,
-        post: post_at_pos ? { id: post_at_pos.id, title: post_at_pos.title.truncate(40) } : nil,
-        is_current: post_at_pos&.id == @post.id
+        post: item ? { id: item.id, title: item.try(:title)&.truncate(40), type: item.class.name } : nil,
+        is_current: item == @post
       }
     end
 

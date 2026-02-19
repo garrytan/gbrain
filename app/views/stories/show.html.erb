@@ -1,11 +1,72 @@
-<div class="max-w-4xl mx-auto px-4 sm:px-6 py-8">
+<div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-8 pb-16">
+  <% if current_user&.admin? %>
+    <div class="bg-earth-dark text-white rounded-lg p-4 mb-6">
+      <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div class="flex items-center gap-2 flex-wrap">
+          <span class="text-xs font-medium text-white/50">Admin</span>
+          <span class="px-2 py-0.5 text-xs rounded font-medium
+            <%= @story.published? ? 'bg-green-500/20 text-green-300' : @story.archived? ? 'bg-white/10 text-white/50' : 'bg-yellow-500/20 text-yellow-300' %>">
+            <%= @story.status.capitalize %>
+          </span>
+          <% if @story.admin_edited_at? %>
+            <span class="px-2 py-0.5 text-xs rounded font-medium bg-amber-500/20 text-amber-300">Edited</span>
+          <% end %>
+          <% if @story.pinned? %>
+            <span class="px-2 py-0.5 text-xs rounded font-medium bg-rose-500/20 text-rose-300"><%= @story.pinned_position_name %></span>
+          <% end %>
+          <span class="text-xs text-white/40"><%= @story.post_count %> posts</span>
+        </div>
+        <div class="flex items-center gap-2 flex-wrap">
+          <% if @story.draft? %>
+            <%= button_to "Publish", publish_admin_story_path(@story), method: :patch, class: "px-3 py-1.5 text-xs font-medium bg-green-600 hover:bg-green-500 rounded transition", data: { turbo_submits_with: "Publishing..." } %>
+          <% elsif @story.published? %>
+            <%= button_to "Archive", archive_admin_story_path(@story), method: :patch, class: "px-3 py-1.5 text-xs font-medium bg-white/10 hover:bg-white/20 rounded transition", data: { turbo_submits_with: "Archiving...", turbo_confirm: "Archive this story? It will be unpinned from the homepage." } %>
+          <% elsif @story.archived? %>
+            <%= button_to "Unarchive", unarchive_admin_story_path(@story), method: :patch, class: "px-3 py-1.5 text-xs font-medium bg-white/10 hover:bg-white/20 rounded transition", data: { turbo_submits_with: "..." } %>
+          <% end %>
+          <%= link_to "Admin View", admin_story_path(@story), class: "px-3 py-1.5 text-xs font-medium bg-white/10 hover:bg-white/20 rounded transition" %>
+        </div>
+      </div>
+
+      <%# Regeneration section %>
+      <div class="mt-3 pt-3 border-t border-white/10">
+        <% if @story.generation_status == "generating" %>
+          <div data-controller="poll-generation"
+               data-poll-generation-url-value="<%= generation_status_admin_story_path(@story) %>"
+               data-poll-generation-post-url-value="<%= story_path(@story) %>"
+               class="flex items-center gap-2 text-sm text-white/60">
+            <svg class="animate-spin h-4 w-4 text-white/40" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+              <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+              <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+            </svg>
+            Regenerating... <span data-elapsed class="font-mono text-xs"></span>
+          </div>
+        <% elsif @story.generation_status == "failed" %>
+          <div class="flex items-center gap-2 mb-2 text-xs text-red-300">Regeneration failed.</div>
+          <%= form_with url: regenerate_admin_story_path(@story), method: :post, class: "flex items-center gap-2" do |f| %>
+            <input type="text" name="revision_instructions" placeholder="Revision instructions..." value="<%= @story.revision_instructions %>" class="flex-1 px-3 py-1.5 text-xs bg-white/10 border border-white/10 rounded text-white placeholder-white/30 focus:outline-none focus:border-white/30">
+            <button type="submit" class="px-3 py-1.5 text-xs font-medium bg-white/10 hover:bg-white/20 rounded transition" data-turbo-submits-with="Regenerating...">Retry</button>
+          <% end %>
+        <% else %>
+          <%= form_with url: regenerate_admin_story_path(@story), method: :post, class: "flex items-center gap-2" do |f| %>
+            <input type="text" name="revision_instructions" placeholder="Revision instructions..." value="<%= @story.revision_instructions %>" class="flex-1 px-3 py-1.5 text-xs bg-white/10 border border-white/10 rounded text-white placeholder-white/30 focus:outline-none focus:border-white/30">
+            <button type="submit" class="px-3 py-1.5 text-xs font-medium bg-white/10 hover:bg-white/20 rounded transition" data-turbo-submits-with="Regenerating...">Regenerate</button>
+          <% end %>
+        <% end %>
+        <% if @story.generated_at %>
+          <p class="text-xs text-white/30 mt-1.5">Last generated <%= time_ago_in_words(@story.generated_at) %> ago</p>
+        <% end %>
+      </div>
+    </div>
+  <% end %>
+
   <div class="mb-8">
     <div class="flex items-center gap-2 mb-1">
-      <%= link_to "← All Stories", channels_path, class: "text-sm text-hills hover:text-earth" %>
+      <%= link_to "← Top Stories", stories_path, class: "text-sm text-hills hover:text-earth" %>
     </div>
-    <h1 class="font-display text-3xl text-earth-dark"><%= @story.title %></h1>
+    <h1 class="font-display text-3xl sm:text-4xl text-earth-dark"><%= @story.title %></h1>
     <% if @story.tldr.present? %>
-      <p class="text-earth mt-2 leading-relaxed"><%= @story.tldr %></p>
+      <p class="text-earth mt-3 text-lg leading-relaxed max-w-3xl"><%= @story.tldr %></p>
     <% end %>
     <div class="mt-3 flex flex-wrap gap-1.5">
       <% @story.channels.each do |channel| %>
@@ -14,15 +75,69 @@
     </div>
   </div>
 
-  <% if @posts.empty? %>
+  <hr class="border-fog-dark border-t-[3px] mb-10">
+
+  <% if @story_posts.empty? %>
     <div class="text-center py-12 bg-fog rounded-lg">
       <p class="text-hills">No posts yet.</p>
     </div>
   <% else %>
-    <div class="space-y-6">
-      <% @posts.each do |post| %>
-        <%= render "feeds/post_card", post: post %>
+    <% first_story_post = @story_posts.first %>
+    <% rest_story_posts = @story_posts.drop(1) %>
+
+    <%# === HERO: First post, large — top-aligned, full card clickable === %>
+    <% post = first_story_post.post %>
+    <article class="group relative flex flex-col md:flex-row gap-6 md:gap-10 mb-12">
+      <% if (img_url = post.featured_content_media&.display_image_url).present? %>
+        <div class="w-full md:w-[520px] md:flex-shrink-0 overflow-hidden rounded-lg">
+          <%= link_to post_path(post), tabindex: "-1", aria: { hidden: true } do %>
+            <%= image_tag img_url,
+                class: "w-full aspect-[16/10] object-cover rounded-lg group-hover:scale-105 transition-transform duration-300",
+                loading: "lazy",
+                alt: post.title %>
+          <% end %>
+        </div>
       <% end %>
-    </div>
+      <div class="flex-1 flex flex-col">
+        <%= link_to post_path(post), class: "after:absolute after:inset-0 after:z-10" do %><% end %>
+        <% if first_story_post.commentary.present? %>
+          <div class="text-earth text-base sm:text-lg leading-relaxed mb-2"><%= markdown(first_story_post.commentary) %></div>
+        <% end %>
+        <p class="text-hills text-sm relative z-20">
+          <%= (post.display_date || post.published_at)&.strftime("%B %d, %Y") %><% if post.read_time_minutes %> · <%= post.read_time_minutes %> min read<% end %>
+        </p>
+      </div>
+    </article>
+
+    <%# === GRID: Remaining posts, 2-col — full card clickable === %>
+    <% if rest_story_posts.any? %>
+      <hr class="border-fog-dark mb-8">
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-8">
+        <% rest_story_posts.each do |story_post| %>
+          <% post = story_post.post %>
+          <article class="group relative flex flex-row gap-5">
+            <% if (img_url = post.featured_content_media&.display_image_url).present? %>
+              <div class="w-[220px] flex-shrink-0 overflow-hidden rounded-lg">
+                <%= link_to post_path(post), tabindex: "-1", aria: { hidden: true } do %>
+                  <%= image_tag img_url,
+                      class: "w-full aspect-[4/3] object-cover rounded-lg group-hover:scale-105 transition-transform duration-300",
+                      loading: "lazy",
+                      alt: post.title %>
+                <% end %>
+              </div>
+            <% end %>
+            <div class="flex-1 flex flex-col">
+              <%= link_to post_path(post), class: "after:absolute after:inset-0 after:z-10" do %><% end %>
+              <% if story_post.commentary.present? %>
+                <div class="text-earth text-base leading-relaxed mb-1"><%= markdown(story_post.commentary) %></div>
+              <% end %>
+              <p class="text-hills text-sm relative z-20">
+                <%= (post.display_date || post.published_at)&.strftime("%b %d, %Y") %><% if post.read_time_minutes %> · <%= post.read_time_minutes %> min<% end %>
+              </p>
+            </div>
+          </article>
+        <% end %>
+      </div>
+    <% end %>
   <% end %>
 </div>
