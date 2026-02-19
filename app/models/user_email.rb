@@ -112,7 +112,7 @@ class UserEmail < ApplicationRecord
   def conversation_thread
     root_id = conversation_id || id
     emails = UserEmail.where(conversation_id: root_id).order(:created_at)
-    replies = UserReply.where(conversation_id: root_id).order(:created_at)
+    replies = UserReply.where(conversation_id: root_id).includes(:email_attachments).order(:created_at)
     (emails + replies).sort_by(&:created_at)
   end
 
