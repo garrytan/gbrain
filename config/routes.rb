@@ -33,6 +33,10 @@ Rails.application.routes.draw do
     get :set_password, on: :member
   end
 
+  # Event RSVP (token-based, no login required)
+  get "rsvp/:token", to: "event_rsvps#show", as: :event_rsvp
+  post "rsvp/:token", to: "event_rsvps#update"
+
   # Public pages
   root "pages#home"
   post "join", to: "pages#capture_email", as: :capture_email
@@ -257,7 +261,15 @@ Rails.application.routes.draw do
         post :set_thumbnail
       end
     end
-    resources :events, only: [:index, :show]
+    resources :events do
+      member do
+        post :invite
+        post :reset_invitation
+        patch :campaign_settings
+        patch :update_drip_templates
+        post :batch_invite_above_threshold
+      end
+    end
     resources :feature_flags, only: [:index, :update]
     resources :digests, only: [:index, :show, :create] do
       member do

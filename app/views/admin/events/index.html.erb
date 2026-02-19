@@ -1,9 +1,13 @@
 <div class="admin-panel min-h-screen p-4 md:p-6">
-  <h1 class="text-xl font-semibold mb-4">Events</h1>
+  <div class="flex justify-between items-center mb-4">
+    <h1 class="text-xl font-semibold">Events</h1>
+    <%= link_to "Create Event", new_admin_event_path, class: "btn btn-primary" %>
+  </div>
 
   <% if @events.empty? %>
     <div class="card p-8 text-center">
-      <p class="text-light">No events yet. Create one in the Rails console.</p>
+      <p class="text-light">No events yet.</p>
+      <p class="mt-2"><%= link_to "Create your first event", new_admin_event_path, class: "link" %></p>
     </div>
   <% else %>
     <div class="card">
@@ -19,13 +23,14 @@
         </thead>
         <tbody>
           <% @events.each do |event| %>
-            <tr>
+            <tr style="cursor: pointer;" onclick="Turbo.visit('<%= admin_event_path(event) %>')">
               <td class="font-medium text-primary"><%= event.name %></td>
               <td class="text-muted"><%= event.event_date&.strftime("%b %d, %Y %l:%M %p") %></td>
               <td class="text-muted"><%= event.capacity %></td>
               <td><%= event.confirmed_count %></td>
-              <td style="text-align: right;">
-                <%= link_to "View", admin_event_path(event), class: "link" %>
+              <td style="text-align: right;" onclick="event.stopPropagation();">
+                <%= link_to "Edit", edit_admin_event_path(event), class: "link mr-3" %>
+                <%= button_to "Delete", admin_event_path(event), method: :delete, class: "link-danger", style: "display: inline; background: none; border: none; padding: 0; font: inherit; cursor: pointer;", data: { turbo_confirm: "Delete this event and all its invitations?" } %>
               </td>
             </tr>
           <% end %>
