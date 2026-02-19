@@ -4,6 +4,19 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.1.3.0] - 2026-02-19
+
+### Added
+- **Inbox/Digest filter tabs** — To Review, Skipped, Sent, and All tabs in both InboxQueue and DigestReviewer, matching MembershipReviewer pattern
+- **Inbox markdown rendering** — Inbound messages render HTML (via `html_body` or `marked` + DOMPurify) instead of raw markdown text
+
+### Fixed
+- **Donna bug** — Sent and skipped conversations now immediately leave the "To Review" tab via client-side status filtering
+- **Gmail email format** — Outbound emails use Gmail compose format (`<div>` per line, `font-size:small`, no padding) instead of `<br>` tags with `padding: 16px`
+
+### Changed
+- **Server-side inbox filters** — Added `sent` and `skipped` filter cases; `needs_review` no longer includes skipped conversations
+
 ## [1.1.2.0] - 2026-02-19
 
 ### Added
