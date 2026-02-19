@@ -136,6 +136,23 @@ class ArticleAnalysisTest < ActiveSupport::TestCase
     end
   end
 
+  test "by_author scope finds blog_post source types" do
+    source = content_sources(:garryslist_housing_post)
+    assert_equal "blog_post", source.source_type
+    analysis = ArticleAnalysis.create!(
+      content_source: source,
+      status: "completed",
+      bias_score: 10,
+      quality_score: 80
+    )
+
+    results = ArticleAnalysis.by_author(source.author)
+    assert results.any?, "Expected by_author to find blog_post sources"
+    assert results.map(&:content_source_id).include?(source.id)
+  ensure
+    analysis&.destroy
+  end
+
   test "by_author scope finds co-authored articles" do
     source = content_sources(:growsf_article)
     original_author = source.author
