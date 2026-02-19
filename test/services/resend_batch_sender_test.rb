@@ -3,6 +3,8 @@ require "test_helper"
 class ResendBatchSenderTest < ActiveSupport::TestCase
   setup do
     @sender = ResendBatchSender.new
+    # Force batch path (test env uses :test delivery method)
+    @sender.stubs(:use_resend_batch?).returns(true)
     # Create test user emails — use the existing fixture as template
     @user = users(:regular_user)
     @emails = 5.times.map do |i|
