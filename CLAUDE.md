@@ -96,6 +96,8 @@ Garry's List is a 501(c)(4) civic engagement platform for the Bay Area and Calif
 
 Avoid unnecessary boxes - use spacing and contrast first.
 
+**Admin Panels:** Minimal or no truncation — especially for titles, links, and descriptive text. Admins need to see full content. Prefer wrapping over truncation.
+
 **Mobile Responsive:**
 - All layouts are mobile-first with sm/md/lg breakpoints
 - Navigation uses hamburger menu on mobile (`sidebar_controller.js`)
