@@ -22,19 +22,27 @@ module UniqueEnqueue
   class_methods do
     def unique_by_arguments!
       around_enqueue do |job, block|
-        already_queued = SolidQueue::Job
-          .where(class_name: job.class.name, finished_at: nil)
-          .where("arguments::jsonb -> 'arguments' = ?::jsonb", job.arguments.to_json)
-          .exists?
+        # Wrap in a SAVEPOINT so a failed query (e.g. missing SolidQueue tables
+        # in test env) doesn't poison the outer transaction. Without this,
+        # PostgreSQL aborts the entire transaction on any StatementInvalid,
+        # making all subsequent DB operations fail.
+        already_queued = begin
+          ActiveRecord::Base.transaction(requires_new: true) do
+            SolidQueue::Job
+              .where(class_name: job.class.name, finished_at: nil)
+              .where("arguments::jsonb -> 'arguments' = ?::jsonb", job.arguments.to_json)
+              .exists?
+          end
+        rescue ActiveRecord::StatementInvalid
+          # Queue DB not available (e.g. test environment) — assume not queued
+          false
+        end
 
         if already_queued
           Rails.logger.debug { "[UniqueEnqueue] Skipping #{job.class.name}(#{job.arguments.to_json}) — already queued" }
         else
           block.call
         end
-      rescue ActiveRecord::StatementInvalid
-        # Queue DB not available (e.g. test environment) — enqueue anyway
-        block.call
       end
     end
   end
