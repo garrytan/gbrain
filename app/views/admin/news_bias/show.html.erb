@@ -403,6 +403,19 @@
     </div>
   <% end %>
 
+  <%# Article Content (ai_readable_content) %>
+  <details style="margin-bottom: 20px;">
+    <summary class="card" style="padding: 12px 16px; cursor: pointer; font-size: 14px; font-weight: 500; list-style: none;">
+      <span style="display: flex; align-items: center; gap: 8px;">
+        Article Content
+        <span class="badge badge-neutral" style="font-size: 10px;"><%= number_to_human_size(@analysis.content_source.ai_readable_content.to_s.length) %></span>
+      </span>
+    </summary>
+    <div class="card" style="padding: 16px; border-top: none; margin-top: -1px;">
+      <textarea readonly style="width: 100%; min-height: 400px; font-family: 'Source Code Pro', monospace; font-size: 12px; line-height: 1.5; padding: 12px; border: 1px solid var(--fog); border-radius: 4px; background: var(--fog-light, #fafafa); color: var(--earth-dark); resize: vertical;"><%= @analysis.content_source.ai_readable_content %></textarea>
+    </div>
+  </details>
+
   <%# Metadata %>
   <div class="card" style="padding: 16px;">
     <h2 style="font-size: 14px; margin-bottom: 8px;">Analysis Metadata</h2>

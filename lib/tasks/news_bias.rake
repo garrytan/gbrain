@@ -682,28 +682,8 @@ namespace :news_bias do
     puts "  MODE: #{dev_mode ? "DEV (#{per_pub_limit} per publication)" : "FULL"}"
     puts "=" * 60
 
-    # Step 1: Sync blog posts first (they use BlogPostRagService, not Firecrawl)
-    blog_pubs = Publication.where(active: true, source_type: "blog_post")
-    if blog_pubs.any?
-      puts ""
-      puts "▶ Step 1: Sync blog posts (BlogPostRagService, not Firecrawl)"
-      puts "-" * 60
-      blog_pubs.each do |pub|
-        puts "  ▶ #{pub.name} (#{pub.outlet_mode})"
-        posts = Post.where(status: "published")
-        synced = 0
-        posts.find_each do |post|
-          result = BlogPostRagService.new(post).sync(force_rebuild: true)
-          synced += 1 if result == :synced
-        end
-        puts "    ✓ Synced #{synced}/#{posts.count} posts"
-      end
-    end
-
-    # Step 2: Queue analysis for all publications
-    puts ""
-    puts "▶ Step 2: Queue analysis jobs"
-    puts "-" * 60
+    # Blog posts use ai_readable_content which reads from raw_content or
+    # falls back to Post#body — no Firecrawl needed, no special sync step.
 
     already_analyzed = ArticleAnalysis.select(:content_source_id)
     queued = 0
