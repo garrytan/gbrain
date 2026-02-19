@@ -557,9 +557,11 @@ When a changeset exceeds 10 files, propose 2-4 logical commit boundaries before 
 **Versioning (4-digit):** MICRO (trivial), PATCH (~100 LOC), MINOR (major features), MAJOR (milestones)
 
 ### Database
-- NEVER ad-hoc `rails runner` to modify data - use migrations
+- NEVER ad-hoc `rails runner` to modify data - use migrations or rake tasks
+- Seed data for new features (setting defaults, configuring known records) goes IN the migration that adds the column, not as a separate runner command
 - Read-only queries OK (SELECT, .count), no UPDATE/DELETE
 - Tests over console experiments
+- Setup instructions must be `bin/rails db:migrate` — no manual steps
 
 ### Conductor Workspaces (Isolated Dev Databases)
 

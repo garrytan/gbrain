@@ -6,7 +6,17 @@
 #   dual        → all articles → both news + commentary pipelines
 #
 class AddOutletModeToPublications < ActiveRecord::Migration[8.0]
-  def change
+  def up
     add_column :publications, :outlet_mode, :string, default: "news"
+
+    # Garry's List is a commentary-only publication (blog posts, not news)
+    execute <<~SQL
+      UPDATE publications SET outlet_mode = 'commentary'
+      WHERE slug = 'garryslist-org'
+    SQL
+  end
+
+  def down
+    remove_column :publications, :outlet_mode
   end
 end
