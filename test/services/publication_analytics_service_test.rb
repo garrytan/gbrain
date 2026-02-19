@@ -18,7 +18,7 @@ class PublicationAnalyticsServiceTest < ActiveSupport::TestCase
 
     expected_keys = %i[stats figure_rankings topic_distribution violation_fingerprint
                        quality_distribution egregious_articles writer_stats
-                       writer_rankings writer_profiles]
+                       writer_rankings writer_profiles commentary_stats dual_scan_stats]
     assert_equal expected_keys.sort, result.keys.sort
   end
 
@@ -140,6 +140,49 @@ class PublicationAnalyticsServiceTest < ActiveSupport::TestCase
     assert_empty result[:quality_distribution]
     assert_empty result[:egregious_articles]
     assert_empty result[:writer_stats]
+  end
+
+  # ── commentary_stats ──
+
+  test "commentary_stats computes avg quality and violation fingerprint" do
+    create_commentary_articles(4)
+    result = PublicationAnalyticsService.new(@publication).compute_all
+    commentary = result[:commentary_stats]
+
+    assert_equal 4, commentary[:total]
+    assert commentary[:avg_quality].is_a?(Integer)
+    assert commentary[:avg_quality] > 0
+    assert commentary[:violation_fingerprint].is_a?(Array)
+  end
+
+  test "commentary_stats returns zeros when no commentary articles" do
+    create_articles(3) # news-only
+    result = PublicationAnalyticsService.new(@publication).compute_all
+    commentary = result[:commentary_stats]
+
+    assert_equal 0, commentary[:total]
+    assert_equal 0, commentary[:avg_quality]
+    assert_empty commentary[:violation_fingerprint]
+  end
+
+  # ── dual_scan_stats ──
+
+  test "dual_scan_stats counts mislabeled advocacy" do
+    create_dual_scan_articles
+    result = PublicationAnalyticsService.new(@publication).compute_all
+    dual = result[:dual_scan_stats]
+
+    assert_equal 3, dual[:total]
+    assert_equal 1, dual[:mislabeled_advocacy]  # Only the one with quality<40 AND commentary>=60
+  end
+
+  test "dual_scan_stats returns zeros when no dual articles" do
+    create_articles(3) # news-only
+    result = PublicationAnalyticsService.new(@publication).compute_all
+    dual = result[:dual_scan_stats]
+
+    assert_equal 0, dual[:total]
+    assert_equal 0, dual[:mislabeled_advocacy]
   end
 
   # ── split_writer_stats merges multi-author entries ──
@@ -270,6 +313,82 @@ class PublicationAnalyticsServiceTest < ActiveSupport::TestCase
       )
       @test_analyses << analysis
     end
+  end
+
+  def create_commentary_articles(count)
+    @test_sources ||= []
+    @test_analyses ||= []
+
+    count.times do |i|
+      source = ContentSource.create!(
+        source_url: "https://analytics-test.example.com/comm-#{i}-#{SecureRandom.hex(4)}",
+        source_type: :article,
+        publication: @publication,
+        author: "Opinion Writer",
+        title: "Commentary Article #{i}"
+      )
+      @test_sources << source
+
+      analysis = ArticleAnalysis.create!(
+        content_source: source,
+        publication: @publication,
+        status: "completed",
+        analysis_mode: "commentary",
+        commentary_quality_score: 40 + i * 10,
+        commentary_violation_scores: {
+          "strawmanning" => { "severity" => i % 3, "evidence" => i % 3 > 0 ? ["example"] : [] },
+          "unsupported_claims" => { "severity" => (i + 1) % 3, "evidence" => (i + 1) % 3 > 0 ? ["claim"] : [] }
+        }
+      )
+      @test_analyses << analysis
+    end
+  end
+
+  def create_dual_scan_articles
+    @test_sources ||= []
+    @test_analyses ||= []
+
+    # 1. Mislabeled advocacy: low news quality, decent commentary
+    source1 = ContentSource.create!(
+      source_url: "https://analytics-test.example.com/dual-mislabeled-#{SecureRandom.hex(4)}",
+      source_type: :article, publication: @publication, author: "Dual Writer", title: "Mislabeled Article"
+    )
+    @test_sources << source1
+    @test_analyses << ArticleAnalysis.create!(
+      content_source: source1, publication: @publication, status: "completed",
+      analysis_mode: "dual", bias_score: -40, quality_score: 30,
+      commentary_quality_score: 65,
+      violation_scores: { "unlabeled_opinion" => { "severity" => 2, "evidence" => ["reads as opinion"] } },
+      commentary_violation_scores: { "thesis_absence" => { "severity" => 0, "evidence" => [] } }
+    )
+
+    # 2. Good dual: decent at both
+    source2 = ContentSource.create!(
+      source_url: "https://analytics-test.example.com/dual-good-#{SecureRandom.hex(4)}",
+      source_type: :article, publication: @publication, author: "Dual Writer", title: "Good Dual Article"
+    )
+    @test_sources << source2
+    @test_analyses << ArticleAnalysis.create!(
+      content_source: source2, publication: @publication, status: "completed",
+      analysis_mode: "dual", bias_score: -10, quality_score: 70,
+      commentary_quality_score: 60,
+      violation_scores: {},
+      commentary_violation_scores: {}
+    )
+
+    # 3. Poor at both
+    source3 = ContentSource.create!(
+      source_url: "https://analytics-test.example.com/dual-poor-#{SecureRandom.hex(4)}",
+      source_type: :article, publication: @publication, author: "Dual Writer", title: "Poor Dual Article"
+    )
+    @test_sources << source3
+    @test_analyses << ArticleAnalysis.create!(
+      content_source: source3, publication: @publication, status: "completed",
+      analysis_mode: "dual", bias_score: -60, quality_score: 25,
+      commentary_quality_score: 30,
+      violation_scores: { "source_imbalance" => { "severity" => 3, "evidence" => ["one side"] } },
+      commentary_violation_scores: { "strawmanning" => { "severity" => 3, "evidence" => ["distorted"] } }
+    )
   end
 
   teardown do

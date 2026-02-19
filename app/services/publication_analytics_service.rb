@@ -8,6 +8,8 @@ class PublicationAnalyticsService
     id content_source_id bias_score quality_score figure_sentiments
     topic_tags violation_scores sourcing_analysis bias_sub_scores
     quality_sub_scores author title source_url
+    analysis_mode commentary_quality_score commentary_violation_scores
+    commentary_quality_sub_scores
   ].freeze
 
   def initialize(publication)
@@ -28,7 +30,9 @@ class PublicationAnalyticsService
       egregious_articles: compute_egregious_articles(rows),
       writer_stats: writer_stats,
       writer_rankings: compute_writer_rankings(writer_stats),
-      writer_profiles: compute_writer_spider_overlays(rows, writer_stats.first(5))
+      writer_profiles: compute_writer_spider_overlays(rows, writer_stats.first(5)),
+      commentary_stats: compute_commentary_stats(rows),
+      dual_scan_stats: compute_dual_scan_stats(rows)
     }
   end
 
@@ -51,7 +55,11 @@ class PublicationAnalyticsService
         "article_analyses.quality_sub_scores",
         "content_sources.author",
         "content_sources.title",
-        "content_sources.source_url"
+        "content_sources.source_url",
+        "article_analyses.analysis_mode",
+        "article_analyses.commentary_quality_score",
+        "article_analyses.commentary_violation_scores",
+        "article_analyses.commentary_quality_sub_scores"
       ).map { |row| ROW_KEYS.zip(row).to_h }
   end
 
@@ -152,6 +160,48 @@ class PublicationAnalyticsService
         total_severity: total_severity,
         title: r[:title], source_url: r[:source_url], author: r[:author] }
     }.sort_by { |a| -a[:total_severity] }.first(10)
+  end
+
+  def compute_commentary_stats(rows)
+    commentary_rows = rows.select { |r| r[:analysis_mode].in?(%w[commentary dual]) && r[:commentary_quality_score].present? }
+    return { total: 0, avg_quality: 0, violation_fingerprint: [] } if commentary_rows.empty?
+
+    scores = commentary_rows.map { |r| r[:commentary_quality_score] }
+
+    # Commentary violation fingerprint
+    violation_counts = Hash.new(0)
+    commentary_rows.each do |r|
+      next unless r[:commentary_violation_scores].is_a?(Hash)
+      r[:commentary_violation_scores].each do |key, data|
+        next unless data.is_a?(Hash) && data["severity"].to_i > 0
+        violation_counts[key] += 1
+      end
+    end
+    total = commentary_rows.length.to_f
+    fingerprint = violation_counts.sort_by { |_, c| -c }.first(10).map { |key, c|
+      { violation: key, count: c, pct: ((c / total) * 100).round }
+    }
+
+    {
+      total: commentary_rows.length,
+      avg_quality: (scores.sum.to_f / scores.length).round,
+      violation_fingerprint: fingerprint
+    }
+  end
+
+  def compute_dual_scan_stats(rows)
+    dual_rows = rows.select { |r| r[:analysis_mode] == "dual" }
+    return { total: 0, mislabeled_advocacy: 0 } if dual_rows.empty?
+
+    # Mislabeled advocacy: news quality < 40 AND commentary quality >= 60
+    mislabeled = dual_rows.count { |r|
+      r[:quality_score].to_i < 40 && r[:commentary_quality_score].to_i >= 60
+    }
+
+    {
+      total: dual_rows.length,
+      mislabeled_advocacy: mislabeled
+    }
   end
 
   def compute_writer_rankings(writer_stats)
