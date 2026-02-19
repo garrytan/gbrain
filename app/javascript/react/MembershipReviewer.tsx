@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { apiFetch, scoreColor, scoreBadge, timeAgo, statusIcon, statusColor } from './shared/helpers';
 import { useToast, Toast } from './shared/useToast';
 import { ItemList, FilterTabs, SidebarSearch } from './shared/ItemList';
+import { useListNavigation } from './shared/useListNavigation';
 
 // ─── Types ──────────────────────────────────────────────────────
 
@@ -27,6 +28,11 @@ interface Screening {
   flags: ScreeningFlag[] | null;
 }
 
+interface DeliveryEvent {
+  event_type: string;
+  at: string;
+}
+
 interface WelcomeEmail {
   id: number;
   status: string;
@@ -38,6 +44,13 @@ interface WelcomeEmail {
   final_body: string | null;
   edited: boolean;
   diff: string | null;
+  generated_at: string | null;
+  approved_at: string | null;
+  sent_at: string | null;
+  error_message: string | null;
+  sent_message_id: string | null;
+  retry_count: number;
+  delivery_events: DeliveryEvent[];
 }
 
 interface ApplicantUser {
@@ -193,6 +206,131 @@ function ApplicantContextPanel({ membership }: { membership: MembershipData }) {
           <div className="text-xs text-gray-700 leading-snug">{screening.affinity_reasoning}</div>
         </div>
       )}
+    </div>
+  );
+}
+
+function StatusPane({ welcomeEmail }: { welcomeEmail: WelcomeEmail | null }) {
+  const [expanded, setExpanded] = useState(false);
+
+  if (!welcomeEmail) return null;
+
+  const hasError = welcomeEmail.error_message || welcomeEmail.status === 'failed';
+  const isRetrying = welcomeEmail.status === 'sending' && welcomeEmail.retry_count > 0;
+  const autoExpand = hasError || isRetrying;
+  const isExpanded = expanded || autoExpand;
+
+  const events = welcomeEmail.delivery_events || [];
+  const delivered = events.find(e => e.event_type === 'delivered');
+  const opened = events.find(e => e.event_type === 'opened');
+  const clicked = events.filter(e => e.event_type === 'clicked');
+  const bounced = events.find(e => e.event_type === 'bounced');
+
+  // Build collapsed summary
+  const summaryParts: string[] = [];
+  if (welcomeEmail.approved_at) summaryParts.push('Approved');
+  if (welcomeEmail.status === 'sent' || welcomeEmail.sent_at) summaryParts.push('Sent');
+  if (delivered) summaryParts.push('Delivered');
+  if (opened) summaryParts.push('Opened');
+  if (clicked.length > 0) summaryParts.push(`Clicked ${clicked.length}x`);
+  if (bounced) summaryParts.push('Bounced');
+  if (welcomeEmail.status === 'failed') summaryParts.push('Failed');
+  if (welcomeEmail.status === 'sending') summaryParts.push(isRetrying ? `Sending (retry ${welcomeEmail.retry_count})` : 'Sending');
+
+  const summaryIcon = hasError || bounced ? '\u2717' : '\u2713';
+  const summaryColor = hasError || bounced ? 'text-red-600' : 'text-emerald-600';
+
+  if (!isExpanded) {
+    return (
+      <div
+        className="px-4 py-1.5 border-b border-[var(--fog-dark,#d1d5db)] bg-[#fafafa] flex items-center gap-2 cursor-pointer shrink-0"
+        onClick={() => setExpanded(true)}
+        data-testid="status-pane-collapsed"
+      >
+        <span className="text-[13px] text-gray-400">{'\u24D8'}</span>
+        <span className={`text-[13px] ${summaryColor}`}>
+          {summaryIcon} {summaryParts.join(' \u00B7 ') || 'No status'}
+        </span>
+      </div>
+    );
+  }
+
+  const formatTime = (iso: string | null) => {
+    if (!iso) return null;
+    const d = new Date(iso);
+    return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) + ' ' +
+           d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+  };
+
+  return (
+    <div
+      className={`px-4 py-2 border-b shrink-0 ${hasError ? 'border-red-200 bg-red-50/50' : 'border-[var(--fog-dark,#d1d5db)] bg-[#fafafa]'}`}
+      data-testid="status-pane-expanded"
+    >
+      <div className="flex items-center justify-between mb-1.5">
+        <span className="text-[13px] text-gray-400">{'\u24D8'} Status</span>
+        {!autoExpand && (
+          <button onClick={() => setExpanded(false)} className="text-gray-400 text-xs cursor-pointer bg-transparent border-0">
+            {'\u00D7'}
+          </button>
+        )}
+      </div>
+      <div className="grid grid-cols-[80px_1fr] gap-y-1 text-[13px]">
+        {/* Membership */}
+        <span className="text-gray-400">Membership</span>
+        <span>
+          {welcomeEmail.approved_at
+            ? <span className="text-emerald-600">{'\u2713'} Approved {formatTime(welcomeEmail.approved_at)}</span>
+            : <span className="text-gray-400">Pending</span>}
+        </span>
+
+        {/* Email */}
+        <span className="text-gray-400">Email</span>
+        <span>
+          {welcomeEmail.status === 'failed'
+            ? <span className="text-red-600">{'\u2717'} Failed {formatTime(welcomeEmail.sent_at)}</span>
+            : welcomeEmail.status === 'sent'
+              ? <span className="text-emerald-600">{'\u2713'} Sent {formatTime(welcomeEmail.sent_at)}</span>
+              : welcomeEmail.status === 'sending'
+                ? <span className="text-amber-600">{isRetrying ? `Sending (retry ${welcomeEmail.retry_count})` : 'Sending...'}</span>
+                : <span className="text-gray-400">{welcomeEmail.status}</span>}
+        </span>
+
+        {/* Retries (only if any) */}
+        {welcomeEmail.retry_count > 0 && (
+          <>
+            <span className="text-gray-400">Retries</span>
+            <span>
+              {Array.from({ length: Math.min(welcomeEmail.retry_count, 5) }, (_, i) => (
+                <span key={i} className="text-amber-500">{'\u25CF'}</span>
+              ))}
+              {' '}{welcomeEmail.retry_count}/5
+              {welcomeEmail.status === 'failed' && ' exhausted'}
+            </span>
+          </>
+        )}
+
+        {/* Error */}
+        {welcomeEmail.error_message && (
+          <>
+            <span className="text-gray-400">Error</span>
+            <span className="text-red-600 text-xs break-all">{welcomeEmail.error_message}</span>
+          </>
+        )}
+
+        {/* Delivery */}
+        <span className="text-gray-400">Delivery</span>
+        <span>
+          {events.length === 0
+            ? <span className="text-gray-400">{'\u2014'}</span>
+            : <span className="text-emerald-600">
+                {delivered && <>{'\u2713'} Delivered {formatTime(delivered.at)}</>}
+                {opened && <> {'\u2192'} Opened {formatTime(opened.at)}</>}
+                {clicked.length > 0 && <> {'\u2192'} Clicked {clicked.length}x</>}
+                {bounced && <span className="text-red-600"> {'\u2717'} Bounced {formatTime(bounced.at)}</span>}
+              </span>}
+        </span>
+      </div>
     </div>
   );
 }
@@ -415,7 +553,6 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
   }, [reviewUrl]);
 
   const current = memberships.find(m => m.id === selectedId) || null;
-  const selectedIndex = memberships.findIndex(m => m.id === selectedId);
   const currentStatus = current ? getStatus(current) : null;
   const emailStatus = current?.welcome_email?.status;
 
@@ -430,6 +567,7 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
     const s = m.welcome_email?.status;
     return !s || s === 'generating' || s === 'pending' || s === 'generated';
   }).length;
+  const failedCount = memberships.filter(m => m.welcome_email?.status === 'failed').length;
 
   // Client-side filtering for sidebar
   const filteredMemberships = memberships.filter(m => {
@@ -447,6 +585,8 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
     }
     return true;
   });
+
+  const { navigateNext, navigatePrev } = useListNavigation(filteredMemberships, selectedId, setSelectedId);
 
   // Button availability
   const emailReady = emailStatus === 'generated';
@@ -495,8 +635,8 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
         .then((data: MembershipData[]) => {
           setMemberships(prev => prev.map(local => {
             const remote = data.find(d => d.id === local.id);
-            if (remote?.welcome_email && local.welcome_email?.status === 'sending' && remote.welcome_email.status === 'sent') {
-              return { ...local, welcome_email: { ...local.welcome_email!, status: 'sent' } };
+            if (remote?.welcome_email && local.welcome_email?.status === 'sending' && remote.welcome_email.status !== 'sending') {
+              return { ...local, welcome_email: remote.welcome_email };
             }
             return local;
           }));
@@ -678,6 +818,42 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
     }
   }, [approvedCount, reviewUrl, csrfToken]);
 
+  const handleRetryFailed = useCallback(async () => {
+    if (!failedCount || !confirm(`Retry ${failedCount} failed welcome emails?`)) return;
+    setLoadingAction('retryFailed');
+    showToast(`Retrying ${failedCount} failed emails...`);
+    try {
+      const url = reviewUrl.replace('/review.json', '/retry_failed_welcomes.json');
+      const res = await apiFetch(url, csrfToken, { method: 'POST' });
+      const data = await res.json();
+      showToast(`Sent ${data.sent}${data.failed ? `, ${data.failed} failed` : ''}`);
+    } finally {
+      setLoadingAction(null);
+    }
+  }, [failedCount, reviewUrl, csrfToken]);
+
+  const handleRetryStuckSending = useCallback(async () => {
+    if (!sendingCount || !confirm(`Retry ${sendingCount} stuck sending emails?`)) return;
+    setLoadingAction('retryStuck');
+    showToast(`Retrying ${sendingCount} stuck emails...`);
+    try {
+      const url = reviewUrl.replace('/review.json', '/retry_stuck_sending.json');
+      const res = await apiFetch(url, csrfToken, { method: 'POST' });
+      const data = await res.json();
+      const parts = [];
+      if (data.sent > 0) parts.push(`${data.sent} sent`);
+      if (data.already_delivered > 0) parts.push(`${data.already_delivered} already delivered`);
+      if (data.failed > 0) parts.push(`${data.failed} failed`);
+      showToast(parts.join(', ') || 'No stuck emails found');
+      // Refresh the list
+      apiFetch(reviewUrl, csrfToken).then(r => r.json()).then(setMemberships);
+    } catch {
+      showToast('Error retrying stuck emails');
+    } finally {
+      setLoadingAction(null);
+    }
+  }, [sendingCount, reviewUrl, csrfToken]);
+
   const handleBatchGenerate = useCallback(async () => {
     if (loadingAction) return;
     if (!confirm(`Generate welcome emails for ${ungeneratedCount} applicants who don't have one yet?`)) return;
@@ -740,12 +916,12 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
         case 'j':
         case 'ArrowDown':
           e.preventDefault();
-          if (selectedIndex < memberships.length - 1) setSelectedId(memberships[selectedIndex + 1].id);
+          navigateNext();
           break;
         case 'k':
         case 'ArrowUp':
           e.preventDefault();
-          if (selectedIndex > 0) setSelectedId(memberships[selectedIndex - 1].id);
+          navigatePrev();
           break;
         case 'a':
           e.preventDefault();
@@ -768,7 +944,7 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [memberships, selectedIndex, loadingAction]);
+  }, [navigateNext, navigatePrev, loadingAction]);
 
   if (loading) {
     return <div className="p-6 text-gray-400 text-center">Loading applications...</div>;
@@ -836,6 +1012,16 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
                   >
                     {loadingAction === 'batch_regenerate' ? 'Regenerating...' : `Regen All (${memberships.length})`}
                   </button>
+                  {sendingCount > 0 && (
+                    <button
+                      onClick={handleRetryStuckSending}
+                      disabled={loadingAction === 'retryStuck'}
+                      className="px-3 py-1.5 text-[13px] rounded border border-amber-600 text-amber-700 font-medium bg-amber-50 cursor-pointer"
+                      style={{ opacity: loadingAction === 'retryStuck' ? 0.6 : 1 }}
+                    >
+                      {loadingAction === 'retryStuck' ? 'Retrying...' : `Retry ${sendingCount} Sending`}
+                    </button>
+                  )}
                   <button
                     onClick={handleSendQueued}
                     disabled={approvedCount === 0 || loadingAction === 'sendQueued'}
@@ -846,8 +1032,21 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
                   >
                     {loadingAction === 'sendQueued' ? 'Sending...' : `Send All Queued (${approvedCount})`}
                   </button>
+                  {failedCount > 0 && (
+                    <button
+                      onClick={handleRetryFailed}
+                      disabled={loadingAction === 'retryFailed'}
+                      className="px-3 py-1.5 text-[13px] rounded border-0 text-white font-medium bg-amber-600 cursor-pointer"
+                      style={{ opacity: loadingAction === 'retryFailed' ? 0.6 : 1 }}
+                    >
+                      {loadingAction === 'retryFailed' ? 'Retrying...' : `Retry ${failedCount} Failed`}
+                    </button>
+                  )}
                 </div>
               </div>
+
+              {/* Status pane */}
+              <StatusPane welcomeEmail={current.welcome_email} />
 
               {/* Email editor: side-by-side markdown + preview */}
               <div className="flex-1 flex overflow-hidden relative">
@@ -956,6 +1155,16 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
                 >
                   {loadingAction === 'sendQueued' ? 'Sending...' : `Send All Queued (${approvedCount})`}
                 </button>
+                {failedCount > 0 && (
+                  <button
+                    onClick={handleRetryFailed}
+                    disabled={loadingAction === 'retryFailed'}
+                    className="px-3 py-1.5 text-[13px] rounded border-0 text-white font-medium bg-amber-600 cursor-pointer"
+                    style={{ opacity: loadingAction === 'retryFailed' ? 0.6 : 1 }}
+                  >
+                    {loadingAction === 'retryFailed' ? 'Retrying...' : `Retry ${failedCount} Failed`}
+                  </button>
+                )}
               </div>
             </>
           ) : (
