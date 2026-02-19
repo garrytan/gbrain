@@ -68,6 +68,39 @@ class ArticleAnalysisTest < ActiveSupport::TestCase
     end
   end
 
+  test "validates analysis_mode inclusion" do
+    %w[news commentary dual].each do |valid_mode|
+      @completed.analysis_mode = valid_mode
+      assert @completed.valid?, "Expected analysis_mode '#{valid_mode}' to be valid"
+    end
+
+    @completed.analysis_mode = "invalid"
+    assert_not @completed.valid?
+    assert_includes @completed.errors[:analysis_mode], "is not included in the list"
+  end
+
+  test "analysis_mode defaults to news" do
+    source = content_sources(:growsf_police_article)
+    analysis = ArticleAnalysis.new(content_source: source, status: "pending")
+    assert_equal "news", analysis.analysis_mode
+  end
+
+  test "validates commentary_quality_score in range" do
+    @completed.commentary_quality_score = 150
+    assert_not @completed.valid?
+
+    @completed.commentary_quality_score = -1
+    assert_not @completed.valid?
+
+    @completed.commentary_quality_score = 75
+    assert @completed.valid?
+  end
+
+  test "allows nil commentary_quality_score" do
+    @completed.commentary_quality_score = nil
+    assert @completed.valid?
+  end
+
   # ─────────────────────────────────────────────────────────
   # before_save callback
   # ─────────────────────────────────────────────────────────
@@ -289,6 +322,60 @@ class ArticleAnalysisTest < ActiveSupport::TestCase
     assert_equal "very_poor", ArticleAnalysis.quality_label(10)
   end
 
+  test "commentary_quality_label returns tier based on commentary_quality_score" do
+    @completed.commentary_quality_score = 85
+    assert_equal "excellent", @completed.commentary_quality_label
+
+    @completed.commentary_quality_score = 45
+    assert_equal "fair", @completed.commentary_quality_label
+
+    @completed.commentary_quality_score = nil
+    assert_nil @completed.commentary_quality_label
+  end
+
+  test "dual_scan_synthesis returns nil for non-dual mode" do
+    @completed.analysis_mode = "news"
+    assert_nil @completed.dual_scan_synthesis
+
+    @completed.analysis_mode = "commentary"
+    assert_nil @completed.dual_scan_synthesis
+  end
+
+  test "dual_scan_synthesis identifies mislabeled advocacy" do
+    @completed.analysis_mode = "dual"
+    @completed.quality_score = 30
+    @completed.commentary_quality_score = 70
+    assert_match(/Weak journalism, decent opinion/, @completed.dual_scan_synthesis)
+  end
+
+  test "dual_scan_synthesis identifies poor quality in both modes" do
+    @completed.analysis_mode = "dual"
+    @completed.quality_score = 20
+    @completed.commentary_quality_score = 25
+    assert_match(/Poor quality/, @completed.dual_scan_synthesis)
+  end
+
+  test "dual_scan_synthesis identifies competent dual content" do
+    @completed.analysis_mode = "dual"
+    @completed.quality_score = 70
+    @completed.commentary_quality_score = 65
+    assert_match(/Competent as both/, @completed.dual_scan_synthesis)
+  end
+
+  test "dual_scan_synthesis identifies solid journalism" do
+    @completed.analysis_mode = "dual"
+    @completed.quality_score = 80
+    @completed.commentary_quality_score = 35
+    assert_match(/Solid journalism/, @completed.dual_scan_synthesis)
+  end
+
+  test "dual_scan_synthesis handles mixed signals" do
+    @completed.analysis_mode = "dual"
+    @completed.quality_score = 45
+    @completed.commentary_quality_score = 50
+    assert_match(/Mixed signals/, @completed.dual_scan_synthesis)
+  end
+
   # ─────────────────────────────────────────────────────────
   # SpiderScoring: violation_scores → sub-scores derivation
   # ─────────────────────────────────────────────────────────
@@ -398,6 +485,130 @@ class ArticleAnalysisTest < ActiveSupport::TestCase
     assert_equal 100, analysis.bias_sub_scores["advocacy_crossing"]
   ensure
     analysis&.destroy
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Commentary SpiderScoring
+  # ─────────────────────────────────────────────────────────
+
+  test "compute_spider_scores derives commentary_quality_sub_scores from commentary_violation_scores" do
+    source = content_sources(:growsf_police_article)
+    analysis = ArticleAnalysis.create!(
+      content_source: source,
+      status: "completed",
+      analysis_mode: "commentary",
+      commentary_violation_scores: {
+        "strawmanning" => { "severity" => 2, "evidence" => ["misrepresented opposition"] },
+        "no_counterevidence" => { "severity" => 1, "evidence" => ["no rebuttal addressed"] },
+        "logical_fallacy" => { "severity" => 3, "evidence" => ["slippery slope argument"] },
+        "unsupported_claims" => { "severity" => 0, "evidence" => [] },
+        "undisclosed_conflict" => { "severity" => 2, "evidence" => ["author is on the board"] }
+      }
+    )
+
+    # opponent_engagement maps to MAX(strawmanning=2, no_counterevidence=1) = 2
+    assert_equal 33, analysis.commentary_quality_sub_scores["opponent_engagement"] # 100 - 2*33.3
+
+    # logical_validity maps to MAX(logical_fallacy=3, ...) = 3
+    assert_equal 0, analysis.commentary_quality_sub_scores["logical_validity"] # 100 - 3*33.3
+
+    # evidentiary_rigor maps to MAX(unsupported_claims=0, cherry_picked_data=nil, ...) = 0
+    assert_equal 100, analysis.commentary_quality_sub_scores["evidentiary_rigor"]
+
+    # transparency maps to MAX(undisclosed_conflict=2, ...) = 2
+    assert_equal 33, analysis.commentary_quality_sub_scores["transparency"]
+  ensure
+    analysis&.destroy
+  end
+
+  test "compute_spider_scores triggers on commentary_violation_scores change" do
+    source = content_sources(:growsf_police_article)
+    analysis = ArticleAnalysis.create!(
+      content_source: source,
+      status: "completed",
+      analysis_mode: "commentary"
+    )
+    assert_nil analysis.commentary_quality_sub_scores
+
+    # Now update commentary_violation_scores — should trigger compute
+    analysis.update!(
+      commentary_violation_scores: {
+        "thesis_absence" => { "severity" => 1, "evidence" => ["no clear thesis"] }
+      }
+    )
+    assert_not_nil analysis.commentary_quality_sub_scores
+    # thesis_coherence maps to MAX(thesis_absence=1, ...) = 1
+    assert_equal 67, analysis.commentary_quality_sub_scores["thesis_coherence"]
+  ensure
+    analysis&.destroy
+  end
+
+  test "compute_spider_scores handles both news and commentary violations in dual mode" do
+    source = content_sources(:growsf_police_article)
+    analysis = ArticleAnalysis.create!(
+      content_source: source,
+      status: "completed",
+      analysis_mode: "dual",
+      violation_scores: {
+        "source_imbalance" => { "severity" => 2, "evidence" => ["one side only"] }
+      },
+      commentary_violation_scores: {
+        "strawmanning" => { "severity" => 3, "evidence" => ["misrepresented argument"] }
+      }
+    )
+
+    # News spider scores populated
+    assert_equal 67, analysis.bias_sub_scores["source_selection"]
+    assert_equal 33, analysis.quality_sub_scores["source_diversity"]
+
+    # Commentary spider scores populated
+    assert_equal 0, analysis.commentary_quality_sub_scores["opponent_engagement"] # strawmanning=3
+  ensure
+    analysis&.destroy
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Weighted Violation Totals
+  # ─────────────────────────────────────────────────────────
+
+  test "weighted_violation_total applies news severity weights" do
+    source = content_sources(:growsf_police_article)
+    analysis = ArticleAnalysis.create!(
+      content_source: source,
+      status: "completed",
+      violation_scores: {
+        "unlabeled_opinion" => { "severity" => 2, "evidence" => [] },     # ×1.5 = 3.0
+        "editorializing" => { "severity" => 1, "evidence" => [] },        # ×1.25 = 1.25
+        "loaded_language" => { "severity" => 1, "evidence" => [] }        # ×1.0 = 1.0
+      }
+    )
+
+    assert_in_delta 5.25, analysis.weighted_violation_total, 0.01
+  ensure
+    analysis&.destroy
+  end
+
+  test "commentary_weighted_violation_total applies commentary severity weights" do
+    source = content_sources(:growsf_police_article)
+    analysis = ArticleAnalysis.create!(
+      content_source: source,
+      status: "completed",
+      analysis_mode: "commentary",
+      commentary_violation_scores: {
+        "strawmanning" => { "severity" => 2, "evidence" => [] },          # ×1.5 = 3.0
+        "unsupported_claims" => { "severity" => 1, "evidence" => [] },    # ×1.25 = 1.25
+        "emotional_manipulation" => { "severity" => 1, "evidence" => [] } # ×1.0 = 1.0
+      }
+    )
+
+    assert_in_delta 5.25, analysis.commentary_weighted_violation_total, 0.01
+  ensure
+    analysis&.destroy
+  end
+
+  test "weighted_violation_total returns 0 for blank scores" do
+    assert_equal 0.0, ArticleAnalysis.new.weighted_violation_total
+    assert_equal 0.0, ArticleAnalysis.new.commentary_weighted_violation_total
   end
 
   # ─────────────────────────────────────────────────────────

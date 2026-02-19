@@ -1,4 +1,5 @@
 # Two-pass LLM bias analysis for news articles (v2).
+# Inherits shared infrastructure from ArticleAnalyzerBase.
 #
 # Pipeline:
 #   Pass 1 (Haiku, cheap): Extract structured facts from article text
@@ -18,21 +19,7 @@
 #   result = ArticleBiasAnalyzer.new(content_source).analyze!
 #
 # Guard: raises Error if content is blank or < 200 characters.
-class ArticleBiasAnalyzer
-  include VerboseLogging
-
-  class Error < StandardError; end
-
-  MIN_CONTENT_LENGTH = 200
-  MAX_CONTENT_LENGTH = 15_000
-
-  # Fixed topic taxonomy — validated in tool schema enum AND stripped in Ruby
-  TOPIC_TAGS = %w[
-    policing housing education immigration homelessness transit
-    public_health budget elections development environment tech_industry
-    labor criminal_justice civil_rights local_government state_government
-    federal_government
-  ].freeze
+class ArticleBiasAnalyzer < ArticleAnalyzerBase
 
   # ─────────────────────────────────────────────────────────
   # Pass 1: Haiku Extraction
@@ -501,18 +488,10 @@ class ArticleBiasAnalyzer
     }
   }.freeze
 
-  def initialize(content_source)
-    @source = content_source
-    @content = effective_content
-    @total_input_tokens = 0
-    @total_output_tokens = 0
-  end
-
   # Returns a hash with all analysis fields ready to persist.
   # Raises Error if content is blank or too short.
   def analyze!
-    raise Error, "No content to analyze" if @content.blank?
-    raise Error, "Content too short (#{@content.length} chars, minimum #{MIN_CONTENT_LENGTH})" if @content.length < MIN_CONTENT_LENGTH
+    validate_content!
 
     log "[ArticleBiasAnalyzer].analyze! - starting two-pass analysis (v2)"
     log "  source: #{@source.title&.truncate(60) || @source.source_url}"
@@ -539,11 +518,6 @@ class ArticleBiasAnalyzer
   end
 
   private
-
-  def effective_content
-    content = @source.ai_readable_content
-    content&.truncate(MAX_CONTENT_LENGTH)
-  end
 
   # Pass 1: Cheap Haiku extraction of structured facts
   def extract_with_haiku
@@ -622,10 +596,7 @@ class ArticleBiasAnalyzer
   end
 
   def build_extraction_prompt
-    parts = []
-    parts << "ARTICLE TITLE: #{@source.title}" if @source.title.present?
-    parts << "AUTHOR: #{@source.author}" if @source.author.present?
-    parts << "PUBLICATION: #{@source.publication&.name}" if @source.publication.present?
+    parts = build_content_header
     parts << ""
     parts << "ARTICLE TEXT:"
     parts << @content
@@ -711,28 +682,4 @@ class ArticleBiasAnalyzer
     parts.join("\n")
   end
 
-  def extract_tool_input(response, tool_name)
-    tool_use = response[:tool_use]&.first
-    raise Error, "No #{tool_name} response from LLM" unless tool_use
-
-    input = tool_use[:input]
-    input = input.is_a?(Hash) ? input.symbolize_keys : input.to_h.symbolize_keys
-    input
-  end
-
-  def track_tokens(response)
-    metadata = response[:metadata] || {}
-    @total_input_tokens += (metadata[:input_tokens] || 0)
-    @total_output_tokens += (metadata[:output_tokens] || 0)
-  end
-
-  # Strip any tags not in the allowed taxonomy (belt + suspenders with schema enum)
-  def sanitize_topic_tags(tags)
-    Array.wrap(tags).select { |t| t.is_a?(String) && TOPIC_TAGS.include?(t) }
-  end
-
-  def count_violations(violations)
-    return 0 unless violations.is_a?(Hash)
-    violations.count { |_, v| v.is_a?(Hash) && v["severity"].to_i > 0 }
-  end
 end

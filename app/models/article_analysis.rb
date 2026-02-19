@@ -47,9 +47,13 @@ class ArticleAnalysis < ApplicationRecord
   has_many :article_entity_mentions, dependent: :destroy
   has_many :entities, through: :article_entity_mentions
 
+  ANALYSIS_MODES = %w[news commentary dual].freeze
+
   validates :content_source_id, uniqueness: true
   validates :bias_score, inclusion: { in: -100..100 }, allow_nil: true
   validates :quality_score, inclusion: { in: 0..100 }, allow_nil: true
+  validates :commentary_quality_score, inclusion: { in: 0..100 }, allow_nil: true
+  validates :analysis_mode, inclusion: { in: ANALYSIS_MODES }
   validates :status, presence: true, inclusion: { in: %w[pending analyzing completed failed unworthy] }
 
   before_save :sync_denormalized_ids
@@ -169,6 +173,7 @@ class ArticleAnalysis < ApplicationRecord
   end
 
   # Quality tier label (mirrors ContentSource.affinity_label pattern)
+  # Works for both news quality_score and commentary_quality_score
   def self.quality_label(score)
     case score.to_i
     when 80..100 then "excellent"
@@ -176,6 +181,30 @@ class ArticleAnalysis < ApplicationRecord
     when 40..59 then "fair"
     when 20..39 then "poor"
     else "very_poor"
+    end
+  end
+
+  # Convenience for commentary quality tier
+  def commentary_quality_label
+    return nil unless commentary_quality_score
+    self.class.quality_label(commentary_quality_score)
+  end
+
+  # Dual-scan synthesis: one-line summary comparing news and commentary scores
+  def dual_scan_synthesis
+    return nil unless analysis_mode == "dual"
+    news_q = quality_score.to_i
+    comm_q = commentary_quality_score.to_i
+    if news_q < 40 && comm_q >= 60
+      "Presented as news but functions as commentary. Weak journalism, decent opinion."
+    elsif news_q < 40 && comm_q < 40
+      "Poor quality as either news or commentary."
+    elsif news_q >= 60 && comm_q >= 60
+      "Competent as both news and commentary."
+    elsif news_q >= 60
+      "Solid journalism."
+    else
+      "Mixed signals — review violation details."
     end
   end
 
