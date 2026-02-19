@@ -1,8 +1,13 @@
-<% if @writer_rankings.values.any?(&:present?) %>
+<% commentary_only = @publication.outlet_mode == "commentary" %>
+<% rankings_to_show = commentary_only ?
+  { "Highest Quality" => :highest_quality, "Lowest Quality" => :lowest_quality } :
+  { "Most Biased" => :most_biased, "Most Neutral" => :most_neutral, "Highest Quality" => :highest_quality, "Lowest Quality" => :lowest_quality }
+%>
+<% if rankings_to_show.any? { |_, key| @writer_rankings[key].present? } %>
   <div style="margin-bottom: 24px;">
     <h2 style="font-size: 15px; font-weight: 600; margin-bottom: 10px;">Writer Rankings</h2>
     <div class="grid grid-cols-1 sm:grid-cols-2 gap-6">
-      <% { "Most Biased" => :most_biased, "Most Neutral" => :most_neutral, "Highest Quality" => :highest_quality, "Lowest Quality" => :lowest_quality }.each do |label, key| %>
+      <% rankings_to_show.each do |label, key| %>
         <% writers = @writer_rankings[key] %>
         <% next unless writers.present? %>
         <div>

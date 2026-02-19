@@ -1,21 +1,35 @@
+<% commentary_only = @publication.outlet_mode == "commentary" %>
 <div class="grid grid-cols-2 sm:grid-cols-5 gap-4 mb-6">
   <div class="stat-card">
     <div class="stat-label">Analyzed</div>
     <div class="stat-value"><%= @stats[:total_analyzed] %> / <%= @stats[:total_articles] %></div>
   </div>
-  <div class="stat-card">
-    <div class="stat-label">Avg Bias</div>
-    <div class="stat-value"><%= @stats[:avg_bias] > 0 ? "+#{@stats[:avg_bias]}" : @stats[:avg_bias] %></div>
-    <%= render "bias_spectrum", score: @stats[:avg_bias] %>
-  </div>
-  <div class="stat-card">
-    <div class="stat-label">Avg Quality</div>
-    <div class="stat-value"><%= @stats[:avg_quality] %>/100</div>
-  </div>
-  <div class="stat-card">
-    <div class="stat-label">One-Sided</div>
-    <div class="stat-value"><%= @stats[:one_sided_pct] %>%</div>
-  </div>
+  <% if commentary_only %>
+    <div class="stat-card">
+      <div class="stat-label">Mode</div>
+      <div class="stat-value" style="font-size: 14px;">Commentary</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Avg Commentary Quality</div>
+      <div class="stat-value" style="color: #1565C0;"><%= @commentary_stats[:avg_quality] || 0 %>/100</div>
+    </div>
+  <% else %>
+    <div class="stat-card">
+      <div class="stat-label">Avg Bias</div>
+      <div class="stat-value"><%= @stats[:avg_bias] > 0 ? "+#{@stats[:avg_bias]}" : @stats[:avg_bias] %></div>
+      <%= render "bias_spectrum", score: @stats[:avg_bias] %>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Avg Quality</div>
+      <div class="stat-value"><%= @stats[:avg_quality] %>/100</div>
+    </div>
+  <% end %>
+  <% unless commentary_only %>
+    <div class="stat-card">
+      <div class="stat-label">One-Sided</div>
+      <div class="stat-value"><%= @stats[:one_sided_pct] %>%</div>
+    </div>
+  <% end %>
   <div class="stat-card">
     <div class="stat-label">Writers</div>
     <div class="stat-value"><%= @writer_stats.length %></div>

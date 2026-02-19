@@ -127,7 +127,8 @@ class ArticleAnalysis < ApplicationRecord
         "content_sources.author",
         "COUNT(*) as article_count",
         "ROUND(AVG(article_analyses.bias_score)) as avg_bias",
-        "ROUND(AVG(article_analyses.quality_score)) as avg_quality"
+        "ROUND(AVG(article_analyses.quality_score)) as avg_quality",
+        "ROUND(AVG(article_analyses.commentary_quality_score)) as avg_commentary_quality"
       )
       .order("avg_bias ASC")
   }

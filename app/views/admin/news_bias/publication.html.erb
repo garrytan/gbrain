@@ -1,4 +1,5 @@
 <%= render "bias_styles" %>
+<% commentary_only = @publication.outlet_mode == "commentary" %>
 
 <div class="admin-panel min-h-screen p-4 md:p-6">
   <%# Header %>
@@ -98,7 +99,9 @@
             <%= link_to ws.author, admin_news_bias_writer_path(author: ws.author), class: "link" %>
           </div>
           <div class="writer-count"><%= ws.article_count %> articles</div>
-          <div><%= render "bias_badge", score: ws.avg_bias.to_i %></div>
+          <% unless commentary_only %>
+            <div><%= render "bias_badge", score: ws.avg_bias.to_i %></div>
+          <% end %>
           <div>
             <% ql = ArticleAnalysis.quality_label(ws.avg_quality) %>
             <span class="badge quality-<%= ql %>" style="font-size: 10px;"><%= ws.avg_quality %> quality</span>
@@ -122,7 +125,7 @@
             <th>Article</th>
             <th>Author</th>
             <th>Status</th>
-            <th>Bias</th>
+            <% unless commentary_only %><th>Bias</th><% end %>
             <th>Quality</th>
             <th style="text-align: right;">Actions</th>
           </tr>
@@ -158,17 +161,20 @@
                   <span class="text-light">Not analyzed</span>
                 <% end %>
               </td>
+              <% unless commentary_only %>
+                <td>
+                  <% if completed && article.bias_score.present? %>
+                    <%= render "bias_badge", score: article.bias_score %>
+                  <% else %>
+                    <span class="text-light">-</span>
+                  <% end %>
+                </td>
+              <% end %>
               <td>
-                <% if completed && article.bias_score.present? %>
-                  <%= render "bias_badge", score: article.bias_score %>
-                <% else %>
-                  <span class="text-light">-</span>
-                <% end %>
-              </td>
-              <td>
-                <% if completed && article.quality_score.present? %>
-                  <% ql = ArticleAnalysis.quality_label(article.quality_score) %>
-                  <span class="badge quality-<%= ql %>"><%= article.quality_score %></span>
+                <% q_score = commentary_only ? article.try(:commentary_quality_score) : article.quality_score %>
+                <% if completed && q_score.present? %>
+                  <% ql = ArticleAnalysis.quality_label(q_score) %>
+                  <span class="badge quality-<%= ql %>"><%= q_score %></span>
                 <% else %>
                   <span class="text-light">-</span>
                 <% end %>

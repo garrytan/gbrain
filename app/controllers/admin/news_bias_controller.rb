@@ -78,6 +78,7 @@ class Admin::NewsBiasController < Admin::BaseController
         "article_analyses.status as analysis_status",
         "article_analyses.bias_score",
         "article_analyses.quality_score",
+        "article_analyses.commentary_quality_score",
         "article_analyses.article_type",
         "article_analyses.logical_fallacies",
         "article_analyses.loaded_language",

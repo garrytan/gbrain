@@ -243,18 +243,21 @@ class PublicationAnalyticsService
   # Splits combo author rows ("Joe Eskenazi, Lydia Chávez") into individual
   # writer entries, merging article counts and averaging bias/quality scores.
   def split_writer_stats(stats)
+    commentary_only = @publication.outlet_mode == "commentary"
     individual = Hash.new { |h, k| h[k] = { article_count: 0, bias_scores: [], quality_scores: [] } }
 
     stats.each do |ws|
       names = Writer.split_author_string(ws.author)
       names = [ws.author] if names.empty?
 
+      quality = commentary_only ? ws.try(:avg_commentary_quality).to_f : ws.avg_quality.to_f
+
       names.each do |name|
         canonical = Writer.canonicalize(name)
         individual[canonical][:name] ||= name
         individual[canonical][:article_count] += ws.article_count.to_i
         individual[canonical][:bias_scores] << ws.avg_bias.to_f
-        individual[canonical][:quality_scores] << ws.avg_quality.to_f
+        individual[canonical][:quality_scores] << quality
       end
     end
 
