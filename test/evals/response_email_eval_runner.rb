@@ -267,14 +267,17 @@ class ResponseEmailEvalRunner
 
   # Ephemeral UserReply (inbound)
   class EphemeralUserReply
-    attr_accessor :raw_body, :extracted_body, :from_email, :created_at, :conversation_id
+    attr_accessor :raw_body, :extracted_body, :from_email, :created_at,
+                  :conversation_id, :email_attachments
 
-    def initialize(raw_body:, from_email:, created_at:, extracted_body: nil, conversation_id: nil)
+    def initialize(raw_body:, from_email:, created_at:, extracted_body: nil,
+                   conversation_id: nil, email_attachments: [])
       @raw_body = raw_body
       @extracted_body = extracted_body
       @from_email = from_email
       @created_at = created_at
       @conversation_id = conversation_id
+      @email_attachments = email_attachments
     end
 
     def is_a?(klass)
@@ -283,8 +286,33 @@ class ResponseEmailEvalRunner
     end
 
     def respond_to?(method, include_private = false)
-      return true if method == :conversation_id
+      return true if [:conversation_id, :email_attachments].include?(method.to_sym)
       super
+    end
+  end
+
+  # Ephemeral EmailAttachment for eval cases with attachments
+  class EphemeralEmailAttachment
+    attr_accessor :filename, :content_type, :visual_description, :extracted_text, :byte_size
+
+    def initialize(filename:, content_type:, visual_description: nil, extracted_text: nil, byte_size: nil)
+      @filename = filename
+      @content_type = content_type
+      @visual_description = visual_description
+      @extracted_text = extracted_text
+      @byte_size = byte_size
+    end
+
+    def prompt_description
+      if visual_description.present?
+        desc = "#{filename}: #{visual_description}"
+        desc += "\n  Text in image: #{extracted_text.truncate(500)}" if extracted_text.present?
+        desc
+      elsif extracted_text.present?
+        "#{filename}: contains text: #{extracted_text.truncate(500)}"
+      else
+        "#{filename} (#{content_type})"
+      end
     end
   end
 
@@ -317,11 +345,22 @@ class ResponseEmailEvalRunner
           user: user
         )
       else
+        attachments = (msg["attachments"] || []).map do |a|
+          EphemeralEmailAttachment.new(
+            filename: a["filename"],
+            content_type: a["content_type"],
+            visual_description: a["visual_description"],
+            extracted_text: a["extracted_text"],
+            byte_size: a["byte_size"]
+          )
+        end
+
         EphemeralUserReply.new(
           raw_body: msg["body"],
           from_email: msg["from_email"] || user_email,
           created_at: created_at,
-          conversation_id: "eval-conversation"
+          conversation_id: "eval-conversation",
+          email_attachments: attachments
         )
       end
     end
