@@ -5,7 +5,7 @@ class Admin::NewsBiasController < Admin::BaseController
     @bias_distribution = ArticleAnalysis.bias_distribution
     @publication_stats = ArticleAnalysis.publication_stats.to_a
     @all_publications = Publication
-      .joins("INNER JOIN content_sources ON content_sources.publication_id = publications.id AND content_sources.source_type = 'article'")
+      .joins("INNER JOIN content_sources ON content_sources.publication_id = publications.id AND content_sources.source_type IN ('article', 'blog_post')")
       .joins("LEFT JOIN article_analyses ON article_analyses.content_source_id = content_sources.id")
       .select("publications.*",
         "COUNT(DISTINCT content_sources.id) as article_count",
@@ -34,25 +34,37 @@ class Admin::NewsBiasController < Admin::BaseController
     @source = ContentSource.find(params[:id])
     @publication = @source.publication
     @analysis = @source.article_analysis
-    @content = @source.clean_content.presence || @source.raw_content.presence
+    @content = @source.ai_readable_content
   end
 
   # GET /admin/news_bias/publication/:id
   def publication
     @publication = Publication.find(params[:id])
-    @stats = compute_publication_stats(@publication)
-    raw_writer_stats = ArticleAnalysis.writer_stats(@publication.id).to_a
-    @writer_stats = split_writer_stats(raw_writer_stats)
 
-    # v2: Build writer profiles for overlay spider chart (top 5 writers by article count)
-    @writer_profiles = @writer_stats.first(5).filter_map do |ws|
-      writer = Writer.find_by(canonical_name: Writer.canonicalize(ws.author))
-      next unless writer
-      profile = WriterProfileService.new(writer, publication: @publication).compute
-      next if profile[:article_count] < 3
-      { name: ws.author, profile: profile }
-    end
+    # All aggregation computed by service (single pluck + named keys)
+    analytics = PublicationAnalyticsService.new(@publication).compute_all
+    @stats = analytics[:stats]
+    @figure_rankings = analytics[:figure_rankings]
+    @topic_distribution = analytics[:topic_distribution]
+    @violation_fingerprint = analytics[:violation_fingerprint]
+    @quality_distribution = analytics[:quality_distribution]
+    @egregious_articles = analytics[:egregious_articles]
+    @writer_stats = analytics[:writer_stats]
+    @writer_rankings = analytics[:writer_rankings]
+    @writer_profiles = analytics[:writer_profiles]
 
+    # Top entities mentioned in this publication's articles
+    @top_entities = Entity
+      .joins(article_entity_mentions: :article_analysis)
+      .where(article_analyses: { publication_id: @publication.id, status: "completed" })
+      .group("entities.id")
+      .select("entities.*", "COUNT(article_entity_mentions.id) as mention_count")
+      .order(Arel.sql("COUNT(article_entity_mentions.id) DESC"))
+      .limit(15)
+
+    @insight = PublicationInsight.find_by(publication: @publication)
+
+    # Articles table (pagination stays in controller)
     scope = @publication.content_sources.articles
       .left_joins(:article_analysis)
       .select("content_sources.*",
@@ -126,6 +138,16 @@ class Admin::NewsBiasController < Admin::BaseController
                 notice: "#{count} articles queued for analysis."
   end
 
+  # POST /admin/news_bias/publication/:id/regenerate_insight
+  def regenerate_insight
+    publication = Publication.find(params[:id])
+    insight = PublicationInsight.find_or_initialize_by(publication: publication)
+    insight.update!(status: "pending")
+    BulkJob.perform_later("PublicationInsightJob", publication.id)
+    redirect_to admin_news_bias_publication_path(publication),
+                notice: "Insight generation queued."
+  end
+
   private
 
   def compute_global_stats
@@ -142,17 +164,6 @@ class Admin::NewsBiasController < Admin::BaseController
     }
   end
 
-  def compute_publication_stats(publication)
-    analyses = ArticleAnalysis.completed.by_publication(publication.id)
-    {
-      total_analyzed: analyses.count,
-      avg_bias: analyses.average(:bias_score)&.round || 0,
-      avg_quality: analyses.average(:quality_score)&.round || 0,
-      total_articles: publication.content_sources.articles.count,
-      unworthy_count: ArticleAnalysis.where(publication_id: publication.id, status: "unworthy").count
-    }
-  end
-
   def compute_writer_stats(scope)
     {
       total_articles: scope.count,
@@ -160,32 +171,6 @@ class Admin::NewsBiasController < Admin::BaseController
       avg_quality: scope.average(:quality_score)&.round || 0,
       publications: scope.joins(:publication).distinct.pluck("publications.name")
     }
-  end
-
-  # Splits combo author rows ("Joe Eskenazi, Lydia Chávez") into individual
-  # writer entries, merging article counts and averaging bias scores.
-  def split_writer_stats(stats)
-    individual = Hash.new { |h, k| h[k] = { article_count: 0, bias_scores: [] } }
-
-    stats.each do |ws|
-      names = Writer.split_author_string(ws.author)
-      names = [ws.author] if names.empty?
-
-      names.each do |name|
-        canonical = Writer.canonicalize(name)
-        individual[canonical][:name] ||= name
-        individual[canonical][:article_count] += ws.article_count.to_i
-        individual[canonical][:bias_scores] << ws.avg_bias.to_f
-      end
-    end
-
-    individual.values.map do |data|
-      OpenStruct.new(
-        author: data[:name],
-        article_count: data[:article_count],
-        avg_bias: (data[:bias_scores].sum / data[:bias_scores].size).round
-      )
-    end.sort_by(&:avg_bias)
   end
 
   def compute_common_fallacies(scope)

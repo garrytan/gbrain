@@ -216,6 +216,7 @@ Rails.application.routes.draw do
       post "analyze_article", action: :analyze_article
       get "publication/:id", action: :publication, as: :publication
       post "publication/:id/analyze", action: :analyze_publication, as: :analyze_publication
+      post "publication/:id/regenerate_insight", action: :regenerate_insight, as: :regenerate_insight
       get "writers", action: :writer, as: :writer
       get "article/:id", action: :article, as: :article
     end

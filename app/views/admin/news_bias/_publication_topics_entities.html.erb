@@ -1,0 +1,30 @@
+<div class="grid grid-cols-1 sm:grid-cols-2 gap-6 mb-6">
+  <% if @topic_distribution.present? %>
+    <div>
+      <h2 style="font-size: 15px; font-weight: 600; margin-bottom: 10px;">Top Topics</h2>
+      <% @topic_distribution.each do |t| %>
+        <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 4px;">
+          <span style="font-size: 12px; min-width: 120px; color: var(--earth-dark);"><%= t[:tag].humanize %></span>
+          <div style="flex: 1; height: 14px; background: var(--fog); border-radius: 3px; overflow: hidden;">
+            <div style="width: <%= t[:pct] %>%; height: 100%; background: #1565C0; border-radius: 3px;"></div>
+          </div>
+          <span style="font-size: 11px; color: var(--hills); min-width: 55px; text-align: right;"><%= t[:count] %> (<%= t[:pct] %>%)</span>
+        </div>
+      <% end %>
+    </div>
+  <% end %>
+
+  <% if @top_entities.present? %>
+    <div>
+      <h2 style="font-size: 15px; font-weight: 600; margin-bottom: 10px;">Top Organizations</h2>
+      <% @top_entities.each_with_index do |entity, i| %>
+        <div style="display: flex; align-items: center; gap: 8px; padding: 4px 0; <%= 'border-top: 1px solid var(--fog);' if i > 0 %>">
+          <span style="font-size: 13px;">
+            <%= link_to entity.name, admin_news_bias_entities_show_path(entity), class: "link" %>
+          </span>
+          <span style="font-size: 11px; color: var(--hills);"><%= entity.mention_count %> mentions</span>
+        </div>
+      <% end %>
+    </div>
+  <% end %>
+</div>

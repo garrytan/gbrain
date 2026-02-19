@@ -1,0 +1,25 @@
+<% if @quality_distribution.present? %>
+  <div style="margin-bottom: 24px;">
+    <h2 style="font-size: 15px; font-weight: 600; margin-bottom: 8px;">Quality Distribution</h2>
+    <div class="dist-bar" style="height: 28px; margin-bottom: 6px;">
+      <% tier_colors = { "excellent" => "#2E7D32", "good" => "#388E3C", "fair" => "#E65100", "poor" => "#C62828", "very_poor" => "#B71C1C" } %>
+      <% %w[excellent good fair poor very_poor].each do |tier| %>
+        <% data = @quality_distribution[tier] %>
+        <% next unless data && data[:pct] > 0 %>
+        <div class="dist-bar-segment" style="width: <%= data[:pct] %>%; background: <%= tier_colors[tier] %>;">
+          <% if data[:pct] >= 8 %><%= data[:pct] %>%<% end %>
+        </div>
+      <% end %>
+    </div>
+    <div style="display: flex; gap: 16px; flex-wrap: wrap; font-size: 11px;">
+      <% %w[excellent good fair poor very_poor].each do |tier| %>
+        <% data = @quality_distribution[tier] %>
+        <% next unless data %>
+        <span style="color: <%= tier_colors[tier] %>;">
+          <span style="display: inline-block; width: 8px; height: 8px; border-radius: 2px; background: <%= tier_colors[tier] %>; margin-right: 3px;"></span>
+          <%= tier.humanize %> (<%= data[:count] %>)
+        </span>
+      <% end %>
+    </div>
+  </div>
+<% end %>

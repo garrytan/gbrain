@@ -67,6 +67,23 @@ class Admin::NewsBiasControllerTest < ActionDispatch::IntegrationTest
     assert_select ".dist-bar"
   end
 
+  test "index includes blog_post publications" do
+    # Create analysis for the blog post so it appears in publication stats
+    blog_source = content_sources(:garryslist_housing_post)
+    analysis = ArticleAnalysis.create!(
+      content_source: blog_source,
+      status: "completed",
+      bias_score: 5,
+      quality_score: 85
+    )
+
+    get admin_news_bias_path
+    assert_response :success
+    assert_match "Garry&#39;s List", response.body
+  ensure
+    analysis&.destroy
+  end
+
   test "index renders analyze all button" do
     get admin_news_bias_path
     assert_response :success
@@ -246,7 +263,7 @@ class Admin::NewsBiasControllerTest < ActionDispatch::IntegrationTest
   test "publication renders writer breakdown with bias badges" do
     get admin_news_bias_publication_path(@publication)
     assert_response :success
-    assert_select "h2", text: "Writers"
+    assert_select "h2", text: "All Writers"
     assert_select ".writer-row", minimum: 1
     assert_select ".badge", minimum: 1
   end
@@ -379,5 +396,62 @@ class Admin::NewsBiasControllerTest < ActionDispatch::IntegrationTest
     post admin_news_bias_analyze_all_path
     assert_redirected_to admin_news_bias_path
     assert_match(/queued/, flash[:notice])
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # REGENERATE INSIGHT
+  # ─────────────────────────────────────────────────────────
+
+  test "regenerate_insight creates insight and enqueues job" do
+    # Stub SolidQueue to avoid transaction poisoning from UniqueEnqueue
+    # UniqueEnqueue chains: .where(class_name:..., finished_at:nil).where("arguments LIKE ?",...)
+    mock_relation = mock("relation")
+    mock_relation.stubs(:where).returns(mock_relation)
+    mock_relation.stubs(:exists?).returns(false)
+    SolidQueue::Job.stubs(:where).returns(mock_relation)
+
+    assert_enqueued_with(job: BulkJob) do
+      post admin_news_bias_regenerate_insight_path(@publication)
+    end
+    assert_redirected_to admin_news_bias_publication_path(@publication)
+    assert_match(/queued/, flash[:notice])
+
+    insight = PublicationInsight.find_by(publication: @publication)
+    assert_not_nil insight
+    assert_equal "pending", insight.status
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # PUBLICATION — new sections
+  # ─────────────────────────────────────────────────────────
+
+  test "article renders blog_post content via ai_readable_content" do
+    source = content_sources(:garryslist_housing_post)
+    source.update_columns(raw_content: "Blog post full content about housing policy. " * 10)
+    get admin_news_bias_article_path(source)
+    assert_response :success
+    assert_select "h1", text: source.title
+    assert_match "Blog post full content", response.body
+  end
+
+  test "publication renders new analytics sections" do
+    get admin_news_bias_publication_path(@publication)
+    assert_response :success
+    # Stat cards should include one-sided sourcing
+    assert_select ".stat-label", text: "One-Sided"
+    # AI Observations section should render (even if not generated)
+    assert_match "AI Observations", response.body
+    # Quality distribution section
+    assert_match "Quality Distribution", response.body
+  end
+
+  test "publication renders with zero analyzed articles" do
+    # Use a publication with no analyses
+    pub = publications(:inactive_pub)
+    get admin_news_bias_publication_path(pub)
+    assert_response :success
+    assert_select ".stat-card", minimum: 4
+    # Should not crash even with empty data
+    assert_select "h1", text: pub.name
   end
 end

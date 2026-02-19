@@ -1,0 +1,41 @@
+<% if @insight.present? %>
+  <div style="margin-bottom: 24px;">
+    <div class="flex items-center gap-3 mb-2">
+      <h2 style="font-size: 15px; font-weight: 600; margin: 0;">AI Observations</h2>
+      <% if @insight.status == "completed" %>
+        <span class="badge badge-success">completed</span>
+        <% if @insight.stale? %>
+          <span class="badge badge-warning">stale (> 30 days)</span>
+        <% end %>
+      <% elsif @insight.status == "generating" %>
+        <span class="badge badge-warning">generating...</span>
+      <% elsif @insight.status == "failed" %>
+        <span class="badge badge-danger">failed</span>
+      <% else %>
+        <span class="badge badge-neutral"><%= @insight.status %></span>
+      <% end %>
+      <%= button_to "Regenerate", admin_news_bias_regenerate_insight_path(@publication), method: :post, class: "btn btn-sm" %>
+    </div>
+    <% if @insight.observations.present? %>
+      <ul style="list-style: disc; padding-left: 20px; font-size: 13px; line-height: 1.6; color: var(--earth-dark);">
+        <% @insight.observations.each do |obs| %>
+          <li style="margin-bottom: 6px;"><%= obs %></li>
+        <% end %>
+      </ul>
+    <% end %>
+    <% if @insight.last_error.present? %>
+      <div style="font-size: 12px; color: #C62828; margin-top: 4px;">Error: <%= @insight.last_error.truncate(200) %></div>
+    <% end %>
+    <% if @insight.generated_at.present? %>
+      <div style="font-size: 11px; color: var(--hills); margin-top: 4px;">Generated <%= time_ago_in_words(@insight.generated_at) %> ago</div>
+    <% end %>
+  </div>
+<% else %>
+  <div style="margin-bottom: 24px;">
+    <div class="flex items-center gap-3">
+      <h2 style="font-size: 15px; font-weight: 600; margin: 0;">AI Observations</h2>
+      <span class="badge badge-neutral">not generated</span>
+      <%= button_to "Generate", admin_news_bias_regenerate_insight_path(@publication), method: :post, class: "btn btn-sm" %>
+    </div>
+  </div>
+<% end %>
