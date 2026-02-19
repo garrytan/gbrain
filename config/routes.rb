@@ -294,6 +294,7 @@ Rails.application.routes.draw do
         post :send_single
         post :skip
         post :unskip
+        post :unapprove
         post :regenerate
       end
     end
