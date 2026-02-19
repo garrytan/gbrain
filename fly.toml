@@ -10,6 +10,10 @@ primary_region = 'sjc'
 [deploy]
   release_command = '/bin/bash -c "bin/rails db:prepare && bin/rails cache:clear_pages"'
 
+[deploy.release_command_vm]
+  size = "shared-cpu-2x"
+  memory = "1gb"
+
 [env]
   RAILS_LOG_TO_STDOUT = 'true'
   RAILS_SERVE_STATIC_FILES = 'true'
