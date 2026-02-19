@@ -22,14 +22,13 @@ module UniqueEnqueue
   class_methods do
     def unique_by_arguments!
       around_enqueue do |job, block|
-        needle = job.arguments.to_json
         already_queued = SolidQueue::Job
           .where(class_name: job.class.name, finished_at: nil)
-          .where("arguments LIKE ?", "%\"arguments\":#{needle}%")
+          .where("arguments::jsonb -> 'arguments' = ?::jsonb", job.arguments.to_json)
           .exists?
 
         if already_queued
-          Rails.logger.debug { "[UniqueEnqueue] Skipping #{job.class.name}(#{needle}) — already queued" }
+          Rails.logger.debug { "[UniqueEnqueue] Skipping #{job.class.name}(#{job.arguments.to_json}) — already queued" }
         else
           block.call
         end
