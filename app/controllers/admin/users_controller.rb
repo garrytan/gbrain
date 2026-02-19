@@ -231,7 +231,7 @@ class Admin::UsersController < Admin::BaseController
 
   def user_params
     # Note: :admin is handled separately in #update to avoid mass assignment vulnerability
-    params.require(:user).permit(:name)
+    params.require(:user).permit(:name, :force_password_reset)
   end
 
   def filtered_users

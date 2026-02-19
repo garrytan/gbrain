@@ -4,6 +4,41 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.2.1.0] - 2026-02-19
+
+### Added
+- **Dedicated set password page** — `/account/set_password` with clean, focused UI for discovered users setting their first password; redirects to homepage on success
+
+### Fixed
+- **Magic link force password reset** — Users with `force_password_reset` are now redirected to set password page after magic link login (was only intercepted on password-based login)
+- **Login flow for discovered users** — `check_email` returns `magic_link` method for `force_password_reset` users (they don't know their random password, so showing the password form was a dead end)
+- **Set password without current password** — `force_password_reset` users skip the "current password" requirement since their password is a random hex they never chose
+- **Account page for force reset users** — Shows "Set Password" heading and hides current password field when `force_password_reset` is true
+
+## [1.2.0.0] - 2026-02-19
+
+### Added
+- **Reply All behavior** — AI response drafts default CC to all TO/CC recipients from the inbound email (excluding garryslist addresses and the sender)
+- **Discovered users (phantom contacts)** — Lightweight User records created for CC'd/TO'd email addresses, with `discovered_via`, `discovered_at`, `email_frequency: "off"`, and `force_password_reset: true`
+- **ContactDiscoveryService** — Find-or-create service for discovered users with race condition safety
+- **UserReply#other_recipients** — DRY helper for non-garryslist, non-sender addresses from TO + CC
+- **Contact discovery on inbound** — Webhook handler auto-discovers CC'd participants when processing inbound emails
+- **Multi-target memory attribution** — `for_email` field in memory extraction allows memories to be attributed to specific CC'd participants, with hallucination guard (validates against actual TO/CC)
+- **Cold inbound sender discovery** — Unknown senders are discovered and linked to their reply before memory extraction
+- **Participant context in AI prompt** — ResponsePromptBuilder includes "Other Conversation Participants" section with names, emails, and recent memories
+- **Force password reset** — Admin-togglable flag that redirects users to change password on next login; auto-cleared after password change
+- **Skip re-entry tests** — Locked down existing behavior: new replies on skipped/responded conversations resurface in "To Review"
+
+### Fixed
+- **Apple Mail HTML body parsing** — HTML-only emails (no text/plain part) now strip HTML to plain text using Nokogiri for `raw_body`/`extracted_body`, preserving `<blockquote>` as `>` prefixed lines for proper quote stripping
+- **Old email HTML rendering** — Pre-Feb 16 records with HTML in `body` but nil `html_body` are now detected and promoted to `html_body` at read time via `looks_like_html?`
+
+### Changed
+- **Digest exclusion** — `eligible_users` scope uses `User.real` to exclude discovered users (belt-and-suspenders with `email_frequency: "off"`)
+- **Dashboard user count** — Uses `User.real.count` to exclude discovered phantom contacts
+- **Signup unification** — Discovered users upgrading via password set, OAuth, or registration have `discovered_via`/`discovered_at` cleared, `email_frequency` restored to default
+- **User model** — Added `DEFAULT_EMAIL_FREQUENCY` constant, `discovered`/`real` scopes, `discovered?` method, OAuth unification for discovered users
+
 ## [1.1.3.0] - 2026-02-19
 
 ### Added

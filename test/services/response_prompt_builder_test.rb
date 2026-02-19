@@ -234,6 +234,54 @@ class ResponsePromptBuilderTest < ActiveSupport::TestCase
   end
 
   # ============================================
+  # Participant context section
+  # ============================================
+
+  test "includes participant section when CC'd people are in thread" do
+    # Set CC addresses on the reply
+    @reply.update!(cc_addresses: ["alice@example.com", "bob@example.com"])
+
+    # Create a discovered user with a memory for Alice
+    alice = ContactDiscoveryService.find_or_discover("alice@example.com", source: "inbox_cc", name: "Alice Jones")
+    alice.memories.create!(
+      memory_type: "fact",
+      category: "personal",
+      content: "Lives in Oakland",
+      confidence: 80
+    )
+
+    result = build
+    user_message = result[:user_message]
+
+    assert_includes user_message, "## Other Conversation Participants"
+    assert_includes user_message, "alice@example.com (Alice Jones)"
+    assert_includes user_message, "Lives in Oakland"
+    assert_includes user_message, "bob@example.com"
+  end
+
+  test "omits participant section when no CC'd people" do
+    @reply.update!(cc_addresses: nil, to_addresses: ["email-1@reply.garryslist.org"])
+
+    result = build
+    user_message = result[:user_message]
+
+    refute_includes user_message, "## Other Conversation Participants"
+  end
+
+  test "excludes garryslist addresses from participant section" do
+    @reply.update!(
+      cc_addresses: ["support@garryslist.org", "external@example.com"],
+      to_addresses: ["email-1@reply.garryslist.org"]
+    )
+
+    result = build
+    user_message = result[:user_message]
+
+    assert_includes user_message, "external@example.com"
+    refute_includes user_message, "support@garryslist.org"
+  end
+
+  # ============================================
   # Handles nil bodies gracefully
   # ============================================
 

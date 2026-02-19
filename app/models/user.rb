@@ -1,6 +1,7 @@
 class User < ApplicationRecord
   GARRY_TAN_EMAIL = "garry@garryslist.org".freeze
   EMAIL_FREQUENCIES = %w[off weekly].freeze
+  DEFAULT_EMAIL_FREQUENCY = "weekly".freeze
 
   has_secure_password validations: false
   has_one_attached :avatar
@@ -49,6 +50,8 @@ class User < ApplicationRecord
   scope :legacy_subscribers, -> { where("signup_metadata->>'signup_source' = ?", "legacy_subscriber") }
   scope :blocked, -> { where.not(blocked_at: nil) }
   scope :not_blocked, -> { where(blocked_at: nil) }
+  scope :discovered, -> { where.not(discovered_via: nil) }
+  scope :real, -> { where(discovered_via: nil) }
 
   belongs_to :blocked_by, class_name: "User", optional: true
 
@@ -80,6 +83,10 @@ class User < ApplicationRecord
     blocked_at.present?
   end
 
+  def discovered?
+    discovered_via.present?
+  end
+
   def block!(by:)
     update!(blocked_at: Time.current, blocked_by: by)
     sessions.destroy_all
@@ -104,7 +111,15 @@ class User < ApplicationRecord
 
     user = find_by(email_address: auth_hash[:email])
     if user
-      user.update!(provider: auth_hash[:provider], uid: auth_hash[:uid])
+      attrs = { provider: auth_hash[:provider], uid: auth_hash[:uid] }
+      if user.discovered?
+        attrs.merge!(
+          discovered_via: nil, discovered_at: nil,
+          force_password_reset: false,
+          email_frequency: user.email_frequency == "off" ? DEFAULT_EMAIL_FREQUENCY : user.email_frequency
+        )
+      end
+      user.update!(attrs)
       return user
     end
 
