@@ -4,6 +4,17 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.2.1.0] - 2026-02-19
+
+### Added
+- **Dedicated set password page** — `/account/set_password` with clean, focused UI for discovered users setting their first password; redirects to homepage on success
+
+### Fixed
+- **Magic link force password reset** — Users with `force_password_reset` are now redirected to set password page after magic link login (was only intercepted on password-based login)
+- **Login flow for discovered users** — `check_email` returns `magic_link` method for `force_password_reset` users (they don't know their random password, so showing the password form was a dead end)
+- **Set password without current password** — `force_password_reset` users skip the "current password" requirement since their password is a random hex they never chose
+- **Account page for force reset users** — Shows "Set Password" heading and hides current password field when `force_password_reset` is true
+
 ## [1.2.0.0] - 2026-02-19
 
 ### Added
