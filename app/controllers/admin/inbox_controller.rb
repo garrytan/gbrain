@@ -27,15 +27,28 @@ class Admin::InboxController < Admin::BaseController
   # Batch-send all approved responses
   def send_queued
     approved_responses = UserEmail.where(email_type: "response", status: "approved")
-    count = approved_responses.count
 
-    approved_responses.find_each do |resp|
-      reply = resp.in_response_to_reply
-      reply.update!(inbox_status: "responded") if reply
-      SendResponseJob.perform_later(resp.id)
-    end
+    results = ResendBatchSender.new.send_batch!(approved_responses,
+      mailer_method: ->(email) { UserMailer.response(email) },
+      on_sent: ->(email) {
+        email.in_response_to_reply&.update!(inbox_status: "responded")
+      }
+    )
 
-    render json: { status: "sending", count: count }
+    render json: results
+  end
+
+  # Retry all failed responses
+  def retry_failed
+    failed = UserEmail.where(email_type: "response", status: "failed")
+    failed.update_all(status: "approved", error_message: nil, retry_count: 0)
+    results = ResendBatchSender.new.send_batch!(failed.reload,
+      mailer_method: ->(email) { UserMailer.response(email) },
+      on_sent: ->(email) {
+        email.in_response_to_reply&.update!(inbox_status: "responded")
+      }
+    )
+    render json: results
   end
 
   # Skip a reply directly (for conversations with no response draft)
