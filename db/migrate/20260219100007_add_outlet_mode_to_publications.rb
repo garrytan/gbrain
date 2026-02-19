@@ -9,10 +9,11 @@ class AddOutletModeToPublications < ActiveRecord::Migration[8.0]
   def up
     add_column :publications, :outlet_mode, :string, default: "news"
 
-    # Garry's List is a commentary-only publication (blog posts, not news)
+    # Garry's List is a commentary-only publication (blog posts, not news).
+    # Look up by root_url since slug may vary across instances.
     execute <<~SQL
       UPDATE publications SET outlet_mode = 'commentary'
-      WHERE slug = 'garryslist-org'
+      WHERE root_url LIKE '%garryslist.org%'
     SQL
   end
 
