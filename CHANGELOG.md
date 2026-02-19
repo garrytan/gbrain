@@ -4,6 +4,19 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.1.0.0] - 2026-02-19
+
+### Added
+- **Resend batch sender** — `ResendBatchSender` sends emails in chunks of 100 via Resend Batch API with rate-limit handling, permissive validation, and dev fallback to `deliver_now` (letter_opener works)
+- **ResendRetryable concern** — Shared retry logic for all mail jobs with exponential backoff and `retry_count` tracking
+- **Batch send endpoints** — Admin digest and inbox controllers gain batch send actions using `ResendBatchSender`
+- **Retry stuck sending** — MembershipReviewer gets "Retry N Sending" button for emails stuck >15min. Idempotent via `FOR UPDATE SKIP LOCKED` + EmailEvent delivery detection
+
+### Fixed
+- **j/k keyboard navigation uses filtered list** — New `useListNavigation` hook ensures j/k only walks visible/filtered items in all 3 admin UIs (MembershipReviewer, DigestReviewer, InboxQueue). Previously navigated the full unfiltered list even when tab filter or search was active
+- **Sending spinner no longer gets stuck** — MembershipReviewer polling now detects any transition out of "sending" status, not just sending→sent
+- **letter_opener works in development** — `ResendBatchSender` falls back to `deliver_now` when delivery method isn't Resend
+
 ## [1.0.1.1] - 2026-02-18
 
 ### Fixed
