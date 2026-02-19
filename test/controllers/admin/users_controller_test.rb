@@ -149,6 +149,34 @@ class Admin::UsersControllerTest < ActionDispatch::IntegrationTest
   end
 
   # ─────────────────────────────────────────────────
+  # Clear bounce
+  # ─────────────────────────────────────────────────
+
+  test "clear_bounce creates synthetic delivered event and redirects" do
+    user = users(:regular_user)
+
+    # Create a bounce event first
+    EmailEvent.create!(
+      email_address: user.email_address,
+      event_type: "bounced",
+      payload: { reason: "mailbox full" }
+    )
+    assert EmailEvent.bounced?(user.email_address), "precondition: user should be bounced"
+
+    post clear_bounce_admin_user_path(user)
+
+    assert_redirected_to admin_user_path(user)
+    assert flash[:notice].include?("Bounce cleared")
+    assert_not EmailEvent.bounced?(user.email_address), "bounce should be cleared"
+
+    # Verify synthetic delivered event was created
+    synthetic = EmailEvent.where(email_address: user.email_address, event_type: "delivered").last
+    assert synthetic.present?
+    assert_equal true, synthetic.payload["synthetic"]
+    assert_equal @admin.email_address, synthetic.payload["cleared_by"]
+  end
+
+  # ─────────────────────────────────────────────────
   # Index tabs
   # ─────────────────────────────────────────────────
 

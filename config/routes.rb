@@ -192,6 +192,9 @@ Rails.application.routes.draw do
         post :resync_x
         post :resync_linkedin
         post :regenerate_welcome
+        post :skip
+        post :unskip
+        patch :save_welcome_edits
       end
     end
     resources :team_members

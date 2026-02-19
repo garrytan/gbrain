@@ -11,6 +11,7 @@ const mockMemberships: MembershipData[] = [
   {
     id: 1,
     status: 'applied',
+    skipped_at: null,
     user: {
       id: 10,
       name: 'Jane Chen',
@@ -62,6 +63,7 @@ const mockMemberships: MembershipData[] = [
   {
     id: 2,
     status: 'applied',
+    skipped_at: null,
     user: {
       id: 11,
       name: 'Tom Park',
@@ -136,6 +138,16 @@ describe('MembershipReviewer', () => {
       // Location shows in context panel
       const contextPanel = document.querySelector('.w-\\[280px\\]');
       expect(contextPanel!.textContent).toContain('Oakland, CA');
+    });
+  });
+
+  it('applicant name links to admin user page', async () => {
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      const contextPanel = document.querySelector('.w-\\[280px\\]');
+      const nameLink = contextPanel!.querySelector('a[href="/admin/users/10"]');
+      expect(nameLink).toBeInTheDocument();
+      expect(nameLink!.textContent).toBe('Jane Chen');
     });
   });
 
@@ -439,6 +451,7 @@ describe('MembershipReviewer', () => {
       {
         id: 2,
         status: 'applied',
+        skipped_at: null,
         user: {
           id: 11,
           name: 'Tom Park',
@@ -575,6 +588,7 @@ describe('MembershipReviewer', () => {
       {
         id: 2,
         status: 'applied',
+        skipped_at: null,
         user: { id: 11, name: 'Tom Park', email: 'tom@example.com', location: 'Berkeley, CA', why_join: 'Looks interesting.', civic_issues: null, most_broken: null, influential_leader: null, grew_up: null, civic_anger_story: null },
         applied_at: '2026-02-02T12:00:00Z',
         lifetime: false,
@@ -718,6 +732,7 @@ describe('MembershipReviewer', () => {
       {
         id: 2,
         status: 'applied',
+        skipped_at: null,
         user: { id: 11, name: 'Tom Park', email: 'tom@example.com', location: 'Berkeley, CA', why_join: 'Looks interesting.', civic_issues: null, most_broken: null, influential_leader: null, grew_up: null, civic_anger_story: null },
         applied_at: '2026-02-02T12:00:00Z',
         lifetime: false,
@@ -774,6 +789,7 @@ describe('MembershipReviewer', () => {
       {
         id: 2,
         status: 'applied',
+        skipped_at: null,
         user: { id: 11, name: 'Tom Park', email: 'tom@example.com', location: 'Berkeley, CA', why_join: 'Looks interesting.', civic_issues: null, most_broken: null, influential_leader: null, grew_up: null, civic_anger_story: null },
         applied_at: '2026-02-02T12:00:00Z',
         lifetime: false,
@@ -889,7 +905,7 @@ describe('MembershipReviewer', () => {
 
   // ─── Skip / Unskip tests ──────────────────────────────────────
 
-  it('x key skips current applicant and advances', async () => {
+  it('x key skips current applicant, calls server API, and advances', async () => {
     render(<MembershipReviewer {...defaultProps} />);
     await waitFor(() => {
       // Jane selected, her email shows
@@ -901,27 +917,79 @@ describe('MembershipReviewer', () => {
     await waitFor(() => {
       // Should advance to Tom (no welcome email)
       expect(screen.getByText('Generate Welcome Email')).toBeInTheDocument();
+      // Should have called skip API
+      const skipCalls = fetchMock.mock.calls.filter((c: any[]) =>
+        c[0]?.includes('/1/skip')
+      );
+      expect(skipCalls.length).toBe(1);
     });
   });
 
-  it('x key on skipped item unskips it', async () => {
+  it('skipped items appear in "Skipped" tab', async () => {
+    // Jane is already skipped from server data
+    const withSkipped: MembershipData[] = [
+      { ...mockMemberships[0], skipped_at: '2026-02-17T10:00:00Z' },
+      { ...mockMemberships[1] },
+    ];
+    const skippedFetch = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/review.json')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(withSkipped) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('fetch', skippedFetch);
+
     render(<MembershipReviewer {...defaultProps} />);
     await waitFor(() => {
-      // Jane is selected, her email editor shows
-      expect(screen.getByDisplayValue(/ADU nightmares/)).toBeInTheDocument();
+      // Default "To Review" tab should NOT show skipped Jane
+      const sidebar = document.querySelector('.w-60');
+      expect(sidebar!.textContent).not.toContain('Jane Chen');
+      expect(sidebar!.textContent).toContain('Tom Park');
     });
 
-    // Skip Jane
-    fireEvent.keyDown(window, { key: 'x' });
+    // Click "Skipped" tab
+    fireEvent.click(screen.getByText('Skipped'));
+
     await waitFor(() => {
-      // Advances to Tom who has no email
-      expect(screen.getByText('Generate Welcome Email')).toBeInTheDocument();
+      const sidebar = document.querySelector('.w-60');
+      expect(sidebar!.textContent).toContain('Jane Chen');
+      expect(sidebar!.textContent).not.toContain('Tom Park');
+    });
+  });
+
+  it('x key on skipped item unskips it and calls server API', async () => {
+    // Start with Jane skipped
+    const withSkipped: MembershipData[] = [
+      { ...mockMemberships[0], skipped_at: '2026-02-17T10:00:00Z' },
+      { ...mockMemberships[1] },
+    ];
+    const unskipFetch = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/review.json')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(withSkipped) });
+      }
+      if (url.includes('/unskip')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'unskipped' }) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('fetch', unskipFetch);
+
+    render(<MembershipReviewer {...defaultProps} />);
+    // Switch to "All" tab to see skipped Jane
+    await waitFor(() => {
+      expect(screen.getByText('All')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByText('All'));
+
+    await waitFor(() => {
+      const sidebar = document.querySelector('.w-60');
+      expect(sidebar!.textContent).toContain('Jane Chen');
     });
 
-    // Navigate back to Jane via sidebar click (first list item)
+    // Select Jane (first item)
     const sidebar = document.querySelector('.w-60');
     const sidebarEntries = sidebar!.querySelectorAll('.overflow-y-auto > div');
-    fireEvent.click(sidebarEntries[0]); // Jane is first
+    fireEvent.click(sidebarEntries[0]);
 
     await waitFor(() => {
       // Button should say Unskip
@@ -934,6 +1002,11 @@ describe('MembershipReviewer', () => {
     await waitFor(() => {
       // Button should say Skip again
       expect(screen.getByText(/\[x\] Skip/)).toBeInTheDocument();
+      // Should have called unskip API
+      const unskipCalls = unskipFetch.mock.calls.filter((c: any[]) =>
+        c[0]?.includes('/1/unskip')
+      );
+      expect(unskipCalls.length).toBe(1);
     });
   });
 
@@ -971,6 +1044,7 @@ describe('MembershipReviewer', () => {
       {
         id: 3,
         status: 'approved',
+        skipped_at: null,
         user: { id: 12, name: 'Sent User', email: 'sent@example.com', location: null, why_join: null, civic_issues: null, most_broken: null, influential_leader: null, grew_up: null, civic_anger_story: null },
         applied_at: '2026-02-02T10:00:00Z',
         lifetime: false,
@@ -1023,6 +1097,7 @@ describe('MembershipReviewer', () => {
       {
         id: 3,
         status: 'applied',
+        skipped_at: null,
         user: { id: 12, name: 'Carol Wu', email: 'carol@example.com', location: 'Palo Alto', why_join: 'Housing', civic_issues: null, most_broken: null, influential_leader: null, grew_up: null, civic_anger_story: null },
         applied_at: '2026-02-03T12:00:00Z',
         lifetime: false,
@@ -1252,6 +1327,7 @@ describe('MembershipReviewer', () => {
       {
         id: 3,
         status: 'approved',
+        skipped_at: null,
         user: { id: 12, name: 'Sent User', email: 'sent@example.com', location: null, why_join: null, civic_issues: null, most_broken: null, influential_leader: null, grew_up: null, civic_anger_story: null },
         applied_at: '2026-02-03T12:00:00Z',
         lifetime: false,
@@ -1283,6 +1359,7 @@ describe('MembershipReviewer', () => {
       {
         id: 3,
         status: 'approved',
+        skipped_at: null,
         user: { id: 12, name: 'Sent User', email: 'sent@example.com', location: null, why_join: null, civic_issues: null, most_broken: null, influential_leader: null, grew_up: null, civic_anger_story: null },
         applied_at: '2026-02-03T12:00:00Z',
         lifetime: false,
@@ -1319,6 +1396,7 @@ describe('MembershipReviewer', () => {
       {
         id: 5,
         status: 'approved',
+        skipped_at: null,
         user: { id: 15, name: 'Queued User', email: 'queued@example.com', location: null, why_join: null, civic_issues: null, most_broken: null, influential_leader: null, grew_up: null, civic_anger_story: null },
         applied_at: '2026-02-04T12:00:00Z',
         lifetime: false,

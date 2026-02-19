@@ -1,7 +1,7 @@
 class UserEmail < ApplicationRecord
   self.table_name = "user_emails"
 
-  STATUSES = %w[pending generating generated approved sending sent skipped failed].freeze
+  STATUSES = %w[pending generating generated approved sending sent skipped failed bounced].freeze
   EMAIL_TYPES = %w[digest welcome response].freeze
 
   belongs_to :digest_run, optional: true
@@ -74,6 +74,10 @@ class UserEmail < ApplicationRecord
 
   def mark_skipped!
     update!(status: "skipped")
+  end
+
+  def mark_bounced!(reason = "Recipient address bounced")
+    update!(status: "bounced", error_message: reason)
   end
 
   def mark_failed!(error)
