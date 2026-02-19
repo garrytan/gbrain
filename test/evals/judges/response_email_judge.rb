@@ -27,6 +27,10 @@ class ResponseEmailJudge
     no_ai_tells: {
       description: "Zero AI writing patterns. Score 0.0 if ANY of: 'here's the kicker', 'here's the thing', 'here's what', 'the twist', 'plot twist', 'but here's', 'let me break this down', 'what does this mean for you', em dashes, 'delve', 'crucial', 'Dear', 'Best regards', 'I hope this finds you well', self-corrections ('no wait', 'scratch that').",
       weight: 0.15
+    },
+    attachment_awareness: {
+      description: "Does the response demonstrate understanding of and engagement with the attached image/file content? Does it reference specific details from the visual description or extracted text? A score of 0.0 means the response ignores the attachment entirely. A score of 1.0 means the response naturally weaves attachment content into the conversation.",
+      weight: 0.20
     }
   }.freeze
 
@@ -35,7 +39,8 @@ class ResponseEmailJudge
     personalization: 0.7,
     voice_fidelity: 0.7,
     brevity: 0.7,
-    no_ai_tells: 0.8
+    no_ai_tells: 0.8,
+    attachment_awareness: 0.7
   }.freeze
 
   def initialize(model: MODEL)
@@ -97,11 +102,19 @@ class ResponseEmailJudge
     thread_text = conversation_thread.map do |msg|
       direction = msg["direction"]
       body = msg["body"]&.strip
-      if direction == "outbound"
+      text = if direction == "outbound"
         "[Garry → #{first_name}]: #{body}"
       else
         "[#{first_name} → Garry]: #{body}"
       end
+
+      # Include attachment descriptions so the judge can assess attachment_awareness
+      (msg["attachments"] || []).each do |a|
+        desc = a["visual_description"] || a["filename"]
+        text += "\n  [Attachment: #{a["filename"]} — #{desc}]"
+      end
+
+      text
     end.join("\n\n")
 
     <<~PROMPT
@@ -148,8 +161,13 @@ class ResponseEmailJudge
       - 0.5: 1 minor AI pattern
       - 0.0: ANY of: "here's the kicker", "here's the thing", "here's what", "the twist", "plot twist", "but here's", "let me break this down", "what does this mean for you?", em dashes, "delve", "crucial", "Dear", "Best regards", self-corrections ("no wait", "scratch that")
 
+      **6. attachment_awareness** (0.0-1.0) — only score if attachments are present in the thread:
+      - 1.0: Naturally engages with attachment content. References specific details from images/files.
+      - 0.5: Acknowledges attachment exists but doesn't engage with content details
+      - 0.0: Ignores attachments entirely, says "can't see", or doesn't reference visual content
+
       Respond with ONLY a JSON object:
-      {"question_quality": X, "personalization": X, "voice_fidelity": X, "brevity": X, "no_ai_tells": X}
+      {"question_quality": X, "personalization": X, "voice_fidelity": X, "brevity": X, "no_ai_tells": X, "attachment_awareness": X}
     PROMPT
   end
 

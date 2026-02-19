@@ -157,11 +157,20 @@ class ResponsePromptBuilder
         sender = message.from_email || "Unknown"
         parts << "\n[#{sender} → Garry] (#{message.created_at.strftime('%b %d')})"
         parts << (message.extracted_body || message.raw_body)
+        if message.email_attachments.any?
+          parts << "\n[Attachments:]"
+          message.email_attachments.each { |att| parts << "- #{att.prompt_description}" }
+        end
       end
     end
 
     parts << "\n## Their Latest Reply (respond to THIS)"
     parts << (@reply.extracted_body || @reply.raw_body)
+
+    if @reply.respond_to?(:email_attachments) && @reply.email_attachments.any?
+      parts << "\n[Attachments sent with this reply:]"
+      @reply.email_attachments.each { |att| parts << "- #{att.prompt_description}" }
+    end
 
     if @articles.any?
       parts << "\n## Relevant Articles (reference if naturally fits)"

@@ -24,6 +24,17 @@ interface UserContext {
   memories: Memory[];
 }
 
+interface EmailAttachment {
+  id: number;
+  filename: string;
+  content_type: string;
+  byte_size: number | null;
+  url: string | null;
+  large_url: string | null;
+  visual_description: string | null;
+  processing_status: string;
+}
+
 interface Message {
   direction: 'outbound' | 'inbound' | 'draft';
   from?: string;
@@ -36,6 +47,7 @@ interface Message {
   email_type?: string;
   inbox_status?: string;
   reply_id?: number;
+  attachments?: EmailAttachment[];
   // draft fields
   generated_body?: string | null;
   final_body?: string | null;
@@ -246,6 +258,58 @@ function useDraftSplitter(containerRef: React.RefObject<HTMLDivElement | null>) 
   return { splitPct, onMouseDown };
 }
 
+/** Renders a single email attachment — images inline, files as cards */
+function AttachmentDisplay({ attachment }: { attachment: EmailAttachment }) {
+  if (attachment.processing_status !== 'complete') {
+    return (
+      <div className="inline-flex items-center gap-2 text-xs text-gray-400 bg-gray-50 border border-gray-200 rounded px-2 py-1">
+        <svg className="animate-spin h-3 w-3" viewBox="0 0 24 24">
+          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none" />
+          <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+        </svg>
+        Processing {attachment.filename}...
+      </div>
+    );
+  }
+
+  const isImage = attachment.content_type?.startsWith('image/');
+
+  if (isImage && (attachment.large_url || attachment.url)) {
+    return (
+      <a href={attachment.url || '#'} target="_blank" rel="noopener noreferrer" className="block">
+        <img
+          src={attachment.large_url || attachment.url || ''}
+          alt={attachment.filename}
+          className="rounded border border-gray-200"
+          style={{ maxHeight: '80vh', width: 'auto', maxWidth: '100%' }}
+        />
+      </a>
+    );
+  }
+
+  // Non-image file card
+  const sizeStr = attachment.byte_size
+    ? attachment.byte_size > 1024 * 1024
+      ? `${(attachment.byte_size / (1024 * 1024)).toFixed(1)} MB`
+      : `${Math.round(attachment.byte_size / 1024)} KB`
+    : '';
+
+  return (
+    <a
+      href={attachment.url || '#'}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="inline-flex items-center gap-2 bg-gray-50 border border-gray-200 rounded px-3 py-2 text-xs text-gray-700 hover:bg-gray-100 transition-colors"
+    >
+      <svg className="h-4 w-4 text-gray-400 shrink-0" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke="currentColor">
+        <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m2.25 0H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z" />
+      </svg>
+      <span className="font-medium">{attachment.filename}</span>
+      {sizeStr && <span className="text-gray-400">{sizeStr}</span>}
+    </a>
+  );
+}
+
 /** Thread messages only — no draft rendering. Reverse chronological (newest first). */
 function ThreadMessages({ conv }: { conv: Conversation }) {
   const threadMessages = [...conv.messages.filter(m => m.direction !== 'draft')].reverse();
@@ -264,6 +328,13 @@ function ThreadMessages({ conv }: { conv: Conversation }) {
             >
               {msg.body}
             </div>
+            {isInbound && msg.attachments && msg.attachments.length > 0 && (
+              <div className="mt-2 pl-3 space-y-2">
+                {msg.attachments.map(att => (
+                  <AttachmentDisplay key={att.id} attachment={att} />
+                ))}
+              </div>
+            )}
           </div>
         );
       })}

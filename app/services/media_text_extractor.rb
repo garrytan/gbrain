@@ -61,6 +61,54 @@ class MediaTextExtractor
     @stats
   end
 
+  VISION_PROMPT = <<~PROMPT.freeze
+    Analyze this image and return JSON with two fields:
+
+    1. "visual_description": Detailed description of this image (3-6 sentences). Include:
+       - Image type (photo, infographic, screenshot, chart, meme, political cartoon, etc.)
+       - Visual layout, structure, and design choices
+       - People shown (identify public figures if recognizable, describe others)
+       - Objects, symbols, icons, and their arrangement
+       - Colors, style, and visual tone
+       - The apparent meaning, message, or argument being made
+       - Political or social context if relevant
+       - Any irony, satire, or subtext
+
+    2. "extracted_text": ALL text visible in the image. Include headlines, body text, captions, labels. Use newlines to preserve structure. If no text, use null.
+
+    Return ONLY valid JSON, no markdown:
+    {"visual_description": "...", "extracted_text": "..."}
+  PROMPT
+
+  # Analyze raw image bytes via Claude Vision. Returns { visual_description:, extracted_text: }.
+  # Used by both ProcessUploadedMediaJob (ContentMedia) and ProcessEmailAttachmentsJob (EmailAttachment).
+  def self.analyze_image(image_data, media_type)
+    llm = LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_SONNET))
+    base64_image = Base64.strict_encode64(image_data)
+
+    response = llm.chat(
+      messages: [
+        {
+          role: :user,
+          content: [
+            {
+              type: "image",
+              source: { type: "base64", media_type: media_type, data: base64_image }
+            },
+            { type: "text", text: VISION_PROMPT }
+          ]
+        }
+      ]
+    )
+
+    raw_response = response[:content].strip
+    parsed = LlmResponseParser.parse_json(raw_response, default: { visual_description: nil, extracted_text: raw_response })
+    {
+      visual_description: parsed[:visual_description],
+      extracted_text: parsed[:extracted_text]
+    }
+  end
+
   def extract_text(media)
     return skip(media, "not a photo or pdf_chart") unless media.photo? || media.pdf_chart?
     return skip(media, "no file attached") unless media.file.attached?
@@ -74,54 +122,9 @@ class MediaTextExtractor
     image_data, media_type = media.image_data_for_ocr
     return skip(media, "could not get image data") unless image_data
 
-    base64_image = Base64.strict_encode64(image_data)
-
-    # Call Claude Vision via LlmClient
-    response = @llm.chat(
-      messages: [
-        {
-          role: :user,
-          content: [
-            {
-              type: "image",
-              source: {
-                type: "base64",
-                media_type: media_type,
-                data: base64_image
-              }
-            },
-            {
-              type: "text",
-              text: <<~PROMPT
-                Analyze this image and return JSON with two fields:
-
-                1. "visual_description": Detailed description of this image (3-6 sentences). Include:
-                   - Image type (photo, infographic, screenshot, chart, meme, political cartoon, etc.)
-                   - Visual layout, structure, and design choices
-                   - People shown (identify public figures if recognizable, describe others)
-                   - Objects, symbols, icons, and their arrangement
-                   - Colors, style, and visual tone
-                   - The apparent meaning, message, or argument being made
-                   - Political or social context if relevant
-                   - Any irony, satire, or subtext
-
-                2. "extracted_text": ALL text visible in the image. Include headlines, body text, captions, labels. Use newlines to preserve structure. If no text, use null.
-
-                Return ONLY valid JSON, no markdown:
-                {"visual_description": "...", "extracted_text": "..."}
-              PROMPT
-            }
-          ]
-        }
-      ]
-    )
-
-    raw_response = response[:content].strip
-
-    # Parse JSON response using LlmResponseParser concern
-    parsed = parse_llm_json(raw_response, default: { visual_description: nil, extracted_text: raw_response })
-    visual_desc = parsed[:visual_description]
-    extracted_text = parsed[:extracted_text]
+    result = self.class.analyze_image(image_data, media_type)
+    visual_desc = result[:visual_description]
+    extracted_text = result[:extracted_text]
 
     media.update!(
       visual_description: visual_desc,

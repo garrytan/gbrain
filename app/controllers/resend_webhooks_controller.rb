@@ -158,6 +158,7 @@ class ResendWebhooksController < ApplicationController
       subject: subject,
       message_id: message_id,
       in_reply_to: in_reply_to,
+      resend_email_id: email_id,
       to_addresses: to_addresses,
       cc_addresses: Array(data[:cc]).presence || Array(full_email&.dig(:cc)),
       html_body: full_email&.dig(:html),
@@ -166,7 +167,17 @@ class ResendWebhooksController < ApplicationController
       received_at: Time.current
     )
 
-    result = InboundEmailHandler.new(reply).handle!
+    # Create attachment records from Resend payload (fault-tolerant, no-bang)
+    attachments_data = Array(full_email&.dig(:attachments))
+    attachments_data.each do |att|
+      reply.email_attachments.create(
+        resend_attachment_id: att[:id] || att["id"],
+        filename: att[:filename] || att["filename"] || "attachment",
+        content_type: att[:content_type] || att["content_type"] || "application/octet-stream"
+      )
+    end
+
+    result = InboundEmailHandler.new(reply, has_attachments: attachments_data.any?).handle!
 
     Rails.logger.info("[ResendWebhook] Inbound reply created: UserReply ##{reply.id} (#{result}) for UserEmail ##{user_email&.id || 'cold'} from #{from_email}")
   rescue ActiveRecord::RecordNotUnique

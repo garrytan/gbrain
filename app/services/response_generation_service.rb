@@ -80,7 +80,7 @@ class ResponseGenerationService
       # Cold inbound: build thread from conversation_id
       conv_id = @reply.conversation_id
       (UserEmail.where(conversation_id: conv_id).order(:created_at).to_a +
-       UserReply.where(conversation_id: conv_id).order(:created_at).to_a)
+       UserReply.where(conversation_id: conv_id).includes(:email_attachments).order(:created_at).to_a)
         .sort_by(&:created_at)
     end
 

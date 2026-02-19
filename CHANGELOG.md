@@ -4,6 +4,23 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.1.2.0] - 2026-02-19
+
+### Added
+- **Inbound email attachment support** — Downloads attachments from Resend inbound emails, re-hosts on S3/CloudFront under `inbox_attachments/`, OCRs images via Claude Vision, and feeds descriptions into AI response prompts
+- **EmailAttachment model** — New model with ActiveStorage, status machine (pending→downloading→processing→complete→error), and `prompt_description` for AI prompt formatting
+- **ProcessEmailAttachmentsJob** — Downloads files from Resend API, attaches to S3 with custom key prefix, runs Claude Vision OCR on images, chains to ProcessUserReplyJob
+- **Attachment display in inbox UI** — Images render inline (1200px variant), non-image files show as downloadable cards, processing state shows spinner
+- **`inbox:test_attachment` rake task** — End-to-end test with bundled fixture data (no external dependencies)
+- **`attachment_awareness` eval criterion** — LLM judge evaluates whether AI responses engage with attachment content
+
+### Changed
+- **MediaTextExtractor** — Extracted `self.analyze_image(image_data, media_type)` class method for reuse by both ContentMedia OCR and EmailAttachment OCR
+- **ResendWebhooksController** — Stores `resend_email_id` on UserReply, creates EmailAttachment records from inbound webhook data
+- **InboundEmailHandler** — Conditionally chains ProcessEmailAttachmentsJob before ProcessUserReplyJob when attachments are present
+- **ResponsePromptBuilder** — Includes attachment descriptions in conversation thread and latest reply sections
+- **Eval system** — EphemeralUserReply supports `email_attachments`, new `attachment_screenshot` eval case
+
 ## [1.1.1.1] - 2026-02-19
 
 ### Added
