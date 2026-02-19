@@ -190,11 +190,62 @@ class FirecrawlService
       {
         url: metadata["source_url"] || metadata["url"] || metadata["sourceURL"] || fallback_url,
         title: metadata["title"],
-        author: metadata["author"],
+        author: extract_author(metadata) || extract_byline_from_markdown(result.markdown),
         content: result.markdown,
         published_at: parse_date(metadata["published_time"] || metadata["publishedTime"]),
         metadata: metadata
       }
+    end
+
+    def extract_author(metadata)
+      raw = metadata["author"] || metadata["sailthru.author"] || metadata["article:author"] || metadata["og:author"]
+      return nil if raw.blank?
+
+      raw.is_a?(Array) ? raw.join(", ") : raw
+    end
+
+    # Extract author byline from article markdown when metadata has no author.
+    # Only checks first 2000 chars — bylines are always near the top.
+    #
+    # Patterns matched:
+    #   1. "by\n\nAuthor Name"           (SF Blueprint / Webflow)
+    #   2. "By FirstName LastName"        (generic inline byline)
+    #   3. "[Name](https://.../author/)"  (WordPress author link)
+    def extract_byline_from_markdown(content)
+      return nil if content.blank?
+
+      head = content[0, 2000]
+
+      # Pattern 1: "by\n\nAuthor Name" (SF Blueprint / Webflow style)
+      if head =~ /^by\s*\n\s*\n\s*(.+)/i
+        name = $1.strip
+        return clean_byline(name) if plausible_author?(name)
+      end
+
+      # Pattern 2: "By FirstName LastName" at start of a line
+      if head =~ /^By\s+([A-Z][a-z]+ (?:[A-Z]\.?\s+)?[A-Z][a-z]+(?:\s+(?:and|&)\s+[A-Z][a-z]+ [A-Z][a-z]+)?)/m
+        return clean_byline($1)
+      end
+
+      # Pattern 3: WordPress author link — heading or inline
+      if head =~ /\[([^\]]+)\]\([^\)]*\/author\//m
+        return clean_byline($1)
+      end
+
+      nil
+    end
+
+    def clean_byline(name)
+      name = name.gsub(/[*_`\[\]]/, "").strip
+      name = name.split(/\s*[|\/]\s*/).first&.strip
+      return nil if name.blank? || name.length > 80 || name.length < 3
+      name
+    end
+
+    def plausible_author?(text)
+      text.match?(/\A[A-Z]/) &&
+        text.match?(/\A[\p{L}\s.\-'&,]+\z/) &&
+        text.length.between?(3, 80)
     end
 
     def parse_date(date_string)

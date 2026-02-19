@@ -129,6 +129,63 @@ class FirecrawlServiceTest < ActiveSupport::TestCase
   end
 
   # ═══════════════════════════════════════════════════════════════════════════
+  # BYLINE EXTRACTION TESTS
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "extract_byline: SF Blueprint style (by + blank line + name)" do
+    content = "No items found.\n\nOctober 16, 2025\n\n# A Cabal of Corruption\n\nby\n\nTeam Blueprint\n\nShare\n\nCopied!\n\nArticle body..."
+    result = FirecrawlService.send(:extract_byline_from_markdown, content)
+    assert_equal "Team Blueprint", result
+  end
+
+  test "extract_byline: generic By FirstName LastName" do
+    content = "# Some Article Title\n\nBy John Smith\n\nThe article body starts here..."
+    result = FirecrawlService.send(:extract_byline_from_markdown, content)
+    assert_equal "John Smith", result
+  end
+
+  test "extract_byline: By with two authors using and" do
+    content = "# Title\n\nBy Jane Doe and Bob Smith\n\nBody..."
+    result = FirecrawlService.send(:extract_byline_from_markdown, content)
+    assert_equal "Jane Doe and Bob Smith", result
+  end
+
+  test "extract_byline: WordPress heading author link" do
+    content = "# Article Title\n\n## [Jane Doe](https://missionlocal.org/author/janedoe/)\n\nBody..."
+    result = FirecrawlService.send(:extract_byline_from_markdown, content)
+    assert_equal "Jane Doe", result
+  end
+
+  test "extract_byline: WordPress inline author link (Voice of SF style)" do
+    content = "# Article Title\n\nby [Erica Sandberg](https://thevoicesf.org/author/erica-sandberg/) February 18, 2026\n\nBody..."
+    result = FirecrawlService.send(:extract_byline_from_markdown, content)
+    assert_equal "Erica Sandberg", result
+  end
+
+  test "extract_byline: returns nil when no byline pattern found" do
+    content = "# Title\n\nJust article text with no byline pattern at all."
+    result = FirecrawlService.send(:extract_byline_from_markdown, content)
+    assert_nil result
+  end
+
+  test "extract_byline: returns nil for blank content" do
+    assert_nil FirecrawlService.send(:extract_byline_from_markdown, nil)
+    assert_nil FirecrawlService.send(:extract_byline_from_markdown, "")
+  end
+
+  test "extract_byline: rejects implausible author (too long)" do
+    content = "by\n\n#{'A' * 100}\n\nBody..."
+    result = FirecrawlService.send(:extract_byline_from_markdown, content)
+    assert_nil result
+  end
+
+  test "extract_byline: rejects implausible author (numbers/symbols)" do
+    content = "by\n\n123 Main Street\n\nBody..."
+    result = FirecrawlService.send(:extract_byline_from_markdown, content)
+    assert_nil result
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
   # INHERITANCE TESTS
   # ═══════════════════════════════════════════════════════════════════════════
 
