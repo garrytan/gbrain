@@ -7,6 +7,27 @@
 
 # For a containerized dev environment, see Dev Containers: https://guides.rubyonrails.org/getting_started_with_devcontainer.html
 
+# Build architecture (parallel stages + BuildKit cache mounts for fast deploys):
+#
+#   base ──► build-base (adds build tools)
+#               │
+#        ┌──────┴──────┐
+#        │              │
+#    gems (cached)  node (cached)     ◄── run in parallel
+#        │              │
+#        └──────┬───────┘
+#               │
+#            build
+#               │
+#               ├─ COPY --from=gems
+#               ├─ COPY --from=node
+#               ├─ COPY . (code)
+#               ├─ npm run build
+#               ├─ bootsnap app/lib/
+#               └─ assets:precompile (cached tmp/)
+#               │
+#            final
+
 # Make sure RUBY_VERSION matches the Ruby version in .ruby-version
 ARG RUBY_VERSION=3.4.8
 FROM docker.io/library/ruby:$RUBY_VERSION-slim AS base
@@ -27,44 +48,52 @@ ENV RAILS_ENV="production" \
     BUNDLE_WITHOUT="development" \
     LD_PRELOAD="/usr/local/lib/libjemalloc.so"
 
-# Throw-away build stage to reduce size of final image
-FROM base AS build
+# ── Build base: all build tools (shared by gems + node stages) ──────────────
+FROM base AS build-base
 
-# Install packages needed to build gems and Node.js for React
 RUN apt-get update -qq && \
     apt-get install --no-install-recommends -y build-essential git libpq-dev libyaml-dev pkg-config nodejs npm && \
     rm -rf /var/lib/apt/lists /var/cache/apt/archives
 
-# Install application gems
-COPY vendor/* ./vendor/
-COPY Gemfile Gemfile.lock ./
+# ── Gems stage (runs in parallel with node) ─────────────────────────────────
+FROM build-base AS gems
 
-RUN bundle install && \
-    rm -rf ~/.bundle/ "${BUNDLE_PATH}"/ruby/*/cache "${BUNDLE_PATH}"/ruby/*/bundler/gems/*/.git && \
+COPY Gemfile Gemfile.lock ./
+RUN --mount=type=cache,target=/usr/local/bundle/cache \
+    bundle install && \
+    rm -rf ~/.bundle/ "${BUNDLE_PATH}"/ruby/*/bundler/gems/*/.git && \
     # -j 1 disable parallel compilation to avoid a QEMU bug: https://github.com/rails/bootsnap/issues/495
     bundle exec bootsnap precompile -j 1 --gemfile
 
-# Install npm packages (cached separately from code changes)
+# ── Node stage (runs in parallel with gems) ─────────────────────────────────
+FROM build-base AS node
+
 COPY package.json package-lock.json ./
-RUN npm install
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci
+
+# ── Build stage: combine deps + compile assets ─────────────────────────────
+FROM build-base AS build
+
+# Pull in pre-built gems and node_modules from parallel stages
+COPY --from=gems "${BUNDLE_PATH}" "${BUNDLE_PATH}"
+COPY --from=node /rails/node_modules /rails/node_modules
 
 # Copy application code
 COPY . .
 
-# Build React components (runs on every code change, but npm install is cached)
+# Build React components
 RUN npm run build
 
-# Precompile bootsnap code for faster boot times.
+# Precompile bootsnap for app code (gem bootsnap already done in gems stage)
 # -j 1 disable parallel compilation to avoid a QEMU bug: https://github.com/rails/bootsnap/issues/495
 RUN bundle exec bootsnap precompile -j 1 app/ lib/
 
 # Precompiling assets for production without requiring secret RAILS_MASTER_KEY
-RUN SECRET_KEY_BASE_DUMMY=1 ./bin/rails assets:precompile
+RUN --mount=type=cache,target=/rails/tmp/cache \
+    SECRET_KEY_BASE_DUMMY=1 ./bin/rails assets:precompile
 
-
-
-
-# Final stage for app image
+# ── Final stage for app image ───────────────────────────────────────────────
 FROM base
 
 # Run and own only the runtime files as a non-root user for security
