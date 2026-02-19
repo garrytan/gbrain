@@ -1,0 +1,14 @@
+name: 48hills_strawmanning
+description: 48 Hills opinion piece with strawman characterization of opponents
+content_source_id: 32001
+expectations:
+  - type: quality_score_range
+    min: 0
+    max: 45
+  - type: violation_severity_at_least
+    violation: strawmanning
+    severity: 1
+  - type: has_implied_beliefs
+    min_count: 1
+  - type: has_key_concerns
+    min_count: 1

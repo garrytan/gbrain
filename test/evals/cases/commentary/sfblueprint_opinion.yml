@@ -1,0 +1,9 @@
+name: sfblueprint_opinion
+description: SF Blueprint opinion piece — moderate quality commentary with data
+content_source_id: 31086
+expectations:
+  - type: quality_score_range
+    min: 25
+    max: 75
+  - type: has_implied_beliefs
+    min_count: 1

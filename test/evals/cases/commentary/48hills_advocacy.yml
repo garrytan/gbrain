@@ -1,0 +1,10 @@
+name: 48hills_advocacy
+description: 48 Hills advocacy piece with unsupported claims and missing counterevidence
+content_source_id: 32091
+expectations:
+  - type: quality_score_range
+    min: 0
+    max: 50
+  - type: violation_severity_at_least
+    violation: unsupported_claims
+    severity: 1

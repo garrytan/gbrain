@@ -1,0 +1,13 @@
+name: garryslist_moderate
+description: Garry's List moderate-quality blog post with data-backed claims
+content_source_id: 14552
+expectations:
+  - type: quality_score_range
+    min: 35
+    max: 85
+  - type: violation_severity_at_most
+    violation: strawmanning
+    severity: 1
+  - type: violation_severity_at_most
+    violation: ad_hominem
+    severity: 0

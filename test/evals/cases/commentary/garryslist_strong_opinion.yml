@@ -1,0 +1,9 @@
+name: garryslist_strong_opinion
+description: Garry's List blog post with strong opinion but should have decent argumentation quality
+content_source_id: 8186
+expectations:
+  - type: quality_score_range
+    min: 30
+    max: 80
+  - type: has_implied_beliefs
+    min_count: 1
