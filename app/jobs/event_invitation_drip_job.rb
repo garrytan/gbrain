@@ -16,6 +16,6 @@ class EventInvitationDripJob < ApplicationJob
     mailer_method = "drip_#{next_step}"
 
     EventMailer.public_send(mailer_method, invitation).deliver_later
-    invitation.advance_drip!(2)
+    invitation.advance_drip!(invitation.event.drip_interval_days)
   end
 end

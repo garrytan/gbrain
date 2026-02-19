@@ -264,6 +264,7 @@ Rails.application.routes.draw do
       member do
         post :invite
         patch :campaign_settings
+        patch :update_drip_templates
         post :batch_invite_above_threshold
       end
     end

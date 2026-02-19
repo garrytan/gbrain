@@ -78,4 +78,14 @@ class EventInvitationDripJobTest < ActiveJob::TestCase
       EventInvitationDripJob.perform_now(-1)
     end
   end
+
+  test "uses event drip_interval_days for advance_drip" do
+    @event.update!(drip_interval_days: 7)
+
+    EventInvitationDripJob.perform_now(@invitation.id)
+
+    @invitation.reload
+    assert_equal 2, @invitation.drip_step
+    assert_in_delta 7.days.from_now, @invitation.next_drip_at, 5.seconds
+  end
 end

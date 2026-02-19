@@ -17,7 +17,7 @@ class EventAutoInviteJob < ApplicationJob
         user: user,
         status: "awaiting_reply"
       )
-      invitation.start_drip!(2)
+      invitation.start_drip!(event.drip_interval_days)
       EventMailer.drip_1(invitation).deliver_later
     end
   end

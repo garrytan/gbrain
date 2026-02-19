@@ -1318,7 +1318,13 @@ CREATE TABLE public.events (
     updated_at timestamp(6) without time zone NOT NULL,
     score_threshold integer,
     auto_invite_enabled boolean DEFAULT false NOT NULL,
-    drip_interval_days integer DEFAULT 3 NOT NULL
+    drip_interval_days integer DEFAULT 3 NOT NULL,
+    drip_1_subject character varying,
+    drip_1_body text,
+    drip_2_subject character varying,
+    drip_2_body text,
+    drip_3_subject character varying,
+    drip_3_body text
 );
 
 
@@ -6060,6 +6066,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260219070000'),
 ('20260219060000'),
 ('20260219040000'),
 ('20260219033751'),

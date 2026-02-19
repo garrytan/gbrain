@@ -202,6 +202,64 @@ class Admin::EventsControllerTest < ActionDispatch::IntegrationTest
     assert_redirected_to admin_event_path(@event)
   end
 
+  # ─── Drip Templates ──────────────────────────────────────
+
+  test "update_drip_templates saves all 6 fields" do
+    patch update_drip_templates_admin_event_path(@event), params: {
+      event: {
+        drip_1_subject: "Custom subject 1",
+        drip_1_body: "Custom body 1 {{first_name}}",
+        drip_2_subject: "Custom subject 2",
+        drip_2_body: "Custom body 2",
+        drip_3_subject: "Custom subject 3",
+        drip_3_body: "Custom body 3"
+      }
+    }
+
+    assert_redirected_to admin_event_path(@event)
+    assert_match "Email templates saved", flash[:notice]
+
+    @event.reload
+    assert_equal "Custom subject 1", @event.drip_1_subject
+    assert_equal "Custom body 1 {{first_name}}", @event.drip_1_body
+    assert_equal "Custom subject 2", @event.drip_2_subject
+    assert_equal "Custom body 2", @event.drip_2_body
+    assert_equal "Custom subject 3", @event.drip_3_subject
+    assert_equal "Custom body 3", @event.drip_3_body
+  end
+
+  test "update_drip_templates clears fields with blank values" do
+    @event.update!(drip_1_subject: "Old subject", drip_1_body: "Old body")
+
+    patch update_drip_templates_admin_event_path(@event), params: {
+      event: { drip_1_subject: "", drip_1_body: "" }
+    }
+
+    @event.reload
+    assert_equal "", @event.drip_1_subject
+    assert_equal "", @event.drip_1_body
+  end
+
+  test "campaign_settings accepts drip_interval_days" do
+    patch campaign_settings_admin_event_path(@event), params: {
+      event: { drip_interval_days: 5 }
+    }
+
+    assert_redirected_to admin_event_path(@event)
+    @event.reload
+    assert_equal 5, @event.drip_interval_days
+  end
+
+  test "invite uses event drip_interval_days" do
+    @event.update!(drip_interval_days: 5)
+    user = users(:regular_user)
+
+    post invite_admin_event_path(@event), params: { user_id: user.id }
+
+    invitation = EventInvitation.find_by(event: @event, user: user)
+    assert_in_delta 5.days.from_now, invitation.next_drip_at, 5.seconds
+  end
+
   # ─── Empty state ─────────────────────────────────────────
 
   test "show with no invitations shows all members as not invited" do

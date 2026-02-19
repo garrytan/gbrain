@@ -120,4 +120,59 @@ class EventMailerTest < ActionMailer::TestCase
 
     assert_match "Hey there", html_body
   end
+
+  # ─── Custom templates ──────────────────────────────────
+
+  test "custom drip_1 renders interpolated content" do
+    @event.update!(
+      drip_1_subject: "Hey {{first_name}}, join {{event_name}}!",
+      drip_1_body: "Hi {{first_name}}, we're hosting {{event_name}} on {{event_date}}."
+    )
+
+    email = EventMailer.drip_1(@invitation)
+    first_name = @user.name.split.first
+
+    assert_equal "Hey #{first_name}, join #{@event.name}!", email.subject
+    html_body = email.html_part.body.to_s
+    assert_match "Hi #{first_name}", html_body
+    assert_match @event.name, html_body
+    assert_match "RSVP Now", html_body
+  end
+
+  test "custom drip_2 renders custom template" do
+    @event.update!(
+      drip_2_subject: "Reminder for {{first_name}}",
+      drip_2_body: "Don't forget about {{event_name}}!"
+    )
+
+    email = EventMailer.drip_2(@invitation)
+    first_name = @user.name.split.first
+
+    assert_equal "Reminder for #{first_name}", email.subject
+    html_body = email.html_part.body.to_s
+    assert_match @event.name, html_body
+    assert_match "RSVP Now", html_body
+  end
+
+  test "custom drip uses default when columns are nil" do
+    @event.update!(drip_1_subject: nil, drip_1_body: nil)
+    email = EventMailer.drip_1(@invitation)
+
+    assert_equal "You're invited: #{@event.name}", email.subject
+    html_body = email.html_part.body.to_s
+    assert_match "You're invited", html_body
+  end
+
+  test "custom drip text part includes RSVP URL" do
+    @event.update!(
+      drip_1_subject: "Custom subject",
+      drip_1_body: "Custom body for {{first_name}}"
+    )
+
+    email = EventMailer.drip_1(@invitation)
+    text_body = email.text_part.body.to_s
+
+    assert_match %r{/rsvp/}, text_body
+    assert_match "Custom body for #{@user.name.split.first}", text_body
+  end
 end

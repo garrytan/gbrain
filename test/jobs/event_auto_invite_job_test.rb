@@ -115,4 +115,27 @@ class EventAutoInviteJobTest < ActiveJob::TestCase
       EventAutoInviteJob.perform_now(@user.id)
     end
   end
+
+  test "uses event drip_interval_days for start_drip" do
+    @event.update!(drip_interval_days: 7)
+    Membership.create!(
+      user: @user,
+      status: "active",
+      membership_type: "standard",
+      activation_source: "admin",
+      activated_at: Time.current,
+      expires_at: 1.year.from_now
+    )
+    ApplicantScreening.create!(
+      user: @user,
+      screening_status: "completed",
+      affinity_score: 75,
+      screened_at: Time.current
+    )
+
+    EventAutoInviteJob.perform_now(@user.id)
+
+    invitation = EventInvitation.find_by(event: @event, user: @user)
+    assert_in_delta 7.days.from_now, invitation.next_drip_at, 5.seconds
+  end
 end

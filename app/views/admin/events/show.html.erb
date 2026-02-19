@@ -57,6 +57,10 @@
           <%= form.number_field :score_threshold, class: "campaign-input", min: -100, max: 100, placeholder: "e.g., 50" %>
         </div>
         <div class="flex-1">
+          <%= form.label :drip_interval_days, "Days Between Drips", class: "form-label" %>
+          <%= form.number_field :drip_interval_days, class: "campaign-input", min: 1, max: 30, style: "max-width: 80px;" %>
+        </div>
+        <div class="flex-1">
           <span class="form-label" style="display: block;">Auto-invite all members above threshold</span>
           <label style="position: relative; display: inline-block; width: 40px; height: 22px; margin-top: 4px;">
             <%= form.check_box :auto_invite_enabled, style: "opacity: 0; width: 0; height: 0; position: absolute;", class: "toggle-input" %>
@@ -90,6 +94,13 @@
         <% end %>
       </div>
     <% end %>
+
+    <div style="border-top: 1px solid var(--fog, #E2DFDA); padding-top: 10px; margin-top: 10px;" data-controller="drip-templates">
+      <button type="button" class="btn btn-secondary btn-sm" data-action="click->drip-templates#open">
+        Edit Email Templates
+      </button>
+      <%= render "drip_templates_dialog", event: @event %>
+    </div>
   </div>
 
   <%# ═══ Stats Bar ═══ %>

@@ -1,5 +1,5 @@
 class Admin::EventsController < Admin::BaseController
-  before_action :set_event, only: %i[show edit update destroy invite campaign_settings batch_invite_above_threshold]
+  before_action :set_event, only: %i[show edit update destroy invite campaign_settings update_drip_templates batch_invite_above_threshold]
 
   def index
     @events = Event.order(event_date: :desc)
@@ -75,7 +75,7 @@ class Admin::EventsController < Admin::BaseController
 
     # Only start drip if not already in campaign
     if invitation.drip_step == 0
-      invitation.start_drip!(2)
+      invitation.start_drip!(@event.drip_interval_days)
       EventMailer.drip_1(invitation).deliver_later
     end
 
@@ -99,6 +99,14 @@ class Admin::EventsController < Admin::BaseController
     end
   end
 
+  def update_drip_templates
+    if @event.update(drip_template_params)
+      redirect_to admin_event_path(@event), notice: "Email templates saved."
+    else
+      redirect_to admin_event_path(@event), alert: "Failed to save templates: #{@event.errors.full_messages.join(', ')}"
+    end
+  end
+
   def batch_invite_above_threshold
     count = invite_eligible_users!
     redirect_to admin_event_path(@event),
@@ -116,7 +124,15 @@ class Admin::EventsController < Admin::BaseController
   end
 
   def campaign_settings_params
-    params.require(:event).permit(:score_threshold, :auto_invite_enabled)
+    params.require(:event).permit(:score_threshold, :auto_invite_enabled, :drip_interval_days)
+  end
+
+  def drip_template_params
+    params.require(:event).permit(
+      :drip_1_subject, :drip_1_body,
+      :drip_2_subject, :drip_2_body,
+      :drip_3_subject, :drip_3_body
+    )
   end
 
   def invite_eligible_users!
@@ -127,7 +143,7 @@ class Admin::EventsController < Admin::BaseController
         user: user,
         status: "awaiting_reply"
       )
-      invitation.start_drip!(2)
+      invitation.start_drip!(@event.drip_interval_days)
       EventMailer.drip_1(invitation).deliver_later
       count += 1
     end
