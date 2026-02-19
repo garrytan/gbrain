@@ -1158,10 +1158,7 @@ CREATE TABLE public.elections (
     metadata jsonb DEFAULT '{}'::jsonb,
     name character varying,
     registration_deadline date,
-    updated_at timestamp(6) without time zone NOT NULL,
-    ca_sos_race_ids jsonb DEFAULT '{}'::jsonb,
-    reporting_pct numeric(5,2),
-    last_synced_at timestamp(6) without time zone
+    updated_at timestamp(6) without time zone NOT NULL
 );
 
 
@@ -1592,8 +1589,7 @@ CREATE TABLE public.offices (
     term_years integer,
     title character varying NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL,
-    voting_method character varying,
-    slug character varying
+    voting_method character varying
 );
 
 
@@ -1710,9 +1706,7 @@ CREATE TABLE public.people (
     slug character varying NOT NULL,
     social_links jsonb DEFAULT '{}'::jsonb,
     updated_at timestamp(6) without time zone NOT NULL,
-    website character varying,
-    vote_smart_id integer,
-    interest_group_ratings jsonb DEFAULT '{}'::jsonb
+    website character varying
 );
 
 
@@ -1766,6 +1760,39 @@ CREATE SEQUENCE public.permaslugs_id_seq
 --
 
 ALTER SEQUENCE public.permaslugs_id_seq OWNED BY public.permaslugs.id;
+
+
+--
+-- Name: post_authors; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.post_authors (
+    id bigint NOT NULL,
+    post_id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    "position" integer DEFAULT 0 NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: post_authors_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.post_authors_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: post_authors_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.post_authors_id_seq OWNED BY public.post_authors.id;
 
 
 --
@@ -2027,6 +2054,7 @@ CREATE TABLE public.races (
     district_number integer,
     district_type character varying,
     election_id bigint NOT NULL,
+    gl_endorsed_candidate_id bigint,
     is_recall boolean DEFAULT false,
     is_runoff boolean DEFAULT false,
     is_special boolean DEFAULT false,
@@ -2956,6 +2984,13 @@ ALTER TABLE ONLY public.permaslugs ALTER COLUMN id SET DEFAULT nextval('public.p
 
 
 --
+-- Name: post_authors id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.post_authors ALTER COLUMN id SET DEFAULT nextval('public.post_authors_id_seq'::regclass);
+
+
+--
 -- Name: post_bundle_associations id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -3428,6 +3463,14 @@ ALTER TABLE ONLY public.people
 
 ALTER TABLE ONLY public.permaslugs
     ADD CONSTRAINT permaslugs_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: post_authors post_authors_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.post_authors
+    ADD CONSTRAINT post_authors_pkey PRIMARY KEY (id);
 
 
 --
@@ -4489,13 +4532,6 @@ CREATE UNIQUE INDEX index_offices_on_jurisdiction_id_and_title ON public.offices
 
 
 --
--- Name: index_offices_on_slug; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX index_offices_on_slug ON public.offices USING btree (slug);
-
-
---
 -- Name: index_organizations_on_active; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4559,13 +4595,6 @@ CREATE UNIQUE INDEX index_people_on_slug ON public.people USING btree (slug);
 
 
 --
--- Name: index_people_on_vote_smart_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX index_people_on_vote_smart_id ON public.people USING btree (vote_smart_id);
-
-
---
 -- Name: index_permaslugs_on_post_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4577,6 +4606,34 @@ CREATE INDEX index_permaslugs_on_post_id ON public.permaslugs USING btree (post_
 --
 
 CREATE UNIQUE INDEX index_permaslugs_on_slug ON public.permaslugs USING btree (slug);
+
+
+--
+-- Name: index_post_authors_on_post_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_post_authors_on_post_id ON public.post_authors USING btree (post_id);
+
+
+--
+-- Name: index_post_authors_on_post_id_and_position; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_post_authors_on_post_id_and_position ON public.post_authors USING btree (post_id, "position");
+
+
+--
+-- Name: index_post_authors_on_post_id_and_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_post_authors_on_post_id_and_user_id ON public.post_authors USING btree (post_id, user_id);
+
+
+--
+-- Name: index_post_authors_on_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_post_authors_on_user_id ON public.post_authors USING btree (user_id);
 
 
 --
@@ -4864,6 +4921,13 @@ CREATE INDEX index_races_on_election_id ON public.races USING btree (election_id
 --
 
 CREATE UNIQUE INDEX index_races_on_election_id_and_office_id_and_district_id ON public.races USING btree (election_id, office_id, district_id) WHERE (office_id IS NOT NULL);
+
+
+--
+-- Name: index_races_on_gl_endorsed_candidate_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_races_on_gl_endorsed_candidate_id ON public.races USING btree (gl_endorsed_candidate_id);
 
 
 --
@@ -5537,6 +5601,14 @@ ALTER TABLE ONLY public.x_posts
 
 
 --
+-- Name: post_authors fk_rails_36de943768; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.post_authors
+    ADD CONSTRAINT fk_rails_36de943768 FOREIGN KEY (post_id) REFERENCES public.posts(id);
+
+
+--
 -- Name: x_posts fk_rails_374ea01a0b; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5550,6 +5622,14 @@ ALTER TABLE ONLY public.x_posts
 
 ALTER TABLE ONLY public.publications
     ADD CONSTRAINT fk_rails_39139e7f52 FOREIGN KEY (organization_id) REFERENCES public.organizations(id);
+
+
+--
+-- Name: races fk_rails_39c618632e; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.races
+    ADD CONSTRAINT fk_rails_39c618632e FOREIGN KEY (gl_endorsed_candidate_id) REFERENCES public.candidates(id);
 
 
 --
@@ -5921,6 +6001,14 @@ ALTER TABLE ONLY public.posts
 
 
 --
+-- Name: post_authors fk_rails_e41308ddb1; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.post_authors
+    ADD CONSTRAINT fk_rails_e41308ddb1 FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+
+--
 -- Name: content_sources fk_rails_e5a2ac97a6; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6047,6 +6135,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260219201656'),
 ('20260219040000'),
 ('20260219033751'),
 ('20260219010939'),
@@ -6054,10 +6143,7 @@ INSERT INTO "schema_migrations" (version) VALUES
 ('20260219001053'),
 ('20260218202220'),
 ('20260218160502'),
-('20260218155643'),
 ('20260218150433'),
-('20260218044002'),
-('20260218043957'),
 ('20260217055148'),
 ('20260216161721'),
 ('20260216090951'),
