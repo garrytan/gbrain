@@ -103,7 +103,7 @@ class Admin::InboxController < Admin::BaseController
       .includes(:user)
       .order(:created_at)
     replies = UserReply.where(conversation_id: conv_ids)
-      .includes(:response_email)
+      .includes(:response_email, email_attachments: { file_attachment: :blob })
       .order(:created_at)
 
     # Load user context for all users involved
@@ -146,7 +146,7 @@ class Admin::InboxController < Admin::BaseController
       end
 
       conv_replies.each do |reply|
-        messages << {
+        msg = {
           direction: "inbound",
           from: reply.from_email,
           to: reply.to_addresses.presence || [],
@@ -158,6 +158,23 @@ class Admin::InboxController < Admin::BaseController
           inbox_status: reply.inbox_status,
           reply_id: reply.id
         }
+
+        if reply.email_attachments.any?
+          msg[:attachments] = reply.email_attachments.map do |att|
+            {
+              id: att.id,
+              filename: att.filename,
+              content_type: att.content_type,
+              byte_size: att.byte_size,
+              url: att.public_url,
+              large_url: att.image? ? att.large_url : nil,
+              visual_description: att.visual_description,
+              processing_status: att.processing_status
+            }
+          end
+        end
+
+        messages << msg
 
         # Attach response draft if exists
         if reply.response_email

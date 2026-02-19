@@ -625,6 +625,148 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
     assert_equal ["cc-from-api@example.com"], reply.cc_addresses
   end
 
+  # ============================================
+  # Inbound email attachment tests
+  # ============================================
+
+  test "inbound email with attachments creates EmailAttachments and queues ProcessEmailAttachmentsJob" do
+    sent_email = user_emails(:sent_email)
+    resend_email_id = "att-test-email-1"
+
+    Resend::Emails::Receiving.stubs(:get).with(resend_email_id).returns({
+      text: "Check out this screenshot",
+      html: "<p>Check out this screenshot</p>",
+      attachments: [
+        { id: "att_1", filename: "screenshot.png", content_type: "image/png" },
+        { id: "att_2", filename: "report.pdf", content_type: "application/pdf" }
+      ]
+    })
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: sent_email.user.email_address,
+        to: ["email-#{sent_email.id}@reply.garryslist.org"],
+        subject: "Re: Newsletter",
+        email_id: resend_email_id,
+        message_id: "<inbound-att-1@mail.example.com>"
+      }
+    }
+
+    assert_difference "UserReply.count", 1 do
+      assert_difference "EmailAttachment.count", 2 do
+        post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+      end
+    end
+
+    assert_response :ok
+    reply = UserReply.last
+    assert_equal resend_email_id, reply.resend_email_id
+    assert_equal 2, reply.email_attachments.count
+
+    att1 = reply.email_attachments.find_by(resend_attachment_id: "att_1")
+    assert_equal "screenshot.png", att1.filename
+    assert_equal "image/png", att1.content_type
+    assert_equal "pending", att1.processing_status
+
+    att2 = reply.email_attachments.find_by(resend_attachment_id: "att_2")
+    assert_equal "report.pdf", att2.filename
+    assert_equal "application/pdf", att2.content_type
+
+    # Should queue ProcessEmailAttachmentsJob instead of ProcessUserReplyJob
+    assert_enqueued_with(job: ProcessEmailAttachmentsJob, args: [reply.id])
+  end
+
+  test "inbound email without attachments queues ProcessUserReplyJob" do
+    sent_email = user_emails(:sent_email)
+    resend_email_id = "no-att-test-1"
+
+    Resend::Emails::Receiving.stubs(:get).with(resend_email_id).returns({
+      text: "Just a text reply",
+      attachments: []
+    })
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: sent_email.user.email_address,
+        to: ["email-#{sent_email.id}@reply.garryslist.org"],
+        subject: "Re: Newsletter",
+        email_id: resend_email_id,
+        message_id: "<inbound-no-att@mail.example.com>"
+      }
+    }
+
+    assert_difference "UserReply.count", 1 do
+      assert_no_difference "EmailAttachment.count" do
+        post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+      end
+    end
+
+    assert_response :ok
+    reply = UserReply.last
+    assert_enqueued_with(job: ProcessUserReplyJob, args: [reply.id])
+  end
+
+  test "inbound email stores resend_email_id on UserReply" do
+    sent_email = user_emails(:sent_email)
+    resend_email_id = "resend-id-store-test"
+
+    Resend::Emails::Receiving.stubs(:get).with(resend_email_id).returns({
+      text: "Hello"
+    })
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: sent_email.user.email_address,
+        to: ["email-#{sent_email.id}@reply.garryslist.org"],
+        subject: "Re: Newsletter",
+        email_id: resend_email_id,
+        message_id: "<resend-id-test@mail.example.com>"
+      }
+    }
+
+    post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    assert_response :ok
+
+    reply = UserReply.last
+    assert_equal resend_email_id, reply.resend_email_id
+  end
+
+  test "malformed attachment data still creates other attachments" do
+    sent_email = user_emails(:sent_email)
+    resend_email_id = "malformed-att-test"
+
+    Resend::Emails::Receiving.stubs(:get).with(resend_email_id).returns({
+      text: "Partial attachments",
+      attachments: [
+        { id: nil, filename: nil, content_type: nil },  # will fail validation
+        { id: "att_good", filename: "good.png", content_type: "image/png" }
+      ]
+    })
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: sent_email.user.email_address,
+        to: ["email-#{sent_email.id}@reply.garryslist.org"],
+        subject: "Re: Newsletter",
+        email_id: resend_email_id,
+        message_id: "<malformed-att@mail.example.com>"
+      }
+    }
+
+    assert_difference "UserReply.count", 1 do
+      # At least the valid attachment should be created
+      assert_difference "EmailAttachment.count", 1 do
+        post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+      end
+    end
+
+    assert_response :ok
+  end
+
   test "infrastructure errors are reported to Sentry but return ok" do
     payload = {
       type: "email.sent",
