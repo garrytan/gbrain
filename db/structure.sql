@@ -1436,7 +1436,8 @@ CREATE TABLE public.memberships (
     influential_leader text,
     evaluation_data jsonb DEFAULT '{}'::jsonb,
     civic_issues_selected jsonb DEFAULT '[]'::jsonb,
-    civic_engagement_selected jsonb DEFAULT '[]'::jsonb
+    civic_engagement_selected jsonb DEFAULT '[]'::jsonb,
+    skipped_at timestamp(6) without time zone
 );
 
 
@@ -5797,6 +5798,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260219033751'),
 ('20260219010939'),
 ('20260218202220'),
 ('20260218160502'),

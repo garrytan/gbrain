@@ -69,6 +69,7 @@ interface ApplicantUser {
 interface MembershipData {
   id: number;
   status: string;
+  skipped_at: string | null;
   user: ApplicantUser;
   applied_at: string | null;
   lifetime: boolean;
@@ -108,9 +109,10 @@ function bodyToPreviewHtml(body: string): string {
   return html;
 }
 
-/** Derive display status from email state + UI-only skip state */
-function getDisplayStatus(m: MembershipData, skippedIds: Set<number>): string {
-  if (skippedIds.has(m.id)) return 'skipped';
+/** Derive display status from email state + server-persisted skip state */
+function getDisplayStatus(m: MembershipData): string {
+  if (m.skipped_at) return 'skipped';
+  if (m.welcome_email?.status === 'bounced') return 'bounced';
   if (!m.welcome_email) return 'pending';
   return m.welcome_email.status;
 }
@@ -125,7 +127,7 @@ function ApplicantContextPanel({ membership }: { membership: MembershipData }) {
     <div className="flex-1 overflow-y-auto p-3">
       <div className="mb-2.5 overflow-hidden">
         <div className="flex items-center gap-2">
-          <div className="text-sm font-semibold truncate">{user.name || user.email}</div>
+          <a href={`/admin/users/${user.id}`} className="text-sm font-semibold truncate text-inherit no-underline hover:underline" target="_blank" rel="noopener noreferrer">{user.name || user.email}</a>
           {membership.lifetime && (
             <span className="text-xs bg-amber-400 text-amber-900 px-1.5 py-px rounded font-semibold">Lifetime</span>
           )}
@@ -210,14 +212,15 @@ function ApplicantContextPanel({ membership }: { membership: MembershipData }) {
   );
 }
 
-function StatusPane({ welcomeEmail }: { welcomeEmail: WelcomeEmail | null }) {
+function StatusPane({ welcomeEmail, membership }: { welcomeEmail: WelcomeEmail | null; membership: MembershipData }) {
   const [expanded, setExpanded] = useState(false);
 
   if (!welcomeEmail) return null;
 
-  const hasError = welcomeEmail.error_message || welcomeEmail.status === 'failed';
+  const hasError = welcomeEmail.error_message || welcomeEmail.status === 'failed' || welcomeEmail.status === 'bounced';
   const isRetrying = welcomeEmail.status === 'sending' && welcomeEmail.retry_count > 0;
-  const autoExpand = hasError || isRetrying;
+  const hasBounceEvents = (welcomeEmail.delivery_events || []).some(e => e.event_type === 'bounced' || e.event_type === 'complained');
+  const autoExpand = hasError || isRetrying || hasBounceEvents;
   const isExpanded = expanded || autoExpand;
 
   const events = welcomeEmail.delivery_events || [];
@@ -279,9 +282,9 @@ function StatusPane({ welcomeEmail }: { welcomeEmail: WelcomeEmail | null }) {
         {/* Membership */}
         <span className="text-gray-400">Membership</span>
         <span>
-          {welcomeEmail.approved_at
-            ? <span className="text-emerald-600">{'\u2713'} Approved {formatTime(welcomeEmail.approved_at)}</span>
-            : <span className="text-gray-400">Pending</span>}
+          {membership.status === 'approved'
+            ? <span className="text-emerald-600">{'\u2713'} Approved {welcomeEmail.approved_at ? formatTime(welcomeEmail.approved_at) : ''}</span>
+            : <span className="text-gray-400">{membership.status}</span>}
         </span>
 
         {/* Email */}
@@ -335,7 +338,7 @@ function StatusPane({ welcomeEmail }: { welcomeEmail: WelcomeEmail | null }) {
   );
 }
 
-function WelcomeEmailEditor({ welcomeEmail, onRegenerate, loadingAction, editSubject, editBody, onEditSubject, onEditBody, onResetEdits }: {
+function WelcomeEmailEditor({ welcomeEmail, onRegenerate, loadingAction, editSubject, editBody, onEditSubject, onEditBody, onResetEdits, autosaveStatus }: {
   welcomeEmail: WelcomeEmail | null;
   onRegenerate: () => void;
   loadingAction: string | null;
@@ -344,6 +347,7 @@ function WelcomeEmailEditor({ welcomeEmail, onRegenerate, loadingAction, editSub
   onEditSubject: (val: string) => void;
   onEditBody: (val: string) => void;
   onResetEdits: () => void;
+  autosaveStatus: 'idle' | 'saving' | 'saved';
 }) {
   const bodyRef = useRef<HTMLTextAreaElement>(null);
   const [generatingElapsed, setGeneratingElapsed] = useState(0);
@@ -410,6 +414,8 @@ function WelcomeEmailEditor({ welcomeEmail, onRegenerate, loadingAction, editSub
           {isEdited && (
             <span className="text-xs bg-blue-100 text-blue-700 px-1.5 py-px rounded font-semibold">Edited</span>
           )}
+          {autosaveStatus === 'saving' && <span className="text-[11px] text-gray-400">Saving...</span>}
+          {autosaveStatus === 'saved' && <span className="text-[11px] text-emerald-500">Saved</span>}
         </div>
         <div className="flex gap-1">
           {isEdited && (
@@ -507,13 +513,15 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
   const { toast: actionToast, showToast } = useToast();
   const [editSubject, setEditSubject] = useState('');
   const [editBody, setEditBody] = useState('');
-  const [skippedIds, setSkippedIds] = useState<Set<number>>(new Set());
   const pollingRef = useRef<number | null>(null);
   const [activeFilter, setActiveFilter] = useState<string>('to_review');
   const [searchText, setSearchText] = useState('');
+  const [autosaveStatus, setAutosaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const autosaveTimerRef = useRef<number | null>(null);
+  const autosaveAbortRef = useRef<AbortController | null>(null);
 
   // Status helper
-  const getStatus = useCallback((m: MembershipData) => getDisplayStatus(m, skippedIds), [skippedIds]);
+  const getStatus = useCallback((m: MembershipData) => getDisplayStatus(m), []);
 
   // Update URL hash when selection changes
   useEffect(() => {
@@ -561,10 +569,12 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
   const sendingCount = memberships.filter(m => m.welcome_email?.status === 'sending').length;
   const sentCount = memberships.filter(m => m.welcome_email?.status === 'sent').length;
   const ungeneratedCount = memberships.filter(m => !m.welcome_email).length;
-  const skippedCount = memberships.filter(m => skippedIds.has(m.id)).length;
+  const skippedCount = memberships.filter(m => m.skipped_at).length;
+  const bouncedCount = memberships.filter(m => m.welcome_email?.status === 'bounced').length;
   const toReviewCount = memberships.filter(m => {
-    if (skippedIds.has(m.id)) return false;
+    if (m.skipped_at) return false;
     const s = m.welcome_email?.status;
+    if (s === 'bounced') return false;
     return !s || s === 'generating' || s === 'pending' || s === 'generated';
   }).length;
   const failedCount = memberships.filter(m => m.welcome_email?.status === 'failed').length;
@@ -574,7 +584,11 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
     // Status filter
     if (activeFilter === 'to_review') {
       const emailStatus = m.welcome_email?.status;
-      if (emailStatus === 'sent' || emailStatus === 'sending') return false;
+      if (emailStatus === 'sent' || emailStatus === 'sending' || emailStatus === 'bounced') return false;
+      if (m.skipped_at) return false;
+      if (m.status === 'rejected') return false;
+    } else if (activeFilter === 'skipped') {
+      if (!m.skipped_at && m.status !== 'rejected' && m.welcome_email?.status !== 'bounced') return false;
     }
     // Search filter
     if (searchText) {
@@ -591,8 +605,8 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
   // Button availability
   const emailReady = emailStatus === 'generated';
   const canQueue = emailReady || (currentStatus === 'skipped' && emailStatus === 'generated');
-  const canSkip = currentStatus != null && !['sending', 'sent'].includes(currentStatus);
-  const canUnskip = currentStatus === 'skipped';
+  const canSkip = currentStatus != null && !['sending', 'sent', 'bounced'].includes(currentStatus) && !current?.skipped_at;
+  const canUnskip = !!current?.skipped_at;
   const canRegen = current != null && emailStatus != null && !['sending', 'sent'].includes(emailStatus);
 
   // Sync edit state when current applicant changes
@@ -605,6 +619,66 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
       setEditBody('');
     }
   }, [current?.id, current?.welcome_email?.id, current?.welcome_email?.status]);
+
+  // Debounced autosave for welcome email edits (1.5s after typing stops)
+  useEffect(() => {
+    if (!current?.welcome_email || current.welcome_email.status !== 'generated') return;
+    const generatedSubject = current.welcome_email.generated_subject || '';
+    const generatedBody = current.welcome_email.generated_body || '';
+    const isEdited = editSubject !== generatedSubject || editBody !== generatedBody;
+    if (!isEdited) { setAutosaveStatus('idle'); return; }
+
+    // Clear previous timer
+    if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+
+    autosaveTimerRef.current = window.setTimeout(async () => {
+      // Cancel previous in-flight save
+      if (autosaveAbortRef.current) autosaveAbortRef.current.abort();
+      const abort = new AbortController();
+      autosaveAbortRef.current = abort;
+
+      setAutosaveStatus('saving');
+      try {
+        const url = reviewUrl.replace('/review.json', `/${current.id}/save_welcome_edits.json`);
+        const res = await apiFetch(url, csrfToken, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            welcome_email_id: current.welcome_email!.id,
+            final_subject: editSubject,
+            final_body: editBody,
+          }),
+          signal: abort.signal,
+        });
+        if (!abort.signal.aborted) {
+          const data = await res.json();
+          setAutosaveStatus('saved');
+          // Update local edited flag
+          setMemberships(prev => prev.map(m =>
+            m.id === current.id && m.welcome_email
+              ? { ...m, welcome_email: { ...m.welcome_email!, edited: data.edited, final_subject: editSubject, final_body: editBody } }
+              : m
+          ));
+          // Clear "Saved" after 2s
+          setTimeout(() => setAutosaveStatus(prev => prev === 'saved' ? 'idle' : prev), 2000);
+        }
+      } catch (e: any) {
+        if (e.name !== 'AbortError') setAutosaveStatus('idle');
+      }
+    }, 1500);
+
+    return () => {
+      if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+    };
+  }, [editSubject, editBody, current?.id, current?.welcome_email?.id, current?.welcome_email?.status, reviewUrl, csrfToken]);
+
+  // Cancel autosave on navigation
+  useEffect(() => {
+    return () => {
+      if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+      if (autosaveAbortRef.current) autosaveAbortRef.current.abort();
+      setAutosaveStatus('idle');
+    };
+  }, [current?.id]);
 
   // Poll for welcome email generation
   useEffect(() => {
@@ -660,7 +734,6 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
       setSelectedId(next[newIdx].id);
       return next;
     });
-    setSkippedIds(prev => { const n = new Set(prev); n.delete(membershipId); return n; });
   }, []);
 
   // Find next applicant needing review (wraps around)
@@ -669,11 +742,11 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
     for (let i = 1; i < memberships.length; i++) {
       const next = (idx + i) % memberships.length;
       const m = memberships[next];
-      const s = getDisplayStatus(m, skippedIds);
-      if (!['approved', 'sending', 'sent', 'skipped'].includes(s)) return m.id;
+      const s = getDisplayStatus(m);
+      if (!['approved', 'sending', 'sent', 'skipped', 'bounced'].includes(s)) return m.id;
     }
     return null;
-  }, [memberships, selectedId, skippedIds]);
+  }, [memberships, selectedId]);
 
   // Ref-based guard prevents double-tap races
   const actionInFlightRef = useRef(false);
@@ -694,13 +767,16 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
     const snapshotGeneratedBody = current.welcome_email?.generated_body || '';
     const snapshotGeneratedSubject = current.welcome_email?.generated_subject || '';
 
-    // Optimistic: mark email as approved, remove from skipped
+    // Cancel any pending autosave
+    if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+    if (autosaveAbortRef.current) autosaveAbortRef.current.abort();
+
+    // Optimistic: mark email as approved, clear skip
     setMemberships(prev => prev.map(m =>
       m.id === id && m.welcome_email
-        ? { ...m, welcome_email: { ...m.welcome_email!, status: 'approved' } }
+        ? { ...m, skipped_at: null, welcome_email: { ...m.welcome_email!, status: 'approved' } }
         : m
     ));
-    setSkippedIds(prev => { const n = new Set(prev); n.delete(id); return n; });
     setLoadingAction('approve');
     showToast('Queued for sending');
     const next = findNextToReview();
@@ -761,24 +837,44 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
     }
   }, [current, loadingAction, reviewUrl, csrfToken]);
 
-  const handleSkip = useCallback(() => {
+  const handleSkip = useCallback(async () => {
     if (!current || !canSkip) return;
-    setSkippedIds(prev => new Set(prev).add(current.id));
+    const id = current.id;
+    // Optimistic update
+    setMemberships(prev => prev.map(m => m.id === id ? { ...m, skipped_at: new Date().toISOString() } : m));
     showToast('Skipped');
     const next = findNextToReview();
     if (next) setSelectedId(next);
-  }, [current, canSkip, findNextToReview]);
+    try {
+      const url = reviewUrl.replace('/review.json', `/${id}/skip.json`);
+      await apiFetch(url, csrfToken, { method: 'POST' });
+    } catch {
+      // Revert on failure
+      setMemberships(prev => prev.map(m => m.id === id ? { ...m, skipped_at: null } : m));
+      showToast('Error skipping');
+    }
+  }, [current, canSkip, findNextToReview, reviewUrl, csrfToken]);
 
-  const handleUnskip = useCallback(() => {
+  const handleUnskip = useCallback(async () => {
     if (!current || !canUnskip) return;
-    setSkippedIds(prev => { const n = new Set(prev); n.delete(current.id); return n; });
+    const id = current.id;
+    // Optimistic update
+    setMemberships(prev => prev.map(m => m.id === id ? { ...m, skipped_at: null } : m));
     showToast('Unskipped');
-  }, [current, canUnskip]);
+    try {
+      const url = reviewUrl.replace('/review.json', `/${id}/unskip.json`);
+      await apiFetch(url, csrfToken, { method: 'POST' });
+    } catch {
+      // Revert on failure
+      setMemberships(prev => prev.map(m => m.id === id ? { ...m, skipped_at: new Date().toISOString() } : m));
+      showToast('Error unskipping');
+    }
+  }, [current, canUnskip, reviewUrl, csrfToken]);
 
   const handleSkipOrUnskip = useCallback(() => {
-    if (currentStatus === 'skipped') handleUnskip();
+    if (current?.skipped_at) handleUnskip();
     else handleSkip();
-  }, [currentStatus, handleSkip, handleUnskip]);
+  }, [current?.skipped_at, handleSkip, handleUnskip]);
 
   const handleRegenerateWelcome = useCallback(async () => {
     if (!current || loadingAction) return;
@@ -788,7 +884,7 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
       await apiFetch(url, csrfToken, { method: 'POST' });
       setMemberships(prev => prev.map(m =>
         m.id === current.id
-          ? { ...m, welcome_email: { id: 0, status: 'generating', subject: null, body: null, generated_subject: null, generated_body: null, final_subject: null, final_body: null, edited: false, diff: null } }
+          ? { ...m, welcome_email: { id: 0, status: 'generating', subject: null, body: null, generated_subject: null, generated_body: null, final_subject: null, final_body: null, edited: false, diff: null, generated_at: null, approved_at: null, sent_at: null, error_message: null, sent_message_id: null, retry_count: 0, delivery_events: [] } }
           : m
       ));
       setEditSubject('');
@@ -865,7 +961,7 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
       showToast(`Queued ${data.queued} welcome emails`);
       setMemberships(prev => prev.map(m =>
         !m.welcome_email
-          ? { ...m, welcome_email: { id: 0, status: 'generating', subject: null, body: null, generated_subject: null, generated_body: null, final_subject: null, final_body: null, edited: false, diff: null } }
+          ? { ...m, welcome_email: { id: 0, status: 'generating', subject: null, body: null, generated_subject: null, generated_body: null, final_subject: null, final_body: null, edited: false, diff: null, generated_at: null, approved_at: null, sent_at: null, error_message: null, sent_message_id: null, retry_count: 0, delivery_events: [] } }
           : m
       ));
     } catch {
@@ -886,7 +982,7 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
       showToast(`Queued ${data.queued} welcome emails`);
       setMemberships(prev => prev.map(m => ({
         ...m,
-        welcome_email: { id: 0, status: 'generating', subject: null, body: null, generated_subject: null, generated_body: null, final_subject: null, final_body: null, edited: false, diff: null },
+        welcome_email: { id: 0, status: 'generating', subject: null, body: null, generated_subject: null, generated_body: null, final_subject: null, final_body: null, edited: false, diff: null, generated_at: null, approved_at: null, sent_at: null, error_message: null, sent_message_id: null, retry_count: 0, delivery_events: [] },
       })));
       setEditSubject('');
       setEditBody('');
@@ -972,15 +1068,15 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
             <FilterTabs
               active={activeFilter}
               onChange={setActiveFilter}
-              tabs={[{ key: 'to_review', label: 'To Review' }, { key: 'all', label: 'All' }]}
+              tabs={[{ key: 'to_review', label: 'To Review' }, { key: 'skipped', label: 'Skipped' }, { key: 'all', label: 'All' }]}
             />
             <div className="text-[11px] text-gray-400 mt-1 mb-1.5">
-              {approvedCount > 0 && `${approvedCount} queued | `}{skippedCount > 0 && `${skippedCount} skipped | `}{toReviewCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{sentCount > 0 ? ` | ${sentCount} sent` : ''}
+              {approvedCount > 0 && `${approvedCount} queued | `}{skippedCount > 0 && `${skippedCount} skipped | `}{bouncedCount > 0 && `${bouncedCount} bounced | `}{toReviewCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{sentCount > 0 ? ` | ${sentCount} sent` : ''}
             </div>
             <SidebarSearch value={searchText} onChange={setSearchText} placeholder="Search by name or email..." />
           </div>
           <ItemList
-            items={filteredMemberships.map(m => ({ id: m.id, label: m.user.name || m.user.email, subLabel: m.user.email, status: getDisplayStatus(m, skippedIds) }))}
+            items={filteredMemberships.map(m => ({ id: m.id, label: m.user.name || m.user.email, subLabel: m.user.email, status: getDisplayStatus(m) }))}
             selectedId={selectedId}
             onSelect={setSelectedId}
           />
@@ -993,7 +1089,7 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
               {/* Top bar with batch actions */}
               <div className="px-4 py-2 border-b border-[var(--fog-dark,#d1d5db)] flex items-center justify-between bg-[#fafafa] shrink-0">
                 <div className="text-[13px] text-gray-500">
-                  {approvedCount > 0 && `${approvedCount} queued | `}{skippedCount > 0 && `${skippedCount} skipped | `}{toReviewCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{sentCount > 0 ? ` | ${sentCount} sent` : ''}
+                  {approvedCount > 0 && `${approvedCount} queued | `}{skippedCount > 0 && `${skippedCount} skipped | `}{bouncedCount > 0 && `${bouncedCount} bounced | `}{toReviewCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{sentCount > 0 ? ` | ${sentCount} sent` : ''}
                 </div>
                 <div className="flex gap-2">
                   {ungeneratedCount > 0 && (
@@ -1046,7 +1142,7 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
               </div>
 
               {/* Status pane */}
-              <StatusPane welcomeEmail={current.welcome_email} />
+              <StatusPane welcomeEmail={current.welcome_email} membership={current} />
 
               {/* Email editor: side-by-side markdown + preview */}
               <div className="flex-1 flex overflow-hidden relative">
@@ -1072,6 +1168,7 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
                     onEditSubject={setEditSubject}
                     onEditBody={setEditBody}
                     onResetEdits={handleResetEdits}
+                    autosaveStatus={autosaveStatus}
                   />
                 </div>
                 <div className="flex-1 flex flex-col overflow-hidden min-w-0">
@@ -1097,7 +1194,7 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
                   className="px-3 py-1.5 text-[13px] border border-gray-300 rounded bg-white font-medium"
                   style={{ cursor: (!canSkip && !canUnskip) || loadingAction ? 'default' : 'pointer', opacity: (!canSkip && !canUnskip) ? 0.4 : 1 }}
                 >
-                  {currentStatus === 'skipped' ? '[x] Unskip' : '[x] Skip'}
+                  {current?.skipped_at ? '[x] Unskip' : '[x] Skip'}
                 </button>
 
                 {/* [a] Approve & Queue (blue) */}
@@ -1189,7 +1286,7 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
 
       {/* Status bar */}
       <div className="px-4 py-1 bg-[var(--earth-dark,#374151)] text-white/70 text-[11px] shrink-0 flex items-center gap-1">
-        {`j/k nav \u00B7 a queue \u00B7 s approve \u00B7 x ${currentStatus === 'skipped' ? 'unskip' : 'skip'} \u00B7 r regen \u00B7 \u2318\u23CE approve from editor`}
+        {`j/k nav \u00B7 a queue \u00B7 s approve \u00B7 x ${current?.skipped_at ? 'unskip' : 'skip'} \u00B7 r regen \u00B7 \u2318\u23CE approve from editor`}
       </div>
     </div>
   );

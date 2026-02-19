@@ -4,6 +4,20 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.1.0.2] - 2026-02-19
+
+### Added
+- **Persistent skips** — Skip state persisted to DB (`skipped_at` column) instead of client-only; survives page reload
+- **"Skipped" filter tab** — Shows skipped + rejected + bounced applicants; "To Review" hides them
+- **Autosave welcome email edits** — Debounced 1.5s save with "Saving..."/"Saved" indicator; cancels on navigation/approve
+- **Address-level bounce visibility** — StatusPane shows bounces from previous emails (not just current welcome), auto-expands on bounce events
+- **`bounced` email status** — Terminal status for bounced recipients (was silently `skipped`); `mark_bounced!` method on UserEmail
+- **`save_welcome_edits` endpoint** — PATCH action persists edits + computes diff without approving
+- **`clear_bounce` controller test** — Previously untested admin action now has coverage
+
+### Fixed
+- **Bounced recipients no longer stuck as "queued"** — `ResendBatchSender` marks them as `bounced` instead of `skipped`
+
 ## [1.1.0.1] - 2026-02-19
 
 ### Changed
