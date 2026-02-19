@@ -57,8 +57,19 @@ class Publication < ApplicationRecord
     name
   end
 
+  # Find the publication that owns a URL by domain match.
+  # Narrows with SQL first, then Ruby-checks via owns_url?.
+  def self.find_by_domain(url)
+    uri = URI.parse(url)
+    domain = uri.host&.sub(/\Awww\./, "")
+    return nil unless domain.present?
+    where("root_url LIKE ?", "%#{domain}%").find { |p| p.owns_url?(url) }
+  rescue URI::InvalidURIError
+    nil
+  end
+
   def inherited_affinity_score
-    organization&.gl_affinity_score || 0
+    affinity_score || organization&.gl_affinity_score || 0
   end
 
   private

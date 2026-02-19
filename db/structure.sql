@@ -2102,7 +2102,8 @@ CREATE TABLE public.publications (
     updated_at timestamp(6) without time zone NOT NULL,
     rss_url character varying,
     scraper_type character varying DEFAULT 'firecrawl'::character varying,
-    max_articles_per_sync integer DEFAULT 50
+    max_articles_per_sync integer DEFAULT 50,
+    affinity_score integer
 );
 
 
@@ -6415,6 +6416,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260219100005'),
 ('20260219100004'),
 ('20260219100003'),
 ('20260219100002'),

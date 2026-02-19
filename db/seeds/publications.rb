@@ -76,7 +76,8 @@ publications = [
     slug: "garryslist",
     root_url: "https://garryslist.org/posts",
     source_type: "blog_post",
-    active: true
+    active: true,
+    affinity_score: 100
   },
 
   # ─── Server-side (Firecrawl cron) ───

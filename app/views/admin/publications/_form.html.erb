@@ -70,6 +70,19 @@
           Active (include in scheduled syncs)
         </label>
       </div>
+
+      <div class="grid grid-cols-2 gap-4 mt-4">
+        <div>
+          <%= f.label :scraper_type, "Scraper Type" %>
+          <%= f.select :scraper_type, [["Firecrawl (auto-crawl)", "firecrawl"], ["API only (manual/paywalled)", "api"]], {} %>
+          <div class="hint">API-only publications are excluded from automatic sync. Use for paywalled sites.</div>
+        </div>
+        <div>
+          <%= f.label :max_articles_per_sync, "Max Articles Per Sync" %>
+          <%= f.number_field :max_articles_per_sync, placeholder: "50" %>
+          <div class="hint">Limit articles scraped per sync. Set 0 to disable automatic scraping.</div>
+        </div>
+      </div>
     </div>
 
     <%# URL Filtering %>

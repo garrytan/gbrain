@@ -45,6 +45,24 @@
     </div>
     <div style="width: 1px; height: 32px; background: var(--color-fog-dark);"></div>
     <div>
+      <span style="color: var(--color-hills); text-transform: uppercase; font-size: 10px; letter-spacing: 0.05em;">Scraper</span>
+      <div style="font-size: 13px; font-weight: 500; color: var(--color-earth-dark); margin-top: 2px;">
+        <% if @publication.scraper_type == "api" %>
+          <span class="admin-badge admin-badge--neutral">API only</span>
+        <% else %>
+          <span class="admin-badge admin-badge--success">Firecrawl</span>
+        <% end %>
+      </div>
+    </div>
+    <% if @publication.max_articles_per_sync.to_i > 0 %>
+      <div style="width: 1px; height: 32px; background: var(--color-fog-dark);"></div>
+      <div>
+        <span style="color: var(--color-hills); text-transform: uppercase; font-size: 10px; letter-spacing: 0.05em;">Max/Sync</span>
+        <div style="font-size: 13px; font-weight: 500; color: var(--color-earth-dark); margin-top: 2px;"><%= @publication.max_articles_per_sync %></div>
+      </div>
+    <% end %>
+    <div style="width: 1px; height: 32px; background: var(--color-fog-dark);"></div>
+    <div>
       <span style="color: var(--color-hills); text-transform: uppercase; font-size: 10px; letter-spacing: 0.05em;">Last Crawled</span>
       <div style="font-size: 13px; font-weight: 500; color: var(--color-earth-dark); margin-top: 2px;">
         <% if @publication.last_crawled_at %>

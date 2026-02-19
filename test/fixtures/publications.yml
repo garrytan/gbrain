@@ -26,6 +26,7 @@ garryslist_pub:
   active: true
   status: idle
   organization: null
+  affinity_score: 100
 
 inactive_pub:
   name: Inactive Publication
