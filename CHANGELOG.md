@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.1.0.1] - 2026-02-19
+
+### Changed
+- **Faster Fly deploys** — Restructured Dockerfile into parallel build stages (gems + node run concurrently) with BuildKit cache mounts on bundle, npm, and asset caches. Code-only deploys should drop from ~6-9 min to ~1-2 min
+- **npm ci instead of npm install** — Faster, deterministic, fails if lock file is out of sync
+
+### Added
+- **bin/docker-build-test** — Local Dockerfile validation script (requires Docker Desktop or OrbStack)
+- **MAINTENANCE.md deploy docs** — Docker build architecture diagram, cache mount decisions, deploy time expectations, and slow deploy debugging guide
+
 ## [1.1.0.0] - 2026-02-19
 
 ### Added
