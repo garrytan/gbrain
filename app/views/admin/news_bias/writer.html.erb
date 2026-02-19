@@ -134,15 +134,14 @@
     <% if @profile[:violation_fingerprint].any? %>
       <div class="card" style="padding: 16px; margin-bottom: 20px;">
         <h2 style="font-size: 15px; margin-bottom: 4px;">Violation Fingerprint</h2>
-        <div style="font-size: 11px; color: var(--hills); margin-bottom: 8px;">Most common violations across all articles</div>
+        <div style="font-size: 11px; color: var(--hills); margin-bottom: 8px;">Average severity across all articles (0-3 scale)</div>
         <% @profile[:violation_fingerprint].first(8).each do |v| %>
           <div style="display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--fog);">
             <span style="font-size: 13px; font-weight: 500; color: var(--earth-dark); flex: 1;"><%= v["violation"].tr("_", " ").titleize %></span>
             <div style="width: 80px; height: 6px; background: var(--fog); border-radius: 3px; overflow: hidden;">
-              <div style="width: <%= v["pct"] %>%; height: 100%; background: #E65100; border-radius: 3px;"></div>
+              <div style="width: <%= (v["avg_severity"].to_f / 3.0 * 100).round %>%; height: 100%; background: #E65100; border-radius: 3px;"></div>
             </div>
-            <span style="font-size: 11px; color: var(--hills); min-width: 50px; text-align: right;"><%= v["pct"] %>%</span>
-            <span style="font-size: 10px; color: var(--hills);">avg sev: <%= v["avg_severity"] %></span>
+            <span style="font-size: 11px; color: var(--hills); min-width: 80px; text-align: right;"><%= v["avg_severity"] %> avg (<%= v["count"] %>/<%= @profile[:article_count] %>)</span>
           </div>
         <% end %>
       </div>

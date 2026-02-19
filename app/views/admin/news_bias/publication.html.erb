@@ -49,13 +49,14 @@
           <% if @commentary_stats[:violation_fingerprint].any? %>
             <div style="margin-bottom: 10px;">
               <div style="font-size: 12px; color: var(--hills); margin-bottom: 6px;">Commentary Violation Fingerprint</div>
+              <div style="font-size: 10px; color: var(--hills); margin-bottom: 6px;">Average severity across all articles (0-3 scale)</div>
               <% @commentary_stats[:violation_fingerprint].each do |v| %>
                 <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 4px;">
                   <span style="font-size: 12px; min-width: 160px; color: var(--earth-dark);"><%= v[:violation].humanize %></span>
                   <div style="flex: 1; height: 16px; background: var(--fog); border-radius: 3px; overflow: hidden;">
-                    <div style="width: <%= v[:pct] %>%; height: 100%; background: #1565C0; border-radius: 3px;"></div>
+                    <div style="width: <%= (v[:avg_severity] / 3.0 * 100).round %>%; height: 100%; background: #1565C0; border-radius: 3px;"></div>
                   </div>
-                  <span style="font-size: 11px; color: var(--hills); min-width: 60px; text-align: right;"><%= v[:count] %> (<%= v[:pct] %>%)</span>
+                  <span style="font-size: 11px; color: var(--hills); min-width: 80px; text-align: right;"><%= v[:avg_severity] %> avg (<%= v[:count] %>/<%= v[:total] %>)</span>
                 </div>
               <% end %>
             </div>

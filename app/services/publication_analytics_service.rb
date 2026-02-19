@@ -121,18 +121,23 @@ class PublicationAnalyticsService
   end
 
   def compute_violation_fingerprint(rows)
-    counts = Hash.new(0)
+    severity_sums = Hash.new(0.0)
+    severity_counts = Hash.new(0)
     rows.each do |r|
       next unless r[:violation_scores].is_a?(Hash)
       r[:violation_scores].each do |key, data|
-        next unless data.is_a?(Hash) && data["severity"].to_i > 0
-        counts[key] += 1
+        next unless data.is_a?(Hash)
+        sev = data["severity"].to_i
+        next if sev == 0
+        severity_sums[key] += sev
+        severity_counts[key] += 1
       end
     end
     total = rows.length.to_f
     return [] if total == 0
-    counts.sort_by { |_, c| -c }.first(10).map { |key, c|
-      { violation: key, count: c, pct: ((c / total) * 100).round }
+    severity_sums.sort_by { |_, s| -s }.first(10).map { |key, _|
+      avg = (severity_sums[key] / total).round(1)
+      { violation: key, avg_severity: avg, count: severity_counts[key], total: rows.length }
     }
   end
 
@@ -168,18 +173,23 @@ class PublicationAnalyticsService
 
     scores = commentary_rows.map { |r| r[:commentary_quality_score] }
 
-    # Commentary violation fingerprint
-    violation_counts = Hash.new(0)
+    # Commentary violation fingerprint — average severity (0-3 scale)
+    severity_sums = Hash.new(0.0)
+    severity_counts = Hash.new(0)
     commentary_rows.each do |r|
       next unless r[:commentary_violation_scores].is_a?(Hash)
       r[:commentary_violation_scores].each do |key, data|
-        next unless data.is_a?(Hash) && data["severity"].to_i > 0
-        violation_counts[key] += 1
+        next unless data.is_a?(Hash)
+        sev = data["severity"].to_i
+        next if sev == 0
+        severity_sums[key] += sev
+        severity_counts[key] += 1
       end
     end
     total = commentary_rows.length.to_f
-    fingerprint = violation_counts.sort_by { |_, c| -c }.first(10).map { |key, c|
-      { violation: key, count: c, pct: ((c / total) * 100).round }
+    fingerprint = severity_sums.sort_by { |_, s| -s }.first(10).map { |key, _|
+      avg = (severity_sums[key] / total).round(1)
+      { violation: key, avg_severity: avg, count: severity_counts[key], total: commentary_rows.length }
     }
 
     {

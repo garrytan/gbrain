@@ -69,14 +69,15 @@ class PublicationAnalyticsServiceTest < ActiveSupport::TestCase
 
   # ── violation_fingerprint ──
 
-  test "violation_fingerprint counts articles with non-zero severity" do
+  test "violation_fingerprint shows average severity per violation" do
     create_articles(5)
     result = PublicationAnalyticsService.new(@publication).compute_all
 
     result[:violation_fingerprint].each do |v|
       assert v[:violation].present?
       assert v[:count] > 0
-      assert v[:pct] >= 0 && v[:pct] <= 100
+      assert v[:avg_severity] > 0 && v[:avg_severity] <= 3.0
+      assert v[:total] == 5
     end
     assert result[:violation_fingerprint].length <= 10
   end
