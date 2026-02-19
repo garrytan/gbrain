@@ -114,8 +114,8 @@ fly secrets set \
   RAILS_MASTER_KEY="$(cat config/credentials/production.key)" \
   --app garryslist-staging
 
-# 7. Optional: Sentry
-fly secrets set SENTRY_DSN="<prod-dsn>" --app garryslist-staging
+# 7. Sentry (REQUIRED — structured logging + error tracking)
+fly secrets set SENTRY_DSN="https://f746e605e697cb82288ffa1eb01af0f1@o4510786856157184.ingest.us.sentry.io/4510786857009152" --app garryslist-staging
 
 # 8. First deploy
 #    bin/release auto-detects empty DB and restores latest prod backup.
