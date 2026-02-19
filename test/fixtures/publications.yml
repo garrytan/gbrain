@@ -18,6 +18,15 @@ sf_standard:
   status: idle
   organization: null
 
+garryslist_pub:
+  name: "Garry's List"
+  slug: garryslist
+  root_url: "https://garryslist.org/posts"
+  source_type: blog_post
+  active: true
+  status: idle
+  organization: null
+
 inactive_pub:
   name: Inactive Publication
   slug: inactive-pub

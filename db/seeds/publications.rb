@@ -69,6 +69,16 @@ publications = [
     active: true
   },
 
+  # ─── Our own blog posts ───
+
+  {
+    name: "Garry's List",
+    slug: "garryslist",
+    root_url: "https://garryslist.org/posts",
+    source_type: "blog_post",
+    active: true
+  },
+
   # ─── Server-side (Firecrawl cron) ───
 
   {
@@ -245,6 +255,14 @@ Publication.find_each do |pub|
                          .update_all(publication_id: pub.id)
 
   puts "  Linked #{updated} existing content sources to #{pub.name}" if updated > 0
+end
+
+# Link blog posts specifically to Garry's List publication
+gl_pub = Publication.find_by(slug: "garryslist")
+if gl_pub
+  linked = ContentSource.where(source_type: "blog_post", publication_id: nil)
+    .update_all(publication_id: gl_pub.id)
+  puts "  Linked #{linked} blog posts to Garry's List" if linked > 0
 end
 
 # Update article counts

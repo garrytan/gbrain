@@ -267,6 +267,42 @@ class ArticleBiasAnalyzerTest < ActiveSupport::TestCase
     assert_equal [], result[:loaded_language]
   end
 
+  # ─────────────────────────────────────────────────────────
+  # ai_readable_content integration
+  # ─────────────────────────────────────────────────────────
+
+  test "effective_content calls ai_readable_content" do
+    known_content = "A" * 500
+    @source.stubs(:ai_readable_content).returns(known_content)
+
+    analyzer = ArticleBiasAnalyzer.new(@source)
+    content = analyzer.send(:effective_content)
+    assert_equal known_content, content
+  end
+
+  test "effective_content truncates ai_readable_content to MAX_CONTENT_LENGTH" do
+    long_content = "A" * 20_000
+    @source.stubs(:ai_readable_content).returns(long_content)
+
+    analyzer = ArticleBiasAnalyzer.new(@source)
+    content = analyzer.send(:effective_content)
+    assert content.length <= ArticleBiasAnalyzer::MAX_CONTENT_LENGTH
+  end
+
+  test "analyze! succeeds for blog_post with valid ai_readable_content" do
+    blog_source = content_sources(:garryslist_housing_post)
+    blog_source.update_columns(raw_content: LONG_CONTENT)
+
+    # Stub both passes
+    AnthropicAdapter.any_instance.stubs(:chat)
+      .returns(@extraction_response).then
+      .returns(@judgment_response)
+
+    result = ArticleBiasAnalyzer.new(blog_source).analyze!
+    assert_equal 35, result[:bias_score]
+    assert_equal 72, result[:quality_score]
+  end
+
   test "sourcing_analysis has string keys" do
     result = ArticleBiasAnalyzer.new(@source).analyze!
     # Ensure keys are strings (for JSONB storage consistency)

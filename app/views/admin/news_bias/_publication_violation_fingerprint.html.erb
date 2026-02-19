@@ -1,0 +1,14 @@
+<% if @violation_fingerprint.present? %>
+  <div style="margin-bottom: 24px;">
+    <h2 style="font-size: 15px; font-weight: 600; margin-bottom: 10px;">Violation Fingerprint</h2>
+    <% @violation_fingerprint.each do |v| %>
+      <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 4px;">
+        <span style="font-size: 12px; min-width: 160px; color: var(--earth-dark);"><%= v[:violation].humanize %></span>
+        <div style="flex: 1; height: 16px; background: var(--fog); border-radius: 3px; overflow: hidden;">
+          <div style="width: <%= v[:pct] %>%; height: 100%; background: #E65100; border-radius: 3px;"></div>
+        </div>
+        <span style="font-size: 11px; color: var(--hills); min-width: 60px; text-align: right;"><%= v[:count] %> (<%= v[:pct] %>%)</span>
+      </div>
+    <% end %>
+  </div>
+<% end %>

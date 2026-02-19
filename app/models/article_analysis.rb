@@ -69,7 +69,7 @@ class ArticleAnalysis < ApplicationRecord
     if canonical.blank?
       none
     else
-      matching_source_ids = ContentSource.where(source_type: "article")
+      matching_source_ids = ContentSource.where(source_type: ContentSource::ARTICLE_TYPES)
         .where.not(author: [nil, ""])
         .pluck(:id, :author)
         .select { |_id, auth| Writer.split_author_string(auth).any? { |n| Writer.canonicalize(n) == canonical } }
@@ -113,7 +113,7 @@ class ArticleAnalysis < ApplicationRecord
     ).count
   }
 
-  # Writer breakdown for a publication: [{author, article_count, avg_bias}]
+  # Writer breakdown for a publication: [{author, article_count, avg_bias, avg_quality}]
   scope :writer_stats, ->(publication_id) {
     completed.where(publication_id: publication_id)
       .joins(:content_source)
@@ -122,7 +122,8 @@ class ArticleAnalysis < ApplicationRecord
       .select(
         "content_sources.author",
         "COUNT(*) as article_count",
-        "ROUND(AVG(article_analyses.bias_score)) as avg_bias"
+        "ROUND(AVG(article_analyses.bias_score)) as avg_bias",
+        "ROUND(AVG(article_analyses.quality_score)) as avg_quality"
       )
       .order("avg_bias ASC")
   }

@@ -3,6 +3,7 @@ class Publication < ApplicationRecord
   has_many :content_sources, dependent: :nullify
   has_many :crawl_runs, dependent: :destroy
   has_many :article_analyses, dependent: :nullify
+  has_one :publication_insight, dependent: :destroy
 
   enum :status, {
     idle: 0,

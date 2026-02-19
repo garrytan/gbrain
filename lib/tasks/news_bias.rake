@@ -558,6 +558,103 @@ namespace :news_bias do
     end
   end
 
+  desc "Regenerate AI insights for all publications with 20+ analyzed articles"
+  task regenerate_insights: :environment do
+    puts "=" * 60
+    puts "▶ NEWS BIAS: REGENERATE INSIGHTS"
+    puts "=" * 60
+
+    pubs = Publication.joins(:article_analyses)
+      .merge(ArticleAnalysis.completed)
+      .group("publications.id")
+      .having("COUNT(*) >= ?", PublicationInsightService::MIN_ARTICLES)
+    count = 0
+    pubs.each do |pub|
+      BulkJob.perform_later("PublicationInsightJob", pub.id)
+      count += 1
+      puts "  Queued: #{pub.name}"
+    end
+
+    puts ""
+    puts "✓ #{count} publications queued for insight generation."
+    puts "=" * 60
+  end
+
+  desc "Link blog posts to Garry's List publication and queue bias analysis"
+  task analyze_blog_posts: :environment do
+    puts "=" * 60
+    puts "▶ NEWS BIAS: ANALYZE BLOG POSTS"
+    puts "=" * 60
+
+    pub = Publication.find_or_create_by!(slug: "garryslist") do |p|
+      p.name = "Garry's List"
+      p.root_url = "https://garryslist.org/posts"
+      p.source_type = "blog_post"
+      p.active = true
+    end
+    puts "  Publication: #{pub.name} (id: #{pub.id})"
+
+    linked = ContentSource.where(source_type: "blog_post", publication_id: nil)
+      .update_all(publication_id: pub.id)
+    puts "  Linked #{linked} unlinked blog posts" if linked > 0
+
+    unanalyzed = ContentSource.where(publication_id: pub.id)
+      .where.not(id: ArticleAnalysis.select(:content_source_id))
+      .where.not(raw_content: [nil, ""])
+    total = unanalyzed.count
+    puts "  #{total} blog posts need analysis"
+
+    unanalyzed.find_each.with_index do |source, i|
+      BulkJob.perform_later("ArticleBiasAnalysisJob", source.id)
+      puts "  → [#{i + 1}/#{total}] Queued: #{source.title.to_s.truncate(60)}" if i < 10 || (i + 1) == total
+    end
+
+    puts "✓ Queued #{total} blog posts for bias analysis"
+    puts "=" * 60
+  end
+
+  desc "Re-sync blog posts via BlogPostRagService then re-queue analysis"
+  task resync_blog_posts: :environment do
+    puts "=" * 60
+    puts "▶ NEWS BIAS: RESYNC BLOG POSTS"
+    puts "=" * 60
+
+    posts = Post.where(status: "published")
+    total = posts.count
+    puts "  #{total} published posts to re-sync"
+    puts ""
+
+    synced = 0
+    posts.find_each.with_index do |post, i|
+      result = BlogPostRagService.new(post).sync(force_rebuild: true)
+      synced += 1 if result == :synced
+      if i < 10 || (i + 1) == total || (i + 1) % 50 == 0
+        puts "  → [#{i + 1}/#{total}] #{result} — #{post.title.to_s.truncate(60)}"
+      end
+    end
+    puts "✓ Synced #{synced}/#{total} posts"
+    puts ""
+
+    # Reset unworthy/failed blog_post analyses so they get re-analyzed
+    blog_source_ids = ContentSource.where(source_type: "blog_post").select(:id)
+    reset_count = ArticleAnalysis
+      .where(content_source_id: blog_source_ids)
+      .where(status: %w[unworthy failed])
+      .update_all(status: "pending", last_error: nil)
+    puts "  Reset #{reset_count} unworthy/failed analyses to pending"
+
+    # Queue analysis for all blog_post sources with content
+    sources = ContentSource.where(source_type: "blog_post")
+      .where.not(raw_content: [nil, ""])
+    queued = 0
+    sources.find_each do |source|
+      BulkJob.perform_later("ArticleBiasAnalysisJob", source.id)
+      queued += 1
+    end
+    puts "  Queued #{queued} blog posts for re-analysis"
+    puts "=" * 60
+  end
+
   desc "Convert failed analyses with content errors to unworthy status"
   task backfill_unworthy: :environment do
     puts "=" * 60

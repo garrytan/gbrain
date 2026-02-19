@@ -21,66 +21,20 @@
     </div>
   </div>
 
-  <%# Stats %>
-  <div class="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-6">
-    <div class="stat-card">
-      <div class="stat-label">Analyzed</div>
-      <div class="stat-value"><%= @stats[:total_analyzed] %> / <%= @stats[:total_articles] %></div>
-    </div>
-    <div class="stat-card">
-      <div class="stat-label">Avg Bias</div>
-      <div class="stat-value"><%= @stats[:avg_bias] > 0 ? "+#{@stats[:avg_bias]}" : @stats[:avg_bias] %></div>
-      <%= render "bias_spectrum", score: @stats[:avg_bias] %>
-    </div>
-    <div class="stat-card">
-      <div class="stat-label">Avg Quality</div>
-      <div class="stat-value"><%= @stats[:avg_quality] %>/100</div>
-    </div>
-    <div class="stat-card">
-      <div class="stat-label">Writers</div>
-      <div class="stat-value"><%= @writer_stats.length %></div>
-    </div>
-  </div>
-
-  <%# v2: Writer Comparison Spider Charts %>
-  <% if @writer_profiles.length >= 2 %>
-    <%
-      colors = ["#C62828", "#1565C0", "#2E7D32", "#E65100", "#6A1B9A"]
-      bias_axes = @writer_profiles.first[:profile][:spider_bias].keys
-      quality_axes = @writer_profiles.first[:profile][:spider_quality].keys
-      bias_overlay = @writer_profiles.each_with_index.map { |wp, i|
-        { label: wp[:name], values: bias_axes.map { |k| wp[:profile][:spider_bias][k] || 0 }, color: colors[i % colors.length], fill_opacity: "0.08" }
-      }
-      quality_overlay = @writer_profiles.each_with_index.map { |wp, i|
-        { label: wp[:name], values: quality_axes.map { |k| wp[:profile][:spider_quality][k] || 0 }, color: colors[i % colors.length], fill_opacity: "0.08" }
-      }
-    %>
-    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6">
-      <div class="card" style="padding: 16px; text-align: center;">
-        <h2 style="font-size: 14px; margin-bottom: 4px;">Writer Bias Comparison</h2>
-        <div style="font-size: 11px; color: var(--hills); margin-bottom: 8px;">Higher = more bias detected</div>
-        <div data-controller="radar-chart"
-             data-radar-chart-axes-value="<%= bias_axes.to_json %>"
-             data-radar-chart-overlay-value="<%= bias_overlay.to_json %>"
-             data-radar-chart-size-value="400"
-             style="display: inline-block;"></div>
-      </div>
-      <div class="card" style="padding: 16px; text-align: center;">
-        <h2 style="font-size: 14px; margin-bottom: 4px;">Writer Quality Comparison</h2>
-        <div style="font-size: 11px; color: var(--hills); margin-bottom: 8px;">Higher = better journalism</div>
-        <div data-controller="radar-chart"
-             data-radar-chart-axes-value="<%= quality_axes.to_json %>"
-             data-radar-chart-overlay-value="<%= quality_overlay.to_json %>"
-             data-radar-chart-size-value="400"
-             style="display: inline-block;"></div>
-      </div>
-    </div>
-  <% end %>
+  <%= render "publication_stat_cards" %>
+  <%= render "publication_ai_observations" %>
+  <%= render "publication_spider_charts" %>
+  <%= render "publication_quality_distribution" %>
+  <%= render "publication_figure_rankings" %>
+  <%= render "publication_writer_rankings" %>
+  <%= render "publication_violation_fingerprint" %>
+  <%= render "publication_topics_entities" %>
+  <%= render "publication_egregious_articles" %>
 
   <%# Writer Breakdown %>
   <% if @writer_stats.any? %>
-    <div class="card" style="padding: 16px; margin-bottom: 20px;">
-      <h2 style="font-size: 15px; margin-bottom: 10px;">Writers</h2>
+    <div style="margin-bottom: 24px;">
+      <h2 style="font-size: 15px; font-weight: 600; margin-bottom: 10px;">All Writers</h2>
       <% @writer_stats.each do |ws| %>
         <div class="writer-row">
           <div class="writer-name">
@@ -88,6 +42,10 @@
           </div>
           <div class="writer-count"><%= ws.article_count %> articles</div>
           <div><%= render "bias_badge", score: ws.avg_bias.to_i %></div>
+          <div>
+            <% ql = ArticleAnalysis.quality_label(ws.avg_quality) %>
+            <span class="badge quality-<%= ql %>" style="font-size: 10px;"><%= ws.avg_quality %> quality</span>
+          </div>
         </div>
       <% end %>
     </div>

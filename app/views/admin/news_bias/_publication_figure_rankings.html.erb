@@ -1,0 +1,28 @@
+<% if @figure_rankings[:revered].present? || @figure_rankings[:hated].present? %>
+  <div class="grid grid-cols-1 sm:grid-cols-2 gap-6 mb-6">
+    <% if @figure_rankings[:revered].present? %>
+      <div>
+        <h2 style="font-size: 15px; font-weight: 600; margin-bottom: 8px;">Most Revered Figures</h2>
+        <% @figure_rankings[:revered].each_with_index do |fig, i| %>
+          <div style="display: flex; align-items: center; gap: 8px; padding: 5px 0; <%= 'border-top: 1px solid var(--fog);' if i > 0 %>">
+            <span style="font-size: 12px; color: var(--hills); min-width: 18px;"><%= i + 1 %>.</span>
+            <span style="font-size: 13px; font-weight: 500;"><%= fig[:name] %></span>
+            <span style="font-size: 11px; color: #2E7D32;"><%= fig[:count] %>/<%= fig[:total] %> positive (<%= fig[:pct] %>%)</span>
+          </div>
+        <% end %>
+      </div>
+    <% end %>
+    <% if @figure_rankings[:hated].present? %>
+      <div>
+        <h2 style="font-size: 15px; font-weight: 600; margin-bottom: 8px;">Most Criticized Figures</h2>
+        <% @figure_rankings[:hated].each_with_index do |fig, i| %>
+          <div style="display: flex; align-items: center; gap: 8px; padding: 5px 0; <%= 'border-top: 1px solid var(--fog);' if i > 0 %>">
+            <span style="font-size: 12px; color: var(--hills); min-width: 18px;"><%= i + 1 %>.</span>
+            <span style="font-size: 13px; font-weight: 500;"><%= fig[:name] %></span>
+            <span style="font-size: 11px; color: #C62828;"><%= fig[:count] %>/<%= fig[:total] %> negative (<%= fig[:pct] %>%)</span>
+          </div>
+        <% end %>
+      </div>
+    <% end %>
+  </div>
+<% end %>

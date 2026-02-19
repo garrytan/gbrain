@@ -208,6 +208,30 @@ class ContentSource < ApplicationRecord
     affinity_score.nil?
   end
 
+  # ai_readable_content fallback chain:
+  #
+  #   article:    clean_content ──► raw_content
+  #   blog_post:  raw_content (≥200) ──► Post#body ──► Post#content (ActionText) ──► raw_content
+  #   all others: raw_content
+  #
+  def ai_readable_content
+    case source_type
+    when "article"
+      clean_content.presence || raw_content
+    when "blog_post"
+      return raw_content if raw_content.present? && raw_content.length >= 200
+      post = Post.find_by(id: metadata&.dig("post_id"))
+      if post
+        body = post.body.presence || post.content&.to_plain_text
+        body.present? ? "#{post.title}\n\n#{body}" : raw_content
+      else
+        raw_content
+      end
+    else
+      raw_content
+    end
+  end
+
   def garry_content?
     source_type == "tweet" && metadata&.dig("author_username") == "garrytan"
   end

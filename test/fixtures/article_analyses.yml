@@ -1,5 +1,8 @@
 # Article analysis fixtures for testing aggregation, scopes, and views
 # Covers: multiple publications, multiple authors, different statuses and bias scores
+#
+# v2 JSONB fields: figure_sentiments, violation_scores, topic_tags,
+# implied_beliefs, bias_sub_scores, quality_sub_scores
 
 # ─── GrowSF articles (positive bias, high quality) ───
 
@@ -16,6 +19,12 @@ growsf_housing_analysis:
   unsubstantiated_claims: <%= [].to_json %>
   framing_analysis: <%= {"frame_description" => "Housing as progress", "alternative_frames" => ["displacement concern"], "headline_vs_content" => "aligned"}.to_json %>
   key_concerns: <%= ["mildly one-sided sourcing", "loaded language in headline"].to_json %>
+  figure_sentiments: <%= [{"name" => "Mayor Breed", "sentiment" => "positive", "intensity" => 3, "evidence" => "praised for housing approvals"}, {"name" => "Scott Wiener", "sentiment" => "positive", "intensity" => 2, "evidence" => "supportive coverage of SB 35"}].to_json %>
+  violation_scores: <%= {"loaded_language" => {"severity" => 1, "evidence" => ["great progress"]}, "advocacy_framing" => {"severity" => 1, "evidence" => ["pro-housing framing"]}, "source_imbalance" => {"severity" => 1, "evidence" => ["only pro-housing sources quoted"]}}.to_json %>
+  topic_tags: <%= ["housing", "development"].to_json %>
+  implied_beliefs: <%= ["Housing development benefits communities", "YIMBY policies work"].to_json %>
+  bias_sub_scores: <%= {"source_selection" => 33, "language_loading" => 33, "framing_consistency" => 0, "target_fixation" => 0, "omission_pattern" => 0, "advocacy_crossing" => 33, "narrative_casting" => 0, "topic_obsession" => 0}.to_json %>
+  quality_sub_scores: <%= {"source_diversity" => 67, "attribution_rigor" => 100, "headline_integrity" => 100, "context_completeness" => 100, "opinion_separation" => 67, "data_integrity" => 100, "seek_response" => 67, "structural_balance" => 100}.to_json %>
   model_used: haiku+sonnet
   status: completed
   input_token_count: 2500
@@ -30,10 +39,16 @@ growsf_transit_analysis:
   bias_reasoning: "Fairly balanced transit coverage with slight pro-reform lean"
   logical_fallacies: <%= [].to_json %>
   loaded_language: <%= [].to_json %>
-  sourcing_analysis: <%= {"quoted_sources" => [], "missing_perspectives" => [], "one_sided" => false}.to_json %>
+  sourcing_analysis: <%= {"quoted_sources" => [{"name" => "SFMTA spokesperson"}], "missing_perspectives" => [], "one_sided" => false}.to_json %>
   unsubstantiated_claims: <%= [].to_json %>
   framing_analysis: <%= {"frame_description" => "Transit improvement story", "alternative_frames" => [], "headline_vs_content" => "aligned"}.to_json %>
   key_concerns: <%= [].to_json %>
+  figure_sentiments: <%= [{"name" => "Mayor Breed", "sentiment" => "positive", "intensity" => 2, "evidence" => "credited with transit investment"}].to_json %>
+  violation_scores: <%= {"editorializing" => {"severity" => 1, "evidence" => ["slight editorial tone"]}}.to_json %>
+  topic_tags: <%= ["transit", "infrastructure"].to_json %>
+  implied_beliefs: <%= ["Public transit investment pays off"].to_json %>
+  bias_sub_scores: <%= {"source_selection" => 0, "language_loading" => 0, "framing_consistency" => 0, "target_fixation" => 0, "omission_pattern" => 0, "advocacy_crossing" => 0, "narrative_casting" => 0, "topic_obsession" => 0}.to_json %>
+  quality_sub_scores: <%= {"source_diversity" => 100, "attribution_rigor" => 100, "headline_integrity" => 100, "context_completeness" => 100, "opinion_separation" => 67, "data_integrity" => 100, "seek_response" => 100, "structural_balance" => 100}.to_json %>
   model_used: haiku+sonnet
   status: completed
   input_token_count: 1800
@@ -54,6 +69,12 @@ sfstandard_housing_analysis:
   unsubstantiated_claims: <%= [].to_json %>
   framing_analysis: <%= {"frame_description" => "Neutral policy coverage", "alternative_frames" => ["crisis framing", "progress framing"], "headline_vs_content" => "aligned"}.to_json %>
   key_concerns: <%= [].to_json %>
+  figure_sentiments: <%= [{"name" => "Mayor Breed", "sentiment" => "negative", "intensity" => 2, "evidence" => "critical of housing timeline"}, {"name" => "Dean Preston", "sentiment" => "positive", "intensity" => 1, "evidence" => "quoted favorably on tenant protections"}].to_json %>
+  violation_scores: <%= {"missing_context" => {"severity" => 1, "evidence" => ["lacking historical context"]}}.to_json %>
+  topic_tags: <%= ["housing", "politics"].to_json %>
+  implied_beliefs: <%= ["Balanced coverage serves readers"].to_json %>
+  bias_sub_scores: <%= {"source_selection" => 0, "language_loading" => 0, "framing_consistency" => 0, "target_fixation" => 0, "omission_pattern" => 33, "advocacy_crossing" => 0, "narrative_casting" => 0, "topic_obsession" => 0}.to_json %>
+  quality_sub_scores: <%= {"source_diversity" => 100, "attribution_rigor" => 100, "headline_integrity" => 100, "context_completeness" => 67, "opinion_separation" => 100, "data_integrity" => 100, "seek_response" => 100, "structural_balance" => 100}.to_json %>
   model_used: haiku+sonnet
   status: completed
   input_token_count: 3200
@@ -74,6 +95,12 @@ opposition_analysis:
   unsubstantiated_claims: <%= [{"claim" => "Development destroys communities", "context" => "Implied throughout", "claim_type" => "opinion_as_fact"}].to_json %>
   framing_analysis: <%= {"frame_description" => "Development as threat", "alternative_frames" => ["development as opportunity"], "headline_vs_content" => "aligned"}.to_json %>
   key_concerns: <%= ["no sourcing", "two logical fallacies", "one-sided perspective"].to_json %>
+  figure_sentiments: <%= [{"name" => "Dean Preston", "sentiment" => "positive", "intensity" => 4, "evidence" => "hero of anti-development movement"}, {"name" => "Scott Wiener", "sentiment" => "negative", "intensity" => 4, "evidence" => "blamed for displacement"}].to_json %>
+  violation_scores: <%= {"loaded_language" => {"severity" => 3, "evidence" => ["Stop all development"]}, "source_imbalance" => {"severity" => 3, "evidence" => ["no sources quoted"]}, "advocacy_framing" => {"severity" => 3, "evidence" => ["pure advocacy piece"]}, "protagonist_villain" => {"severity" => 2, "evidence" => ["hero/villain framing"]}, "unlabeled_opinion" => {"severity" => 3, "evidence" => ["opinion presented as fact"]}, "missing_context" => {"severity" => 2, "evidence" => ["no historical context"]}}.to_json %>
+  topic_tags: <%= ["housing", "development", "displacement"].to_json %>
+  implied_beliefs: <%= ["All development is harmful", "Communities are under threat from builders"].to_json %>
+  bias_sub_scores: <%= {"source_selection" => 100, "language_loading" => 100, "framing_consistency" => 67, "target_fixation" => 0, "omission_pattern" => 67, "advocacy_crossing" => 100, "narrative_casting" => 67, "topic_obsession" => 0}.to_json %>
+  quality_sub_scores: <%= {"source_diversity" => 0, "attribution_rigor" => 100, "headline_integrity" => 100, "context_completeness" => 0, "opinion_separation" => 0, "data_integrity" => 100, "seek_response" => 0, "structural_balance" => 100}.to_json %>
   model_used: haiku+sonnet
   status: completed
   input_token_count: 800

@@ -2035,6 +2035,43 @@ ALTER SEQUENCE public.processing_runs_id_seq OWNED BY public.processing_runs.id;
 
 
 --
+-- Name: publication_insights; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.publication_insights (
+    id bigint NOT NULL,
+    publication_id bigint NOT NULL,
+    status character varying DEFAULT 'pending'::character varying NOT NULL,
+    observations jsonb DEFAULT '[]'::jsonb,
+    stats_snapshot jsonb DEFAULT '{}'::jsonb,
+    model_used character varying,
+    last_error character varying,
+    generated_at timestamp(6) without time zone,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: publication_insights_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.publication_insights_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: publication_insights_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.publication_insights_id_seq OWNED BY public.publication_insights.id;
+
+
+--
 -- Name: publications; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3112,6 +3149,13 @@ ALTER TABLE ONLY public.processing_runs ALTER COLUMN id SET DEFAULT nextval('pub
 
 
 --
+-- Name: publication_insights id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.publication_insights ALTER COLUMN id SET DEFAULT nextval('public.publication_insights_id_seq'::regclass);
+
+
+--
 -- Name: publications id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -3612,6 +3656,14 @@ ALTER TABLE ONLY public.processing_outcomes
 
 ALTER TABLE ONLY public.processing_runs
     ADD CONSTRAINT processing_runs_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: publication_insights publication_insights_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.publication_insights
+    ADD CONSTRAINT publication_insights_pkey PRIMARY KEY (id);
 
 
 --
@@ -5033,6 +5085,13 @@ CREATE INDEX index_processing_runs_on_x_post_id ON public.processing_runs USING 
 
 
 --
+-- Name: index_publication_insights_on_publication_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_publication_insights_on_publication_id ON public.publication_insights USING btree (publication_id);
+
+
+--
 -- Name: index_publications_on_active; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -5798,6 +5857,14 @@ ALTER TABLE ONLY public.races
 
 
 --
+-- Name: publication_insights fk_rails_3bc2ce27eb; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.publication_insights
+    ADD CONSTRAINT fk_rails_3bc2ce27eb FOREIGN KEY (publication_id) REFERENCES public.publications(id);
+
+
+--
 -- Name: content_sources fk_rails_3e8a661022; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6348,6 +6415,8 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260219100004'),
+('20260219100003'),
 ('20260219100002'),
 ('20260219100001'),
 ('20260219010939'),
