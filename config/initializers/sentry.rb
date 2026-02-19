@@ -6,9 +6,9 @@ Sentry.init do |config|
   # Enable in production and staging
   config.enabled_environments = %w[production staging]
 
-  # Send structured logs to Sentry (5GB/month free)
-  # Use Sentry.logger.warn/error directly — the :logger patch
-  # (auto-forward Rails.logger) doesn't exist in sentry-ruby 6.3.x yet
+  # Structured logging to Sentry (5GB/month free)
+  # sentry-rails (git master) auto-attaches Rails log subscribers
+  # for action_controller, active_record, active_job, action_mailer
   config.enable_logs = true
 
   # Performance monitoring - sample more for background jobs

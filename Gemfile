@@ -96,8 +96,8 @@ gem 'aws-sdk-s3'
 gem "stripe"
 gem "resend"
 
-# Error tracking
-gem "sentry-ruby"
-gem "sentry-rails"
+# Error tracking + structured logging (git master for :logger patch + Rails log subscribers)
+gem "sentry-ruby", github: "getsentry/sentry-ruby", glob: "sentry-ruby/**/*.gemspec"
+gem "sentry-rails", github: "getsentry/sentry-ruby", glob: "sentry-rails/**/*.gemspec"
 
 gem "mission_control-jobs", "~> 1.1"
