@@ -4,6 +4,59 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.25.3.0] - 2026-02-19
+
+### Added
+- **`ContentSource#ai_readable_content`** — canonical method for all AI consumers to get best available text content, with per-source-type fallback chain (article: clean→raw, blog_post: raw≥200→Post#body→ActionText→raw, all others: raw)
+- **`news_bias:resync_blog_posts` rake task** — re-syncs all published posts via BlogPostRagService, resets unworthy/failed analyses, and queues re-analysis
+- **24 new tests** — thorough coverage for ai_readable_content (14 tests across source types), BlogPostRagService structured_content fix (3 tests), and all updated AI consumers (7 tests)
+
+### Fixed
+- **Blog posts marked "unworthy"** — all 33 Garry's List blog posts were failing bias analysis because `BlogPostRagService#extract_content` read ActionText (empty for all posts) instead of `Post#body` (structured_content, 4000+ chars). Two-layer fix: corrected the writer (BlogPostRagService) and added defensive canonical reader (ai_readable_content)
+- **BlogPostRagService DRY extraction** — extracted `post_body_text` private method to eliminate duplication between blank guard and extract_content
+
+### Changed
+- **ArticleBiasAnalyzer** — `effective_content` now delegates to `ai_readable_content` instead of reading clean/raw content directly
+- **ContentSummarizer** — reads content via `ai_readable_content` instead of `raw_content`
+- **NewsExplorerTool** — article preview uses `ai_readable_content` instead of `raw_content`
+- **Admin news bias controller** — article view uses `ai_readable_content` instead of manual clean/raw fallback
+
+## [0.25.2.0] - 2026-02-19
+
+### Added
+- **PublicationAnalyticsService** — extracted 170 lines of aggregation logic from controller into independently testable service with 10 unit tests
+- **Named hash keys** — replaced magic array indices (`row[0]`, `row[10]`) with `ROW_KEYS.zip(row).to_h` pattern for maintainability
+- **9 view partials** — broke 406-line publication ERB monolith into focused partials (stat cards, AI observations, spider charts, quality distribution, figure/writer rankings, violation fingerprint, topics/entities, egregious articles)
+- **Garry's List self-analysis** — blog posts now linked to "Garry's List" publication for bias analysis via same pipeline as external publications
+- **`news_bias:analyze_blog_posts` rake task** — links unlinked blog posts to publication and queues bias analysis
+
+### Fixed
+- **Eliminated view DB query** — egregious articles partial reads title/url from preloaded hash instead of `ContentSource.where(...)` at render time
+- **Regenerate insight test** — replaced toothless redirect-only assertion with proper SolidQueue mock + job enqueue + PublicationInsight record verification
+- **Fragile fixture coupling** — publication insight service test uses isolated `Publication.create!` instead of shared fixture, enabling exact count assertions
+
+### Changed
+- **Controller slimmed** — `admin/news_bias_controller.rb` reduced from 381 to 187 lines
+- **BlogPostRagService** — now sets `publication_id` on sync so new blog posts auto-link to Garry's List publication
+
+## [0.25.1.0] - 2026-02-19
+
+### Added
+- **Publication analytics dashboard** — 11 new sections on publication page: AI Observations, Quality Distribution, Most Revered/Criticized Figures, Writer Rankings (2x2 grid: biased/neutral/highest/lowest quality), Violation Fingerprint, Top Topics, Top Organizations, Most Egregious Articles
+- **PublicationInsight model** — stores AI-generated editorial observations with status lifecycle (pending/generating/completed/failed), stale detection at 30 days
+- **PublicationInsightService** — aggregates v2 analysis data, calls Sonnet to identify 3-5 editorial patterns, persists with stats snapshot
+- **PublicationInsightJob** — async insight generation via BulkJob fan-out
+- **Consolidated pluck** — single SQL query replaces 10+ separate queries for publication analytics, ~15ms total
+- **One-sided sourcing stat** — 5th stat card on publication page showing percentage of one-sided articles
+- **Writer quality rankings** — extended `writer_stats` scope with `avg_quality`, all 4 writer rankings from merged dataset
+- **Regenerate Insights button** — async admin action to regenerate AI observations
+- **`news_bias:regenerate_insights` rake task** — BulkJob fan-out for all publications with 20+ analyzed articles
+
+### Changed
+- **Publication page spider charts** — computed from consolidated pluck instead of WriterProfileService LLM calls (eliminates 3-10s page load from Haiku API)
+- **Writer breakdown** — now shows quality badge alongside bias badge
+- **Article analysis fixtures** — enriched with v2 JSONB data (figure_sentiments, violation_scores, topic_tags, sub_scores)
+
 ## [0.25.0.0] - 2026-02-19
 
 ### Added

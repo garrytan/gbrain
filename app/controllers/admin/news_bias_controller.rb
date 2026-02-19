@@ -114,8 +114,7 @@ class Admin::NewsBiasController < Admin::BaseController
   # POST /admin/news_bias/publication/:id/analyze
   def analyze_publication
     publication = Publication.find(params[:id])
-    sources = publication.content_sources.articles
-                .where.not(id: ArticleAnalysis.select(:content_source_id))
+    sources = unanalyzed_sources(publication.content_sources.articles)
     count = 0
     sources.find_each do |source|
       BulkJob.perform_later("ArticleBiasAnalysisJob", source.id)
@@ -127,8 +126,7 @@ class Admin::NewsBiasController < Admin::BaseController
 
   # POST /admin/news_bias/analyze_all
   def analyze_all
-    sources = ContentSource.articles
-                .where.not(id: ArticleAnalysis.select(:content_source_id))
+    sources = unanalyzed_sources(ContentSource.articles)
     count = 0
     sources.find_each do |source|
       BulkJob.perform_later("ArticleBiasAnalysisJob", source.id)
@@ -182,5 +180,11 @@ class Admin::NewsBiasController < Admin::BaseController
          .sort_by { |_, count| -count }
          .first(5)
          .to_h
+  end
+
+  # Sources that need analysis: no record OR non-completed status
+  def unanalyzed_sources(scope)
+    completed_ids = ArticleAnalysis.where(status: "completed").select(:content_source_id)
+    scope.where.not(id: completed_ids)
   end
 end
