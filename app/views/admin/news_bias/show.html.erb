@@ -14,6 +14,12 @@
       <%= @analysis.content_source.title || "Untitled Article" %>
     </h1>
     <div style="display: flex; align-items: center; gap: 8px; margin-top: 6px; flex-wrap: wrap;">
+      <% if @analysis.analysis_mode != "news" %>
+        <% mode_colors = { "commentary" => "#1565C0", "dual" => "#6A1B9A" } %>
+        <span class="badge" style="background: <%= mode_colors[@analysis.analysis_mode] %>15; color: <%= mode_colors[@analysis.analysis_mode] %>;">
+          <%= @analysis.analysis_mode %> scan
+        </span>
+      <% end %>
       <% if @analysis.article_type.present? %>
         <span class="badge badge-neutral"><%= @analysis.article_type %></span>
       <% end %>
@@ -57,6 +63,29 @@
     </div>
   </div>
 
+  <%# Commentary Quality Score %>
+  <% if @analysis.commentary_quality_score.present? %>
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6">
+      <div class="card" style="padding: 16px;">
+        <h2 style="font-size: 14px; margin-bottom: 10px;">Commentary Quality</h2>
+        <div style="display: flex; align-items: center; gap: 12px;">
+          <span style="font-size: 28px; font-weight: 600; font-family: 'Fraunces', Georgia, serif; color: #1565C0;">
+            <%= @analysis.commentary_quality_score %>
+          </span>
+          <% cql = @analysis.commentary_quality_label %>
+          <span class="badge quality-<%= cql %>"><%= cql.titleize %></span>
+        </div>
+        <div style="font-size: 12px; color: var(--hills); margin-top: 4px;">out of 100</div>
+      </div>
+      <% if @analysis.analysis_mode == "dual" && @analysis.dual_scan_synthesis.present? %>
+        <div class="card" style="padding: 16px;">
+          <h2 style="font-size: 14px; margin-bottom: 10px;">Dual-Scan Synthesis</h2>
+          <p style="font-size: 13px; color: var(--earth-dark); line-height: 1.5;"><%= @analysis.dual_scan_synthesis %></p>
+        </div>
+      <% end %>
+    </div>
+  <% end %>
+
   <%# v2: Spider Charts (Bias + Quality sub-scores) %>
   <% if @bias_sub_scores.any? || @quality_sub_scores.any? %>
     <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6">
@@ -87,6 +116,22 @@
     </div>
   <% end %>
 
+  <%# Commentary Spider Chart %>
+  <% if @commentary_quality_sub_scores.any? %>
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6">
+      <div class="card" style="padding: 16px; text-align: center;">
+        <h2 style="font-size: 14px; margin-bottom: 4px;">Commentary Quality Profile</h2>
+        <div style="font-size: 11px; color: var(--hills); margin-bottom: 8px;">Higher = better argumentation</div>
+        <div data-controller="radar-chart"
+             data-radar-chart-axes-value="<%= @commentary_quality_sub_scores.keys.to_json %>"
+             data-radar-chart-values-value="<%= @commentary_quality_sub_scores.values.to_json %>"
+             data-radar-chart-color-value="#1565C0"
+             data-radar-chart-size-value="360"
+             style="display: inline-block;"></div>
+      </div>
+    </div>
+  <% end %>
+
   <%# v2: Violation Scores %>
   <% flagged_violations = @violation_scores.select { |_, v| v.is_a?(Hash) && v["severity"].to_i > 0 } %>
   <% if flagged_violations.any? %>
@@ -101,6 +146,34 @@
             <span class="badge" style="background: <%= sev_color %>15; color: <%= sev_color %>; font-size: 10px;">
               severity <%= severity %>/3
             </span>
+          </div>
+          <% if data["evidence"].is_a?(Array) && data["evidence"].any? %>
+            <% data["evidence"].each do |ev| %>
+              <div class="evidence-quote"><%= ev %></div>
+            <% end %>
+          <% end %>
+        </div>
+      <% end %>
+    </div>
+  <% end %>
+
+  <%# Commentary Violation Scores %>
+  <% flagged_commentary = @commentary_violation_scores.select { |_, v| v.is_a?(Hash) && v["severity"].to_i > 0 } %>
+  <% if flagged_commentary.any? %>
+    <div class="card" style="padding: 16px; margin-bottom: 20px; border-left: 3px solid #1565C0;">
+      <h2 style="font-size: 14px; margin-bottom: 8px;">Commentary Violations (<%= flagged_commentary.size %> flagged)</h2>
+      <% flagged_commentary.sort_by { |_, v| -v["severity"].to_i }.each do |key, data| %>
+        <div style="margin-bottom: 10px; padding: 8px; background: rgba(0,0,0,0.02); border-radius: 4px;">
+          <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 4px;">
+            <span style="font-size: 13px; font-weight: 500; color: var(--earth-dark);"><%= key.tr("_", " ").titleize %></span>
+            <% severity = data["severity"].to_i %>
+            <% sev_color = severity >= 3 ? "#C62828" : severity >= 2 ? "#E65100" : "#F57F17" %>
+            <span class="badge" style="background: <%= sev_color %>15; color: <%= sev_color %>; font-size: 10px;">
+              severity <%= severity %>/3
+            </span>
+            <% if data["sub_type"].present? %>
+              <span class="badge" style="background: #1565C015; color: #1565C0; font-size: 10px;"><%= data["sub_type"] %></span>
+            <% end %>
           </div>
           <% if data["evidence"].is_a?(Array) && data["evidence"].any? %>
             <% data["evidence"].each do |ev| %>

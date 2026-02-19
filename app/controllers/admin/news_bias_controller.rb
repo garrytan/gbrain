@@ -29,6 +29,8 @@ class Admin::NewsBiasController < Admin::BaseController
     @implied_beliefs = @analysis.implied_beliefs.presence || []
     @bias_sub_scores = @analysis.bias_sub_scores.presence || {}
     @quality_sub_scores = @analysis.quality_sub_scores.presence || {}
+    @commentary_violation_scores = @analysis.commentary_violation_scores.presence || {}
+    @commentary_quality_sub_scores = @analysis.commentary_quality_sub_scores.presence || {}
   end
 
   # GET /admin/news_bias/article/:id (content_source_id)
@@ -54,6 +56,8 @@ class Admin::NewsBiasController < Admin::BaseController
     @writer_stats = analytics[:writer_stats]
     @writer_rankings = analytics[:writer_rankings]
     @writer_profiles = analytics[:writer_profiles]
+    @commentary_stats = analytics[:commentary_stats]
+    @dual_scan_stats = analytics[:dual_scan_stats]
 
     # Top entities mentioned in this publication's articles
     @top_entities = Entity
