@@ -6,6 +6,7 @@ class ArticleAnalysisTest < ActiveSupport::TestCase
     @opposition = article_analyses(:opposition_analysis)
     @pending = article_analyses(:pending_analysis)
     @failed = article_analyses(:failed_analysis)
+    @unworthy = article_analyses(:unworthy_analysis)
   end
 
   # ─────────────────────────────────────────────────────────
@@ -61,7 +62,7 @@ class ArticleAnalysisTest < ActiveSupport::TestCase
     @completed.status = "invalid"
     assert_not @completed.valid?
 
-    %w[pending analyzing completed failed].each do |valid_status|
+    %w[pending analyzing completed failed unworthy].each do |valid_status|
       @completed.status = valid_status
       assert @completed.valid?, "Expected status '#{valid_status}' to be valid"
     end
@@ -108,6 +109,14 @@ class ArticleAnalysisTest < ActiveSupport::TestCase
     assert_includes completed, @opposition
     assert_not_includes completed, @pending
     assert_not_includes completed, @failed
+    assert_not_includes completed, @unworthy
+  end
+
+  test "unworthy scope returns only unworthy analyses" do
+    unworthy = ArticleAnalysis.unworthy
+    assert_includes unworthy, @unworthy
+    assert_not_includes unworthy, @completed
+    assert_not_includes unworthy, @failed
   end
 
   test "by_publication scope filters by publication_id" do
@@ -121,8 +130,27 @@ class ArticleAnalysisTest < ActiveSupport::TestCase
     results = ArticleAnalysis.by_author("GrowSF")
     assert results.any?
     results.each do |a|
-      assert_equal "GrowSF", a.content_source.author
+      author = a.content_source.author
+      assert Writer.split_author_string(author).any? { |n| Writer.canonicalize(n) == Writer.canonicalize("GrowSF") },
+        "Expected author string '#{author}' to contain 'GrowSF'"
     end
+  end
+
+  test "by_author scope finds co-authored articles" do
+    source = content_sources(:growsf_article)
+    original_author = source.author
+    source.update_column(:author, "Alpha CoAuthor, Beta CoAuthor")
+
+    # Find by second (co-)author
+    results = ArticleAnalysis.completed.by_author("Beta CoAuthor")
+    assert results.any?, "Expected by_author to find co-authored article for 'Beta CoAuthor'"
+    assert results.map(&:content_source_id).include?(source.id)
+
+    # Find by first author too
+    results = ArticleAnalysis.completed.by_author("Alpha CoAuthor")
+    assert results.any?, "Expected by_author to find co-authored article for 'Alpha CoAuthor'"
+  ensure
+    source.update_column(:author, original_author)
   end
 
   test "recent scope orders by created_at desc" do
@@ -242,6 +270,117 @@ class ArticleAnalysisTest < ActiveSupport::TestCase
     assert_equal "fair", ArticleAnalysis.quality_label(50)
     assert_equal "poor", ArticleAnalysis.quality_label(30)
     assert_equal "very_poor", ArticleAnalysis.quality_label(10)
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # SpiderScoring: violation_scores → sub-scores derivation
+  # ─────────────────────────────────────────────────────────
+
+  test "compute_spider_scores derives bias and quality sub-scores from violation_scores" do
+    source = content_sources(:growsf_police_article)
+    analysis = ArticleAnalysis.create!(
+      content_source: source,
+      status: "completed",
+      violation_scores: {
+        "source_imbalance" => { "severity" => 2, "evidence" => ["only one side quoted"] },
+        "loaded_language" => { "severity" => 1, "evidence" => ["emotional phrase"] },
+        "missing_context" => { "severity" => 0, "evidence" => [] },
+        "protagonist_villain" => { "severity" => 3, "evidence" => ["clear villain framing"] },
+        "buried_counter" => { "severity" => 1, "evidence" => ["rebuttal in last paragraph"] }
+      }
+    )
+
+    # Bias sub-scores: severity * 33.3
+    assert_equal 67, analysis.bias_sub_scores["source_selection"]     # source_imbalance sev 2
+    assert_equal 33, analysis.bias_sub_scores["language_loading"]     # loaded_language sev 1
+    assert_equal 100, analysis.bias_sub_scores["framing_consistency"] # MAX(protagonist_villain=3, buried_counter=1) = 3
+    assert_equal 0, analysis.bias_sub_scores["omission_pattern"]      # MAX(missing_context=0, missing_scope=nil) = 0
+    assert_equal 100, analysis.bias_sub_scores["narrative_casting"]   # protagonist_villain sev 3
+    assert_equal 0, analysis.bias_sub_scores["target_fixation"]       # always 0 (non-violation derived)
+    assert_equal 0, analysis.bias_sub_scores["topic_obsession"]       # always 0 (non-violation derived)
+
+    # Quality sub-scores: 100 - (severity * 33.3)
+    assert_equal 33, analysis.quality_sub_scores["source_diversity"]    # MAX(source_imbalance=2) = 2
+    assert_equal 100, analysis.quality_sub_scores["headline_integrity"] # no headline_mismatch
+    assert_equal 100, analysis.quality_sub_scores["context_completeness"] # MAX(missing_context=0) = 0
+    assert_equal 67, analysis.quality_sub_scores["structural_balance"]   # buried_counter sev 1
+  ensure
+    analysis&.destroy
+  end
+
+  test "compute_spider_scores handles all-zero violations" do
+    source = content_sources(:growsf_police_article)
+    analysis = ArticleAnalysis.create!(
+      content_source: source,
+      status: "completed",
+      violation_scores: SpiderScoring::VIOLATION_KEYS.index_with { |_| { "severity" => 0, "evidence" => [] } }
+    )
+
+    # All bias sub-scores should be 0
+    analysis.bias_sub_scores.each do |axis, score|
+      assert_equal 0, score, "Expected bias axis '#{axis}' to be 0"
+    end
+    # All quality sub-scores should be 100
+    analysis.quality_sub_scores.each do |axis, score|
+      assert_equal 100, score, "Expected quality axis '#{axis}' to be 100"
+    end
+  ensure
+    analysis&.destroy
+  end
+
+  test "compute_spider_scores handles all-max violations" do
+    source = content_sources(:growsf_police_article)
+    analysis = ArticleAnalysis.create!(
+      content_source: source,
+      status: "completed",
+      violation_scores: SpiderScoring::VIOLATION_KEYS.index_with { |_| { "severity" => 3, "evidence" => ["evidence"] } }
+    )
+
+    # All mapped bias sub-scores should be 100 (except non-violation axes)
+    SpiderScoring::BIAS_MAPPING.each do |axis, _|
+      assert_equal 100, analysis.bias_sub_scores[axis], "Expected bias axis '#{axis}' to be 100"
+    end
+    # All quality sub-scores should be 0
+    analysis.quality_sub_scores.each do |axis, score|
+      assert_equal 0, score, "Expected quality axis '#{axis}' to be 0"
+    end
+  ensure
+    analysis&.destroy
+  end
+
+  test "compute_spider_scores skips when violation_scores blank" do
+    source = content_sources(:growsf_police_article)
+    analysis = ArticleAnalysis.new(
+      content_source: source,
+      status: "completed",
+      violation_scores: {}
+    )
+    analysis.save!
+
+    assert_equal({}, analysis.bias_sub_scores)
+    assert_equal({}, analysis.quality_sub_scores)
+  ensure
+    analysis&.destroy
+  end
+
+  test "compute_spider_scores uses MAX severity for multi-violation axes" do
+    source = content_sources(:growsf_police_article)
+    analysis = ArticleAnalysis.create!(
+      content_source: source,
+      status: "completed",
+      violation_scores: {
+        "editorializing" => { "severity" => 1, "evidence" => [] },
+        "unlabeled_opinion" => { "severity" => 3, "evidence" => [] }
+      }
+    )
+
+    # opinion_separation maps to MAX(editorializing=1, unlabeled_opinion=3) = 3
+    assert_equal 0, analysis.quality_sub_scores["opinion_separation"]  # 100 - 3*33.3 = 0
+
+    # advocacy_crossing maps to MAX(unlabeled_opinion=3, advocacy_framing=nil) = 3
+    assert_equal 100, analysis.bias_sub_scores["advocacy_crossing"]
+  ensure
+    analysis&.destroy
   end
 
   # ─────────────────────────────────────────────────────────

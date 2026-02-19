@@ -12,6 +12,7 @@ class ContentSource < ApplicationRecord
   MEDIA_TYPES = %w[youtube_video].freeze
 
   belongs_to :publication, optional: true
+  belongs_to :writer, optional: true
   belongs_to :organization, optional: true
   belongs_to :parent_content_source, class_name: "ContentSource", optional: true
   has_many :child_content_sources, class_name: "ContentSource",

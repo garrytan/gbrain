@@ -99,9 +99,9 @@ pending_analysis:
   input_token_count: null
   output_token_count: null
 
-# ─── Failed analysis ───
+# ─── Unworthy analysis (content too short) ───
 
-failed_analysis:
+unworthy_analysis:
   content_source: article_without_author
   publication: null
   article_type: null
@@ -114,8 +114,29 @@ failed_analysis:
   unsubstantiated_claims: <%= [].to_json %>
   framing_analysis: <%= {}.to_json %>
   key_concerns: <%= [].to_json %>
-  model_used: haiku+sonnet
-  status: failed
+  model_used: null
+  status: unworthy
   last_error: "Content too short (45 chars)"
+  input_token_count: null
+  output_token_count: null
+
+# ─── Failed analysis (real error) ───
+
+failed_analysis:
+  content_source: article_minimal
+  publication: null
+  article_type: null
+  bias_score: null
+  quality_score: null
+  bias_reasoning: null
+  logical_fallacies: <%= [].to_json %>
+  loaded_language: <%= [].to_json %>
+  sourcing_analysis: <%= {}.to_json %>
+  unsubstantiated_claims: <%= [].to_json %>
+  framing_analysis: <%= {}.to_json %>
+  key_concerns: <%= [].to_json %>
+  model_used: null
+  status: failed
+  last_error: "Anthropic API error: rate limited"
   input_token_count: null
   output_token_count: null

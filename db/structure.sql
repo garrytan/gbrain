@@ -111,7 +111,8 @@ CREATE TABLE public.content_sources (
     garrylist_worthy boolean,
     author_expertise character varying,
     publication_type character varying,
-    search_vector tsvector
+    search_vector tsvector,
+    writer_id bigint
 );
 
 
@@ -430,7 +431,14 @@ CREATE TABLE public.article_analyses (
     input_token_count integer,
     output_token_count integer,
     created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL
+    updated_at timestamp(6) without time zone NOT NULL,
+    violation_scores jsonb DEFAULT '{}'::jsonb,
+    figure_sentiments jsonb DEFAULT '[]'::jsonb,
+    topic_tags jsonb DEFAULT '[]'::jsonb,
+    implied_beliefs jsonb DEFAULT '[]'::jsonb,
+    bias_sub_scores jsonb DEFAULT '{}'::jsonb,
+    quality_sub_scores jsonb DEFAULT '{}'::jsonb,
+    writer_id bigint
 );
 
 
@@ -2643,6 +2651,41 @@ ALTER SEQUENCE public.users_id_seq OWNED BY public.users.id;
 
 
 --
+-- Name: writers; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.writers (
+    id bigint NOT NULL,
+    name character varying NOT NULL,
+    canonical_name character varying NOT NULL,
+    slug character varying NOT NULL,
+    publication_id bigint,
+    bio text,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: writers_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.writers_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: writers_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.writers_id_seq OWNED BY public.writers.id;
+
+
+--
 -- Name: x_accounts; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3167,6 +3210,13 @@ ALTER TABLE ONLY public.users ALTER COLUMN id SET DEFAULT nextval('public.users_
 
 
 --
+-- Name: writers id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.writers ALTER COLUMN id SET DEFAULT nextval('public.writers_id_seq'::regclass);
+
+
+--
 -- Name: x_accounts id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -3685,6 +3735,14 @@ ALTER TABLE ONLY public.users
 
 
 --
+-- Name: writers writers_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.writers
+    ADD CONSTRAINT writers_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: x_accounts x_accounts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3866,6 +3924,13 @@ CREATE INDEX index_article_analyses_on_publication_id_and_status ON public.artic
 --
 
 CREATE INDEX index_article_analyses_on_status ON public.article_analyses USING btree (status);
+
+
+--
+-- Name: index_article_analyses_on_writer_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_article_analyses_on_writer_id ON public.article_analyses USING btree (writer_id);
 
 
 --
@@ -4328,6 +4393,13 @@ CREATE INDEX index_content_sources_on_source_type ON public.content_sources USIN
 --
 
 CREATE UNIQUE INDEX index_content_sources_on_source_url ON public.content_sources USING btree (source_url);
+
+
+--
+-- Name: index_content_sources_on_writer_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_content_sources_on_writer_id ON public.content_sources USING btree (writer_id);
 
 
 --
@@ -5318,6 +5390,27 @@ CREATE UNIQUE INDEX index_users_on_provider_and_uid ON public.users USING btree 
 
 
 --
+-- Name: index_writers_on_canonical_name; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_writers_on_canonical_name ON public.writers USING btree (canonical_name);
+
+
+--
+-- Name: index_writers_on_publication_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_writers_on_publication_id ON public.writers USING btree (publication_id);
+
+
+--
+-- Name: index_writers_on_slug; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_writers_on_slug ON public.writers USING btree (slug);
+
+
+--
 -- Name: index_x_accounts_on_active; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -5745,6 +5838,14 @@ ALTER TABLE ONLY public.post_bundle_associations
 
 
 --
+-- Name: article_analyses fk_rails_4f2fa1dab3; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.article_analyses
+    ADD CONSTRAINT fk_rails_4f2fa1dab3 FOREIGN KEY (writer_id) REFERENCES public.writers(id);
+
+
+--
 -- Name: article_entity_mentions fk_rails_4fbf35d585; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5897,6 +5998,14 @@ ALTER TABLE ONLY public.ballot_measures
 
 
 --
+-- Name: content_sources fk_rails_97a213da45; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.content_sources
+    ADD CONSTRAINT fk_rails_97a213da45 FOREIGN KEY (writer_id) REFERENCES public.writers(id);
+
+
+--
 -- Name: tweet_links fk_rails_98a4f49e22; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6030,6 +6139,14 @@ ALTER TABLE ONLY public.post_classifications
 
 ALTER TABLE ONLY public.processing_runs
     ADD CONSTRAINT fk_rails_cf03d8b3b6 FOREIGN KEY (post_id) REFERENCES public.posts(id);
+
+
+--
+-- Name: writers fk_rails_cffd5350c9; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.writers
+    ADD CONSTRAINT fk_rails_cffd5350c9 FOREIGN KEY (publication_id) REFERENCES public.publications(id);
 
 
 --
@@ -6231,13 +6348,15 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260219100002'),
+('20260219100001'),
 ('20260219010939'),
-('20260218202220'),
-('20260218160502'),
-('20260218150433'),
 ('20260219000003'),
 ('20260219000002'),
 ('20260219000001'),
+('20260218202220'),
+('20260218160502'),
+('20260218150433'),
 ('20260218045559'),
 ('20260217055148'),
 ('20260216161721'),

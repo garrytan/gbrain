@@ -6,16 +6,41 @@
 #   Pass 1 (Haiku): extraction → article_type, raw data
 #   Pass 2 (Sonnet): judgment → bias_score, quality_score, structured analysis
 #
-# Status: pending → analyzing → completed | failed
+# Status: pending → analyzing → completed | failed | unworthy
+#
+#              ┌──────────┐
+#              │ pending  │
+#              └────┬─────┘
+#                   │ job starts
+#              ┌────▼─────┐
+#              │analyzing │
+#              └────┬─────┘
+#         ┌─────────┼──────────┐
+#         │         │          │
+#  ┌──────▼───┐ ┌───▼────┐ ┌──▼───────┐
+#  │completed │ │ failed │ │ unworthy │
+#  └──────────┘ └────────┘ └──────────┘
+#   (success)   (LLM/net)  (content)
 #
 # Scoring:
 #   bias_score:    -100 (far left) to +100 (far right), political direction
 #   quality_score: 0 (very poor) to 100 (excellent), journalistic rigor
 #   bias_direction: derived from bias_score via class method (NOT stored)
+#
+# v2 additions:
+#   violation_scores:   20 MECE categories (0-3 severity each) → feeds spider charts
+#   figure_sentiments:  per-figure sentiment (positive/negative/neutral + intensity)
+#   topic_tags:         fixed taxonomy topic classification
+#   implied_beliefs:    writer's unstated assumptions revealed by framing
+#   bias_sub_scores:    8-axis bias spider (derived from violation_scores by SpiderScoring)
+#   quality_sub_scores: 8-axis quality spider (derived from violation_scores by SpiderScoring)
 
 class ArticleAnalysis < ApplicationRecord
+  include SpiderScoring
+
   belongs_to :content_source
   belongs_to :publication, optional: true
+  belongs_to :writer, optional: true
 
   has_many :article_figure_mentions, dependent: :destroy
   has_many :figures, through: :article_figure_mentions
@@ -25,17 +50,34 @@ class ArticleAnalysis < ApplicationRecord
   validates :content_source_id, uniqueness: true
   validates :bias_score, inclusion: { in: -100..100 }, allow_nil: true
   validates :quality_score, inclusion: { in: 0..100 }, allow_nil: true
-  validates :status, presence: true, inclusion: { in: %w[pending analyzing completed failed] }
+  validates :status, presence: true, inclusion: { in: %w[pending analyzing completed failed unworthy] }
 
-  before_save :sync_publication_id
+  before_save :sync_denormalized_ids
 
   # ─────────────────────────────────────────────────────────
   # Scopes
   # ─────────────────────────────────────────────────────────
 
   scope :completed, -> { where(status: "completed") }
+  scope :unworthy, -> { where(status: "unworthy") }
   scope :by_publication, ->(pub_id) { where(publication_id: pub_id) }
-  scope :by_author, ->(author) { joins(:content_source).where(content_sources: { author: author }) }
+  # Finds analyses where author appears anywhere in the byline (primary or co-author).
+  # Splits multi-author strings in Ruby for zero false matches.
+  # Returns an AR relation so callers can chain .includes, .count, etc.
+  scope :by_author, ->(author) {
+    canonical = Writer.canonicalize(author)
+    if canonical.blank?
+      none
+    else
+      matching_source_ids = ContentSource.where(source_type: "article")
+        .where.not(author: [nil, ""])
+        .pluck(:id, :author)
+        .select { |_id, auth| Writer.split_author_string(auth).any? { |n| Writer.canonicalize(n) == canonical } }
+        .map(&:first)
+
+      where(content_source_id: matching_source_ids)
+    end
+  }
   scope :recent, -> { order(created_at: :desc) }
 
   # ─────────────────────────────────────────────────────────
@@ -138,7 +180,8 @@ class ArticleAnalysis < ApplicationRecord
 
   private
 
-  def sync_publication_id
+  def sync_denormalized_ids
     self.publication_id = content_source&.publication_id
+    self.writer_id = content_source&.writer_id
   end
 end
