@@ -671,4 +671,41 @@ namespace :news_bias do
     puts "  Total unworthy:   #{ArticleAnalysis.where(status: 'unworthy').count}"
     puts "=" * 60
   end
+
+  desc "Queue analysis for all content sources with content (uses v3 routing: news/commentary/dual). DEV_MODE=1 for 10 per publication."
+  task analyze_all: :environment do
+    dev_mode = ENV["DEV_MODE"] == "1"
+    per_pub_limit = dev_mode ? 10 : nil
+
+    puts "=" * 60
+    puts "▶ NEWS BIAS: ANALYZE ALL (v3 with commentary routing)"
+    puts "  MODE: #{dev_mode ? "DEV (#{per_pub_limit} per publication)" : "FULL"}"
+    puts "=" * 60
+
+    already_analyzed = ArticleAnalysis.select(:content_source_id)
+    queued = 0
+
+    Publication.where(active: true).order(:name).each do |pub|
+      scope = pub.content_sources
+        .where.not(raw_content: [nil, ""])
+        .where.not(id: already_analyzed)
+      scope = scope.limit(per_pub_limit) if per_pub_limit
+      count = scope.count
+      next if count == 0
+
+      puts ""
+      puts "  ▶ #{pub.name} (#{pub.outlet_mode}): #{count} articles"
+
+      scope.find_each do |source|
+        BulkJob.perform_later("ArticleBiasAnalysisJob", source.id)
+        queued += 1
+        puts "    → #{source.title.to_s.truncate(60)}"
+      end
+    end
+
+    puts ""
+    puts "✓ Queued #{queued} articles via BulkJob (concurrency 2)"
+    puts "  Estimated time: ~#{(queued * 2.5 / 60).round} minutes"
+    puts "=" * 60
+  end
 end
