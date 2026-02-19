@@ -106,6 +106,16 @@ module PostGenerationCore
       structured[:body] = strip_duplicate_media_embeds(structured[:body])
     end
 
+    # Post-process: strip self-quoting (author blockquoting themselves)
+    if structured[:body].present?
+      structured[:body] = strip_self_quotes(structured[:body])
+    end
+
+    # Post-process: replace em dashes — instant AI tell
+    if structured[:body].present?
+      structured[:body] = strip_em_dashes(structured[:body])
+    end
+
     # Log generation results
     log_info "Generated: \"#{structured[:title]}\" (#{structured[:body]&.length || 0} chars body)"
     if structured[:meta]&.dig(:confidence)
@@ -432,6 +442,67 @@ module PostGenerationCore
       log_info "Stripped #{removed} duplicate media embed(s) already visible in expanded tweets"
     end
     cleaned
+  end
+
+  # Remove blockquotes and excerpt cutouts that quote the author (Garry Tan / @garrytan).
+  # The byline is "Garry Tan" — quoting yourself in your own blog post looks wrong.
+  # This is a mechanical safety net; the prompt also instructs the LLM not to do this.
+  def strip_self_quotes(body)
+    original = body.dup
+    stripped_count = 0
+
+    # 1. Strip {{excerpt:ID|text|Garry Tan}} — explicit Garry speaker attribution
+    body = body.gsub(/\{\{excerpt:\d+\|[^}]+\|Garry\s*Tan\}\}\s*\n?/i) do
+      stripped_count += 1
+      ""
+    end
+
+    # 2. Strip markdown blockquotes (consecutive > lines) that mention @garrytan or Garry Tan
+    body = body.gsub(/(^>[^\n]*\n?)+/) do |blockquote|
+      text = blockquote.gsub(/^>\s?/, "").strip
+      if text.match?(/@garrytan/i) || text.match?(/\bGarry Tan\b/i)
+        stripped_count += 1
+        ""
+      else
+        blockquote
+      end
+    end
+
+    # 3. Strip attribution lines that got orphaned (e.g., "— Garry Tan" on its own line)
+    body = body.gsub(/^\s*[—–-]{1,2}\s*Garry\s*Tan.*$\n?/i) do
+      stripped_count += 1
+      ""
+    end
+
+    if stripped_count > 0
+      log_info "Stripped #{stripped_count} self-quote(s) (author quoting themselves)"
+    end
+
+    # Clean up triple+ blank lines left behind
+    body.gsub(/\n{3,}/, "\n\n")
+  end
+
+  # Replace em dashes (—) with periods. Em dashes are an instant AI tell.
+  # Handles both spaced (" — ") and unspaced ("word—word") forms.
+  # Capitalizes the word after the replacement period.
+  def strip_em_dashes(body)
+    count = body.count("—")
+    return body if count == 0
+
+    # Pattern 1: " — " (spaced em dash) → ", " (comma sticky to preceding text)
+    result = body.gsub(/ — /) { ", " }
+
+    # Pattern 2: "—" (unspaced, remaining) → ", "
+    result = result.gsub(/—(\w)/) { ", #{$1}" }
+
+    # Pattern 3: trailing em dash (end of line or before punctuation) → just remove
+    result = result.gsub(/—/, "")
+
+    # Clean up double commas that might result
+    result = result.gsub(/,,/, ",")
+
+    log_info "Replaced #{count} em dash(es) with periods"
+    result
   end
 
   def attach_featured_image(post, media_id)

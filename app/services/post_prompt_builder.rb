@@ -428,6 +428,15 @@ class PostPromptBuilder
       - "In high school, my journalism teacher killed my story..." (preserves personal experience)
       - "I never forgot that lesson" (preserves first-person memory)
 
+      **NO SELF-QUOTING (HARD RULE):**
+      The byline is "Garry Tan". You CANNOT quote yourself in your own blog post.
+      - NEVER use `> ` markdown blockquotes for @garrytan's words — just write them as regular prose
+      - NEVER use `{{excerpt:ID|text|Garry Tan}}` — excerpt cutouts are for quoting OTHER people's words
+      - NEVER use `{{excerpt:ID|text}}` where the text comes from a @garrytan tweet
+      - NEVER use attribution patterns like "— Garry Tan" after a quote
+      - If you want to emphasize your own point, use **bold** or just write it forcefully as prose
+      - Blockquotes and excerpt cutouts exist for EXTERNAL voices: officials, journalists, experts, other tweeters — never the author
+
       #{garry_vocabulary_rules}
 
       ### Channels (REQUIRED)
@@ -1058,6 +1067,19 @@ class PostPromptBuilder
         1. USE 2-4 MARKDOWN HEADERS (## Header Name) to break into sections
         2. Target 400-600 words to cover the key themes
         3. Extract SPECIFIC facts, statistics, and quotes for each section
+      GUIDANCE
+    elsif stats[:total_words] < 100 && !stats[:has_article]
+      <<~GUIDANCE
+        **THIN SOURCE (#{stats[:total_words]} words, no article) - BE SHORT AND DENSE**
+        This is a short tweet with no linked article. You have VERY LITTLE source material.
+        1. Target 150-250 words MAX. A short tweet does NOT justify a long essay.
+        2. Do NOT pad with platitudes, motivational filler, or generic wisdom. Every sentence
+           must contain a SPECIFIC fact, name, number, or original insight.
+        3. No headers unless there are 2+ genuinely distinct themes.
+        4. If you can't fill 150 words with SUBSTANCE, write fewer words. A tight 120-word
+           post is better than a bloated 400-word post padded with rhetoric.
+        5. The PG test: if you removed every sentence that doesn't contain actual information
+           or original thinking, would anything remain? If not, you're padding.
       GUIDANCE
     else
       <<~GUIDANCE

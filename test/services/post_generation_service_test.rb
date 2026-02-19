@@ -673,4 +673,198 @@ class PostGenerationServiceTest < ActiveSupport::TestCase
       assert_equal "Check this: {{tweet:https://x.com/garrytan/status/123|compact}}", result
     end
   end
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # strip_self_quotes tests (no-self-quoting hard gate)
+  # ─────────────────────────────────────────────────────────────────────────────
+
+  class StripSelfQuotesTest < ActiveSupport::TestCase
+    include PostGenerationCore
+
+    # Stub log_info for tests (PostGenerationCore calls it)
+    def log_info(msg); end
+
+    test "strips excerpt with Garry Tan speaker attribution" do
+      body = <<~BODY
+        Some intro text.
+
+        {{excerpt:1|The city needs to wake up|Garry Tan}}
+
+        More text follows.
+      BODY
+
+      result = strip_self_quotes(body)
+
+      refute_match(/\{\{excerpt:/, result)
+      assert_includes result, "Some intro text."
+      assert_includes result, "More text follows."
+    end
+
+    test "strips excerpt with case-insensitive Garry Tan speaker" do
+      body = "Before.\n\n{{excerpt:2|Some quote text|garry tan}}\n\nAfter."
+
+      result = strip_self_quotes(body)
+
+      refute_match(/\{\{excerpt:/, result)
+      assert_includes result, "Before."
+      assert_includes result, "After."
+    end
+
+    test "strips markdown blockquote mentioning @garrytan" do
+      body = <<~BODY
+        Opening paragraph.
+
+        > This is what @garrytan said about the housing crisis.
+
+        Closing paragraph.
+      BODY
+
+      result = strip_self_quotes(body)
+
+      refute_match(/^>/, result)
+      assert_includes result, "Opening paragraph."
+      assert_includes result, "Closing paragraph."
+    end
+
+    test "strips markdown blockquote mentioning Garry Tan by name" do
+      body = <<~BODY
+        Intro.
+
+        > The wealth tax will drive every founder out. — Garry Tan
+
+        End.
+      BODY
+
+      result = strip_self_quotes(body)
+
+      refute_match(/^>/, result)
+      assert_includes result, "Intro."
+      assert_includes result, "End."
+    end
+
+    test "strips multi-line blockquote mentioning Garry Tan" do
+      body = <<~BODY
+        Intro.
+
+        > Mississippi raised the bar and the floor at the same time.
+        > — Garry Tan, Tweet by @garrytan
+
+        End.
+      BODY
+
+      result = strip_self_quotes(body)
+
+      refute_match(/^>/, result)
+    end
+
+    test "preserves non-Garry blockquotes" do
+      body = <<~BODY
+        Intro.
+
+        > The mayor's office confirmed the budget shortfall. — SF Chronicle
+
+        End.
+      BODY
+
+      result = strip_self_quotes(body)
+
+      assert_match(/^> The mayor/, result)
+    end
+
+    test "strips orphaned attribution lines" do
+      body = "Some text.\n\n— Garry Tan\n\nMore text."
+
+      result = strip_self_quotes(body)
+
+      refute_match(/Garry Tan/, result)
+      assert_includes result, "Some text."
+      assert_includes result, "More text."
+    end
+
+    test "cleans up triple blank lines after stripping" do
+      body = "Before.\n\n\n{{excerpt:1|Quote text|Garry Tan}}\n\n\nAfter."
+
+      result = strip_self_quotes(body)
+
+      refute_match(/\n{3,}/, result)
+    end
+
+    test "returns body unchanged when no self-quotes present" do
+      body = <<~BODY
+        Regular content.
+
+        > A city official said the budget was tight. — Jane Kim
+
+        {{excerpt:1|The new policy will hit hard|David Kramer}}
+
+        More content.
+      BODY
+
+      result = strip_self_quotes(body)
+
+      assert_includes result, "> A city official"
+      assert_includes result, "{{excerpt:1|"
+    end
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # strip_em_dashes tests (em dash hard gate)
+  # ─────────────────────────────────────────────────────────────────────────────
+
+  class StripEmDashesTest < ActiveSupport::TestCase
+    include PostGenerationCore
+
+    def log_info(msg); end
+
+    test "replaces spaced em dash with comma" do
+      body = "The tax is insane — founders are leaving."
+
+      result = strip_em_dashes(body)
+
+      assert_equal "The tax is insane, founders are leaving.", result
+      refute_includes result, "—"
+    end
+
+    test "replaces unspaced em dash with comma" do
+      body = "The tax is insane—founders are leaving."
+
+      result = strip_em_dashes(body)
+
+      assert_equal "The tax is insane, founders are leaving.", result
+    end
+
+    test "handles multiple em dashes in one body" do
+      body = "First point — and second — then third."
+
+      result = strip_em_dashes(body)
+
+      refute_includes result, "—"
+      assert_equal "First point, and second, then third.", result
+    end
+
+    test "removes trailing em dash" do
+      body = "Something important—"
+
+      result = strip_em_dashes(body)
+
+      refute_includes result, "—"
+      assert_equal "Something important", result
+    end
+
+    test "returns body unchanged when no em dashes present" do
+      body = "A normal sentence. Another one."
+
+      result = strip_em_dashes(body)
+
+      assert_equal body, result
+    end
+
+    test "handles em dash before non-word character" do
+      body = "The plan — \"according to sources\" — was dead."
+
+      result = strip_em_dashes(body)
+
+      refute_includes result, "—"
+    end
+  end
 end
