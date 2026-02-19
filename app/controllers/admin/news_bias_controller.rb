@@ -16,6 +16,8 @@ class Admin::NewsBiasController < Admin::BaseController
       ArticleAnalysis.completed.recent.includes(:content_source, :publication),
       limit: 25
     )
+    @recent_processed = ArticleAnalysis.completed.recent
+      .includes(:content_source, :publication).limit(20)
   end
 
   # GET /admin/news_bias/:id
@@ -146,7 +148,93 @@ class Admin::NewsBiasController < Admin::BaseController
                 notice: "Insight generation queued."
   end
 
+  # ─────────────────────────────────────────────────────────
+  # Analyze URL widget
+  #
+  # POST /analyze_url
+  #      │
+  #      ▼ (ALL responses are turbo_stream)
+  #      ├── known pub → fetch_and_queue_analysis → :success
+  #      ├── unknown pub → :modal (pre-filled create form)
+  #      └── error → :error (restore form)
+  #
+  # POST /create_and_analyze (from modal)
+  #      │
+  #      ▼ Publication.create! → fetch_and_queue_analysis → :success
+  # ─────────────────────────────────────────────────────────
+
+  # POST /admin/news_bias/analyze_url
+  def analyze_url
+    url = params[:url]&.strip
+    unless url.present? && url.match?(%r{\Ahttps?://}i)
+      @result = :error
+      @error_message = "Please enter a valid URL."
+      return render_analyze_stream
+    end
+
+    publication = Publication.find_by_domain(url)
+
+    if publication
+      source = fetch_and_queue_analysis(url, publication)
+      @result = :success
+      @success_message = "Queued \"#{source.title&.truncate(40) || url.truncate(40)}\" (#{publication.name})."
+    else
+      uri = URI.parse(url)
+      domain = uri.host&.sub(/\Awww\./, "")
+      @result = :modal
+      @modal_data = {
+        url: url,
+        name: domain&.titleize || "New Publication",
+        root_url: "#{uri.scheme}://#{uri.host}",
+        source_type: "article"
+      }
+    end
+    render_analyze_stream
+  rescue => e
+    @result = :error
+    @error_message = e.message.truncate(100)
+    render_analyze_stream
+  end
+
+  # POST /admin/news_bias/create_and_analyze
+  def create_and_analyze
+    url = params[:url]&.strip
+    slug = params[:publication_name].parameterize
+    slug = "#{slug}-#{SecureRandom.hex(4)}" if Publication.exists?(slug: slug)
+
+    publication = Publication.create!(
+      name: params[:publication_name],
+      slug: slug,
+      root_url: params[:root_url],
+      source_type: params[:source_type] || "article",
+      active: params[:active] == "1"
+    )
+
+    fetch_and_queue_analysis(url, publication)
+    @result = :success
+    @success_message = "Created \"#{publication.name}\" and queued analysis."
+    render_analyze_stream
+  rescue => e
+    @result = :error
+    @error_message = e.message.truncate(100)
+    render_analyze_stream
+  end
+
   private
+
+  def fetch_and_queue_analysis(url, publication)
+    source = ContentSource.find_by_url(url) || UrlContentFetcher.fetch(url)
+    source.update_column(:publication_id, publication.id) if source.publication_id.nil?
+    ArticleBiasAnalysisJob.perform_later(source.id)
+    source
+  end
+
+  def render_analyze_stream
+    respond_to do |format|
+      format.turbo_stream { render "analyze_url" }
+      format.html { redirect_to admin_news_bias_path, alert: @error_message || @success_message }
+    end
+  end
 
   def compute_global_stats
     completed = ArticleAnalysis.completed

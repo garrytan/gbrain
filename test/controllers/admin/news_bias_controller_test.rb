@@ -84,6 +84,12 @@ class Admin::NewsBiasControllerTest < ActionDispatch::IntegrationTest
     analysis&.destroy
   end
 
+  test "index renders recently processed sidebar" do
+    get admin_news_bias_path
+    assert_response :success
+    assert_select "h2", text: "Recently Processed"
+  end
+
   test "index renders analyze all button" do
     get admin_news_bias_path
     assert_response :success
@@ -433,6 +439,145 @@ class Admin::NewsBiasControllerTest < ActionDispatch::IntegrationTest
     assert_select "h1", text: source.title
     assert_match "Blog post full content", response.body
   end
+
+  # ─────────────────────────────────────────────────────────
+  # ANALYZE URL (turbo_stream)
+  # ─────────────────────────────────────────────────────────
+
+  test "analyze_url with known pub queues job and returns success turbo_stream" do
+    pub = publications(:sf_standard)
+    url = "https://sfstandard.com/2026/02/19/test-article"
+
+    mock_source = ContentSource.new(id: 999, title: "Test Article", publication: pub)
+    mock_source.stubs(:publication_id).returns(pub.id)
+    ContentSource.stubs(:find_by_url).returns(nil)
+    UrlContentFetcher.stubs(:fetch).returns(mock_source)
+    mock_source.stubs(:update_column)
+    ArticleBiasAnalysisJob.stubs(:perform_later)
+
+    post admin_news_bias_analyze_url_path, params: { url: url }, as: :turbo_stream
+    assert_response :success
+    assert_match "Queued", response.body
+    assert_match pub.name, response.body
+  end
+
+  test "analyze_url with known pub and existing source skips fetch" do
+    pub = publications(:sf_standard)
+    source = content_sources(:news_article)
+    url = source.source_url
+
+    ContentSource.stubs(:find_by_url).returns(source)
+    UrlContentFetcher.expects(:fetch).never
+    ArticleBiasAnalysisJob.stubs(:perform_later)
+
+    post admin_news_bias_analyze_url_path, params: { url: url }, as: :turbo_stream
+    assert_response :success
+    assert_match "Queued", response.body
+  end
+
+  test "analyze_url with known pub and fetch failure returns error turbo_stream" do
+    pub = publications(:sf_standard)
+    url = "https://sfstandard.com/2026/02/19/broken-article"
+
+    ContentSource.stubs(:find_by_url).returns(nil)
+    UrlContentFetcher.stubs(:fetch).raises(StandardError.new("Connection timed out"))
+
+    post admin_news_bias_analyze_url_path, params: { url: url }, as: :turbo_stream
+    assert_response :success
+    assert_match "Connection timed out", response.body
+  end
+
+  test "analyze_url with unknown domain returns modal turbo_stream" do
+    url = "https://unknown-news-site.com/article/test"
+
+    post admin_news_bias_analyze_url_path, params: { url: url }, as: :turbo_stream
+    assert_response :success
+    assert_match "create-pub-dialog", response.body
+    assert_match "New Publication", response.body
+    assert_match "unknown-news-site.com", response.body
+  end
+
+  test "analyze_url with blank URL returns error turbo_stream" do
+    post admin_news_bias_analyze_url_path, params: { url: "" }, as: :turbo_stream
+    assert_response :success
+    assert_match "valid URL", response.body
+  end
+
+  test "analyze_url with invalid URL returns error turbo_stream" do
+    post admin_news_bias_analyze_url_path, params: { url: "not-a-url" }, as: :turbo_stream
+    assert_response :success
+    assert_match "valid URL", response.body
+  end
+
+  test "create_and_analyze creates publication and queues job" do
+    mock_source = ContentSource.new(id: 999, title: "New Article")
+    ContentSource.stubs(:find_by_url).returns(nil)
+    UrlContentFetcher.stubs(:fetch).returns(mock_source)
+    mock_source.stubs(:publication_id).returns(nil)
+    mock_source.stubs(:update_column)
+    ArticleBiasAnalysisJob.stubs(:perform_later)
+
+    assert_difference "Publication.count", 1 do
+      post admin_news_bias_create_and_analyze_path, params: {
+        url: "https://newsite.com/article/1",
+        publication_name: "New Site",
+        root_url: "https://newsite.com",
+        source_type: "article",
+        active: "0"
+      }, as: :turbo_stream
+    end
+    assert_response :success
+    assert_match "Created", response.body
+
+    pub = Publication.find_by(name: "New Site")
+    assert_not_nil pub
+    assert_equal "new-site", pub.slug
+    assert_not pub.active?
+  end
+
+  test "create_and_analyze with duplicate slug appends random suffix" do
+    # Pre-create a publication with slug "sf-standard" (already exists in fixtures)
+    mock_source = ContentSource.new(id: 999, title: "Another Article")
+    ContentSource.stubs(:find_by_url).returns(nil)
+    UrlContentFetcher.stubs(:fetch).returns(mock_source)
+    mock_source.stubs(:publication_id).returns(nil)
+    mock_source.stubs(:update_column)
+    ArticleBiasAnalysisJob.stubs(:perform_later)
+
+    assert_difference "Publication.count", 1 do
+      post admin_news_bias_create_and_analyze_path, params: {
+        url: "https://sfstandard2.com/article/1",
+        publication_name: "SF Standard",
+        root_url: "https://sfstandard2.com",
+        source_type: "article"
+      }, as: :turbo_stream
+    end
+    assert_response :success
+
+    new_pub = Publication.where(name: "SF Standard").order(created_at: :desc).first
+    assert_match(/\Asf-standard-[0-9a-f]{8}\z/, new_pub.slug)
+  end
+
+  test "create_and_analyze with fetch failure creates pub but shows error" do
+    ContentSource.stubs(:find_by_url).returns(nil)
+    UrlContentFetcher.stubs(:fetch).raises(StandardError.new("Fetch failed"))
+
+    # Publication still gets created before the fetch
+    assert_difference "Publication.count", 1 do
+      post admin_news_bias_create_and_analyze_path, params: {
+        url: "https://broken-site.com/article/1",
+        publication_name: "Broken Site",
+        root_url: "https://broken-site.com",
+        source_type: "article"
+      }, as: :turbo_stream
+    end
+    assert_response :success
+    assert_match "Fetch failed", response.body
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # PUBLICATION — new sections
+  # ─────────────────────────────────────────────────────────
 
   test "publication renders new analytics sections" do
     get admin_news_bias_publication_path(@publication)

@@ -214,6 +214,8 @@ Rails.application.routes.draw do
       get "/", action: :index
       post "analyze_all", action: :analyze_all
       post "analyze_article", action: :analyze_article
+      post "analyze_url", action: :analyze_url
+      post "create_and_analyze", action: :create_and_analyze
       get "publication/:id", action: :publication, as: :publication
       post "publication/:id/analyze", action: :analyze_publication, as: :analyze_publication
       post "publication/:id/regenerate_insight", action: :regenerate_insight, as: :regenerate_insight
