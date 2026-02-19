@@ -65,7 +65,7 @@ class BlogPostRagService
       source_url: post_url,
       source_type: :blog_post,
       title: @post.title,
-      author: @post.author&.name || @post.author&.email_address,
+      author: @post.byline_text || @post.author&.name || @post.author&.email_address,
       raw_content: content_text,
       content_hash: content_hash,
       metadata: build_metadata,

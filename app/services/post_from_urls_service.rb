@@ -67,6 +67,7 @@ class PostFromUrlsService
         async_job_type: "generating",
         async_job_started_at: Time.current
       )
+      post.post_authors.create!(user_id: @author.id, position: 0)
 
       # 4. Validate at least one URL is present
       urls = post.extract_urls_from_instructions

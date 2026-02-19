@@ -4,6 +4,13 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.2.2.0] - 2026-02-19
+
+### Added
+- **Multiple post authors** — Posts support 1-10 ordered authors via new `post_authors` join table, replacing single `author_id`
+- **Author select widget** — Choices.js multiselect with pointer-based drag-to-reorder in admin post editor
+- **Byline formatting** — `byline_text` method with Oxford comma ("A, B, and C") used across show page, OG tags, RSS feed, and admin views
+
 ## [1.2.1.0] - 2026-02-19
 
 ### Added
@@ -38,6 +45,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Dashboard user count** — Uses `User.real.count` to exclude discovered phantom contacts
 - **Signup unification** — Discovered users upgrading via password set, OAuth, or registration have `discovered_via`/`discovered_at` cleared, `email_frequency` restored to default
 - **User model** — Added `DEFAULT_EMAIL_FREQUENCY` constant, `discovered`/`real` scopes, `discovered?` method, OAuth unification for discovered users
+
 
 ## [1.1.3.0] - 2026-02-19
 

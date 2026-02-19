@@ -6,6 +6,8 @@ class Post < ApplicationRecord
   belongs_to :content_bundle, optional: true
   belongs_to :approved_by, class_name: "User", optional: true
   belongs_to :featured_content_media, class_name: "ContentMedia", optional: true
+  has_many :post_authors, dependent: :destroy
+  has_many :byline_users, through: :post_authors, source: :user
   has_many :comments, dependent: :destroy
   has_many :article_views, dependent: :destroy
   has_many :post_classifications, dependent: :destroy
@@ -137,6 +139,28 @@ class Post < ApplicationRecord
     status == "hidden"
   end
 
+  # ─────────────────────────────────────────────────────────
+  # Multiple Authors / Byline
+  # ─────────────────────────────────────────────────────────
+
+  # Returns ordered array of User objects for the byline.
+  # Uses post_authors join table if populated, falls back to single author.
+  def byline_authors
+    pa = post_authors.loaded? ? post_authors.sort_by(&:position) : post_authors.ordered.includes(:user)
+    users = pa.map(&:user)
+    users.any? ? users : [author].compact
+  end
+
+  # Formatted byline string: "A" / "A and B" / "A, B, and C"
+  def byline_text
+    names = byline_authors.map { |u| u.name.presence || u.email_address }
+    case names.length
+    when 0 then nil
+    when 1 then names.first
+    when 2 then "#{names.first} and #{names.last}"
+    else "#{names[0..-2].join(', ')}, and #{names.last}"
+    end
+  end
 
   # ─────────────────────────────────────────────────────────
   # Featured Media (Hero) Helpers

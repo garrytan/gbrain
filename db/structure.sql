@@ -1763,6 +1763,39 @@ ALTER SEQUENCE public.permaslugs_id_seq OWNED BY public.permaslugs.id;
 
 
 --
+-- Name: post_authors; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.post_authors (
+    id bigint NOT NULL,
+    post_id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    "position" integer DEFAULT 0 NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: post_authors_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.post_authors_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: post_authors_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.post_authors_id_seq OWNED BY public.post_authors.id;
+
+
+--
 -- Name: post_bundle_associations; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2954,6 +2987,13 @@ ALTER TABLE ONLY public.permaslugs ALTER COLUMN id SET DEFAULT nextval('public.p
 
 
 --
+-- Name: post_authors id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.post_authors ALTER COLUMN id SET DEFAULT nextval('public.post_authors_id_seq'::regclass);
+
+
+--
 -- Name: post_bundle_associations id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -3426,6 +3466,14 @@ ALTER TABLE ONLY public.people
 
 ALTER TABLE ONLY public.permaslugs
     ADD CONSTRAINT permaslugs_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: post_authors post_authors_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.post_authors
+    ADD CONSTRAINT post_authors_pkey PRIMARY KEY (id);
 
 
 --
@@ -4564,6 +4612,34 @@ CREATE UNIQUE INDEX index_permaslugs_on_slug ON public.permaslugs USING btree (s
 
 
 --
+-- Name: index_post_authors_on_post_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_post_authors_on_post_id ON public.post_authors USING btree (post_id);
+
+
+--
+-- Name: index_post_authors_on_post_id_and_position; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_post_authors_on_post_id_and_position ON public.post_authors USING btree (post_id, "position");
+
+
+--
+-- Name: index_post_authors_on_post_id_and_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_post_authors_on_post_id_and_user_id ON public.post_authors USING btree (post_id, user_id);
+
+
+--
+-- Name: index_post_authors_on_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_post_authors_on_user_id ON public.post_authors USING btree (user_id);
+
+
+--
 -- Name: index_post_bundle_associations_on_content_bundle_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -5528,6 +5604,14 @@ ALTER TABLE ONLY public.x_posts
 
 
 --
+-- Name: post_authors fk_rails_36de943768; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.post_authors
+    ADD CONSTRAINT fk_rails_36de943768 FOREIGN KEY (post_id) REFERENCES public.posts(id);
+
+
+--
 -- Name: x_posts fk_rails_374ea01a0b; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5920,6 +6004,14 @@ ALTER TABLE ONLY public.posts
 
 
 --
+-- Name: post_authors fk_rails_e41308ddb1; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.post_authors
+    ADD CONSTRAINT fk_rails_e41308ddb1 FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+
+--
 -- Name: content_sources fk_rails_e5a2ac97a6; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6046,6 +6138,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260219201656'),
 ('20260219130000'),
 ('20260219040000'),
 ('20260219033751'),
