@@ -4,6 +4,23 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.25.0.0] - 2026-02-19
+
+### Added
+- **News Bias Analysis V2** — 20 MECE violation categories (0-3 severity each) replace single bias/quality scores with granular, evidence-backed assessments
+- **SpiderScoring concern** — derives 8-axis bias + 8-axis quality sub-scores from violation severities, feeds radar charts
+- **SVG radar chart** — D3-free Stimulus controller renders dual-axis spider charts for bias and quality profiles
+- **Writer model** — canonical name deduplication for article authors, `split_author_string` handles multi-author bylines (comma, "and", JSON arrays)
+- **WriterProfileService** — cross-article aggregation with Haiku-powered belief clustering, per-writer radar profiles
+- **Multi-author support** — co-authored articles appear in both writers' profiles via Ruby-side canonical matching
+- **Per-figure sentiment tracking** — positive/negative/neutral sentiment with intensity per mentioned figure
+- **Topic tags and implied beliefs** — fixed taxonomy classification and writer assumption extraction
+- **UniqueEnqueue concern** — reusable `around_enqueue` dedup for any job class, prevents duplicate BulkJobs when "analyze all" is clicked multiple times
+- **Reanalysis rake tasks** — `news_bias:reanalyze` and `news_bias:link_writers` for batch operations
+
+### Fixed
+- **Publication page missing articles** — LEFT JOIN + `where.not(status: 'unworthy')` excluded NULL (unanalyzed) articles, now uses explicit `OR status IS NULL`
+
 ## [0.24.4.0] - 2026-02-18
 
 ### Fixed

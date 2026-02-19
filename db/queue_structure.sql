@@ -41,12 +41,12 @@ CREATE TABLE public.schema_migrations (
 
 CREATE TABLE public.solid_queue_blocked_executions (
     id bigint NOT NULL,
-    job_id bigint NOT NULL,
-    queue_name character varying NOT NULL,
-    priority integer DEFAULT 0 NOT NULL,
     concurrency_key character varying NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
     expires_at timestamp(6) without time zone NOT NULL,
-    created_at timestamp(6) without time zone NOT NULL
+    job_id bigint NOT NULL,
+    priority integer DEFAULT 0 NOT NULL,
+    queue_name character varying NOT NULL
 );
 
 
@@ -75,9 +75,9 @@ ALTER SEQUENCE public.solid_queue_blocked_executions_id_seq OWNED BY public.soli
 
 CREATE TABLE public.solid_queue_claimed_executions (
     id bigint NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
     job_id bigint NOT NULL,
-    process_id bigint,
-    created_at timestamp(6) without time zone NOT NULL
+    process_id bigint
 );
 
 
@@ -106,9 +106,9 @@ ALTER SEQUENCE public.solid_queue_claimed_executions_id_seq OWNED BY public.soli
 
 CREATE TABLE public.solid_queue_failed_executions (
     id bigint NOT NULL,
-    job_id bigint NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
     error text,
-    created_at timestamp(6) without time zone NOT NULL
+    job_id bigint NOT NULL
 );
 
 
@@ -137,15 +137,15 @@ ALTER SEQUENCE public.solid_queue_failed_executions_id_seq OWNED BY public.solid
 
 CREATE TABLE public.solid_queue_jobs (
     id bigint NOT NULL,
-    queue_name character varying NOT NULL,
-    class_name character varying NOT NULL,
-    arguments text,
-    priority integer DEFAULT 0 NOT NULL,
     active_job_id character varying,
-    scheduled_at timestamp(6) without time zone,
-    finished_at timestamp(6) without time zone,
+    arguments text,
+    class_name character varying NOT NULL,
     concurrency_key character varying,
     created_at timestamp(6) without time zone NOT NULL,
+    finished_at timestamp(6) without time zone,
+    priority integer DEFAULT 0 NOT NULL,
+    queue_name character varying NOT NULL,
+    scheduled_at timestamp(6) without time zone,
     updated_at timestamp(6) without time zone NOT NULL
 );
 
@@ -175,8 +175,8 @@ ALTER SEQUENCE public.solid_queue_jobs_id_seq OWNED BY public.solid_queue_jobs.i
 
 CREATE TABLE public.solid_queue_pauses (
     id bigint NOT NULL,
-    queue_name character varying NOT NULL,
-    created_at timestamp(6) without time zone NOT NULL
+    created_at timestamp(6) without time zone NOT NULL,
+    queue_name character varying NOT NULL
 );
 
 
@@ -205,14 +205,14 @@ ALTER SEQUENCE public.solid_queue_pauses_id_seq OWNED BY public.solid_queue_paus
 
 CREATE TABLE public.solid_queue_processes (
     id bigint NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    hostname character varying,
     kind character varying NOT NULL,
     last_heartbeat_at timestamp(6) without time zone NOT NULL,
-    supervisor_id bigint,
-    pid integer NOT NULL,
-    hostname character varying,
     metadata text,
-    created_at timestamp(6) without time zone NOT NULL,
-    name character varying NOT NULL
+    name character varying NOT NULL,
+    pid integer NOT NULL,
+    supervisor_id bigint
 );
 
 
@@ -241,10 +241,10 @@ ALTER SEQUENCE public.solid_queue_processes_id_seq OWNED BY public.solid_queue_p
 
 CREATE TABLE public.solid_queue_ready_executions (
     id bigint NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
     job_id bigint NOT NULL,
-    queue_name character varying NOT NULL,
     priority integer DEFAULT 0 NOT NULL,
-    created_at timestamp(6) without time zone NOT NULL
+    queue_name character varying NOT NULL
 );
 
 
@@ -273,10 +273,10 @@ ALTER SEQUENCE public.solid_queue_ready_executions_id_seq OWNED BY public.solid_
 
 CREATE TABLE public.solid_queue_recurring_executions (
     id bigint NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
     job_id bigint NOT NULL,
-    task_key character varying NOT NULL,
     run_at timestamp(6) without time zone NOT NULL,
-    created_at timestamp(6) without time zone NOT NULL
+    task_key character varying NOT NULL
 );
 
 
@@ -305,16 +305,16 @@ ALTER SEQUENCE public.solid_queue_recurring_executions_id_seq OWNED BY public.so
 
 CREATE TABLE public.solid_queue_recurring_tasks (
     id bigint NOT NULL,
-    key character varying NOT NULL,
-    schedule character varying NOT NULL,
-    command character varying(2048),
-    class_name character varying,
     arguments text,
-    queue_name character varying,
-    priority integer DEFAULT 0,
-    static boolean DEFAULT true NOT NULL,
-    description text,
+    class_name character varying,
+    command character varying(2048),
     created_at timestamp(6) without time zone NOT NULL,
+    description text,
+    key character varying NOT NULL,
+    priority integer DEFAULT 0,
+    queue_name character varying,
+    schedule character varying NOT NULL,
+    static boolean DEFAULT true NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL
 );
 
@@ -344,11 +344,11 @@ ALTER SEQUENCE public.solid_queue_recurring_tasks_id_seq OWNED BY public.solid_q
 
 CREATE TABLE public.solid_queue_scheduled_executions (
     id bigint NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
     job_id bigint NOT NULL,
-    queue_name character varying NOT NULL,
     priority integer DEFAULT 0 NOT NULL,
-    scheduled_at timestamp(6) without time zone NOT NULL,
-    created_at timestamp(6) without time zone NOT NULL
+    queue_name character varying NOT NULL,
+    scheduled_at timestamp(6) without time zone NOT NULL
 );
 
 
@@ -377,11 +377,11 @@ ALTER SEQUENCE public.solid_queue_scheduled_executions_id_seq OWNED BY public.so
 
 CREATE TABLE public.solid_queue_semaphores (
     id bigint NOT NULL,
-    key character varying NOT NULL,
-    value integer DEFAULT 1 NOT NULL,
-    expires_at timestamp(6) without time zone NOT NULL,
     created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL
+    expires_at timestamp(6) without time zone NOT NULL,
+    key character varying NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    value integer DEFAULT 1 NOT NULL
 );
 
 
