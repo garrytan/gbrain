@@ -28,6 +28,14 @@ class AccountsController < ApplicationController
     end
 
     if @user.update(password_params)
+      @user.update!(force_password_reset: false) if @user.force_password_reset?
+      # Clear discovered flags — user is now a real member
+      if @user.discovered?
+        @user.update!(
+          discovered_via: nil, discovered_at: nil,
+          email_frequency: @user.email_frequency == "off" ? User::DEFAULT_EMAIL_FREQUENCY : @user.email_frequency
+        )
+      end
       redirect_to account_path, notice: @user.password_digest_previously_was.nil? ? "Password set." : "Password updated."
     else
       render :show, status: :unprocessable_entity

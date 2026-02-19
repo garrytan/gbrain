@@ -225,6 +225,38 @@ class AccountsControllerTest < ActionDispatch::IntegrationTest
     assert no_pw_user.authenticate("secondpassword")
   end
 
+  # ─── Force password reset ──────────────────────────────────
+
+  test "update_password clears force_password_reset flag" do
+    @user.update!(force_password_reset: true)
+    sign_in_as @user
+
+    patch update_password_account_path, params: {
+      current_password: "password",
+      user: { password: "newpassword789", password_confirmation: "newpassword789" }
+    }
+
+    assert_redirected_to account_path
+    @user.reload
+    assert_equal false, @user.force_password_reset
+  end
+
+  test "update_password does not touch force_password_reset when already false" do
+    assert_equal false, @user.force_password_reset
+    sign_in_as @user
+
+    patch update_password_account_path, params: {
+      current_password: "password",
+      user: { password: "newpassword789", password_confirmation: "newpassword789" }
+    }
+
+    assert_redirected_to account_path
+    @user.reload
+    assert_equal false, @user.force_password_reset
+  end
+
+  # ─── Edge cases ──────────────────────────────────────────────
+
   test "set password with blank password is a no-op" do
     no_pw_user = User.create!(
       email_address: "nopw5#{SecureRandom.hex(4)}@example.com",

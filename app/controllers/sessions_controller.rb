@@ -11,6 +11,11 @@ class SessionsController < ApplicationController
         redirect_to blocked_path
         return
       end
+      if user.force_password_reset?
+        start_new_session_for user
+        redirect_to account_path, alert: "Please choose a new password."
+        return
+      end
       start_new_session_for user
       redirect_to after_authentication_url
     else
