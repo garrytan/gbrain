@@ -60,6 +60,7 @@
             <th>Affinity Score</th>
             <th>Status</th>
             <th>Responded</th>
+            <th></th>
           </tr>
         </thead>
         <tbody>
@@ -93,6 +94,14 @@
                 <% responded = member.try(:invitation_responded_at) %>
                 <%= responded&.strftime("%b %d, %Y") %>
               </td>
+              <td>
+                <% status = member.try(:invitation_status) unless local_assigns.key?(:status) %>
+                <% if status.nil? %>
+                  <%= button_to "Invite", invite_admin_event_path(@event, user_id: member.id), method: :post, class: "btn btn-secondary btn-sm", data: { turbo_confirm: "Send RSVP email to #{member.name || member.email_address}?" } %>
+                <% elsif status == "awaiting_reply" %>
+                  <%= button_to "Re-send", invite_admin_event_path(@event, user_id: member.id), method: :post, class: "btn btn-secondary btn-sm", title: "Re-send invitation email" %>
+                <% end %>
+              </td>
             </tr>
           <% end %>
         </tbody>
@@ -123,9 +132,19 @@
               <% end %>
             </div>
           </div>
-          <% if member.applicant_screening&.affinity_score %>
-            <div class="text-xs text-muted mt-1">Score: <%= member.applicant_screening.affinity_score %></div>
-          <% end %>
+          <div class="flex items-center justify-between mt-1">
+            <% if member.applicant_screening&.affinity_score %>
+              <div class="text-xs text-muted">Score: <%= member.applicant_screening.affinity_score %></div>
+            <% else %>
+              <div></div>
+            <% end %>
+            <% mobile_status = member.try(:invitation_status) %>
+            <% if mobile_status.nil? %>
+              <%= button_to "Invite", invite_admin_event_path(@event, user_id: member.id), method: :post, class: "btn btn-secondary btn-sm", data: { turbo_confirm: "Send RSVP email to #{member.name || member.email_address}?" } %>
+            <% elsif mobile_status == "awaiting_reply" %>
+              <%= button_to "Re-send", invite_admin_event_path(@event, user_id: member.id), method: :post, class: "btn btn-secondary btn-sm" %>
+            <% end %>
+          </div>
         </div>
       <% end %>
     </div>

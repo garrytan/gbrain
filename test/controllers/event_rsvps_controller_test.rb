@@ -1,0 +1,161 @@
+require "test_helper"
+
+class EventRsvpsControllerTest < ActionDispatch::IntegrationTest
+  setup do
+    @event = events(:launch_party)
+    @user = users(:verified_user)
+    @invitation = event_invitations(:verified_user_launch)
+    @token = EventInvitation.generate_rsvp_token(user_id: @user.id, event_id: @event.id)
+  end
+
+  # ─── GET /rsvp/:token (show) ────────────────────────────
+
+  test "show renders landing page with valid token" do
+    get event_rsvp_path(token: @token)
+    assert_response :success
+    assert_match @event.name, response.body
+    assert_match "Yes, I", response.body  # "Yes, I'll be there" (apostrophe HTML-encoded)
+    assert_match "No, can", response.body  # "No, can't make it"
+  end
+
+  test "show renders expired error for invalid token" do
+    get event_rsvp_path(token: "bad-token")
+    assert_response :unprocessable_entity
+    assert_match "expired", response.body.downcase
+  end
+
+  test "show renders expired error for expired token" do
+    old_token = nil
+    travel_to 31.days.ago do
+      old_token = EventInvitation.generate_rsvp_token(user_id: @user.id, event_id: @event.id)
+    end
+    get event_rsvp_path(token: old_token)
+    assert_response :unprocessable_entity
+  end
+
+  test "show renders not found when user missing" do
+    token = EventInvitation.generate_rsvp_token(user_id: 999999, event_id: @event.id)
+    get event_rsvp_path(token: token)
+    assert_response :not_found
+  end
+
+  test "show renders not found when event missing" do
+    token = EventInvitation.generate_rsvp_token(user_id: @user.id, event_id: 999999)
+    get event_rsvp_path(token: token)
+    assert_response :not_found
+  end
+
+  test "show renders blocked for blocked user" do
+    blocked = users(:blocked_user)
+    EventInvitation.create!(event: @event, user: blocked)
+    token = EventInvitation.generate_rsvp_token(user_id: blocked.id, event_id: @event.id)
+    get event_rsvp_path(token: token)
+    assert_response :forbidden
+  end
+
+  test "show renders already confirmed state" do
+    @invitation.confirm!
+    get event_rsvp_path(token: @token)
+    assert_response :success
+    assert_match "Already Confirmed", response.body
+    assert_match "Cancel RSVP", response.body
+  end
+
+  test "show renders already declined state" do
+    @invitation.decline!
+    get event_rsvp_path(token: @token)
+    assert_response :success
+    assert_match "Invitation Declined", response.body
+    assert_match "RSVP Yes", response.body
+  end
+
+  test "show does not require authentication" do
+    # No sign_in_as call — should still work
+    get event_rsvp_path(token: @token)
+    assert_response :success
+  end
+
+  # ─── POST /rsvp/:token (update) ────────────────────────
+
+  test "update confirms RSVP" do
+    post event_rsvp_path(token: @token), params: { response: "confirm" }
+    assert_response :success
+    assert_match "You're in!", response.body
+    assert_equal "confirmed", @invitation.reload.status
+  end
+
+  test "update declines RSVP" do
+    post event_rsvp_path(token: @token), params: { response: "decline" }
+    assert_response :success
+    assert_match "Got it", response.body
+    assert_equal "declined", @invitation.reload.status
+  end
+
+  test "update creates session for unauthenticated user" do
+    post event_rsvp_path(token: @token), params: { response: "confirm" }
+    assert_response :success
+    assert cookies[:session_id].present?
+  end
+
+  test "update handles expired token" do
+    post event_rsvp_path(token: "bad-token"), params: { response: "confirm" }
+    assert_response :unprocessable_entity
+  end
+
+  test "update handles missing invitation" do
+    @invitation.destroy!
+    post event_rsvp_path(token: @token), params: { response: "confirm" }
+    assert_response :not_found
+  end
+
+  test "update rejects at capacity" do
+    @event.update!(capacity: 1)
+    # admin_user_launch is already confirmed, so capacity is full
+    post event_rsvp_path(token: @token), params: { response: "confirm" }
+    assert_response :unprocessable_entity
+    assert_match "capacity", response.body.downcase
+    assert_equal "awaiting_reply", @invitation.reload.status
+  end
+
+  test "update allows decline even at capacity" do
+    @event.update!(capacity: 1)
+    @invitation.confirm! # fill the spot with this user
+    post event_rsvp_path(token: @token), params: { response: "decline" }
+    assert_response :success
+    assert_equal "declined", @invitation.reload.status
+  end
+
+  test "update allows re-confirm if already confirmed (idempotent)" do
+    @invitation.confirm!
+    post event_rsvp_path(token: @token), params: { response: "confirm" }
+    assert_response :success
+    assert_equal "confirmed", @invitation.reload.status
+  end
+
+  test "update allows changing from confirmed to declined" do
+    @invitation.confirm!
+    post event_rsvp_path(token: @token), params: { response: "decline" }
+    assert_response :success
+    assert_equal "declined", @invitation.reload.status
+  end
+
+  test "update allows changing from declined to confirmed" do
+    @invitation.decline!
+    post event_rsvp_path(token: @token), params: { response: "confirm" }
+    assert_response :success
+    assert_equal "confirmed", @invitation.reload.status
+  end
+
+  test "update handles blocked user" do
+    blocked = users(:blocked_user)
+    EventInvitation.create!(event: @event, user: blocked)
+    token = EventInvitation.generate_rsvp_token(user_id: blocked.id, event_id: @event.id)
+    post event_rsvp_path(token: token), params: { response: "confirm" }
+    assert_response :forbidden
+  end
+
+  test "update rejects invalid response param" do
+    post event_rsvp_path(token: @token), params: { response: "maybe" }
+    assert_response :unprocessable_entity
+  end
+end

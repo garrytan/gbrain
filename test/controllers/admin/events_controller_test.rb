@@ -72,6 +72,40 @@ class Admin::EventsControllerTest < ActionDispatch::IntegrationTest
     assert_redirected_to root_path
   end
 
+  # ─── Invite Action ──────────────────────────────────────
+
+  test "invite creates invitation and enqueues email" do
+    user = users(:regular_user)
+    # Ensure user has active membership for show page
+    assert_difference "EventInvitation.count", 1 do
+      assert_enqueued_emails 1 do
+        post invite_admin_event_path(@event), params: { user_id: user.id }
+      end
+    end
+
+    assert_redirected_to admin_event_path(@event)
+    invitation = EventInvitation.find_by(event: @event, user: user)
+    assert_equal "awaiting_reply", invitation.status
+    assert_not_nil invitation.invited_at
+  end
+
+  test "invite re-sends email for existing invitation" do
+    user = users(:verified_user) # already has an invitation fixture
+    assert_no_difference "EventInvitation.count" do
+      assert_enqueued_emails 1 do
+        post invite_admin_event_path(@event), params: { user_id: user.id }
+      end
+    end
+    assert_redirected_to admin_event_path(@event)
+  end
+
+  test "invite requires admin" do
+    sign_out
+    sign_in_as users(:verified_user)
+    post invite_admin_event_path(@event), params: { user_id: users(:regular_user).id }
+    assert_redirected_to root_path
+  end
+
   # ─── Empty state ─────────────────────────────────────────
 
   test "show with no invitations shows all members as not invited" do

@@ -1,5 +1,5 @@
 class Admin::EventsController < Admin::BaseController
-  before_action :set_event, only: %i[show edit update destroy]
+  before_action :set_event, only: %i[show edit update destroy invite]
 
   def index
     @events = Event.order(event_date: :desc)
@@ -63,6 +63,18 @@ class Admin::EventsController < Admin::BaseController
   def destroy
     @event.destroy
     redirect_to admin_events_path, notice: "Event deleted."
+  end
+
+  def invite
+    user = User.find(params[:user_id])
+    invitation = EventInvitation.find_or_create_by!(event: @event, user: user) do |inv|
+      inv.status = "awaiting_reply"
+      inv.invited_at = Time.current
+    end
+
+    EventMailer.invitation(invitation).deliver_later
+
+    redirect_back fallback_location: admin_event_path(@event), notice: "Invitation sent to #{user.name || user.email_address}."
   end
 
   private

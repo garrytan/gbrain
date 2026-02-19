@@ -68,6 +68,90 @@ class EventInvitationTest < ActiveSupport::TestCase
     assert_not declined.include?(event_invitations(:verified_user_launch))
   end
 
+  # ─── Idempotent Transitions ───────────────────────────────
+
+  test "confirm! is idempotent when already confirmed" do
+    invitation = event_invitations(:admin_user_launch) # already confirmed
+    original_confirmed_at = invitation.confirmed_at
+
+    travel 1.hour do
+      invitation.confirm!
+    end
+
+    assert_equal original_confirmed_at, invitation.reload.confirmed_at
+  end
+
+  test "decline! is idempotent when already declined" do
+    invitation = EventInvitation.create!(event: @event, user: @user, status: "awaiting_reply")
+    invitation.decline!
+    original_declined_at = invitation.declined_at
+
+    travel 1.hour do
+      invitation.decline!
+    end
+
+    assert_equal original_declined_at, invitation.reload.declined_at
+  end
+
+  test "can change from confirmed to declined" do
+    invitation = event_invitations(:admin_user_launch)
+    invitation.decline!
+    assert_equal "declined", invitation.reload.status
+    assert_not_nil invitation.declined_at
+  end
+
+  test "can change from declined to confirmed" do
+    invitation = EventInvitation.create!(event: @event, user: @user, status: "awaiting_reply")
+    invitation.decline!
+    invitation.confirm!
+    assert_equal "confirmed", invitation.reload.status
+    assert_not_nil invitation.confirmed_at
+  end
+
+  # ─── Token Generation & Verification ──────────────────────
+
+  test "generate_rsvp_token produces a non-empty string" do
+    token = EventInvitation.generate_rsvp_token(user_id: @user.id, event_id: @event.id)
+    assert token.is_a?(String)
+    assert token.present?
+  end
+
+  test "verify_rsvp_token round-trips correctly" do
+    token = EventInvitation.generate_rsvp_token(user_id: @user.id, event_id: @event.id)
+    payload = EventInvitation.verify_rsvp_token(token)
+
+    assert_equal @user.id, payload[:user_id]
+    assert_equal @event.id, payload[:event_id]
+  end
+
+  test "verify_rsvp_token returns nil for tampered token" do
+    token = EventInvitation.generate_rsvp_token(user_id: @user.id, event_id: @event.id)
+    assert_nil EventInvitation.verify_rsvp_token(token.reverse)
+  end
+
+  test "verify_rsvp_token returns nil for garbage input" do
+    assert_nil EventInvitation.verify_rsvp_token("not-a-real-token")
+    assert_nil EventInvitation.verify_rsvp_token("")
+  end
+
+  test "verify_rsvp_token returns nil for expired token" do
+    token = nil
+    travel_to 31.days.ago do
+      token = EventInvitation.generate_rsvp_token(user_id: @user.id, event_id: @event.id)
+    end
+    assert_nil EventInvitation.verify_rsvp_token(token)
+  end
+
+  test "token still valid just before expiry" do
+    token = nil
+    travel_to 29.days.ago do
+      token = EventInvitation.generate_rsvp_token(user_id: @user.id, event_id: @event.id)
+    end
+    payload = EventInvitation.verify_rsvp_token(token)
+    assert_not_nil payload
+    assert_equal @user.id, payload[:user_id]
+  end
+
   # ─── Event methods ───────────────────────────────────────
 
   test "event confirmed_count" do

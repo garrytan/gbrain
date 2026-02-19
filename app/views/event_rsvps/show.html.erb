@@ -1,0 +1,116 @@
+<div style="max-width: 480px; width: 100%; padding: 40px 20px; font-family: 'Source Sans 3', -apple-system, BlinkMacSystemFont, sans-serif; color: #334155;">
+  <div style="text-align: center; margin-bottom: 32px;">
+    <%= image_tag "logo.png", alt: "Garry's List", style: "height: 40px; width: auto;" %>
+  </div>
+
+  <% if @error == :expired %>
+    <h1 style="font-family: 'Fraunces', serif; font-size: 22px; font-weight: 500; margin-bottom: 16px;">Link Expired</h1>
+    <p style="font-size: 15px; line-height: 1.6; color: #64748b;">
+      This RSVP link has expired or is invalid. Please contact us if you need a new invitation.
+    </p>
+
+  <% elsif @error == :not_found %>
+    <h1 style="font-family: 'Fraunces', serif; font-size: 22px; font-weight: 500; margin-bottom: 16px;">Not Found</h1>
+    <p style="font-size: 15px; line-height: 1.6; color: #64748b;">
+      We couldn't find this invitation. It may have been removed.
+    </p>
+
+  <% elsif @error == :blocked %>
+    <h1 style="font-family: 'Fraunces', serif; font-size: 22px; font-weight: 500; margin-bottom: 16px;">Unable to RSVP</h1>
+    <p style="font-size: 15px; line-height: 1.6; color: #64748b;">
+      This account is not able to RSVP at this time.
+    </p>
+
+  <% elsif @error == :at_capacity %>
+    <h1 style="font-family: 'Fraunces', serif; font-size: 22px; font-weight: 500; margin-bottom: 16px;"><%= @event.name %></h1>
+    <% if @event.event_date %>
+      <p style="font-size: 15px; color: #64748b; margin-bottom: 24px;"><%= @event.event_date.strftime("%A, %B %d, %Y at %l:%M %p") %></p>
+    <% end %>
+    <p style="font-size: 15px; line-height: 1.6; color: #64748b;">
+      Sorry, this event is at capacity. We'll let you know if a spot opens up.
+    </p>
+
+  <% elsif @confirmed == true %>
+    <h1 style="font-family: 'Fraunces', serif; font-size: 22px; font-weight: 500; margin-bottom: 16px;">You're in!</h1>
+    <p style="font-size: 15px; line-height: 1.6; margin-bottom: 8px;">
+      You've confirmed your RSVP for <strong><%= @event.name %></strong>.
+    </p>
+    <% if @event.event_date %>
+      <p style="font-size: 15px; color: #64748b; margin-bottom: 24px;"><%= @event.event_date.strftime("%A, %B %d, %Y at %l:%M %p") %></p>
+    <% end %>
+    <p style="font-size: 14px; color: #64748b;">
+      Changed your mind?
+      <%= form_tag(event_rsvp_path(token: @token), method: :post, style: "display: inline;", data: { turbo: false }) do %>
+        <%= hidden_field_tag :response, "decline" %>
+        <%= submit_tag "Cancel RSVP", style: "background: none; border: none; color: #b45309; text-decoration: underline; cursor: pointer; font-size: 14px; padding: 0;" %>
+      <% end %>
+    </p>
+
+  <% elsif @confirmed == false %>
+    <h1 style="font-family: 'Fraunces', serif; font-size: 22px; font-weight: 500; margin-bottom: 16px;">Got it</h1>
+    <p style="font-size: 15px; line-height: 1.6; margin-bottom: 8px;">
+      You've declined the invitation to <strong><%= @event.name %></strong>.
+    </p>
+    <p style="font-size: 14px; color: #64748b;">
+      Changed your mind?
+      <%= form_tag(event_rsvp_path(token: @token), method: :post, style: "display: inline;", data: { turbo: false }) do %>
+        <%= hidden_field_tag :response, "confirm" %>
+        <%= submit_tag "RSVP Yes", style: "background: none; border: none; color: #b45309; text-decoration: underline; cursor: pointer; font-size: 14px; padding: 0;" %>
+      <% end %>
+    </p>
+
+  <% elsif @invitation&.status == "confirmed" %>
+    <h1 style="font-family: 'Fraunces', serif; font-size: 22px; font-weight: 500; margin-bottom: 16px;">Already Confirmed</h1>
+    <p style="font-size: 15px; line-height: 1.6; margin-bottom: 8px;">
+      You've already confirmed for <strong><%= @event.name %></strong>.
+    </p>
+    <% if @event.event_date %>
+      <p style="font-size: 15px; color: #64748b; margin-bottom: 24px;"><%= @event.event_date.strftime("%A, %B %d, %Y at %l:%M %p") %></p>
+    <% end %>
+    <p style="font-size: 14px; color: #64748b;">
+      Need to cancel?
+      <%= form_tag(event_rsvp_path(token: @token), method: :post, style: "display: inline;", data: { turbo: false }) do %>
+        <%= hidden_field_tag :response, "decline" %>
+        <%= submit_tag "Cancel RSVP", style: "background: none; border: none; color: #b45309; text-decoration: underline; cursor: pointer; font-size: 14px; padding: 0;" %>
+      <% end %>
+    </p>
+
+  <% elsif @invitation&.status == "declined" %>
+    <h1 style="font-family: 'Fraunces', serif; font-size: 22px; font-weight: 500; margin-bottom: 16px;">Invitation Declined</h1>
+    <p style="font-size: 15px; line-height: 1.6; margin-bottom: 8px;">
+      You previously declined the invitation to <strong><%= @event.name %></strong>.
+    </p>
+    <p style="font-size: 14px; color: #64748b;">
+      Changed your mind?
+      <%= form_tag(event_rsvp_path(token: @token), method: :post, style: "display: inline;", data: { turbo: false }) do %>
+        <%= hidden_field_tag :response, "confirm" %>
+        <%= submit_tag "RSVP Yes", style: "background: none; border: none; color: #b45309; text-decoration: underline; cursor: pointer; font-size: 14px; padding: 0;" %>
+      <% end %>
+    </p>
+
+  <% else %>
+    <%# Default: landing page with event details + Yes/No buttons %>
+    <h1 style="font-family: 'Fraunces', serif; font-size: 22px; font-weight: 500; margin-bottom: 8px;">You're invited</h1>
+    <h2 style="font-family: 'Fraunces', serif; font-size: 28px; font-weight: 500; margin-bottom: 16px; color: #1e293b;"><%= @event.name %></h2>
+
+    <% if @event.event_date %>
+      <p style="font-size: 15px; color: #64748b; margin-bottom: 16px;"><%= @event.event_date.strftime("%A, %B %d, %Y at %l:%M %p") %></p>
+    <% end %>
+
+    <% if @event.description.present? %>
+      <p style="font-size: 15px; line-height: 1.6; margin-bottom: 32px;"><%= simple_format(@event.description, {}, wrapper_tag: "span") %></p>
+    <% end %>
+
+    <div style="display: flex; gap: 12px; margin-bottom: 32px;">
+      <%= form_tag(event_rsvp_path(token: @token), method: :post, data: { turbo: false }) do %>
+        <%= hidden_field_tag :response, "confirm" %>
+        <%= submit_tag "Yes, I'll be there", style: "background-color: #b45309; color: white; padding: 12px 28px; border-radius: 6px; border: none; cursor: pointer; font-weight: 500; font-size: 15px;" %>
+      <% end %>
+
+      <%= form_tag(event_rsvp_path(token: @token), method: :post, data: { turbo: false }) do %>
+        <%= hidden_field_tag :response, "decline" %>
+        <%= submit_tag "No, can't make it", style: "background-color: white; color: #334155; padding: 12px 28px; border-radius: 6px; border: 1px solid #d1d5db; cursor: pointer; font-weight: 500; font-size: 15px;" %>
+      <% end %>
+    </div>
+  <% end %>
+</div>
