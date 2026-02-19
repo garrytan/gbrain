@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.1.1.0] - 2026-02-19
+
+### Added
+- **Admin user CSV export** — Export button on `/admin/users` for every filter tab (All, Active, Approved, Applied, No App, Blocked, Admins, Lifetime). CSV includes 28 columns: user info, membership status/dates, affinity score/reasoning/flags, block list matches, social handles, essays, and more. Filename: `Garry's List Users - [filter] - [date].csv`
+
 ## [1.1.0.1] - 2026-02-19
 
 ### Changed
