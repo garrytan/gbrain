@@ -1,3 +1,5 @@
+require "ostruct"
+
 # Aggregates publication-level analytics from a single consolidated pluck.
 # Extracted from Admin::NewsBiasController to keep the controller thin
 # and make aggregation logic independently unit-testable.
