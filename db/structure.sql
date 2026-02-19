@@ -2207,7 +2207,8 @@ CREATE TABLE public.user_emails (
     sent_message_id character varying,
     final_to jsonb DEFAULT '[]'::jsonb,
     final_cc jsonb DEFAULT '[]'::jsonb,
-    final_bcc jsonb DEFAULT '[]'::jsonb
+    final_bcc jsonb DEFAULT '[]'::jsonb,
+    retry_count integer DEFAULT 0 NOT NULL
 );
 
 
@@ -5796,6 +5797,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260219010939'),
 ('20260218202220'),
 ('20260218160502'),
 ('20260218150433'),
