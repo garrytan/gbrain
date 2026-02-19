@@ -130,9 +130,10 @@ describe('DigestReviewer', () => {
   it('renders user list after loading', async () => {
     render(<DigestReviewer {...defaultProps} />);
     await waitFor(() => {
-      expect(screen.getByText('Jane Smith')).toBeInTheDocument();
+      expect(screen.getAllByText('Jane Smith').length).toBeGreaterThanOrEqual(1);
       expect(screen.getByText('Mike Chen')).toBeInTheDocument();
-      expect(screen.getByText('Sarah Lee')).toBeInTheDocument();
+      // Sarah has status 'approved' — hidden in default "To Review" filter
+      // She appears when switching to "All"
     });
   });
 
@@ -171,13 +172,12 @@ describe('DigestReviewer', () => {
     const sentEmails: EmailSummary[] = [
       { id: 1, user_id: 10, user_name: 'Jane Smith', user_email: 'jane@example.com', status: 'sent', subject: 'Housing update' },
     ];
-    const sentFetch = vi.fn((url: string) => {
+    fetchMock.mockImplementation((url: string) => {
       if (url.includes('.json') && !url.match(/\/\d+\.json/)) {
         return Promise.resolve({ ok: true, json: () => Promise.resolve(sentEmails) });
       }
       return Promise.resolve({ ok: true, json: () => Promise.resolve({ ...mockDetail, status: 'sent' }) });
     });
-    vi.stubGlobal('fetch', sentFetch);
 
     render(<DigestReviewer {...defaultProps} />);
     await waitFor(() => {
@@ -212,10 +212,9 @@ describe('DigestReviewer', () => {
   });
 
   it('shows empty state when no emails', async () => {
-    const emptyFetch = vi.fn().mockImplementation(() =>
+    fetchMock.mockImplementation(() =>
       Promise.resolve({ ok: true, json: () => Promise.resolve([]) })
     );
-    vi.stubGlobal('fetch', emptyFetch);
 
     render(<DigestReviewer {...defaultProps} />);
     await waitFor(() => {
@@ -225,13 +224,12 @@ describe('DigestReviewer', () => {
 
   it('shows error message when present', async () => {
     const errorDetail = { ...mockDetail, error_message: 'LLM call failed' };
-    const errorFetch = vi.fn().mockImplementation((url: string) => {
+    fetchMock.mockImplementation((url: string) => {
       if (url.includes('/emails.json') && !url.match(/\/\d+\.json/)) {
         return Promise.resolve({ ok: true, json: () => Promise.resolve(mockEmails) });
       }
       return Promise.resolve({ ok: true, json: () => Promise.resolve(errorDetail) });
     });
-    vi.stubGlobal('fetch', errorFetch);
 
     render(<DigestReviewer {...defaultProps} />);
     await waitFor(() => {
@@ -273,13 +271,12 @@ describe('DigestReviewer', () => {
     const sentEmails: EmailSummary[] = [
       { id: 1, user_id: 10, user_name: 'Jane Smith', user_email: 'jane@example.com', status: 'sent', subject: 'Housing update' },
     ];
-    const sentFetch = vi.fn((url: string, options?: RequestInit) => {
+    fetchMock.mockImplementation((url: string) => {
       if (url.includes('.json') && !url.match(/\/\d+\.json/)) {
         return Promise.resolve({ ok: true, json: () => Promise.resolve(sentEmails) });
       }
       return Promise.resolve({ ok: true, json: () => Promise.resolve({ ...mockDetail, status: 'sent' }) });
     });
-    vi.stubGlobal('fetch', sentFetch);
 
     render(<DigestReviewer {...defaultProps} />);
     await waitFor(() => {
@@ -551,13 +548,12 @@ describe('DigestReviewer', () => {
       { id: 1, user_id: 10, user_name: 'Jane Smith', user_email: 'jane@example.com', status: 'pending', subject: null },
     ];
     const pendingDetail = { ...mockDetail, status: 'pending' };
-    const pendingFetch = vi.fn((url: string) => {
+    fetchMock.mockImplementation((url: string) => {
       if (url.includes('/emails.json') && !url.match(/\/\d+\.json/)) {
         return Promise.resolve({ ok: true, json: () => Promise.resolve(pendingEmails) });
       }
       return Promise.resolve({ ok: true, json: () => Promise.resolve(pendingDetail) });
     });
-    vi.stubGlobal('fetch', pendingFetch);
 
     render(<DigestReviewer {...defaultProps} />);
     await waitFor(() => {
@@ -578,13 +574,12 @@ describe('DigestReviewer', () => {
       { id: 1, user_id: 10, user_name: 'Jane Smith', user_email: 'jane@example.com', status: 'skipped', subject: 'Housing update' },
     ];
     const skippedDetail = { ...mockDetail, status: 'skipped' };
-    const skippedFetch = vi.fn((url: string) => {
+    fetchMock.mockImplementation((url: string) => {
       if (url.includes('/emails.json') && !url.match(/\/\d+\.json/)) {
         return Promise.resolve({ ok: true, json: () => Promise.resolve(skippedEmails) });
       }
       return Promise.resolve({ ok: true, json: () => Promise.resolve(skippedDetail) });
     });
-    vi.stubGlobal('fetch', skippedFetch);
 
     render(<DigestReviewer {...defaultProps} />);
     await waitFor(() => {
@@ -599,7 +594,7 @@ describe('DigestReviewer', () => {
       { id: 1, user_id: 10, user_name: 'Jane Smith', user_email: 'jane@example.com', status: 'skipped', subject: 'Housing update' },
     ];
     const skippedDetail = { ...mockDetail, status: 'skipped' };
-    const skippedFetch = vi.fn((url: string) => {
+    fetchMock.mockImplementation((url: string) => {
       if (url.includes('/emails.json') && !url.match(/\/\d+\.json/)) {
         return Promise.resolve({ ok: true, json: () => Promise.resolve(skippedEmails) });
       }
@@ -608,7 +603,6 @@ describe('DigestReviewer', () => {
       }
       return Promise.resolve({ ok: true, json: () => Promise.resolve(skippedDetail) });
     });
-    vi.stubGlobal('fetch', skippedFetch);
 
     render(<DigestReviewer {...defaultProps} />);
     await waitFor(() => {
@@ -618,9 +612,9 @@ describe('DigestReviewer', () => {
     fireEvent.keyDown(window, { key: 'x' });
 
     await waitFor(() => {
-      const unskipCalls = skippedFetch.mock.calls.filter((c: string[]) => c[0]?.includes('/unskip'));
+      const unskipCalls = fetchMock.mock.calls.filter((c: string[]) => c[0]?.includes('/unskip'));
       expect(unskipCalls.length).toBe(1);
-      const skipCalls = skippedFetch.mock.calls.filter((c: string[]) => c[0]?.includes('/skip') && !c[0]?.includes('/unskip'));
+      const skipCalls = fetchMock.mock.calls.filter((c: string[]) => c[0]?.includes('/skip') && !c[0]?.includes('/unskip'));
       expect(skipCalls.length).toBe(0);
     });
   });
@@ -631,9 +625,7 @@ describe('DigestReviewer', () => {
       { id: 2, user_id: 20, user_name: 'Mike Chen', user_email: 'mike@example.com', status: 'approved', subject: 'Safety news' },
     ];
     const approvedRun = { ...mockRun, approved_count: 2 };
-    const approvedFetch = createFetchMock();
-    // Override emails list to return approved emails
-    approvedFetch.mockImplementation((url: string) => {
+    fetchMock.mockImplementation((url: string) => {
       if (url.includes('/emails.json') && !url.match(/\/\d+\.json/)) {
         return Promise.resolve({ ok: true, json: () => Promise.resolve(approvedEmails) });
       }
@@ -642,7 +634,6 @@ describe('DigestReviewer', () => {
       }
       return Promise.resolve({ ok: true, json: () => Promise.resolve({ ...mockDetail, status: 'approved' }) });
     });
-    vi.stubGlobal('fetch', approvedFetch);
     vi.stubGlobal('confirm', vi.fn(() => true));
 
     render(<DigestReviewer {...defaultProps} digestRun={approvedRun} />);
@@ -654,7 +645,7 @@ describe('DigestReviewer', () => {
     fireEvent.click(sendBtns[0]);
 
     await waitFor(() => {
-      const sendCalls = approvedFetch.mock.calls.filter((c: string[]) => c[0]?.includes('/send_queued'));
+      const sendCalls = fetchMock.mock.calls.filter((c: string[]) => c[0]?.includes('/send_queued'));
       expect(sendCalls.length).toBe(1);
     });
 
@@ -678,7 +669,7 @@ describe('DigestReviewer', () => {
     ];
     const approvedRun = { ...mockRun, approved_count: 3 };
     // Detail fetch returns 'approved' (simulates stale backend response)
-    const staleFetch = vi.fn((url: string) => {
+    fetchMock.mockImplementation((url: string) => {
       if (url.includes('/emails.json') && !url.match(/\/\d+\.json/)) {
         return Promise.resolve({ ok: true, json: () => Promise.resolve(approvedEmails) });
       }
@@ -688,7 +679,6 @@ describe('DigestReviewer', () => {
       // Detail always returns 'approved' — simulates the race condition
       return Promise.resolve({ ok: true, json: () => Promise.resolve({ ...mockDetail, status: 'approved' }) });
     });
-    vi.stubGlobal('fetch', staleFetch);
     vi.stubGlobal('confirm', vi.fn(() => true));
 
     render(<DigestReviewer {...defaultProps} digestRun={approvedRun} />);
@@ -715,13 +705,12 @@ describe('DigestReviewer', () => {
       { id: 1, user_id: 10, user_name: 'Jane Smith', user_email: 'jane@example.com', status: 'pending', subject: null },
     ];
     const pendingDetail = { ...mockDetail, status: 'pending' };
-    const pendingFetch = vi.fn((url: string) => {
+    fetchMock.mockImplementation((url: string) => {
       if (url.includes('/emails.json') && !url.match(/\/\d+\.json/)) {
         return Promise.resolve({ ok: true, json: () => Promise.resolve(pendingEmails) });
       }
       return Promise.resolve({ ok: true, json: () => Promise.resolve(pendingDetail) });
     });
-    vi.stubGlobal('fetch', pendingFetch);
 
     render(<DigestReviewer {...defaultProps} />);
     await waitFor(() => {
@@ -791,7 +780,7 @@ describe('DigestReviewer', () => {
   // ─── Rollback on approve failure ───────────────────────────
 
   it('rollback on approve failure shows error toast', async () => {
-    const failApproveMock = vi.fn().mockImplementation((url: string) => {
+    fetchMock.mockImplementation((url: string) => {
       if (url.includes('/emails.json') && !url.match(/\/\d+\.json/)) {
         return Promise.resolve({ ok: true, json: () => Promise.resolve(mockEmails) });
       }
@@ -800,7 +789,6 @@ describe('DigestReviewer', () => {
       }
       return Promise.resolve({ ok: true, json: () => Promise.resolve(mockDetail) });
     });
-    vi.stubGlobal('fetch', failApproveMock);
 
     render(<DigestReviewer {...defaultProps} />);
     await waitFor(() => {
@@ -831,6 +819,73 @@ describe('DigestReviewer', () => {
     await waitFor(() => {
       const regenCalls = fetchMock.mock.calls.filter((c: string[]) => c[0]?.includes('/regenerate'));
       expect(regenCalls.length).toBe(1);
+    });
+  });
+
+  // ─── Sidebar search & filter tests ────────────────────────────
+
+  it('search filters email list by name', async () => {
+    render(<DigestReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByText('Jane Smith')).toBeInTheDocument();
+      expect(screen.getByText('Mike Chen')).toBeInTheDocument();
+    });
+
+    const searchInput = screen.getByPlaceholderText('Search by name or email...');
+    fireEvent.change(searchInput, { target: { value: 'Jane' } });
+
+    await waitFor(() => {
+      const sidebar = document.querySelector('.w-60');
+      expect(sidebar!.textContent).toContain('Jane Smith');
+      expect(sidebar!.textContent).not.toContain('Mike Chen');
+    });
+  });
+
+  it('search filters email list by email', async () => {
+    render(<DigestReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByText('Jane Smith')).toBeInTheDocument();
+    });
+
+    const searchInput = screen.getByPlaceholderText('Search by name or email...');
+    fireEvent.change(searchInput, { target: { value: 'mike@' } });
+
+    await waitFor(() => {
+      const sidebar = document.querySelector('.w-60');
+      expect(sidebar!.textContent).toContain('Mike Chen');
+      expect(sidebar!.textContent).not.toContain('Jane Smith');
+    });
+  });
+
+  it('"To Review" filter hides approved/sent emails', async () => {
+    render(<DigestReviewer {...defaultProps} />);
+    await waitFor(() => {
+      // Jane (generated) and Mike (generated) should be visible in default "To Review"
+      expect(screen.getByText('Jane Smith')).toBeInTheDocument();
+      expect(screen.getByText('Mike Chen')).toBeInTheDocument();
+    });
+
+    // Sarah has status 'approved' - should be hidden in "To Review" filter
+    await waitFor(() => {
+      const sidebar = document.querySelector('.w-60');
+      expect(sidebar!.textContent).not.toContain('Sarah Lee');
+    });
+  });
+
+  it('"All" filter shows all emails including approved', async () => {
+    render(<DigestReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByText('Jane Smith')).toBeInTheDocument();
+    });
+
+    // Click "All" tab
+    fireEvent.click(screen.getByText('All'));
+
+    await waitFor(() => {
+      const sidebar = document.querySelector('.w-60');
+      expect(sidebar!.textContent).toContain('Jane Smith');
+      expect(sidebar!.textContent).toContain('Mike Chen');
+      expect(sidebar!.textContent).toContain('Sarah Lee');
     });
   });
 });

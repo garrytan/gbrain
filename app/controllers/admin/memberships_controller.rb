@@ -22,7 +22,7 @@ class Admin::MembershipsController < Admin::BaseController
     respond_to do |format|
       format.html # renders review.html.erb (React mount point)
       format.json do
-        memberships = Membership.applied
+        memberships = Membership.where(status: %w[applied approved])
           .includes(user: [:applicant_screening, :social_connections])
           .order(created_at: :desc)
 
@@ -86,9 +86,14 @@ class Admin::MembershipsController < Admin::BaseController
             final_body: welcome.final_body || welcome.generated_body
           )
         else
-          # Send immediately
-          UserMailer.welcome(welcome).deliver_later
-          welcome.mark_sending!
+          # Send immediately via job (deliver_now + mark_sent! in one shot)
+          welcome.update!(
+            status: "approved",
+            approved_at: Time.current,
+            final_subject: welcome.final_subject || welcome.generated_subject,
+            final_body: welcome.final_body || welcome.generated_body
+          )
+          WelcomeMailJob.perform_later(welcome.id)
         end
       end
     end
@@ -144,8 +149,7 @@ class Admin::MembershipsController < Admin::BaseController
     welcomes = UserEmail.welcomes.where(status: "approved")
     count = welcomes.count
     welcomes.find_each do |welcome|
-      welcome.update!(status: "sending")
-      UserMailer.welcome(welcome).deliver_later
+      WelcomeMailJob.perform_later(welcome.id)
     end
     render json: { sent: count }
   end
@@ -255,6 +259,7 @@ class Admin::MembershipsController < Admin::BaseController
         grew_up: membership.grew_up,
         civic_anger_story: membership.civic_anger_story
       },
+      status: membership.status,
       applied_at: membership.applied_at&.iso8601,
       lifetime: membership.lifetime?,
       screening: screening ? {

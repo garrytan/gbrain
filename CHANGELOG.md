@@ -4,22 +4,28 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [1.0.0.2] - 2026-02-18
+## [1.0.1.1] - 2026-02-18
 
 ### Fixed
 - **Sentry environment tagging** - Derive Sentry environment from `FLY_APP_NAME` instead of `RAILS_ENV` so local dev can't pollute production/staging logs
 - **Sentry structured logging** - Use sentry-ruby/sentry-rails git master for Rails log subscriber integration (action_controller, active_record, active_job, action_mailer auto-forwarded)
 - **Staging SENTRY_DSN** - Document as REQUIRED in MAINTENANCE.md setup steps (was empty on staging)
-
-## [1.0.0.1] - 2026-02-18
-
-### Fixed
 - **Worker silent death** - Workers had no restart policy on Fly.io; OOM/crash left them dead until next deploy (2.5hr outage on Feb 17). Added `[[restart]] policy = 'always'` for auto-recovery
 - **Web/worker memory isolation** - Separated `[[vm]]` blocks so web and worker can't OOM each other
 - **Graceful shutdown** - Added `kill_timeout = 30` so Solid Queue gets 30s to finish jobs during deploys
 
 ### Added
 - **Sentry Logs** - Enabled Sentry's structured logging (warn+ level) for production observability. Auto-correlates logs with errors and traces. 5GB/month free tier
+
+## [1.0.1.0] - 2026-02-18
+
+### Fixed
+- **Welcome emails no longer get stuck in "sending"** — New `WelcomeMailJob` uses synchronous `deliver_now` + `mark_sent!` (mirroring DigestMailJob) instead of fire-and-forget `deliver_later` that relied on Resend webhooks
+- **Welcome email generation no longer gets stuck in "generating"** — `WelcomeEmailGenerationJob` now rescues unexpected exceptions and marks the email as "failed" instead of leaving it stuck forever
+- **DigestReviewer test isolation** — Fixed flaky test caused by nested `vi.stubGlobal('fetch')` calls conflicting with `vi.restoreAllMocks()`
+
+### Added
+- **Rake tasks for stuck email recovery** — `rake emails:fix_stuck_sending` (checks EmailEvent records for delivery confirmation) and `rake emails:fix_stuck_generating` (fails emails stuck >10 min)
 
 ## [1.0.0.0] - 2026-02-18
 
