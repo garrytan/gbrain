@@ -1,14 +1,30 @@
 class EventMailer < ApplicationMailer
   default from: "Garry Tan <garry@garryslist.org>"
 
-  def invitation(event_invitation)
+  def drip_1(event_invitation)
+    set_invitation_vars(event_invitation)
+    mail(to: @user.email_address, subject: "You're invited: #{@event.name}")
+  end
+
+  def drip_2(event_invitation)
+    set_invitation_vars(event_invitation)
+    mail(to: @user.email_address, subject: "Quick reminder: #{@event.name}")
+  end
+
+  def drip_3(event_invitation)
+    set_invitation_vars(event_invitation)
+    mail(to: @user.email_address, subject: "Last chance to RSVP: #{@event.name}")
+  end
+
+  private
+
+  def set_invitation_vars(event_invitation)
     @invitation = event_invitation
     @event = event_invitation.event
     @user = event_invitation.user
+    @first_name = @user.name&.split&.first || "there"
     @rsvp_url = event_rsvp_url(
       token: EventInvitation.generate_rsvp_token(user_id: @user.id, event_id: @event.id)
     )
-
-    mail(to: @user.email_address, subject: "You're invited: #{@event.name}")
   end
 end

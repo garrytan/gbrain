@@ -1278,7 +1278,10 @@ CREATE TABLE public.event_invitations (
     confirmed_at timestamp(6) without time zone,
     declined_at timestamp(6) without time zone,
     created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL
+    updated_at timestamp(6) without time zone NOT NULL,
+    drip_step integer DEFAULT 0 NOT NULL,
+    last_drip_at timestamp(6) without time zone,
+    next_drip_at timestamp(6) without time zone
 );
 
 
@@ -1312,7 +1315,10 @@ CREATE TABLE public.events (
     event_date timestamp(6) without time zone,
     capacity integer DEFAULT 888,
     created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL
+    updated_at timestamp(6) without time zone NOT NULL,
+    score_threshold integer,
+    auto_invite_enabled boolean DEFAULT false NOT NULL,
+    drip_interval_days integer DEFAULT 3 NOT NULL
 );
 
 
@@ -4314,6 +4320,13 @@ CREATE UNIQUE INDEX index_event_invitations_on_event_id_and_user_id ON public.ev
 
 
 --
+-- Name: index_event_invitations_on_next_drip_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_event_invitations_on_next_drip_at ON public.event_invitations USING btree (next_drip_at) WHERE (next_drip_at IS NOT NULL);
+
+
+--
 -- Name: index_event_invitations_on_user_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -6047,6 +6060,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260219060000'),
 ('20260219040000'),
 ('20260219033751'),
 ('20260219010939'),

@@ -1,8 +1,9 @@
 class Admin::EventsController < Admin::BaseController
-  before_action :set_event, only: %i[show edit update destroy invite]
+  before_action :set_event, only: %i[show edit update destroy invite campaign_settings batch_invite_above_threshold]
 
   def index
     @events = Event.order(event_date: :desc)
+    redirect_to admin_event_path(@events.first) if @events.size == 1
   end
 
   def show
@@ -11,7 +12,7 @@ class Admin::EventsController < Admin::BaseController
       .includes(:membership, :applicant_screening)
       .left_joins(:event_invitations)
       .where("event_invitations.event_id = ? OR event_invitations.event_id IS NULL", @event.id)
-      .select("users.*, event_invitations.id AS invitation_id, event_invitations.status AS invitation_status, event_invitations.responded_at AS invitation_responded_at")
+      .select("users.*, event_invitations.id AS invitation_id, event_invitations.status AS invitation_status, event_invitations.responded_at AS invitation_responded_at, event_invitations.drip_step AS invitation_drip_step")
       .order("users.name ASC")
 
     # Apply status filter
@@ -34,6 +35,7 @@ class Admin::EventsController < Admin::BaseController
     @awaiting_count = @event.event_invitations.awaiting_reply.count
     @declined_count = @event.event_invitations.declined.count
     @not_invited_count = @total_members - @confirmed_count - @awaiting_count - @declined_count
+    @eligible_count = @event.score_threshold.present? ? @event.auto_invite_eligible_users.count : 0
   end
 
   def new
@@ -69,12 +71,38 @@ class Admin::EventsController < Admin::BaseController
     user = User.find(params[:user_id])
     invitation = EventInvitation.find_or_create_by!(event: @event, user: user) do |inv|
       inv.status = "awaiting_reply"
-      inv.invited_at = Time.current
     end
 
-    EventMailer.invitation(invitation).deliver_later
+    # Only start drip if not already in campaign
+    if invitation.drip_step == 0
+      invitation.start_drip!(2)
+      EventMailer.drip_1(invitation).deliver_later
+    end
 
-    redirect_back fallback_location: admin_event_path(@event), notice: "Invitation sent to #{user.name || user.email_address}."
+    redirect_back fallback_location: admin_event_path(@event),
+      notice: "Invitation sent to #{user.name || user.email_address}."
+  end
+
+  def campaign_settings
+    if @event.update(campaign_settings_params)
+      # When enabling auto_invite (or changing threshold while enabled), backfill eligible members
+      if @event.auto_invite_enabled && @event.score_threshold.present?
+        count = invite_eligible_users!
+        notice = "Campaign settings saved."
+        notice += " #{count} new invitation#{'s' if count != 1} sent." if count > 0
+      else
+        notice = "Campaign settings saved."
+      end
+      redirect_to admin_event_path(@event), notice: notice
+    else
+      redirect_to admin_event_path(@event), alert: "Failed to save: #{@event.errors.full_messages.join(', ')}"
+    end
+  end
+
+  def batch_invite_above_threshold
+    count = invite_eligible_users!
+    redirect_to admin_event_path(@event),
+      notice: "#{count} invitation#{'s' if count != 1} sent to members above threshold."
   end
 
   private
@@ -85,5 +113,24 @@ class Admin::EventsController < Admin::BaseController
 
   def event_params
     params.require(:event).permit(:name, :description, :event_date, :capacity)
+  end
+
+  def campaign_settings_params
+    params.require(:event).permit(:score_threshold, :auto_invite_enabled)
+  end
+
+  def invite_eligible_users!
+    count = 0
+    @event.auto_invite_eligible_users.find_each do |user|
+      invitation = EventInvitation.create!(
+        event: @event,
+        user: user,
+        status: "awaiting_reply"
+      )
+      invitation.start_drip!(2)
+      EventMailer.drip_1(invitation).deliver_later
+      count += 1
+    end
+    count
   end
 end

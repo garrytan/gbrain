@@ -47,6 +47,25 @@ class EventInvitationTest < ActiveSupport::TestCase
     assert_not_nil invitation.declined_at
   end
 
+  test "confirm! stops drip campaign" do
+    invitation = EventInvitation.create!(event: @event, user: @user, status: "awaiting_reply")
+    invitation.start_drip!(3)
+    assert_not_nil invitation.next_drip_at
+
+    invitation.confirm!
+
+    assert_nil invitation.next_drip_at
+  end
+
+  test "decline! stops drip campaign" do
+    invitation = EventInvitation.create!(event: @event, user: @user, status: "awaiting_reply")
+    invitation.start_drip!(3)
+
+    invitation.decline!
+
+    assert_nil invitation.next_drip_at
+  end
+
   # ─── Scopes ──────────────────────────────────────────────
 
   test "awaiting_reply scope" do
@@ -66,6 +85,87 @@ class EventInvitationTest < ActiveSupport::TestCase
     declined = EventInvitation.declined
     assert declined.include?(invitation)
     assert_not declined.include?(event_invitations(:verified_user_launch))
+  end
+
+  test "needs_drip scope finds due invitations" do
+    invitation = EventInvitation.create!(event: @event, user: @user, status: "awaiting_reply", drip_step: 1, next_drip_at: 1.hour.ago)
+    assert EventInvitation.needs_drip.include?(invitation)
+  end
+
+  test "needs_drip scope excludes future drips" do
+    invitation = EventInvitation.create!(event: @event, user: @user, status: "awaiting_reply", drip_step: 1, next_drip_at: 1.day.from_now)
+    assert_not EventInvitation.needs_drip.include?(invitation)
+  end
+
+  test "needs_drip scope excludes completed drips" do
+    invitation = EventInvitation.create!(event: @event, user: @user, status: "awaiting_reply", drip_step: 3, next_drip_at: 1.hour.ago)
+    assert_not EventInvitation.needs_drip.include?(invitation)
+  end
+
+  test "needs_drip scope excludes confirmed invitations" do
+    invitation = EventInvitation.create!(event: @event, user: @user, status: "confirmed", drip_step: 1, next_drip_at: 1.hour.ago)
+    assert_not EventInvitation.needs_drip.include?(invitation)
+  end
+
+  # ─── Drip Methods ───────────────────────────────────────
+
+  test "start_drip! sets drip_step to 1 and schedules next" do
+    invitation = EventInvitation.create!(event: @event, user: @user, status: "awaiting_reply")
+
+    freeze_time do
+      invitation.start_drip!(3)
+
+      assert_equal 1, invitation.drip_step
+      assert_equal Time.current, invitation.last_drip_at
+      assert_equal 3.days.from_now, invitation.next_drip_at
+      assert_equal Time.current, invitation.invited_at
+    end
+  end
+
+  test "advance_drip! increments step and schedules next" do
+    invitation = EventInvitation.create!(event: @event, user: @user, status: "awaiting_reply", drip_step: 1)
+
+    freeze_time do
+      invitation.advance_drip!(3)
+
+      assert_equal 2, invitation.drip_step
+      assert_equal Time.current, invitation.last_drip_at
+      assert_equal 3.days.from_now, invitation.next_drip_at
+    end
+  end
+
+  test "advance_drip! nils next_drip_at at final step" do
+    invitation = EventInvitation.create!(event: @event, user: @user, status: "awaiting_reply", drip_step: 2)
+
+    invitation.advance_drip!(3)
+
+    assert_equal 3, invitation.drip_step
+    assert_nil invitation.next_drip_at
+  end
+
+  test "drip_complete? returns true when all drips sent" do
+    invitation = EventInvitation.new(drip_step: 3)
+    assert invitation.drip_complete?
+  end
+
+  test "drip_complete? returns false when drips remaining" do
+    invitation = EventInvitation.new(drip_step: 1)
+    assert_not invitation.drip_complete?
+  end
+
+  test "in_drip? returns true when actively dripping" do
+    invitation = EventInvitation.new(drip_step: 1, next_drip_at: 1.day.from_now)
+    assert invitation.in_drip?
+  end
+
+  test "in_drip? returns false when drip complete" do
+    invitation = EventInvitation.new(drip_step: 3, next_drip_at: nil)
+    assert_not invitation.in_drip?
+  end
+
+  test "in_drip? returns false when not started" do
+    invitation = EventInvitation.new(drip_step: 0, next_drip_at: nil)
+    assert_not invitation.in_drip?
   end
 
   # ─── Idempotent Transitions ───────────────────────────────
@@ -163,5 +263,43 @@ class EventInvitationTest < ActiveSupport::TestCase
 
     @event.update!(capacity: 1)
     assert @event.at_capacity?
+  end
+
+  # ─── Event validations ──────────────────────────────────
+
+  test "event validates score_threshold range" do
+    @event.score_threshold = 101
+    assert_not @event.valid?
+
+    @event.score_threshold = -101
+    assert_not @event.valid?
+
+    @event.score_threshold = 50
+    assert @event.valid?
+
+    @event.score_threshold = nil
+    assert @event.valid?
+  end
+
+  test "event validates drip_interval_days positive" do
+    @event.drip_interval_days = 0
+    assert_not @event.valid?
+
+    @event.drip_interval_days = 3
+    assert @event.valid?
+  end
+
+  # ─── Event auto_invite_eligible_users ───────────────────
+
+  test "auto_invite_eligible_users returns empty when no threshold" do
+    @event.score_threshold = nil
+    assert_empty @event.auto_invite_eligible_users
+  end
+
+  test "auto_invite_eligible_users excludes already invited users" do
+    @event.update!(score_threshold: 0)
+    user = users(:verified_user) # has active membership + fixture invitation
+    # verified_user already has an invitation fixture
+    assert_not @event.auto_invite_eligible_users.include?(user)
   end
 end

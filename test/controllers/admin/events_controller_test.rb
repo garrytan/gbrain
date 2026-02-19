@@ -56,6 +56,12 @@ class Admin::EventsControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
   end
 
+  test "show displays campaign settings section" do
+    get admin_event_path(@event)
+    assert_response :success
+    assert_select "h2", text: "Email Invite Settings"
+  end
+
   # ─── Authorization ───────────────────────────────────────
 
   test "non-admin redirected from index" do
@@ -74,9 +80,8 @@ class Admin::EventsControllerTest < ActionDispatch::IntegrationTest
 
   # ─── Invite Action ──────────────────────────────────────
 
-  test "invite creates invitation and enqueues email" do
+  test "invite creates invitation and starts drip" do
     user = users(:regular_user)
-    # Ensure user has active membership for show page
     assert_difference "EventInvitation.count", 1 do
       assert_enqueued_emails 1 do
         post invite_admin_event_path(@event), params: { user_id: user.id }
@@ -86,13 +91,15 @@ class Admin::EventsControllerTest < ActionDispatch::IntegrationTest
     assert_redirected_to admin_event_path(@event)
     invitation = EventInvitation.find_by(event: @event, user: user)
     assert_equal "awaiting_reply", invitation.status
+    assert_equal 1, invitation.drip_step
+    assert_not_nil invitation.next_drip_at
     assert_not_nil invitation.invited_at
   end
 
-  test "invite re-sends email for existing invitation" do
+  test "invite does not re-send for already invited user" do
     user = users(:verified_user) # already has an invitation fixture
     assert_no_difference "EventInvitation.count" do
-      assert_enqueued_emails 1 do
+      assert_no_enqueued_emails do
         post invite_admin_event_path(@event), params: { user_id: user.id }
       end
     end
@@ -104,6 +111,95 @@ class Admin::EventsControllerTest < ActionDispatch::IntegrationTest
     sign_in_as users(:verified_user)
     post invite_admin_event_path(@event), params: { user_id: users(:regular_user).id }
     assert_redirected_to root_path
+  end
+
+  # ─── Campaign Settings ──────────────────────────────────
+
+  test "campaign_settings updates event settings" do
+    patch campaign_settings_admin_event_path(@event), params: {
+      event: { score_threshold: 50, auto_invite_enabled: false }
+    }
+
+    assert_redirected_to admin_event_path(@event)
+    @event.reload
+    assert_equal 50, @event.score_threshold
+    assert_equal false, @event.auto_invite_enabled
+  end
+
+  test "campaign_settings rejects invalid threshold" do
+    patch campaign_settings_admin_event_path(@event), params: {
+      event: { score_threshold: 200 }
+    }
+
+    assert_redirected_to admin_event_path(@event)
+    assert_match "Failed to save", flash[:alert]
+  end
+
+  test "campaign_settings with auto_invite backfills eligible users" do
+    user = users(:regular_user)
+    Membership.create!(
+      user: user,
+      status: "active",
+      membership_type: "standard",
+      activation_source: "admin",
+      activated_at: Time.current,
+      expires_at: 1.year.from_now
+    )
+    ApplicantScreening.create!(
+      user: user,
+      screening_status: "completed",
+      affinity_score: 75,
+      screened_at: Time.current
+    )
+
+    assert_difference "EventInvitation.count" do
+      patch campaign_settings_admin_event_path(@event), params: {
+        event: { score_threshold: 50, auto_invite_enabled: true }
+      }
+    end
+
+    assert_redirected_to admin_event_path(@event)
+    assert_match "1 new invitation sent", flash[:notice]
+  end
+
+  # ─── Batch Invite ───────────────────────────────────────
+
+  test "batch_invite_above_threshold invites eligible members" do
+    @event.update!(score_threshold: 50)
+    user = users(:regular_user)
+    Membership.create!(
+      user: user,
+      status: "active",
+      membership_type: "standard",
+      activation_source: "admin",
+      activated_at: Time.current,
+      expires_at: 1.year.from_now
+    )
+    ApplicantScreening.create!(
+      user: user,
+      screening_status: "completed",
+      affinity_score: 75,
+      screened_at: Time.current
+    )
+
+    assert_difference "EventInvitation.count" do
+      assert_enqueued_emails 1 do
+        post batch_invite_above_threshold_admin_event_path(@event)
+      end
+    end
+
+    assert_redirected_to admin_event_path(@event)
+    assert_match "invitation", flash[:notice]
+  end
+
+  test "batch_invite_above_threshold with no eligible members" do
+    @event.update!(score_threshold: 100)
+
+    assert_no_difference "EventInvitation.count" do
+      post batch_invite_above_threshold_admin_event_path(@event)
+    end
+
+    assert_redirected_to admin_event_path(@event)
   end
 
   # ─── Empty state ─────────────────────────────────────────

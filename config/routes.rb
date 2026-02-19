@@ -263,6 +263,8 @@ Rails.application.routes.draw do
     resources :events do
       member do
         post :invite
+        patch :campaign_settings
+        post :batch_invite_above_threshold
       end
     end
     resources :feature_flags, only: [:index, :update]
