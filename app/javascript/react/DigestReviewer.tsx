@@ -6,6 +6,7 @@ import type { EmbeddableMedia } from './shared/helpers';
 import { useToast, Toast } from './shared/useToast';
 import { ItemList, FilterTabs, SidebarSearch } from './shared/ItemList';
 import { UserInfoPanel } from './shared/UserInfoPanel';
+import { useListNavigation } from './shared/useListNavigation';
 
 // ─── Types ──────────────────────────────────────────────────────
 
@@ -80,6 +81,7 @@ interface DigestReviewerProps {
   emailsUrl: string;
   statusUrl: string;
   sendQueuedUrl: string;
+  retryFailedUrl: string;
   regenerateUrl: string;
   embeddablePosts: EmbeddablePost[];
   embeddableMedia: EmbeddableMedia[];
@@ -319,6 +321,7 @@ function DigestReviewer({
   emailsUrl,
   statusUrl,
   sendQueuedUrl,
+  retryFailedUrl,
   regenerateUrl,
   embeddablePosts,
   embeddableMedia,
@@ -468,14 +471,6 @@ function DigestReviewer({
   //
   const isActionable = ['generated', 'approved', 'skipped'].includes(currentStatus || '');
 
-  const navigatePrev = () => {
-    if (currentIndex > 0) setSelectedId(emails[currentIndex - 1].id);
-  };
-
-  const navigateNext = () => {
-    if (currentIndex < emails.length - 1) setSelectedId(emails[currentIndex + 1].id);
-  };
-
   const findNextPending = () => {
     for (let i = currentIndex + 1; i < emails.length; i++) {
       if (emails[i].status === 'pending' || emails[i].status === 'generated') return emails[i].id;
@@ -597,6 +592,19 @@ function DigestReviewer({
     setLoadingAction('sendQueued');
     try {
       await apiFetch(sendQueuedUrl, csrfToken, { method: 'POST' });
+    } finally {
+      setLoadingAction(null);
+    }
+  };
+
+  const handleRetryFailed = async () => {
+    if (!failedCount || !confirm(`Retry ${failedCount} failed emails?`)) return;
+    setLoadingAction('retryFailed');
+    showActionToast(`Retrying ${failedCount} failed emails...`);
+    try {
+      const res = await apiFetch(retryFailedUrl, csrfToken, { method: 'POST' });
+      const data = await res.json();
+      showActionToast(`Sent ${data.sent}${data.failed ? `, ${data.failed} failed` : ''}`);
     } finally {
       setLoadingAction(null);
     }
@@ -726,11 +734,15 @@ function DigestReviewer({
     return true;
   });
 
+  // j/k navigation walks the filtered list, not the full list
+  const { navigateNext, navigatePrev } = useListNavigation(filteredEmails, selectedId, setSelectedId);
+
   const approvedCount = emails.filter(e => e.status === 'approved').length;
   const pendingCount = emails.filter(e => ['pending', 'generated'].includes(e.status)).length;
   const skippedCount = emails.filter(e => e.status === 'skipped').length;
   const sendingCount = emails.filter(e => e.status === 'sending').length;
   const sentCount = emails.filter(e => e.status === 'sent').length;
+  const failedCount = emails.filter(e => e.status === 'failed').length;
 
   // Poll email list while any are sending (to update left panel status dots)
   useEffect(() => {
@@ -806,6 +818,16 @@ function DigestReviewer({
               >
                 {loadingAction === 'sendQueued' ? 'Sending...' : `Send All Queued (${approvedCount})`}
               </button>
+              {failedCount > 0 && (
+                <button
+                  onClick={handleRetryFailed}
+                  disabled={loadingAction === 'retryFailed'}
+                  className="px-3 py-1.5 text-[13px] rounded border-0 text-white bg-amber-600 cursor-pointer"
+                  style={{ opacity: loadingAction === 'retryFailed' ? 0.6 : 1 }}
+                >
+                  {loadingAction === 'retryFailed' ? 'Retrying...' : `Retry ${failedCount} Failed`}
+                </button>
+              )}
             </div>
           </div>
 
@@ -975,6 +997,16 @@ function DigestReviewer({
               >
                 {loadingAction === 'sendQueued' ? 'Sending...' : `Send All Queued (${approvedCount})`}
               </button>
+              {failedCount > 0 && (
+                <button
+                  onClick={handleRetryFailed}
+                  disabled={loadingAction === 'retryFailed'}
+                  className="px-3 py-1.5 text-[13px] rounded border-0 text-white bg-amber-600 cursor-pointer"
+                  style={{ opacity: loadingAction === 'retryFailed' ? 0.6 : 1 }}
+                >
+                  {loadingAction === 'retryFailed' ? 'Retrying...' : `Retry ${failedCount} Failed`}
+                </button>
+              )}
             </div>
             </>
           ) : (
@@ -1033,6 +1065,7 @@ function mountDigestReviewer(elementId: string) {
     emailsUrl: el.dataset.emailsUrl || '',
     statusUrl: el.dataset.statusUrl || '',
     sendQueuedUrl: el.dataset.sendQueuedUrl || '',
+    retryFailedUrl: el.dataset.retryFailedUrl || '',
     regenerateUrl: el.dataset.regenerateUrl || '',
     embeddablePosts: JSON.parse(el.dataset.embeddablePosts || '[]'),
     embeddableMedia: JSON.parse(el.dataset.embeddableMedia || '[]'),

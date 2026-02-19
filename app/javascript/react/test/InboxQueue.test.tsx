@@ -956,4 +956,32 @@ describe('InboxQueue', () => {
       expect(sidebar!.textContent).not.toContain('Sarah Martinez');
     });
   });
+
+  // ─── j/k navigates only search-filtered list ─────────────────
+
+  it('j/k only navigates search-filtered conversations', async () => {
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
+      expect(screen.getAllByText('Mike Torres').length).toBeGreaterThanOrEqual(1);
+    });
+
+    // Search for "Sarah" — only Sarah should be visible
+    const searchInput = screen.getByPlaceholderText('Search by name or email...');
+    fireEvent.change(searchInput, { target: { value: 'Sarah' } });
+
+    await waitFor(() => {
+      const sidebar = document.querySelector('.w-60');
+      expect(sidebar!.textContent).toContain('Sarah Martinez');
+      expect(sidebar!.textContent).not.toContain('Mike Torres');
+    });
+
+    // j should do nothing (Sarah is the only item in filtered list)
+    fireEvent.keyDown(window, { key: 'j' });
+    await new Promise(r => setTimeout(r, 50));
+
+    // Sarah should still be selected (thread body visible)
+    const bodyElements = screen.getAllByText(/Thanks Garry! Really excited/);
+    expect(bodyElements.length).toBeGreaterThanOrEqual(1);
+  });
 });
