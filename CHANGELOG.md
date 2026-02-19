@@ -4,6 +4,21 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.25.5.0] - 2026-02-19
+
+### Added
+- **Commentary Quality Detector** — parallel two-pass LLM pipeline (Haiku extraction → Sonnet judgment) evaluating 20 argumentation quality violations with named sub-types for logical fallacies, ad hominem, manipulative framing, and astroturf
+- **Article Content Classifier** — cascading heuristic signals (URL patterns, metadata, author, title, source_type) with Haiku LLM fallback for outlets like 48 Hills with zero opinion URL patterns
+- **Content Routing Service** — combines publication outlet_mode (news/commentary/dual) with per-article classification to route analysis pipelines
+- **Category 10 auto-escalation** — news articles with unlabeled_opinion severity >= 2 automatically escalate to dual-scan mode, running both news and commentary analyzers
+- **ArticleAnalyzerBase** — extracted shared two-pass LLM infrastructure from ArticleBiasAnalyzer; both analyzers inherit from it
+- **SpiderScoring commentary extensions** — 20 commentary violation categories, 8-axis quality mapping, severity weights, weighted violation totals
+- **Publication outlet_mode** — admin-editable setting (news/commentary/dual) controlling per-publication analysis routing
+- **Commentary UI** — blue spider chart, commentary violation cards with sub-type badges, dual-scan synthesis line, analysis mode badges on show/publication/index pages
+- **Publication analytics** — commentary_stats (avg quality, violation fingerprint) and dual_scan_stats (mislabeled advocacy detection: news quality < 40 AND commentary quality >= 60)
+- **3 eval suites** — content classification (12 cases), news bias analyzer (8 cases), commentary analyzer (8 cases), all gated by PROMPT_EVAL=1
+- **NEWS_AND_COMMENTARY_CRITERIA design docs** — canon violation definitions, implementation plan, and detector change specs
+
 ## [0.25.4.0] - 2026-02-19
 
 ### Added
