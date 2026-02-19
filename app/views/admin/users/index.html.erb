@@ -2,7 +2,7 @@
   <%# Header %>
   <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
     <h1 class="text-xl font-semibold">Users</h1>
-    <div class="flex gap-1 flex-wrap">
+    <div class="flex gap-1 flex-wrap items-center">
       <%= link_to "All", admin_users_path, class: "btn #{params[:status].blank? ? 'btn-tab-active' : 'btn-tab'}" %>
       <%= link_to "Active", admin_users_path(status: "active"), class: "btn #{params[:status] == 'active' ? 'btn-tab-active' : 'btn-tab'}" %>
       <%= link_to "Approved", admin_users_path(status: "approved"), class: "btn #{params[:status] == 'approved' ? 'btn-tab-active' : 'btn-tab'}" %>
@@ -11,6 +11,7 @@
       <%= link_to "Blocked", admin_users_path(status: "blocked"), class: "btn #{params[:status] == 'blocked' ? 'btn-tab-active' : 'btn-tab'}" %>
       <%= link_to "Admins", admin_users_path(status: "admins"), class: "btn #{params[:status] == 'admins' ? 'btn-tab-active' : 'btn-tab'}" %>
       <%= link_to "Lifetime", admin_users_path(status: "lifetime"), class: "btn #{params[:status] == 'lifetime' ? 'btn-tab-active' : 'btn-tab'}" %>
+      <%= link_to "Export CSV", export_admin_users_path(status: params[:status]), class: "btn btn-tab", style: "margin-left: 8px;" %>
     </div>
   </div>
 

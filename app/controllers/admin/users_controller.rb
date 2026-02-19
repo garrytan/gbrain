@@ -1,33 +1,82 @@
 class Admin::UsersController < Admin::BaseController
   skip_before_action :require_admin, only: [:stop_impersonating]
 
+  FILTER_LABELS = {
+    nil => "All", "active" => "Active", "approved" => "Approved",
+    "applied" => "Applied", "no_application" => "No App",
+    "blocked" => "Blocked", "admins" => "Admins", "lifetime" => "Lifetime"
+  }.freeze
+
+  CSV_HEADERS = [
+    "Name", "Email", "Membership Status", "Membership Type",
+    "Applied At", "Approved At", "Activated At", "Expires At",
+    "Affinity Score", "Recommendation", "Affinity Reasoning", "Flags", "Block List Matches",
+    "X Handle", "LinkedIn URL",
+    "Location", "City", "State", "Supervisor District",
+    "Why Join", "Grew Up", "Civic Anger Story", "Most Broken", "Influential Leader",
+    "Email Verified", "Blocked", "Admin", "Joined"
+  ].freeze
+
   def index
-    users = User.order(created_at: :desc)
-
-    if params[:status].present?
-      case params[:status]
-      when "active"
-        users = users.joins(:membership).where(memberships: { status: "active" })
-      when "applied"
-        users = users.joins(:membership).where(memberships: { status: "applied" })
-      when "no_membership", "no_application"
-        users = users.left_joins(:membership).where(memberships: { id: nil })
-      when "approved"
-        users = users.joins(:membership).where(memberships: { status: "approved" })
-      when "blocked"
-        users = users.where.not(blocked_at: nil)
-      when "admins"
-        users = users.where(admin: true)
-      when "lifetime"
-        users = users.joins(:membership).where(memberships: { membership_type: "lifetime" })
-      end
-    end
-
-    @pagy, @users = pagy(users.includes(:membership), limit: 20)
+    @pagy, @users = pagy(filtered_users.includes(:membership), limit: 20)
 
     # Preload bounced emails for badge display
     emails = @users.map(&:email_address)
     @bounced_emails = EmailEvent.currently_bounced_emails(emails)
+  end
+
+  def export
+    require "csv"
+
+    users = filtered_users.includes(:membership, :applicant_screening, :social_connections)
+
+    csv = CSV.generate(headers: true) do |row|
+      row << CSV_HEADERS
+
+      users.find_each do |user|
+        m = user.membership
+        s = user.applicant_screening
+        linkedin = user.social_connections.find { |sc| sc.provider == "linkedin" && sc.active? }
+
+        flags = s&.flags&.map { |f| "#{f['severity']}: #{f['category']} - #{f['detail']}" }&.join(" ; ")
+        block_matches = s&.block_list_matches&.map { |b| b["username"] }&.compact&.join(", ")
+
+        row << [
+          user.name,
+          user.email_address,
+          m&.status,
+          m&.membership_type,
+          m&.applied_at&.strftime("%Y-%m-%d"),
+          m&.approved_at&.strftime("%Y-%m-%d"),
+          m&.activated_at&.strftime("%Y-%m-%d"),
+          m&.expires_at&.strftime("%Y-%m-%d"),
+          s&.affinity_score,
+          s&.recommendation,
+          s&.affinity_reasoning,
+          flags,
+          block_matches,
+          user.x_handle,
+          linkedin&.profile_url,
+          m&.location,
+          user.city,
+          user.state,
+          user.supervisor_district,
+          m&.why_join,
+          m&.grew_up,
+          m&.civic_anger_story,
+          m&.most_broken,
+          m&.influential_leader,
+          user.email_verified_at.present? ? "Yes" : "No",
+          user.blocked_at.present? ? "Yes" : "No",
+          user.admin? ? "Yes" : "No",
+          user.created_at.strftime("%Y-%m-%d")
+        ]
+      end
+    end
+
+    filter_label = FILTER_LABELS[params[:status]] || "All"
+    filename = "Garry's List Users - #{filter_label} - #{Date.current.iso8601}.csv"
+    send_data csv, filename: filename, type: "text/csv"
   end
 
   def search
@@ -183,6 +232,31 @@ class Admin::UsersController < Admin::BaseController
   def user_params
     # Note: :admin is handled separately in #update to avoid mass assignment vulnerability
     params.require(:user).permit(:name)
+  end
+
+  def filtered_users
+    users = User.order(created_at: :desc)
+
+    if params[:status].present?
+      case params[:status]
+      when "active"
+        users = users.joins(:membership).where(memberships: { status: "active" })
+      when "applied"
+        users = users.joins(:membership).where(memberships: { status: "applied" })
+      when "no_membership", "no_application"
+        users = users.left_joins(:membership).where(memberships: { id: nil })
+      when "approved"
+        users = users.joins(:membership).where(memberships: { status: "approved" })
+      when "blocked"
+        users = users.where.not(blocked_at: nil)
+      when "admins"
+        users = users.where(admin: true)
+      when "lifetime"
+        users = users.joins(:membership).where(memberships: { membership_type: "lifetime" })
+      end
+    end
+
+    users
   end
 
   def generate_user_summary
