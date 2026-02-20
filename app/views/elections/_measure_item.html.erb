@@ -12,7 +12,10 @@
   <% end %>
   <% if measure.gl_reasoning.present? %>
     <div class="border-l-[3px] border-bridge pl-3 mt-2">
-      <p class="text-sm text-hills line-clamp-2"><%= measure.gl_reasoning %></p>
+      <div data-controller="text-clamp" data-text-clamp-lines-value="8">
+        <p class="text-sm text-hills line-clamp-[8]" data-text-clamp-target="text"><%= measure.gl_reasoning %></p>
+        <button class="text-sm text-bridge hover:underline mt-1 hidden" data-text-clamp-target="toggle" data-action="text-clamp#toggle">Read more</button>
+      </div>
     </div>
   <% end %>
 </div>

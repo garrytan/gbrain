@@ -55,7 +55,10 @@
                     <span class="text-sm font-semibold text-bridge">✓ GL Endorsed</span>
                   </p>
                   <% if endorsed.gl_reasoning.present? %>
-                    <p class="text-sm text-hills mt-1 line-clamp-2"><%= endorsed.gl_reasoning %></p>
+                    <div data-controller="text-clamp" data-text-clamp-lines-value="8">
+                      <p class="text-sm text-hills mt-1 line-clamp-[8]" data-text-clamp-target="text"><%= endorsed.gl_reasoning %></p>
+                      <button class="text-sm text-bridge hover:underline mt-1 hidden" data-text-clamp-target="toggle" data-action="text-clamp#toggle">Read more</button>
+                    </div>
                   <% end %>
                 </div>
               <% end %>
