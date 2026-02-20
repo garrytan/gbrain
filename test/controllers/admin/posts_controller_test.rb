@@ -422,7 +422,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_not @new_post.pinned?
   end
 
-  test "pin action sets pinned to true" do
+  test "pin action sets pinned via PagePosition" do
     @new_post.update!(status: "published")
 
     patch pin_admin_post_path(@new_post)
@@ -444,7 +444,8 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "unpin action clears pinned" do
-    @new_post.update!(status: "published", pinned: true, pinned_at: Time.current)
+    @new_post.update!(status: "published")
+    @new_post.pin_to_position!(1)
 
     patch unpin_admin_post_path(@new_post)
 
@@ -455,7 +456,8 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "unpin action returns JSON with pinned false" do
-    @new_post.update!(status: "published", pinned: true, pinned_at: Time.current)
+    @new_post.update!(status: "published")
+    @new_post.pin_to_position!(1)
 
     patch unpin_admin_post_path(@new_post), as: :json
 
@@ -464,15 +466,14 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_not json["pinned"]
   end
 
-  test "pin action unpins previously pinned post" do
+  test "pin action displaces previously pinned post" do
     other_post = Post.create!(
       title: "Other Pinned",
       status: "published",
       visibility: "public",
-      author: @admin,
-      pinned: true,
-      pinned_at: 1.day.ago
+      author: @admin
     )
+    other_post.pin_to_position!(1)
     @new_post.update!(status: "published")
 
     patch pin_admin_post_path(@new_post)

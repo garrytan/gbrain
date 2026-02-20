@@ -1,0 +1,47 @@
+name: housing_crisis_arc
+description: >
+  4 posts forming a clear narrative arc about SF housing: study → board vote →
+  lawsuit → settlement. Tests whether commentary threads the timeline and
+  positions each post in the arc.
+
+story_title: "SF Housing Standoff"
+story_tldr: "San Francisco's housing fight continues."
+
+posts:
+  - title: "UC Berkeley Study: California Needs 3.5 Million New Housing Units by 2030"
+    tldr: "A landmark UC Berkeley Terner Center study shows California's housing deficit has reached 3.5 million units. At current permitting rates, it would take 47 years to close the gap. The Bay Area accounts for 800,000 of the shortfall."
+    body: "The Terner Center for Housing Innovation at UC Berkeley released its most comprehensive housing analysis to date on Monday, finding that California needs to build 3.5 million new housing units by 2030 to meet demand. The study, which draws on census data, permitting records, and population projections, paints a stark picture of the state's housing crisis. The Bay Area alone accounts for roughly 800,000 units of the total deficit. At the current rate of approximately 75,000 permits per year statewide, it would take 47 years to close the gap — assuming no additional population growth. San Francisco, which has permitted an average of 3,200 units per year over the past decade, would need to roughly triple its output to meet its share of regional housing needs. The report recommends streamlining environmental review, reducing parking requirements, and allowing fourplexes by right in single-family zones."
+    channels: ["Housing"]
+    date: "2026-01-10"
+
+  - title: "SF Board of Supervisors Blocks 200-Unit Housing Project in Mission District"
+    tldr: "The SF Board of Supervisors voted 7-4 to reject a 200-unit mixed-income housing project at 16th and Mission, citing community opposition and displacement concerns. The project included 50 below-market-rate units."
+    body: "In a contentious 7-4 vote Tuesday evening, the San Francisco Board of Supervisors rejected a proposed 200-unit mixed-income housing development at 16th Street and Mission. Supervisors Hillary Ronen, Dean Preston, and Aaron Peskin led the opposition, arguing the project would accelerate gentrification in the historically Latino neighborhood. The rejected proposal from developer Maximus Real Estate Partners included 50 below-market-rate units — 25% affordable, exceeding the city's 15% inclusionary requirement. Supervisor Matt Dorsey, who voted in favor, called the rejection 'unconscionable' given the city's 82,000-unit housing deficit. The vote came just weeks after the UC Berkeley Terner Center report showed the state needs 3.5 million new units. Housing advocates from YIMBY Action and the SF Housing Action Coalition packed the chambers, with several testifying about their inability to find affordable housing in the city."
+    channels: ["Housing"]
+    date: "2026-01-25"
+
+  - title: "Developer Sues San Francisco Over Rejected Mission Housing Project"
+    tldr: "Maximus Real Estate Partners filed a Housing Accountability Act lawsuit against San Francisco after the Board's 7-4 vote to kill the 200-unit 16th and Mission project. The developer claims the city violated state law by rejecting a compliant project."
+    body: "Maximus Real Estate Partners filed suit against the City and County of San Francisco on Thursday, alleging the Board of Supervisors' rejection of their 200-unit housing project at 16th and Mission violated the Housing Accountability Act (HAA). The lawsuit, filed in San Francisco Superior Court, argues the project met all applicable zoning and building requirements and that the Board's stated reasons — community opposition and displacement concerns — are not valid grounds for denial under the HAA. Attorney General Rob Bonta's office issued a statement saying it was 'monitoring the situation closely,' noting that his office has intervened in similar cases in Huntington Beach and Woodside. The HAA, strengthened by SB 330 in 2019, requires cities to approve housing projects that comply with existing rules. Legal experts say the developer has a strong case. If the city loses, it could face penalties and be required to approve the project."
+    channels: ["Housing"]
+    date: "2026-02-08"
+
+  - title: "San Francisco Settles Mission Housing Lawsuit, Project Will Proceed With Modifications"
+    tldr: "San Francisco agreed to settle the Maximus lawsuit, allowing the 200-unit Mission District housing project to move forward with 60 below-market-rate units (up from 50). The city will pay $2.1M in legal fees. Supervisors Ronen and Preston criticized the settlement."
+    body: "The City of San Francisco announced a settlement agreement Thursday with Maximus Real Estate Partners, ending the lawsuit over the rejected 16th and Mission housing project. Under the terms, the 200-unit development will proceed with an increased affordable housing component of 60 below-market-rate units, up from the original 50. The city will also pay $2.1 million in the developer's legal fees. Mayor London Breed called the settlement 'a necessary step forward' and said it demonstrates the consequences of blocking housing that meets city requirements. Supervisors Hillary Ronen and Dean Preston released a joint statement calling the settlement 'a capitulation that rewards wealthy developers at the expense of our communities.' The project is expected to break ground in Q3 2026, with completion estimated for late 2028. Housing advocates hailed the outcome as a landmark enforcement of the Housing Accountability Act."
+    channels: ["Housing"]
+    date: "2026-02-15"
+
+expectations:
+  - type: has_commentaries
+    min: 4
+  - type: commentary_length
+    min_chars: 150
+    max_chars: 600
+  - type: title_changed
+  - type: quality_check
+    thresholds:
+      narrative_thread: 0.6
+      specificity: 0.6
+      arc_positioning: 0.5
+      vox_voice: 0.5

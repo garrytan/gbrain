@@ -2,10 +2,14 @@ class ContentBundle < ApplicationRecord
   # Skip callbacks during seed import
   cattr_accessor :skip_callbacks_for_import, default: false
 
+  has_neighbors :embedding
+
   belongs_to :root_content_source, class_name: "ContentSource"
+  belongs_to :promoted_by, class_name: "ContentBundle", optional: true
   has_many :content_bundle_items, dependent: :destroy
   has_many :content_sources, through: :content_bundle_items
   has_one :post
+  has_many :promoted_bundles, class_name: "ContentBundle", foreign_key: :promoted_by_id
 
   enum :bundle_type, {
     single: "single",
@@ -43,6 +47,12 @@ class ContentBundle < ApplicationRecord
   scope :not_worthy, -> { where(post_worthy: false) }
   scope :worthiness_unevaluated, -> { where(post_worthy: nil) }
   scope :needs_post_generation, -> { worthy.where.missing(:post) }
+
+  # Promotion scopes
+  scope :promoted, -> { where.not(promoted_at: nil) }
+  scope :not_promoted, -> { where(promoted_at: nil) }
+  scope :with_embedding, -> { where.not(embedding: nil) }
+  scope :promotable_candidates, -> { not_worthy.not_promoted.with_embedding }
 
   # Find or create a bundle for a tweet
   def self.for_tweet(content_source)
@@ -89,6 +99,23 @@ class ContentBundle < ApplicationRecord
       context_generated_at: Time.current
     )
     new_context
+  end
+
+  # Re-embed using rich post content (title + TLDR + body).
+  # Called after post generation to replace the short topic_summary embedding
+  # with one that captures the full article, giving meaningful cosine distances.
+  def embed_from_post!
+    return unless post.present?
+
+    sc = post.structured_content || {}
+    parts = [post.title]
+    parts << sc["tldr"] if sc["tldr"].present?
+    parts << sc["body"].to_s.truncate(2000) if sc["body"].present?
+    text = parts.join("\n\n")
+    return if text.strip.length < 20
+
+    emb = EmbeddingService.embed(text)
+    update_column(:embedding, emb) if emb
   end
 
   # Check if bundle has meaningful context beyond a single tweet

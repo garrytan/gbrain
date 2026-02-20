@@ -70,6 +70,13 @@ production:
     queue: low
     schedule: "0 18 * * 2 America/Los_Angeles"
 
+  # Story clustering - re-cluster published posts into stories daily at 7am
+  # Runs after news crawl and channel summaries, so stories reflect latest content
+  story_clustering_daily:
+    class: StoryReingestJob
+    queue: low
+    schedule: at 7am every day
+
   # Event drip campaign - check for due drip emails every hour
   event_drip_scheduler:
     class: EventDripSchedulerJob

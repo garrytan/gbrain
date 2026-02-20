@@ -4,6 +4,71 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.25.1.0] - 2026-02-19
+
+### Added
+- **Modular tile grid stories index** — `/stories` redesigned as a dense newspaper-style tile grid with image backgrounds, gradient overlays, and Fraunces titles. Row 1: big 2x2 + four 1x1 tiles. Row 2: two wide 2x1 + big 2x2. Row 3: up to eight 1x1 tiles. Conditional rendering based on story count
+- **`_story_tile` partial** — DRY tile component accepting `:large`, `:small`, `:wide` sizes with appropriate aspect ratios, title sizing, and padding
+- **`stories:regenerate` rake task** — regenerate all published stories or a single story by ID with full logging to `log/stories_regenerate.log`
+
+### Changed
+- Stories index eager-loads `representative_post: :featured_content_media` instead of all posts (N+1 fix)
+- Orphan posts section renamed to "More from Garry's List"
+
+## [0.25.0.0] - 2026-02-19
+
+### Added
+- **Opus per-post commentary** — StoryRegenerationService upgraded from Sonnet to Opus, now reads full article body text and generates per-post commentary (200-500 chars) stored on `story_posts.commentary`. Each commentary threads the narrative timeline with specific facts, dates, and names
+- **Fact-first commentary prompt** — explicit anti-pattern list bans clever meta-openers ("The data confirms the thesis", "Enter the lawsuit") in favor of leading with the actual fact
+- **Story regeneration eval suite** — LLM-as-judge evaluating narrative_thread, specificity, arc_positioning, and vox_voice criteria with 2 YAML test cases (housing crisis arc, school closures spiral)
+- **Admin regen UX** — Stimulus polling via `poll_generation_controller.js` shows spinner with elapsed time during regeneration, auto-reloads on completion or failure
+- **Star button for representative post** — admins click star icon on each post row to set the primary/hero post instead of relying on LLM selection
+- **Commentary + generation_status migration** — `story_posts.commentary` text column, `stories.generation_status` string column (idle/generating/generated/failed)
+
+### Changed
+- **Story show page** — commentary-first layout: each post shows image + AI commentary + date (no post titles). Hero card 520px with large commentary, grid cards 220px with body-size text. All images fully rounded
+- **Story show page** — removed per-post channel chiclets, kept story-level channel tags in header
+
+## [0.24.5.0] - 2026-02-19
+
+### Added
+- **Admin-edit-aware clustering** — `StoryClusteringService` now tracks and respects admin edits. Admin-edited stories preserve their titles/TLDRs during re-clustering, never get archived when omitted from LLM output, and never re-add posts that admins explicitly removed
+- **`admin_edited_at` tracking** — permanent timestamp set when admins edit title/TLDR, create stories, add/remove posts, or trigger regeneration. Controller-level tracking avoids false positives from service-level updates
+- **`excluded_post_ids` column** — integer array tracking posts admin removed from stories, preventing clustering from re-adding them. Post assignment formula: `(current ∪ llm_suggested) - excluded_post_ids`
+- **Editor Controls panel** — collapsible amber panel on admin stories index with global revision instructions textarea and admin-edited story count
+- **Editor Notes sidebar** — renamed from "Regenerate", shows admin-edited badge with relative time and info about clustering protection
+- **Story clustering eval suite** — judge (4 criteria: title specificity, TLDR sharpness, clustering coherence, admin edit respect) + runner + test + 5 YAML cases covering basic clustering, admin preservation, stability, mixed admin/generated, and exclusion tracking
+
+### Changed
+- **StoryClusteringService prompt** — 3 new rules: preserve admin-edited titles/TLDRs (rule 7), respect per-story editor notes (rule 8), explicit precedence for global vs per-story instructions (rule 9)
+- **Admin stories index** — added ✎ badge for admin-edited stories
+
+## [0.24.4.0] - 2026-02-18
+
+### Added
+- **PagePosition system** — generic polymorphic table for pinning Posts or Stories to homepage positions (hero, headlines, cards). Replaces ad-hoc `Post.pinned_position` column with extensible architecture
+- **Positionable concern** — shared by Post and Story for `pin_to_position!`, `unpin!`, `pinned?` with position validation and cache invalidation
+- **Featurable concern** — duck-typing interface for homepage rendering, shared by Post and Story (`featured_title`, `featured_image_url`, `featured_path`, etc.)
+- **Admin Stories UI** — full CRUD at `/admin/stories` with tab-based index (published/draft/archived), story detail with post management, publish/archive/regenerate/pin actions
+- **StoryRegenerationService** — Sonnet LLM regenerates title, TLDR, and representative post image for individual stories, with optional revision instructions
+- **StoryReingestJob** — re-clusters all stories via StoryClusteringService with optional revision instructions
+- **Homepage "Top Stories"** — replaces "More Stories" section with up to 5 published Story objects showing title, TLDR, representative thumbnail, and channel badges
+- **Story state machine** — draft → published → archived, with archive auto-unpinning and pin-only-when-published constraint
+- **Admin sidebar** — Stories nav link with draft count badge
+
+### Changed
+- **Post pinning** — migrated from `Post.pinned_position`/`pinned_at` columns to `PagePosition` polymorphic table. All existing pinned posts auto-migrated
+- **StoryClusteringService** — now accepts `revision_instructions:` parameter for guided re-clustering
+
+## [0.24.3.0] - 2026-02-17
+
+### Added
+- **Bundle promotion** — when a worthy bundle generates a post, finds rejected bundles with similar embeddings (cosine distance <= 0.4) and re-evaluates them as potential companion posts
+- **BundlePromotionEvaluator** — Haiku LLM re-evaluator with tool_use pattern; generates topic summaries, embeddings, and promotion decisions for rejected bundles
+- **ProcessJob step 4.5** — after worthiness evaluation, generates embedding for worthy bundles and promotes nearby rejected bundles, queuing new ProcessJobs for promoted content
+- **`bundles:embed` rake task** — backfills topic summaries and embeddings for all evaluated ContentBundles
+- **ContentBundle embedding support** — `has_neighbors :embedding` with HNSW index, promotion tracking (`promoted_at`, `promoted_by`), and promotion scopes
+
 ## [1.2.2.0] - 2026-02-19
 
 ### Added

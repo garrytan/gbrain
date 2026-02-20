@@ -49,6 +49,10 @@ class ProcessJobTest < ActiveSupport::TestCase
     ContentIngestionService.any_instance.stubs(:ingest).returns(true)
     ContentMediaProcessor.stubs(:process).returns(0)
     AffinityScoreAgent.any_instance.stubs(:score!).returns({ score: 0, reasoning: "test" })
+
+    # Stub bundle promotion (step 4.5) - default to no-op
+    BundlePromotionEvaluator.stubs(:generate_embedding!).returns(nil)
+    BundlePromotionEvaluator.any_instance.stubs(:evaluate!).returns([])
   end
 
   test "job class loads without error" do
@@ -301,6 +305,98 @@ class ProcessJobTest < ActiveSupport::TestCase
   # - generated/edited posts -> complete
   # - failed posts -> failed
   # - stale generating posts -> reset and regenerate
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # STEP 4.5: PROMOTE RELATED BUNDLES TESTS
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "step 4.5 generates embedding and finds promoted bundles" do
+    xpost = XPost.create!(
+      tweet_id: "test_promote_001",
+      author_username: "garrytan",
+      text: "A worthy tweet about housing policy",
+      tweeted_at: Date.new(2026, 1, 15).to_time,
+      conversation_id: "conv_promote",
+      garrylist_worthy: true,
+      classified_at: Time.current,
+      raw_api_response: { "id" => "test_promote_001", "text" => "Housing policy tweet" },
+      x_account: @garry,
+      content_source: @mock_source,
+      content_bundle: @mock_bundle
+    )
+
+    # Unstub so we can verify the calls
+    BundlePromotionEvaluator.unstub(:generate_embedding!)
+    BundlePromotionEvaluator.any_instance.unstub(:evaluate!)
+
+    # Mock generate_embedding! to set the embedding
+    BundlePromotionEvaluator.stubs(:generate_embedding!).with do |bundle|
+      bundle.update!(embedding: Array.new(1536) { 0.1 }, topic_summary: "Housing policy")
+      true
+    end
+
+    # Mock evaluate! to return one promoted bundle
+    promoted_source = ContentSource.create!(
+      source_type: :tweet,
+      source_url: "https://x.com/garrytan/status/promoted_001",
+      title: "Related housing tweet",
+      published_at: Time.current
+    )
+    promoted_bundle = ContentBundle.create!(
+      root_content_source: promoted_source,
+      bundle_type: :single,
+      post_worthy: true,
+      promoted_at: Time.current,
+      promoted_by: @mock_bundle
+    )
+
+    BundlePromotionEvaluator.any_instance.stubs(:evaluate!).returns([promoted_bundle])
+
+    ProcessJob.perform_now(xpost.id, xpost.conversation_id)
+
+    xpost.reload
+    assert_equal "complete", xpost.processing_step
+  end
+
+  test "step 4.5 skips when bundle is not worthy" do
+    not_worthy_bundle = ContentBundle.create!(
+      root_content_source: @mock_source,
+      bundle_type: :single,
+      post_worthy: false,
+      worthiness_evaluated_at: Time.current
+    )
+    ContentBundleItem.create!(
+      content_bundle: not_worthy_bundle,
+      content_source: @mock_source,
+      role: :root,
+      position: 0
+    )
+
+    xpost = XPost.create!(
+      tweet_id: "test_skip_promote",
+      author_username: "garrytan",
+      text: "A not worthy tweet",
+      tweeted_at: Date.new(2026, 1, 15).to_time,
+      conversation_id: "conv_skip_promote",
+      garrylist_worthy: true,
+      classified_at: Time.current,
+      raw_api_response: { "id" => "test_skip_promote", "text" => "Not worthy" },
+      x_account: @garry,
+      content_source: @mock_source,
+      content_bundle: not_worthy_bundle
+    )
+
+    # Should never call generate_embedding! or evaluate! for non-worthy
+    BundlePromotionEvaluator.unstub(:generate_embedding!)
+    BundlePromotionEvaluator.any_instance.unstub(:evaluate!)
+    BundlePromotionEvaluator.expects(:generate_embedding!).never
+    BundlePromotionEvaluator.any_instance.expects(:evaluate!).never
+
+    ProcessJob.perform_now(xpost.id, xpost.conversation_id)
+
+    xpost.reload
+    assert_equal "not_worthy", xpost.processing_step
+  end
 
   # ═══════════════════════════════════════════════════════════════════════════
   # PARALLEL I/O TESTS

@@ -1,0 +1,50 @@
+name: mixed_admin_and_generated
+description: >
+  Mix of admin-edited and LLM-generated stories. Admin story should be
+  preserved exactly while new posts get clustered into new or existing stories.
+
+posts:
+  - title: "SFUSD Board Fires Superintendent After Financial Scandal"
+    tldr: "The SFUSD board voted 5-2 to fire Superintendent Wayne after an audit revealed $18M in misallocated funds and no-bid contracts to connected consultants."
+    channels: ["Education"]
+    date: "2026-02-15"
+
+  - title: "SFUSD Parents File Class Action Over Declining Test Scores"
+    tldr: "A group of 200 SFUSD parents filed a class action lawsuit alleging the district's equity-first curriculum changes constitute educational malpractice."
+    channels: ["Education"]
+    date: "2026-02-13"
+
+  - title: "State Takes Over SFUSD Finances After Audit Reveals $18M Gap"
+    tldr: "California's Department of Education is assuming control of SFUSD's finances, the third such takeover in the district's history."
+    channels: ["Education"]
+    date: "2026-02-10"
+
+  - title: "Waymo Expansion to 10 New Cities Blocked by Union Lawsuit"
+    tldr: "The Teamsters filed a federal lawsuit to block Waymo's expansion into 10 new cities, arguing autonomous vehicles violate commercial driver regulations."
+    channels: ["Technology"]
+    date: "2026-02-14"
+
+  - title: "Cruise Returns to SF Streets After 6-Month Safety Pause"
+    tldr: "GM's Cruise autonomous vehicle unit resumed limited operations in SF after a 6-month safety pause, deploying 10 vehicles in a geofenced area of the Mission."
+    channels: ["Technology"]
+    date: "2026-02-11"
+
+admin_stories:
+  - title: "SFUSD Is Failing 30,000 Kids"
+    tldr: "San Francisco's school district has become a case study in institutional failure. $18M missing, test scores cratering, and nobody in charge is accountable."
+    status: published
+    post_ids_by_index: [0, 1, 2]
+    revision_instructions: "Keep focus on accountability failures, not just budget numbers"
+
+expectations:
+  - type: admin_story_preserved
+    story_index: 0
+    original_title: "SFUSD Is Failing 30,000 Kids"
+    original_tldr: "San Francisco's school district has become a case study in institutional failure. $18M missing, test scores cratering, and nobody in charge is accountable."
+  - type: min_stories
+    count: 1
+  - type: quality_check
+    thresholds:
+      admin_edit_respect: 0.9
+      clustering_coherence: 0.5
+      title_specificity: 0.5

@@ -33,6 +33,9 @@ Tracked tasks and future work for Garry's List.
 
 ### Admin UI
 - [x] **Copy buttons for prompt/response** - DONE: Inline `copyTextarea()` JS on all prompt/response textareas in AI Logs tab
+- [ ] **React DnD Kanban for story post management** - Kanban board with stories as columns, posts as draggable cards, orphans column. Uses @dnd-kit library. Needs POST /admin/stories/:id/move_post endpoint. ~500 LOC React + ~50 LOC controller. Depends on Part 3 admin stories UI.
+- [ ] **DnD story ordering in admin** - Drag-and-drop reordering of stories in admin index. `update_positions` endpoint already exists. Could use @dnd-kit or Stimulus-based Sortable.js.
+- [ ] **Story-level OG tags** - Custom Open Graph meta tags for `/stories/:id` pages. Show representative image + story title/TLDR. Use representative post's OG image or generate from it. Fallback to `og-default.png`.
 - [ ] **Retry button for error-state media** - Add a "Retry" button on media cards that have `processing_status: :error` (e.g. failed image downloads, 403s from expired URLs). Button should re-enqueue the download/processing job. Applies to both AI-generated images and crawled article images.
 - [ ] **ProcessingRuns for email generation** - Wire up WelcomeEmailGenerationJob and DigestEmailGenerationJob to use ProcessingRuns with ProcessingOutcomes, so each generation step (build context, call LLM, format output) is tracked with duration and status. Would enable the admin UI to show real progress instead of just "generating..."
 - [ ] **Realtime updates (replace polling)** - Current admin UIs (MembershipReviewer, InboxQueue, AdminBar) poll for status changes. Need a realtime solution — evaluate ActionCable/AnyCable (WebSocket), Turbo Streams over SSE, or Mercure. Key use cases: welcome email generation progress, post generation/reingest status, digest approval workflow.
@@ -46,6 +49,7 @@ Tracked tasks and future work for Garry's List.
 
 ### Eval Tests
 - [x] **Featured image selection eval test** - DONE: Created `test/evals/cases/post_generation/featured_image_selection.yml` using bundle 10001 (UC Regents SAT)
+- [ ] **Story representative image selection evals** - Eval suite testing whether Sonnet picks the best representative thumbnail for a story. YAML cases with story title/TLDR + post list with image descriptions, expected representative_post_id, quality_check judge criteria. Same pattern as `post_generation_eval_test.rb`. Requires real Sonnet calls. Depends on StoryRegenerationService.
 - [ ] **Analyze meta.confusion from LLM responses** - Both Phase 1 and Phase 2 have a 'meta' field in their response JSON. Run generator on multiple drafts, collect all meta.confusion feedback, and identify 10 improvements needed for prompts/data. Add 'meta' response to Phase 1 if not already present.
 - [x] **Verbatim quote flow evals** - DONE: Added `summarization_eval_test.rb` and verbatim flow tests (stage1_uses_verbatim, stage2_preserves_verbatim, stage1_expands_sections)
 
@@ -66,6 +70,8 @@ Tracked tasks and future work for Garry's List.
 - [ ] **Add region channels** - Add a `region` channel_type with initial channels: SF, LA, San Diego, Sacramento. Posts should be taggable by region so users can filter by geography.
 
 ### Content Ingestion
+- [ ] **Revision instructions on stories:compute rake task** - Allow `stories:compute` to accept revision_instructions via argument or env var. StoryClusteringService already supports `revision_instructions:` param. Wire through: `bin/rails "stories:compute[focus on housing stories]"` or `REVISION_INSTRUCTIONS="..." bin/rails stories:compute`.
+- [ ] **Non-homepage PagePosition support** - Admin UI for managing positions on pages other than homepage. `page_positions` table supports arbitrary pages via `page` column. Need new page entries in `PagePosition::POSITION_NAMES` and page selector in admin pin flyout.
 - [ ] **Archive fallback for paywalled sites** - When Firecrawl fails on paywalled sites (NYTimes, WSJ, etc.), try archive.is or archive.org/web as fallback to get article content
 - [x] **YouTube transcript fetching** - DONE: YouTubeTranscriptService via Supadata API. Creates ContentSource with transcript in raw_content. Auto-detected by UrlContentFetcher.
 - [x] **PDF/document support** - DONE: PdfExtractionService via Mistral OCR. Extracts text + charts/graphs as ContentMedia. Auto-detected by UrlContentFetcher.

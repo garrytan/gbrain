@@ -1,0 +1,111 @@
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
+    <div>
+      <h1 class="text-xl font-semibold">Stories</h1>
+      <p class="text-muted text-sm">Developing narratives grouping related posts</p>
+    </div>
+    <div class="flex items-center gap-2 flex-wrap">
+      <%= link_to "New Story", new_admin_story_path, class: "btn btn-primary" %>
+    </div>
+  </div>
+
+  <%# Editor Controls — collapsible panel for re-clustering with revision instructions %>
+  <details class="mb-4 border border-amber-200 rounded-lg bg-amber-50/50">
+    <summary class="px-4 py-2 cursor-pointer text-sm font-medium text-amber-800 hover:bg-amber-50 rounded-lg select-none flex items-center gap-2">
+      <svg class="w-4 h-4 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
+      Editor Controls
+      <% if @admin_edited_count > 0 %>
+        <span class="text-xs text-amber-600">(<%= @admin_edited_count %> admin-edited <%= "story".pluralize(@admin_edited_count) %> will be preserved)</span>
+      <% end %>
+    </summary>
+    <div class="px-4 pb-4 pt-2">
+      <%= form_with url: reingest_all_admin_stories_path, method: :post, class: "space-y-3" do |f| %>
+        <div>
+          <label class="block text-xs font-medium text-amber-800 mb-1">Global revision instructions</label>
+          <textarea name="revision_instructions" rows="2" placeholder="e.g. 'Focus housing stories on SF specifically. Separate Mahan's campaign from general housing.'" class="w-full text-sm border rounded p-2 border-amber-200 bg-white placeholder-amber-300"></textarea>
+        </div>
+        <button type="submit" class="btn btn-secondary text-sm" data-turbo-submits-with="Re-clustering..." data-turbo-confirm="Re-cluster all stories? Admin-edited stories will be preserved.">
+          Re-cluster All Stories
+        </button>
+      <% end %>
+    </div>
+  </details>
+
+  <%# Tab row %>
+  <div class="flex gap-1 mb-4 border-b border-slate-200">
+    <% %w[published draft archived].each do |tab| %>
+      <% count = @tab_counts[tab.to_sym] %>
+      <% active = @tab == tab %>
+      <%= link_to admin_stories_path(tab: tab),
+        class: "px-3 py-2 text-sm font-medium border-b-2 -mb-px #{active ? 'border-rose-700 text-rose-700' : 'border-transparent text-slate-500 hover:text-slate-700'}" do %>
+        <%= tab.capitalize %> <span class="text-xs">(<%= count %>)</span>
+      <% end %>
+    <% end %>
+  </div>
+
+  <% if @stories.any? %>
+    <div class="card overflow-x-auto">
+      <table class="w-full text-sm">
+        <thead>
+          <tr class="border-b border-slate-200 text-left text-xs uppercase text-slate-500">
+            <th class="px-3 py-2">Title</th>
+            <th class="px-3 py-2">Posts</th>
+            <th class="px-3 py-2">Channels</th>
+            <th class="px-3 py-2">Latest</th>
+            <th class="px-3 py-2">Pinned</th>
+            <th class="px-3 py-2">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @stories.each do |story| %>
+            <tr class="border-b border-slate-100 hover:bg-slate-50">
+              <td class="px-3 py-2">
+                <% if story.admin_edited_at? %>
+                  <span class="inline-block text-amber-500 text-xs mr-1" title="Admin edited <%= time_ago_in_words(story.admin_edited_at) %> ago">&#x270E;</span>
+                <% end %>
+                <%= link_to story.title.truncate(60), admin_story_path(story), class: "text-slate-800 hover:text-rose-700 font-medium" %>
+                <% if story.tldr.present? %>
+                  <p class="text-xs text-slate-500 mt-0.5"><%= story.tldr.truncate(80) %></p>
+                <% end %>
+              </td>
+              <td class="px-3 py-2 text-center"><%= story.post_count %></td>
+              <td class="px-3 py-2">
+                <% story.channels.first(3).each do |ch| %>
+                  <span class="inline-block px-1.5 py-0.5 text-xs bg-slate-100 text-slate-600 rounded"><%= ch.name %></span>
+                <% end %>
+              </td>
+              <td class="px-3 py-2 text-xs text-slate-500">
+                <%= story.latest_post_at&.strftime("%b %d") %>
+              </td>
+              <td class="px-3 py-2">
+                <% if story.pinned? %>
+                  <span class="inline-block px-1.5 py-0.5 text-xs bg-rose-100 text-rose-700 rounded font-medium">
+                    <%= story.pinned_position_name %>
+                  </span>
+                <% end %>
+              </td>
+              <td class="px-3 py-2">
+                <div class="flex gap-1">
+                  <% if story.draft? %>
+                    <%= button_to "Publish", publish_admin_story_path(story), method: :patch, class: "btn btn-xs btn-primary", data: { turbo_submits_with: "..." } %>
+                  <% elsif story.published? %>
+                    <%= button_to "Archive", archive_admin_story_path(story), method: :patch, class: "btn btn-xs btn-secondary", data: { turbo_submits_with: "..." } %>
+                  <% elsif story.archived? %>
+                    <%= button_to "Unarchive", unarchive_admin_story_path(story), method: :patch, class: "btn btn-xs btn-secondary", data: { turbo_submits_with: "..." } %>
+                  <% end %>
+                </div>
+              </td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+  <% else %>
+    <div class="card p-4">
+      <div class="empty-state">
+        <p class="text-lg mb-2">No <%= @tab %> stories</p>
+        <p class="text-sm">Stories are created by the clustering pipeline or manually.</p>
+      </div>
+    </div>
+  <% end %>
+</div>
