@@ -145,7 +145,7 @@ class StoryClusteringService
       end
     end
 
-    { created: created, updated: updated, archived: archived }
+    { created: created, updated: updated, archived: archived, touched_story_ids: touched_story_ids }
   end
 
   def format_posts(posts)
