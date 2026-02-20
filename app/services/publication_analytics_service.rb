@@ -77,37 +77,41 @@ class PublicationAnalyticsService
     }
   end
 
-  def compute_figure_rankings(rows)
-    figure_data = Hash.new { |h, k| h[k] = { raw_names: Hash.new(0), sentiments: [], intensities: [] } }
-    rows.each do |row|
-      Array.wrap(row[:figure_sentiments]).each do |fs|
-        next unless fs.is_a?(Hash)
-        name = fs["name"] || fs[:name]
-        next if name.blank?
-        normalized = name.strip.squish.downcase
-        figure_data[normalized][:raw_names][name] += 1
-        figure_data[normalized][:sentiments] << (fs["sentiment"] || fs[:sentiment])
-        figure_data[normalized][:intensities] << (fs["intensity"] || fs[:intensity]).to_i
+  # Uses denormalized sentiment columns on article_figure_mentions
+  # instead of parsing figure_sentiments JSONB.
+  def compute_figure_rankings(_rows = nil)
+    mentions = ArticleFigureMention
+      .joins(:figure, :article_analysis)
+      .where(article_analyses: { publication_id: @publication.id, status: "completed" })
+      .where.not(sentiment: nil)
+      .group("figures.id, figures.name")
+      .having("COUNT(*) >= 2")
+      .select(
+        "figures.name",
+        "COUNT(*) as total",
+        "COUNT(CASE WHEN article_figure_mentions.sentiment = 'positive' THEN 1 END) as pos_count",
+        "COUNT(CASE WHEN article_figure_mentions.sentiment = 'negative' THEN 1 END) as neg_count",
+        "ROUND(AVG(article_figure_mentions.intensity), 1) as avg_intensity"
+      )
+
+    revered = []
+    hated = []
+    mentions.each do |m|
+      total = m.total.to_i
+      pos_pct = (m.pos_count.to_f / total * 100).round
+      neg_pct = (m.neg_count.to_f / total * 100).round
+      entry = { name: m.name, total: total, avg_intensity: m.avg_intensity.to_f }
+
+      if pos_pct >= 50
+        revered << entry.merge(count: m.pos_count.to_i, pct: pos_pct)
+      end
+      if neg_pct >= 50
+        hated << entry.merge(count: m.neg_count.to_i, pct: neg_pct)
       end
     end
-    { revered: rank_figures(figure_data, "positive", 20),
-      hated: rank_figures(figure_data, "negative", 20) }
-  end
 
-  def rank_figures(figure_data, direction, limit)
-    figure_data
-      .select { |_, d| d[:sentiments].length >= 2 }
-      .map { |_normalized, d|
-        count = d[:sentiments].count { |s| s == direction }
-        total = d[:sentiments].length
-        pct = (count.to_f / total * 100).round
-        display_name = d[:raw_names].max_by { |_, c| c }.first
-        avg_intensity = d[:intensities].empty? ? 0 : (d[:intensities].sum.to_f / d[:intensities].length).round(1)
-        { name: display_name, count: count, total: total, pct: pct, avg_intensity: avg_intensity }
-      }
-      .select { |f| f[:pct] >= 50 }
-      .sort_by { |f| [-f[:count], -f[:pct]] }
-      .first(limit)
+    { revered: revered.sort_by { |f| [-f[:count], -f[:pct]] }.first(20),
+      hated: hated.sort_by { |f| [-f[:count], -f[:pct]] }.first(20) }
   end
 
   def compute_topic_distribution(rows)
