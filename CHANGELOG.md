@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.2.4.1] - 2026-02-20
+
+### Fixed
+- **False-positive bounce detection** — `EmailEvent.bounced?` now treats `opened` and `clicked` events (not just `delivered`) as proof an address is reachable, preventing delayed soft bounces from blocking email sends
+
 ## [1.2.4.0] - 2026-02-20
 
 ### Added
