@@ -92,8 +92,8 @@ module ChatTools
 
         summary = if article.generated_summary.present?
           article.generated_summary.truncate(200)
-        elsif article.raw_content.present?
-          article.raw_content.truncate(200)
+        elsif article.ai_readable_content.present?
+          article.ai_readable_content.truncate(200)
         else
           "(no content available)"
         end

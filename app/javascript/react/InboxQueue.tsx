@@ -323,7 +323,7 @@ function ThreadMessages({ conv }: { conv: Conversation }) {
             {i > 0 && <hr className="border-0 border-t border-gray-200 mb-3" />}
             <EmailHeader msg={msg} />
             <div
-              className="text-sm leading-normal text-gray-800 pl-3"
+              className="text-sm leading-normal text-gray-800 whitespace-pre-line pl-3"
               style={{ borderLeft: isInbound ? '3px solid var(--bridge, #B04A32)' : '3px solid #d1d5db' }}
               dangerouslySetInnerHTML={{
                 __html: msg.html_body

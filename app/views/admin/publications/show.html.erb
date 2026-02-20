@@ -1,89 +1,124 @@
 <div class="admin-panel min-h-screen p-6">
   <%# Header %>
-  <div class="flex justify-between items-center mb-4">
-    <div>
-      <h1 class="text-xl font-semibold"><%= @publication.name %></h1>
-      <div class="text-muted text-xs mt-1"><%= @publication.root_url %></div>
-    </div>
-    <div class="flex gap-2">
-      <%= button_to "Analyze", analyze_admin_publication_path(@publication), method: :post, class: "btn btn-warning", disabled: @publication.status == "analyzing" %>
-      <%= button_to "Sync Now", sync_admin_publication_path(@publication), method: :post, class: "btn btn-success", disabled: @publication.status == "crawling" %>
-      <%= link_to "Edit", edit_admin_publication_path(@publication), class: "btn btn-primary" %>
+  <div class="mb-6">
+    <div class="flex justify-between items-start">
+      <div>
+        <div class="flex items-center gap-3">
+          <h1 class="text-xl font-semibold" style="margin: 0;"><%= @publication.name %></h1>
+          <%
+            status_badge_class = case @publication.status
+              when 'idle' then 'admin-badge--neutral'
+              when 'analyzing', 'crawling' then 'admin-badge--warning'
+              when 'completed' then 'admin-badge--success'
+              when 'failed' then 'admin-badge--danger'
+              else 'admin-badge--neutral'
+            end
+          %>
+          <span class="admin-badge <%= status_badge_class %>"><%= @publication.status&.titleize %></span>
+          <% unless @publication.active? %>
+            <span class="admin-badge admin-badge--danger">Inactive</span>
+          <% end %>
+        </div>
+        <a href="<%= @publication.root_url %>" target="_blank" rel="noopener" style="font-size: 12px; color: var(--color-hills); text-decoration: none;">
+          <%= @publication.root_url %>
+          <svg style="display: inline; width: 10px; height: 10px; vertical-align: middle; opacity: 0.5;" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/></svg>
+        </a>
+      </div>
+      <div class="flex gap-2">
+        <%= button_to "Analyze", analyze_admin_publication_path(@publication), method: :post, class: "admin-btn admin-btn--secondary", disabled: @publication.status == "analyzing" %>
+        <%= button_to "Sync Now", sync_admin_publication_path(@publication), method: :post, class: "admin-btn admin-btn--success", disabled: @publication.status == "crawling" %>
+        <%= link_to "Edit", edit_admin_publication_path(@publication), class: "admin-btn admin-btn--primary" %>
+      </div>
     </div>
   </div>
 
-  <%# Stats %>
-  <div class="grid grid-cols-5 gap-4 mb-4">
-    <div class="stat-card">
-      <div class="stat-label">Status</div>
-      <% status_class = case @publication.status
-        when 'idle' then ''
-        when 'analyzing', 'crawling' then 'warning'
-        when 'completed' then 'success'
-        when 'failed' then 'danger'
-        else ''
-        end %>
-      <div class="stat-value <%= status_class %>"><%= @publication.status&.titleize %></div>
+  <%# Inline stats row — no boxes %>
+  <div class="flex items-center gap-6 mb-6" style="font-size: 12px; padding-bottom: 16px; border-bottom: 1px solid var(--color-fog-dark);">
+    <div>
+      <span style="color: var(--color-hills); text-transform: uppercase; font-size: 10px; letter-spacing: 0.05em;">Articles</span>
+      <div style="font-size: 20px; font-weight: 600; color: var(--color-earth-dark); line-height: 1.2;"><%= @publication.article_count || 0 %></div>
     </div>
-    <div class="stat-card">
-      <div class="stat-label">Source Type</div>
-      <div class="stat-value"><%= @publication.source_type&.titleize %></div>
+    <div style="width: 1px; height: 32px; background: var(--color-fog-dark);"></div>
+    <div>
+      <span style="color: var(--color-hills); text-transform: uppercase; font-size: 10px; letter-spacing: 0.05em;">Source Type</span>
+      <div style="font-size: 13px; font-weight: 500; color: var(--color-earth-dark); margin-top: 2px;"><%= @publication.source_type&.titleize %></div>
     </div>
-    <div class="stat-card">
-      <div class="stat-label">Total Articles</div>
-      <div class="stat-value info"><%= @publication.article_count || 0 %></div>
-    </div>
-    <div class="stat-card">
-      <div class="stat-label">Last Crawled</div>
-      <div class="stat-value" style="font-size: 14px;">
-        <% if @publication.last_crawled_at %>
-          <%= @publication.last_crawled_at.strftime("%b %d, %H:%M") %>
+    <div style="width: 1px; height: 32px; background: var(--color-fog-dark);"></div>
+    <div>
+      <span style="color: var(--color-hills); text-transform: uppercase; font-size: 10px; letter-spacing: 0.05em;">Scraper</span>
+      <div style="font-size: 13px; font-weight: 500; color: var(--color-earth-dark); margin-top: 2px;">
+        <% if @publication.scraper_type == "api" %>
+          <span class="admin-badge admin-badge--neutral">API only</span>
         <% else %>
-          Never
+          <span class="admin-badge admin-badge--success">Firecrawl</span>
         <% end %>
       </div>
     </div>
-    <div class="stat-card">
-      <div class="stat-label">Active</div>
-      <div class="stat-value <%= @publication.active? ? 'success' : '' %>">
-        <%= @publication.active? ? 'Yes' : 'No' %>
+    <% if @publication.max_articles_per_sync.to_i > 0 %>
+      <div style="width: 1px; height: 32px; background: var(--color-fog-dark);"></div>
+      <div>
+        <span style="color: var(--color-hills); text-transform: uppercase; font-size: 10px; letter-spacing: 0.05em;">Max/Sync</span>
+        <div style="font-size: 13px; font-weight: 500; color: var(--color-earth-dark); margin-top: 2px;"><%= @publication.max_articles_per_sync %></div>
+      </div>
+    <% end %>
+    <div style="width: 1px; height: 32px; background: var(--color-fog-dark);"></div>
+    <div>
+      <span style="color: var(--color-hills); text-transform: uppercase; font-size: 10px; letter-spacing: 0.05em;">Last Crawled</span>
+      <div style="font-size: 13px; font-weight: 500; color: var(--color-earth-dark); margin-top: 2px;">
+        <% if @publication.last_crawled_at %>
+          <%= time_ago_in_words(@publication.last_crawled_at) %> ago
+        <% else %>
+          <span style="color: var(--color-water);">Never</span>
+        <% end %>
       </div>
     </div>
+    <% if @bias_stats[:analyzed_count] > 0 %>
+      <div style="width: 1px; height: 32px; background: var(--color-fog-dark);"></div>
+      <div>
+        <span style="color: var(--color-hills); text-transform: uppercase; font-size: 10px; letter-spacing: 0.05em;">Bias Analysis</span>
+        <div style="display: flex; align-items: center; gap: 8px; margin-top: 2px;">
+          <%= render "admin/news_bias/bias_badge", score: @bias_stats[:avg_bias] %>
+          <span style="font-size: 11px; color: var(--color-hills);">
+            <%= @bias_stats[:analyzed_count] %> analyzed
+            &middot;
+            quality <%= @bias_stats[:avg_quality] %>/100
+          </span>
+          <%= link_to "Details", admin_news_bias_publication_path(@publication), style: "font-size: 11px; color: var(--color-bridge); text-decoration: none; margin-left: 4px;" %>
+        </div>
+      </div>
+    <% end %>
   </div>
 
   <% if @publication.last_error.present? %>
-    <div class="error-box mb-4">
-      <div class="font-medium mb-1">Last Error</div>
-      <div class="text-sm"><%= @publication.last_error %></div>
+    <div class="admin-error-box mb-4" style="font-family: 'Source Sans 3', sans-serif;">
+      <div style="font-weight: 600; margin-bottom: 4px; color: #C62828;">Last Error</div>
+      <div><%= @publication.last_error %></div>
     </div>
   <% end %>
 
-  <%# Analysis Results %>
+  <%# Discovery Results (from last analysis/crawl) %>
   <% if @publication.crawl_notes.present? %>
-    <div class="info-box mb-4">
-      <div class="font-medium text-primary mb-2">Analysis Results</div>
-      <div class="grid grid-cols-3 gap-4 text-sm">
-        <div>
-          <span class="text-muted">Total Discovered:</span>
-          <span class="font-medium"><%= @publication.crawl_notes["total_discovered"] || @publication.crawl_notes["sample_count"] || 0 %></span>
-        </div>
-        <div>
-          <span class="text-muted">Existing:</span>
-          <span class="font-medium"><%= @publication.crawl_notes["existing_count"] || 0 %></span>
-        </div>
-        <div>
-          <span class="text-muted">New:</span>
-          <span class="font-medium" style="color: #2E7D32;"><%= @publication.crawl_notes["new_count"] || 0 %></span>
-        </div>
+    <div style="margin-bottom: 20px; padding: 12px 16px; background: white; border-radius: 6px; border: 1px solid var(--color-fog-dark);">
+      <div style="display: flex; align-items: center; gap: 16px; font-size: 12px;">
+        <span style="font-weight: 600; color: var(--color-earth-dark);">Last Discovery</span>
+        <span style="color: var(--color-hills);">
+          <strong style="color: var(--color-earth);"><%= @publication.crawl_notes["total_discovered"] || @publication.crawl_notes["sample_count"] || 0 %></strong> URLs found
+        </span>
+        <span style="color: var(--color-hills);">
+          <strong style="color: var(--color-earth);"><%= @publication.crawl_notes["existing_count"] || 0 %></strong> existing
+        </span>
+        <span style="color: #2E7D32;">
+          <strong><%= @publication.crawl_notes["new_count"] || 0 %></strong> new
+        </span>
       </div>
       <% if @publication.crawl_notes["sample_urls"].present? %>
-        <details class="mt-3">
-          <summary class="text-muted cursor-pointer">Sample URLs (<%= @publication.crawl_notes["sample_urls"].size %>)</summary>
-          <ul class="mt-2 text-xs text-muted space-y-1" style="max-height: 150px; overflow-y: auto;">
+        <details style="margin-top: 8px;">
+          <summary style="font-size: 11px; color: var(--color-hills); cursor: pointer;">Sample URLs (<%= @publication.crawl_notes["sample_urls"].size %>)</summary>
+          <div style="margin-top: 6px; max-height: 120px; overflow-y: auto; font-size: 11px; color: var(--color-water); line-height: 1.8;">
             <% @publication.crawl_notes["sample_urls"].each do |url| %>
-              <li class="truncate"><%= url %></li>
+              <div style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"><%= url %></div>
             <% end %>
-          </ul>
+          </div>
         </details>
       <% end %>
     </div>
@@ -91,25 +126,27 @@
 
   <%# Current Crawl Progress %>
   <% if @current_crawl %>
-    <div class="card mb-4" id="current_crawl">
+    <div style="margin-bottom: 20px;" id="current_crawl">
       <%= turbo_stream_from "crawl_run_#{@current_crawl.id}" %>
 
-      <div class="card-header">Current Crawl</div>
-      <div class="card-body">
+      <h2 style="font-size: 13px; font-weight: 600; margin-bottom: 10px; color: var(--color-earth-dark);">Active Crawl</h2>
+      <div style="background: white; border-radius: 6px; border: 1px solid var(--color-fog-dark); padding: 16px;">
         <div id="crawl_run_<%= @current_crawl.id %>_progress">
           <%= render "admin/crawl_runs/progress", crawl_run: @current_crawl %>
         </div>
 
         <% if @current_crawl.article_crawls.any? %>
-          <div class="mt-4">
-            <div class="font-medium text-primary mb-2">Articles (<%= @current_crawl.article_crawls.count %>)</div>
-            <div style="max-height: 250px; overflow-y: auto;">
-              <table>
+          <div style="margin-top: 16px; border-top: 1px solid var(--color-fog-dark); padding-top: 12px;">
+            <div style="font-size: 11px; font-weight: 500; color: var(--color-hills); text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 8px;">
+              Articles (<%= @current_crawl.article_crawls.count %>)
+            </div>
+            <div style="max-height: 220px; overflow-y: auto;">
+              <table class="admin-table">
                 <thead>
                   <tr>
                     <th>URL</th>
-                    <th>Status</th>
-                    <th>Error</th>
+                    <th style="width: 90px;">Status</th>
+                    <th style="width: 200px;">Error</th>
                   </tr>
                 </thead>
                 <tbody id="article_crawls">
@@ -125,87 +162,92 @@
     </div>
   <% end %>
 
-  <%# Recent Crawls %>
+  <%# Recent Crawl Runs %>
   <% if @recent_crawls.any? %>
-    <div class="card mb-4">
-      <div class="card-header">Recent Crawl Runs</div>
-      <table>
-        <thead>
-          <tr>
-            <th>Started</th>
-            <th>Status</th>
-            <th>Progress</th>
-            <th>Duration</th>
-          </tr>
-        </thead>
-        <tbody>
-          <% @recent_crawls.each do |run| %>
+    <div style="margin-bottom: 20px;">
+      <h2 style="font-size: 13px; font-weight: 600; margin-bottom: 10px; color: var(--color-earth-dark);">Crawl History</h2>
+      <div style="background: white; border-radius: 6px; border: 1px solid var(--color-fog-dark); overflow: hidden;">
+        <table class="admin-table">
+          <thead>
             <tr>
-              <td class="text-primary"><%= run.started_at&.strftime("%b %d, %H:%M") || "Pending" %></td>
-              <td>
-                <% status_badge = case run.status
-                  when 'pending' then 'badge-neutral'
-                  when 'discovering' then 'badge-warning'
-                  when 'crawling' then 'badge-info'
-                  when 'completed' then 'badge-success'
-                  when 'failed' then 'badge-danger'
-                  else 'badge-neutral'
-                  end %>
-                <span class="badge <%= status_badge %>"><%= run.status&.titleize %></span>
-              </td>
-              <td>
-                <span class="text-primary font-medium"><%= run.successful_articles %></span>/<%= run.total_articles %> success
-                <% if run.failed_articles > 0 %>
-                  <span class="text-danger ml-1">(<%= run.failed_articles %> failed)</span>
-                <% end %>
-                <% if run.skipped_articles > 0 %>
-                  <span class="text-light ml-1">(<%= run.skipped_articles %> skipped)</span>
-                <% end %>
-              </td>
-              <td class="text-muted"><%= run.duration_formatted || "-" %></td>
+              <th style="width: 140px;">Started</th>
+              <th style="width: 100px;">Status</th>
+              <th>Progress</th>
+              <th style="width: 80px; text-align: right;">Duration</th>
             </tr>
-          <% end %>
-        </tbody>
-      </table>
-    </div>
-  <% end %>
-
-  <%# Recent Content Sources %>
-  <% if @recent_sources.any? %>
-    <div class="card mb-4">
-      <div class="card-header flex justify-between items-center">
-        <span>Recent Articles</span>
-        <%= link_to "View All →", admin_content_sources_path(type: @publication.source_type), class: "link text-xs" %>
+          </thead>
+          <tbody>
+            <% @recent_crawls.each do |run| %>
+              <tr>
+                <td style="font-size: 12px;"><%= run.started_at&.strftime("%b %d, %H:%M") || "Pending" %></td>
+                <td>
+                  <%
+                    badge_class = case run.status
+                      when 'pending' then 'admin-badge--neutral'
+                      when 'discovering' then 'admin-badge--warning'
+                      when 'crawling' then 'admin-badge--info'
+                      when 'completed' then 'admin-badge--success'
+                      when 'failed' then 'admin-badge--danger'
+                      else 'admin-badge--neutral'
+                    end
+                  %>
+                  <span class="admin-badge <%= badge_class %>"><%= run.status&.titleize %></span>
+                </td>
+                <td style="font-size: 12px;">
+                  <span style="font-weight: 600; color: var(--color-earth-dark);"><%= run.successful_articles %></span><span style="color: var(--color-water);">/<%= run.total_articles %></span>
+                  <% if run.failed_articles > 0 %>
+                    <span style="color: #C62828; margin-left: 6px; font-size: 11px;"><%= run.failed_articles %> failed</span>
+                  <% end %>
+                  <% if run.skipped_articles > 0 %>
+                    <span style="color: var(--color-water); margin-left: 6px; font-size: 11px;"><%= run.skipped_articles %> skipped</span>
+                  <% end %>
+                </td>
+                <td style="text-align: right; color: var(--color-hills); font-size: 12px;"><%= run.duration_formatted || "-" %></td>
+              </tr>
+            <% end %>
+          </tbody>
+        </table>
       </div>
-      <table>
-        <thead>
-          <tr>
-            <th>Title</th>
-            <th>Author</th>
-            <th>Chunks</th>
-            <th>Created</th>
-          </tr>
-        </thead>
-        <tbody>
-          <% @recent_sources.each do |source| %>
-            <tr>
-              <td>
-                <div class="font-medium text-primary truncate" style="max-width: 300px;">
-                  <%= link_to source.title || "Untitled", admin_content_source_path(source), class: "link" %>
-                </div>
-                <div class="text-xs text-light truncate" style="max-width: 300px;"><%= source.source_url %></div>
-              </td>
-              <td class="text-muted"><%= source.author %></td>
-              <td class="text-primary"><%= source.content_chunks.size %></td>
-              <td class="text-muted"><%= source.created_at.strftime("%b %d, %H:%M") %></td>
-            </tr>
-          <% end %>
-        </tbody>
-      </table>
     </div>
   <% end %>
 
-  <div class="mt-4">
-    <%= link_to "← Back to Publications", admin_publications_path, class: "link-muted text-sm" %>
+  <%# Recent Articles %>
+  <% if @recent_sources.any? %>
+    <div style="margin-bottom: 20px;">
+      <div class="flex justify-between items-center" style="margin-bottom: 10px;">
+        <h2 style="font-size: 13px; font-weight: 600; margin: 0; color: var(--color-earth-dark);">Recent Articles</h2>
+        <%= link_to "View All", admin_content_sources_path(type: @publication.source_type), class: "admin-link", style: "font-size: 11px;" %>
+      </div>
+      <div style="background: white; border-radius: 6px; border: 1px solid var(--color-fog-dark); overflow: hidden;">
+        <table class="admin-table">
+          <thead>
+            <tr>
+              <th>Title</th>
+              <th style="width: 120px;">Author</th>
+              <th style="width: 60px; text-align: right;">Chunks</th>
+              <th style="width: 100px; text-align: right;">Date</th>
+            </tr>
+          </thead>
+          <tbody>
+            <% @recent_sources.each do |source| %>
+              <tr>
+                <td>
+                  <div style="max-width: 400px;">
+                    <%= link_to(source.title || "Untitled", admin_content_source_path(source), class: "admin-link", style: "font-weight: 500; font-size: 12px;") %>
+                  </div>
+                </td>
+                <td style="font-size: 12px; color: var(--color-hills);"><%= source.author %></td>
+                <td style="text-align: right; font-size: 12px; color: var(--color-earth);"><%= source.content_chunks.size %></td>
+                <td style="text-align: right; font-size: 12px; color: var(--color-hills);"><%= source.created_at.strftime("%b %d") %></td>
+              </tr>
+            <% end %>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  <% end %>
+
+  <div style="margin-top: 24px;">
+    <%= link_to "← Publications", admin_publications_path, class: "admin-link", style: "font-size: 12px;" %>
   </div>
 </div>

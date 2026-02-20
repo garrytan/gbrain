@@ -1,0 +1,9 @@
+name: 48hills_food_review
+description: 48 Hills food/culture review — not political opinion, should be news/analysis
+content_source_id: 31979
+expected_content_type: news
+expectations:
+  - type: content_type_in
+    values:
+      - news
+      - analysis

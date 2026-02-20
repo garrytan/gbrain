@@ -839,6 +839,58 @@ bin/rails x:test     # Test X API connection
 - x:reingest NEVER deletes posts - preserves Post IDs for URL stability
 - Old x.rake backup at `lib/tasks/x_old.rake`
 
+### News Bias Analysis (v3)
+
+v3 adds a commentary quality detector alongside the existing news bias detector. Articles are routed through one or both pipelines based on publication `outlet_mode` and per-article content classification.
+
+**Analysis modes:**
+| Mode | What runs | When |
+|------|-----------|------|
+| `news` | News bias detector only | Default for news publications |
+| `commentary` | Commentary quality detector only | Publications with `outlet_mode: commentary` (e.g. Garry's List) |
+| `dual` | Both detectors | Publications with `outlet_mode: dual`, or auto-escalation from Cat 10 (unlabeled opinion) |
+
+**Full reset + re-analyze (v3 clean slate):**
+```bash
+bin/rails news_bias:reset              # Nuke all analyses, mentions, queued jobs
+bin/rails news_bias:analyze_all        # Queue all articles with v3 routing
+```
+
+**Dev mode (10 articles per publication — fast iteration):**
+```bash
+bin/rails news_bias:reset
+DEV_MODE=1 bin/rails news_bias:analyze_all
+```
+
+**Other tasks:**
+```bash
+bin/rails news_bias:reanalyze_v2       # Re-analyze articles missing v2 data (violation_scores)
+bin/rails news_bias:analyze_blog_posts # Link + analyze Garry's List blog posts
+bin/rails news_bias:resync_blog_posts  # Re-sync blog posts via BlogPostRagService then re-queue
+bin/rails news_bias:backfill_mentions  # Backfill figure/entity mentions from sourcing_analysis
+bin/rails news_bias:backfill_authors   # Extract missing author bylines from metadata/markdown
+bin/rails news_bias:backfill_unworthy  # Convert failed analyses with content errors to unworthy
+bin/rails news_bias:regenerate_insights # Queue AI insight generation for publications with 20+ articles
+bin/rails news_bias:reclean            # Re-clean articles with truncated clean_content
+FORCE=1 bin/rails news_bias:reclean    # Re-clean ALL articles
+bin/rails news_bias:preview_clean      # Preview regex cleaner output (read-only)
+ID=123 bin/rails news_bias:preview_clean # Inspect a specific article
+```
+
+**Eval suites (real LLM calls, costs money):**
+```bash
+# Content classification (Haiku calls — classifies news vs opinion)
+EVAL_VERBOSE=1 bin/test-lane --eval test/evals/content_classification_eval_test.rb 2>&1 | tee /tmp/content_class_eval.txt &
+
+# News bias analyzer (Haiku+Sonnet calls)
+EVAL_VERBOSE=1 bin/test-lane --eval test/evals/news_bias_eval_test.rb 2>&1 | tee /tmp/news_bias_eval.txt &
+
+# Commentary quality analyzer (Haiku+Sonnet calls)
+EVAL_VERBOSE=1 bin/test-lane --eval test/evals/commentary_eval_test.rb 2>&1 | tee /tmp/commentary_eval.txt &
+```
+
+**Publication outlet_mode:** Set in admin at `/admin/publications/:id/edit`. Options: News (default), Commentary only, Dual scan (both).
+
 ### Publications Sync
 ```bash
 bin/rails publications:list             # List publications with article counts

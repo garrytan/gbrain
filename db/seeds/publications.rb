@@ -20,6 +20,7 @@ news_orgs = [
   { name: "Washington Post", slug: "washingtonpost", gl_affinity_score: -15 },
   { name: "The New Yorker", slug: "newyorker", gl_affinity_score: -30 },
   { name: "Voice of San Diego", slug: "voice-of-san-diego", gl_affinity_score: 15 },
+  { name: "Voice of SF", slug: "voice-of-sf", gl_affinity_score: 40 },
 ]
 
 news_orgs.each do |org_attrs|
@@ -66,6 +67,17 @@ publications = [
     source_type: "blog_post",
     article_link_selector: "/blog/",
     active: true
+  },
+
+  # ─── Our own blog posts ───
+
+  {
+    name: "Garry's List",
+    slug: "garryslist",
+    root_url: "https://garryslist.org/posts",
+    source_type: "blog_post",
+    active: true,
+    affinity_score: 100
   },
 
   # ─── Server-side (Firecrawl cron) ───
@@ -196,8 +208,19 @@ publications = [
     scraper_type: "firecrawl",
     article_link_selector: "/20",
     max_articles_per_sync: 30,
-    active: true,
+    active: false,
     _org_slug: "voice-of-san-diego"
+  },
+  {
+    name: "Voice of SF",
+    slug: "voice-of-sf",
+    root_url: "https://thevoicesf.org",
+    source_type: "article",
+    scraper_type: "firecrawl",
+    rss_url: "https://thevoicesf.org/feed/",
+    max_articles_per_sync: 30,
+    active: true,
+    _org_slug: "voice-of-sf"
   }
 ]
 
@@ -233,6 +256,14 @@ Publication.find_each do |pub|
                          .update_all(publication_id: pub.id)
 
   puts "  Linked #{updated} existing content sources to #{pub.name}" if updated > 0
+end
+
+# Link blog posts specifically to Garry's List publication
+gl_pub = Publication.find_by(slug: "garryslist")
+if gl_pub
+  linked = ContentSource.where(source_type: "blog_post", publication_id: nil)
+    .update_all(publication_id: gl_pub.id)
+  puts "  Linked #{linked} blog posts to Garry's List" if linked > 0
 end
 
 # Update article counts

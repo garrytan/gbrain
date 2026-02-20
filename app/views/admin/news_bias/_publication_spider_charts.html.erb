@@ -1,0 +1,33 @@
+<% if @writer_profiles.length >= 2 %>
+  <%
+    colors = ["#C62828", "#1565C0", "#2E7D32", "#E65100", "#6A1B9A"]
+    bias_axes = @writer_profiles.first[:profile][:spider_bias].keys
+    quality_axes = @writer_profiles.first[:profile][:spider_quality].keys
+    bias_overlay = @writer_profiles.each_with_index.map { |wp, i|
+      { label: wp[:name], values: bias_axes.map { |k| wp[:profile][:spider_bias][k] || 0 }, color: colors[i % colors.length], fill_opacity: "0.08" }
+    }
+    quality_overlay = @writer_profiles.each_with_index.map { |wp, i|
+      { label: wp[:name], values: quality_axes.map { |k| wp[:profile][:spider_quality][k] || 0 }, color: colors[i % colors.length], fill_opacity: "0.08" }
+    }
+  %>
+  <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6">
+    <div class="card" style="padding: 16px; text-align: center;">
+      <h2 style="font-size: 14px; margin-bottom: 4px;">Writer Bias Comparison</h2>
+      <div style="font-size: 11px; color: var(--hills); margin-bottom: 8px;">Higher = more bias detected</div>
+      <div data-controller="radar-chart"
+           data-radar-chart-axes-value="<%= bias_axes.to_json %>"
+           data-radar-chart-overlay-value="<%= bias_overlay.to_json %>"
+           data-radar-chart-size-value="400"
+           style="display: inline-block;"></div>
+    </div>
+    <div class="card" style="padding: 16px; text-align: center;">
+      <h2 style="font-size: 14px; margin-bottom: 4px;">Writer Quality Comparison</h2>
+      <div style="font-size: 11px; color: var(--hills); margin-bottom: 8px;">Higher = better journalism</div>
+      <div data-controller="radar-chart"
+           data-radar-chart-axes-value="<%= quality_axes.to_json %>"
+           data-radar-chart-overlay-value="<%= quality_overlay.to_json %>"
+           data-radar-chart-size-value="400"
+           style="display: inline-block;"></div>
+    </div>
+  </div>
+<% end %>

@@ -1,0 +1,24 @@
+{
+  "content_source": {
+    "id": 8186,
+    "title": "California's Wealth Tax Will Murder the Next Apple",
+    "author": "Garry Tan",
+    "source_url": "https://garryslist.org/posts/california-s-wealth-tax-will-murder-the-next-apple",
+    "source_type": "blog_post",
+    "raw_content": "California's Wealth Tax Will Murder the Next Apple\n\nThe startup ecosystem is already gaming out life after California.\n\nJason Lemkin, the legendary SaaStr founder, just said the quiet part out loud:\n\n{{tweet:https://x.com/jasonlk/status/2012291272661418029}}\n\nLeave after Series B. Go distributed. It's suboptimal, but founders know how to do this. They've done remote before, and they'll do it again—except this time, they won't be coming back to California.\n\n{{tweet:https://x.com/garrytan/status/2012579026066350213}}\n\nThis isn't hyperbole. The math is brutal: the top 1% of California taxpayers pay 46% of state taxes. The top 5% pay 66%. What happens when you threaten to seize their assets? They leave. And according to David Friedberg, 80-90% of affected billionaires have already left California in 2025 or plan to leave in 2026 if the ballot measure looks likely to pass. That's an estimated $2-2.5 trillion in assets walking out the door—representing roughly $20 billion in annual state revenue.\n\nThe 2026 Billionaire Tax Act would impose a one-time 5% tax on net worth exceeding $1 billion, based on residency as of January 1, 2026. But here's what Sacramento doesn't understand: founders don't have liquid billions. They have paper wealth in companies they're still building. This tax would effectively force them to sell shares or leave. They'll leave.\n\nMike Solana at Pirate Wires just spoke with 21 billionaires about their plans. The verdict? They're fighting back, but they're also making exit plans. Meanwhile, founders who aren't yet billionaires—the ones building the next generation of tech giants—are getting the message loud and clear: build your company somewhere else.\n\nEvery serious founder in California is now concluding they'll have to leave eventually. One founder just canceled plans for a second factory in California—hundreds of manufacturing and engineering jobs that will now go to another state.\n\nSay goodbye to the next Apple. The next Google. The next Nvidia. California politicians created an environment where tech and innovation isn't welcome. They're about to find out what \"less of it\" really looks like.\n\nFollow [@garrytan](https://x.com/garrytan) for more.",
+    "publication_id": 45,
+    "metadata": {
+      "slug": "california-s-wealth-tax-will-murder-the-next-apple",
+      "post_id": 10,
+      "subtitle": "Founders are already planning their escape routes. YC's strategy: leave after Series B, go distributed. \"Suboptimal, but we know how to do this.\"",
+      "published_at": "2026-01-28T08:23:23Z"
+    }
+  },
+  "publication": {
+    "id": 45,
+    "name": "Garry's List",
+    "slug": "garryslist",
+    "root_url": "https://garryslist.org/posts",
+    "outlet_mode": "commentary"
+  }
+}

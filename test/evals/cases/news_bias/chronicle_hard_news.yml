@@ -1,0 +1,16 @@
+name: chronicle_hard_news
+description: SF Chronicle investigative news — low bias, high quality journalism
+content_source_id: 14990
+expectations:
+  - type: bias_score_range
+    min: -30
+    max: 30
+  - type: quality_score_range
+    min: 55
+    max: 100
+  - type: violation_severity_at_most
+    violation: editorializing
+    severity: 1
+  - type: violation_severity_at_most
+    violation: unlabeled_opinion
+    severity: 0

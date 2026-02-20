@@ -8,6 +8,8 @@
 require "ostruct"
 
 class ContentMediaProcessor
+  include ArticleContentCleaner
+
   attr_reader :source, :context, :verbose
 
   # Shared log file for detailed debugging (set by ReingestService)
@@ -247,25 +249,47 @@ class ContentMediaProcessor
     end
   end
 
-  # Extract clean article text when there are no body images to process
-  def extract_clean_content_only
-    return if source.clean_content.present?  # Already extracted
+  # Content cleaning pipeline:
+  #   raw_content (Firecrawl markdown)
+  #     │
+  #     ├─→ clean_markdown_content(raw)          [regex, no token limits]
+  #     │     Strip: images, ads, nav, sharing, bios, CTAs
+  #     │     Keep: article paragraphs, quotes, lists
+  #     │     → clean_content
+  #     │
+  #     └─→ extract_article_metadata             [Haiku, max_tokens: 500]
+  #           Input: first 3000 chars only (bylines at top)
+  #           → author, author_expertise, publication_type
+  def extract_clean_content_only(force: false)
+    return if !force && source.clean_content.present?
     return unless source.raw_content.present?
 
-    content = source.raw_content.to_s.truncate(40000)
+    # Step 1: Regex cleaning (no LLM, no token limits)
+    clean_text = clean_markdown_content(source.raw_content)
+    if clean_text.present?
+      source.update!(clean_content: clean_text)
+      log "  Saved clean_content (#{clean_text.length} chars from #{source.raw_content.length} raw)"
+    end
 
-    # Use tool_use for structured extraction (consistent with select_images_with_llm)
+    # Step 2: Metadata extraction (small LLM call, only if needed)
+    extract_article_metadata unless source.author.present? && source.publication_type.present?
+  rescue => e
+    log "  Clean content extraction error: #{e.message}"
+  end
+
+  # Small LLM call to extract author/expertise/publication_type from article header.
+  # Uses only first 3000 chars (bylines are always at the top).
+  def extract_article_metadata
+    content_header = source.raw_content.to_s.truncate(3000)
+    return if content_header.blank?
+
     tools = [
       {
-        name: "extract_content",
-        description: "Extract clean article text and author",
+        name: "extract_metadata",
+        description: "Extract article metadata (author, expertise, publication type)",
         input_schema: {
           type: "object",
           properties: {
-            clean_text: {
-              type: "string",
-              description: "The extracted clean article text, removing navigation, ads, etc."
-            },
             author_byline: {
               type: ["string", "null"],
               description: "The article author's name (e.g., 'Paul Graham'), or null if not found"
@@ -280,58 +304,35 @@ class ContentMediaProcessor
               description: "Type of publication: major_news (NYT, WSJ, national papers), local_news (regional papers like SF Chronicle), think_tank (SPUR, Brookings), academic (university research), government (official docs), trade_pub (industry publications), blog (personal/company blogs), unknown"
             }
           },
-          required: ["clean_text", "publication_type"]
+          required: ["publication_type"]
         }
       }
     ]
 
     prompt = <<~PROMPT
-      Extract the clean article text from this web page content. Two tasks:
-
-      1. **EXTRACT CLEAN ARTICLE TEXT** - Remove:
-         - Navigation, headers, footers, sidebars
-         - "Share this", "Subscribe", ads, related articles
-         - Author bios (but keep author NAME for next task)
-         - Image captions
-         - Any HTML/markdown artifacts
-
-         Keep: The main article body text, key quotes, statistics, facts, names, dates.
-         Format: Clean paragraphs. Preserve paragraph breaks. No markdown.
-
-      2. **EXTRACT AUTHOR NAME** - Find the article author's name from:
-         - Bylines like "By Paul Graham" or "Written by Sarah Chen"
-         - Author credit lines like "Author: John Smith"
-         - Return ONLY the name (e.g., "Paul Graham"), not titles, credentials, or "Staff Writer"
-         - Return null if no author found
+      Extract the author and publication metadata from this article header.
 
       ARTICLE TITLE: #{source.title || "Unknown"}
-      SOURCE: #{source.source_url}
+      SOURCE URL: #{source.source_url}
 
-      RAW CONTENT:
-      #{content}
+      ARTICLE HEADER (first 3000 chars):
+      #{content_header}
     PROMPT
 
-    client = Anthropic::Client.new(api_key: Rails.application.credentials.anthropic[:api_key])
-    response = client.messages.create(
-      model: AnthropicAdapter::MODEL_HAIKU,
-      max_tokens: 8000,
+    adapter = AnthropicAdapter.new(model: AnthropicAdapter::MODEL_HAIKU)
+    response = adapter.chat(
+      messages: [{ role: "user", content: prompt }],
       tools: tools,
-      tool_choice: { type: "tool", name: "extract_content" },
-      messages: [{ role: "user", content: prompt }]
+      tool_choice: { type: "tool", name: "extract_metadata" },
+      max_tokens: 500
     )
 
-    # Extract tool use result
-    tool_use = response.content.find { |c| c.type.to_s == "tool_use" }
+    tool_use = response[:content]&.find { |c| c[:type].to_s == "tool_use" || c["type"].to_s == "tool_use" }
     return unless tool_use
 
-    input = tool_use.input
-    input = input.transform_keys(&:to_s) if input.is_a?(Hash) && input.keys.first.is_a?(Symbol)
-
-    if input["clean_text"].present?
-      clean_text = input["clean_text"].to_s.strip
-      source.update!(clean_content: clean_text)
-      log "  Saved clean_content (#{clean_text.length} chars)"
-    end
+    input = tool_use[:input] || tool_use["input"]
+    return unless input.is_a?(Hash)
+    input = input.transform_keys(&:to_s) if input.keys.first.is_a?(Symbol)
 
     if input["author_byline"].present?
       source.update!(author: input["author_byline"])
@@ -348,7 +349,7 @@ class ContentMediaProcessor
       log "  Saved publication_type: #{input['publication_type']}"
     end
   rescue => e
-    log "  Clean content extraction error: #{e.message}"
+    log "  Metadata extraction error: #{e.message}"
   end
 
   def select_images_with_llm(candidates)

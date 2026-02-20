@@ -45,6 +45,14 @@ module PostGenerationCore
     tool_calls = research[:tool_log]&.length || 0
     log_info "Research complete: #{prior_takes_count} prior takes, #{context_count} context items, #{facts_count} key facts (#{tool_calls} tool calls)"
 
+    # Observability: warn if outline has more sections than evidence items
+    evidence_count = research[:evidence_inventory]&.length || 0
+    section_count = research.dig(:outline, :sections)&.length || 0
+    if section_count > evidence_count && evidence_count > 0
+      log_info "WARNING: Outline has #{section_count} sections but only #{evidence_count} evidence items. " \
+               "Source density: #{research[:source_density]}. Sections may be padded."
+    end
+
     # Complete Phase 1 with telemetry
     @processing_run&.complete_phase_1!(
       research_prompt: research[:research_prompt],
@@ -104,6 +112,16 @@ module PostGenerationCore
     # Post-process: remove {{media:ID}} embeds that duplicate expanded tweet media
     if structured[:body].present?
       structured[:body] = strip_duplicate_media_embeds(structured[:body])
+    end
+
+    # Post-process: strip self-quoting (author blockquoting themselves)
+    if structured[:body].present?
+      structured[:body] = strip_self_quotes(structured[:body])
+    end
+
+    # Post-process: replace em dashes — instant AI tell
+    if structured[:body].present?
+      structured[:body] = strip_em_dashes(structured[:body])
     end
 
     # Log generation results
@@ -220,10 +238,11 @@ module PostGenerationCore
   end
 
   # Build the outline hash for storage (or nil if no outline)
-  def build_outline_data(outline)
+  # research: optional research hash to merge source_density/weakest_point/evidence_inventory
+  def build_outline_data(outline, research: nil)
     return nil unless outline
 
-    {
+    data = {
       "hook" => outline[:hook],
       "featured_media_id" => outline[:featured_media_id],
       "featured_media_rationale" => outline[:featured_media_rationale],
@@ -236,6 +255,15 @@ module PostGenerationCore
       "experimental_ideas" => outline[:experimental_ideas],
       "sounds_like_garry" => outline[:sounds_like_garry]
     }
+
+    # Merge evidence-gate fields from research (persisted for eval visibility)
+    if research
+      data["source_density"] = research[:source_density] if research[:source_density].present?
+      data["weakest_point"] = research[:weakest_point] if research[:weakest_point].present?
+      data["evidence_inventory"] = research[:evidence_inventory] if research[:evidence_inventory].present?
+    end
+
+    data
   end
 
   # Build the structured_content hash for storage
@@ -432,6 +460,67 @@ module PostGenerationCore
       log_info "Stripped #{removed} duplicate media embed(s) already visible in expanded tweets"
     end
     cleaned
+  end
+
+  # Remove blockquotes and excerpt cutouts that quote the author (Garry Tan / @garrytan).
+  # The byline is "Garry Tan" — quoting yourself in your own blog post looks wrong.
+  # This is a mechanical safety net; the prompt also instructs the LLM not to do this.
+  def strip_self_quotes(body)
+    original = body.dup
+    stripped_count = 0
+
+    # 1. Strip {{excerpt:ID|text|Garry Tan}} — explicit Garry speaker attribution
+    body = body.gsub(/\{\{excerpt:\d+\|[^}]+\|Garry\s*Tan\}\}\s*\n?/i) do
+      stripped_count += 1
+      ""
+    end
+
+    # 2. Strip markdown blockquotes (consecutive > lines) that mention @garrytan or Garry Tan
+    body = body.gsub(/(^>[^\n]*\n?)+/) do |blockquote|
+      text = blockquote.gsub(/^>\s?/, "").strip
+      if text.match?(/@garrytan/i) || text.match?(/\bGarry Tan\b/i)
+        stripped_count += 1
+        ""
+      else
+        blockquote
+      end
+    end
+
+    # 3. Strip attribution lines that got orphaned (e.g., "— Garry Tan" on its own line)
+    body = body.gsub(/^\s*[—–-]{1,2}\s*Garry\s*Tan.*$\n?/i) do
+      stripped_count += 1
+      ""
+    end
+
+    if stripped_count > 0
+      log_info "Stripped #{stripped_count} self-quote(s) (author quoting themselves)"
+    end
+
+    # Clean up triple+ blank lines left behind
+    body.gsub(/\n{3,}/, "\n\n")
+  end
+
+  # Replace em dashes (—) with periods. Em dashes are an instant AI tell.
+  # Handles both spaced (" — ") and unspaced ("word—word") forms.
+  # Capitalizes the word after the replacement period.
+  def strip_em_dashes(body)
+    count = body.count("—")
+    return body if count == 0
+
+    # Pattern 1: " — " (spaced em dash) → ", " (comma sticky to preceding text)
+    result = body.gsub(/ — /) { ", " }
+
+    # Pattern 2: "—" (unspaced, remaining) → ", "
+    result = result.gsub(/—(\w)/) { ", #{$1}" }
+
+    # Pattern 3: trailing em dash (end of line or before punctuation) → just remove
+    result = result.gsub(/—/, "")
+
+    # Clean up double commas that might result
+    result = result.gsub(/,,/, ",")
+
+    log_info "Replaced #{count} em dash(es) with periods"
+    result
   end
 
   def attach_featured_image(post, media_id)

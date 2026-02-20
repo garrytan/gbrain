@@ -2,6 +2,8 @@ class Publication < ApplicationRecord
   belongs_to :organization, optional: true
   has_many :content_sources, dependent: :nullify
   has_many :crawl_runs, dependent: :destroy
+  has_many :article_analyses, dependent: :nullify
+  has_one :publication_insight, dependent: :destroy
 
   enum :status, {
     idle: 0,
@@ -11,8 +13,11 @@ class Publication < ApplicationRecord
     failed: 4
   }
 
+  OUTLET_MODES = %w[news commentary dual].freeze
+
   validates :name, :slug, :root_url, :source_type, presence: true
   validates :slug, uniqueness: true
+  validates :outlet_mode, inclusion: { in: OUTLET_MODES }
 
   before_validation :generate_slug, on: :create
 
@@ -33,12 +38,41 @@ class Publication < ApplicationRecord
     crawl_runs.running.order(created_at: :desc).first
   end
 
+  # Extract the domain from root_url for URL ownership checks.
+  # Returns nil if root_url is blank or unparseable.
+  def domain
+    return nil unless root_url.present?
+    URI.parse(root_url).host&.sub(/\Awww\./, "")
+  rescue URI::InvalidURIError
+    nil
+  end
+
+  # Check if a URL belongs to this publication by domain match.
+  def owns_url?(url)
+    return false unless domain.present? && url.present?
+    url_host = URI.parse(url).host&.sub(/\Awww\./, "")
+    url_host&.end_with?(domain)
+  rescue URI::InvalidURIError
+    false
+  end
+
   def to_s
     name
   end
 
+  # Find the publication that owns a URL by domain match.
+  # Narrows with SQL first, then Ruby-checks via owns_url?.
+  def self.find_by_domain(url)
+    uri = URI.parse(url)
+    domain = uri.host&.sub(/\Awww\./, "")
+    return nil unless domain.present?
+    where("root_url LIKE ?", "%#{domain}%").find { |p| p.owns_url?(url) }
+  rescue URI::InvalidURIError
+    nil
+  end
+
   def inherited_affinity_score
-    organization&.gl_affinity_score || 0
+    affinity_score || organization&.gl_affinity_score || 0
   end
 
   private

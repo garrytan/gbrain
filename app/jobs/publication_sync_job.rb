@@ -1,6 +1,7 @@
 class PublicationSyncJob < ApplicationJob
   include ProcessingRunnable
   include IngestLoggable
+  include ArticleContentCleaner
 
   queue_as :low
 
@@ -182,6 +183,16 @@ class PublicationSyncJob < ApplicationJob
         raise "No content extracted"
       end
 
+      # Guard: skip articles whose URL doesn't match the publication's domain.
+      # Firecrawl discover can return outbound links (e.g., Rolling Stone linked from SF Standard).
+      unless publication.owns_url?(url)
+        log.call "      Skipping off-domain URL: #{url} (not #{publication.domain})"
+        ilog("Skipping off-domain URL: #{url}", step: "process", level: :warn)
+        article_crawl.update_status!(:failed, error: "Off-domain URL")
+        crawl_run.increment_processed!(:failed)
+        return
+      end
+
       # Create content source with markdown from Firecrawl
       # Use find_or_create pattern for idempotent re-ingest
       source = ContentSource.find_by(source_url: url)
@@ -193,6 +204,7 @@ class PublicationSyncJob < ApplicationJob
           title: article_data[:title],
           author: article_data[:author] || publication.name,
           raw_content: article_data[:content],
+          clean_content: clean_markdown_content(article_data[:content]),
           published_at: article_data[:published_at],
           metadata: article_data[:metadata]
         )
@@ -206,6 +218,7 @@ class PublicationSyncJob < ApplicationJob
             title: article_data[:title],
             author: article_data[:author] || publication.name,
             raw_content: article_data[:content],
+            clean_content: clean_markdown_content(article_data[:content]),
             published_at: article_data[:published_at],
             metadata: article_data[:metadata]
           )

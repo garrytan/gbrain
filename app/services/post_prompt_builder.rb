@@ -2,6 +2,7 @@ class PostPromptBuilder
   include TokenBudgetEnforcement
   include AntiAiWritingConcern
   include GarryVoiceConcern
+  include ArticleContentCleaner
 
   TWEET_TRUNCATION_THRESHOLD = 280 # Twitter embeds truncate around this length
   ARTICLE_ROLES = %w[linked_article rag_discovered].freeze
@@ -289,6 +290,15 @@ class PostPromptBuilder
       - NEVER use a statistic or quote from Related Context without linking to its source
       - This applies to third-party sources, expert quotes, polls, and specific numbers
 
+      **WRITING QUALITY BAR (YOUR POST WILL BE JUDGED ON THIS):**
+      1. **Every sentence adds new information.** If you removed a sentence and lost nothing, delete it.
+      2. **Claims need mechanisms.** HOW does this work? WHY does it matter? "This is bad" -> bad.
+         "This costs taxpayers $2.1B annually because pension obligations compound at 7%" -> good.
+      3. **Specifics over generalities.** Names, numbers, dates, quotes. Not "many people" but "Supervisor Preston."
+         Not "costs are rising" but "costs rose 34% since 2020."
+      4. **No cheerleading.** If a paragraph could be deleted and the argument still stands, it's filler.
+      5. **Density over coverage.** A tight 200-word post with 5 facts beats a 500-word post with 2 facts padded.
+
       **STRICT FACTUAL GROUNDING PROTOCOL (CRITICAL):**
       1. **Zero Invention:** You may NOT invent statistics, specific event details, or quotes. Every claim must be directly supported by the provided context.
       2. **Triangulate & Attribute:**
@@ -426,6 +436,15 @@ class PostPromptBuilder
       - Just flow naturally from your tweet into elaboration
       - "In high school, my journalism teacher killed my story..." (preserves personal experience)
       - "I never forgot that lesson" (preserves first-person memory)
+
+      **NO SELF-QUOTING (HARD RULE):**
+      The byline is "Garry Tan". You CANNOT quote yourself in your own blog post.
+      - NEVER use `> ` markdown blockquotes for @garrytan's words — just write them as regular prose
+      - NEVER use `{{excerpt:ID|text|Garry Tan}}` — excerpt cutouts are for quoting OTHER people's words
+      - NEVER use `{{excerpt:ID|text}}` where the text comes from a @garrytan tweet
+      - NEVER use attribution patterns like "— Garry Tan" after a quote
+      - If you want to emphasize your own point, use **bold** or just write it forcefully as prose
+      - Blockquotes and excerpt cutouts exist for EXTERNAL voices: officials, journalists, experts, other tweeters — never the author
 
       #{garry_vocabulary_rules}
 
@@ -662,54 +681,19 @@ class PostPromptBuilder
     format_linked_articles_json
   end
 
-  # Clean article content by removing common junk patterns
-  # Used as fallback when clean_content is not available
+  # Clean article content by removing common junk patterns.
+  # Delegates to shared ArticleContentCleaner, then applies Chronicle-specific patterns.
+  # Used as fallback when clean_content is not available.
   def clean_article_content(content)
     return "" if content.blank?
 
-    cleaned = content.dup
+    cleaned = clean_markdown_content(content)
 
-    # Remove URL-encoded sharing links and surrounding brackets
-    cleaned.gsub!(/\[Share[^\]]*\]\([^)]+\)/i, "")
-
-    # Remove raw URL-encoded junk (e.g., %26utm_source%3D...)
-    cleaned.gsub!(/%[0-9A-Fa-f]{2}[^)\s]{50,}/, "")
-
-    # Remove orphaned closing parens and brackets from removed sharing links
-    cleaned.gsub!(/^[)\]]+$/, "")
-
-    # Remove logo/header text patterns
-    cleaned.gsub!(/^.*Logo.*Newspapers Logo\n?/i, "")
-    cleaned.gsub!(/San Francisco Chronicle Logo.*?Logo\n?/i, "")
-
-    # Remove "Advertisement" and "Article continues below" patterns
-    cleaned.gsub!(/Advertisement\n?/i, "")
-    cleaned.gsub!(/Article continues below this ad\n?/i, "")
-
-    # Remove Google Preferred Source prompts
+    # Chronicle-specific patterns (not in shared concern)
     cleaned.gsub!(/### See more.*?Preferred Source\]\([^)]+\)/m, "")
-
-    # Remove "Most Popular" and "Top of the News" sections
-    cleaned.gsub!(/Most Popular\n[\s\S]*?(?=\n##|\n---|\z)/m, "")
-    cleaned.gsub!(/Top of the News\n[\s\S]*?(?=\n##|\n---|\z)/m, "")
-    cleaned.gsub!(/Your Daily Puzzles[\s\S]*$/m, "")
-    cleaned.gsub!(/Let's Play[\s\S]*$/m, "")
-
-    # Remove reporter bio sections
     cleaned.gsub!(/Reporter\n\n[\s\S]*?(?=\n##|\n---|\z)/m, "")
 
-    # Remove lines that are just URLs or URL-encoded text
-    cleaned = cleaned.lines.reject { |line|
-      line.strip.start_with?("http") ||
-      line.strip.start_with?("%") ||
-      line.strip.match?(/^[&=\w%]{100,}$/) ||
-      line.strip.match?(/^find .* on (facebook|twitter|email)$/i)
-    }.join
-
-    # Remove excessive whitespace
-    cleaned.gsub!(/\n{3,}/, "\n\n")
     cleaned.strip!
-
     cleaned
   end
 
@@ -1093,6 +1077,19 @@ class PostPromptBuilder
         2. Target 400-600 words to cover the key themes
         3. Extract SPECIFIC facts, statistics, and quotes for each section
       GUIDANCE
+    elsif stats[:total_words] < 100 && !stats[:has_article]
+      <<~GUIDANCE
+        **THIN SOURCE (#{stats[:total_words]} words, no article) - BE SHORT AND DENSE**
+        This is a short tweet with no linked article. You have VERY LITTLE source material.
+        1. Target 150-250 words MAX. A short tweet does NOT justify a long essay.
+        2. Do NOT pad with platitudes, motivational filler, or generic wisdom. Every sentence
+           must contain a SPECIFIC fact, name, number, or original insight.
+        3. No headers unless there are 2+ genuinely distinct themes.
+        4. If you can't fill 150 words with SUBSTANCE, write fewer words. A tight 120-word
+           post is better than a bloated 400-word post padded with rhetoric.
+        5. The PG test: if you removed every sentence that doesn't contain actual information
+           or original thinking, would anything remain? If not, you're padding.
+      GUIDANCE
     else
       <<~GUIDANCE
         **MODERATE CONTENT - Keep it tight**
@@ -1238,6 +1235,34 @@ class PostPromptBuilder
     parts << "You may merge sections, drop a header if the flow is better without it, or split a section"
     parts << "if one idea needs room to breathe. The outline is a content map, not a cage."
     parts << ""
+
+    # Source density awareness from Phase 1
+    if @outline[:source_density].present?
+      parts << "**Source Density: #{@outline[:source_density].upcase}**"
+      if @outline[:source_density] == "thin"
+        parts << "Phase 1 flagged this as THIN source material. Keep the post SHORT and DENSE."
+        parts << "Do NOT pad. Do NOT restate. Every sentence must carry information."
+        parts << ""
+      end
+    end
+
+    # Weakest point awareness from Phase 1
+    if @outline[:weakest_point].present?
+      parts << "**Known Weakness:** #{@outline[:weakest_point]}"
+      parts << "Address this honestly, don't paper over it with rhetoric."
+      parts << ""
+    end
+
+    # Evidence inventory from Phase 1 research
+    if @research[:evidence_inventory].present?
+      parts << "### Available Evidence (from Research)"
+      parts << "These are the ONLY concrete facts you have. Do not invent others:"
+      @research[:evidence_inventory].each do |item|
+        item = item.symbolize_keys if item.respond_to?(:symbolize_keys)
+        parts << "- [#{item[:type]}] #{item[:fact]} (#{item[:source]})"
+      end
+      parts << ""
+    end
 
     if @outline[:featured_media_id].present?
       parts << "**Featured Image:** Media ID #{@outline[:featured_media_id]} (FINAL - do not change)"

@@ -1,0 +1,10 @@
+name: chronicle_columnist_opinion
+description: SF Chronicle columnist opinion piece — should be caught by URL pattern
+content_source_id: 23786
+expected_content_type: opinion
+expected_signal: url_pattern
+expectations:
+  - type: content_type_is
+    value: opinion
+  - type: confidence_is
+    value: high

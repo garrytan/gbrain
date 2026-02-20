@@ -1,0 +1,247 @@
+<%= render "admin/news_bias/bias_styles" %>
+
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <%# Breadcrumb + Header %>
+  <div class="mb-4">
+    <div style="font-size: 12px; margin-bottom: 4px;">
+      <%= link_to "News Bias", admin_news_bias_path, class: "link-muted" %> /
+      <%= link_to "Organizations", admin_news_bias_entities_path, class: "link-muted" %> /
+    </div>
+    <h1 class="text-xl font-semibold"><%= @entity.name %></h1>
+    <% if @entity.entity_type.present? %>
+      <span class="badge badge-neutral" style="margin-top: 4px;"><%= @entity.entity_type %></span>
+    <% end %>
+  </div>
+
+  <%# Stat Cards %>
+  <div class="grid grid-cols-2 sm:grid-cols-5 gap-4 mb-6">
+    <div class="stat-card">
+      <div class="stat-label">Mentions</div>
+      <div class="stat-value"><%= @stats[:total_mentions] %></div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Positive</div>
+      <div class="stat-value" style="color: #2E7D32;"><%= @stats[:positive_pct] %>%</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Negative</div>
+      <div class="stat-value" style="color: #C62828;"><%= @stats[:negative_pct] %>%</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Avg Intensity</div>
+      <div class="stat-value"><%= @stats[:avg_intensity] %>/5</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Publications</div>
+      <div class="stat-value"><%= @stats[:publications_count] %></div>
+    </div>
+  </div>
+
+  <%# Sentiment Distribution Bar %>
+  <% if @stats[:total_mentions] > 0 %>
+    <div style="margin-bottom: 20px;">
+      <div class="dist-bar" style="height: 28px;">
+        <% if @stats[:positive_pct] > 0 %>
+          <div class="dist-bar-segment" style="width: <%= @stats[:positive_pct] %>%; background: #2E7D32;">
+            <%= @stats[:positive_pct] %>% positive
+          </div>
+        <% end %>
+        <% if @stats[:neutral_pct] > 0 %>
+          <div class="dist-bar-segment" style="width: <%= @stats[:neutral_pct] %>%; background: #9E9E9E;">
+            <%= @stats[:neutral_pct] > 10 ? "#{@stats[:neutral_pct]}% neutral" : "" %>
+          </div>
+        <% end %>
+        <% if @stats[:negative_pct] > 0 %>
+          <div class="dist-bar-segment" style="width: <%= @stats[:negative_pct] %>%; background: #C62828;">
+            <%= @stats[:negative_pct] %>% negative
+          </div>
+        <% end %>
+      </div>
+    </div>
+  <% end %>
+
+  <%# Framing + Role Breakdowns %>
+  <% if @stats[:framing_breakdown].any? || @stats[:role_breakdown].any? %>
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-6 mb-6">
+      <% if @stats[:framing_breakdown].any? %>
+        <div>
+          <h2 style="font-size: 15px; font-weight: 600; margin-bottom: 8px;">Editorial Treatment</h2>
+          <% framing_colors = { "praised" => "#2E7D32", "criticized" => "#C62828", "neutral_subject" => "#757575" } %>
+          <% @stats[:framing_breakdown].sort_by { |_, c| -c }.each do |framing, count| %>
+            <div style="display: flex; align-items: center; gap: 8px; padding: 5px 0;">
+              <span class="badge" style="background: <%= framing_colors[framing] || '#757575' %>15; color: <%= framing_colors[framing] || '#757575' %>; font-size: 12px; min-width: 100px;">
+                <%= framing.humanize %>
+              </span>
+              <span style="font-size: 13px;"><%= count %> articles</span>
+            </div>
+          <% end %>
+        </div>
+      <% end %>
+      <% if @stats[:role_breakdown].any? %>
+        <div>
+          <h2 style="font-size: 15px; font-weight: 600; margin-bottom: 8px;">Role in Articles</h2>
+          <% @stats[:role_breakdown].sort_by { |_, c| -c }.each do |role, count| %>
+            <div style="display: flex; align-items: center; gap: 8px; padding: 5px 0;">
+              <span class="badge badge-neutral" style="font-size: 12px; min-width: 80px;"><%= role %></span>
+              <span style="font-size: 13px;"><%= count %> articles</span>
+            </div>
+          <% end %>
+        </div>
+      <% end %>
+    </div>
+  <% end %>
+
+  <%# Per-Publication Sentiment Table %>
+  <% if @publication_stats.any? %>
+    <div class="card" style="margin-bottom: 20px;">
+      <div style="padding: 12px 16px; border-bottom: 1px solid var(--fog);">
+        <h2 style="font-size: 15px; margin: 0;">Sentiment by Publication</h2>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>Publication</th>
+            <th>Mentions</th>
+            <th style="min-width: 160px;">Sentiment</th>
+            <th>Intensity</th>
+            <th>Framing</th>
+            <th>Article Bias</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @publication_stats.each do |pub| %>
+            <% pub_total = pub.mention_count.to_i %>
+            <% pub_pos = pub.positive_count.to_i %>
+            <% pub_neg = pub.negative_count.to_i %>
+            <% pub_neu = pub.neutral_count.to_i %>
+            <% pub_pos_pct = pub_total > 0 ? (pub_pos * 100.0 / pub_total).round : 0 %>
+            <% pub_neg_pct = pub_total > 0 ? (pub_neg * 100.0 / pub_total).round : 0 %>
+            <% pub_neu_pct = pub_total > 0 ? (pub_neu * 100.0 / pub_total).round : 0 %>
+            <tr>
+              <td><%= link_to pub.name, admin_news_bias_publication_path(pub), class: "link" %></td>
+              <td><%= pub_total %></td>
+              <td>
+                <div class="dist-bar" style="height: 16px; margin-bottom: 2px;">
+                  <% if pub_pos_pct > 0 %>
+                    <div class="dist-bar-segment" style="width: <%= pub_pos_pct %>%; background: #2E7D32;"><%= pub_pos_pct > 15 ? "#{pub_pos_pct}%" : "" %></div>
+                  <% end %>
+                  <% if pub_neu_pct > 0 %>
+                    <div class="dist-bar-segment" style="width: <%= pub_neu_pct %>%; background: #9E9E9E;"></div>
+                  <% end %>
+                  <% if pub_neg_pct > 0 %>
+                    <div class="dist-bar-segment" style="width: <%= pub_neg_pct %>%; background: #C62828;"><%= pub_neg_pct > 15 ? "#{pub_neg_pct}%" : "" %></div>
+                  <% end %>
+                </div>
+              </td>
+              <td>
+                <% if pub.avg_intensity.present? && pub.avg_intensity.to_f > 0 %>
+                  <%= pub.avg_intensity %>/5
+                <% end %>
+              </td>
+              <td>
+                <% if pub.dominant_framing.present? %>
+                  <% framing_colors = { "praised" => "#2E7D32", "criticized" => "#C62828", "neutral_subject" => "#757575" } %>
+                  <span style="font-size: 11px; color: <%= framing_colors[pub.dominant_framing] || '#757575' %>;">
+                    <%= pub.dominant_framing.humanize %>
+                  </span>
+                <% end %>
+              </td>
+              <td>
+                <% if pub.avg_article_bias.present? %>
+                  <%= render "admin/news_bias/bias_badge", score: pub.avg_article_bias.to_i %>
+                <% end %>
+              </td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+  <% end %>
+
+  <%# Evidence Quotes %>
+  <% if @recent_evidence.any? %>
+    <div style="margin-bottom: 20px;">
+      <h2 style="font-size: 15px; font-weight: 600; margin-bottom: 8px;">Recent Evidence</h2>
+      <% @recent_evidence.each do |mention| %>
+        <% sentiment_colors = { "positive" => "#2E7D32", "negative" => "#C62828", "neutral" => "#757575" } %>
+        <div style="padding: 8px 0; <%= 'border-top: 1px solid var(--fog);' unless mention == @recent_evidence.first %>">
+          <div class="evidence-quote"><%= mention.evidence %></div>
+          <div style="font-size: 11px; color: var(--hills); margin-top: 4px; display: flex; gap: 8px; align-items: center;">
+            <span style="color: <%= sentiment_colors[mention.sentiment] || '#757575' %>; font-weight: 500;">
+              <%= mention.sentiment %> (<%= mention.intensity %>/5)
+            </span>
+            <% if mention.article_analysis.publication %>
+              &mdash; <%= mention.article_analysis.publication.name %>
+            <% end %>
+            <% if mention.article_analysis.content_source %>
+              &mdash; <%= link_to (mention.article_analysis.content_source.title || "article").truncate(50),
+                          admin_news_bias_show_path(mention.article_analysis), class: "link-muted" %>
+            <% end %>
+          </div>
+        </div>
+      <% end %>
+    </div>
+  <% end %>
+
+  <%# Articles Table %>
+  <div class="card">
+    <div style="padding: 12px 16px; border-bottom: 1px solid var(--fog);">
+      <h2 style="font-size: 15px; margin: 0;">Articles Mentioning <%= @entity.name %></h2>
+    </div>
+    <% if @analyses.empty? %>
+      <div class="empty-state">No articles found.</div>
+    <% else %>
+      <table>
+        <thead>
+          <tr>
+            <th>Article</th>
+            <th>Publication</th>
+            <th>Type</th>
+            <th>Sentiment</th>
+            <th>Bias</th>
+            <th>Quality</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @analyses.each do |analysis| %>
+            <% mention = analysis.article_entity_mentions.find_by(entity: @entity) %>
+            <tr>
+              <td>
+                <%= link_to (analysis.content_source.title || "Untitled"),
+                    admin_news_bias_show_path(analysis), class: "link" %>
+              </td>
+              <td>
+                <% if analysis.publication %>
+                  <%= link_to analysis.publication.name, admin_news_bias_publication_path(analysis.publication), class: "link-muted" %>
+                <% end %>
+              </td>
+              <td>
+                <% if analysis.article_type.present? %>
+                  <span class="badge badge-neutral"><%= analysis.article_type %></span>
+                <% end %>
+              </td>
+              <td>
+                <% if mention&.sentiment %>
+                  <% sentiment_colors = { "positive" => "#2E7D32", "negative" => "#C62828", "neutral" => "#757575" } %>
+                  <span style="color: <%= sentiment_colors[mention.sentiment] %>; font-weight: 500; font-size: 12px;">
+                    <%= mention.sentiment %><% if mention.intensity %> (<%= mention.intensity %>)<% end %>
+                  </span>
+                <% end %>
+              </td>
+              <td><%= render "admin/news_bias/bias_badge", score: analysis.bias_score %></td>
+              <td>
+                <% if analysis.quality_score.present? %>
+                  <% ql = ArticleAnalysis.quality_label(analysis.quality_score) %>
+                  <span class="badge quality-<%= ql %>"><%= analysis.quality_score %></span>
+                <% end %>
+              </td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+      <% if @pagy.last > 1 %>
+        <div class="mt-4"><%== @pagy.series_nav %></div>
+      <% end %>
+    <% end %>
+  </div>
+</div>

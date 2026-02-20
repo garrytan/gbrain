@@ -4,6 +4,45 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.25.5.0] - 2026-02-19
+
+### Added
+- **Commentary Quality Detector** — parallel two-pass LLM pipeline (Haiku extraction → Sonnet judgment) evaluating 20 argumentation quality violations with named sub-types for logical fallacies, ad hominem, manipulative framing, and astroturf
+- **Article Content Classifier** — cascading heuristic signals (URL patterns, metadata, author, title, source_type) with Haiku LLM fallback for outlets like 48 Hills with zero opinion URL patterns
+- **Content Routing Service** — combines publication outlet_mode (news/commentary/dual) with per-article classification to route analysis pipelines
+- **Category 10 auto-escalation** — news articles with unlabeled_opinion severity >= 2 automatically escalate to dual-scan mode, running both news and commentary analyzers
+- **ArticleAnalyzerBase** — extracted shared two-pass LLM infrastructure from ArticleBiasAnalyzer; both analyzers inherit from it
+- **SpiderScoring commentary extensions** — 20 commentary violation categories, 8-axis quality mapping, severity weights, weighted violation totals
+- **Publication outlet_mode** — admin-editable setting (news/commentary/dual) controlling per-publication analysis routing
+- **Commentary UI** — blue spider chart, commentary violation cards with sub-type badges, dual-scan synthesis line, analysis mode badges on show/publication/index pages
+- **Publication analytics** — commentary_stats (avg quality, violation fingerprint) and dual_scan_stats (mislabeled advocacy detection: news quality < 40 AND commentary quality >= 60)
+- **3 eval suites** — content classification (12 cases), news bias analyzer (8 cases), commentary analyzer (8 cases), all gated by PROMPT_EVAL=1
+- **NEWS_AND_COMMENTARY_CRITERIA design docs** — canon violation definitions, implementation plan, and detector change specs
+
+## [0.25.4.0] - 2026-02-19
+
+### Added
+- **Analyze URL widget** — paste any article URL at top of news bias index; known publications queue analysis instantly via Turbo Stream, unknown domains open a modal to create a new publication inline
+- **Publication creation modal** — `<dialog>` with `.showModal()` for proper backdrop, pre-filled name/root_url/source_type, Active checkbox for crawl opt-in, slug collision avoidance via `SecureRandom.hex(4)`
+- **Recently Processed sidebar** — sticky right sidebar on news bias index showing last 20 completed analyses with article title, author, and publication
+- **`Publication.find_by_domain(url)`** — SQL-narrowed domain lookup with Ruby `owns_url?` verification for URL→publication matching
+- **`affinity_score` column on publications** — Garry's List set to 100; `inherited_affinity_score` now checks own column before falling back to organization
+- **Crawl config in publication admin** — scraper_type dropdown and max_articles_per_sync field in edit form, badges on show page
+
+### Fixed
+- **`NameError: uninitialized constant PublicationAnalyticsService::OpenStruct`** — added `require "ostruct"` for Ruby 3.3+ compatibility
+
+## [0.25.3.0] - 2026-02-19
+
+### Added
+- **`ContentSource#ai_readable_content`** — canonical method for all AI consumers to get best available text content, with per-source-type fallback chain (article: clean→raw, blog_post: raw≥200→Post#body→ActionText→raw, all others: raw)
+- **`news_bias:resync_blog_posts` rake task** — re-syncs all published posts via BlogPostRagService, resets unworthy/failed analyses, and queues re-analysis
+- **24 new tests** — thorough coverage for ai_readable_content (14 tests across source types), BlogPostRagService structured_content fix (3 tests), and all updated AI consumers (7 tests)
+
+### Fixed
+- **Blog posts marked "unworthy"** — all 33 Garry's List blog posts were failing bias analysis because `BlogPostRagService#extract_content` read ActionText (empty for all posts) instead of `Post#body` (structured_content, 4000+ chars). Two-layer fix: corrected the writer (BlogPostRagService) and added defensive canonical reader (ai_readable_content)
+- **BlogPostRagService DRY extraction** — extracted `post_body_text` private method to eliminate duplication between blank guard and extract_content
+
 ## [0.25.1.1] - 2026-02-19
 
 ### Fixed
@@ -182,168 +221,108 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [1.1.0.1] - 2026-02-19
 
 ### Changed
-- **Faster Fly deploys** — Restructured Dockerfile into parallel build stages (gems + node run concurrently) with BuildKit cache mounts on bundle, npm, and asset caches. Code-only deploys should drop from ~6-9 min to ~1-2 min
-- **npm ci instead of npm install** — Faster, deterministic, fails if lock file is out of sync
+- **ArticleBiasAnalyzer** — `effective_content` now delegates to `ai_readable_content` instead of reading clean/raw content directly
+- **ContentSummarizer** — reads content via `ai_readable_content` instead of `raw_content`
+- **NewsExplorerTool** — article preview uses `ai_readable_content` instead of `raw_content`
+- **Admin news bias controller** — article view uses `ai_readable_content` instead of manual clean/raw fallback
+
+## [0.25.2.0] - 2026-02-19
 
 ### Added
-- **bin/docker-build-test** — Local Dockerfile validation script (requires Docker Desktop or OrbStack)
-- **MAINTENANCE.md deploy docs** — Docker build architecture diagram, cache mount decisions, deploy time expectations, and slow deploy debugging guide
-
-## [1.1.0.0] - 2026-02-19
-
-### Added
-- **Resend batch sender** — `ResendBatchSender` sends emails in chunks of 100 via Resend Batch API with rate-limit handling, permissive validation, and dev fallback to `deliver_now` (letter_opener works)
-- **ResendRetryable concern** — Shared retry logic for all mail jobs with exponential backoff and `retry_count` tracking
-- **Batch send endpoints** — Admin digest and inbox controllers gain batch send actions using `ResendBatchSender`
-- **Retry stuck sending** — MembershipReviewer gets "Retry N Sending" button for emails stuck >15min. Idempotent via `FOR UPDATE SKIP LOCKED` + EmailEvent delivery detection
+- **PublicationAnalyticsService** — extracted 170 lines of aggregation logic from controller into independently testable service with 10 unit tests
+- **Named hash keys** — replaced magic array indices (`row[0]`, `row[10]`) with `ROW_KEYS.zip(row).to_h` pattern for maintainability
+- **9 view partials** — broke 406-line publication ERB monolith into focused partials (stat cards, AI observations, spider charts, quality distribution, figure/writer rankings, violation fingerprint, topics/entities, egregious articles)
+- **Garry's List self-analysis** — blog posts now linked to "Garry's List" publication for bias analysis via same pipeline as external publications
+- **`news_bias:analyze_blog_posts` rake task** — links unlinked blog posts to publication and queues bias analysis
 
 ### Fixed
-- **j/k keyboard navigation uses filtered list** — New `useListNavigation` hook ensures j/k only walks visible/filtered items in all 3 admin UIs (MembershipReviewer, DigestReviewer, InboxQueue). Previously navigated the full unfiltered list even when tab filter or search was active
-- **Sending spinner no longer gets stuck** — MembershipReviewer polling now detects any transition out of "sending" status, not just sending→sent
-- **letter_opener works in development** — `ResendBatchSender` falls back to `deliver_now` when delivery method isn't Resend
-
-## [1.0.1.1] - 2026-02-18
-
-### Fixed
-- **Sentry environment tagging** - Derive Sentry environment from `FLY_APP_NAME` instead of `RAILS_ENV` so local dev can't pollute production/staging logs
-- **Sentry structured logging** - Use sentry-ruby/sentry-rails git master for Rails log subscriber integration (action_controller, active_record, active_job, action_mailer auto-forwarded)
-- **Staging SENTRY_DSN** - Document as REQUIRED in MAINTENANCE.md setup steps (was empty on staging)
-- **Worker silent death** - Workers had no restart policy on Fly.io; OOM/crash left them dead until next deploy (2.5hr outage on Feb 17). Added `[[restart]] policy = 'always'` for auto-recovery
-- **Web/worker memory isolation** - Separated `[[vm]]` blocks so web and worker can't OOM each other
-- **Graceful shutdown** - Added `kill_timeout = 30` so Solid Queue gets 30s to finish jobs during deploys
-
-### Added
-- **Sentry Logs** - Enabled Sentry's structured logging (warn+ level) for production observability. Auto-correlates logs with errors and traces. 5GB/month free tier
-
-## [1.0.1.0] - 2026-02-18
-
-### Fixed
-- **Welcome emails no longer get stuck in "sending"** — New `WelcomeMailJob` uses synchronous `deliver_now` + `mark_sent!` (mirroring DigestMailJob) instead of fire-and-forget `deliver_later` that relied on Resend webhooks
-- **Welcome email generation no longer gets stuck in "generating"** — `WelcomeEmailGenerationJob` now rescues unexpected exceptions and marks the email as "failed" instead of leaving it stuck forever
-- **DigestReviewer test isolation** — Fixed flaky test caused by nested `vi.stubGlobal('fetch')` calls conflicting with `vi.restoreAllMocks()`
-
-### Added
-- **Rake tasks for stuck email recovery** — `rake emails:fix_stuck_sending` (checks EmailEvent records for delivery confirmation) and `rake emails:fix_stuck_generating` (fails emails stuck >10 min)
-
-## [1.0.0.0] - 2026-02-18
-
-Garry's List 1.0 -- the admin inbox is ready for production scale.
-
-### Added
-- **Compact sidebar entries** — Single-line entries (icon + name) in all queue sidebars, ~2x density for handling hundreds of emails. Email shown on hover
-- **Sending spinner overlay** — MembershipReviewer and DigestReviewer now show the same spinning overlay as InboxQueue when emails are being sent
-- **Generating spinner in inbox** — "Generate AI Reply" now shows a spinning indicator while the AI draft is being created, instead of plain text
-
-## [0.24.3.2] - 2026-02-18
-
-### Fixed
-- **"Generate AI Reply" now works on processed replies** — Clicking the button previously silently failed because the controller always queued `ProcessUserReplyJob`, which exits early on already-processed replies. Now routes to `GenerateResponseJob` directly when the reply is already processed
-- **Sent emails no longer disappear from inbox** — After "Send All Queued", conversations vanished because the default filter excluded responded conversations and the poll couldn't detect the transition. Fixed the sending→sent poll to treat missing-from-filter conversations as sent
-
-### Added
-- **Inbox filter tabs** — "To Review" / "All" toggle in the sidebar lets admins switch between active conversations and the full history
-
-## [0.24.3.1] - 2026-02-18
-
-### Fixed
-- **Sent responses now appear in thread** — After Approve & Send, the sending→sent poller now uses fresh server data instead of stale local messages, so the sent response appears in the thread area and the draft clears to show "[r] Reply Again"
+- **Eliminated view DB query** — egregious articles partial reads title/url from preloaded hash instead of `ContentSource.where(...)` at render time
+- **Regenerate insight test** — replaced toothless redirect-only assertion with proper SolidQueue mock + job enqueue + PublicationInsight record verification
+- **Fragile fixture coupling** — publication insight service test uses isolated `Publication.create!` instead of shared fixture, enabling exact count assertions
 
 ### Changed
-- **"Generate Follow-up" → "Reply Again"** — Renamed the post-send button and related labels for clarity
+- **Controller slimmed** — `admin/news_bias_controller.rb` reduced from 381 to 187 lines
+- **BlogPostRagService** — now sets `publication_id` on sync so new blog posts auto-link to Garry's List publication
 
-## [0.24.3.0] - 2026-02-18
-
-### Added
-- **Editable To/CC/BCC/Subject in inbox** — Admin can now see and edit recipient fields before sending response emails. Pre-filled from inbound reply, with comma-separated editing and per-field override on approve/send
-- **Draggable thread/draft splitter** — The divider between email thread and AI Draft is now draggable up/down, with position saved to localStorage as % of viewport
-- **UserInfoPanel admin links** — User names in inbox and digest reviewer now link to their admin profile page
-- **Encouraging character counters** — membership form essay fields now show field-specific encouragement messages that cycle through 5 variations instead of generic "0/80 characters"
-- **Affinity scoring rubric** — applicant scorer now uses full -100 to 100 range with detailed rubric, fixing 69.6% of applicants clustering at exactly 75
-- **Nuanced political signals** — progressive omni-cause detection, leader calibration (Jackie Fielder=-99, AOC=-5, Bernie=neutral), union nuance (public sector=bad, trade=neutral, police=good), pro-Israel=positive
-- **11 new eval cases** — civic_action_founder, serial_founder_thiel, yc_founder_civic_bet, passive_tech_employee, brief_but_aligned, bernie_inspired_moderate, progressive_omnicause, pro_israel_civic_leader, union_carpenter_homeowner, teachers_union_striker, election_skeptic_maga
-- **`applicants:rescore` rake task** — re-scores all existing applicant screenings with updated prompt, shows distribution histogram and biggest movers
-
-### Fixed
-- **Preview font matches Gmail** — Draft preview pane now uses 13px Arial (matching Gmail) instead of inflated prose-sm sizing
-
-### Changed
-- **Response prompt improvements** — Replies now always end with a question to keep conversations going; `save_memory` is mandatory when member reveals personal info
-- **UserReply response_email scope** — Excludes already-sent responses so follow-up drafts don't get hidden
-- Renamed `tech_progressive` eval case to `pro_tech`
-
-## [0.24.2.3] - 2026-02-18
-
-### Fixed
-- **Chat eval runner** — replaced monkey-patch of deleted `handle_tool_calls` with ToolCallingLoop callback block interface
-- **Resend smoke tests** — fixed symbol/string key mismatch, use production credentials for webhook secret, correct nested key paths for diagnostic output, rate-limit retry on email send
-
-## [0.24.2.2] - 2026-02-18
+## [0.25.1.0] - 2026-02-19
 
 ### Added
-- **Cold inbound email support** — All inbound emails now create UserReply records and show up in the admin inbox, even from unknown senders or addresses that don't match the `email-{id}@` reply pattern. Previously these were silently dropped
+- **Publication analytics dashboard** — 11 new sections on publication page: AI Observations, Quality Distribution, Most Revered/Criticized Figures, Writer Rankings (2x2 grid: biased/neutral/highest/lowest quality), Violation Fingerprint, Top Topics, Top Organizations, Most Egregious Articles
+- **PublicationInsight model** — stores AI-generated editorial observations with status lifecycle (pending/generating/completed/failed), stale detection at 30 days
+- **PublicationInsightService** — aggregates v2 analysis data, calls Sonnet to identify 3-5 editorial patterns, persists with stats snapshot
+- **PublicationInsightJob** — async insight generation via BulkJob fan-out
+- **Consolidated pluck** — single SQL query replaces 10+ separate queries for publication analytics, ~15ms total
+- **One-sided sourcing stat** — 5th stat card on publication page showing percentage of one-sided articles
+- **Writer quality rankings** — extended `writer_stats` scope with `avg_quality`, all 4 writer rankings from merged dataset
+- **Regenerate Insights button** — async admin action to regenerate AI observations
+- **`news_bias:regenerate_insights` rake task** — BulkJob fan-out for all publications with 20+ analyzed articles
 
 ### Changed
-- **UserReply associations optional** — `user_email_id` and `user_id` are now nullable, allowing replies without a parent email or known user
-- **Inbox handles unknown senders** — Admin inbox displays `from_email` for conversations from users not in the system
+- **Publication page spider charts** — computed from consolidated pluck instead of WriterProfileService LLM calls (eliminates 3-10s page load from Haiku API)
+- **Writer breakdown** — now shows quality badge alongside bias badge
+- **Article analysis fixtures** — enriched with v2 JSONB data (figure_sentiments, violation_scores, topic_tags, sub_scores)
 
-## [0.24.2.1] - 2026-02-18
-
-### Fixed
-- **Resend rate limit errors dropping emails** — `ActionMailer::MailDeliveryJob` now retries on Resend 429 (rate limit) using the server's `retry-after` header, up to 5 attempts. Also retries on Resend 500 (server error) with polynomial backoff, 3 attempts. Previously these errors were unhandled and emails were lost.
-
-### Changed
-- **Resend diagnostics per-environment** — `rake resend:debug` now shows separate sections for production (garryslist.org) and staging (garryslist.dev) with Resend API domain verification, DNS MX record checks, and recent emails per environment. DB stats labeled as blended across envs
-- **Fix webhook secret detection** — Webhook secrets now read from production credentials file directly (was incorrectly reading current env credentials, showing MISSING in development)
-
-## [0.24.2.0] - 2026-02-18
-
-### Fixed
-- **2-second deploy slowness** — eliminated cold DB connection pools on new instances by adding Puma `on_worker_boot` hook that pre-warms primary + cache database connections before accepting traffic
-- **Redundant db:prepare in docker-entrypoint** — removed duplicate `db:prepare` call (release command already runs it), saving ~1-2s of boot time
-- **Stale page cache after deploy** — re-added `cache:clear_pages` to release command with rescue guard so it doesn't crash on fresh databases
-- **Deploy health check grace period** — increased from 5s to 15s so new instances have time to fully boot and warm connections before receiving traffic
+## [0.25.0.0] - 2026-02-19
 
 ### Added
-- **Full-screen queue layouts** — All three queue views (MembershipReviewer, DigestReviewer, InboxQueue) render full-screen with slim "Back to Admin" top bar instead of sidebar
-- **ToolCallingLoop concern** — Generic multi-turn tool-calling loop extracted from ChatResponderService, reusable by any service needing LLM tool use
-- **ResponseGenerationService with tools** — Email response generation now uses all 15 chat tools (search knowledge, recall memories, lookup candidates/measures, etc.) via ToolCallingLoop before writing the reply. Falls back to forced single-shot if tool loop doesn't call write_reply
-- **InboxQueue split-pane editor** — Always-visible editor/preview panes when a draft exists (no toggle). Shows (edited) indicator on approve/send buttons when content is modified
-- **Multi-turn inbox seed** — 8 thread templates with realistic back-and-forth conversations (follow-ups, disagreements, policy corrections, long volleys)
-- **Resend diagnostic tools** — `ResendDiagnosticService` with rake tasks: `resend:debug` (full report), `resend:test_webhook` (local POST), `resend:send_test[email]` (send via API)
-- **Post-deploy smoke test** — `deploy:smoke[url]` rake task verifies health endpoint, homepage load time (<3s), RSS feed, and posts index. Also doubles as cache warmer. Wired into `bin/deploy-staging` and `bin/deploy-prod`, skippable with `NO_SMOKE=true`
-
-## [0.24.1.1] - 2026-02-17
-
-### Changed
-- **Upgrade Sonnet to 4.6** — All LLM calls using Sonnet now use `claude-sonnet-4-6` (was `claude-sonnet-4-20250514`). Judges and services reference `AnthropicAdapter::MODEL_SONNET` constant instead of hardcoded strings
-
-## [0.24.1.0] - 2026-02-17
-
-### Added
-- **InboxQueue 3-pane redesign** — Left conversation list, center thread view, right user context panel. Keyboard shortcuts, approve queue with batch send, skip/unskip toggle
-- **MembershipReviewer 3-pane rewrite** — Matches DigestReviewer layout with applicant list, review panel, context panel. Welcome email queue with batch send
-- **Shared React modules** — Extracted useToast hook, ItemList, UserInfoPanel, shared types for DRY reuse across all three review components
-- **Shared statusIcon/statusColor helpers** — Status dot rendering consolidated in shared/helpers.ts
-- **Inbox approve-queue backend** — send_queued batch endpoint, skip_reply/unskip_reply, send_single for immediate send. "approved" added to UserReply inbox statuses
-- **inbox:seed rake task** — Creates fake replies with AI drafts for dev testing. Backfills conversation_id on old emails
+- **News Bias Analysis V2** — 20 MECE violation categories (0-3 severity each) replace single bias/quality scores with granular, evidence-backed assessments
+- **SpiderScoring concern** — derives 8-axis bias + 8-axis quality sub-scores from violation severities, feeds radar charts
+- **SVG radar chart** — D3-free Stimulus controller renders dual-axis spider charts for bias and quality profiles
+- **Writer model** — canonical name deduplication for article authors, `split_author_string` handles multi-author bylines (comma, "and", JSON arrays)
+- **WriterProfileService** — cross-article aggregation with Haiku-powered belief clustering, per-writer radar profiles
+- **Multi-author support** — co-authored articles appear in both writers' profiles via Ruby-side canonical matching
+- **Per-figure sentiment tracking** — positive/negative/neutral sentiment with intensity per mentioned figure
+- **Topic tags and implied beliefs** — fixed taxonomy classification and writer assumption extraction
+- **UniqueEnqueue concern** — reusable `around_enqueue` dedup for any job class, prevents duplicate BulkJobs when "analyze all" is clicked multiple times
+- **Reanalysis rake tasks** — `news_bias:reanalyze` and `news_bias:link_writers` for batch operations
 
 ### Fixed
-- **Highlighter retina quality** — canvas buffer now scales by devicePixelRatio for crisp rendering on retina displays (mobile Safari)
-- **Highlighter mobile multi-highlight** — replaced useState with useRef for drag state tracking to fix stale closure causing lost highlights on touch; touch listeners registered imperatively with `{ passive: false }` to guarantee preventDefault works on mobile Safari
+- **Publication page missing articles** — LEFT JOIN + `where.not(status: 'unworthy')` excluded NULL (unanalyzed) articles, now uses explicit `OR status IS NULL`
+
+## [0.24.4.0] - 2026-02-18
+
+### Fixed
+- **Pipeline bug: clean_content never populated** — PublicationSyncJob and UrlContentFetcher now call ArticleContentCleaner when creating/updating articles (was always nil because FirecrawlService doesn't return a `:clean_content` key)
+- **Backfill 586 nil articles** — migration re-cleans articles that were saved without clean_content
 
 ### Changed
-- **DigestReviewer refactored** — Now uses shared ItemList, UserInfoPanel, useToast instead of inline duplicates (~90 lines removed)
-- **Full-viewport layouts** — Inbox and membership review pages use 100vh layout instead of content-dependent sizing
+- **Publication show page** — replaced boxy stat cards with clean inline stats, proper admin-* CSS classes, better table formatting
+
+## [0.24.3.0] - 2026-02-19
+
+### Added
+- **People & Organization tracking** — Figure and Entity models for canonical people/organizations mentioned in news articles, with deduplication via canonical_name
+- **MentionExtractor service** — resolves LLM-extracted names to canonical Figure/Entity records, creates join table entries with role tracking (quoted/mentioned/subject)
+- **Extended Haiku extraction** — `mentioned_figures` and `mentioned_entities` arrays added to EXTRACTION_TOOL schema, no additional LLM call needed
+- **People admin view** (`/admin/news_bias/figures`) — ranked list with mention counts and avg bias, detail pages with per-publication breakdown
+- **Organizations admin view** (`/admin/news_bias/entities`) — same pattern with entity_type badges (company/government/nonprofit/advocacy/media/union/school)
+- **Mentions card on article detail** — linked Figure/Entity badges after Sourcing Analysis section, with "quoted" indicator for quoted sources
+- **Sidebar sub-navigation** — "People" and "Organizations" items under News Bias in admin nav
+- **Backfill rake task** (`news_bias:backfill_mentions`) — populates figures from existing `sourcing_analysis.quoted_sources` data, zero LLM cost
+- **ArticleContentCleaner concern** — shared regex cleaner replaces LLM-based clean_content extraction, fixes 18% of articles truncated by Haiku's 8k max_tokens limit
+- **Reclean data migration** — automatically fixes all truncated articles on deploy (976 articles restored to full content)
+- **Preview rake task** (`news_bias:preview_clean`) — read-only corpus analysis for iterating on regex patterns
+
+### Fixed
+- **Publication domain validation** — `Publication.valid_domain_for?` rejects URLs that don't match the publication's domain pattern, preventing misattribution from Firecrawl discover_urls outbound links
+- **Truncated article content** — article 28274 goes from 741 chars to 62,393 chars; ContentMediaProcessor now uses regex cleaning (no token limits) + small metadata-only Haiku call
+
+## [0.24.1.0] - 2026-02-18
+
+### Added
+- **News Bias Analysis V1** — two-pass LLM analysis (Haiku extraction + Sonnet judgment) of already-scraped articles for political bias and journalistic quality
+- **ArticleAnalysis model** — stores bias_score (-100 to +100), quality_score (0-100), logical fallacies, loaded language, sourcing analysis, unsubstantiated claims, and framing analysis per article
+- **ArticleBiasAnalyzer service** — Pass 1 extracts structured facts (article type, sources, claims, loaded phrases), Pass 2 evaluates for bias/quality scoring
+- **Admin News Bias dashboard** — bias distribution bar, publication leaderboard with left/center/right counts, recent analyses table
+- **Publication detail view** — writer breakdown with per-writer bias averages, paginated article list
+- **Writer detail view** — cross-publication analysis with common fallacy patterns
+- **Analysis detail view** — full structured output with bias spectrum, fallacies, loaded language, sourcing balance, unsubstantiated claims, and framing analysis
+- **Bulk analysis** — "Analyze All" and per-publication analysis via BulkJob (throttled concurrency 2)
+- **Admin sidebar link** — News Bias nav item with balance scale icon
 
 ## [0.24.0.0] - 2026-02-17
 
 ### Added
-- **Unified Tailwind styling** — DigestReviewer, InboxQueue, and MembershipReviewer all converted from inline styles to Tailwind classes
-- **Welcome email approve-queue workflow** — MembershipReviewer now queues welcome emails for batch send instead of sending one at a time. `[a]` key queues, "Send All Queued" sends batch, with sending poll for real-time status
-- **InboxQueue state machine guards** — `isActionable` guard, modifier key passthrough (Cmd+R won't trigger regenerate), skip rollback on API failure
-- **Shared helpers consolidation** — `scoreBadge` extracted to `shared/helpers.ts`, `scoreColor` type accepts undefined
-- **inbox_responses controller tests** — 8 new tests covering show, update, approve, skip, regenerate, and auth guard
-- **Welcome email batch send endpoint** — `POST /admin/memberships/send_queued_welcomes` sends all approved welcome emails in one batch
 - **Section image generation** — select text in body textarea to generate section-specific images via flyout (desktop speech bubble) or floating bar (mobile)
 - **Multi-select concept generation** — select multiple concept cards + custom prompt, generate images in parallel with per-concept progress tracking
 - **Image caption service** — Claude Sonnet generates contextual captions connecting images to article content
@@ -358,32 +337,10 @@ Garry's List 1.0 -- the admin inbox is ready for production scale.
 - **Concept validation** — filters out meta-commentary and garbage from thinking models (min length, blocklist patterns)
 
 ### Fixed
-- **inbox_responses skip bug** — skip action no longer crashes on `UserReply.find(params[:id])` with mismatched UserEmail ID; uses `@response.in_response_to_reply` directly
-- **MembershipReviewer `x` key consistency** — `x` now means "skip" (advance to next) matching DigestReviewer and InboxQueue behavior. Reject is button-only (no keyboard shortcut) to prevent accidental rejections
 - **Heading line-height** — h2 (1.2) and h3 (1.25) tightened for multi-line post headings
 - **GUID source attribution** — inline media renderer no longer shows `upload://UUID` as source text
 - **Body textarea autoresize** — defers initial sizing with setTimeout+RAF for layout settling
 - **Form submit button removed** — redundant "Update Post" button removed since editor toolbar handles save
-
-## [0.23.11.0] - 2026-02-17
-
-### Added
-- **Skip/Unskip toggle** — `x` key toggles between skip and unskip; unskip preserves generated content
-- **Button state machine** — all action buttons disabled for non-actionable states (pending/generating/sending/sent)
-- **Counter cache fixes** — `approved_count` decrements on skip-from-approved and regenerate-from-approved
-- **Sending poll** — email list polls during send flow, updating `sending → sent` status in real time
-- **No-membership user test coverage** — digest generation tests for users without memberships
-- **Inbox threaded conversations** — Inbox now groups emails and replies by conversation_id, showing full email thread context (outbound welcome/digest, inbound reply, AI draft) instead of isolated replies
-- **Email headers in inbox** — Each message shows From, To, CC, Subject, and Date headers so admins can see who actually sent a reply
-- **"All" inbox tab** — New filter tab shows all conversations with replies, not just those needing review
-- **Email metadata storage** — Inbound emails now store `to_addresses`, `cc_addresses`, and `html_body` from the Resend API for full header fidelity
-
-### Fixed
-- **Send All Queued race condition** — optimistic update now fires before API call, preventing stale detail sync from overwriting `sending` back to `approved`. Detail sync guard never overwrites `sending`/`sent` states
-- **Keyboard shortcut Cmd+R/Ctrl+R** — modifier keys now pass through to browser instead of triggering regenerate
-- **Digest page layout** — full viewport height instead of content-dependent truncation
-- **Inbox sender display** — Shows the actual sender (e.g., garry@ycombinator.com) instead of the recipient's name
-- **Double "Inbox zero" bug** — Removed ERB empty state that duplicated React's empty state
 
 ## [0.23.10.0] - 2026-02-17
 
@@ -393,11 +350,6 @@ Garry's List 1.0 -- the admin inbox is ready for production scale.
 - **PublicationSyncJob N+1 queries** — pre-indexed article_crawls by URL with `index_by`, replacing 3 per-article `find_by` calls with O(1) hash lookups (Sentry #7267403879)
 
 ### Added
-- **Block User** - Hard block that kills all sessions, prevents login (password/magic link/OAuth), suppresses all outbound emails, and drops inbound emails. Blocked users see minimal "account suspended" page
-- **BlockedUserInterceptor** - Mail interceptor suppresses delivery to blocked users before BounceInterceptor runs
-- **Inbound email drop** - Replies from blocked users silently dropped in ResendWebhooksController
-- **Admin block/unblock** - One-click block with confirmation from admin show page. Tracks who blocked and when. Cannot block admin users
-- **Admin index tabs** - Expanded from 4 to 8 tabs: All, Active, Approved, Applied, No App, Blocked, Admins, Lifetime
 - **RSS feed caching** — feed responses cached using same pattern as homepage, invalidated on post publish/unpublish/destroy
 - **CronRunnable start logging** — all cron jobs now log their key at start for timing diagnostics
 
@@ -552,20 +504,6 @@ Garry's List 1.0 -- the admin inbox is ready for production scale.
 - **Inbound email webhooks silently failing** - `email.received` webhooks from Resend with missing body text (e.g. replayed webhooks) caused `raw_body` validation failure, silently swallowed by rescue. Now defaults to `"(no body)"` so UserReply is always created
 - **Welcome emails stuck in "sending" forever** - `mark_sent!` was never called after `deliver_later`. Now triggered by `email.sent` webhook when mailer tag is `UserMailer_welcome` or `UserMailer_response`
 - **Inbound email fallback too restrictive** - Fallback user lookup only searched for `status: "sent"` emails, missing welcome emails stuck in "sending". Now searches both `sent` and `sending`
-
-## [0.23.2.0] - 2026-02-15
-
-### Added
-- **DigestReviewer three-pane layout** - Redesigned digest reviewer with left (user list), center (editor), right (user context + panels) matching InboxQueue's UX. Moved Embeds, Diff, AI Logs to collapsible right panel
-- **Keyboard shortcuts for DigestReviewer** - j/k navigate, a approve, x skip, e focus editor, r regenerate, Esc blur, Cmd+Enter approve from editor. Status bar shows available shortcuts
-- **User context in digest review** - Right panel shows affinity score badge, social links, admin summary, and recent memories for the selected user
-- **Optimistic advance** - Approve/skip immediately advances to next pending email with rollback on API failure
-- **Debounced preview** - Markdown preview updates with 150ms debounce for smooth editing
-- **Self-improvement loop** - ResponsePromptBuilder includes up to 5 recent edited response examples as few-shot learning for AI draft generation
-- **Shared helpers** - Extracted `apiFetch`, `scoreColor`, `timeAgo`, `escapeHtml`, `digestBodyToPreviewHtml` from InboxQueue + DigestReviewer into shared module with 19 unit tests
-
-### Changed
-- **User context API** - DigestEmail show endpoint now includes affinity_score, admin_summary, social_connections, and memories
 
 ## [0.23.1.1] - 2026-02-15
 

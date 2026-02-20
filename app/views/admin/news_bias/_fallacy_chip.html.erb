@@ -1,0 +1,13 @@
+<%# Renders a fallacy chip with type and optional evidence.
+    Usage: render "fallacy_chip", fallacy: { "type" => "appeal_to_emotion", "evidence" => "...", "explanation" => "..." } %>
+<div style="margin-bottom: 6px;">
+  <span class="fallacy-chip">
+    <%= fallacy["type"]&.tr("_", " ")&.titleize %>
+  </span>
+  <% if fallacy["evidence"].present? %>
+    <div class="evidence-quote"><%= fallacy["evidence"].truncate(200) %></div>
+  <% end %>
+  <% if fallacy["explanation"].present? %>
+    <div style="font-size: 11px; color: var(--hills); margin-left: 4px;"><%= fallacy["explanation"] %></div>
+  <% end %>
+</div>

@@ -1,0 +1,9 @@
+name: 48hills_opinion_unlabeled
+description: 48 Hills article with opinion content but no URL/metadata signal — LLM needed
+content_source_id: 31983
+expected_content_type: opinion
+expectations:
+  - type: content_type_in
+    values:
+      - opinion
+      - advocacy

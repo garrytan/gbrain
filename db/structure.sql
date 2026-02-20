@@ -111,7 +111,8 @@ CREATE TABLE public.content_sources (
     garrylist_worthy boolean,
     author_expertise character varying,
     publication_type character varying,
-    search_vector tsvector
+    search_vector tsvector,
+    writer_id bigint
 );
 
 
@@ -404,6 +405,65 @@ CREATE TABLE public.ar_internal_metadata (
 
 
 --
+-- Name: article_analyses; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.article_analyses (
+    id bigint NOT NULL,
+    content_source_id bigint NOT NULL,
+    publication_id bigint,
+    article_type character varying,
+    bias_score integer,
+    quality_score integer,
+    bias_reasoning text,
+    logical_fallacies jsonb DEFAULT '[]'::jsonb,
+    loaded_language jsonb DEFAULT '[]'::jsonb,
+    sourcing_analysis jsonb DEFAULT '{}'::jsonb,
+    unsubstantiated_claims jsonb DEFAULT '[]'::jsonb,
+    framing_analysis jsonb DEFAULT '{}'::jsonb,
+    key_concerns jsonb DEFAULT '[]'::jsonb,
+    model_used character varying,
+    status character varying DEFAULT 'pending'::character varying NOT NULL,
+    last_error text,
+    input_token_count integer,
+    output_token_count integer,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    violation_scores jsonb DEFAULT '{}'::jsonb,
+    figure_sentiments jsonb DEFAULT '[]'::jsonb,
+    topic_tags jsonb DEFAULT '[]'::jsonb,
+    implied_beliefs jsonb DEFAULT '[]'::jsonb,
+    bias_sub_scores jsonb DEFAULT '{}'::jsonb,
+    quality_sub_scores jsonb DEFAULT '{}'::jsonb,
+    writer_id bigint,
+    analysis_mode character varying DEFAULT 'news'::character varying,
+    commentary_violation_scores jsonb,
+    commentary_quality_sub_scores jsonb,
+    commentary_quality_score integer,
+    entity_sentiments jsonb
+);
+
+
+--
+-- Name: article_analyses_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.article_analyses_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: article_analyses_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.article_analyses_id_seq OWNED BY public.article_analyses.id;
+
+
+--
 -- Name: article_crawls; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -438,6 +498,80 @@ CREATE SEQUENCE public.article_crawls_id_seq
 --
 
 ALTER SEQUENCE public.article_crawls_id_seq OWNED BY public.article_crawls.id;
+
+
+--
+-- Name: article_entity_mentions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.article_entity_mentions (
+    id bigint NOT NULL,
+    article_analysis_id bigint NOT NULL,
+    entity_id bigint NOT NULL,
+    role character varying,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    sentiment character varying,
+    intensity integer,
+    evidence text,
+    framing character varying
+);
+
+
+--
+-- Name: article_entity_mentions_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.article_entity_mentions_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: article_entity_mentions_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.article_entity_mentions_id_seq OWNED BY public.article_entity_mentions.id;
+
+
+--
+-- Name: article_figure_mentions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.article_figure_mentions (
+    id bigint NOT NULL,
+    article_analysis_id bigint NOT NULL,
+    figure_id bigint NOT NULL,
+    role character varying,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    sentiment character varying,
+    intensity integer,
+    evidence text,
+    framing character varying
+);
+
+
+--
+-- Name: article_figure_mentions_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.article_figure_mentions_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: article_figure_mentions_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.article_figure_mentions_id_seq OWNED BY public.article_figure_mentions.id;
 
 
 --
@@ -1263,6 +1397,41 @@ ALTER SEQUENCE public.email_events_id_seq OWNED BY public.email_events.id;
 
 
 --
+-- Name: entities; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.entities (
+    id bigint NOT NULL,
+    name character varying NOT NULL,
+    canonical_name character varying NOT NULL,
+    slug character varying NOT NULL,
+    entity_type character varying,
+    organization_id bigint,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: entities_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.entities_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: entities_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.entities_id_seq OWNED BY public.entities.id;
+
+
+--
 -- Name: event_invitations; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1379,6 +1548,41 @@ CREATE SEQUENCE public.feature_flags_id_seq
 --
 
 ALTER SEQUENCE public.feature_flags_id_seq OWNED BY public.feature_flags.id;
+
+
+--
+-- Name: figures; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.figures (
+    id bigint NOT NULL,
+    name character varying NOT NULL,
+    canonical_name character varying NOT NULL,
+    slug character varying NOT NULL,
+    affiliation character varying,
+    person_id bigint,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: figures_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.figures_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: figures_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.figures_id_seq OWNED BY public.figures.id;
 
 
 --
@@ -2041,6 +2245,43 @@ ALTER SEQUENCE public.processing_runs_id_seq OWNED BY public.processing_runs.id;
 
 
 --
+-- Name: publication_insights; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.publication_insights (
+    id bigint NOT NULL,
+    publication_id bigint NOT NULL,
+    status character varying DEFAULT 'pending'::character varying NOT NULL,
+    observations jsonb DEFAULT '[]'::jsonb,
+    stats_snapshot jsonb DEFAULT '{}'::jsonb,
+    model_used character varying,
+    last_error character varying,
+    generated_at timestamp(6) without time zone,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: publication_insights_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.publication_insights_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: publication_insights_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.publication_insights_id_seq OWNED BY public.publication_insights.id;
+
+
+--
 -- Name: publications; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2071,7 +2312,9 @@ CREATE TABLE public.publications (
     updated_at timestamp(6) without time zone NOT NULL,
     rss_url character varying,
     scraper_type character varying DEFAULT 'firecrawl'::character varying,
-    max_articles_per_sync integer DEFAULT 50
+    max_articles_per_sync integer DEFAULT 50,
+    outlet_mode character varying DEFAULT 'news'::character varying,
+    affinity_score integer
 );
 
 
@@ -2768,6 +3011,41 @@ ALTER SEQUENCE public.users_id_seq OWNED BY public.users.id;
 
 
 --
+-- Name: writers; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.writers (
+    id bigint NOT NULL,
+    name character varying NOT NULL,
+    canonical_name character varying NOT NULL,
+    slug character varying NOT NULL,
+    publication_id bigint,
+    bio text,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: writers_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.writers_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: writers_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.writers_id_seq OWNED BY public.writers.id;
+
+
+--
 -- Name: x_accounts; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2900,10 +3178,31 @@ ALTER TABLE ONLY public.applicant_screenings ALTER COLUMN id SET DEFAULT nextval
 
 
 --
+-- Name: article_analyses id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.article_analyses ALTER COLUMN id SET DEFAULT nextval('public.article_analyses_id_seq'::regclass);
+
+
+--
 -- Name: article_crawls id; Type: DEFAULT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.article_crawls ALTER COLUMN id SET DEFAULT nextval('public.article_crawls_id_seq'::regclass);
+
+
+--
+-- Name: article_entity_mentions id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.article_entity_mentions ALTER COLUMN id SET DEFAULT nextval('public.article_entity_mentions_id_seq'::regclass);
+
+
+--
+-- Name: article_figure_mentions id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.article_figure_mentions ALTER COLUMN id SET DEFAULT nextval('public.article_figure_mentions_id_seq'::regclass);
 
 
 --
@@ -3054,6 +3353,13 @@ ALTER TABLE ONLY public.email_events ALTER COLUMN id SET DEFAULT nextval('public
 
 
 --
+-- Name: entities id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.entities ALTER COLUMN id SET DEFAULT nextval('public.entities_id_seq'::regclass);
+
+
+--
 -- Name: event_invitations id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -3072,6 +3378,13 @@ ALTER TABLE ONLY public.events ALTER COLUMN id SET DEFAULT nextval('public.event
 --
 
 ALTER TABLE ONLY public.feature_flags ALTER COLUMN id SET DEFAULT nextval('public.feature_flags_id_seq'::regclass);
+
+
+--
+-- Name: figures id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.figures ALTER COLUMN id SET DEFAULT nextval('public.figures_id_seq'::regclass);
 
 
 --
@@ -3194,6 +3507,13 @@ ALTER TABLE ONLY public.processing_runs ALTER COLUMN id SET DEFAULT nextval('pub
 
 
 --
+-- Name: publication_insights id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.publication_insights ALTER COLUMN id SET DEFAULT nextval('public.publication_insights_id_seq'::regclass);
+
+
+--
 -- Name: publications id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -3313,6 +3633,13 @@ ALTER TABLE ONLY public.users ALTER COLUMN id SET DEFAULT nextval('public.users_
 
 
 --
+-- Name: writers id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.writers ALTER COLUMN id SET DEFAULT nextval('public.writers_id_seq'::regclass);
+
+
+--
 -- Name: x_accounts id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -3375,11 +3702,35 @@ ALTER TABLE ONLY public.ar_internal_metadata
 
 
 --
+-- Name: article_analyses article_analyses_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.article_analyses
+    ADD CONSTRAINT article_analyses_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: article_crawls article_crawls_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.article_crawls
     ADD CONSTRAINT article_crawls_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: article_entity_mentions article_entity_mentions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.article_entity_mentions
+    ADD CONSTRAINT article_entity_mentions_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: article_figure_mentions article_figure_mentions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.article_figure_mentions
+    ADD CONSTRAINT article_figure_mentions_pkey PRIMARY KEY (id);
 
 
 --
@@ -3551,6 +3902,14 @@ ALTER TABLE ONLY public.email_events
 
 
 --
+-- Name: entities entities_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.entities
+    ADD CONSTRAINT entities_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: event_invitations event_invitations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3572,6 +3931,14 @@ ALTER TABLE ONLY public.events
 
 ALTER TABLE ONLY public.feature_flags
     ADD CONSTRAINT feature_flags_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: figures figures_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.figures
+    ADD CONSTRAINT figures_pkey PRIMARY KEY (id);
 
 
 --
@@ -3708,6 +4075,14 @@ ALTER TABLE ONLY public.processing_outcomes
 
 ALTER TABLE ONLY public.processing_runs
     ADD CONSTRAINT processing_runs_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: publication_insights publication_insights_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.publication_insights
+    ADD CONSTRAINT publication_insights_pkey PRIMARY KEY (id);
 
 
 --
@@ -3855,6 +4230,14 @@ ALTER TABLE ONLY public.users
 
 
 --
+-- Name: writers writers_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.writers
+    ADD CONSTRAINT writers_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: x_accounts x_accounts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3868,6 +4251,20 @@ ALTER TABLE ONLY public.x_accounts
 
 ALTER TABLE ONLY public.x_posts
     ADD CONSTRAINT x_posts_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: idx_article_entity_uniq; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_article_entity_uniq ON public.article_entity_mentions USING btree (article_analysis_id, entity_id);
+
+
+--
+-- Name: idx_article_figure_uniq; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_article_figure_uniq ON public.article_figure_mentions USING btree (article_analysis_id, figure_id);
 
 
 --
@@ -4018,6 +4415,48 @@ CREATE UNIQUE INDEX index_applicant_screenings_on_user_id ON public.applicant_sc
 
 
 --
+-- Name: index_article_analyses_on_analysis_mode; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_article_analyses_on_analysis_mode ON public.article_analyses USING btree (analysis_mode);
+
+
+--
+-- Name: index_article_analyses_on_content_source_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_article_analyses_on_content_source_id ON public.article_analyses USING btree (content_source_id);
+
+
+--
+-- Name: index_article_analyses_on_publication_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_article_analyses_on_publication_id ON public.article_analyses USING btree (publication_id);
+
+
+--
+-- Name: index_article_analyses_on_publication_id_and_status; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_article_analyses_on_publication_id_and_status ON public.article_analyses USING btree (publication_id, status);
+
+
+--
+-- Name: index_article_analyses_on_status; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_article_analyses_on_status ON public.article_analyses USING btree (status);
+
+
+--
+-- Name: index_article_analyses_on_writer_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_article_analyses_on_writer_id ON public.article_analyses USING btree (writer_id);
+
+
+--
 -- Name: index_article_crawls_on_content_source_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4043,6 +4482,34 @@ CREATE INDEX index_article_crawls_on_crawl_run_id_and_status ON public.article_c
 --
 
 CREATE INDEX index_article_crawls_on_url ON public.article_crawls USING btree (url);
+
+
+--
+-- Name: index_article_entity_mentions_on_article_analysis_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_article_entity_mentions_on_article_analysis_id ON public.article_entity_mentions USING btree (article_analysis_id);
+
+
+--
+-- Name: index_article_entity_mentions_on_entity_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_article_entity_mentions_on_entity_id ON public.article_entity_mentions USING btree (entity_id);
+
+
+--
+-- Name: index_article_figure_mentions_on_article_analysis_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_article_figure_mentions_on_article_analysis_id ON public.article_figure_mentions USING btree (article_analysis_id);
+
+
+--
+-- Name: index_article_figure_mentions_on_figure_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_article_figure_mentions_on_figure_id ON public.article_figure_mentions USING btree (figure_id);
 
 
 --
@@ -4459,6 +4926,13 @@ CREATE UNIQUE INDEX index_content_sources_on_source_url ON public.content_source
 
 
 --
+-- Name: index_content_sources_on_writer_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_content_sources_on_writer_id ON public.content_sources USING btree (writer_id);
+
+
+--
 -- Name: index_crawl_runs_on_created_at; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4585,6 +5059,27 @@ CREATE INDEX index_email_events_on_user_id ON public.email_events USING btree (u
 
 
 --
+-- Name: index_entities_on_canonical_name; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_entities_on_canonical_name ON public.entities USING btree (canonical_name);
+
+
+--
+-- Name: index_entities_on_organization_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_entities_on_organization_id ON public.entities USING btree (organization_id);
+
+
+--
+-- Name: index_entities_on_slug; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_entities_on_slug ON public.entities USING btree (slug);
+
+
+--
 -- Name: index_event_invitations_on_event_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4631,6 +5126,27 @@ CREATE UNIQUE INDEX index_events_on_name ON public.events USING btree (name);
 --
 
 CREATE UNIQUE INDEX index_feature_flags_on_key ON public.feature_flags USING btree (key);
+
+
+--
+-- Name: index_figures_on_canonical_name; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_figures_on_canonical_name ON public.figures USING btree (canonical_name);
+
+
+--
+-- Name: index_figures_on_person_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_figures_on_person_id ON public.figures USING btree (person_id);
+
+
+--
+-- Name: index_figures_on_slug; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_figures_on_slug ON public.figures USING btree (slug);
 
 
 --
@@ -5138,6 +5654,13 @@ CREATE INDEX index_processing_runs_on_x_post_id ON public.processing_runs USING 
 
 
 --
+-- Name: index_publication_insights_on_publication_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_publication_insights_on_publication_id ON public.publication_insights USING btree (publication_id);
+
+
+--
 -- Name: index_publications_on_active; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -5551,6 +6074,27 @@ CREATE UNIQUE INDEX index_users_on_provider_and_uid ON public.users USING btree 
 
 
 --
+-- Name: index_writers_on_canonical_name; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_writers_on_canonical_name ON public.writers USING btree (canonical_name);
+
+
+--
+-- Name: index_writers_on_publication_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_writers_on_publication_id ON public.writers USING btree (publication_id);
+
+
+--
+-- Name: index_writers_on_slug; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_writers_on_slug ON public.writers USING btree (slug);
+
+
+--
 -- Name: index_x_accounts_on_active; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -5778,6 +6322,14 @@ ALTER TABLE ONLY public.districts
 
 
 --
+-- Name: article_entity_mentions fk_rails_142a0819b2; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.article_entity_mentions
+    ADD CONSTRAINT fk_rails_142a0819b2 FOREIGN KEY (entity_id) REFERENCES public.entities(id);
+
+
+--
 -- Name: user_emails fk_rails_164a616cfb; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5882,6 +6434,14 @@ ALTER TABLE ONLY public.comments
 
 
 --
+-- Name: article_figure_mentions fk_rails_324ce0c32a; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.article_figure_mentions
+    ADD CONSTRAINT fk_rails_324ce0c32a FOREIGN KEY (figure_id) REFERENCES public.figures(id);
+
+
+--
 -- Name: chat_messages fk_rails_32ca7a4872; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5946,6 +6506,14 @@ ALTER TABLE ONLY public.races
 
 
 --
+-- Name: publication_insights fk_rails_3bc2ce27eb; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.publication_insights
+    ADD CONSTRAINT fk_rails_3bc2ce27eb FOREIGN KEY (publication_id) REFERENCES public.publications(id);
+
+
+--
 -- Name: content_sources fk_rails_3e8a661022; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5994,6 +6562,22 @@ ALTER TABLE ONLY public.post_bundle_associations
 
 
 --
+-- Name: article_analyses fk_rails_4f2fa1dab3; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.article_analyses
+    ADD CONSTRAINT fk_rails_4f2fa1dab3 FOREIGN KEY (writer_id) REFERENCES public.writers(id);
+
+
+--
+-- Name: article_entity_mentions fk_rails_4fbf35d585; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.article_entity_mentions
+    ADD CONSTRAINT fk_rails_4fbf35d585 FOREIGN KEY (article_analysis_id) REFERENCES public.article_analyses(id);
+
+
+--
 -- Name: offices fk_rails_532c598edd; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6007,6 +6591,14 @@ ALTER TABLE ONLY public.offices
 
 ALTER TABLE ONLY public.content_sources
     ADD CONSTRAINT fk_rails_55fd177c14 FOREIGN KEY (pdf_hosted_file_id) REFERENCES public.pdf_hosted_files(id);
+
+
+--
+-- Name: article_analyses fk_rails_60f02c6969; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.article_analyses
+    ADD CONSTRAINT fk_rails_60f02c6969 FOREIGN KEY (publication_id) REFERENCES public.publications(id);
 
 
 --
@@ -6146,6 +6738,14 @@ ALTER TABLE ONLY public.ballot_measures
 
 
 --
+-- Name: content_sources fk_rails_97a213da45; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.content_sources
+    ADD CONSTRAINT fk_rails_97a213da45 FOREIGN KEY (writer_id) REFERENCES public.writers(id);
+
+
+--
 -- Name: tweet_links fk_rails_98a4f49e22; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6234,6 +6834,14 @@ ALTER TABLE ONLY public.article_crawls
 
 
 --
+-- Name: article_figure_mentions fk_rails_b2f52e5f35; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.article_figure_mentions
+    ADD CONSTRAINT fk_rails_b2f52e5f35 FOREIGN KEY (article_analysis_id) REFERENCES public.article_analyses(id);
+
+
+--
 -- Name: story_posts fk_rails_b3a0b1dbb3; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6298,6 +6906,14 @@ ALTER TABLE ONLY public.processing_runs
 
 
 --
+-- Name: writers fk_rails_cffd5350c9; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.writers
+    ADD CONSTRAINT fk_rails_cffd5350c9 FOREIGN KEY (publication_id) REFERENCES public.publications(id);
+
+
+--
 -- Name: content_media fk_rails_d01a3294d3; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6335,6 +6951,14 @@ ALTER TABLE ONLY public.post_classifications
 
 ALTER TABLE ONLY public.x_posts
     ADD CONSTRAINT fk_rails_dc385a9710 FOREIGN KEY (content_source_id) REFERENCES public.content_sources(id);
+
+
+--
+-- Name: entities fk_rails_dc402a0917; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.entities
+    ADD CONSTRAINT fk_rails_dc402a0917 FOREIGN KEY (organization_id) REFERENCES public.organizations(id);
 
 
 --
@@ -6383,6 +7007,22 @@ ALTER TABLE ONLY public.x_posts
 
 ALTER TABLE ONLY public.user_emails
     ADD CONSTRAINT fk_rails_e990cb2563 FOREIGN KEY (digest_run_id) REFERENCES public.digest_runs(id);
+
+
+--
+-- Name: article_analyses fk_rails_e9a209b49f; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.article_analyses
+    ADD CONSTRAINT fk_rails_e9a209b49f FOREIGN KEY (content_source_id) REFERENCES public.content_sources(id);
+
+
+--
+-- Name: figures fk_rails_ecf1b88ffb; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.figures
+    ADD CONSTRAINT fk_rails_ecf1b88ffb FOREIGN KEY (person_id) REFERENCES public.people(id);
 
 
 --
@@ -6490,10 +7130,18 @@ SET search_path TO "$user", public;
 INSERT INTO "schema_migrations" (version) VALUES
 ('20260220035224'),
 ('20260220032152'),
-('20260219214400'),
 ('20260219214306'),
 ('20260219201656'),
 ('20260219130000'),
+('20260219100009'),
+('20260219100008'),
+('20260219100007'),
+('20260219100006'),
+('20260219100005'),
+('20260219100004'),
+('20260219100003'),
+('20260219100002'),
+('20260219100001'),
 ('20260219100000'),
 ('20260219070000'),
 ('20260219060000'),
@@ -6502,6 +7150,9 @@ INSERT INTO "schema_migrations" (version) VALUES
 ('20260219010939'),
 ('20260219001054'),
 ('20260219001053'),
+('20260219000003'),
+('20260219000002'),
+('20260219000001'),
 ('20260219000000'),
 ('20260218202220'),
 ('20260218200001'),
@@ -6510,6 +7161,7 @@ INSERT INTO "schema_migrations" (version) VALUES
 ('20260218150433'),
 ('20260218150000'),
 ('20260218100000'),
+('20260218045559'),
 ('20260217055148'),
 ('20260216161721'),
 ('20260216090951'),
