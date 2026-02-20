@@ -4,6 +4,21 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.26.1.0] - 2026-02-20
+
+### Added
+- **Digest destroy action** — delete old/dead digest runs from the index page with confirmation dialog, handles circular FK cleanup between user_emails and user_replies
+- **Queue All button** — bulk-approve all generated emails in DigestReviewer with optimistic UI and rollback on failure
+- **User#display_name** — falls back to email address when name is blank, used in digest/batch email views
+
+### Changed
+- **Admin sidebar** — moved Inbox to top of navigation (after Dashboard), badge now shows "needs review" count instead of all unread replies
+- **Digest "To Review" filter** — queued (approved) and sending emails stay visible until actually sent, preventing items from disappearing mid-workflow
+- **Inbox empty state** — center pane now shows contextual message when filter/search yields no results instead of displaying stale content
+
+### Fixed
+- **Inbox selection bug** — center pane no longer shows stale conversation content when the filtered list is empty; selection now searches filtered list and auto-selects first visible item
+
 ## [0.26.0.0] - 2026-02-19
 
 ### Added
