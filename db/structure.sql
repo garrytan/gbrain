@@ -5250,13 +5250,6 @@ CREATE INDEX index_story_channels_on_story_id ON public.story_channels USING btr
 
 
 --
--- Name: index_story_channels_on_story_id_and_channel_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX index_story_channels_on_story_id_and_channel_id ON public.story_channels USING btree (story_id, channel_id);
-
-
---
 -- Name: index_story_posts_on_post_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -6495,6 +6488,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260220035224'),
 ('20260220032152'),
 ('20260219214400'),
 ('20260219214306'),
