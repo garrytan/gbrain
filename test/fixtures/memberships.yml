@@ -6,6 +6,10 @@ verified_user_membership:
   civic_issues: "Housing, Public Safety"
   civic_engagement: "Voted in local elections, Donated to candidates"
   why_join: "I want to be part of a community that cares about making the Bay Area a better place to live. I believe in practical solutions to housing, safety, and transit challenges."
+  grew_up: "I grew up in the Sunset district of San Francisco watching my parents struggle to afford their rent even as tech money poured into the city. That experience shaped my belief that housing policy is the most important issue facing California."
+  civic_anger_story: "When my local supervisor killed a 100-unit housing project on Geary Boulevard because five homeowners complained about parking, I knew I had to get involved in local politics."
+  most_broken: "The permitting process in San Francisco takes 3-5 years to approve even a simple housing project. We need to streamline approvals and reduce the power of discretionary review."
+  influential_leader: "Scott Wiener showed me that you can be a progressive Democrat and still fight for housing. His SB-35 legislation was a masterclass in pragmatic policy."
   applied_at: <%= 30.days.ago.to_fs(:db) %>
   approved_at: <%= 25.days.ago.to_fs(:db) %>
   activated_at: <%= 25.days.ago.to_fs(:db) %>
