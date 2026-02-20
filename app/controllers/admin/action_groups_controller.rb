@@ -1,0 +1,46 @@
+class Admin::ActionGroupsController < Admin::BaseController
+  def index
+    @action_groups = ActionGroup.ordered
+    @join_counts = ActionGroupMembership.group(:action_group_id).count
+  end
+
+  def new
+    @action_group = ActionGroup.new
+  end
+
+  def create
+    @action_group = ActionGroup.new(action_group_params)
+
+    if @action_group.save
+      redirect_to admin_action_groups_path, notice: "Action group created."
+    else
+      render :new, status: :unprocessable_entity
+    end
+  end
+
+  def edit
+    @action_group = ActionGroup.find(params[:id])
+  end
+
+  def update
+    @action_group = ActionGroup.find(params[:id])
+
+    if @action_group.update(action_group_params)
+      redirect_to admin_action_groups_path, notice: "Action group updated."
+    else
+      render :edit, status: :unprocessable_entity
+    end
+  end
+
+  def destroy
+    @action_group = ActionGroup.find(params[:id])
+    @action_group.destroy
+    redirect_to admin_action_groups_path, notice: "Action group deleted."
+  end
+
+  private
+
+  def action_group_params
+    params.require(:action_group).permit(:name, :description, :join_info, :position, :is_active)
+  end
+end

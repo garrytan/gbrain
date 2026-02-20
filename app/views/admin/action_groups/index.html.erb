@@ -1,0 +1,52 @@
+<div class="admin-panel min-h-screen p-6">
+  <div class="flex justify-between items-center mb-4">
+    <h1 class="text-xl font-semibold">Action Groups</h1>
+    <%= link_to "Add Group", new_admin_action_group_path, class: "btn btn-primary" %>
+  </div>
+
+  <% if @action_groups.empty? %>
+    <div class="card p-8 text-center">
+      <p class="text-light">No action groups yet.</p>
+      <p class="mt-2"><%= link_to "Create your first action group", new_admin_action_group_path, class: "link" %></p>
+    </div>
+  <% else %>
+    <div class="card">
+      <table>
+        <thead>
+          <tr>
+            <th>Name</th>
+            <th>Members</th>
+            <th>Position</th>
+            <th>Active</th>
+            <th style="text-align: right;">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @action_groups.each do |group| %>
+            <tr>
+              <td>
+                <span class="font-medium text-primary"><%= group.name %></span>
+                <% if group.description.present? %>
+                  <p class="text-muted text-xs mt-1"><%= truncate(group.description, length: 80) %></p>
+                <% end %>
+              </td>
+              <td><span class="font-medium"><%= @join_counts[group.id] || 0 %></span></td>
+              <td class="text-light"><%= group.position %></td>
+              <td>
+                <% if group.is_active %>
+                  <span class="text-xs font-medium px-2 py-0.5 rounded-full" style="background: #E8F5E9; color: #2E7D32;">Active</span>
+                <% else %>
+                  <span class="text-xs font-medium px-2 py-0.5 rounded-full" style="background: #FFEBEE; color: #C62828;">Inactive</span>
+                <% end %>
+              </td>
+              <td style="text-align: right;">
+                <%= link_to "Edit", edit_admin_action_group_path(group), class: "link mr-3" %>
+                <%= button_to "Delete", admin_action_group_path(group), method: :delete, class: "link-danger", style: "background: none; border: none; cursor: pointer; font-size: 13px;", data: { turbo_confirm: "Are you sure? This will remove all member joins too." } %>
+              </td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+  <% end %>
+</div>

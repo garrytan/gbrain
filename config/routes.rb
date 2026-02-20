@@ -91,6 +91,11 @@ Rails.application.routes.draw do
     resources :comments, only: %i[create destroy]
   end
 
+  # Action Groups
+  resources :action_groups, only: [:index] do
+    post :join, on: :member
+  end
+
   # Channels (Browse by Topic)
   resources :channels, only: [:index]
 
@@ -261,6 +266,7 @@ Rails.application.routes.draw do
         post :set_thumbnail
       end
     end
+    resources :action_groups
     resources :events do
       member do
         post :invite

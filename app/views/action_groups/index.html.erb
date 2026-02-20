@@ -1,0 +1,60 @@
+<div class="max-w-3xl mx-auto px-4 sm:px-6 py-8">
+  <div class="mb-8">
+    <h1 class="font-display text-3xl text-earth-dark">Action Groups</h1>
+    <p class="text-earth mt-2">Join a group to connect with members who care about the same issues you do.</p>
+  </div>
+
+  <div class="space-y-10">
+    <% @action_groups.each do |group| %>
+      <div data-controller="action-group-join" data-action-group-join-id-value="<%= group.id %>">
+        <hr class="border-hills/30 mb-4">
+        <h2 class="text-xl font-semibold text-earth-dark"><%= group.name %></h2>
+        <% if group.description.present? %>
+          <p class="text-earth mt-2"><%= group.description %></p>
+        <% end %>
+
+        <div class="mt-4">
+          <% if @joined_group_ids.include?(group.id) %>
+            <span class="inline-flex items-center gap-1.5 text-sm font-medium text-bridge">
+              <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd"/></svg>
+              Joined
+            </span>
+            <p class="text-earth text-sm mt-2"><%= group.join_info.presence || ActionGroupsController::DEFAULT_JOIN_INFO %></p>
+          <% else %>
+            <button
+              type="button"
+              class="bg-bridge hover:bg-bridge-dark text-white px-4 py-2 rounded-lg text-sm font-semibold transition-colors"
+              data-action="click->action-group-join#join"
+              data-action-group-join-target="button"
+            >
+              Join
+            </button>
+          <% end %>
+        </div>
+
+        <%# Modal shown after joining %>
+        <div class="hidden fixed inset-0 z-50" data-action-group-join-target="modal">
+          <div class="absolute inset-0 bg-black/50" data-action="click->action-group-join#closeModal"></div>
+          <div class="absolute inset-0 flex items-center justify-center p-4">
+            <div class="bg-white rounded-xl shadow-lg p-6 max-w-sm w-full relative">
+              <button type="button" class="absolute top-3 right-3 text-hills hover:text-earth-dark" data-action="click->action-group-join#closeModal">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+                </svg>
+              </button>
+              <h3 class="text-lg font-semibold text-earth-dark mb-3">You're in!</h3>
+              <p class="text-earth text-sm" data-action-group-join-target="joinInfo"></p>
+              <button type="button" class="mt-4 bg-bridge hover:bg-bridge-dark text-white px-4 py-2 rounded-lg text-sm font-semibold transition-colors w-full" data-action="click->action-group-join#closeModal">
+                Got it
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    <% end %>
+  </div>
+
+  <div class="mt-12 pt-8 border-t border-hills/30">
+    <p class="text-earth">Not seeing the issue you want to tackle? Email <a href="mailto:hello@garryslist.org" class="text-bridge hover:text-bridge-dark font-medium">hello@garryslist.org</a> and we'll help you make it happen.</p>
+  </div>
+</div>

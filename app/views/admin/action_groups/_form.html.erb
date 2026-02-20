@@ -1,0 +1,103 @@
+<style>
+  .action-group-form .form-label {
+    display: block;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--earth-dark, #2F2C27);
+    margin-bottom: 4px;
+  }
+  .action-group-form .form-input {
+    width: 100%;
+    padding: 8px 10px;
+    font-size: 13px;
+    border: 1px solid var(--fog-dark, #C9C5C0);
+    border-radius: 4px;
+    background: white;
+    color: var(--earth-dark, #2F2C27);
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+  }
+  .action-group-form .form-input:focus {
+    outline: none;
+    border-color: var(--bridge, #B04A32);
+    box-shadow: 0 0 0 2px rgba(176, 74, 50, 0.1);
+  }
+  .action-group-form .form-hint {
+    font-size: 11px;
+    color: var(--earth-mid, #4A4840);
+    margin-top: 4px;
+  }
+  .action-group-form .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 8px 16px;
+    font-size: 13px;
+    font-weight: 500;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: all 0.15s;
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+  }
+  .action-group-form .btn-primary { background: var(--bridge, #B04A32); color: white; border-color: var(--bridge, #B04A32); }
+  .action-group-form .btn-primary:hover { background: var(--bridge-dark, #8A3A28); border-color: var(--bridge-dark, #8A3A28); }
+  .action-group-form .btn-secondary { background: var(--fog, #E2DFDA); color: var(--earth-mid, #4A4840); border-color: var(--fog-dark, #C9C5C0); }
+  .action-group-form .btn-secondary:hover { background: var(--fog-dark, #C9C5C0); }
+  .action-group-form .error-box {
+    background: #FFEBEE;
+    border: 1px solid #FFCDD2;
+    color: #C62828;
+    padding: 12px;
+    border-radius: 4px;
+    margin-bottom: 16px;
+    font-size: 12px;
+  }
+  .action-group-form .error-box ul { margin: 0; padding-left: 16px; }
+</style>
+
+<div class="action-group-form">
+  <%= form_with model: [:admin, action_group] do |form| %>
+    <% if action_group.errors.any? %>
+      <div class="error-box">
+        <ul>
+          <% action_group.errors.full_messages.each do |message| %>
+            <li><%= message %></li>
+          <% end %>
+        </ul>
+      </div>
+    <% end %>
+
+    <div style="margin-bottom: 16px;">
+      <%= form.label :name, class: "form-label" %>
+      <%= form.text_field :name, class: "form-input", placeholder: "e.g., Fraud in California" %>
+    </div>
+
+    <div style="margin-bottom: 16px;">
+      <%= form.label :description, class: "form-label" %>
+      <%= form.text_area :description, rows: 3, class: "form-input", placeholder: "Brief description of the group's focus" %>
+    </div>
+
+    <div style="margin-bottom: 16px;">
+      <%= form.label :join_info, "Join info (popup message)", class: "form-label" %>
+      <%= form.text_area :join_info, rows: 3, class: "form-input", placeholder: "Leave blank for default message" %>
+      <p class="form-hint">Shown when a member joins. Default: "Once this group hits critical mass, we'll email you with info on the first meeting!"</p>
+    </div>
+
+    <div style="margin-bottom: 16px;">
+      <%= form.label :position, class: "form-label" %>
+      <%= form.number_field :position, class: "form-input" %>
+      <p class="form-hint">Lower numbers appear first</p>
+    </div>
+
+    <div style="margin-bottom: 20px;">
+      <%= form.label :is_active, class: "form-label" %>
+      <%= form.check_box :is_active, style: "margin-right: 6px;" %>
+      <span style="font-size: 13px; color: var(--earth-mid, #4A4840);">Visible to members</span>
+    </div>
+
+    <div class="flex gap-3">
+      <%= form.submit class: "btn btn-primary" %>
+      <%= link_to "Cancel", admin_action_groups_path, class: "btn btn-secondary" %>
+    </div>
+  <% end %>
+</div>

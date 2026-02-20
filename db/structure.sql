@@ -222,6 +222,73 @@ $$;
 
 
 --
+-- Name: action_group_memberships; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.action_group_memberships (
+    id bigint NOT NULL,
+    action_group_id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: action_group_memberships_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.action_group_memberships_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: action_group_memberships_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.action_group_memberships_id_seq OWNED BY public.action_group_memberships.id;
+
+
+--
+-- Name: action_groups; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.action_groups (
+    id bigint NOT NULL,
+    name character varying NOT NULL,
+    description text,
+    join_info text,
+    "position" integer DEFAULT 0 NOT NULL,
+    is_active boolean DEFAULT true NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: action_groups_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.action_groups_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: action_groups_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.action_groups_id_seq OWNED BY public.action_groups.id;
+
+
+--
 -- Name: action_text_rich_texts; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2727,6 +2794,20 @@ ALTER SEQUENCE public.x_posts_id_seq OWNED BY public.x_posts.id;
 
 
 --
+-- Name: action_group_memberships id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.action_group_memberships ALTER COLUMN id SET DEFAULT nextval('public.action_group_memberships_id_seq'::regclass);
+
+
+--
+-- Name: action_groups id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.action_groups ALTER COLUMN id SET DEFAULT nextval('public.action_groups_id_seq'::regclass);
+
+
+--
 -- Name: action_text_rich_texts id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -3158,6 +3239,22 @@ ALTER TABLE ONLY public.x_accounts ALTER COLUMN id SET DEFAULT nextval('public.x
 --
 
 ALTER TABLE ONLY public.x_posts ALTER COLUMN id SET DEFAULT nextval('public.x_posts_id_seq'::regclass);
+
+
+--
+-- Name: action_group_memberships action_group_memberships_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.action_group_memberships
+    ADD CONSTRAINT action_group_memberships_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: action_groups action_groups_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.action_groups
+    ADD CONSTRAINT action_groups_pkey PRIMARY KEY (id);
 
 
 --
@@ -3747,6 +3844,27 @@ CREATE UNIQUE INDEX idx_social_connections_active_user_provider ON public.social
 --
 
 CREATE INDEX idx_worthy_needs_bundle ON public.x_posts USING btree (garrylist_worthy, content_bundle_id) WHERE ((garrylist_worthy = true) AND (content_bundle_id IS NULL));
+
+
+--
+-- Name: index_action_group_memberships_on_action_group_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_action_group_memberships_on_action_group_id ON public.action_group_memberships USING btree (action_group_id);
+
+
+--
+-- Name: index_action_group_memberships_on_action_group_id_and_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_action_group_memberships_on_action_group_id_and_user_id ON public.action_group_memberships USING btree (action_group_id, user_id);
+
+
+--
+-- Name: index_action_group_memberships_on_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_action_group_memberships_on_user_id ON public.action_group_memberships USING btree (user_id);
 
 
 --
@@ -5462,6 +5580,14 @@ ALTER TABLE ONLY public.elections
 
 
 --
+-- Name: action_group_memberships fk_rails_0307dc9595; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.action_group_memberships
+    ADD CONSTRAINT fk_rails_0307dc9595 FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+
+--
 -- Name: x_posts fk_rails_031c9f1f2c; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5483,6 +5609,14 @@ ALTER TABLE ONLY public.comments
 
 ALTER TABLE ONLY public.article_crawls
     ADD CONSTRAINT fk_rails_04587f8995 FOREIGN KEY (crawl_run_id) REFERENCES public.crawl_runs(id);
+
+
+--
+-- Name: action_group_memberships fk_rails_04c468dbee; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.action_group_memberships
+    ADD CONSTRAINT fk_rails_04c468dbee FOREIGN KEY (action_group_id) REFERENCES public.action_groups(id);
 
 
 --
@@ -6164,6 +6298,8 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260220012852'),
+('20260220012843'),
 ('20260219214306'),
 ('20260219201656'),
 ('20260219130000'),
