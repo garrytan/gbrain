@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.2.3.0] - 2026-02-20
+
+### Added
+- **Application memory extraction** — New `ApplicationMemoryExtractor` service uses Haiku LLM to extract UserMemory records from membership application essays (grew_up, civic_anger_story, most_broken, influential_leader)
+- **Screening pipeline integration** — Memory extraction runs automatically as final step of `ApplicantScreeningService` for new applicants (non-fatal)
+- **Backfill rake task** — `memories:backfill_applications` processes existing members with essay data, idempotent and gracefully interruptible
+
+### Fixed
+- **Silent LLM failure handling** — Extractor now surfaces API errors to callers instead of silently returning empty results
+
 ## [1.2.2.0] - 2026-02-19
 
 ### Added
