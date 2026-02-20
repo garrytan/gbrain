@@ -78,9 +78,8 @@ class ApplicationMemoryExtractor
   end
 
   def call_llm
-    adapter = AnthropicAdapter.new
+    adapter = AnthropicAdapter.new(model: AnthropicAdapter::MODEL_HAIKU)
     response = adapter.chat(
-      model: AnthropicAdapter::MODEL_HAIKU,
       system: SYSTEM_PROMPT,
       messages: [{ role: "user", content: build_user_message }]
     )

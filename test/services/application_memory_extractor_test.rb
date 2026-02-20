@@ -180,11 +180,15 @@ class ApplicationMemoryExtractorTest < ActiveSupport::TestCase
   end
 
   test "uses Haiku model" do
-    AnthropicAdapter.any_instance.expects(:chat).with(
-      has_entries(model: AnthropicAdapter::MODEL_HAIKU)
-    ).returns({ content: "[]" })
+    constructed_model = nil
+    original_new = AnthropicAdapter.method(:new)
+    AnthropicAdapter.stubs(:new).with { |kwargs|
+      constructed_model = kwargs[:model] if kwargs.is_a?(Hash)
+      true
+    }.returns(original_new.call)
 
     ApplicationMemoryExtractor.new(@user).extract!
+    assert_equal AnthropicAdapter::MODEL_HAIKU, constructed_model
   end
 
   test "builds user message with all essay fields" do
