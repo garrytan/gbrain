@@ -1,14 +1,89 @@
 <% content_for :title, "#{@election.name} — Garry's List Voter Guide" %>
 
+<%
+  level_order = %w[municipal county state federal regional judicial other]
+  level_labels = {
+    "municipal" => "Local Races",
+    "county" => "County Races",
+    "state" => "State Races",
+    "federal" => "Federal Races",
+    "regional" => "Regional Races",
+    "judicial" => "Judicial Races",
+    "other" => "Other Races"
+  }
+  races_by_level = @races.group_by { |r| r.office&.level || "other" }
+%>
+
 <div class="max-w-4xl mx-auto px-4 sm:px-6 py-8">
 
   <%= render "elections/countdown_banner", election: @election %>
 
-  <%# ── Our Endorsements ── %>
+  <%# ── Your Ballot ── %>
+  <div class="mt-10">
+    <div class="border-t-[3px] border-hills/30 pt-2">
+      <h2 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4">Your Ballot</h2>
+    </div>
+
+    <% if authenticated? && current_user.city.present? %>
+      <p class="text-sm text-hills mb-6">
+        <span class="inline-flex items-center gap-1 bg-fog px-2 py-1 rounded text-earth-dark">
+          <%= current_user.city %><%= ", #{current_user.state}" if current_user.state.present? %>
+          <% if current_user.supervisor_district.present? %>
+            &middot; District <%= current_user.supervisor_district %>
+          <% end %>
+        </span>
+      </p>
+    <% end %>
+
+    <% level_order.each do |level| %>
+      <% races = races_by_level[level] %>
+      <% next unless races.present? %>
+
+      <div class="mt-6">
+        <h3 class="text-sm font-semibold text-hills uppercase tracking-wide mb-3"><%= level_labels[level] || level.titleize %></h3>
+
+        <div class="divide-y divide-fog-dark/60">
+          <% races.each do |race| %>
+            <div class="py-3">
+              <% endorsed = race.endorsed_candidate %>
+              <p class="font-display text-lg font-bold text-earth-dark">
+                <%= link_to race.to_s, election_race_path(race), class: "hover:text-bridge hover:underline" %><% if endorsed %>: <%= endorsed.person.name %><% end %>
+              </p>
+              <% if endorsed %>
+                <div class="border-l-[3px] border-bridge pl-3 mt-2">
+                  <p class="text-sm">
+                    <span class="text-sm font-semibold text-bridge">✓ GL Endorsed</span>
+                  </p>
+                  <% if endorsed.gl_reasoning.present? %>
+                    <p class="text-sm text-hills mt-1 line-clamp-2"><%= endorsed.gl_reasoning %></p>
+                  <% end %>
+                </div>
+              <% end %>
+            </div>
+          <% end %>
+        </div>
+      </div>
+    <% end %>
+
+    <%# ── Ballot Measures ── %>
+    <% if @all_measures.any? %>
+      <div class="mt-6">
+        <h3 class="text-sm font-semibold text-hills uppercase tracking-wide mb-3">Ballot Measures</h3>
+
+        <div class="divide-y divide-fog-dark/60">
+          <% @all_measures.each do |measure| %>
+            <%= render "elections/measure_item", measure: measure %>
+          <% end %>
+        </div>
+      </div>
+    <% end %>
+  </div>
+
+  <%# ── All Endorsements ── %>
   <% if @endorsed.any? %>
     <div class="mt-10">
       <div class="border-t-[3px] border-hills/30 pt-2">
-        <h2 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4">Our Endorsements</h2>
+        <h2 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4">All Endorsements</h2>
       </div>
 
       <div class="space-y-0 divide-y divide-fog-dark/60">
@@ -21,41 +96,26 @@
     </div>
   <% end %>
 
-  <%# ── Ballot Measures ── %>
-  <% if @measures.any? %>
-    <div class="mt-10">
-      <div class="border-t-[3px] border-hills/30 pt-2">
-        <h2 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4">Ballot Measures</h2>
-      </div>
-
-      <div class="divide-y divide-fog-dark/60">
-        <% @measures.each do |measure| %>
-          <%= render "elections/measure_item", measure: measure %>
-        <% end %>
-      </div>
-
-      <% if @all_measures_count > @measures.size %>
-        <%= link_to "See all #{@all_measures_count} measures →", ballots_path, class: "inline-block mt-4 text-sm text-bridge hover:text-bridge-dark hover:underline" %>
-      <% end %>
-    </div>
-  <% end %>
-
-  <%# ── Your Ballot CTA ── %>
+  <%# ── Key Dates ── %>
   <div class="mt-10">
     <div class="border-t-[3px] border-hills/30 pt-2">
-      <h2 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4">Your Ballot</h2>
+      <h2 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4">Key Dates</h2>
     </div>
-
-    <div class="bg-fog/50 rounded-lg p-6">
-      <% if authenticated? %>
-        <p class="text-earth-dark font-semibold">See what's on your ballot</p>
-        <p class="text-sm text-hills mt-1">View races and measures personalized to your district.</p>
-        <%= link_to "View your ballot →", election_ballot_path, class: "inline-block mt-3 text-sm font-semibold text-bridge hover:text-bridge-dark hover:underline" %>
-      <% else %>
-        <p class="text-earth-dark font-semibold">See what's on your ballot</p>
-        <p class="text-sm text-hills mt-1">Sign in to see races and measures personalized to your district.</p>
-        <%= link_to "Sign in →", new_session_path, class: "inline-block mt-3 text-sm font-semibold text-bridge hover:text-bridge-dark hover:underline" %>
-      <% end %>
+    <div class="space-y-2 text-sm">
+      <div class="flex justify-between py-2 border-b border-fog-dark/40">
+        <span class="text-hills">Election Day</span>
+        <span class="font-medium text-earth-dark"><%= @election.date.strftime("%A, %B %-d, %Y") %></span>
+      </div>
+      <% reg_deadline = @election.date - 15.days %>
+      <div class="flex justify-between py-2 border-b border-fog-dark/40">
+        <span class="text-hills">Registration Deadline</span>
+        <span class="font-medium text-earth-dark"><%= reg_deadline.strftime("%B %-d, %Y") %></span>
+      </div>
+      <% early_voting = @election.date - 29.days %>
+      <div class="flex justify-between py-2">
+        <span class="text-hills">Early Voting Begins</span>
+        <span class="font-medium text-earth-dark"><%= early_voting.strftime("%B %-d, %Y") %></span>
+      </div>
     </div>
   </div>
 

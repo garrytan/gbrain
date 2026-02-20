@@ -24,6 +24,22 @@ class Race < ApplicationRecord
     candidacies.find_by(gl_endorsement: :endorsed)
   end
 
+  # Cicero/SetAddressTool stores keys like "sf_supervisor", "ca_assembly"
+  # District model uses plain types: "supervisor", "assembly"
+  DISTRICT_KEY_MAP = {
+    "sf_supervisor" => "supervisor",
+    "ca_assembly" => "assembly",
+    "ca_senate" => "senate",
+    "us_congress" => "congressional",
+    "school_board" => "school_board",
+    "dccc" => "dccc",
+    "bart" => "bart",
+    "supervisor" => "supervisor",
+    "assembly" => "assembly",
+    "senate" => "senate",
+    "congressional" => "congressional",
+  }.freeze
+
   # Returns races relevant to a user's ballot for a given election.
   # Includes all citywide races + district-specific races matching user's districts.
   # If user has no districts or is nil, returns all races.
@@ -32,13 +48,22 @@ class Race < ApplicationRecord
 
     user_districts = user&.districts&.compact_blank
     if user_districts.present?
-      # Build OR query for each district type the user belongs to
-      district_ids = user_districts
-        .map { |type, code| District.where(district_type: type, code: code.to_s) }
-        .reduce { |combined, scope| combined.or(scope) }
-        .pluck(:id)
+      # Normalize Cicero-style keys to District model types
+      normalized = user_districts.filter_map { |key, code|
+        district_type = DISTRICT_KEY_MAP[key]
+        [district_type, code.to_s] if district_type
+      }
 
-      races.where(district_id: [nil] + district_ids)
+      if normalized.any?
+        district_ids = normalized
+          .map { |type, code| District.where(district_type: type, code: code) }
+          .reduce { |combined, scope| combined.or(scope) }
+          .pluck(:id)
+
+        races.where(district_id: [nil] + district_ids)
+      else
+        races
+      end
     else
       races
     end

@@ -23,6 +23,40 @@ class RaceTest < ActiveSupport::TestCase
     assert_equal election.races.count, races.count
   end
 
+  test "for_user_ballot filters with Cicero-style keys" do
+    user = users(:one)
+    # Cicero stores "sf_supervisor", District model uses "supervisor"
+    user.update_columns(districts: { "sf_supervisor" => "6" })
+    election = elections(:november_2026)
+    races = Race.for_user_ballot(election, user)
+
+    # Should include citywide (mayor) + district 6, but not district 8
+    assert_includes races, races(:sf_mayor_2026)
+    assert_includes races, races(:sf_d6_2026)
+    refute_includes races, races(:sf_d8_2026)
+  end
+
+  test "for_user_ballot filters with plain District-style keys" do
+    user = users(:one)
+    user.update_columns(districts: { "supervisor" => "8" })
+    election = elections(:november_2026)
+    races = Race.for_user_ballot(election, user)
+
+    assert_includes races, races(:sf_mayor_2026)
+    assert_includes races, races(:sf_d8_2026)
+    refute_includes races, races(:sf_d6_2026)
+  end
+
+  test "for_user_ballot ignores unknown district keys" do
+    user = users(:one)
+    user.update_columns(districts: { "galactic_sector" => "7" })
+    election = elections(:november_2026)
+    races = Race.for_user_ballot(election, user)
+
+    # Unknown keys are skipped — returns all races
+    assert_equal election.races.count, races.count
+  end
+
   test "endorsed_candidate returns endorsed candidacy" do
     race = races(:sf_mayor_2026)
     endorsed = race.endorsed_candidate

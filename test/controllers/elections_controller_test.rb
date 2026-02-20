@@ -6,10 +6,13 @@ class ElectionsControllerTest < ActionDispatch::IntegrationTest
 
   # ── Index (Landing Page) ──
 
-  test "index shows upcoming election with endorsements and measures" do
+  test "index shows upcoming election with races and endorsements" do
     get elections_path
     assert_response :success
     assert_select "h2", /November 2026 General Election/i
+    # Shows Your Ballot section with races
+    assert_match "Your Ballot", response.body
+    assert_match "Mayor", response.body
     # Shows endorsed candidate
     assert_match "Daniel Lurie", response.body
     # Shows ballot measure with position
@@ -21,6 +24,19 @@ class ElectionsControllerTest < ActionDispatch::IntegrationTest
     get elections_path
     assert_response :success
     assert_match "No Upcoming Elections", response.body
+  end
+
+  test "index shows key dates" do
+    get elections_path
+    assert_response :success
+    assert_match "Key Dates", response.body
+    assert_match "Election Day", response.body
+  end
+
+  test "index shows All Endorsements section" do
+    get elections_path
+    assert_response :success
+    assert_match "All Endorsements", response.body
   end
 
   # ── Show Race ──
@@ -46,20 +62,12 @@ class ElectionsControllerTest < ActionDispatch::IntegrationTest
     assert_response :not_found
   end
 
-  # ── Ballot ──
+  # ── Ballot Redirect ──
 
-  test "ballot shows all races and measures for anonymous user" do
-    get election_ballot_path
-    assert_response :success
-    assert_match "Your Ballot", response.body
-    assert_match "Mayor", response.body
-  end
-
-  test "ballot shows no_upcoming when no future elections" do
-    Election.where("date >= ?", Date.current).update_all(date: 1.year.ago)
-    get election_ballot_path
-    assert_response :success
-    assert_match "No Upcoming Elections", response.body
+  test "ballot redirects to elections index" do
+    get "/elections/ballot"
+    assert_response :moved_permanently
+    assert_redirected_to "/elections"
   end
 
   # ── Redirects from old URLs ──
@@ -89,7 +97,6 @@ class ElectionsControllerTest < ActionDispatch::IntegrationTest
     [
       elections_path,
       election_race_path(race),
-      election_ballot_path
     ].each do |path|
       get path
       assert_response :success, "Expected 200 for #{path}, got #{response.status}"

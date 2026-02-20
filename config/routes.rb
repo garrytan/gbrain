@@ -37,7 +37,7 @@ Rails.application.routes.draw do
   scope "/elections" do
     get "/", to: "elections#index", as: :elections
     get "/races/:id", to: "elections#show_race", as: :election_race
-    get "/ballot", to: "elections#ballot", as: :election_ballot
+    get "/ballot", to: redirect("/elections", status: 301)
   end
 
   # Offices (permanent civic reference)

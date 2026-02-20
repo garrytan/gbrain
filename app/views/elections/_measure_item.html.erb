@@ -1,27 +1,18 @@
 <div class="py-4">
-  <div class="flex items-start justify-between gap-3">
-    <div class="flex-1">
-      <div class="flex items-center gap-2 flex-wrap">
-        <span class="font-display text-lg font-semibold text-earth-dark"><%= measure.identifier %></span>
-        <% if measure.gl_position_yes? %>
-          <span class="text-[11px] font-bold text-white bg-bridge px-2 py-0.5 rounded">YES</span>
-        <% elsif measure.gl_position_no? %>
-          <span class="text-[11px] font-bold text-white bg-earth-dark px-2 py-0.5 rounded">NO</span>
-        <% end %>
-        <% if measure.measure_type.present? %>
-          <span class="text-[11px] text-hills bg-fog px-1.5 py-0.5 rounded"><%= measure.measure_type.titleize %></span>
-        <% end %>
-      </div>
-      <p class="text-earth-dark mt-1"><%= measure.title %></p>
-      <% if measure.plain_english_summary.present? %>
-        <p class="text-sm text-earth mt-1.5"><%= measure.plain_english_summary %></p>
-      <% end %>
-    </div>
-  </div>
+  <p class="font-display text-lg font-bold text-earth-dark">
+    <%= measure.identifier %>: <%= measure.title %>
+    <% if measure.gl_position_yes? %>
+      <span class="text-sm font-bold text-white bg-bridge px-2 py-0.5 rounded align-middle">YES</span>
+    <% elsif measure.gl_position_no? %>
+      <span class="text-sm font-bold text-white bg-earth-dark px-2 py-0.5 rounded align-middle">NO</span>
+    <% end %>
+  </p>
+  <% if measure.plain_english_summary.present? %>
+    <p class="text-sm text-earth mt-1.5"><%= measure.plain_english_summary %></p>
+  <% end %>
   <% if measure.gl_reasoning.present? %>
-    <details class="mt-2">
-      <summary class="text-sm text-bridge cursor-pointer hover:underline">Our reasoning</summary>
-      <p class="text-sm text-hills mt-1.5 pl-3 border-l-2 border-fog-dark"><%= measure.gl_reasoning %></p>
-    </details>
+    <div class="border-l-[3px] border-bridge pl-3 mt-2">
+      <p class="text-sm text-hills line-clamp-2"><%= measure.gl_reasoning %></p>
+    </div>
   <% end %>
 </div>

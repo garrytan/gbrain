@@ -25,22 +25,22 @@
       </select>
     <% end %>
   </td>
-  <td>
-    <% if candidacy.gl_reasoning.present? %>
-      <span class="text-muted text-xs"><%= truncate(candidacy.gl_reasoning, length: 120) %></span>
-    <% else %>
-      <span class="text-light text-xs">—</span>
-    <% end %>
-    <details style="margin-top: 4px;">
-      <summary style="list-style: none; font-size: 11px; color: var(--earth-mid); cursor: pointer; display: inline-block;">Edit</summary>
-      <div style="margin-top: 6px;">
-        <%= form_with model: candidacy, url: admin_election_candidacy_path(candidacy.race.election, candidacy), method: :patch, style: "font-size: 12px;" do |f| %>
-          <textarea name="candidacy[gl_reasoning]" rows="3" style="width: 100%; padding: 6px 10px; font-size: 12px; border: 1px solid var(--fog-dark); border-radius: 4px; resize: vertical;"><%= candidacy.gl_reasoning %></textarea>
-          <div style="margin-top: 4px;">
-            <%= f.submit "Save", class: "btn btn-primary", style: "font-size: 11px; padding: 4px 12px;" %>
-          </div>
-        <% end %>
-      </div>
-    </details>
+  <td data-controller="inline-edit">
+    <div data-inline-edit-target="display" style="display: flex; align-items: baseline; gap: 8px;">
+      <% if candidacy.gl_reasoning.present? %>
+        <span class="text-muted text-xs" style="flex: 1;"><%= truncate(candidacy.gl_reasoning, length: 120) %></span>
+      <% else %>
+        <span class="text-light text-xs" style="flex: 1;">—</span>
+      <% end %>
+      <button type="button" data-action="inline-edit#toggle" style="font-size: 11px; color: var(--earth-mid); background: none; border: none; cursor: pointer; white-space: nowrap;">Edit</button>
+    </div>
+    <div data-inline-edit-target="form" hidden>
+      <%= form_with model: candidacy, url: admin_election_candidacy_path(candidacy.race.election, candidacy), method: :patch, style: "font-size: 12px;" do |f| %>
+        <textarea name="candidacy[gl_reasoning]" rows="3" style="width: 100%; padding: 6px 10px; font-size: 12px; border: 1px solid var(--fog-dark); border-radius: 4px; resize: vertical;"><%= candidacy.gl_reasoning %></textarea>
+        <div style="margin-top: 4px; text-align: right;">
+          <%= f.submit "Save", class: "btn btn-primary", style: "font-size: 11px; padding: 4px 12px;" %>
+        </div>
+      <% end %>
+    </div>
   </td>
 </tr>

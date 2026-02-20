@@ -92,6 +92,28 @@ All 3869 tests pass. Test files for election features:
 
 Service tests use frozen JSON fixtures in `test/fixtures/api/` — run `bin/rails election_fixtures:verify` to check fixture integrity.
 
+## Completed Remaining Tasks
+
+### Admin UI for endorsements
+
+Right now endorsements (`Candidacy.gl_endorsement`) can only be set via rails console or seeds. There should be an admin interface to:
+
+- Set GL endorsement (endorsed / opposed / no_position) per candidacy
+- Set GL reasoning text
+- Set GL position on ballot measures (support / oppose / no_position)
+
+This is important because Garry was upset when bogus endorsements appeared from seed data. Endorsements should ONLY come from admin input.
+
+### Migrate chat tools from legacy Candidate to Person/Candidacy
+
+The chat system has a `CandidateLookupTool` that references the old `Candidate` model (which still exists but is being replaced by `Person` + `Candidacy`). This needs to be updated to use the new models.
+
+**Files to check:**
+
+- `app/services/chat_tools/` — look for any tools referencing `Candidate`
+- The tool should query `Person` and `Candidacy` instead
+- Include race history, endorsement status, and bio from Vote Smart data
+
 ## What needs to be done next
 
 ### 1. Vote Smart API key
@@ -113,16 +135,6 @@ Then `SYNC_MODE=force bin/rails election_data:sync` will enrich all candidates i
 
 **Note:** Garry tried to get a key and said it wasn't straightforward. The registration page may require follow-up. This is not blocking other work.
 
-### 2. Migrate chat tools from legacy Candidate to Person/Candidacy
-
-The chat system has a `CandidateLookupTool` that references the old `Candidate` model (which still exists but is being replaced by `Person` + `Candidacy`). This needs to be updated to use the new models.
-
-**Files to check:**
-
-- `app/services/chat_tools/` — look for any tools referencing `Candidate`
-- The tool should query `Person` and `Candidacy` instead
-- Include race history, endorsement status, and bio from Vote Smart data
-
 ### 3. Add election context to chat + digest systems
 
 The chat agent and email digest should know about elections. This means:
@@ -130,16 +142,6 @@ The chat agent and email digest should know about elections. This means:
 - Adding election data to the chat system prompt or making it available via tools
 - `ElectionPromptable` concern already exists (generates LLM-friendly election context)
 - The digest emails could mention upcoming elections and GL endorsements
-
-### 4. Admin UI for endorsements
-
-Right now endorsements (`Candidacy.gl_endorsement`) can only be set via rails console or seeds. There should be an admin interface to:
-
-- Set GL endorsement (endorsed / opposed / no_position) per candidacy
-- Set GL reasoning text
-- Set GL position on ballot measures (support / oppose / no_position)
-
-This is important because Garry was upset when bogus endorsements appeared from seed data. Endorsements should ONLY come from admin input.
 
 ### 5. Populate more candidate data
 
