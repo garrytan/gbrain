@@ -1158,7 +1158,10 @@ CREATE TABLE public.elections (
     metadata jsonb DEFAULT '{}'::jsonb,
     name character varying,
     registration_deadline date,
-    updated_at timestamp(6) without time zone NOT NULL
+    updated_at timestamp(6) without time zone NOT NULL,
+    ca_sos_race_ids jsonb DEFAULT '{}'::jsonb,
+    reporting_pct numeric(5,2),
+    last_synced_at timestamp(6) without time zone
 );
 
 
@@ -1604,7 +1607,8 @@ CREATE TABLE public.offices (
     term_years integer,
     title character varying NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL,
-    voting_method character varying
+    voting_method character varying,
+    slug character varying
 );
 
 
@@ -1721,7 +1725,9 @@ CREATE TABLE public.people (
     slug character varying NOT NULL,
     social_links jsonb DEFAULT '{}'::jsonb,
     updated_at timestamp(6) without time zone NOT NULL,
-    website character varying
+    website character varying,
+    vote_smart_id integer,
+    interest_group_ratings jsonb DEFAULT '{}'::jsonb
 );
 
 
@@ -2069,7 +2075,6 @@ CREATE TABLE public.races (
     district_number integer,
     district_type character varying,
     election_id bigint NOT NULL,
-    gl_endorsed_candidate_id bigint,
     is_recall boolean DEFAULT false,
     is_runoff boolean DEFAULT false,
     is_special boolean DEFAULT false,
@@ -4557,6 +4562,13 @@ CREATE UNIQUE INDEX index_offices_on_jurisdiction_id_and_title ON public.offices
 
 
 --
+-- Name: index_offices_on_slug; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_offices_on_slug ON public.offices USING btree (slug);
+
+
+--
 -- Name: index_organizations_on_active; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4617,6 +4629,13 @@ CREATE INDEX index_pdf_hosted_files_on_source_url ON public.pdf_hosted_files USI
 --
 
 CREATE UNIQUE INDEX index_people_on_slug ON public.people USING btree (slug);
+
+
+--
+-- Name: index_people_on_vote_smart_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_people_on_vote_smart_id ON public.people USING btree (vote_smart_id);
 
 
 --
@@ -4946,13 +4965,6 @@ CREATE INDEX index_races_on_election_id ON public.races USING btree (election_id
 --
 
 CREATE UNIQUE INDEX index_races_on_election_id_and_office_id_and_district_id ON public.races USING btree (election_id, office_id, district_id) WHERE (office_id IS NOT NULL);
-
-
---
--- Name: index_races_on_gl_endorsed_candidate_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX index_races_on_gl_endorsed_candidate_id ON public.races USING btree (gl_endorsed_candidate_id);
 
 
 --
@@ -5650,14 +5662,6 @@ ALTER TABLE ONLY public.publications
 
 
 --
--- Name: races fk_rails_39c618632e; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.races
-    ADD CONSTRAINT fk_rails_39c618632e FOREIGN KEY (gl_endorsed_candidate_id) REFERENCES public.candidates(id);
-
-
---
 -- Name: content_sources fk_rails_3e8a661022; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6172,7 +6176,10 @@ INSERT INTO "schema_migrations" (version) VALUES
 ('20260219001053'),
 ('20260218202220'),
 ('20260218160502'),
+('20260218155643'),
 ('20260218150433'),
+('20260218044002'),
+('20260218043957'),
 ('20260217055148'),
 ('20260216161721'),
 ('20260216090951'),

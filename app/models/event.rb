@@ -38,7 +38,7 @@ class Event < ApplicationRecord
     return User.none unless score_threshold.present?
 
     User.joins(:membership, :applicant_screening)
-      .where(memberships: { status: "active" })
+      .where(memberships: { status: ["approved", "active"] })
       .where("applicant_screenings.affinity_score >= ?", score_threshold)
       .where.not(id: event_invitations.select(:user_id))
   end

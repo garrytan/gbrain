@@ -8,7 +8,7 @@ class Admin::EventsController < Admin::BaseController
 
   def show
     # All active members LEFT JOIN event_invitations for this event
-    members = User.joins(:membership).where(memberships: { status: "active" })
+    members = User.joins(:membership).where(memberships: { status: ["approved", "active"] })
       .includes(:membership, :applicant_screening)
       .left_joins(:event_invitations)
       .where("event_invitations.event_id = ? OR event_invitations.event_id IS NULL", @event.id)
@@ -30,7 +30,7 @@ class Admin::EventsController < Admin::BaseController
     @members = members
 
     # Stats
-    @total_members = User.joins(:membership).where(memberships: { status: "active" }).count
+    @total_members = User.joins(:membership).where(memberships: { status: ["approved", "active"] }).count
     @confirmed_count = @event.event_invitations.confirmed.count
     @awaiting_count = @event.event_invitations.awaiting_reply.count
     @declined_count = @event.event_invitations.declined.count

@@ -70,7 +70,7 @@ class Membership < ApplicationRecord
     draft? || activation_source.present?
   end
 
-  after_commit :check_auto_event_invites, if: -> { saved_change_to_status? && active? }
+  after_commit :check_auto_event_invites, if: -> { saved_change_to_status? && (active? || approved?) }
 
   private
 
