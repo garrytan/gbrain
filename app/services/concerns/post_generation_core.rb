@@ -45,6 +45,14 @@ module PostGenerationCore
     tool_calls = research[:tool_log]&.length || 0
     log_info "Research complete: #{prior_takes_count} prior takes, #{context_count} context items, #{facts_count} key facts (#{tool_calls} tool calls)"
 
+    # Observability: warn if outline has more sections than evidence items
+    evidence_count = research[:evidence_inventory]&.length || 0
+    section_count = research.dig(:outline, :sections)&.length || 0
+    if section_count > evidence_count && evidence_count > 0
+      log_info "WARNING: Outline has #{section_count} sections but only #{evidence_count} evidence items. " \
+               "Source density: #{research[:source_density]}. Sections may be padded."
+    end
+
     # Complete Phase 1 with telemetry
     @processing_run&.complete_phase_1!(
       research_prompt: research[:research_prompt],
@@ -230,10 +238,11 @@ module PostGenerationCore
   end
 
   # Build the outline hash for storage (or nil if no outline)
-  def build_outline_data(outline)
+  # research: optional research hash to merge source_density/weakest_point/evidence_inventory
+  def build_outline_data(outline, research: nil)
     return nil unless outline
 
-    {
+    data = {
       "hook" => outline[:hook],
       "featured_media_id" => outline[:featured_media_id],
       "featured_media_rationale" => outline[:featured_media_rationale],
@@ -246,6 +255,15 @@ module PostGenerationCore
       "experimental_ideas" => outline[:experimental_ideas],
       "sounds_like_garry" => outline[:sounds_like_garry]
     }
+
+    # Merge evidence-gate fields from research (persisted for eval visibility)
+    if research
+      data["source_density"] = research[:source_density] if research[:source_density].present?
+      data["weakest_point"] = research[:weakest_point] if research[:weakest_point].present?
+      data["evidence_inventory"] = research[:evidence_inventory] if research[:evidence_inventory].present?
+    end
+
+    data
   end
 
   # Build the structured_content hash for storage

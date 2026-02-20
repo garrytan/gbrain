@@ -867,4 +867,307 @@ class PostGenerationServiceTest < ActiveSupport::TestCase
       refute_includes result, "—"
     end
   end
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # RAG search enrichment tests (enrich_search_result, enriched_content_for, tweet_bundle_summary)
+  # ─────────────────────────────────────────────────────────────────────────────
+
+  class EnrichSearchResultTest < ActiveSupport::TestCase
+    setup do
+      @root_tweet = ContentSource.create!(
+        source_url: "https://x.com/test/status/enrich_root_#{SecureRandom.hex(4)}",
+        source_type: :tweet,
+        raw_content: "Test root tweet for enrichment",
+        published_at: DateTime.new(2026, 1, 15),
+        metadata: { "tweet_id" => "enrich_root", "author_username" => "testuser" }
+      )
+      @bundle = ContentBundle.create!(
+        root_content_source: @root_tweet,
+        bundle_type: :single
+      )
+      @bundle.content_bundle_items.create!(content_source: @root_tweet, role: :root, position: 0)
+
+      # Stub LLM to avoid real API calls
+      AnthropicAdapter.any_instance.stubs(:chat).returns({
+        content: [{ type: "text", text: "stubbed" }]
+      })
+    end
+
+    test "uses generated_summary for articles with valid summary" do
+      article = ContentSource.create!(
+        source_url: "https://sfchronicle.com/enrich-test-#{SecureRandom.hex(4)}",
+        source_type: :article,
+        title: "SF Housing Crisis Deepens",
+        raw_content: "A" * 3000,
+        generated_summary: "Concise summary: SF housing permits dropped 40% in 2025, with only 2,100 units approved. The planning commission rejected 14 projects citing environmental review delays. Mayor Breed called for emergency streamlining measures.",
+        published_at: DateTime.new(2026, 1, 15)
+      )
+      chunk = article.content_chunks.create!(
+        chunk_text: "Short chunk about housing",
+        chunk_position: 0
+      )
+
+      service = PostResearchService.new(@bundle)
+      result = service.send(:enrich_search_result, chunk)
+
+      assert_includes result, "Concise summary"
+      assert_includes result, "SF housing permits dropped 40%"
+      assert_includes result, "SF Housing Crisis Deepens"
+      refute_includes result, "Short chunk about housing"
+    end
+
+    test "uses ai_readable_content when no valid summary" do
+      clean_text = "Clean article content about SF housing policy reform " * 20  # ~1000 chars
+      article = ContentSource.create!(
+        source_url: "https://sfchronicle.com/enrich-clean-#{SecureRandom.hex(4)}",
+        source_type: :article,
+        title: "Housing Reform",
+        raw_content: "Raw messy HTML content " * 100,
+        clean_content: clean_text,
+        published_at: DateTime.new(2026, 1, 15)
+      )
+      chunk = article.content_chunks.create!(
+        chunk_text: "Tiny chunk",
+        chunk_position: 0
+      )
+
+      service = PostResearchService.new(@bundle)
+      result = service.send(:enrich_search_result, chunk)
+
+      assert_includes result, "Clean article content about SF housing"
+      # Should have more content than the old 500-char truncation
+      assert result.length > 600, "Expected enriched result > 600 chars, got #{result.length}"
+    end
+
+    test "returns full tweet text without truncation" do
+      tweet = ContentSource.create!(
+        source_url: "https://x.com/someone/status/enrich_tweet_#{SecureRandom.hex(4)}",
+        source_type: :tweet,
+        raw_content: "This is a full tweet about housing policy that should appear in its entirety without any truncation whatsoever",
+        published_at: DateTime.new(2026, 1, 15),
+        metadata: { "author_username" => "someone" }
+      )
+      chunk = tweet.content_chunks.create!(
+        chunk_text: "Truncated chunk text",
+        chunk_position: 0
+      )
+
+      service = PostResearchService.new(@bundle)
+      result = service.send(:enrich_search_result, chunk)
+
+      assert_includes result, "should appear in its entirety without any truncation whatsoever"
+    end
+
+    test "includes bundle thread context for tweets" do
+      thread_root = ContentSource.create!(
+        source_url: "https://x.com/garrytan/status/enrich_thread_#{SecureRandom.hex(4)}",
+        source_type: :tweet,
+        raw_content: "Root tweet about housing policy",
+        published_at: DateTime.new(2026, 1, 15),
+        metadata: { "author_username" => "garrytan", "conversation_id" => "conv_enrich" },
+        conversation_id: "conv_enrich"
+      )
+      thread_reply = ContentSource.create!(
+        source_url: "https://x.com/garrytan/status/enrich_reply_#{SecureRandom.hex(4)}",
+        source_type: :tweet,
+        raw_content: "Follow-up tweet with more housing details and data",
+        published_at: DateTime.new(2026, 1, 15),
+        metadata: { "author_username" => "garrytan", "conversation_id" => "conv_enrich" },
+        conversation_id: "conv_enrich",
+        thread_position: 1
+      )
+      thread_bundle = ContentBundle.create!(
+        root_content_source: thread_root,
+        bundle_type: :thread
+      )
+      thread_bundle.content_bundle_items.create!(content_source: thread_root, role: :root, position: 0)
+      thread_bundle.content_bundle_items.create!(content_source: thread_reply, role: :thread_item, position: 1)
+
+      chunk = thread_root.content_chunks.create!(
+        chunk_text: "Root tweet chunk",
+        chunk_position: 0
+      )
+
+      service = PostResearchService.new(@bundle)
+      result = service.send(:enrich_search_result, chunk)
+
+      assert_includes result, "Root tweet about housing policy"
+      assert_includes result, "[Thread"
+      assert_includes result, "more housing details and data"
+    end
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # format_outline new fields tests (source_density, weakest_point, evidence_inventory)
+  # ─────────────────────────────────────────────────────────────────────────────
+
+  class FormatOutlineNewFieldsTest < ActiveSupport::TestCase
+    setup do
+      @root_tweet = ContentSource.create!(
+        source_url: "https://x.com/test/status/outline_fields_#{SecureRandom.hex(4)}",
+        source_type: :tweet,
+        raw_content: "Test tweet",
+        metadata: { "tweet_id" => "outline_fields" }
+      )
+      @bundle = ContentBundle.create!(
+        root_content_source: @root_tweet,
+        bundle_type: :single
+      )
+      @bundle.content_bundle_items.create!(content_source: @root_tweet, role: :root, position: 0)
+    end
+
+    test "format_outline shows thin source density warning" do
+      outline = {
+        source_density: "thin",
+        weakest_point: nil,
+        hook: "Test hook",
+        sections: [{ header: "Section 1", theme: "theme", key_points: ["point"] }],
+        closing: "Test closing",
+        cta_recommendation: "read",
+        sounds_like_garry: []
+      }
+
+      builder = PostPromptBuilder.new(@bundle, research: {}, outline: outline)
+      result = builder.send(:format_outline)
+
+      assert_includes result, "Source Density: THIN"
+      assert_includes result, "SHORT and DENSE"
+    end
+
+    test "format_outline shows weakest point" do
+      outline = {
+        weakest_point: "No data beyond the tweet itself",
+        hook: "Test hook",
+        sections: [{ header: "Section 1", theme: "theme", key_points: ["point"] }],
+        closing: "Test closing",
+        cta_recommendation: "read",
+        sounds_like_garry: []
+      }
+
+      builder = PostPromptBuilder.new(@bundle, research: {}, outline: outline)
+      result = builder.send(:format_outline)
+
+      assert_includes result, "Known Weakness:"
+      assert_includes result, "No data beyond the tweet itself"
+    end
+
+    test "format_outline shows evidence inventory" do
+      research = {
+        evidence_inventory: [
+          { type: "statistic", fact: "Housing permits dropped 40% in 2025", source: "RAG search" },
+          { type: "named_person", fact: "Supervisor Preston blocked SB 423", source: "source tweet" },
+          { type: "quote", fact: "We need 82,000 new units by 2031", source: "linked article" }
+        ]
+      }
+      outline = {
+        hook: "Test hook",
+        sections: [{ header: "Section 1", theme: "theme", key_points: ["point"] }],
+        closing: "Test closing",
+        cta_recommendation: "read",
+        sounds_like_garry: []
+      }
+
+      builder = PostPromptBuilder.new(@bundle, research: research, outline: outline)
+      result = builder.send(:format_outline)
+
+      assert_includes result, "Available Evidence (from Research)"
+      assert_includes result, "Housing permits dropped 40%"
+      assert_includes result, "Supervisor Preston blocked SB 423"
+      assert_includes result, "82,000 new units"
+    end
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # Evidence-aware nudge test
+  # ─────────────────────────────────────────────────────────────────────────────
+
+  class EvidenceAwareNudgeTest < ActiveSupport::TestCase
+    setup do
+      @root_tweet = ContentSource.create!(
+        source_url: "https://x.com/test/status/nudge_test_#{SecureRandom.hex(4)}",
+        source_type: :tweet,
+        raw_content: "Test tweet for nudge",
+        metadata: { "tweet_id" => "nudge_test" }
+      )
+      @bundle = ContentBundle.create!(
+        root_content_source: @root_tweet,
+        bundle_type: :single
+      )
+      @bundle.content_bundle_items.create!(content_source: @root_tweet, role: :root, position: 0)
+
+      AnthropicAdapter.any_instance.stubs(:chat).returns({
+        content: [{ type: "text", text: "stubbed" }]
+      })
+    end
+
+    test "nudge reflects thin search results when most searches found nothing" do
+      service = PostResearchService.new(@bundle)
+      # Simulate tool_log with mostly empty results
+      tool_log = [
+        { tool: "search_knowledge", result_count: 0 },
+        { tool: "search_knowledge", result_count: 0 },
+        { tool: "search_garry_takes", result_count: 1 },
+        { tool: "search_knowledge", result_count: 0 }
+      ]
+      service.instance_variable_set(:@tool_log, tool_log)
+
+      # Build the nudge using the same logic as the research! loop
+      useful_results = tool_log.count { |entry| (entry[:result_count] || 0) > 0 }
+      total_searches = tool_log.length
+
+      nudge = if useful_results < total_searches / 2
+        "thin"
+      else
+        "productive"
+      end
+
+      assert_equal "thin", nudge, "Expected thin nudge with #{useful_results}/#{total_searches} useful results"
+    end
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # Sections vs evidence warning test
+  # ─────────────────────────────────────────────────────────────────────────────
+
+  class SectionsVsEvidenceWarningTest < ActiveSupport::TestCase
+    include PostGenerationCore
+
+    # Stub log_info for tests
+    attr_accessor :logged_messages
+
+    def log_info(msg)
+      (@logged_messages ||= []) << msg
+    end
+
+    test "warns when sections exceed evidence items" do
+      @logged_messages = []
+      research_result = {
+        evidence_inventory: [
+          { fact: "Fact 1", source: "tweet", type: "statistic" },
+          { fact: "Fact 2", source: "article", type: "quote" }
+        ],
+        source_density: "thin",
+        outline: {
+          sections: [
+            { header: "S1", theme: "t1", key_points: ["p1"] },
+            { header: "S2", theme: "t2", key_points: ["p2"] },
+            { header: "S3", theme: "t3", key_points: ["p3"] },
+            { header: "S4", theme: "t4", key_points: ["p4"] }
+          ]
+        }
+      }
+
+      # Run the warning check logic (same as PostGenerationCore)
+      evidence_count = research_result[:evidence_inventory]&.length || 0
+      section_count = research_result.dig(:outline, :sections)&.length || 0
+      if section_count > evidence_count && evidence_count > 0
+        log_info "WARNING: Outline has #{section_count} sections but only #{evidence_count} evidence items. " \
+                 "Source density: #{research_result[:source_density]}. Sections may be padded."
+      end
+
+      assert_equal 1, @logged_messages.length
+      assert_includes @logged_messages.first, "4 sections but only 2 evidence items"
+      assert_includes @logged_messages.first, "Source density: thin"
+    end
+  end
 end

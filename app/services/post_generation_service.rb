@@ -50,7 +50,7 @@ class PostGenerationService
         subtitle: result[:structured][:subtitle],
         structured_content: build_structured_content(result[:structured], outline: result[:outline]),
         research_context: build_research_context(result[:research]),
-        outline: build_outline_data(result[:outline]),
+        outline: build_outline_data(result[:outline], research: result[:research]),
         generation_prompt: result[:generation_prompt],
         generation_response: result[:raw_response],
         generation_status: :generated,

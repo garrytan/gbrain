@@ -290,6 +290,15 @@ class PostPromptBuilder
       - NEVER use a statistic or quote from Related Context without linking to its source
       - This applies to third-party sources, expert quotes, polls, and specific numbers
 
+      **WRITING QUALITY BAR (YOUR POST WILL BE JUDGED ON THIS):**
+      1. **Every sentence adds new information.** If you removed a sentence and lost nothing, delete it.
+      2. **Claims need mechanisms.** HOW does this work? WHY does it matter? "This is bad" -> bad.
+         "This costs taxpayers $2.1B annually because pension obligations compound at 7%" -> good.
+      3. **Specifics over generalities.** Names, numbers, dates, quotes. Not "many people" but "Supervisor Preston."
+         Not "costs are rising" but "costs rose 34% since 2020."
+      4. **No cheerleading.** If a paragraph could be deleted and the argument still stands, it's filler.
+      5. **Density over coverage.** A tight 200-word post with 5 facts beats a 500-word post with 2 facts padded.
+
       **STRICT FACTUAL GROUNDING PROTOCOL (CRITICAL):**
       1. **Zero Invention:** You may NOT invent statistics, specific event details, or quotes. Every claim must be directly supported by the provided context.
       2. **Triangulate & Attribute:**
@@ -1226,6 +1235,34 @@ class PostPromptBuilder
     parts << "You may merge sections, drop a header if the flow is better without it, or split a section"
     parts << "if one idea needs room to breathe. The outline is a content map, not a cage."
     parts << ""
+
+    # Source density awareness from Phase 1
+    if @outline[:source_density].present?
+      parts << "**Source Density: #{@outline[:source_density].upcase}**"
+      if @outline[:source_density] == "thin"
+        parts << "Phase 1 flagged this as THIN source material. Keep the post SHORT and DENSE."
+        parts << "Do NOT pad. Do NOT restate. Every sentence must carry information."
+        parts << ""
+      end
+    end
+
+    # Weakest point awareness from Phase 1
+    if @outline[:weakest_point].present?
+      parts << "**Known Weakness:** #{@outline[:weakest_point]}"
+      parts << "Address this honestly, don't paper over it with rhetoric."
+      parts << ""
+    end
+
+    # Evidence inventory from Phase 1 research
+    if @research[:evidence_inventory].present?
+      parts << "### Available Evidence (from Research)"
+      parts << "These are the ONLY concrete facts you have. Do not invent others:"
+      @research[:evidence_inventory].each do |item|
+        item = item.symbolize_keys if item.respond_to?(:symbolize_keys)
+        parts << "- [#{item[:type]}] #{item[:fact]} (#{item[:source]})"
+      end
+      parts << ""
+    end
 
     if @outline[:featured_media_id].present?
       parts << "**Featured Image:** Media ID #{@outline[:featured_media_id]} (FINAL - do not change)"
