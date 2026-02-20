@@ -4,6 +4,44 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.26.0.0] - 2026-02-19
+
+### Added
+- **News Bias Analysis System** — complete pipeline from article ingestion to per-entity/figure sentiment analysis across Bay Area publications. Two-pass LLM architecture (Haiku extraction → Sonnet judgment) with 10-category violation scoring framework
+- **ArticleBiasAnalyzer v2** — 10 violation categories (cherry-picked data, false equivalence, anonymous sourcing, emotional language, headline mismatch, omission, framing, photo/caption bias, astroturf signals, unlabeled opinion) each with severity 0-5 and named sub-types
+- **ArticleCommentaryAnalyzer** — parallel pipeline evaluating 20 argumentation quality violations (logical fallacies, ad hominem, manipulative framing, etc.) for opinion/commentary content
+- **Content Routing Service** — combines publication `outlet_mode` (news/commentary/dual) with per-article classification to route articles through the correct analysis pipeline. Category 10 auto-escalation triggers dual-scan for unlabeled opinion pieces
+- **Article Content Classifier** — cascading heuristic signals (URL patterns, metadata, author, title) with Haiku LLM fallback for outlets with ambiguous URL structure
+- **Figure & Entity Sentiment Analysis** — denormalized sentiment/intensity/evidence/framing on `ArticleFigureMention` and `ArticleEntityMention` join records. Answers "How does this publication portray Mayor Breed?" rather than meaningless article-level averages
+- **Entity sentiments in Sonnet judgment pass** — analyzer prompt now generates `entity_sentiments` JSONB (praised/criticized/neutral_subject framing) alongside existing `figure_sentiments` (protagonist/villain/neutral_subject)
+- **Figure admin dashboard** — index with sentiment distribution bars, intensity, framing badges. Show page with stat cards, per-publication sentiment table, evidence quotes, articles with inline sentiment
+- **Entity admin dashboard** — mirrors figure dashboard with organization-specific framing categories
+- **Writer model** — multi-author splitting from bylines, canonical name matching, `Writer.link_all!` for bulk association
+- **WriterProfileService** — AI-generated writer profiles with radar chart visualization
+- **SpiderScoring concern** — shared scoring framework for both news bias (10 categories) and commentary quality (20 categories) with severity weights, axis mapping, and weighted violation totals
+- **Publication insights** — `PublicationInsightService` generates AI summaries per publication. `PublicationAnalyticsService` computes figure rankings, writer rankings, violation fingerprints, topic breakdowns, commentary stats, and dual-scan mislabeled advocacy detection
+- **Publication dashboard** — per-publication analytics with spider charts, stat cards, quality distributions, figure/writer rankings, egregious articles, AI observations
+- **Figure, Entity, and mention join models** — `Figure`, `Entity`, `ArticleFigureMention`, `ArticleEntityMention` for tracking people and organizations across articles
+- **MentionExtractor service** — extracts figures/entities from analysis results, creates/reuses by canonical name, propagates sentiment data from JSONB to join records
+- **ArticleContentCleaner** — standalone service replacing LLM-based content cleaning. Strips nav, footers, site chrome, related articles, social widgets. Hooked into crawl pipeline with backfill migration
+- **Analyze URL widget** — paste any article URL at top of news bias index; known publications queue analysis instantly via Turbo Stream, unknown domains open a modal to create a new publication
+- **UniqueEnqueue concern** — prevents duplicate BulkJob enqueues via JSONB exact match with SAVEPOINT wrapping for transaction safety
+- **`news_bias:analyze_all` rake task** — queue analysis for all content sources, with `DEV_MODE=1` for 10 per publication
+- **`news_bias:reanalyze_v2` rake task** — queue re-analysis for articles missing v2 violation scoring data
+- **`news_bias:reanalyze_entities` rake task** — queue re-analysis for articles missing entity sentiment data
+- **3 eval suites** — content classification (12 cases), news bias analyzer (8 cases), commentary analyzer (8 cases) with fixture-based eval infrastructure
+- **Radar chart Stimulus controller** — canvas-based spider chart for writer and publication violation profiles
+- **`affinity_score` column on publications** — per-publication affinity scoring, `Publication.find_by_domain(url)` for URL→publication matching
+- **Crawl config in publication admin** — scraper_type dropdown and max_articles_per_sync field
+
+### Fixed
+- **Blog posts marked "unworthy"** — fixed `BlogPostRagService` reading empty ActionText instead of `Post#body`. Added `ContentSource#ai_readable_content` canonical method with per-source-type fallback chain
+- **Content cleaner** — improved stripping of header nav, footers, and site chrome
+- **Publication page** — shows commentary quality for commentary-only publications
+- **Commentary analyzer prompt** — calibrated for more accurate scoring
+- **Violation fingerprint** — shows average severity instead of article count
+- **Admin truncation** — removed truncation on figure/entity sentiment evidence text
+
 ## [0.25.5.0] - 2026-02-19
 
 ### Added
