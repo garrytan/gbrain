@@ -163,6 +163,125 @@ class ResponsePromptBuilderTest < ActiveSupport::TestCase
   end
 
   # ============================================
+  # Attachment descriptions in prompt
+  # ============================================
+
+  test "includes attachment descriptions in latest reply section" do
+    att = EmailAttachment.create!(
+      user_reply: @reply,
+      resend_attachment_id: "att_prompt_test_1",
+      filename: "zoning_map.png",
+      content_type: "image/png",
+      visual_description: "A zoning map of Oakland",
+      extracted_text: "Max Height: 65 ft",
+      processing_status: "complete"
+    )
+
+    result = build
+    user_message = result[:user_message]
+
+    assert_includes user_message, "[Attachments sent with this reply:]"
+    assert_includes user_message, "zoning_map.png: A zoning map of Oakland"
+    assert_includes user_message, "Text in image: Max Height: 65 ft"
+  end
+
+  test "includes attachment descriptions in conversation thread" do
+    # Create a reply with an attachment and include it in the thread directly
+    reply_with_att = UserReply.create!(
+      user_email: user_emails(:approved_email),
+      user: @user,
+      raw_body: "Check this out",
+      extracted_body: "Check this out",
+      from_email: @user.email_address,
+      subject: "Re: test",
+      message_id: "<att-thread-test@test.com>",
+      in_reply_to: "<test@test.com>",
+      processing_status: "processed",
+      received_at: 2.hours.ago
+    )
+
+    EmailAttachment.create!(
+      user_reply: reply_with_att,
+      resend_attachment_id: "att_thread_test_1",
+      filename: "photo.jpg",
+      content_type: "image/jpeg",
+      visual_description: "A photo of city hall",
+      processing_status: "complete"
+    )
+
+    # Force reload to pick up the attachment association
+    reply_with_att.reload
+
+    # Build thread with the attachment-bearing reply followed by the main reply
+    thread = [reply_with_att, @reply]
+    result = ResponsePromptBuilder.new(
+      reply: @reply,
+      conversation_thread: thread,
+      user: @user,
+      screening: @screening
+    ).build
+
+    user_message = result[:user_message]
+    assert_includes user_message, "[Attachments:]"
+    assert_includes user_message, "photo.jpg: A photo of city hall"
+  end
+
+  test "prompt unchanged when no attachments" do
+    result = build
+    user_message = result[:user_message]
+
+    refute_includes user_message, "[Attachments"
+  end
+
+  # ============================================
+  # Participant context section
+  # ============================================
+
+  test "includes participant section when CC'd people are in thread" do
+    # Set CC addresses on the reply
+    @reply.update!(cc_addresses: ["alice@example.com", "bob@example.com"])
+
+    # Create a discovered user with a memory for Alice
+    alice = ContactDiscoveryService.find_or_discover("alice@example.com", source: "inbox_cc", name: "Alice Jones")
+    alice.memories.create!(
+      memory_type: "fact",
+      category: "personal",
+      content: "Lives in Oakland",
+      confidence: 80
+    )
+
+    result = build
+    user_message = result[:user_message]
+
+    assert_includes user_message, "## Other Conversation Participants"
+    assert_includes user_message, "alice@example.com (Alice Jones)"
+    assert_includes user_message, "Lives in Oakland"
+    assert_includes user_message, "bob@example.com"
+  end
+
+  test "omits participant section when no CC'd people" do
+    @reply.update!(cc_addresses: nil, to_addresses: ["email-1@reply.garryslist.org"])
+
+    result = build
+    user_message = result[:user_message]
+
+    refute_includes user_message, "## Other Conversation Participants"
+  end
+
+  test "excludes garryslist addresses from participant section" do
+    @reply.update!(
+      cc_addresses: ["support@garryslist.org", "external@example.com"],
+      to_addresses: ["email-1@reply.garryslist.org"]
+    )
+
+    result = build
+    user_message = result[:user_message]
+
+    assert_includes user_message, "external@example.com"
+    refute_includes user_message, "support@garryslist.org"
+  end
+
+  # ============================================
   # Handles nil bodies gracefully
   # ============================================
 

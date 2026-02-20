@@ -30,7 +30,12 @@ Rails.application.routes.draw do
   # Account settings
   resource :account, only: %i[show update] do
     patch :update_password, on: :member
+    get :set_password, on: :member
   end
+
+  # Event RSVP (token-based, no login required)
+  get "rsvp/:token", to: "event_rsvps#show", as: :event_rsvp
+  post "rsvp/:token", to: "event_rsvps#update"
 
   # Public pages
   root "pages#home"
@@ -88,6 +93,8 @@ Rails.application.routes.draw do
 
   # Channels (Browse by Topic)
   resources :channels, only: [:index]
+  # Stories (Top Stories index + detail)
+  resources :stories, only: [:index, :show]
 
   # Chat
   get "chat", to: "chat/conversations#index", as: :chat
@@ -117,6 +124,7 @@ Rails.application.routes.draw do
     resources :users, only: %i[index show edit update] do
       collection do
         get :search
+        get :export
       end
       member do
         post :impersonate
@@ -191,6 +199,9 @@ Rails.application.routes.draw do
         post :resync_x
         post :resync_linkedin
         post :regenerate_welcome
+        post :skip
+        post :unskip
+        patch :save_welcome_edits
       end
     end
     resources :team_members
@@ -242,6 +253,24 @@ Rails.application.routes.draw do
         post :sync_all
       end
     end
+    resources :stories do
+      member do
+        patch :publish
+        patch :archive
+        patch :unarchive
+        patch :pin
+        patch :unpin
+        get :pinned_positions
+        post :regenerate
+        get :generation_status
+        post :add_post
+        delete :remove_post
+        patch :set_representative
+      end
+      collection do
+        post :reingest_all
+      end
+    end
     resources :channels, only: [:index, :edit, :update] do
       member do
         post :regenerate_summary
@@ -273,6 +302,15 @@ Rails.application.routes.draw do
     resources :content_media, only: [] do
       member do
         post :set_thumbnail
+      end
+    end
+    resources :events do
+      member do
+        post :invite
+        post :reset_invitation
+        patch :campaign_settings
+        patch :update_drip_templates
+        post :batch_invite_above_threshold
       end
     end
     resources :feature_flags, only: [:index, :update]
@@ -313,6 +351,7 @@ Rails.application.routes.draw do
         post :send_single
         post :skip
         post :unskip
+        post :unapprove
         post :regenerate
       end
     end

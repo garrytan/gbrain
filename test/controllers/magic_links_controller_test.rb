@@ -328,4 +328,38 @@ class MagicLinksControllerTest < ActionDispatch::IntegrationTest
     get magic_link_token_path(token: token, redirect_to: "/account")
     assert_redirected_to "/account"
   end
+
+  # ─── Force password reset ─────────────────────────────────
+
+  test "show redirects force_password_reset user to set_password page" do
+    @user_with_password.update!(force_password_reset: true)
+    token = @user_with_password.generate_token_for(:magic_link)
+
+    get magic_link_token_path(token: token)
+
+    assert_redirected_to set_password_account_path
+    # Session IS created so user can set their password
+    assert Session.where(user: @user_with_password).exists?
+  end
+
+  test "show redirects force_password_reset user to set_password even with redirect_to" do
+    @user_with_password.update!(force_password_reset: true)
+    token = @user_with_password.generate_token_for(:magic_link)
+
+    get magic_link_token_path(token: token, redirect_to: "/chat")
+
+    assert_redirected_to set_password_account_path
+  end
+
+  test "check_email returns magic_link for force_password_reset user despite having password" do
+    @user_with_password.update!(force_password_reset: true)
+    assert @user_with_password.password_digest.present?, "Precondition: user has password_digest"
+
+    assert_enqueued_emails 1 do
+      post check_email_path, params: { email_address: @user_with_password.email_address }, as: :json
+    end
+
+    json = JSON.parse(response.body)
+    assert_equal "magic_link", json["method"]
+  end
 end

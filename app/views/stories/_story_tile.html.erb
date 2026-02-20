@@ -1,0 +1,43 @@
+<%#
+  Story tile for modular grid layout.
+  Locals: story (Story), size (:large, :small, :wide)
+
+  ┌─────────────────────────┐
+  │   background image       │
+  │   gradient overlay       │
+  │                          │
+  │   Title (Fraunces)       │
+  │   N articles             │
+  └─────────────────────────┘
+%>
+<%
+  size ||= :small
+  aspect_class = case size
+    when :large then "aspect-square"
+    when :small then "aspect-square"
+    when :wide  then "aspect-[2/1]"
+  end
+  title_class = case size
+    when :large then "text-xl sm:text-2xl md:text-3xl"
+    when :small then "text-sm sm:text-base md:text-lg"
+    when :wide  then "text-lg sm:text-xl md:text-2xl"
+  end
+  padding_class = case size
+    when :large then "p-4 sm:p-5 md:p-6"
+    when :small then "p-3 sm:p-4"
+    when :wide  then "p-3 sm:p-4 md:p-5"
+  end
+%>
+<%= link_to story_path(story), class: "group relative block overflow-hidden rounded-lg #{aspect_class} bg-earth-dark" do %>
+  <% if (img = story.featured_image_url).present? %>
+    <%= image_tag img,
+        class: "absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-300",
+        loading: "lazy",
+        alt: "" %>
+  <% end %>
+  <div class="absolute inset-0 bg-gradient-to-t from-black/80 via-black/40 to-transparent"></div>
+  <div class="absolute bottom-0 left-0 right-0 <%= padding_class %> text-white">
+    <h2 class="font-display <%= title_class %> leading-tight mb-1"><%= story.title %></h2>
+    <span class="text-white/60 text-xs"><%= story.post_count %> <%= "article".pluralize(story.post_count) %></span>
+  </div>
+<% end %>

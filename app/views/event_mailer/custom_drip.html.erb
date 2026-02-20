@@ -1,0 +1,23 @@
+<h1 style="font-size: 20px; font-weight: 600; margin-bottom: 24px;"><%= @custom_subject %></h1>
+
+<% @custom_body.split("\n").each do |line| %>
+  <% if line.strip.blank? %>
+    <br>
+  <% else %>
+    <p style="font-size: 15px; line-height: 1.6; margin-bottom: 8px;">
+      <%= line %>
+    </p>
+  <% end %>
+<% end %>
+
+<% if @show_rsvp %>
+  <div style="margin: 24px 0 32px;">
+    <a href="<%= @rsvp_url %>" style="display: inline-block; background-color: #b45309; color: white; padding: 12px 32px; border-radius: 6px; text-decoration: none; font-weight: 500; font-size: 15px;">
+      RSVP Now
+    </a>
+  </div>
+
+  <p style="font-size: 13px; color: #64748b; line-height: 1.5;">
+    Click the button above to see event details and confirm your attendance.
+  </p>
+<% end %>

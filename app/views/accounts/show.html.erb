@@ -198,11 +198,13 @@
 
         <%# Password Form %>
         <div class="mt-8 pt-8 border-t border-fog-dark">
-          <% has_password = @user.password_digest.present? %>
+          <% has_password = @user.password_digest.present? && !@user.force_password_reset? %>
           <h3 class="font-display text-xl font-medium text-earth-dark mb-4"><%= has_password ? "Change Password" : "Set Password" %></h3>
 
           <% unless has_password %>
-            <p class="text-sm text-hills mb-4">No password set. Add one to sign in with email and password.</p>
+            <p class="text-sm text-hills mb-4">
+              <%= @user.force_password_reset? ? "Please choose a password for your account." : "No password set. Add one to sign in with email and password." %>
+            </p>
           <% end %>
 
           <%= form_with model: @user, url: update_password_account_path, method: :patch, class: "space-y-4" do |form| %>

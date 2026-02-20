@@ -10,17 +10,21 @@ primary_region = 'sjc'
 [deploy]
   release_command = '/bin/bash -c "bin/rails db:prepare && bin/rails cache:clear_pages"'
 
+[deploy.release_command_vm]
+  size = "shared-cpu-2x"
+  memory = "1gb"
+
 [env]
   RAILS_LOG_TO_STDOUT = 'true'
   RAILS_SERVE_STATIC_FILES = 'true'
 
+# Give Solid Queue 30s to finish current jobs before SIGKILL during deploys
+kill_signal = 'SIGTERM'
+kill_timeout = 30
+
 [processes]
   web = 'bin/rails server -b 0.0.0.0 -p 3000'
   worker = 'bin/rails solid_queue:start'
-
-# Give Solid Queue 30s to finish current jobs before SIGKILL during deploys
-kill_signal = 'SIGTERM'
-kill_timeout = '30s'
 
 # Auto-restart worker if it exits (OOM, crash, etc.)
 [[restart]]

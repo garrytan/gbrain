@@ -11,8 +11,7 @@ module UserEmailHelper
   # 6. Convert **text** → <b>text</b>
   # 6b. Convert __text__ → <u>text</u> (section headers)
   # 7. Strip blank lines around <img> tags
-  # 8. Convert \n\n → <br><br> (paragraph breaks)
-  # 9. Convert \n → <br> (line breaks)
+  # 8. Convert to Gmail compose format: <div> per line, <div><br></div> for blanks
   def body_to_html(body, magic_link_urls: {})
     return "" if body.blank?
 
@@ -55,10 +54,20 @@ module UserEmailHelper
     html = html.gsub(/\n+(<img )/, "\n\\1")
     html = html.gsub(/(margin: 4px 0 2px 0;">)\n+/, "\\1\n")
 
-    # 9-10. Convert newlines to <br> tags
-    # Double newlines first (paragraph breaks), then single
-    html = html.gsub("\n\n", "<br><br>")
-    html = html.gsub("\n", "<br>")
+    # 9. Convert to Gmail compose format (<div> per line, not <br>)
+    #
+    # Gmail's compose editor uses this structure:
+    #   <div dir="ltr">First line (no wrapper)
+    #     <div>Second line</div>
+    #     <div><br></div>           ← blank line
+    #     <div>Fourth line</div>
+    #   </div>
+    lines = html.split("\n")
+    first_line = lines.shift || ""
+    divs = lines.map do |line|
+      line.strip.empty? ? "<div><br></div>" : "<div>#{line}</div>"
+    end
+    html = ([first_line] + divs).join("\n")
 
     html.html_safe
   end

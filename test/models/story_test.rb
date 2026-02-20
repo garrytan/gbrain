@@ -1,0 +1,225 @@
+require "test_helper"
+
+class StoryTest < ActiveSupport::TestCase
+  setup do
+    @author = users(:admin_user)
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Validations & Basics
+  # ─────────────────────────────────────────────────────────
+
+  test "requires title" do
+    story = Story.new(status: "draft")
+    assert_not story.valid?
+    assert_includes story.errors[:title], "can't be blank"
+  end
+
+  test "requires valid status" do
+    story = Story.new(title: "T", status: "invalid")
+    assert_not story.valid?
+  end
+
+  test "creates with valid attributes" do
+    story = Story.create!(title: "Test Story", status: "draft")
+    assert story.persisted?
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Admin Edit Tracking
+  # ─────────────────────────────────────────────────────────
+
+  test "admin_edited_at? returns true when set" do
+    story = Story.create!(title: "T", status: "draft", admin_edited_at: Time.current)
+    assert story.admin_edited_at?
+  end
+
+  test "admin_edited_at? returns false when nil" do
+    story = Story.create!(title: "T", status: "draft")
+    assert_not story.admin_edited_at?
+  end
+
+  test "excluded_post_ids defaults to empty array" do
+    story = Story.create!(title: "T", status: "draft")
+    assert_equal [], story.excluded_post_ids
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # State Machine
+  # ─────────────────────────────────────────────────────────
+
+  test "publish! changes status to published" do
+    story = Story.create!(title: "T", status: "draft")
+    story.publish!
+    assert story.published?
+  end
+
+  test "archive! changes status to archived" do
+    story = Story.create!(title: "T", status: "published")
+    story.archive!
+    assert story.archived?
+  end
+
+  test "archive! auto-unpins from homepage" do
+    story = Story.create!(title: "T", status: "published")
+    story.pin_to_position!(1)
+    assert story.pinned?
+
+    story.archive!
+    assert_not story.pinned?
+    assert story.archived?
+  end
+
+  test "unarchive! changes status to draft" do
+    story = Story.create!(title: "T", status: "archived")
+    story.unarchive!
+    assert story.draft?
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Representative Post
+  # ─────────────────────────────────────────────────────────
+
+  test "representative_post association" do
+    post = Post.create!(title: "P", author: @author, status: "published", visibility: "public")
+    story = Story.create!(title: "T", status: "draft", representative_post: post)
+
+    assert_equal post, story.representative_post
+  end
+
+  test "representative_post is optional" do
+    story = Story.create!(title: "T", status: "draft")
+    assert_nil story.representative_post
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Featurable
+  # ─────────────────────────────────────────────────────────
+
+  test "featured_title returns title" do
+    story = Story.create!(title: "Big Story", status: "draft")
+    assert_equal "Big Story", story.featured_title
+  end
+
+  test "featured_tldr returns tldr" do
+    story = Story.create!(title: "T", status: "draft", tldr: "Short summary")
+    assert_equal "Short summary", story.featured_tldr
+  end
+
+  test "featured_type returns :story" do
+    story = Story.new(title: "T", status: "draft")
+    assert_equal :story, story.featured_type
+  end
+
+  test "featured_path returns story path" do
+    story = Story.create!(title: "T", status: "draft")
+    assert_equal "/stories/#{story.id}", story.featured_path
+  end
+
+  test "featured_image_url returns representative post image" do
+    source = ContentSource.create!(source_type: "article", source_url: "https://example.com/s-#{SecureRandom.hex(4)}", title: "T")
+    media = ContentMedia.create!(media_type: "photo", original_url: "https://example.com/img.jpg", content_source: source)
+    post = Post.create!(title: "P", author: @author, status: "published", visibility: "public", featured_content_media: media)
+    story = Story.create!(title: "T", status: "draft", representative_post: post)
+
+    assert_not_nil story.featured_image_url
+  end
+
+  test "featured_image_url returns nil without representative post" do
+    story = Story.create!(title: "T", status: "draft")
+    assert_nil story.featured_image_url
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Post Management
+  # ─────────────────────────────────────────────────────────
+
+  test "add_post! creates story_post and recomputes stats" do
+    story = Story.create!(title: "T", status: "draft", post_count: 0)
+    post = Post.create!(title: "P", author: @author, status: "published", visibility: "public", display_date: 1.day.ago)
+
+    story.add_post!(post)
+    story.reload
+
+    assert_equal 1, story.post_count
+    assert_includes story.posts, post
+  end
+
+  test "add_post! is idempotent" do
+    story = Story.create!(title: "T", status: "draft", post_count: 0)
+    post = Post.create!(title: "P", author: @author, status: "published", visibility: "public")
+
+    story.add_post!(post)
+    story.add_post!(post)
+    story.reload
+
+    assert_equal 1, story.post_count
+  end
+
+  test "remove_post! destroys story_post and recomputes stats" do
+    story = Story.create!(title: "T", status: "draft", post_count: 0)
+    post = Post.create!(title: "P", author: @author, status: "published", visibility: "public")
+    story.add_post!(post)
+
+    story.remove_post!(post)
+    story.reload
+
+    assert_equal 0, story.post_count
+    assert_not_includes story.posts, post
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Homepage Cache Invalidation
+  # ─────────────────────────────────────────────────────────
+
+  test "invalidates homepage cache on publish" do
+    original_cache = Rails.cache
+    Rails.cache = ActiveSupport::Cache::MemoryStore.new
+
+    story = Story.create!(title: "T", status: "draft")
+    Rails.cache.write(Post::HOMEPAGE_CACHE_KEY, "cached")
+
+    story.publish!
+
+    assert_nil Rails.cache.read(Post::HOMEPAGE_CACHE_KEY)
+  ensure
+    Rails.cache = original_cache
+  end
+
+  test "invalidates homepage cache on archive" do
+    original_cache = Rails.cache
+    Rails.cache = ActiveSupport::Cache::MemoryStore.new
+
+    story = Story.create!(title: "T", status: "published")
+    Rails.cache.write(Post::HOMEPAGE_CACHE_KEY, "cached")
+
+    story.archive!
+
+    assert_nil Rails.cache.read(Post::HOMEPAGE_CACHE_KEY)
+  ensure
+    Rails.cache = original_cache
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Scopes
+  # ─────────────────────────────────────────────────────────
+
+  test "published scope" do
+    pub = Story.create!(title: "Pub", status: "published")
+    draft = Story.create!(title: "Draft", status: "draft")
+
+    assert_includes Story.published, pub
+    assert_not_includes Story.published, draft
+  end
+
+  test "active scope includes draft and published" do
+    pub = Story.create!(title: "Pub", status: "published")
+    draft = Story.create!(title: "Draft", status: "draft")
+    archived = Story.create!(title: "Arc", status: "archived")
+
+    active = Story.active
+    assert_includes active, pub
+    assert_includes active, draft
+    assert_not_includes active, archived
+  end
+end

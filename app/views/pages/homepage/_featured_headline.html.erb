@@ -6,7 +6,7 @@
     <% image_url = post_featured_image_url(post, variant: :card) %>
     <% if image_url %>
       <div class="flex-shrink-0 w-28 overflow-hidden rounded">
-        <%= link_to post_path(post), data: { turbo_frame: "_top" }, tabindex: "-1", aria: { hidden: true } do %>
+        <%= link_to polymorphic_path(post), data: { turbo_frame: "_top" }, tabindex: "-1", aria: { hidden: true } do %>
           <%= image_tag image_url,
               class: "w-full aspect-[4/3] object-cover group-hover:scale-105 transition-transform duration-300",
               alt: "" %>
@@ -17,7 +17,7 @@
     <div class="flex-1 min-w-0">
       <%# Headline — overlay link makes entire card clickable %>
       <h3 class="font-display text-sm lg:text-lg font-normal text-earth-dark leading-snug mb-1 group-hover:text-earth transition-colors">
-        <%= link_to post.title, post_path(post), class: "after:absolute after:inset-0 after:z-10", data: { turbo_frame: "_top" } %>
+        <%= link_to post.title, polymorphic_path(post), class: "after:absolute after:inset-0 after:z-10", data: { turbo_frame: "_top" } %>
       </h3>
 
       <%# TLDR %>

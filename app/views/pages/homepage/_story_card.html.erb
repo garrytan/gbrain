@@ -1,0 +1,32 @@
+<%# Story Card: Thumbnail left, title + TLDR right. Used in "Top Stories" section. %>
+<article class="story-card group relative py-3 first-of-type:pt-0">
+  <div class="flex gap-3">
+    <%# Thumbnail from representative post %>
+    <% image_url = story.featured_image_url %>
+    <% if image_url %>
+      <div class="flex-shrink-0 w-16 overflow-hidden rounded">
+        <%= link_to story_path(story), data: { turbo_frame: "_top" }, tabindex: "-1", aria: { hidden: true } do %>
+          <%= image_tag image_url,
+              class: "w-full aspect-square object-cover group-hover:scale-105 transition-transform duration-300",
+              alt: "" %>
+        <% end %>
+      </div>
+    <% end %>
+
+    <div class="flex-1 min-w-0">
+      <h3 class="font-display text-sm font-normal text-earth-dark leading-snug mb-0.5 group-hover:text-earth transition-colors">
+        <%= link_to story.title, story_path(story), class: "after:absolute after:inset-0 after:z-10", data: { turbo_frame: "_top" } %>
+      </h3>
+      <% if story.tldr.present? %>
+        <p class="text-xs text-hills leading-snug line-clamp-2"><%= story.tldr.truncate(120) %></p>
+      <% end %>
+      <% if story.channels.any? %>
+        <div class="flex gap-1 mt-1">
+          <% story.channels.first(2).each do |ch| %>
+            <span class="text-[10px] text-fog-dark"><%= ch.name %></span>
+          <% end %>
+        </div>
+      <% end %>
+    </div>
+  </div>
+</article>

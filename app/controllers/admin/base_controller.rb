@@ -10,5 +10,6 @@ class Admin::BaseController < ApplicationController
     @generating_failed_count = Post.generating_or_failed.count
     @pending_memberships_count = Membership.applied.count
     @unread_replies_count = UserReply.unread.count
+    @draft_stories_count = Story.draft.count
   end
 end

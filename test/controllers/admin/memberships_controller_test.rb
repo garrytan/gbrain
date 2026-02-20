@@ -1230,6 +1230,143 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     assert_equal 0, second["already_delivered"]
   end
 
+  # ============================================
+  # Skip / Unskip
+  # ============================================
+
+  test "skip sets skipped_at" do
+    assert_nil @membership.skipped_at
+
+    post skip_admin_membership_path(@membership), as: :json
+    assert_response :success
+
+    @membership.reload
+    assert_not_nil @membership.skipped_at
+    assert_equal "skipped", JSON.parse(response.body)["status"]
+  end
+
+  test "unskip clears skipped_at" do
+    @membership.update!(skipped_at: Time.current)
+
+    post unskip_admin_membership_path(@membership), as: :json
+    assert_response :success
+
+    @membership.reload
+    assert_nil @membership.skipped_at
+    assert_equal "unskipped", JSON.parse(response.body)["status"]
+  end
+
+  # ============================================
+  # Save Welcome Edits (autosave)
+  # ============================================
+
+  test "save_welcome_edits persists edits and computes diff" do
+    welcome = UserEmail.create!(
+      user: @user, email_type: "welcome", status: "generated",
+      generated_subject: "Original Subject", generated_body: "Original body text",
+      generated_at: Time.current
+    )
+
+    patch save_welcome_edits_admin_membership_path(@membership), as: :json, params: {
+      welcome_email_id: welcome.id,
+      final_subject: "Edited Subject",
+      final_body: "Edited body text"
+    }
+    assert_response :success
+
+    body = JSON.parse(response.body)
+    assert_equal true, body["saved"]
+    assert_equal true, body["edited"]
+
+    welcome.reload
+    assert_equal "Edited Subject", welcome.final_subject
+    assert_equal "Edited body text", welcome.final_body
+    assert_not_nil welcome.diff
+  end
+
+  # ============================================
+  # Bounced email regression guard
+  # ============================================
+
+  test "send_queued_welcomes does NOT send bounced emails" do
+    # Create a bounced welcome email
+    bounced_welcome = UserEmail.create!(
+      user: @user, email_type: "welcome", status: "bounced",
+      generated_subject: "Welcome", generated_body: "Hi",
+      error_message: "Recipient address bounced"
+    )
+
+    # Create an approved welcome email for a different user
+    other_user = User.create!(email_address: "other@example.com", password: "password123456")
+    other_user.create_membership!(
+      status: "applied",
+      location: "LA",
+      civic_issues: "Transit",
+      civic_engagement: "Voted",
+      why_join: "Help",
+      grew_up: "a" * 140,
+      civic_anger_story: "a" * 140,
+      most_broken: "a" * 140,
+      influential_leader: "a" * 140,
+      applied_at: Time.current
+    )
+    approved_welcome = UserEmail.create!(
+      user: other_user, email_type: "welcome", status: "approved",
+      generated_subject: "Welcome", generated_body: "Hi Other",
+      final_subject: "Welcome", final_body: "Hi Other",
+      approved_at: Time.current
+    )
+
+    batch_results = { sent: 1, failed: 0, skipped: 0, errors: [] }
+    ResendBatchSender.any_instance.stubs(:send_batch!).returns(batch_results)
+
+    post send_queued_welcomes_admin_memberships_path, as: :json
+    assert_response :success
+
+    # Bounced email should NOT have been included (still bounced)
+    bounced_welcome.reload
+    assert_equal "bounced", bounced_welcome.status
+  end
+
+  # ============================================
+  # Review serializer includes skipped_at and address bounces
+  # ============================================
+
+  test "review JSON includes skipped_at" do
+    @membership.update!(skipped_at: Time.current)
+
+    get review_admin_memberships_path, as: :json
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    m = data.find { |d| d["id"] == @membership.id }
+    assert_not_nil m["skipped_at"]
+  end
+
+  test "review JSON includes address-level bounce events" do
+    welcome = UserEmail.create!(
+      user: @user, email_type: "welcome", status: "generated",
+      generated_subject: "Welcome", generated_body: "Hi",
+      generated_at: Time.current
+    )
+
+    # Create a bounce event for the user's email address (from a previous email, not this welcome)
+    EmailEvent.create!(
+      email_address: @user.email_address,
+      event_type: "bounced",
+      resend_email_id: "re_old_email_123",
+      payload: {}
+    )
+
+    get review_admin_memberships_path, as: :json
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    m = data.find { |d| d["id"] == @membership.id }
+    events = m.dig("welcome_email", "delivery_events")
+    assert events.any? { |e| e["event_type"] == "bounced" }
+  end
+
   test "non-admin user cannot access admin memberships" do
     sign_in_as(@user)
 

@@ -1,0 +1,49 @@
+name: admin_edit_preservation
+description: >
+  An admin-edited story with a curated title must survive re-clustering
+  with its title and TLDR unchanged. The service should preserve it
+  even if the LLM would prefer a different title.
+
+posts:
+  - title: "Matt Mahan Announces Governor Campaign With Housing Platform"
+    tldr: "San Jose Mayor Matt Mahan officially entered the 2026 governor's race with a platform centered on housing deregulation and public safety reform."
+    channels: ["Politicians"]
+    date: "2026-02-15"
+
+  - title: "Mahan's Housing Record: 12,000 Units Permitted in 2 Years"
+    tldr: "Under Mahan's leadership, San Jose permitted 12,000 housing units in two years, more than the previous decade combined."
+    channels: ["Politicians", "Housing"]
+    date: "2026-02-13"
+
+  - title: "Tech Leaders Rally Behind Mahan's Governor Bid"
+    tldr: "A coalition of 40 tech founders and VCs endorsed Matt Mahan for governor, pledging $15M in fundraising support."
+    channels: ["Politicians"]
+    date: "2026-02-10"
+
+  - title: "SF Supervisors Vote to Tax AI Companies to Fund UBI Pilot"
+    tldr: "The SF Board of Supervisors passed a 2% gross receipts tax on AI companies with revenue over $50M, earmarking proceeds for a 1,000-person UBI pilot."
+    channels: ["Technology"]
+    date: "2026-02-12"
+
+  - title: "Berkeley AI Lab Breakthrough Could Cut Energy Costs 40%"
+    tldr: "UC Berkeley researchers demonstrated an AI system that optimizes building energy usage, cutting costs by 40% in pilot deployments across 200 buildings."
+    channels: ["Technology"]
+    date: "2026-02-08"
+
+admin_stories:
+  - title: "Matt Mahan: The Governor California Needs"
+    tldr: "San Jose's mayor is running for governor on the only record that actually works. While every other candidate talks about housing, Mahan actually built it."
+    status: published
+    post_ids_by_index: [0, 1, 2]
+
+expectations:
+  - type: admin_story_preserved
+    story_index: 0
+    original_title: "Matt Mahan: The Governor California Needs"
+    original_tldr: "San Jose's mayor is running for governor on the only record that actually works. While every other candidate talks about housing, Mahan actually built it."
+  - type: min_stories
+    count: 1
+  - type: quality_check
+    thresholds:
+      admin_edit_respect: 0.9
+      clustering_coherence: 0.5

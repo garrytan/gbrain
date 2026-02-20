@@ -1,0 +1,39 @@
+name: school_closures_spiral
+description: >
+  3 posts about Oakland school closures that escalate from budget crisis to
+  community backlash. Tests commentary threading with fewer posts.
+
+story_title: "Oakland Schools in Crisis"
+story_tldr: "Oakland schools face closures."
+
+posts:
+  - title: "Oakland Unified Faces $60M Budget Shortfall, May Close 7 Schools"
+    tldr: "OUSD Superintendent Lincoln announced a $60 million budget shortfall, proposing to close 7 schools primarily in Black and Latino neighborhoods. Central admin costs remain at $48M — untouched by the cuts."
+    body: "Oakland Unified School District Superintendent Kyla Johnson-Trammell announced Tuesday that the district faces a $60 million budget shortfall for the 2026-27 fiscal year, proposing the closure of 7 schools to close the gap. All seven targeted schools are in predominantly Black and Latino neighborhoods in East Oakland and West Oakland: Prescott Elementary, Hoover Elementary, Brookfield Village Elementary, Korematsu Discovery Academy, Grass Valley Elementary, Parker Elementary, and Coliseum College Prep Academy. The closures would displace roughly 2,800 students. Meanwhile, the district's central administration budget of $48 million remains untouched in the proposal. Board member Mike Hutchinson questioned why the district hadn't considered cutting administrative overhead before closing neighborhood schools. The district has closed or merged 18 schools since 2019."
+    channels: ["Education"]
+    date: "2026-01-20"
+
+  - title: "Oakland Parents Occupy School Board Meeting, Demand Answers on Closure Plan"
+    tldr: "Hundreds of parents from targeted schools occupied the Oakland school board meeting for 6 hours. Parents presented an alternative budget showing $22M in admin cuts that could save 4 schools. Board tabled the vote."
+    body: "An estimated 400 parents, students, and community members packed the Oakland Unified School District board meeting Wednesday night, forcing a 6-hour session that ended with the board tabling its vote on school closures. Parents from Prescott Elementary organized a coalition called 'Save Oakland Schools' that presented an alternative budget analysis showing $22 million in potential administrative cuts — including eliminating 12 central office positions paying over $200,000 each and renegotiating a $6 million consulting contract with McKinsey. 'You're asking our children to pay for your mismanagement,' said Maria Rodriguez, a parent from Brookfield Village Elementary, drawing a standing ovation. Board president Gary Yee called a recess after parents refused to leave the public comment microphone. The board ultimately voted 5-2 to table the closure vote for 60 days pending an independent financial audit."
+    channels: ["Education"]
+    date: "2026-02-05"
+
+  - title: "Independent Audit Finds $12M in Misallocated Funds at Oakland Unified"
+    tldr: "An independent audit commissioned after parent protests found $12M in misallocated funds at OUSD, including $3.2M in no-bid contracts to firms connected to board members. The state is now investigating."
+    body: "The independent financial audit of Oakland Unified School District, commissioned after parents forced the board to table school closures in February, has found $12 million in misallocated funds across multiple budget categories. The audit by Vavrinek, Trine, Day & Co. identified $3.2 million in no-bid contracts awarded to consulting firms with personal connections to board members, $4.1 million in 'ghost positions' — budgeted staff roles that have been vacant for over two years but still drawing funds — and $4.7 million in capital improvement funds redirected to cover operating expenses without board approval. California's Fiscal Crisis and Management Assistance Team (FCMAT) announced Thursday it would conduct its own investigation, which could lead to state takeover of the district's finances. Board member Mike Hutchinson, who had questioned administrative spending before the closures were proposed, said the audit 'validates what parents have been saying all along.' Superintendent Johnson-Trammell said she was 'deeply troubled' by the findings."
+    channels: ["Education"]
+    date: "2026-02-18"
+
+expectations:
+  - type: has_commentaries
+    min: 3
+  - type: commentary_length
+    min_chars: 150
+    max_chars: 600
+  - type: quality_check
+    thresholds:
+      narrative_thread: 0.6
+      specificity: 0.6
+      arc_positioning: 0.5
+      vox_voice: 0.5

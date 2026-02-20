@@ -70,7 +70,13 @@ class Membership < ApplicationRecord
     draft? || activation_source.present?
   end
 
+  after_commit :check_auto_event_invites, if: -> { saved_change_to_status? && (active? || approved?) }
+
   private
+
+  def check_auto_event_invites
+    EventAutoInviteJob.perform_later(user_id)
+  end
 
   # Valid forward transitions only — no going backward
   ALLOWED_TRANSITIONS = {

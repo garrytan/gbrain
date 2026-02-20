@@ -1,4 +1,7 @@
 class Post < ApplicationRecord
+  include Positionable
+  include Featurable
+
   # Skip callbacks during seed import
   cattr_accessor :skip_callbacks_for_import, default: false
 
@@ -6,6 +9,8 @@ class Post < ApplicationRecord
   belongs_to :content_bundle, optional: true
   belongs_to :approved_by, class_name: "User", optional: true
   belongs_to :featured_content_media, class_name: "ContentMedia", optional: true
+  has_many :post_authors, dependent: :destroy
+  has_many :byline_users, through: :post_authors, source: :user
   has_many :comments, dependent: :destroy
   has_many :article_views, dependent: :destroy
   has_many :post_classifications, dependent: :destroy
@@ -14,6 +19,8 @@ class Post < ApplicationRecord
   has_many :post_bundle_associations, dependent: :destroy
   has_many :associated_bundles, through: :post_bundle_associations, source: :content_bundle
   has_many :processing_runs, dependent: :nullify
+  has_many :story_posts, dependent: :destroy
+  has_many :stories, through: :story_posts
   has_one :primary_permaslug, -> { where(primary: true) }, class_name: "Permaslug"
   has_rich_text :content
 
@@ -28,7 +35,8 @@ class Post < ApplicationRecord
   # Anonymous users get cached HTML via Rails.cache.fetch in controllers.
   # Invalidation triggers (see invalidation map in plan):
   #
-  #   homepage_body:  status Δ, pinned Δ, view_count_7d Δ, any published post field Δ, destroy, deploy
+  #   homepage_body:  status Δ, view_count_7d Δ, any published post field Δ, destroy, deploy
+  #                  (pin Δ handled by PagePosition's own after_commit)
   #   feed_rss:       same triggers as homepage_body (feed content mirrors published posts)
   #   post_show/slug: any non-analytics field Δ, comment Δ, destroy, deploy
   #
@@ -89,7 +97,9 @@ class Post < ApplicationRecord
 
   # Homepage scopes
   scope :for_homepage, -> { published }
-  scope :pinned, -> { where.not(pinned_position: nil).order(:pinned_position) }
+  scope :pinned, -> {
+    where(id: PagePosition.where(page: "homepage", positionable_type: "Post").select(:positionable_id))
+  }
   scope :most_viewed_7d, -> { order(view_count_7d: :desc) }
   scope :except_ids, ->(ids) { ids.present? ? where.not(id: ids) : all }
   scope :with_featured_image, -> {
@@ -137,6 +147,38 @@ class Post < ApplicationRecord
     status == "hidden"
   end
 
+  # ─────────────────────────────────────────────────────────
+  # Featurable (homepage card rendering)
+  # ─────────────────────────────────────────────────────────
+
+  def featured_title = title
+  def featured_tldr = tldr
+  def featured_image_url = featured_content_media&.display_image_url
+  def featured_path = "/posts/#{to_param}"
+  def featured_type = :post
+
+  # ─────────────────────────────────────────────────────────
+  # Multiple Authors / Byline
+  # ─────────────────────────────────────────────────────────
+
+  # Returns ordered array of User objects for the byline.
+  # Uses post_authors join table if populated, falls back to single author.
+  def byline_authors
+    pa = post_authors.loaded? ? post_authors.sort_by(&:position) : post_authors.ordered.includes(:user)
+    users = pa.map(&:user)
+    users.any? ? users : [author].compact
+  end
+
+  # Formatted byline string: "A" / "A and B" / "A, B, and C"
+  def byline_text
+    names = byline_authors.map { |u| u.name.presence || u.email_address }
+    case names.length
+    when 0 then nil
+    when 1 then names.first
+    when 2 then "#{names.first} and #{names.last}"
+    else "#{names[0..-2].join(', ')}, and #{names.last}"
+    end
+  end
 
   # ─────────────────────────────────────────────────────────
   # Featured Media (Hero) Helpers
@@ -269,54 +311,13 @@ class Post < ApplicationRecord
     update!(status: "published")
   end
 
-  # Pinned position constants
-  PINNED_POSITIONS = {
-    1 => "Hero",
-    2 => "Headline 1",
-    3 => "Headline 2",
-    4 => "Card Left",
-    5 => "Card Right"
-  }.freeze
+  # Deprecated: use PagePosition::POSITION_NAMES["homepage"] instead
+  PINNED_POSITIONS = PagePosition::POSITION_NAMES["homepage"].freeze
 
-  # Pin this post to a specific position (1-5)
-  # Removes any existing post from that position
-  def pin_to_position!(position)
-    position = position.to_i
-    raise ArgumentError, "Invalid position: #{position}" unless PINNED_POSITIONS.key?(position)
-
-    transaction do
-      # Clear this position from any other post
-      Post.where(pinned_position: position).update_all(pinned_position: nil, pinned_at: nil)
-      # Pin this post
-      update!(pinned_position: position, pinned_at: Time.current)
-    end
-  end
-
-  # Legacy method - pins to position 1 (hero)
-  def pin!
-    pin_to_position!(1)
-  end
-
-  def unpin!
-    update!(pinned_position: nil, pinned_at: nil)
-  end
-
-  def pinned?
-    pinned_position.present?
-  end
-
-  def pinned_position_name
-    PINNED_POSITIONS[pinned_position]
-  end
-
-  # Class method to get post at a specific position
-  def self.at_position(position)
-    find_by(pinned_position: position)
-  end
-
-  # Get all pinned posts as a hash by position
+  # Legacy class method: delegates to PagePosition
   def self.pinned_by_position
-    where.not(pinned_position: nil).index_by(&:pinned_position)
+    PagePosition.occupied_positions(page: "homepage")
+      .select { |_pos, item| item.is_a?(Post) }
   end
 
   # ─────────────────────────────────────────────────────────
@@ -478,7 +479,7 @@ class Post < ApplicationRecord
     return false if self.class.skip_callbacks_for_import
     return true if destroyed?
     return true if saved_change_to_status?
-    return true if saved_change_to_pinned_position?
+    # Pin changes are handled by PagePosition's own after_commit callback
     return true if saved_change_to_view_count_7d?  # Affects "Most Read" sorting
     # Any non-analytics change on a published post (title, image, etc.)
     return true if published? && (saved_changes.keys - ANALYTICS_ONLY_FIELDS).any?
