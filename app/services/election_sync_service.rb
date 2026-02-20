@@ -147,7 +147,6 @@ class ElectionSyncService
         election: @election,
         identifier: "Prop #{p[:letter]}",
         title: p[:title],
-        gl_position: nil, # SODA doesn't have our positions
         result: p[:passed] ? "passed" : "failed",
         yes_votes: p[:yes_votes],
         no_votes: p[:no_votes],

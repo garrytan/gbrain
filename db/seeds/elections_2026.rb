@@ -123,8 +123,6 @@ ElectionImportService.import_ballot_measure(
   identifier: "Prop A",
   title: "School Bond",
   summary: "Proposed bond for San Francisco Unified School District facility improvements.",
-  gl_position: :no_position,
-  gl_reasoning: "Details not yet finalized.",
   measure_type: "bond",
   placed_by: "supervisors"
 )
@@ -134,8 +132,6 @@ ElectionImportService.import_ballot_measure(
   identifier: "Prop B",
   title: "Community Health and Safety Bond",
   summary: "Authorizes $390 million in bonds for health and safety infrastructure.",
-  gl_position: :no_position,
-  gl_reasoning: "Details not yet finalized.",
   measure_type: "bond",
   placed_by: "supervisors"
 )

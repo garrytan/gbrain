@@ -48,7 +48,7 @@ class ElectionImportService
     end
 
     # Import a person and their candidacy
-    def import_candidacy(race:, name:, party: "Democrat", incumbent: false, withdrew: false, votes: nil, pct: nil, gl_endorsement: nil, gl_reasoning: nil, campaign_website: nil, positions: {})
+    def import_candidacy(race:, name:, party: "Democrat", incumbent: false, withdrew: false, votes: nil, pct: nil, campaign_website: nil, positions: {})
       person = Person.find_or_create_by!(name: name) do |p|
         p.party = party
       end
@@ -61,11 +61,9 @@ class ElectionImportService
       candidacy.update!(
         final_votes: votes,
         final_pct: pct,
-        gl_endorsement: gl_endorsement,
-        gl_reasoning: gl_reasoning,
         campaign_website: campaign_website,
         policy_positions: positions
-      ) if votes.present? || gl_endorsement.present?
+      ) if votes.present?
 
       puts "      Added candidate: #{person.name}"
       candidacy
@@ -86,7 +84,7 @@ class ElectionImportService
     end
 
     # Import a ballot measure
-    def import_ballot_measure(election:, identifier:, title:, summary: nil, gl_position: nil, gl_reasoning: nil, result: nil, yes_votes: nil, no_votes: nil, yes_pct: nil, no_pct: nil, measure_type: nil, placed_by: nil)
+    def import_ballot_measure(election:, identifier:, title:, summary: nil, result: nil, yes_votes: nil, no_votes: nil, yes_pct: nil, no_pct: nil, measure_type: nil, placed_by: nil)
       measure = BallotMeasure.find_or_create_by!(
         election: election,
         identifier: identifier
@@ -97,8 +95,6 @@ class ElectionImportService
 
       measure.update!(
         official_summary: summary,
-        gl_position: gl_position,
-        gl_reasoning: gl_reasoning,
         result: result,
         yes_votes: yes_votes,
         no_votes: no_votes,
@@ -151,8 +147,6 @@ class ElectionImportService
         end
 
         Candidacy.find_or_create_by!(race: c.race, person: person) do |cand|
-          cand.gl_endorsement = c.gl_endorsement
-          cand.gl_reasoning = c.endorsement_reasoning
           cand.campaign_website = c.campaign_url
           cand.policy_positions = c.positions || {}
         end
