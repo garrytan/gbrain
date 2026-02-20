@@ -68,7 +68,7 @@ namespace :publications do
     }
 
     begin
-      pubs = Publication.active.where.not(scraper_type: "api").order(:name)
+      pubs = Publication.active.where(scraper_type: "firecrawl").order(:name)
       total = pubs.count
 
       log.call "=" * 60

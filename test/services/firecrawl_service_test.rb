@@ -186,6 +186,59 @@ class FirecrawlServiceTest < ActiveSupport::TestCase
   end
 
   # ═══════════════════════════════════════════════════════════════════════════
+  # RETRY / NETWORK ERROR TESTS
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "scrape retries on transient error then succeeds" do
+    FirecrawlService.unstub(:scrape)
+
+    mock_result = mock("result")
+    mock_result.stubs(:success?).returns(true)
+    mock_result.stubs(:metadata).returns({ "title" => "Test", "source_url" => "https://example.com/article" })
+    mock_result.stubs(:markdown).returns("Article content")
+
+    mock_response = mock("response")
+    mock_response.stubs(:success?).returns(true)
+    mock_response.stubs(:result).returns(mock_result)
+
+    # First call raises ECONNREFUSED, second succeeds
+    call_count = 0
+    Firecrawl::ScrapeRequest.any_instance.stubs(:submit).with do
+      call_count += 1
+      true
+    end.raises(Errno::ECONNREFUSED.new("Connection refused")).then.returns(mock_response)
+
+    FirecrawlService.stubs(:sleep)
+
+    result = FirecrawlService.scrape("https://example.com/article")
+    assert_equal "Test", result[:title]
+    assert_equal 2, call_count
+  end
+
+  test "scrape raises ServerError after exhausting retries" do
+    FirecrawlService.unstub(:scrape)
+
+    Firecrawl::ScrapeRequest.any_instance.stubs(:submit).raises(Errno::ECONNREFUSED.new("Connection refused"))
+    FirecrawlService.stubs(:sleep)
+
+    error = assert_raises(FirecrawlService::ServerError) do
+      FirecrawlService.scrape("https://example.com/article")
+    end
+    assert_match(/Network error.*ECONNREFUSED/, error.message)
+    assert_match(/after 3 attempts/, error.message)
+  end
+
+  test "scrape does not retry non-transient errors" do
+    FirecrawlService.unstub(:scrape)
+
+    Firecrawl::ScrapeRequest.any_instance.stubs(:submit).raises(ArgumentError.new("bad argument"))
+
+    assert_raises(ArgumentError) do
+      FirecrawlService.scrape("https://example.com/article")
+    end
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
   # INHERITANCE TESTS
   # ═══════════════════════════════════════════════════════════════════════════
 
