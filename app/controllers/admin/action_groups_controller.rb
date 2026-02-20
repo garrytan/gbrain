@@ -41,6 +41,6 @@ class Admin::ActionGroupsController < Admin::BaseController
   private
 
   def action_group_params
-    params.require(:action_group).permit(:name, :description, :join_info, :position, :is_active)
+    params.require(:action_group).permit(:name, :emoji, :description, :join_info, :position, :is_active)
   end
 end

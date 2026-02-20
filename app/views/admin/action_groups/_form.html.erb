@@ -73,6 +73,12 @@
     </div>
 
     <div style="margin-bottom: 16px;">
+      <%= form.label :emoji, class: "form-label" %>
+      <%= form.text_field :emoji, class: "form-input", style: "max-width: 80px;", placeholder: "e.g. 🛡️" %>
+      <p class="form-hint">Single emoji shown next to the group name</p>
+    </div>
+
+    <div style="margin-bottom: 16px;">
       <%= form.label :description, class: "form-label" %>
       <%= form.text_area :description, rows: 3, class: "form-input", placeholder: "Brief description of the group's focus" %>
     </div>
