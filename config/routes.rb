@@ -314,12 +314,13 @@ Rails.application.routes.draw do
       end
     end
     resources :feature_flags, only: [:index, :update]
-    resources :digests, only: [:index, :show, :create] do
+    resources :digests, only: [:index, :show, :create, :destroy] do
       member do
         get :generation_status
         post :send_queued
         post :retry_failed
         post :regenerate
+        post :approve_all
       end
       resources :emails, controller: "user_emails", only: [:index, :show, :update] do
         member do
