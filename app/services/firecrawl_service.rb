@@ -32,13 +32,22 @@ class FirecrawlService
     SCRAPE_TIMEOUT = 60  # seconds per scrape request
     MAP_TIMEOUT = 90     # seconds for URL discovery (can be slow for large sites)
     OPEN_TIMEOUT = 15    # seconds to establish connection
+    MAX_RETRIES = 3      # retry attempts for transient network errors
+
+    # Network errors that are transient and safe to retry
+    TRANSIENT_ERRORS = [
+      Errno::ECONNREFUSED, Errno::ECONNRESET, Errno::ETIMEDOUT,
+      Timeout::Error, Net::OpenTimeout, Net::ReadTimeout
+    ].freeze
 
     # Discover all URLs on a site using Map endpoint (1 credit total)
     def discover_urls(root_url, limit: 1000, url_filter: nil)
       request = Firecrawl::MapRequest.new(api_key: api_key)
-      response = request.submit(root_url, { limit: limit }) do |req|
-        req.options.timeout = MAP_TIMEOUT
-        req.options.open_timeout = OPEN_TIMEOUT
+      response = with_retry(root_url) do
+        request.submit(root_url, { limit: limit }) do |req|
+          req.options.timeout = MAP_TIMEOUT
+          req.options.open_timeout = OPEN_TIMEOUT
+        end
       end
 
       unless response.success? && response.result.success?
@@ -76,9 +85,11 @@ class FirecrawlService
         only_main_content true
       end
 
-      response = request.submit(url, options) do |req|
-        req.options.timeout = SCRAPE_TIMEOUT
-        req.options.open_timeout = OPEN_TIMEOUT
+      response = with_retry(url) do
+        request.submit(url, options) do |req|
+          req.options.timeout = SCRAPE_TIMEOUT
+          req.options.open_timeout = OPEN_TIMEOUT
+        end
       end
 
       unless response.success? && response.result.success?
@@ -177,6 +188,25 @@ class FirecrawlService
     end
 
     private
+
+    # Retry transient network errors with exponential backoff.
+    # Translates unrecoverable network errors into ServerError so
+    # callers (batch_scrape, PublicationSyncJob) handle them uniformly.
+    def with_retry(context_url)
+      attempts = 0
+      begin
+        attempts += 1
+        yield
+      rescue *TRANSIENT_ERRORS => e
+        if attempts < MAX_RETRIES
+          delay = 2**attempts # 2s, 4s
+          Rails.logger.warn "[FirecrawlService] Transient error for #{context_url} (attempt #{attempts}/#{MAX_RETRIES}): #{e.class}. Retrying in #{delay}s..."
+          sleep delay
+          retry
+        end
+        raise ServerError.new("Network error for #{context_url} after #{MAX_RETRIES} attempts: #{e.class} - #{e.message}", status_code: 0)
+      end
+    end
 
     def api_key
       Rails.application.credentials.dig(:firecrawl, :api_key) ||

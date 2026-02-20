@@ -244,6 +244,12 @@ class PublicationSyncJob < ApplicationJob
         end
       end
 
+      # Queue bias/commentary analysis (skip if already completed)
+      unless source.article_analysis&.status == "completed"
+        ArticleBiasAnalysisJob.perform_later(source.id)
+        log.call "      Queued bias analysis"
+      end
+
       article_crawl.update_status!(:completed)
       crawl_run.increment_processed!(:success)
 

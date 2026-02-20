@@ -220,6 +220,75 @@ class PublicationSyncJobTest < ActiveJob::TestCase
     end
   end
 
+  # ─────────────────────────────────────────────────────────
+  # Bias analysis auto-enqueue
+  # ─────────────────────────────────────────────────────────
+
+  test "process_article enqueues ArticleBiasAnalysisJob for new articles" do
+    url = "https://example.com/blog/analysis-test"
+
+    crawl_run = @publication.crawl_runs.create!(status: :crawling, started_at: Time.current)
+    crawl_run.article_crawls.create!(url: url, status: :pending)
+
+    ContentIngestionService.any_instance.stubs(:ingest).returns(true)
+
+    article_data = {
+      url: url,
+      title: "Article Needing Analysis",
+      content: "Some content here",
+      author: "Test Author",
+      published_at: Time.current,
+      metadata: {}
+    }
+
+    job = PublicationSyncJob.new
+
+    assert_enqueued_with(job: ArticleBiasAnalysisJob) do
+      job.send(:process_article, @publication, crawl_run, article_data)
+    end
+  end
+
+  test "process_article skips analysis for articles with completed analysis" do
+    url = "https://example.com/blog/already-analyzed"
+
+    # Create source with completed analysis
+    source = ContentSource.create!(
+      source_url: url,
+      source_type: "blog_post",
+      title: "Already Analyzed",
+      raw_content: "Content",
+      publication: @publication
+    )
+    ArticleAnalysis.create!(
+      content_source: source,
+      publication: @publication,
+      status: "completed",
+      analysis_mode: "news",
+      bias_score: 5,
+      quality_score: 80
+    )
+
+    crawl_run = @publication.crawl_runs.create!(status: :crawling, started_at: Time.current)
+    crawl_run.article_crawls.create!(url: url, status: :pending)
+
+    ContentIngestionService.any_instance.stubs(:ingest).returns(true)
+
+    article_data = {
+      url: url,
+      title: "Already Analyzed Updated",
+      content: "Updated content",
+      author: "Test Author",
+      published_at: Time.current,
+      metadata: {}
+    }
+
+    job = PublicationSyncJob.new
+
+    assert_no_enqueued_jobs(only: ArticleBiasAnalysisJob) do
+      job.send(:process_article, @publication, crawl_run, article_data)
+    end
+  end
+
   test "creates IngestLog records during sync" do
     # Stub discover to return 1 URL
     FirecrawlService.stubs(:discover_urls).returns(["https://example.com/blog/article-1"])
