@@ -4,6 +4,20 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.26.1.0] - 2026-02-20
+
+### Added
+- **Auto-analysis on crawl** — PublicationSyncJob now queues ArticleBiasAnalysisJob after each article crawl, closing the gap where crawled articles sat unanalyzed
+- **Firecrawl retry with backoff** — transient network errors (ECONNREFUSED, timeouts) now retry 3x with exponential backoff instead of crashing the entire sync job
+- **The Voice SF publication** — replaced Voice of San Diego with The Voice SF (thevoicesf.org)
+
+### Changed
+- NewsCrawlJob and publications:sync now whitelist `scraper_type: "firecrawl"` instead of blacklisting `api`, preventing internal/api publications from being crawled
+- Garry's List publication scraper_type set to `internal` to prevent Firecrawl from wasting credits on our own site
+
+### Removed
+- Voice of San Diego publication and all associated content sources
+
 ## [0.26.0.0] - 2026-02-19
 
 ### Added
