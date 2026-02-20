@@ -28,6 +28,8 @@ class User < ApplicationRecord
   has_many :user_emails, dependent: :destroy
   has_many :user_replies, dependent: :destroy
   has_many :event_invitations, dependent: :destroy
+  has_many :action_group_memberships, dependent: :destroy
+  has_many :action_groups, through: :action_group_memberships
   has_many :digest_emails, -> { where(email_type: "digest") }, class_name: "UserEmail"
   has_many :welcome_emails, -> { where(email_type: "welcome") }, class_name: "UserEmail"
   has_many :response_emails, -> { where(email_type: "response") }, class_name: "UserEmail"
