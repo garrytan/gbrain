@@ -558,6 +558,65 @@ namespace :news_bias do
     end
   end
 
+  desc "Re-analyze completed articles to generate entity_sentiments (for articles analyzed before entity sentiment support)"
+  task reanalyze_entities: :environment do
+    include GracefulShutdown
+    log_path = Rails.root.join("log/reanalyze_entities.log")
+    log_file = File.open(log_path, "w")
+    log_file.sync = true
+    log = ->(msg) {
+      line = "[#{Time.current.strftime('%H:%M:%S.%L')}] #{msg}"
+      puts line
+      log_file.puts(line)
+    }
+    def kill_file_name; "reanalyze_entities"; end
+
+    begin
+      task_start = Time.current
+      log.call "═" * 60
+      log.call "▶ NEWS BIAS: RE-ANALYZE ENTITY SENTIMENTS"
+      log.call "  Log file: #{log_path}"
+      log.call "  Kill file: touch tmp/.kill.reanalyze_entities"
+      log.call "═" * 60
+
+      analyses = ArticleAnalysis.completed.where(entity_sentiments: nil)
+      total = analyses.count
+      log.call "  #{total} completed analyses without entity_sentiments"
+
+      if total == 0
+        log.call "  Nothing to re-analyze. All articles already have entity sentiment data."
+      else
+        queued = 0
+        analyses.find_each do |analysis|
+          break if should_stop?
+          queued += 1
+
+          BulkJob.perform_later("ArticleBiasAnalysisJob", analysis.content_source_id)
+
+          if queued <= 10 || queued % 100 == 0 || queued == total
+            pct = ((queued.to_f / total) * 100).round(1)
+            log.call "  → [#{queued}/#{total}] (#{pct}%) queued [ArticleAnalysis:#{analysis.id}] #{analysis.content_source&.title.to_s.truncate(50)}"
+          end
+        end
+
+        log.call "✓ Queued #{queued} articles for entity sentiment re-analysis via BulkJob (concurrency 2)"
+        log.call "  Estimated time: ~#{(queued * 2.5 / 60).round} minutes"
+      end
+
+      total_duration = (Time.current - task_start).round(1)
+      log.call ""
+      log.call "═" * 60
+      log.call "✓ RE-ANALYZE ENTITY SENTIMENTS COMPLETE (#{total_duration}s)"
+      log.call "═" * 60
+    rescue => e
+      log.call "✗ FATAL: #{e.class}: #{e.message}"
+      log.call e.backtrace.first(5).join("\n")
+      raise
+    ensure
+      log_file.close
+    end
+  end
+
   desc "Regenerate AI insights for all publications with 20+ analyzed articles"
   task regenerate_insights: :environment do
     puts "=" * 60
