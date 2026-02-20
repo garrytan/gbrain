@@ -1307,6 +1307,47 @@ ALTER SEQUENCE public.elections_id_seq OWNED BY public.elections.id;
 
 
 --
+-- Name: email_attachments; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.email_attachments (
+    id bigint NOT NULL,
+    user_reply_id bigint NOT NULL,
+    resend_attachment_id character varying NOT NULL,
+    filename character varying NOT NULL,
+    content_type character varying NOT NULL,
+    byte_size integer,
+    extracted_text text,
+    visual_description text,
+    processing_status character varying DEFAULT 'pending'::character varying NOT NULL,
+    last_error character varying,
+    error_count integer DEFAULT 0 NOT NULL,
+    processed_at timestamp(6) without time zone,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: email_attachments_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.email_attachments_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: email_attachments_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.email_attachments_id_seq OWNED BY public.email_attachments.id;
+
+
+--
 -- Name: email_events; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1631,7 +1672,8 @@ CREATE TABLE public.memberships (
     influential_leader text,
     evaluation_data jsonb DEFAULT '{}'::jsonb,
     civic_issues_selected jsonb DEFAULT '[]'::jsonb,
-    civic_engagement_selected jsonb DEFAULT '[]'::jsonb
+    civic_engagement_selected jsonb DEFAULT '[]'::jsonb,
+    skipped_at timestamp(6) without time zone
 );
 
 
@@ -2107,8 +2149,8 @@ CREATE TABLE public.publications (
     rss_url character varying,
     scraper_type character varying DEFAULT 'firecrawl'::character varying,
     max_articles_per_sync integer DEFAULT 50,
-    affinity_score integer,
-    outlet_mode character varying DEFAULT 'news'::character varying
+    outlet_mode character varying DEFAULT 'news'::character varying,
+    affinity_score integer
 );
 
 
@@ -2608,7 +2650,8 @@ CREATE TABLE public.user_replies (
     inbox_status character varying DEFAULT 'pending'::character varying,
     to_addresses jsonb DEFAULT '[]'::jsonb,
     cc_addresses jsonb DEFAULT '[]'::jsonb,
-    html_body text
+    html_body text,
+    resend_email_id character varying
 );
 
 
@@ -3019,6 +3062,13 @@ ALTER TABLE ONLY public.districts ALTER COLUMN id SET DEFAULT nextval('public.di
 --
 
 ALTER TABLE ONLY public.elections ALTER COLUMN id SET DEFAULT nextval('public.elections_id_seq'::regclass);
+
+
+--
+-- Name: email_attachments id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.email_attachments ALTER COLUMN id SET DEFAULT nextval('public.email_attachments_id_seq'::regclass);
 
 
 --
@@ -3510,6 +3560,14 @@ ALTER TABLE ONLY public.districts
 
 ALTER TABLE ONLY public.elections
     ADD CONSTRAINT elections_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: email_attachments email_attachments_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.email_attachments
+    ADD CONSTRAINT email_attachments_pkey PRIMARY KEY (id);
 
 
 --
@@ -4538,6 +4596,27 @@ CREATE UNIQUE INDEX index_elections_on_jurisdiction_id_and_date_and_election_typ
 
 
 --
+-- Name: index_email_attachments_on_processing_status; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_email_attachments_on_processing_status ON public.email_attachments USING btree (processing_status);
+
+
+--
+-- Name: index_email_attachments_on_resend_attachment_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_email_attachments_on_resend_attachment_id ON public.email_attachments USING btree (resend_attachment_id);
+
+
+--
+-- Name: index_email_attachments_on_user_reply_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_email_attachments_on_user_reply_id ON public.email_attachments USING btree (user_reply_id);
+
+
+--
 -- Name: index_email_events_on_email_address; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -5420,6 +5499,13 @@ CREATE UNIQUE INDEX index_user_replies_on_message_id ON public.user_replies USIN
 
 
 --
+-- Name: index_user_replies_on_resend_email_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_user_replies_on_resend_email_id ON public.user_replies USING btree (resend_email_id) WHERE (resend_email_id IS NOT NULL);
+
+
+--
 -- Name: index_user_replies_on_user_email_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -5835,6 +5921,14 @@ ALTER TABLE ONLY public.chat_messages
 
 ALTER TABLE ONLY public.content_chunks
     ADD CONSTRAINT fk_rails_34b2d57a46 FOREIGN KEY (content_media_id) REFERENCES public.content_media(id);
+
+
+--
+-- Name: email_attachments fk_rails_34b49039d1; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.email_attachments
+    ADD CONSTRAINT fk_rails_34b49039d1 FOREIGN KEY (user_reply_id) REFERENCES public.user_replies(id);
 
 
 --
@@ -6435,7 +6529,10 @@ INSERT INTO "schema_migrations" (version) VALUES
 ('20260219100003'),
 ('20260219100002'),
 ('20260219100001'),
+('20260219033751'),
 ('20260219010939'),
+('20260219001054'),
+('20260219001053'),
 ('20260219000003'),
 ('20260219000002'),
 ('20260219000001'),
