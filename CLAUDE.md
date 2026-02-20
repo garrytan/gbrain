@@ -904,15 +904,21 @@ OUTPUT:
 ## Testing
 
 ### Rake Tasks MUST Be Thin (CRITICAL — same rule as controllers)
-**Rake tasks are THIN ORCHESTRATION ONLY. All business logic MUST live in models/services with full test coverage.**
 
-This is a recurring mistake. Rake tasks CANNOT be properly tested. Every time logic lands in a rake task instead of a testable object, it ships untested and breaks in production.
+**THIS IS THE #1 RECURRING SOURCE OF PRODUCTION BUGS. PAY ATTENTION.**
+
+**Rake tasks are THIN ORCHESTRATION ONLY. ALL business logic MUST live in models/services with FULL test coverage. NO EXCEPTIONS.**
+
+Rake tasks CANNOT be tested. Period. Every time logic lands in a rake task instead of a testable service, it ships untested and BREAKS IN PRODUCTION. This has happened repeatedly — services that "work in tests" but crash on the first real API call because the test stubs masked broken method signatures, wrong kwargs, or swallowed errors. The rake task is the LAST place you discover the bug, after it's already failed on real user data.
+
+**The fundamental problem:** Mocha stubs silently accept ANY kwargs. Your test passes. Production explodes. The ONLY defense is writing service tests that verify the actual method signatures and response shapes you depend on. If you skip testing the service thoroughly because "it's just called from a rake task," you are shipping untested code.
 
 **MANDATORY checklist before writing a rake task:**
 1. Does it have conditional logic, error handling, or data transformation? → **Extract to a service/model method**
 2. Does it call external APIs or do complex queries? → **Extract to a service/model method**
 3. Can the core logic be unit tested? → If no, **refactor until it can be**
 4. The rake task should ONLY contain: log setup, `begin/rescue/ensure`, and calls to tested methods
+5. **Is every service method called by this rake task covered by a test that verifies the correct method signature (constructor kwargs vs method kwargs)?** → If no, **write that test before shipping**
 
 **Extract into models/services:** Queries, data transformation, error handling, backfill logic, anything with edge cases
 **Keep in rake tasks:** Log file setup, progress output, graceful shutdown wiring, calling tested methods
@@ -927,7 +933,7 @@ end
 # BAD: Logic buried in rake task, untested, breaks in prod
 task reanalyze: :environment do
   ContentSource.where.not(author: nil).find_each do |source|
-    writer = Writer.create!(name: source.author, slug: source.author.parameterize)  # 💥 crashes on unicode
+    writer = Writer.create!(name: source.author, slug: source.author.parameterize)  # crashes on unicode
     source.update_column(:writer_id, writer.id)
   end
 end
@@ -935,6 +941,13 @@ end
 
 ### Stubbing
 **Stubbing:** Uses Mocha (`require "mocha/minitest"`), NOT WebMock. Use `.stubs()` and `.expects()` on instances/classes.
+
+**DANGER: Mocha stubs silently accept ANY kwargs.** If you stub `AnthropicAdapter.any_instance.stubs(:chat).returns(...)`, the stub will happily accept `adapter.chat(model: "haiku", wrong_param: true)` — kwargs that the REAL method would reject with `ArgumentError`. Your tests pass, production crashes. This has caused multiple production outages.
+
+**Defensive patterns against silent stub masking:**
+- Test that constructor kwargs are correct: verify `AnthropicAdapter.new(model: MODEL_HAIKU)` vs `adapter.chat(model: ...)` — model goes in constructor, NOT in chat()
+- Test response shape: `AnthropicAdapter#chat` returns `{ content: "..." }`, NOT `{ text: "..." }`. If your service reads `response[:text]`, the stub with `{ text: ... }` passes but production returns `nil`
+- When writing a new service that calls an adapter, write a test that verifies the exact call signature (which kwargs go to `new` vs which go to the method)
 
 **No external API calls** - all stubbed in `test_helper.rb`:
 | Service | Stub |

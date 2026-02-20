@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.2.4.0] - 2026-02-20
+
+### Added
+- **Application memory extraction** — New `ApplicationMemoryExtractor` service uses Haiku LLM to extract UserMemory records from membership application essays (grew_up, civic_anger_story, most_broken, influential_leader)
+- **Screening pipeline integration** — Memory extraction runs automatically as final step of `ApplicantScreeningService` for new applicants (non-fatal)
+- **Backfill rake task** — `memories:backfill_applications` processes existing members with essay data, idempotent and gracefully interruptible
+
+### Fixed
+- **Silent LLM failure handling** — Extractor now surfaces API errors to callers instead of silently returning empty results
+
 ## [0.26.1.0] - 2026-02-20
 
 ### Added
@@ -32,149 +42,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 - **News Bias Analysis System** — complete pipeline from article ingestion to per-entity/figure sentiment analysis across Bay Area publications. Two-pass LLM architecture (Haiku extraction → Sonnet judgment) with 10-category violation scoring framework
 - **ArticleBiasAnalyzer v2** — 10 violation categories (cherry-picked data, false equivalence, anonymous sourcing, emotional language, headline mismatch, omission, framing, photo/caption bias, astroturf signals, unlabeled opinion) each with severity 0-5 and named sub-types
-- **ArticleCommentaryAnalyzer** — parallel pipeline evaluating 20 argumentation quality violations (logical fallacies, ad hominem, manipulative framing, etc.) for opinion/commentary content
-- **Content Routing Service** — combines publication `outlet_mode` (news/commentary/dual) with per-article classification to route articles through the correct analysis pipeline. Category 10 auto-escalation triggers dual-scan for unlabeled opinion pieces
-- **Article Content Classifier** — cascading heuristic signals (URL patterns, metadata, author, title) with Haiku LLM fallback for outlets with ambiguous URL structure
-- **Figure & Entity Sentiment Analysis** — denormalized sentiment/intensity/evidence/framing on `ArticleFigureMention` and `ArticleEntityMention` join records. Answers "How does this publication portray Mayor Breed?" rather than meaningless article-level averages
-- **Entity sentiments in Sonnet judgment pass** — analyzer prompt now generates `entity_sentiments` JSONB (praised/criticized/neutral_subject framing) alongside existing `figure_sentiments` (protagonist/villain/neutral_subject)
-- **Figure admin dashboard** — index with sentiment distribution bars, intensity, framing badges. Show page with stat cards, per-publication sentiment table, evidence quotes, articles with inline sentiment
-- **Entity admin dashboard** — mirrors figure dashboard with organization-specific framing categories
-- **Writer model** — multi-author splitting from bylines, canonical name matching, `Writer.link_all!` for bulk association
-- **WriterProfileService** — AI-generated writer profiles with radar chart visualization
-- **SpiderScoring concern** — shared scoring framework for both news bias (10 categories) and commentary quality (20 categories) with severity weights, axis mapping, and weighted violation totals
-- **Publication insights** — `PublicationInsightService` generates AI summaries per publication. `PublicationAnalyticsService` computes figure rankings, writer rankings, violation fingerprints, topic breakdowns, commentary stats, and dual-scan mislabeled advocacy detection
-- **Publication dashboard** — per-publication analytics with spider charts, stat cards, quality distributions, figure/writer rankings, egregious articles, AI observations
-- **Figure, Entity, and mention join models** — `Figure`, `Entity`, `ArticleFigureMention`, `ArticleEntityMention` for tracking people and organizations across articles
-- **MentionExtractor service** — extracts figures/entities from analysis results, creates/reuses by canonical name, propagates sentiment data from JSONB to join records
-- **ArticleContentCleaner** — standalone service replacing LLM-based content cleaning. Strips nav, footers, site chrome, related articles, social widgets. Hooked into crawl pipeline with backfill migration
-- **Analyze URL widget** — paste any article URL at top of news bias index; known publications queue analysis instantly via Turbo Stream, unknown domains open a modal to create a new publication
-- **UniqueEnqueue concern** — prevents duplicate BulkJob enqueues via JSONB exact match with SAVEPOINT wrapping for transaction safety
-- **`news_bias:analyze_all` rake task** — queue analysis for all content sources, with `DEV_MODE=1` for 10 per publication
-- **`news_bias:reanalyze_v2` rake task** — queue re-analysis for articles missing v2 violation scoring data
-- **`news_bias:reanalyze_entities` rake task** — queue re-analysis for articles missing entity sentiment data
-- **3 eval suites** — content classification (12 cases), news bias analyzer (8 cases), commentary analyzer (8 cases) with fixture-based eval infrastructure
-- **Radar chart Stimulus controller** — canvas-based spider chart for writer and publication violation profiles
-- **`affinity_score` column on publications** — per-publication affinity scoring, `Publication.find_by_domain(url)` for URL→publication matching
-- **Crawl config in publication admin** — scraper_type dropdown and max_articles_per_sync field
-
-### Fixed
-- **Blog posts marked "unworthy"** — fixed `BlogPostRagService` reading empty ActionText instead of `Post#body`. Added `ContentSource#ai_readable_content` canonical method with per-source-type fallback chain
-- **Content cleaner** — improved stripping of header nav, footers, and site chrome
-- **Publication page** — shows commentary quality for commentary-only publications
-- **Commentary analyzer prompt** — calibrated for more accurate scoring
-- **Violation fingerprint** — shows average severity instead of article count
-- **Admin truncation** — removed truncation on figure/entity sentiment evidence text
-
-## [0.25.5.0] - 2026-02-19
-
-### Added
-- **Commentary Quality Detector** — parallel two-pass LLM pipeline (Haiku extraction → Sonnet judgment) evaluating 20 argumentation quality violations with named sub-types for logical fallacies, ad hominem, manipulative framing, and astroturf
-- **Article Content Classifier** — cascading heuristic signals (URL patterns, metadata, author, title, source_type) with Haiku LLM fallback for outlets like 48 Hills with zero opinion URL patterns
-- **Content Routing Service** — combines publication outlet_mode (news/commentary/dual) with per-article classification to route analysis pipelines
-- **Category 10 auto-escalation** — news articles with unlabeled_opinion severity >= 2 automatically escalate to dual-scan mode, running both news and commentary analyzers
-- **ArticleAnalyzerBase** — extracted shared two-pass LLM infrastructure from ArticleBiasAnalyzer; both analyzers inherit from it
-- **SpiderScoring commentary extensions** — 20 commentary violation categories, 8-axis quality mapping, severity weights, weighted violation totals
-- **Publication outlet_mode** — admin-editable setting (news/commentary/dual) controlling per-publication analysis routing
-- **Commentary UI** — blue spider chart, commentary violation cards with sub-type badges, dual-scan synthesis line, analysis mode badges on show/publication/index pages
-- **Publication analytics** — commentary_stats (avg quality, violation fingerprint) and dual_scan_stats (mislabeled advocacy detection: news quality < 40 AND commentary quality >= 60)
-- **3 eval suites** — content classification (12 cases), news bias analyzer (8 cases), commentary analyzer (8 cases), all gated by PROMPT_EVAL=1
-- **NEWS_AND_COMMENTARY_CRITERIA design docs** — canon violation definitions, implementation plan, and detector change specs
-
-## [0.25.4.0] - 2026-02-19
-
-### Added
-- **Analyze URL widget** — paste any article URL at top of news bias index; known publications queue analysis instantly via Turbo Stream, unknown domains open a modal to create a new publication inline
-- **Publication creation modal** — `<dialog>` with `.showModal()` for proper backdrop, pre-filled name/root_url/source_type, Active checkbox for crawl opt-in, slug collision avoidance via `SecureRandom.hex(4)`
-- **Recently Processed sidebar** — sticky right sidebar on news bias index showing last 20 completed analyses with article title, author, and publication
-- **`Publication.find_by_domain(url)`** — SQL-narrowed domain lookup with Ruby `owns_url?` verification for URL→publication matching
-- **`affinity_score` column on publications** — Garry's List set to 100; `inherited_affinity_score` now checks own column before falling back to organization
-- **Crawl config in publication admin** — scraper_type dropdown and max_articles_per_sync field in edit form, badges on show page
-
-### Fixed
-- **`NameError: uninitialized constant PublicationAnalyticsService::OpenStruct`** — added `require "ostruct"` for Ruby 3.3+ compatibility
-
-## [0.25.3.0] - 2026-02-19
-
-### Added
-- **`ContentSource#ai_readable_content`** — canonical method for all AI consumers to get best available text content, with per-source-type fallback chain (article: clean→raw, blog_post: raw≥200→Post#body→ActionText→raw, all others: raw)
-- **`news_bias:resync_blog_posts` rake task** — re-syncs all published posts via BlogPostRagService, resets unworthy/failed analyses, and queues re-analysis
-- **24 new tests** — thorough coverage for ai_readable_content (14 tests across source types), BlogPostRagService structured_content fix (3 tests), and all updated AI consumers (7 tests)
-
-### Fixed
-- **Blog posts marked "unworthy"** — all 33 Garry's List blog posts were failing bias analysis because `BlogPostRagService#extract_content` read ActionText (empty for all posts) instead of `Post#body` (structured_content, 4000+ chars). Two-layer fix: corrected the writer (BlogPostRagService) and added defensive canonical reader (ai_readable_content)
-- **BlogPostRagService DRY extraction** — extracted `post_body_text` private method to eliminate duplication between blank guard and extract_content
-
-## [0.25.1.1] - 2026-02-19
-
-### Fixed
-- **Restore missing StoryPost and StoryChannel models** — lost during stories-v1 revert → v1.1 merge, caused `NameError` crash on `/stories`
-- **Restore `story_channels` table migration** — `create_table` with `if_not_exists` guard, plus unique index on `story_channels` and `story_posts`
-- **Clean up ghost migration `20260218000000`** — orphaned `schema_migrations` row from reverted stories-v1
-
-## [0.25.1.0] - 2026-02-19
-
-### Added
-- **Modular tile grid stories index** — `/stories` redesigned as a dense newspaper-style tile grid with image backgrounds, gradient overlays, and Fraunces titles. Row 1: big 2x2 + four 1x1 tiles. Row 2: two wide 2x1 + big 2x2. Row 3: up to eight 1x1 tiles. Conditional rendering based on story count
-- **`_story_tile` partial** — DRY tile component accepting `:large`, `:small`, `:wide` sizes with appropriate aspect ratios, title sizing, and padding
-- **`stories:regenerate` rake task** — regenerate all published stories or a single story by ID with full logging to `log/stories_regenerate.log`
-
-### Changed
-- Stories index eager-loads `representative_post: :featured_content_media` instead of all posts (N+1 fix)
-- Orphan posts section renamed to "More from Garry's List"
-
-## [0.25.0.0] - 2026-02-19
-
-### Added
-- **Opus per-post commentary** — StoryRegenerationService upgraded from Sonnet to Opus, now reads full article body text and generates per-post commentary (200-500 chars) stored on `story_posts.commentary`. Each commentary threads the narrative timeline with specific facts, dates, and names
-- **Fact-first commentary prompt** — explicit anti-pattern list bans clever meta-openers ("The data confirms the thesis", "Enter the lawsuit") in favor of leading with the actual fact
-- **Story regeneration eval suite** — LLM-as-judge evaluating narrative_thread, specificity, arc_positioning, and vox_voice criteria with 2 YAML test cases (housing crisis arc, school closures spiral)
-- **Admin regen UX** — Stimulus polling via `poll_generation_controller.js` shows spinner with elapsed time during regeneration, auto-reloads on completion or failure
-- **Star button for representative post** — admins click star icon on each post row to set the primary/hero post instead of relying on LLM selection
-- **Commentary + generation_status migration** — `story_posts.commentary` text column, `stories.generation_status` string column (idle/generating/generated/failed)
-
-### Changed
-- **Story show page** — commentary-first layout: each post shows image + AI commentary + date (no post titles). Hero card 520px with large commentary, grid cards 220px with body-size text. All images fully rounded
-- **Story show page** — removed per-post channel chiclets, kept story-level channel tags in header
-
-## [0.24.5.0] - 2026-02-19
-
-### Added
-- **Admin-edit-aware clustering** — `StoryClusteringService` now tracks and respects admin edits. Admin-edited stories preserve their titles/TLDRs during re-clustering, never get archived when omitted from LLM output, and never re-add posts that admins explicitly removed
-- **`admin_edited_at` tracking** — permanent timestamp set when admins edit title/TLDR, create stories, add/remove posts, or trigger regeneration. Controller-level tracking avoids false positives from service-level updates
-- **`excluded_post_ids` column** — integer array tracking posts admin removed from stories, preventing clustering from re-adding them. Post assignment formula: `(current ∪ llm_suggested) - excluded_post_ids`
-- **Editor Controls panel** — collapsible amber panel on admin stories index with global revision instructions textarea and admin-edited story count
-- **Editor Notes sidebar** — renamed from "Regenerate", shows admin-edited badge with relative time and info about clustering protection
-- **Story clustering eval suite** — judge (4 criteria: title specificity, TLDR sharpness, clustering coherence, admin edit respect) + runner + test + 5 YAML cases covering basic clustering, admin preservation, stability, mixed admin/generated, and exclusion tracking
-
-### Changed
-- **StoryClusteringService prompt** — 3 new rules: preserve admin-edited titles/TLDRs (rule 7), respect per-story editor notes (rule 8), explicit precedence for global vs per-story instructions (rule 9)
-- **Admin stories index** — added ✎ badge for admin-edited stories
-
-## [0.24.4.0] - 2026-02-18
-
-### Added
-- **PagePosition system** — generic polymorphic table for pinning Posts or Stories to homepage positions (hero, headlines, cards). Replaces ad-hoc `Post.pinned_position` column with extensible architecture
-- **Positionable concern** — shared by Post and Story for `pin_to_position!`, `unpin!`, `pinned?` with position validation and cache invalidation
-- **Featurable concern** — duck-typing interface for homepage rendering, shared by Post and Story (`featured_title`, `featured_image_url`, `featured_path`, etc.)
-- **Admin Stories UI** — full CRUD at `/admin/stories` with tab-based index (published/draft/archived), story detail with post management, publish/archive/regenerate/pin actions
-- **StoryRegenerationService** — Sonnet LLM regenerates title, TLDR, and representative post image for individual stories, with optional revision instructions
-- **StoryReingestJob** — re-clusters all stories via StoryClusteringService with optional revision instructions
-- **Homepage "Top Stories"** — replaces "More Stories" section with up to 5 published Story objects showing title, TLDR, representative thumbnail, and channel badges
-- **Story state machine** — draft → published → archived, with archive auto-unpinning and pin-only-when-published constraint
-- **Admin sidebar** — Stories nav link with draft count badge
-
-### Changed
-- **Post pinning** — migrated from `Post.pinned_position`/`pinned_at` columns to `PagePosition` polymorphic table. All existing pinned posts auto-migrated
-- **StoryClusteringService** — now accepts `revision_instructions:` parameter for guided re-clustering
-
-## [0.24.3.0] - 2026-02-17
-
-### Added
-- **Bundle promotion** — when a worthy bundle generates a post, finds rejected bundles with similar embeddings (cosine distance <= 0.4) and re-evaluates them as potential companion posts
-- **BundlePromotionEvaluator** — Haiku LLM re-evaluator with tool_use pattern; generates topic summaries, embeddings, and promotion decisions for rejected bundles
-- **ProcessJob step 4.5** — after worthiness evaluation, generates embedding for worthy bundles and promotes nearby rejected bundles, queuing new ProcessJobs for promoted content
-- **`bundles:embed` rake task** — backfills topic summaries and embeddings for all evaluated ContentBundles
-- **ContentBundle embedding support** — `has_neighbors :embedding` with HNSW index, promotion tracking (`promoted_at`, `promoted_by`), and promotion scopes
 
 ## [1.2.2.0] - 2026-02-19
 

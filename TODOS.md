@@ -6,6 +6,10 @@ Tracked tasks and future work for Garry's List.
 
 (None — all P0 items completed)
 
+## P1: Should Do
+
+- [ ] **Load all user memories into chat context (remove limit(10))** — `ChatContextBuilder#build_profile_context` loads `@user.memories.active.recent.limit(10)`, which arbitrarily drops early memories. With application-extracted memories (~6-8) plus chat-derived ones, most users have 10-30 memories total (~500-600 tokens). The limit makes the primary context path lossy when the data is trivially small. Change to load ALL active memories, ordered by confidence desc then recency. Consider a soft cap (e.g., 50) as safety valve. File: `app/services/chat_context_builder.rb`. Pairs well with the application memory extractor since those foundational memories (who they are, where they're from) would be the first ones dropped by the limit.
+
 ## In Progress
 
 ### Welcome Members System

@@ -52,7 +52,7 @@ class BundlePromotionEvaluator
     response = llm.chat(
       messages: [{ role: :user, content: topic_summary_prompt(bundle) }]
     )
-    response[:text].strip
+    response[:content].to_s.strip
   end
 
   private

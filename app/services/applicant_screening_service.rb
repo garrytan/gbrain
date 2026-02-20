@@ -7,6 +7,17 @@ class ApplicantScreeningService
     @screening = user.applicant_screening || user.create_applicant_screening!(screening_status: "pending")
   end
 
+  # Pipeline (all steps tracked via track_step when processing_run present):
+  #
+  #   scrape_social_media ──► correlate_block_list ──► score_affinity
+  #         │                       │                      │
+  #     (X + LinkedIn)        (BlockListMatcher)     (Haiku LLM → score)
+  #         │                       │                      │
+  #         ▼                       ▼                      ▼
+  #   assign_channels ──────► extract_application_memories
+  #     (non-fatal)                (non-fatal)
+  #
+  # After pipeline: mark completed, notify admin, queue welcome email
   def run
     Rails.logger.info("[ApplicantScreeningService] Starting screening for user ##{@user.id}")
 
@@ -14,6 +25,7 @@ class ApplicantScreeningService
     correlate_block_list
     score_affinity
     assign_channels
+    extract_application_memories
 
     @screening.reload
     @screening.update!(
@@ -399,6 +411,19 @@ class ApplicantScreeningService
       rescue => e
         Rails.logger.error("[ApplicantScreeningService] Channel assignment failed: #{e.message}")
         { "error" => "Channel assignment failed: #{e.message}" }
+      end
+    end
+  end
+
+  def extract_application_memories
+    track_step(:memory_extraction) do
+      begin
+        extractor = ApplicationMemoryExtractor.new(@user)
+        memories = extractor.extract!
+        { memories_created: memories.size }
+      rescue => e
+        Rails.logger.error("[ApplicantScreeningService] Memory extraction failed: #{e.message}")
+        { "error" => "Memory extraction failed: #{e.message}" }
       end
     end
   end

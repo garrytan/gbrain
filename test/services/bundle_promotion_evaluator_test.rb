@@ -116,7 +116,7 @@ class BundlePromotionEvaluatorTest < ActiveSupport::TestCase
       position: 0
     )
 
-    LlmClient.any_instance.stubs(:chat).returns({ text: "SF Prop M tax hike analysis" })
+    LlmClient.any_instance.stubs(:chat).returns({ content: "SF Prop M tax hike analysis" })
     EmbeddingService.stubs(:embed).returns(Array.new(1536) { 0.5 })
 
     BundlePromotionEvaluator.generate_embedding!(bundle)

@@ -1125,6 +1125,41 @@ bin/rails 'rag:search[query]'          # Test search
 1. Syncs all published Posts to RAG (creates ContentSources for them)
 2. Generates embeddings for any ContentSource missing chunks
 
+### User Memories
+
+Extract UserMemory records from membership application essays. Memories give the chat system context about who users are, what they care about, and what motivates them civically.
+
+**Automatic extraction:** When a new applicant submits their application, `ApplicantScreeningService` automatically extracts memories from their essays (grew_up, civic_anger_story, most_broken, influential_leader) as the final pipeline step. No manual action needed.
+
+**Backfill existing members:**
+```bash
+bin/rails memories:backfill_applications    # Extract memories from all existing applications
+```
+
+- Processes memberships with status applied/approved/active that have essay data
+- Idempotent: skips memberships already extracted (keyed on `source_context: "membership_application:{id}"`)
+- Sequential: ~3-4 seconds per user (1 Haiku call + embedding generation)
+- Log file: `log/memory_backfill.log`
+- Kill file: `touch tmp/.kill.memory_backfill`
+
+**How it works:**
+```
+Membership essays (4 fields)
+    ↓
+ApplicationMemoryExtractor
+    ↓
+Haiku LLM → JSON array of facts
+    ↓
+UserMemory records (type: "fact", source_context: "membership_application:{id}")
+    ↓
+Channel linking via Channel.find_for_issue (for issue/politician memories)
+```
+
+**Verify memories for a user:**
+```bash
+bin/rails runner "User.find(ID).memories.where(\"source_context LIKE 'membership_application%'\").each { |m| puts \"[#{m.category}] #{m.content} (#{m.confidence}%)\" }"
+```
+
 ### Recovery
 
 ```bash
