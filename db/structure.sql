@@ -442,7 +442,8 @@ CREATE TABLE public.article_analyses (
     analysis_mode character varying DEFAULT 'news'::character varying,
     commentary_violation_scores jsonb,
     commentary_quality_sub_scores jsonb,
-    commentary_quality_score integer
+    commentary_quality_score integer,
+    entity_sentiments jsonb
 );
 
 
@@ -512,7 +513,11 @@ CREATE TABLE public.article_entity_mentions (
     entity_id bigint NOT NULL,
     role character varying,
     created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL
+    updated_at timestamp(6) without time zone NOT NULL,
+    sentiment character varying,
+    intensity integer,
+    evidence text,
+    framing character varying
 );
 
 
@@ -545,7 +550,11 @@ CREATE TABLE public.article_figure_mentions (
     figure_id bigint NOT NULL,
     role character varying,
     created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL
+    updated_at timestamp(6) without time zone NOT NULL,
+    sentiment character varying,
+    intensity integer,
+    evidence text,
+    framing character varying
 );
 
 
@@ -6522,6 +6531,8 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260219100009'),
+('20260219100008'),
 ('20260219100007'),
 ('20260219100006'),
 ('20260219100005'),

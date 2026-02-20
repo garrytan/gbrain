@@ -107,13 +107,29 @@ class FigureTest < ActiveSupport::TestCase
   # Scopes
   # ─────────────────────────────────────────────────────────
 
-  test "with_mention_stats returns computed columns" do
-    results = Figure.with_mention_stats
+  test "with_sentiment_stats returns sentiment columns" do
+    results = Figure.with_sentiment_stats
     garry = results.find { |f| f.id == figures(:garry_tan).id }
     assert garry.present?
     assert_respond_to garry, :mention_count
-    assert_respond_to garry, :avg_bias
+    assert_respond_to garry, :positive_count
+    assert_respond_to garry, :negative_count
+    assert_respond_to garry, :neutral_count
+    assert_respond_to garry, :avg_intensity
+    assert_respond_to garry, :dominant_framing
+    assert_respond_to garry, :publication_count
     assert garry.mention_count.to_i >= 1
+    # Fixture has sentiment: positive
+    assert garry.positive_count.to_i >= 1
+  end
+
+  test "with_sentiment_stats computes correct counts from fixtures" do
+    results = Figure.with_sentiment_stats
+    breed = results.find { |f| f.id == figures(:london_breed).id }
+    assert breed.present?
+    # Fixture: sfstandard_breed has sentiment: negative
+    assert_equal 1, breed.negative_count.to_i
+    assert_equal 0, breed.positive_count.to_i
   end
 
   test "search filters by name" do
@@ -124,17 +140,24 @@ class FigureTest < ActiveSupport::TestCase
 
   test "search returns all when nil" do
     results = Figure.search(nil)
-    # scope returns all records when query is blank (Rails wraps nil → all)
     assert_equal Figure.count, results.count
   end
 
   # ─────────────────────────────────────────────────────────
-  # publication_stats
+  # publication_sentiment_stats
   # ─────────────────────────────────────────────────────────
 
-  test "publication_stats returns per-publication breakdown" do
+  test "publication_sentiment_stats returns per-publication sentiment breakdown" do
     figure = figures(:london_breed)
-    stats = figure.publication_stats
+    stats = figure.publication_sentiment_stats.to_a
     assert stats.respond_to?(:each)
+    if stats.any?
+      pub = stats.first
+      assert_respond_to pub, :mention_count
+      assert_respond_to pub, :positive_count
+      assert_respond_to pub, :negative_count
+      assert_respond_to pub, :avg_intensity
+      assert_respond_to pub, :dominant_framing
+    end
   end
 end

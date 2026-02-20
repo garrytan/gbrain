@@ -69,14 +69,15 @@ class PublicationAnalyticsServiceTest < ActiveSupport::TestCase
 
   # ── violation_fingerprint ──
 
-  test "violation_fingerprint counts articles with non-zero severity" do
+  test "violation_fingerprint shows average severity per violation" do
     create_articles(5)
     result = PublicationAnalyticsService.new(@publication).compute_all
 
     result[:violation_fingerprint].each do |v|
       assert v[:violation].present?
       assert v[:count] > 0
-      assert v[:pct] >= 0 && v[:pct] <= 100
+      assert v[:avg_severity] > 0 && v[:avg_severity] <= 3.0
+      assert v[:total] == 5
     end
     assert result[:violation_fingerprint].length <= 10
   end
@@ -223,6 +224,9 @@ class PublicationAnalyticsServiceTest < ActiveSupport::TestCase
     @test_sources ||= []
     @test_analyses ||= []
 
+    breed = Figure.find_or_create_by_name("Mayor Breed")
+    preston = Figure.find_or_create_by_name("Dean Preston")
+
     count.times do |i|
       source = ContentSource.create!(
         source_url: "https://analytics-test.example.com/art-#{i}-#{SecureRandom.hex(4)}",
@@ -233,6 +237,9 @@ class PublicationAnalyticsServiceTest < ActiveSupport::TestCase
       )
       @test_sources << source
 
+      breed_sentiment = i.even? ? "positive" : "negative"
+      preston_sentiment = i.even? ? "negative" : "positive"
+
       analysis = ArticleAnalysis.create!(
         content_source: source,
         publication: @publication,
@@ -240,8 +247,8 @@ class PublicationAnalyticsServiceTest < ActiveSupport::TestCase
         bias_score: -20 + (i % 7) * 8,
         quality_score: 40 + (i % 5) * 12,
         figure_sentiments: [
-          { "name" => "Mayor Breed", "sentiment" => i.even? ? "positive" : "negative", "intensity" => 3 },
-          { "name" => "Dean Preston", "sentiment" => i.even? ? "negative" : "positive", "intensity" => 2 }
+          { "name" => "Mayor Breed", "sentiment" => breed_sentiment, "intensity" => 3 },
+          { "name" => "Dean Preston", "sentiment" => preston_sentiment, "intensity" => 2 }
         ],
         topic_tags: [["housing", "policing", "education", "transit"][i % 4]],
         violation_scores: {
@@ -257,6 +264,12 @@ class PublicationAnalyticsServiceTest < ActiveSupport::TestCase
         quality_sub_scores: { "evidence_quality" => 60 + i * 5, "sourcing_rigor" => 50 + i * 4 }
       )
       @test_analyses << analysis
+
+      # Create denormalized figure mentions
+      ArticleFigureMention.create!(article_analysis: analysis, figure: breed, role: "mentioned",
+                                    sentiment: breed_sentiment, intensity: 3)
+      ArticleFigureMention.create!(article_analysis: analysis, figure: preston, role: "mentioned",
+                                    sentiment: preston_sentiment, intensity: 2)
     end
   end
 

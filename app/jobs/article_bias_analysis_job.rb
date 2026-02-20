@@ -136,6 +136,7 @@ class ArticleBiasAnalysisJob < ApplicationJob
       # v2 fields
       violation_scores: result[:violation_scores],
       figure_sentiments: result[:figure_sentiments],
+      entity_sentiments: result[:entity_sentiments],
       topic_tags: result[:topic_tags],
       implied_beliefs: result[:implied_beliefs],
       # Metadata
@@ -156,6 +157,7 @@ class ArticleBiasAnalysisJob < ApplicationJob
       commentary_violation_scores: result[:commentary_violation_scores],
       # Shared fields (commentary owns them in commentary-only mode, Decision 5)
       figure_sentiments: result[:figure_sentiments],
+      entity_sentiments: result[:entity_sentiments],
       topic_tags: result[:topic_tags],
       implied_beliefs: result[:implied_beliefs],
       key_concerns: result[:key_concerns],

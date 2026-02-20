@@ -40,9 +40,9 @@ class Admin::NewsBiasFiguresControllerTest < ActionDispatch::IntegrationTest
     get admin_news_bias_figures_path
     assert_response :success
     assert_select "th", text: "Name"
-    assert_select "th", text: "Affiliation"
     assert_select "th", text: "Mentions"
-    assert_select "th", text: "Avg Bias"
+    assert_select "th", text: "Sentiment"
+    assert_select "th", text: "Intensity"
   end
 
   test "index shows figure links" do
@@ -84,21 +84,21 @@ class Admin::NewsBiasFiguresControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
     assert_select ".stat-card", minimum: 4
     assert_select ".stat-label", text: "Mentions"
-    assert_select ".stat-label", text: "Avg Bias"
-    assert_select ".stat-label", text: "Avg Quality"
+    assert_select ".stat-label", text: "Positive"
+    assert_select ".stat-label", text: "Negative"
     assert_select ".stat-label", text: "Publications"
   end
 
-  test "show renders bias spectrum" do
+  test "show renders sentiment distribution" do
     get admin_news_bias_figures_show_path(@garry)
     assert_response :success
-    assert_select ".bias-spectrum"
+    assert_select ".dist-bar"
   end
 
   test "show renders publication breakdown" do
     get admin_news_bias_figures_show_path(@breed)
     assert_response :success
-    assert_select "h2", text: "Coverage by Publication"
+    assert_select "h2", text: "Sentiment by Publication"
   end
 
   test "show renders articles table" do

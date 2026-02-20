@@ -67,13 +67,19 @@ class EntityTest < ActiveSupport::TestCase
   # Scopes
   # ─────────────────────────────────────────────────────────
 
-  test "with_mention_stats returns computed columns" do
-    results = Entity.with_mention_stats
+  test "with_sentiment_stats returns sentiment computed columns" do
+    results = Entity.with_sentiment_stats
     yc = results.find { |e| e.id == entities(:y_combinator).id }
     assert yc.present?
     assert_respond_to yc, :mention_count
-    assert_respond_to yc, :avg_bias
+    assert_respond_to yc, :positive_count
+    assert_respond_to yc, :negative_count
+    assert_respond_to yc, :neutral_count
+    assert_respond_to yc, :avg_intensity
+    assert_respond_to yc, :dominant_framing
+    assert_respond_to yc, :publication_count
     assert yc.mention_count.to_i >= 1
+    assert yc.positive_count.to_i >= 1
   end
 
   test "search filters by name" do
@@ -86,9 +92,17 @@ class EntityTest < ActiveSupport::TestCase
   # publication_stats
   # ─────────────────────────────────────────────────────────
 
-  test "publication_stats returns per-publication breakdown" do
+  test "publication_sentiment_stats returns per-publication sentiment breakdown" do
     entity = entities(:sf_planning)
-    stats = entity.publication_stats
+    stats = entity.publication_sentiment_stats.to_a
     assert stats.respond_to?(:each)
+    if stats.any?
+      pub = stats.first
+      assert_respond_to pub, :mention_count
+      assert_respond_to pub, :positive_count
+      assert_respond_to pub, :negative_count
+      assert_respond_to pub, :avg_intensity
+      assert_respond_to pub, :dominant_framing
+    end
   end
 end

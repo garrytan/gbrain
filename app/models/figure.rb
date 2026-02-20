@@ -19,16 +19,24 @@ class Figure < ApplicationRecord
   # Scopes
   # ─────────────────────────────────────────────────────────
 
-  # All figures with computed mention count and avg bias (for index pages)
-  scope :with_mention_stats, -> {
+  # All figures with sentiment aggregates (for index pages)
+  #
+  # Returns virtual columns:
+  #   mention_count, positive_count, negative_count, neutral_count,
+  #   avg_intensity, dominant_framing, publication_count
+  scope :with_sentiment_stats, -> {
     left_joins(article_figure_mentions: :article_analysis)
       .where(article_analyses: { status: "completed" })
       .group("figures.id")
       .select(
         "figures.*",
         "COUNT(article_figure_mentions.id) as mention_count",
-        "ROUND(AVG(article_analyses.bias_score)) as avg_bias",
-        "ROUND(AVG(article_analyses.quality_score)) as avg_quality"
+        "COUNT(CASE WHEN article_figure_mentions.sentiment = 'positive' THEN 1 END) as positive_count",
+        "COUNT(CASE WHEN article_figure_mentions.sentiment = 'negative' THEN 1 END) as negative_count",
+        "COUNT(CASE WHEN article_figure_mentions.sentiment = 'neutral' THEN 1 END) as neutral_count",
+        "ROUND(AVG(article_figure_mentions.intensity), 1) as avg_intensity",
+        "MODE() WITHIN GROUP (ORDER BY article_figure_mentions.framing) as dominant_framing",
+        "COUNT(DISTINCT article_analyses.publication_id) as publication_count"
       )
       .order(Arel.sql("COUNT(article_figure_mentions.id) DESC"))
   }
@@ -68,18 +76,23 @@ class Figure < ApplicationRecord
   end
 
   # ─────────────────────────────────────────────────────────
-  # Per-publication breakdown
+  # Per-publication sentiment breakdown
   # ─────────────────────────────────────────────────────────
 
-  def publication_stats
-    article_analyses.where(status: "completed")
-      .joins(:publication)
-      .group("publications.id")
+  def publication_sentiment_stats
+    article_figure_mentions
+      .joins(article_analysis: :publication)
+      .where(article_analyses: { status: "completed" })
+      .group("publications.id, publications.name, publications.slug")
       .select(
-        "publications.*",
+        "publications.id, publications.name, publications.slug",
         "COUNT(*) as mention_count",
-        "ROUND(AVG(article_analyses.bias_score)) as avg_bias",
-        "ROUND(AVG(article_analyses.quality_score)) as avg_quality"
+        "COUNT(CASE WHEN article_figure_mentions.sentiment = 'positive' THEN 1 END) as positive_count",
+        "COUNT(CASE WHEN article_figure_mentions.sentiment = 'negative' THEN 1 END) as negative_count",
+        "COUNT(CASE WHEN article_figure_mentions.sentiment = 'neutral' THEN 1 END) as neutral_count",
+        "ROUND(AVG(article_figure_mentions.intensity), 1) as avg_intensity",
+        "MODE() WITHIN GROUP (ORDER BY article_figure_mentions.framing) as dominant_framing",
+        "ROUND(AVG(article_analyses.bias_score)) as avg_article_bias"
       )
       .order(Arel.sql("COUNT(*) DESC"))
   end

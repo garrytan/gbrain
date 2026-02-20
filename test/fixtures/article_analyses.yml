@@ -20,6 +20,7 @@ growsf_housing_analysis:
   framing_analysis: <%= {"frame_description" => "Housing as progress", "alternative_frames" => ["displacement concern"], "headline_vs_content" => "aligned"}.to_json %>
   key_concerns: <%= ["mildly one-sided sourcing", "loaded language in headline"].to_json %>
   figure_sentiments: <%= [{"name" => "Mayor Breed", "sentiment" => "positive", "intensity" => 3, "evidence" => "praised for housing approvals"}, {"name" => "Scott Wiener", "sentiment" => "positive", "intensity" => 2, "evidence" => "supportive coverage of SB 35"}].to_json %>
+  entity_sentiments: <%= [{"name" => "Y Combinator", "sentiment" => "positive", "intensity" => 2, "evidence" => "praised as housing advocacy backer", "framing" => "praised"}].to_json %>
   violation_scores: <%= {"loaded_language" => {"severity" => 1, "evidence" => ["great progress"]}, "advocacy_framing" => {"severity" => 1, "evidence" => ["pro-housing framing"]}, "source_imbalance" => {"severity" => 1, "evidence" => ["only pro-housing sources quoted"]}}.to_json %>
   topic_tags: <%= ["housing", "development"].to_json %>
   implied_beliefs: <%= ["Housing development benefits communities", "YIMBY policies work"].to_json %>
@@ -70,6 +71,7 @@ sfstandard_housing_analysis:
   framing_analysis: <%= {"frame_description" => "Neutral policy coverage", "alternative_frames" => ["crisis framing", "progress framing"], "headline_vs_content" => "aligned"}.to_json %>
   key_concerns: <%= [].to_json %>
   figure_sentiments: <%= [{"name" => "Mayor Breed", "sentiment" => "negative", "intensity" => 2, "evidence" => "critical of housing timeline"}, {"name" => "Dean Preston", "sentiment" => "positive", "intensity" => 1, "evidence" => "quoted favorably on tenant protections"}].to_json %>
+  entity_sentiments: <%= [{"name" => "SF Planning Department", "sentiment" => "neutral", "intensity" => 1, "evidence" => "referenced as policy authority", "framing" => "neutral_subject"}, {"name" => "Housing Rights Committee", "sentiment" => "positive", "intensity" => 2, "evidence" => "quoted favorably on tenant protections", "framing" => "praised"}].to_json %>
   violation_scores: <%= {"missing_context" => {"severity" => 1, "evidence" => ["lacking historical context"]}}.to_json %>
   topic_tags: <%= ["housing", "politics"].to_json %>
   implied_beliefs: <%= ["Balanced coverage serves readers"].to_json %>

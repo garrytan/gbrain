@@ -36,24 +36,64 @@
         <thead>
           <tr>
             <th>Name</th>
-            <th>Type</th>
             <th>Mentions</th>
-            <th>Avg Bias</th>
+            <th style="min-width: 200px;">Sentiment</th>
+            <th>Intensity</th>
+            <th>Framing</th>
+            <th>Pubs</th>
           </tr>
         </thead>
         <tbody>
           <% @entities.each do |entity| %>
+            <% total = entity.mention_count.to_i %>
+            <% pos = entity.positive_count.to_i %>
+            <% neg = entity.negative_count.to_i %>
+            <% neu = entity.neutral_count.to_i %>
+            <% pos_pct = total > 0 ? (pos * 100.0 / total).round : 0 %>
+            <% neg_pct = total > 0 ? (neg * 100.0 / total).round : 0 %>
+            <% neu_pct = total > 0 ? (neu * 100.0 / total).round : 0 %>
             <tr>
               <td>
                 <%= link_to entity.name, admin_news_bias_entities_show_path(entity), class: "link" %>
-              </td>
-              <td>
                 <% if entity.entity_type.present? %>
-                  <span class="badge badge-neutral"><%= entity.entity_type %></span>
+                  <div style="font-size: 11px; color: var(--hills); margin-top: 2px;"><%= entity.entity_type %></div>
                 <% end %>
               </td>
-              <td><%= entity.mention_count %></td>
-              <td><%= render "admin/news_bias/bias_badge", score: entity.avg_bias&.to_i %></td>
+              <td><%= total %></td>
+              <td>
+                <% if total > 0 %>
+                  <div class="dist-bar" style="height: 18px; margin-bottom: 3px;">
+                    <% if pos_pct > 0 %>
+                      <div class="dist-bar-segment" style="width: <%= pos_pct %>%; background: #2E7D32;"><%= pos_pct %>%</div>
+                    <% end %>
+                    <% if neu_pct > 0 %>
+                      <div class="dist-bar-segment" style="width: <%= neu_pct %>%; background: #9E9E9E;"><%= neu_pct > 10 ? "#{neu_pct}%" : "" %></div>
+                    <% end %>
+                    <% if neg_pct > 0 %>
+                      <div class="dist-bar-segment" style="width: <%= neg_pct %>%; background: #C62828;"><%= neg_pct %>%</div>
+                    <% end %>
+                  </div>
+                  <div style="font-size: 10px; color: var(--hills);">
+                    <span style="color: #2E7D32;"><%= pos %> pos</span> /
+                    <span style="color: #9E9E9E;"><%= neu %> neu</span> /
+                    <span style="color: #C62828;"><%= neg %> neg</span>
+                  </div>
+                <% end %>
+              </td>
+              <td>
+                <% if entity.avg_intensity.present? && entity.avg_intensity.to_f > 0 %>
+                  <span style="font-size: 13px;"><%= entity.avg_intensity %>/5</span>
+                <% end %>
+              </td>
+              <td>
+                <% if entity.dominant_framing.present? %>
+                  <% framing_colors = { "praised" => "#2E7D32", "criticized" => "#C62828", "neutral_subject" => "#757575" } %>
+                  <span class="badge" style="background: <%= framing_colors[entity.dominant_framing] || '#757575' %>15; color: <%= framing_colors[entity.dominant_framing] || '#757575' %>; font-size: 11px;">
+                    <%= entity.dominant_framing.humanize %>
+                  </span>
+                <% end %>
+              </td>
+              <td><%= entity.publication_count %></td>
             </tr>
           <% end %>
         </tbody>
