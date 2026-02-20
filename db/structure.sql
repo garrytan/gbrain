@@ -2270,6 +2270,38 @@ ALTER SEQUENCE public.stories_id_seq OWNED BY public.stories.id;
 
 
 --
+-- Name: story_channels; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.story_channels (
+    id bigint NOT NULL,
+    story_id bigint NOT NULL,
+    channel_id bigint NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: story_channels_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.story_channels_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: story_channels_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.story_channels_id_seq OWNED BY public.story_channels.id;
+
+
+--
 -- Name: story_posts; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3197,6 +3229,13 @@ ALTER TABLE ONLY public.stories ALTER COLUMN id SET DEFAULT nextval('public.stor
 
 
 --
+-- Name: story_channels id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.story_channels ALTER COLUMN id SET DEFAULT nextval('public.story_channels_id_seq'::regclass);
+
+
+--
 -- Name: story_posts id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -3720,6 +3759,14 @@ ALTER TABLE ONLY public.stories
 
 
 --
+-- Name: story_channels story_channels_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.story_channels
+    ADD CONSTRAINT story_channels_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: story_posts story_posts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3898,6 +3945,20 @@ CREATE UNIQUE INDEX idx_social_connections_active_provider_uid ON public.social_
 --
 
 CREATE UNIQUE INDEX idx_social_connections_active_user_provider ON public.social_connections USING btree (user_id, provider) WHERE (disconnected_at IS NULL);
+
+
+--
+-- Name: idx_story_channels_unique; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_story_channels_unique ON public.story_channels USING btree (story_id, channel_id);
+
+
+--
+-- Name: idx_story_posts_unique; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_story_posts_unique ON public.story_posts USING btree (story_id, post_id);
 
 
 --
@@ -5175,6 +5236,20 @@ CREATE INDEX index_stories_on_status ON public.stories USING btree (status);
 
 
 --
+-- Name: index_story_channels_on_channel_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_story_channels_on_channel_id ON public.story_channels USING btree (channel_id);
+
+
+--
+-- Name: index_story_channels_on_story_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_story_channels_on_story_id ON public.story_channels USING btree (story_id);
+
+
+--
 -- Name: index_story_posts_on_post_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -5727,6 +5802,14 @@ ALTER TABLE ONLY public.post_bundle_associations
 
 
 --
+-- Name: story_channels fk_rails_1a65bed0c6; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.story_channels
+    ADD CONSTRAINT fk_rails_1a65bed0c6 FOREIGN KEY (story_id) REFERENCES public.stories(id);
+
+
+--
 -- Name: incumbents fk_rails_2284251647; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6119,6 +6202,14 @@ ALTER TABLE ONLY public.content_sources
 
 
 --
+-- Name: story_channels fk_rails_a57ed32345; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.story_channels
+    ADD CONSTRAINT fk_rails_a57ed32345 FOREIGN KEY (channel_id) REFERENCES public.channels(id);
+
+
+--
 -- Name: user_political_profiles fk_rails_a6843fae1e; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6397,6 +6488,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260220032152'),
 ('20260219214306'),
 ('20260219201656'),
 ('20260219130000'),
@@ -6414,7 +6506,6 @@ INSERT INTO "schema_migrations" (version) VALUES
 ('20260218200000'),
 ('20260218160502'),
 ('20260218150433'),
-('20260218150000'),
 ('20260218100000'),
 ('20260217055148'),
 ('20260216161721'),
