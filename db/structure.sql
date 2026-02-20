@@ -1159,10 +1159,7 @@ CREATE TABLE public.elections (
     metadata jsonb DEFAULT '{}'::jsonb,
     name character varying,
     registration_deadline date,
-    updated_at timestamp(6) without time zone NOT NULL,
-    ca_sos_race_ids jsonb DEFAULT '{}'::jsonb,
-    reporting_pct numeric(5,2),
-    last_synced_at timestamp(6) without time zone
+    updated_at timestamp(6) without time zone NOT NULL
 );
 
 
@@ -1608,8 +1605,7 @@ CREATE TABLE public.offices (
     term_years integer,
     title character varying NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL,
-    voting_method character varying,
-    slug character varying
+    voting_method character varying
 );
 
 
@@ -1761,9 +1757,7 @@ CREATE TABLE public.people (
     slug character varying NOT NULL,
     social_links jsonb DEFAULT '{}'::jsonb,
     updated_at timestamp(6) without time zone NOT NULL,
-    website character varying,
-    vote_smart_id integer,
-    interest_group_ratings jsonb DEFAULT '{}'::jsonb
+    website character varying
 );
 
 
@@ -2111,6 +2105,7 @@ CREATE TABLE public.races (
     district_number integer,
     district_type character varying,
     election_id bigint NOT NULL,
+    gl_endorsed_candidate_id bigint,
     is_recall boolean DEFAULT false,
     is_runoff boolean DEFAULT false,
     is_special boolean DEFAULT false,
@@ -2272,38 +2267,6 @@ CREATE SEQUENCE public.stories_id_seq
 --
 
 ALTER SEQUENCE public.stories_id_seq OWNED BY public.stories.id;
-
-
---
--- Name: story_channels; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.story_channels (
-    id bigint NOT NULL,
-    story_id bigint NOT NULL,
-    channel_id bigint NOT NULL,
-    created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL
-);
-
-
---
--- Name: story_channels_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.story_channels_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: story_channels_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.story_channels_id_seq OWNED BY public.story_channels.id;
 
 
 --
@@ -3227,6 +3190,20 @@ ALTER TABLE ONLY public.social_connections ALTER COLUMN id SET DEFAULT nextval('
 
 
 --
+-- Name: stories id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.stories ALTER COLUMN id SET DEFAULT nextval('public.stories_id_seq'::regclass);
+
+
+--
+-- Name: story_posts id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.story_posts ALTER COLUMN id SET DEFAULT nextval('public.story_posts_id_seq'::regclass);
+
+
+--
 -- Name: stripe_payments id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -3732,6 +3709,22 @@ ALTER TABLE ONLY public.sessions
 
 ALTER TABLE ONLY public.social_connections
     ADD CONSTRAINT social_connections_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: stories stories_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.stories
+    ADD CONSTRAINT stories_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: story_posts story_posts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.story_posts
+    ADD CONSTRAINT story_posts_pkey PRIMARY KEY (id);
 
 
 --
@@ -4734,13 +4727,6 @@ CREATE UNIQUE INDEX index_offices_on_jurisdiction_id_and_title ON public.offices
 
 
 --
--- Name: index_offices_on_slug; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX index_offices_on_slug ON public.offices USING btree (slug);
-
-
---
 -- Name: index_organizations_on_active; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4815,13 +4801,6 @@ CREATE INDEX index_pdf_hosted_files_on_source_url ON public.pdf_hosted_files USI
 --
 
 CREATE UNIQUE INDEX index_people_on_slug ON public.people USING btree (slug);
-
-
---
--- Name: index_people_on_vote_smart_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX index_people_on_vote_smart_id ON public.people USING btree (vote_smart_id);
 
 
 --
@@ -5140,6 +5119,13 @@ CREATE UNIQUE INDEX index_races_on_election_id_and_office_id_and_district_id ON 
 
 
 --
+-- Name: index_races_on_gl_endorsed_candidate_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_races_on_gl_endorsed_candidate_id ON public.races USING btree (gl_endorsed_candidate_id);
+
+
+--
 -- Name: index_races_on_office_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -5186,20 +5172,6 @@ CREATE INDEX index_stories_on_representative_post_id ON public.stories USING btr
 --
 
 CREATE INDEX index_stories_on_status ON public.stories USING btree (status);
-
-
---
--- Name: index_story_channels_on_channel_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX index_story_channels_on_channel_id ON public.story_channels USING btree (channel_id);
-
-
---
--- Name: index_story_channels_on_story_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX index_story_channels_on_story_id ON public.story_channels USING btree (story_id);
 
 
 --
@@ -5883,6 +5855,14 @@ ALTER TABLE ONLY public.publications
 
 
 --
+-- Name: races fk_rails_39c618632e; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.races
+    ADD CONSTRAINT fk_rails_39c618632e FOREIGN KEY (gl_endorsed_candidate_id) REFERENCES public.candidates(id);
+
+
+--
 -- Name: content_sources fk_rails_3e8a661022; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5960,6 +5940,14 @@ ALTER TABLE ONLY public.user_channel_preferences
 
 ALTER TABLE ONLY public.user_memories
     ADD CONSTRAINT fk_rails_66667aed9d FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+
+--
+-- Name: story_posts fk_rails_67737c3054; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.story_posts
+    ADD CONSTRAINT fk_rails_67737c3054 FOREIGN KEY (post_id) REFERENCES public.posts(id);
 
 
 --
@@ -6152,6 +6140,14 @@ ALTER TABLE ONLY public.chat_conversations
 
 ALTER TABLE ONLY public.article_crawls
     ADD CONSTRAINT fk_rails_b07f3837a0 FOREIGN KEY (content_source_id) REFERENCES public.content_sources(id);
+
+
+--
+-- Name: story_posts fk_rails_b3a0b1dbb3; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.story_posts
+    ADD CONSTRAINT fk_rails_b3a0b1dbb3 FOREIGN KEY (story_id) REFERENCES public.stories(id);
 
 
 --
@@ -6417,12 +6413,9 @@ INSERT INTO "schema_migrations" (version) VALUES
 ('20260218200001'),
 ('20260218200000'),
 ('20260218160502'),
-('20260218155643'),
 ('20260218150433'),
+('20260218150000'),
 ('20260218100000'),
-('20260218044002'),
-('20260218043957'),
-('20260218000000'),
 ('20260217055148'),
 ('20260216161721'),
 ('20260216090951'),
