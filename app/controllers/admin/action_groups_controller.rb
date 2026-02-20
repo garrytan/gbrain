@@ -2,11 +2,14 @@ class Admin::ActionGroupsController < Admin::BaseController
   def index
     @action_groups = ActionGroup.ordered
     @join_counts = ActionGroupMembership.group(:action_group_id).count
+    @signup_counts = User.where("signup_metadata->>'action_group_id' IS NOT NULL")
+      .group("signup_metadata->>'action_group_id'").count
   end
 
   def show
     @action_group = ActionGroup.find(params[:id])
     @members = @action_group.action_group_memberships.includes(:user).order(created_at: :desc)
+    @signup_count = User.where("signup_metadata->>'action_group_id' = ?", @action_group.id.to_s).count
   end
 
   def new

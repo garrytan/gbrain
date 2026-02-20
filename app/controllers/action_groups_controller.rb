@@ -1,11 +1,12 @@
 class ActionGroupsController < ApplicationController
-  before_action :require_member
+  allow_unauthenticated_access only: [:index]
+  before_action :require_member, only: [:join]
 
   DEFAULT_JOIN_INFO = "Once this group hits critical mass, we'll email you with info on the first meeting!"
 
   def index
     @action_groups = ActionGroup.active.ordered
-    @joined_group_ids = current_user.action_group_memberships.pluck(:action_group_id).to_set
+    @joined_group_ids = current_user ? current_user.action_group_memberships.pluck(:action_group_id).to_set : Set.new
   end
 
   def join

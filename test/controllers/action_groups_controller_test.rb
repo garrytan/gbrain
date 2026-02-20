@@ -12,15 +12,15 @@ class ActionGroupsControllerTest < ActionDispatch::IntegrationTest
 
   # ── Access control ──
 
-  test "non-member is redirected to membership page" do
-    sign_in_as @non_member
+  test "unauthenticated user can view action groups" do
     get action_groups_path
-    assert_redirected_to membership_path
+    assert_response :success
   end
 
-  test "unauthenticated user is redirected to login" do
+  test "non-member can view action groups" do
+    sign_in_as @non_member
     get action_groups_path
-    assert_redirected_to new_session_path
+    assert_response :success
   end
 
   test "member can access action groups page" do
@@ -56,6 +56,17 @@ class ActionGroupsControllerTest < ActionDispatch::IntegrationTest
     get action_groups_path
     # verified_user has joined fraud_in_california via fixture
     assert_match /Joined/, response.body
+  end
+
+  test "unauthenticated user sees apply links instead of join buttons" do
+    get action_groups_path
+    assert_match /\/apply\?action_group=#{@fraud_group.id}/, response.body
+  end
+
+  test "non-member sees apply links instead of join buttons" do
+    sign_in_as @non_member
+    get action_groups_path
+    assert_match /\/apply\?action_group=#{@fraud_group.id}/, response.body
   end
 
   # ── Join ──
@@ -103,5 +114,12 @@ class ActionGroupsControllerTest < ActionDispatch::IntegrationTest
       post join_action_group_path(@housing_group), as: :json
     end
     assert_redirected_to membership_path
+  end
+
+  test "unauthenticated user cannot join a group" do
+    assert_no_difference "ActionGroupMembership.count" do
+      post join_action_group_path(@housing_group), as: :json
+    end
+    assert_response :redirect
   end
 end

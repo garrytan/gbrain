@@ -8,7 +8,7 @@
       <h1 class="text-xl font-semibold">
         <%= @action_group.emoji %> <%= @action_group.name %>
       </h1>
-      <p class="text-light text-sm mt-1"><%= pluralize(@members.size, "member") %></p>
+      <p class="text-light text-sm mt-1"><%= pluralize(@members.size, "member") %> · <%= pluralize(@signup_count, "signup") %> after join click</p>
       <% if @action_group.description.present? %>
         <p class="text-muted text-sm mt-2"><%= @action_group.description %></p>
       <% end %>

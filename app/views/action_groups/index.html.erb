@@ -20,7 +20,7 @@
               Joined
             </span>
             <p class="text-earth text-base mt-2"><%= group.join_info.presence || ActionGroupsController::DEFAULT_JOIN_INFO %></p>
-          <% else %>
+          <% elsif current_user&.member? || current_user&.admin? %>
             <button
               type="button"
               class="bg-bridge hover:bg-bridge-dark text-white px-4 py-2 rounded-lg text-base font-semibold transition-colors"
@@ -29,6 +29,8 @@
             >
               Join
             </button>
+          <% else %>
+            <%= link_to "Join", apply_path(action_group: group.id), class: "inline-block bg-bridge hover:bg-bridge-dark text-white px-4 py-2 rounded-lg text-base font-semibold transition-colors" %>
           <% end %>
         </div>
 
