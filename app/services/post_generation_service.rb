@@ -21,15 +21,17 @@ class PostGenerationService
     post = nil
     begin
       Post.transaction(requires_new: true) do
+        garry = User.garry_tan
         post = Post.create!(
           content_bundle: @bundle,
-          author: User.garry_tan,
+          author: garry,
           title: draft_title,
           status: :draft,
           generation_status: :generating,
           visibility: :public,
           display_date: @bundle.root_content_source&.published_at
         )
+        post.post_authors.create!(user_id: garry.id, position: 0)
       end
     rescue ActiveRecord::RecordNotUnique
       # Another job already created a post for this bundle — reuse it

@@ -43,6 +43,183 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Blog posts marked "unworthy"** — all 33 Garry's List blog posts were failing bias analysis because `BlogPostRagService#extract_content` read ActionText (empty for all posts) instead of `Post#body` (structured_content, 4000+ chars). Two-layer fix: corrected the writer (BlogPostRagService) and added defensive canonical reader (ai_readable_content)
 - **BlogPostRagService DRY extraction** — extracted `post_body_text` private method to eliminate duplication between blank guard and extract_content
 
+## [0.25.1.1] - 2026-02-19
+
+### Fixed
+- **Restore missing StoryPost and StoryChannel models** — lost during stories-v1 revert → v1.1 merge, caused `NameError` crash on `/stories`
+- **Restore `story_channels` table migration** — `create_table` with `if_not_exists` guard, plus unique index on `story_channels` and `story_posts`
+- **Clean up ghost migration `20260218000000`** — orphaned `schema_migrations` row from reverted stories-v1
+
+## [0.25.1.0] - 2026-02-19
+
+### Added
+- **Modular tile grid stories index** — `/stories` redesigned as a dense newspaper-style tile grid with image backgrounds, gradient overlays, and Fraunces titles. Row 1: big 2x2 + four 1x1 tiles. Row 2: two wide 2x1 + big 2x2. Row 3: up to eight 1x1 tiles. Conditional rendering based on story count
+- **`_story_tile` partial** — DRY tile component accepting `:large`, `:small`, `:wide` sizes with appropriate aspect ratios, title sizing, and padding
+- **`stories:regenerate` rake task** — regenerate all published stories or a single story by ID with full logging to `log/stories_regenerate.log`
+
+### Changed
+- Stories index eager-loads `representative_post: :featured_content_media` instead of all posts (N+1 fix)
+- Orphan posts section renamed to "More from Garry's List"
+
+## [0.25.0.0] - 2026-02-19
+
+### Added
+- **Opus per-post commentary** — StoryRegenerationService upgraded from Sonnet to Opus, now reads full article body text and generates per-post commentary (200-500 chars) stored on `story_posts.commentary`. Each commentary threads the narrative timeline with specific facts, dates, and names
+- **Fact-first commentary prompt** — explicit anti-pattern list bans clever meta-openers ("The data confirms the thesis", "Enter the lawsuit") in favor of leading with the actual fact
+- **Story regeneration eval suite** — LLM-as-judge evaluating narrative_thread, specificity, arc_positioning, and vox_voice criteria with 2 YAML test cases (housing crisis arc, school closures spiral)
+- **Admin regen UX** — Stimulus polling via `poll_generation_controller.js` shows spinner with elapsed time during regeneration, auto-reloads on completion or failure
+- **Star button for representative post** — admins click star icon on each post row to set the primary/hero post instead of relying on LLM selection
+- **Commentary + generation_status migration** — `story_posts.commentary` text column, `stories.generation_status` string column (idle/generating/generated/failed)
+
+### Changed
+- **Story show page** — commentary-first layout: each post shows image + AI commentary + date (no post titles). Hero card 520px with large commentary, grid cards 220px with body-size text. All images fully rounded
+- **Story show page** — removed per-post channel chiclets, kept story-level channel tags in header
+
+## [0.24.5.0] - 2026-02-19
+
+### Added
+- **Admin-edit-aware clustering** — `StoryClusteringService` now tracks and respects admin edits. Admin-edited stories preserve their titles/TLDRs during re-clustering, never get archived when omitted from LLM output, and never re-add posts that admins explicitly removed
+- **`admin_edited_at` tracking** — permanent timestamp set when admins edit title/TLDR, create stories, add/remove posts, or trigger regeneration. Controller-level tracking avoids false positives from service-level updates
+- **`excluded_post_ids` column** — integer array tracking posts admin removed from stories, preventing clustering from re-adding them. Post assignment formula: `(current ∪ llm_suggested) - excluded_post_ids`
+- **Editor Controls panel** — collapsible amber panel on admin stories index with global revision instructions textarea and admin-edited story count
+- **Editor Notes sidebar** — renamed from "Regenerate", shows admin-edited badge with relative time and info about clustering protection
+- **Story clustering eval suite** — judge (4 criteria: title specificity, TLDR sharpness, clustering coherence, admin edit respect) + runner + test + 5 YAML cases covering basic clustering, admin preservation, stability, mixed admin/generated, and exclusion tracking
+
+### Changed
+- **StoryClusteringService prompt** — 3 new rules: preserve admin-edited titles/TLDRs (rule 7), respect per-story editor notes (rule 8), explicit precedence for global vs per-story instructions (rule 9)
+- **Admin stories index** — added ✎ badge for admin-edited stories
+
+## [0.24.4.0] - 2026-02-18
+
+### Added
+- **PagePosition system** — generic polymorphic table for pinning Posts or Stories to homepage positions (hero, headlines, cards). Replaces ad-hoc `Post.pinned_position` column with extensible architecture
+- **Positionable concern** — shared by Post and Story for `pin_to_position!`, `unpin!`, `pinned?` with position validation and cache invalidation
+- **Featurable concern** — duck-typing interface for homepage rendering, shared by Post and Story (`featured_title`, `featured_image_url`, `featured_path`, etc.)
+- **Admin Stories UI** — full CRUD at `/admin/stories` with tab-based index (published/draft/archived), story detail with post management, publish/archive/regenerate/pin actions
+- **StoryRegenerationService** — Sonnet LLM regenerates title, TLDR, and representative post image for individual stories, with optional revision instructions
+- **StoryReingestJob** — re-clusters all stories via StoryClusteringService with optional revision instructions
+- **Homepage "Top Stories"** — replaces "More Stories" section with up to 5 published Story objects showing title, TLDR, representative thumbnail, and channel badges
+- **Story state machine** — draft → published → archived, with archive auto-unpinning and pin-only-when-published constraint
+- **Admin sidebar** — Stories nav link with draft count badge
+
+### Changed
+- **Post pinning** — migrated from `Post.pinned_position`/`pinned_at` columns to `PagePosition` polymorphic table. All existing pinned posts auto-migrated
+- **StoryClusteringService** — now accepts `revision_instructions:` parameter for guided re-clustering
+
+## [0.24.3.0] - 2026-02-17
+
+### Added
+- **Bundle promotion** — when a worthy bundle generates a post, finds rejected bundles with similar embeddings (cosine distance <= 0.4) and re-evaluates them as potential companion posts
+- **BundlePromotionEvaluator** — Haiku LLM re-evaluator with tool_use pattern; generates topic summaries, embeddings, and promotion decisions for rejected bundles
+- **ProcessJob step 4.5** — after worthiness evaluation, generates embedding for worthy bundles and promotes nearby rejected bundles, queuing new ProcessJobs for promoted content
+- **`bundles:embed` rake task** — backfills topic summaries and embeddings for all evaluated ContentBundles
+- **ContentBundle embedding support** — `has_neighbors :embedding` with HNSW index, promotion tracking (`promoted_at`, `promoted_by`), and promotion scopes
+
+## [1.2.2.0] - 2026-02-19
+
+### Added
+- **Multiple post authors** — Posts support 1-10 ordered authors via new `post_authors` join table, replacing single `author_id`
+- **Author select widget** — Choices.js multiselect with pointer-based drag-to-reorder in admin post editor
+- **Byline formatting** — `byline_text` method with Oxford comma ("A, B, and C") used across show page, OG tags, RSS feed, and admin views
+
+## [1.2.1.0] - 2026-02-19
+
+### Added
+- **Dedicated set password page** — `/account/set_password` with clean, focused UI for discovered users setting their first password; redirects to homepage on success
+
+### Fixed
+- **Magic link force password reset** — Users with `force_password_reset` are now redirected to set password page after magic link login (was only intercepted on password-based login)
+- **Login flow for discovered users** — `check_email` returns `magic_link` method for `force_password_reset` users (they don't know their random password, so showing the password form was a dead end)
+- **Set password without current password** — `force_password_reset` users skip the "current password" requirement since their password is a random hex they never chose
+- **Account page for force reset users** — Shows "Set Password" heading and hides current password field when `force_password_reset` is true
+
+## [1.2.0.0] - 2026-02-19
+
+### Added
+- **Reply All behavior** — AI response drafts default CC to all TO/CC recipients from the inbound email (excluding garryslist addresses and the sender)
+- **Discovered users (phantom contacts)** — Lightweight User records created for CC'd/TO'd email addresses, with `discovered_via`, `discovered_at`, `email_frequency: "off"`, and `force_password_reset: true`
+- **ContactDiscoveryService** — Find-or-create service for discovered users with race condition safety
+- **UserReply#other_recipients** — DRY helper for non-garryslist, non-sender addresses from TO + CC
+- **Contact discovery on inbound** — Webhook handler auto-discovers CC'd participants when processing inbound emails
+- **Multi-target memory attribution** — `for_email` field in memory extraction allows memories to be attributed to specific CC'd participants, with hallucination guard (validates against actual TO/CC)
+- **Cold inbound sender discovery** — Unknown senders are discovered and linked to their reply before memory extraction
+- **Participant context in AI prompt** — ResponsePromptBuilder includes "Other Conversation Participants" section with names, emails, and recent memories
+- **Force password reset** — Admin-togglable flag that redirects users to change password on next login; auto-cleared after password change
+- **Skip re-entry tests** — Locked down existing behavior: new replies on skipped/responded conversations resurface in "To Review"
+
+### Fixed
+- **Apple Mail HTML body parsing** — HTML-only emails (no text/plain part) now strip HTML to plain text using Nokogiri for `raw_body`/`extracted_body`, preserving `<blockquote>` as `>` prefixed lines for proper quote stripping
+- **Old email HTML rendering** — Pre-Feb 16 records with HTML in `body` but nil `html_body` are now detected and promoted to `html_body` at read time via `looks_like_html?`
+
+### Changed
+- **Digest exclusion** — `eligible_users` scope uses `User.real` to exclude discovered users (belt-and-suspenders with `email_frequency: "off"`)
+- **Dashboard user count** — Uses `User.real.count` to exclude discovered phantom contacts
+- **Signup unification** — Discovered users upgrading via password set, OAuth, or registration have `discovered_via`/`discovered_at` cleared, `email_frequency` restored to default
+- **User model** — Added `DEFAULT_EMAIL_FREQUENCY` constant, `discovered`/`real` scopes, `discovered?` method, OAuth unification for discovered users
+
+
+## [1.1.3.0] - 2026-02-19
+
+### Added
+- **Inbox/Digest filter tabs** — To Review, Skipped, Sent, and All tabs in both InboxQueue and DigestReviewer, matching MembershipReviewer pattern
+- **Inbox markdown rendering** — Inbound messages render HTML (via `html_body` or `marked` + DOMPurify) instead of raw markdown text
+
+### Fixed
+- **Donna bug** — Sent and skipped conversations now immediately leave the "To Review" tab via client-side status filtering
+- **Gmail email format** — Outbound emails use Gmail compose format (`<div>` per line, `font-size:small`, no padding) instead of `<br>` tags with `padding: 16px`
+
+### Changed
+- **Server-side inbox filters** — Added `sent` and `skipped` filter cases; `needs_review` no longer includes skipped conversations
+
+## [1.1.2.0] - 2026-02-19
+
+### Added
+- **Inbound email attachment support** — Downloads attachments from Resend inbound emails, re-hosts on S3/CloudFront under `inbox_attachments/`, OCRs images via Claude Vision, and feeds descriptions into AI response prompts
+- **EmailAttachment model** — New model with ActiveStorage, status machine (pending→downloading→processing→complete→error), and `prompt_description` for AI prompt formatting
+- **ProcessEmailAttachmentsJob** — Downloads files from Resend API, attaches to S3 with custom key prefix, runs Claude Vision OCR on images, chains to ProcessUserReplyJob
+- **Attachment display in inbox UI** — Images render inline (1200px variant), non-image files show as downloadable cards, processing state shows spinner
+- **`inbox:test_attachment` rake task** — End-to-end test with bundled fixture data (no external dependencies)
+- **`attachment_awareness` eval criterion** — LLM judge evaluates whether AI responses engage with attachment content
+
+### Changed
+- **MediaTextExtractor** — Extracted `self.analyze_image(image_data, media_type)` class method for reuse by both ContentMedia OCR and EmailAttachment OCR
+- **ResendWebhooksController** — Stores `resend_email_id` on UserReply, creates EmailAttachment records from inbound webhook data
+- **InboundEmailHandler** — Conditionally chains ProcessEmailAttachmentsJob before ProcessUserReplyJob when attachments are present
+- **ResponsePromptBuilder** — Includes attachment descriptions in conversation thread and latest reply sections
+- **Eval system** — EphemeralUserReply supports `email_attachments`, new `attachment_screenshot` eval case
+
+## [1.1.1.1] - 2026-02-19
+
+### Added
+- **Inbox edit persistence** — Edits to response body, To/CC/BCC/Subject survive j/k navigation (in-memory map) and page reload (1500ms debounced auto-save to server)
+- **Unapprove toggle** — Press `a` on an approved response to unapprove it (resets to generated, clears approved_at, sets reply back to needs_review)
+- **Inbox hash routing** — Link to specific conversations via `#conv-{id}` in URL; browser back/forward navigates between conversations
+- **Shared `useHashSelection` hook** — Unified hash-based selection across InboxQueue (`#conv-`), DigestReviewer (`#email-`), and MembershipReviewer (`#membership-`)
+
+### Fixed
+- **Edited responses restored on reload** — `buildEditFields` now prefers `final_body` (server-saved edit) over `generated_body`
+
+## [1.1.1.0] - 2026-02-19
+
+### Added
+- **Admin user CSV export** — Export button on `/admin/users` for every filter tab (All, Active, Approved, Applied, No App, Blocked, Admins, Lifetime). CSV includes 28 columns: user info, membership status/dates, affinity score/reasoning/flags, block list matches, social handles, essays, and more. Filename: `Garry's List Users - [filter] - [date].csv`
+
+## [1.1.0.2] - 2026-02-19
+
+### Added
+- **Persistent skips** — Skip state persisted to DB (`skipped_at` column) instead of client-only; survives page reload
+- **"Skipped" filter tab** — Shows skipped + rejected + bounced applicants; "To Review" hides them
+- **Autosave welcome email edits** — Debounced 1.5s save with "Saving..."/"Saved" indicator; cancels on navigation/approve
+- **Address-level bounce visibility** — StatusPane shows bounces from previous emails (not just current welcome), auto-expands on bounce events
+- **`bounced` email status** — Terminal status for bounced recipients (was silently `skipped`); `mark_bounced!` method on UserEmail
+- **`save_welcome_edits` endpoint** — PATCH action persists edits + computes diff without approving
+- **`clear_bounce` controller test** — Previously untested admin action now has coverage
+
+### Fixed
+- **Bounced recipients no longer stuck as "queued"** — `ResendBatchSender` marks them as `bounced` instead of `skipped`
+
+## [1.1.0.1] - 2026-02-19
+
 ### Changed
 - **ArticleBiasAnalyzer** — `effective_content` now delegates to `ai_readable_content` instead of reading clean/raw content directly
 - **ContentSummarizer** — reads content via `ai_readable_content` instead of `raw_content`

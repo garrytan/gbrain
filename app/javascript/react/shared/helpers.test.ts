@@ -113,9 +113,11 @@ describe('digestBodyToPreviewHtml', () => {
     expect(result).toContain('<b>hello</b>');
   });
 
-  it('converts newlines to <br> tags', () => {
+  it('converts newlines to Gmail div format', () => {
     const result = digestBodyToPreviewHtml('line1\n\nline2', []);
-    expect(result).toContain('<br><br>');
+    expect(result).toContain('<div><br></div>');
+    expect(result).toContain('<div>line2</div>');
+    expect(result).not.toContain('<br><br>');
   });
 
   it('resolves media tags to img elements', () => {

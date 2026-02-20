@@ -9,6 +9,7 @@ import type { ListItem } from './shared/ItemList';
 import { UserInfoPanel } from './shared/UserInfoPanel';
 import type { SocialConnection, Memory } from './shared/types';
 import { useListNavigation } from './shared/useListNavigation';
+import { useHashSelection } from './shared/useHashSelection';
 
 // ─── Types ──────────────────────────────────────────────────────
 
@@ -23,6 +24,17 @@ interface UserContext {
   memories: Memory[];
 }
 
+interface EmailAttachment {
+  id: number;
+  filename: string;
+  content_type: string;
+  byte_size: number | null;
+  url: string | null;
+  large_url: string | null;
+  visual_description: string | null;
+  processing_status: string;
+}
+
 interface Message {
   direction: 'outbound' | 'inbound' | 'draft';
   from?: string;
@@ -35,6 +47,7 @@ interface Message {
   email_type?: string;
   inbox_status?: string;
   reply_id?: number;
+  attachments?: EmailAttachment[];
   // draft fields
   generated_body?: string | null;
   final_body?: string | null;
@@ -142,13 +155,24 @@ function buildEditFields(draft: Message | null): EditFields {
     cc: (draft.final_cc || draft.default_cc || []).join(', '),
     bcc: (draft.final_bcc || []).join(', '),
     subject: draft.final_subject || draft.default_subject || '',
-    body: draft.body || draft.generated_body || '',
+    body: draft.final_body || draft.body || draft.generated_body || '',
   };
 }
 
 /** Parse comma-separated emails to array, filtering blanks */
 function parseEmails(s: string): string[] {
   return s.split(',').map(e => e.trim()).filter(Boolean);
+}
+
+/** Build a payload of only changed edit fields (DRY helper for approve, send, auto-save) */
+function buildEditPayload(editFields: EditFields, defaults: EditFields): Record<string, unknown> {
+  const body: Record<string, unknown> = {};
+  if (editFields.body !== defaults.body) body.final_body = editFields.body;
+  if (editFields.to !== defaults.to) body.final_to = parseEmails(editFields.to);
+  if (editFields.cc !== defaults.cc) body.final_cc = parseEmails(editFields.cc);
+  if (editFields.bcc !== defaults.bcc) body.final_bcc = parseEmails(editFields.bcc);
+  if (editFields.subject !== defaults.subject) body.final_subject = editFields.subject;
+  return body;
 }
 
 // ─── Sub-Components ─────────────────────────────────────────────
@@ -234,6 +258,58 @@ function useDraftSplitter(containerRef: React.RefObject<HTMLDivElement | null>) 
   return { splitPct, onMouseDown };
 }
 
+/** Renders a single email attachment — images inline, files as cards */
+function AttachmentDisplay({ attachment }: { attachment: EmailAttachment }) {
+  if (attachment.processing_status !== 'complete') {
+    return (
+      <div className="inline-flex items-center gap-2 text-xs text-gray-400 bg-gray-50 border border-gray-200 rounded px-2 py-1">
+        <svg className="animate-spin h-3 w-3" viewBox="0 0 24 24">
+          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none" />
+          <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+        </svg>
+        Processing {attachment.filename}...
+      </div>
+    );
+  }
+
+  const isImage = attachment.content_type?.startsWith('image/');
+
+  if (isImage && (attachment.large_url || attachment.url)) {
+    return (
+      <a href={attachment.url || '#'} target="_blank" rel="noopener noreferrer" className="block">
+        <img
+          src={attachment.large_url || attachment.url || ''}
+          alt={attachment.filename}
+          className="rounded border border-gray-200"
+          style={{ maxHeight: '80vh', width: 'auto', maxWidth: '100%' }}
+        />
+      </a>
+    );
+  }
+
+  // Non-image file card
+  const sizeStr = attachment.byte_size
+    ? attachment.byte_size > 1024 * 1024
+      ? `${(attachment.byte_size / (1024 * 1024)).toFixed(1)} MB`
+      : `${Math.round(attachment.byte_size / 1024)} KB`
+    : '';
+
+  return (
+    <a
+      href={attachment.url || '#'}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="inline-flex items-center gap-2 bg-gray-50 border border-gray-200 rounded px-3 py-2 text-xs text-gray-700 hover:bg-gray-100 transition-colors"
+    >
+      <svg className="h-4 w-4 text-gray-400 shrink-0" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke="currentColor">
+        <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m2.25 0H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z" />
+      </svg>
+      <span className="font-medium">{attachment.filename}</span>
+      {sizeStr && <span className="text-gray-400">{sizeStr}</span>}
+    </a>
+  );
+}
+
 /** Thread messages only — no draft rendering. Reverse chronological (newest first). */
 function ThreadMessages({ conv }: { conv: Conversation }) {
   const threadMessages = [...conv.messages.filter(m => m.direction !== 'draft')].reverse();
@@ -249,9 +325,21 @@ function ThreadMessages({ conv }: { conv: Conversation }) {
             <div
               className="text-sm leading-normal text-gray-800 whitespace-pre-line pl-3"
               style={{ borderLeft: isInbound ? '3px solid var(--bridge, #B04A32)' : '3px solid #d1d5db' }}
-            >
-              {msg.body}
-            </div>
+              dangerouslySetInnerHTML={{
+                __html: msg.html_body
+                  ? msg.html_body
+                  : msg.body
+                    ? DOMPurify.sanitize(marked.parse(msg.body, { async: false }) as string)
+                    : ''
+              }}
+            />
+            {isInbound && msg.attachments && msg.attachments.length > 0 && (
+              <div className="mt-2 pl-3 space-y-2">
+                {msg.attachments.map(att => (
+                  <AttachmentDisplay key={att.id} attachment={att} />
+                ))}
+              </div>
+            )}
           </div>
         );
       })}
@@ -382,30 +470,30 @@ function DraftEditor({ draft, editFields, onFieldChange, isGenerating, onGenerat
 //                      INBOX RESPONSE LIFECYCLE
 //
 //   (no draft) ──→ generating ──→ generated ──┬──→ approved ──→ sending ──→ sent
-//        ↑                          ↑         │                              │
-//        │                    [r] regen    [x] skip                [r] reply again
-//        │                          ↑         │                              │
-//        │                        skipped ←───┘                              │
-//        │                      [x] unskip                                   │
-//        └───────────────────────────────────────────────────────────────────┘
+//        ↑                          ↑         │       ↑ │                      │
+//        │                    [r] regen    [x] skip   │ │          [r] reply again
+//        │                          ↑         │    [a]│ │[a]                   │
+//        │                        skipped ←───┘       │ ↓                     │
+//        │                      [x] unskip      (unapprove)                   │
+//        └────────────────────────────────────────────────────────────────────┘
 //
-// ┌─────────────┬────────────┬───────────┬────────────┬────────┐
-// │ Draft State │ [x]        │ [a]       │ Send       │ [r]    │
-// ├─────────────┼────────────┼───────────┼────────────┼────────┤
-// │ no draft    │  Skip  ▶   │  -        │  -         │  -     │
-// │ generating  │  Skip  ▶   │  -        │  -         │  -     │
-// │ generated   │  Skip  ▶   │  Queue ▶  │  Send      │  ↻     │
-// │ approved    │  Skip  ▶   │  -        │  -         │  ↻     │
-// │ skipped     │  Unskip    │  Queue ▶  │  -         │  ↻     │
-// │ sending     │  -         │  -        │  -         │  -     │
-// │ sent        │  -         │  -        │  -         │ ↻ reply│
-// └─────────────┴────────────┴───────────┴────────────┴────────┘
+// ┌─────────────┬────────────┬─────────────┬────────────┬────────┐
+// │ Draft State │ [x]        │ [a]         │ Send       │ [r]    │
+// ├─────────────┼────────────┼─────────────┼────────────┼────────┤
+// │ no draft    │  Skip  ▶   │  -          │  -         │  -     │
+// │ generating  │  Skip  ▶   │  -          │  -         │  -     │
+// │ generated   │  Skip  ▶   │  Queue ▶    │  Send      │  ↻     │
+// │ approved    │  Skip  ▶   │  Unapprove  │  -         │  ↻     │
+// │ skipped     │  Unskip    │  Queue ▶    │  -         │  ↻     │
+// │ sending     │  -         │  -          │  -         │  -     │
+// │ sent        │  -         │  -          │  -         │ ↻ reply│
+// └─────────────┴────────────┴─────────────┴────────────┴────────┘
 //
 // ▶ = auto-advance to next needs-review item
 // Skip is very common — "I don't need to reply to this"
 // Batch: "Send All Queued (N)" sends all approved responses
 //
-// Keys: j/k nav · a approve · x skip · r regen · ⌘⏎ approve
+// Keys: j/k nav · a approve/unapprove · x skip · r regen · ⌘⏎ approve
 
 function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter: initialFilter }: InboxQueueProps) {
   const [conversations, setConversations] = useState<Conversation[]>([]);
@@ -416,12 +504,20 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
   const [activeFilter, setActiveFilter] = useState<string>(initialFilter || 'needs_review');
   const [searchText, setSearchText] = useState('');
   const { toast: actionToast, showToast } = useToast();
+  const editMapRef = useRef<Map<number, EditFields>>(new Map());
   const handleFieldChange = useCallback((patch: Partial<EditFields>) => {
-    setEditFields(prev => ({ ...prev, ...patch }));
-  }, []);
+    setEditFields(prev => {
+      const next = { ...prev, ...patch };
+      if (selectedId !== null) editMapRef.current.set(selectedId, next);
+      return next;
+    });
+  }, [selectedId]);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const splitContainerRef = useRef<HTMLDivElement>(null);
   const { splitPct, onMouseDown: onSplitterMouseDown } = useDraftSplitter(splitContainerRef);
+
+  // Sync selected conversation ↔ URL hash (e.g. #conv-100)
+  const hashConvId = useHashSelection('conv', selectedId, setSelectedId);
 
   /** Build fetch URL with current filter */
   const buildInboxUrl = useCallback((filterValue: string) => {
@@ -440,8 +536,12 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
       .then((data: Conversation[]) => {
         const withStatus = data.map(c => ({ ...c, status: deriveStatus(c) }));
         setConversations(withStatus);
-        if (withStatus.length > 0 && !withStatus.find(c => c.conversation_id === selectedId)) {
+        // Prefer hash-specified conversation, then current selection, then first item
+        const preferredId = hashConvId ?? selectedId;
+        if (withStatus.length > 0 && !withStatus.find(c => c.conversation_id === preferredId)) {
           setSelectedId(withStatus[0].conversation_id);
+        } else if (preferredId !== null && preferredId !== selectedId) {
+          setSelectedId(preferredId);
         }
         setLoading(false);
       });
@@ -461,8 +561,17 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
   const sentCount = conversations.filter(c => c.status === 'sent').length;
   const failedCount = conversations.filter(c => c.status === 'failed').length;
 
-  // Client-side search filtering for sidebar
+  // Client-side filtering for sidebar (status + search)
   const filteredConversations = conversations.filter(c => {
+    // Status filter — handles optimistic transitions (e.g. sent item still in memory)
+    if (activeFilter === 'needs_review') {
+      if (['sent', 'sending', 'skipped'].includes(c.status)) return false;
+    } else if (activeFilter === 'skipped') {
+      if (c.status !== 'skipped') return false;
+    } else if (activeFilter === 'sent') {
+      if (c.status !== 'sent') return false;
+    }
+    // Search filter
     if (!searchText) return true;
     const q = searchText.toLowerCase();
     return c.user.name.toLowerCase().includes(q) || c.user.email.toLowerCase().includes(q);
@@ -474,6 +583,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
 
   // Button availability per state machine
   const canApprove = currentStatus === 'generated' || currentStatus === 'skipped';
+  const canUnapprove = currentStatus === 'approved';
   const canSendSingle = currentStatus === 'generated';
   const canSkip = currentStatus != null && !['sending', 'sent', 'skipped'].includes(currentStatus);
   const canUnskip = currentStatus === 'skipped';
@@ -507,13 +617,20 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
     return null;
   }, [conversations, selectedId]);
 
-  // When selected changes, sync editor content with draft
+  // When selected changes (or a new draft arrives after regen), load editor content
+  // from map (or fall back to draft defaults). activeDraft?.response_id changes when
+  // the old response is destroyed and a new one is generated.
   useEffect(() => {
     if (selected) {
-      const draft = getActiveDraft(selected);
-      setEditFields(buildEditFields(draft));
+      const stored = editMapRef.current.get(selected.conversation_id);
+      if (stored) {
+        setEditFields(stored);
+      } else {
+        const draft = getActiveDraft(selected);
+        setEditFields(buildEditFields(draft));
+      }
     }
-  }, [selectedId]);
+  }, [selectedId, activeDraft?.response_id]);
 
   // Poll for sending → sent transitions
   useEffect(() => {
@@ -553,12 +670,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
 
     setLoadingAction('approve');
     try {
-      const body: Record<string, unknown> = {};
-      if (editFields.body !== draftDefaults.body) body.final_body = editFields.body;
-      if (editFields.to !== draftDefaults.to) body.final_to = parseEmails(editFields.to);
-      if (editFields.cc !== draftDefaults.cc) body.final_cc = parseEmails(editFields.cc);
-      if (editFields.bcc !== draftDefaults.bcc) body.final_bcc = parseEmails(editFields.bcc);
-      if (editFields.subject !== draftDefaults.subject) body.final_subject = editFields.subject;
+      const body = buildEditPayload(editFields, draftDefaults);
       await apiFetch(`/admin/inbox_responses/${responseId}/approve.json`, csrfToken, {
         method: 'POST', body: JSON.stringify(body),
       });
@@ -580,12 +692,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
 
     setLoadingAction('send');
     try {
-      const body: Record<string, unknown> = {};
-      if (editFields.body !== draftDefaults.body) body.final_body = editFields.body;
-      if (editFields.to !== draftDefaults.to) body.final_to = parseEmails(editFields.to);
-      if (editFields.cc !== draftDefaults.cc) body.final_cc = parseEmails(editFields.cc);
-      if (editFields.bcc !== draftDefaults.bcc) body.final_bcc = parseEmails(editFields.bcc);
-      if (editFields.subject !== draftDefaults.subject) body.final_subject = editFields.subject;
+      const body = buildEditPayload(editFields, draftDefaults);
       await apiFetch(`/admin/inbox_responses/${responseId}/send_single.json`, csrfToken, {
         method: 'POST', body: JSON.stringify(body),
       });
@@ -657,6 +764,32 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
     }
   }, [currentStatus, handleSkip, handleUnskip]);
 
+  const handleUnapprove = useCallback(async () => {
+    if (!selected || loadingAction || !canUnapprove || !responseId) return;
+    const convId = selected.conversation_id;
+
+    updateConvStatus(convId, 'generated');
+    showToast('Unapproved');
+
+    setLoadingAction('unapprove');
+    try {
+      await apiFetch(`/admin/inbox_responses/${responseId}/unapprove.json`, csrfToken, { method: 'POST' });
+    } catch {
+      updateConvStatus(convId, 'approved');
+      showToast('Error unapproving');
+    } finally {
+      setLoadingAction(null);
+    }
+  }, [selected, loadingAction, canUnapprove, responseId, csrfToken]);
+
+  const handleApproveOrUnapprove = useCallback(() => {
+    if (canUnapprove) {
+      handleUnapprove();
+    } else {
+      handleApprove();
+    }
+  }, [canUnapprove, handleUnapprove, handleApprove]);
+
   const handleRegenerate = useCallback(async () => {
     if (!selected || loadingAction || !canRegen || !responseId) return;
     setLoadingAction('regenerate');
@@ -674,6 +807,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
         };
       }));
       setEditFields(emptyEditFields);
+      editMapRef.current.delete(selected.conversation_id);
       showToast('Regenerating...');
     } catch {
       showToast('Error regenerating');
@@ -755,6 +889,25 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
     return () => clearInterval(interval);
   }, [generatingCount, currentInboxUrl, csrfToken]);
 
+  // Auto-save edits to server (debounced 1500ms)
+  const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    if (!responseId) return;
+    const payload = buildEditPayload(editFields, draftDefaults);
+    if (Object.keys(payload).length === 0) return;
+
+    if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+    autoSaveTimerRef.current = setTimeout(async () => {
+      try {
+        await apiFetch(`/admin/inbox_responses/${responseId}`, csrfToken, {
+          method: 'PATCH', body: JSON.stringify(payload),
+        });
+      } catch { /* silent — edits still in map, sent on approve */ }
+    }, 1500);
+
+    return () => { if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current); };
+  }, [editFields, responseId, draftDefaults, csrfToken]);
+
   // Keyboard shortcuts
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -783,7 +936,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
           break;
         case 'a':
           e.preventDefault();
-          handleApprove();
+          handleApproveOrUnapprove();
           break;
         case 'x':
           e.preventDefault();
@@ -803,7 +956,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [navigateNext, navigatePrev, loadingAction, selected, activeDraft, currentStatus, handleApprove, handleSkipOrUnskip, handleRegenerate, handleGenerate]);
+  }, [navigateNext, navigatePrev, loadingAction, selected, activeDraft, currentStatus, handleApproveOrUnapprove, handleSkipOrUnskip, handleRegenerate, handleGenerate]);
 
   if (loading) {
     return <div className="p-6 text-gray-400 text-center">Loading inbox...</div>;
@@ -833,7 +986,12 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
             <FilterTabs
               active={activeFilter}
               onChange={setActiveFilter}
-              tabs={[{ key: 'needs_review', label: 'To Review' }, { key: 'all', label: 'All' }]}
+              tabs={[
+                { key: 'needs_review', label: 'To Review' },
+                { key: 'skipped', label: 'Skipped' },
+                { key: 'sent', label: 'Sent' },
+                { key: 'all', label: 'All' },
+              ]}
             />
             <div className="text-[11px] text-gray-400 mt-1 mb-1.5">
               {approvedCount} queued | {skippedCount} skipped | {pendingCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{sentCount > 0 ? ` | ${sentCount} sent` : ''}
@@ -957,16 +1115,19 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
                     : currentStatus === 'skipped' ? '[x] Unskip' : '[x] Skip'}
                 </button>
 
-                {/* [a] Approve & Queue (blue) */}
+                {/* [a] Approve & Queue / Unapprove toggle (blue) */}
                 <button
-                  onClick={handleApprove}
-                  disabled={!canApprove || !!loadingAction}
+                  onClick={handleApproveOrUnapprove}
+                  disabled={(!canApprove && !canUnapprove) || !!loadingAction}
                   className={`px-3 py-1.5 text-[13px] rounded border-0 font-medium text-white ${
-                    canApprove ? 'bg-blue-600 cursor-pointer' : 'bg-gray-300 cursor-default'
+                    canApprove || canUnapprove ? 'bg-blue-600 cursor-pointer' : 'bg-gray-300 cursor-default'
                   }`}
-                  style={{ opacity: loadingAction === 'approve' ? 0.6 : 1 }}
+                  style={{ opacity: loadingAction === 'approve' || loadingAction === 'unapprove' ? 0.6 : 1 }}
                 >
-                  {loadingAction === 'approve' ? 'Approving...' : <>[a] Approve &amp; Queue {hasEdits ? '(edited)' : ''} {'\u25B6'}</>}
+                  {loadingAction === 'approve' ? 'Approving...'
+                    : loadingAction === 'unapprove' ? 'Unapproving...'
+                    : canUnapprove ? '[a] Unapprove'
+                    : <>[a] Approve &amp; Queue {hasEdits ? '(edited)' : ''} {'\u25B6'}</>}
                 </button>
 
                 {/* Approve & Send (green, only for generated) */}
@@ -1051,7 +1212,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
 
       {/* Status bar */}
       <div className="px-4 py-1 bg-[var(--earth-dark,#374151)] text-white/70 text-[11px] shrink-0 flex items-center gap-1">
-        {`j/k nav \u00B7 a approve \u00B7 x ${currentStatus === 'skipped' ? 'unskip' : 'skip'} \u00B7 r ${currentStatus === 'sent' ? 'reply again' : activeDraft ? 'regen' : 'generate'} \u00B7 \u2318\u23CE approve from editor`}
+        {`j/k nav \u00B7 a ${canUnapprove ? 'unapprove' : 'approve'} \u00B7 x ${currentStatus === 'skipped' ? 'unskip' : 'skip'} \u00B7 r ${currentStatus === 'sent' ? 'reply again' : activeDraft ? 'regen' : 'generate'} \u00B7 \u2318\u23CE approve from editor`}
       </div>
     </div>
   );

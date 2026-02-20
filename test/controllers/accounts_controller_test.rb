@@ -225,6 +225,84 @@ class AccountsControllerTest < ActionDispatch::IntegrationTest
     assert no_pw_user.authenticate("secondpassword")
   end
 
+  # ─── Force password reset ──────────────────────────────────
+
+  test "update_password clears force_password_reset flag and redirects home" do
+    @user.update!(force_password_reset: true)
+    sign_in_as @user
+
+    patch update_password_account_path, params: {
+      user: { password: "newpassword789", password_confirmation: "newpassword789" }
+    }
+
+    assert_redirected_to root_path
+    assert_match "Welcome to Garry's List", flash[:notice]
+    @user.reload
+    assert_equal false, @user.force_password_reset
+  end
+
+  test "force_password_reset user can set password without current password" do
+    # Simulate discovered user: has random password_digest + force_password_reset
+    discovered = User.create!(
+      email_address: "discovered#{SecureRandom.hex(4)}@example.com",
+      name: "Discovered User",
+      password: SecureRandom.hex(32),
+      force_password_reset: true,
+      discovered_via: "inbox_cc",
+      discovered_at: Time.current
+    )
+
+    # Log in via magic link (they don't know their random password)
+    token = discovered.generate_token_for(:magic_link)
+    get magic_link_token_path(token: token)
+    assert_redirected_to set_password_account_path
+
+    # Set password WITHOUT providing current_password
+    patch update_password_account_path, params: {
+      user: { password: "mychosenpassword" }
+    }
+
+    assert_redirected_to root_path
+    assert_match "Welcome to Garry's List", flash[:notice]
+    discovered.reload
+    assert discovered.authenticate("mychosenpassword"), "New password should work"
+    assert_equal false, discovered.force_password_reset, "Flag should be cleared"
+    assert_nil discovered.discovered_via, "Should no longer be discovered"
+  end
+
+  test "set_password renders dedicated page for force_password_reset user" do
+    @user.update!(force_password_reset: true)
+    sign_in_as @user
+
+    get set_password_account_path
+    assert_response :success
+    assert_match "Choose a password", response.body
+    assert_match "Skip for now", response.body
+  end
+
+  test "set_password redirects to account for normal user" do
+    sign_in_as @user
+
+    get set_password_account_path
+    assert_redirected_to account_path
+  end
+
+  test "update_password does not touch force_password_reset when already false" do
+    assert_equal false, @user.force_password_reset
+    sign_in_as @user
+
+    patch update_password_account_path, params: {
+      current_password: "password",
+      user: { password: "newpassword789", password_confirmation: "newpassword789" }
+    }
+
+    assert_redirected_to account_path
+    @user.reload
+    assert_equal false, @user.force_password_reset
+  end
+
+  # ─── Edge cases ──────────────────────────────────────────────
+
   test "set password with blank password is a no-op" do
     no_pw_user = User.create!(
       email_address: "nopw5#{SecureRandom.hex(4)}@example.com",

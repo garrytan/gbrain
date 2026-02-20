@@ -147,6 +147,10 @@ class ResponsePromptBuilder
       end
     end
 
+    # Other participants (CC'd people, multi-party conversations)
+    participant_section = build_participant_section
+    parts << participant_section if participant_section
+
     parts << "\n## Conversation Thread"
     @conversation_thread.each do |message|
       if message.is_a?(UserEmail)
@@ -157,11 +161,20 @@ class ResponsePromptBuilder
         sender = message.from_email || "Unknown"
         parts << "\n[#{sender} → Garry] (#{message.created_at.strftime('%b %d')})"
         parts << (message.extracted_body || message.raw_body)
+        if message.email_attachments.any?
+          parts << "\n[Attachments:]"
+          message.email_attachments.each { |att| parts << "- #{att.prompt_description}" }
+        end
       end
     end
 
     parts << "\n## Their Latest Reply (respond to THIS)"
     parts << (@reply.extracted_body || @reply.raw_body)
+
+    if @reply.respond_to?(:email_attachments) && @reply.email_attachments.any?
+      parts << "\n[Attachments sent with this reply:]"
+      @reply.email_attachments.each { |att| parts << "- #{att.prompt_description}" }
+    end
 
     if @articles.any?
       parts << "\n## Relevant Articles (reference if naturally fits)"
@@ -171,6 +184,46 @@ class ResponsePromptBuilder
     end
 
     parts.join("\n")
+  end
+
+  def build_participant_section
+    # Collect all non-sender participant emails from the conversation thread
+    participant_emails = Set.new
+    @conversation_thread.each do |message|
+      if message.is_a?(UserReply)
+        message.other_recipients.each { |e| participant_emails << e.strip.downcase }
+      elsif message.is_a?(UserEmail)
+        (message.final_cc || []).each { |e| participant_emails << e.strip.downcase unless e.include?("garryslist") }
+      end
+    end
+    # Also check latest reply
+    @reply.other_recipients.each { |e| participant_emails << e.strip.downcase } if @reply.respond_to?(:other_recipients)
+
+    return nil if participant_emails.empty?
+
+    # Batch load users and memories to avoid N+1
+    users_by_email = User.where(email_address: participant_emails.to_a)
+      .includes(:memories)
+      .index_by(&:email_address)
+
+    lines = ["\n## Other Conversation Participants"]
+    participant_emails.each do |email|
+      user = users_by_email[email]
+      if user
+        name_part = user.name.present? ? " (#{user.name})" : ""
+        memories = user.memories.active.order(confidence: :desc).limit(3)
+        if memories.any?
+          memory_summary = memories.map(&:content).join("; ")
+          lines << "- #{email}#{name_part} — #{memory_summary}"
+        else
+          lines << "- #{email}#{name_part}"
+        end
+      else
+        lines << "- #{email}"
+      end
+    end
+
+    lines.join("\n")
   end
 
   def default_url_host

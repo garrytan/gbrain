@@ -6,6 +6,7 @@ class UserReply < ApplicationRecord
 
   belongs_to :user_email, optional: true
   belongs_to :user, optional: true
+  has_many :email_attachments, dependent: :destroy
 
   # Backward-compat aliases for old DigestReply references
   alias_method :digest_email, :user_email
@@ -40,6 +41,18 @@ class UserReply < ApplicationRecord
 
   def mark_failed!(error = nil)
     update!(processing_status: "failed")
+  end
+
+  # Returns all TO + CC addresses excluding garryslist and the sender.
+  # Used for Reply All CC defaults and contact discovery.
+  def other_recipients
+    garryslist = ->(a) { a.to_s.include?("garryslist") }
+    sender = from_email&.strip&.downcase
+
+    all = (to_addresses || []).reject(&garryslist) +
+          (cc_addresses || []).reject(&garryslist)
+    all.reject! { |a| a.strip.downcase == sender } if sender
+    all.uniq { |a| a.strip.downcase }
   end
 
   private

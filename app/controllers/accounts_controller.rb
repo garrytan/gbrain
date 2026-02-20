@@ -15,11 +15,17 @@ class AccountsController < ApplicationController
     end
   end
 
+  def set_password
+    @user = current_user
+    redirect_to account_path unless @user.force_password_reset?
+  end
+
   def update_password
     @user = current_user
+    from_set_password = @user.force_password_reset?
 
-    # If user already has a password, require current password to change it
-    if @user.password_digest.present?
+    # If user already has a password (and isn't forced to reset), require current password
+    if @user.password_digest.present? && !@user.force_password_reset?
       unless @user.authenticate(params[:current_password])
         @user.errors.add(:current_password, "is incorrect")
         render :show, status: :unprocessable_entity
@@ -28,9 +34,25 @@ class AccountsController < ApplicationController
     end
 
     if @user.update(password_params)
-      redirect_to account_path, notice: @user.password_digest_previously_was.nil? ? "Password set." : "Password updated."
+      @user.update!(force_password_reset: false) if @user.force_password_reset?
+      # Clear discovered flags — user is now a real member
+      if @user.discovered?
+        @user.update!(
+          discovered_via: nil, discovered_at: nil,
+          email_frequency: @user.email_frequency == "off" ? User::DEFAULT_EMAIL_FREQUENCY : @user.email_frequency
+        )
+      end
+      if from_set_password
+        redirect_to root_path, notice: "Password set. Welcome to Garry's List!"
+      else
+        redirect_to account_path, notice: @user.password_digest_previously_was.nil? ? "Password set." : "Password updated."
+      end
     else
-      render :show, status: :unprocessable_entity
+      if from_set_password
+        render :set_password, status: :unprocessable_entity
+      else
+        render :show, status: :unprocessable_entity
+      end
     end
   end
 

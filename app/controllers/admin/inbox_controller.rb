@@ -5,9 +5,14 @@ class Admin::InboxController < Admin::BaseController
     conv_ids = case @filter
     when "all"
       UserReply.distinct.pluck(:conversation_id).compact
-    else
-      # Active conversations: needs_review + approved (queued) + skipped (can unskip)
-      UserReply.where(inbox_status: %w[needs_review approved skipped])
+    when "sent"
+      UserReply.where(inbox_status: "responded")
+               .distinct.pluck(:conversation_id).compact
+    when "skipped"
+      UserReply.where(inbox_status: "skipped")
+               .distinct.pluck(:conversation_id).compact
+    else # needs_review — actionable conversations only
+      UserReply.where(inbox_status: %w[needs_review approved])
                .distinct.pluck(:conversation_id).compact
     end
 
@@ -103,7 +108,7 @@ class Admin::InboxController < Admin::BaseController
       .includes(:user)
       .order(:created_at)
     replies = UserReply.where(conversation_id: conv_ids)
-      .includes(:response_email)
+      .includes(:response_email, email_attachments: { file_attachment: :blob })
       .order(:created_at)
 
     # Load user context for all users involved
@@ -137,7 +142,7 @@ class Admin::InboxController < Admin::BaseController
         messages << {
           direction: "outbound",
           from: "garry@garryslist.org",
-          to: [user&.email_address || cold_from],
+          to: [ user&.email_address || cold_from ],
           subject: email.subject,
           body: email.body,
           timestamp: email.created_at.iso8601,
@@ -146,18 +151,35 @@ class Admin::InboxController < Admin::BaseController
       end
 
       conv_replies.each do |reply|
-        messages << {
+        msg = {
           direction: "inbound",
           from: reply.from_email,
           to: reply.to_addresses.presence || [],
           cc: reply.cc_addresses.presence || [],
           subject: reply.subject,
           body: reply.extracted_body || reply.raw_body,
-          html_body: reply.html_body.present? ? sanitize_html(reply.html_body) : nil,
+          html_body: resolve_html_body(reply),
           timestamp: reply.received_at&.iso8601 || reply.created_at.iso8601,
           inbox_status: reply.inbox_status,
           reply_id: reply.id
         }
+
+        if reply.email_attachments.any?
+          msg[:attachments] = reply.email_attachments.map do |att|
+            {
+              id: att.id,
+              filename: att.filename,
+              content_type: att.content_type,
+              byte_size: att.byte_size,
+              url: att.public_url,
+              large_url: att.image? ? att.large_url : nil,
+              visual_description: att.visual_description,
+              processing_status: att.processing_status
+            }
+          end
+        end
+
+        messages << msg
 
         # Attach response draft if exists
         if reply.response_email
@@ -169,8 +191,8 @@ class Admin::InboxController < Admin::BaseController
             final_body: resp.final_body,
             status: resp.status,
             response_id: resp.id,
-            default_to: [reply.from_email].compact,
-            default_cc: (reply.cc_addresses || []).reject { |a| a.include?("garryslist") },
+            default_to: [ reply.from_email ].compact,
+            default_cc: reply.other_recipients,
             default_subject: "Re: #{reply.subject}",
             final_to: resp.final_to.presence,
             final_cc: resp.final_cc.presence,
@@ -231,6 +253,18 @@ class Admin::InboxController < Admin::BaseController
 
     # Sort by latest_at desc
     conversations.sort_by { |c| c[:latest_at] || "" }.reverse
+  end
+
+  def resolve_html_body(reply)
+    raw_html = reply.html_body.presence
+    # For old records (pre-Feb 16 migration) where html_body is nil but body contains HTML
+    plain_body = reply.extracted_body || reply.raw_body
+    raw_html ||= plain_body if looks_like_html?(plain_body)
+    raw_html ? sanitize_html(raw_html) : nil
+  end
+
+  def looks_like_html?(text)
+    text.present? && text.match?(/<[a-z][^>]*>/i)
   end
 
   def sanitize_html(html)

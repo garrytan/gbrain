@@ -114,7 +114,9 @@ class ResendWebhooksController < ApplicationController
 
     from_email = data[:from]
     subject = data[:subject]
-    body = full_email&.dig(:text).presence || full_email&.dig(:html).presence || data[:text].presence || data[:html].presence || ""
+    text_body = full_email&.dig(:text).presence || data[:text].presence
+    html_content = full_email&.dig(:html).presence || data[:html].presence
+    body = text_body || strip_html_to_text(html_content) || ""
     message_id = data[:message_id]
     in_reply_to = data[:in_reply_to]
 
@@ -158,6 +160,7 @@ class ResendWebhooksController < ApplicationController
       subject: subject,
       message_id: message_id,
       in_reply_to: in_reply_to,
+      resend_email_id: email_id,
       to_addresses: to_addresses,
       cc_addresses: Array(data[:cc]).presence || Array(full_email&.dig(:cc)),
       html_body: full_email&.dig(:html),
@@ -166,7 +169,19 @@ class ResendWebhooksController < ApplicationController
       received_at: Time.current
     )
 
-    result = InboundEmailHandler.new(reply).handle!
+    # Create attachment records from Resend payload (fault-tolerant, no-bang)
+    attachments_data = Array(full_email&.dig(:attachments))
+    attachments_data.each do |att|
+      reply.email_attachments.create(
+        resend_attachment_id: att[:id] || att["id"],
+        filename: att[:filename] || att["filename"] || "attachment",
+        content_type: att[:content_type] || att["content_type"] || "application/octet-stream"
+      )
+    end
+
+    discover_conversation_participants(reply)
+
+    result = InboundEmailHandler.new(reply, has_attachments: attachments_data.any?).handle!
 
     Rails.logger.info("[ResendWebhook] Inbound reply created: UserReply ##{reply.id} (#{result}) for UserEmail ##{user_email&.id || 'cold'} from #{from_email}")
   rescue ActiveRecord::RecordNotUnique
@@ -214,6 +229,40 @@ class ResendWebhooksController < ApplicationController
   rescue => e
     Rails.logger.warn("[ResendWebhook] Failed to fetch received email #{email_id}: #{e.class}: #{e.message}")
     nil
+  end
+
+  def discover_conversation_participants(reply)
+    reply.other_recipients.each do |email|
+      ContactDiscoveryService.find_or_discover(email, source: "inbox_cc")
+    end
+  rescue => e
+    Rails.logger.warn("[ResendWebhook] Contact discovery error: #{e.class}: #{e.message}")
+  end
+
+  def strip_html_to_text(html)
+    return nil if html.blank?
+    doc = Nokogiri::HTML.fragment(html)
+
+    # Convert <br> to newlines
+    doc.css("br").each { |br| br.replace("\n") }
+
+    # Convert block elements to newline-separated
+    doc.css("p, div, h1, h2, h3, h4, h5, h6, li, tr").each do |el|
+      el.add_previous_sibling("\n") unless el == doc.children.first
+      el.add_next_sibling("\n")
+    end
+
+    # Convert <blockquote> content to > prefixed lines (preserves quote stripping)
+    doc.css("blockquote").reverse_each do |bq|
+      quoted = bq.text.strip.lines.map { |l| "> #{l.rstrip}" }.join("\n")
+      bq.replace(quoted)
+    end
+
+    doc.text
+      .gsub(/[ \t]+/, " ")       # collapse horizontal whitespace
+      .gsub(/\n{3,}/, "\n\n")    # collapse excessive newlines
+      .strip
+      .presence
   end
 
   def extract_mailer_tag(data)

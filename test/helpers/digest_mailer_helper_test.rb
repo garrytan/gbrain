@@ -8,14 +8,18 @@ class DigestMailerHelperTest < ActionView::TestCase
     assert_equal "", digest_body_to_html("")
   end
 
-  test "converts double newlines to br br" do
+  test "converts double newlines to Gmail div format with blank line" do
     result = digest_body_to_html("Hello\n\nWorld")
-    assert_includes result, "Hello<br><br>World"
+    assert_includes result, "Hello"
+    assert_includes result, "<div><br></div>"
+    assert_includes result, "<div>World</div>"
   end
 
-  test "converts single newlines to br" do
+  test "converts single newlines to Gmail div format" do
     result = digest_body_to_html("Hello\nWorld")
-    assert_includes result, "Hello<br>World"
+    assert_includes result, "Hello"
+    assert_includes result, "<div>World</div>"
+    refute_includes result, "<br><br>"
   end
 
   test "strips markdown links to plain text" do
@@ -67,8 +71,7 @@ class DigestMailerHelperTest < ActionView::TestCase
     body = "Hi Mike - just a plain email.\n\n-Garry"
     result = digest_body_to_html(body)
     assert_includes result, "Hi Mike"
-    assert_includes result, "-Garry"
-    assert_includes result, "<br>"
+    assert_includes result, "<div>-Garry</div>"
   end
 
   test "handles invalid URIs in links gracefully" do
@@ -274,7 +277,6 @@ class DigestMailerHelperTest < ActionView::TestCase
     assert_includes result, "Read more"
     refute_includes result, "Read more</a>"
     assert_includes result, "<b>In housing:</b>"
-    assert_includes result, "-Garry"
-    assert_includes result, "<br>"
+    assert_includes result, "<div>-Garry</div>"
   end
 end

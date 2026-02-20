@@ -7,6 +7,7 @@ import { useToast, Toast } from './shared/useToast';
 import { ItemList, FilterTabs, SidebarSearch } from './shared/ItemList';
 import { UserInfoPanel } from './shared/UserInfoPanel';
 import { useListNavigation } from './shared/useListNavigation';
+import { useHashSelection } from './shared/useHashSelection';
 
 // ─── Types ──────────────────────────────────────────────────────
 
@@ -355,23 +356,8 @@ function DigestReviewer({
     [debouncedBody, embeddableMedia]
   );
 
-  // Update URL hash when selection changes
-  useEffect(() => {
-    if (selectedId) {
-      window.location.hash = `email-${selectedId}`;
-    }
-  }, [selectedId]);
-
-  // Read hash on mount to auto-select, and listen for hashchange
-  useEffect(() => {
-    const readHash = () => {
-      const match = window.location.hash.match(/^#email-(\d+)$/);
-      if (match) setSelectedId(Number(match[1]));
-    };
-    readHash();
-    window.addEventListener('hashchange', readHash);
-    return () => window.removeEventListener('hashchange', readHash);
-  }, []);
+  // Sync selected email ↔ URL hash (e.g. #email-42)
+  useHashSelection('email', selectedId, setSelectedId);
 
   // Load email list (refetch when run status changes, e.g. generation completes)
   useEffect(() => {
@@ -722,10 +708,14 @@ function DigestReviewer({
     return () => window.removeEventListener('keydown', handler);
   }, [emails, selectedId, editSubject, editBody, loadingAction, isActionable, handleApprove, handleSkip, handleRegenerate]);
 
-  // Client-side filtering for sidebar
+  // Client-side filtering for sidebar (status + search)
   const filteredEmails = emails.filter(e => {
     if (digestFilter === 'to_review') {
       if (!['pending', 'generating', 'generated'].includes(e.status)) return false;
+    } else if (digestFilter === 'skipped') {
+      if (e.status !== 'skipped') return false;
+    } else if (digestFilter === 'sent') {
+      if (e.status !== 'sent') return false;
     }
     if (digestSearch) {
       const q = digestSearch.toLowerCase();
@@ -786,7 +776,12 @@ function DigestReviewer({
             <FilterTabs
               active={digestFilter}
               onChange={setDigestFilter}
-              tabs={[{ key: 'to_review', label: 'To Review' }, { key: 'all', label: 'All' }]}
+              tabs={[
+                { key: 'to_review', label: 'To Review' },
+                { key: 'skipped', label: 'Skipped' },
+                { key: 'sent', label: 'Sent' },
+                { key: 'all', label: 'All' },
+              ]}
             />
             <div className="text-[11px] text-gray-400 mt-1 mb-1.5">
               {run.total_count} users | {approvedCount} queued | {skippedCount} skipped | {pendingCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{sentCount > 0 ? ` | ${sentCount} sent` : ''}

@@ -122,6 +122,102 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
     assert_equal "Re: Re: Welcome!", draft["default_subject"]
   end
 
+  # ─── Reply All CC ──────────────────────────────────────────────
+
+  test "default_cc includes third-party from both TO and CC (Reply All)" do
+    user = users(:verified_user)
+
+    email = UserEmail.create!(
+      user: user, email_type: "welcome", status: "sent",
+      generated_subject: "Test", generated_body: "Hi", generated_at: 1.day.ago, sent_at: 1.day.ago
+    )
+    reply = UserReply.create!(
+      user_email: email, user: user, inbox_status: "needs_review",
+      raw_body: "Hey!", from_email: "sender@example.com",
+      to_addresses: ["email-#{email.id}@reply.garryslist.org", "alice@other.com"],
+      cc_addresses: ["bob@third.com"],
+      message_id: "<replyall-1@mail.example.com>", processing_status: "processed",
+      received_at: 1.hour.ago
+    )
+    UserEmail.create!(
+      user: user, email_type: "response", status: "generated",
+      generated_body: "Reply", in_response_to_reply: reply,
+      conversation_id: email.id
+    )
+
+    get admin_inbox_index_path(format: :json)
+    data = JSON.parse(response.body)
+    conv = data.find { |c| c["conversation_id"] == email.conversation_id }
+    draft = conv["messages"].find { |m| m["direction"] == "draft" }
+
+    assert_equal ["sender@example.com"], draft["default_to"]
+    cc = draft["default_cc"]
+    assert_includes cc, "alice@other.com"
+    assert_includes cc, "bob@third.com"
+    refute cc.any? { |a| a.include?("garryslist") }, "garryslist addresses should be filtered"
+  end
+
+  test "default_cc excludes sender even when sender appears in TO and CC" do
+    user = users(:verified_user)
+
+    email = UserEmail.create!(
+      user: user, email_type: "welcome", status: "sent",
+      generated_subject: "Test", generated_body: "Hi", generated_at: 1.day.ago, sent_at: 1.day.ago
+    )
+    reply = UserReply.create!(
+      user_email: email, user: user, inbox_status: "needs_review",
+      raw_body: "Hey!", from_email: "sender@example.com",
+      to_addresses: ["sender@example.com", "alice@other.com"],
+      cc_addresses: ["Sender@Example.com", "bob@third.com"],
+      message_id: "<replyall-2@mail.example.com>", processing_status: "processed",
+      received_at: 1.hour.ago
+    )
+    UserEmail.create!(
+      user: user, email_type: "response", status: "generated",
+      generated_body: "Reply", in_response_to_reply: reply,
+      conversation_id: email.id
+    )
+
+    get admin_inbox_index_path(format: :json)
+    data = JSON.parse(response.body)
+    conv = data.find { |c| c["conversation_id"] == email.conversation_id }
+    draft = conv["messages"].find { |m| m["direction"] == "draft" }
+
+    cc = draft["default_cc"]
+    assert_equal 2, cc.size
+    refute cc.any? { |a| a.downcase == "sender@example.com" }
+  end
+
+  test "default_cc handles nil to_addresses and cc_addresses" do
+    user = users(:verified_user)
+
+    email = UserEmail.create!(
+      user: user, email_type: "welcome", status: "sent",
+      generated_subject: "Test", generated_body: "Hi", generated_at: 1.day.ago, sent_at: 1.day.ago
+    )
+    reply = UserReply.create!(
+      user_email: email, user: user, inbox_status: "needs_review",
+      raw_body: "Hey!", from_email: "sender@example.com",
+      to_addresses: nil, cc_addresses: nil,
+      message_id: "<replyall-nil@mail.example.com>", processing_status: "processed",
+      received_at: 1.hour.ago
+    )
+    UserEmail.create!(
+      user: user, email_type: "response", status: "generated",
+      generated_body: "Reply", in_response_to_reply: reply,
+      conversation_id: email.id
+    )
+
+    get admin_inbox_index_path(format: :json)
+    data = JSON.parse(response.body)
+    conv = data.find { |c| c["conversation_id"] == email.conversation_id }
+    draft = conv["messages"].find { |m| m["direction"] == "draft" }
+
+    assert_equal [], draft["default_cc"]
+  end
+
+  # ─── filters ──────────────────────────────────────────────────
+
   test "index filter=all returns all conversations with replies" do
     user = users(:verified_user)
 
@@ -149,6 +245,110 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
     assert_not_nil conv, "Responded reply should appear in all filter"
   end
 
+  test "index filter=sent returns responded conversations" do
+    user = users(:verified_user)
+
+    email = UserEmail.create!(
+      user: user, email_type: "welcome", status: "sent",
+      generated_subject: "Welcome!", generated_body: "Hi", generated_at: 1.day.ago, sent_at: 1.day.ago
+    )
+    UserReply.create!(
+      user_email: email, user: user, inbox_status: "responded",
+      raw_body: "Thanks!", from_email: "verified@example.com",
+      message_id: "<sent-filter@mail.example.com>", processing_status: "processed",
+      received_at: 1.hour.ago
+    )
+
+    get admin_inbox_index_path(format: :json, filter: "sent")
+    data = JSON.parse(response.body)
+    conv = data.find { |c| c["conversation_id"] == email.conversation_id }
+    assert_not_nil conv, "Responded conversation should appear in sent filter"
+  end
+
+  test "index filter=skipped returns skipped conversations" do
+    user = users(:verified_user)
+
+    email = UserEmail.create!(
+      user: user, email_type: "welcome", status: "sent",
+      generated_subject: "Welcome!", generated_body: "Hi", generated_at: 1.day.ago, sent_at: 1.day.ago
+    )
+    UserReply.create!(
+      user_email: email, user: user, inbox_status: "skipped",
+      raw_body: "Spam!", from_email: "verified@example.com",
+      message_id: "<skipped-filter@mail.example.com>", processing_status: "processed",
+      received_at: 1.hour.ago
+    )
+
+    get admin_inbox_index_path(format: :json, filter: "skipped")
+    data = JSON.parse(response.body)
+    conv = data.find { |c| c["conversation_id"] == email.conversation_id }
+    assert_not_nil conv, "Skipped conversation should appear in skipped filter"
+
+    # Should NOT appear in needs_review (skipped now excluded)
+    get admin_inbox_index_path(format: :json)
+    data = JSON.parse(response.body)
+    assert data.none? { |c| c["conversation_id"] == email.conversation_id },
+      "Skipped conversation should not appear in needs_review filter"
+  end
+
+  # ─── Skip re-entry tests ────────────────────────────────
+
+  test "new reply on skipped conversation makes it appear in needs_review" do
+    user = users(:verified_user)
+
+    email = UserEmail.create!(
+      user: user, email_type: "welcome", status: "sent",
+      generated_subject: "Welcome!", generated_body: "Hi", generated_at: 2.days.ago, sent_at: 2.days.ago
+    )
+    # Old reply that was skipped
+    UserReply.create!(
+      user_email: email, user: user, inbox_status: "skipped",
+      raw_body: "Not interested", from_email: "verified@example.com",
+      message_id: "<skip-old@mail.example.com>", processing_status: "processed",
+      received_at: 2.hours.ago
+    )
+    # New reply with needs_review (simulates webhook creating a new UserReply)
+    UserReply.create!(
+      user_email: email, user: user, inbox_status: "needs_review",
+      raw_body: "Actually, I changed my mind!", from_email: "verified@example.com",
+      message_id: "<skip-new@mail.example.com>", processing_status: "processed",
+      received_at: 30.minutes.ago
+    )
+
+    get admin_inbox_index_path(format: :json)
+    data = JSON.parse(response.body)
+    conv = data.find { |c| c["conversation_id"] == email.conversation_id }
+    assert_not_nil conv, "Conversation with new needs_review reply should appear in To Review"
+  end
+
+  test "new reply after responded conversation reappears in needs_review" do
+    user = users(:verified_user)
+
+    email = UserEmail.create!(
+      user: user, email_type: "welcome", status: "sent",
+      generated_subject: "Welcome!", generated_body: "Hi", generated_at: 2.days.ago, sent_at: 2.days.ago
+    )
+    # Old reply that was responded
+    UserReply.create!(
+      user_email: email, user: user, inbox_status: "responded",
+      raw_body: "Thanks!", from_email: "verified@example.com",
+      message_id: "<responded-old@mail.example.com>", processing_status: "processed",
+      received_at: 2.hours.ago
+    )
+    # New follow-up reply
+    UserReply.create!(
+      user_email: email, user: user, inbox_status: "needs_review",
+      raw_body: "One more question...", from_email: "verified@example.com",
+      message_id: "<responded-new@mail.example.com>", processing_status: "processed",
+      received_at: 30.minutes.ago
+    )
+
+    get admin_inbox_index_path(format: :json)
+    data = JSON.parse(response.body)
+    conv = data.find { |c| c["conversation_id"] == email.conversation_id }
+    assert_not_nil conv, "Conversation with new reply should reappear in To Review"
+  end
+
   test "index JSON sanitizes html_body" do
     user = users(:verified_user)
 
@@ -172,6 +372,62 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
     assert_includes inbound["html_body"], "<p>Safe</p>"
     refute_includes inbound["html_body"], "<script>"
     refute_includes inbound["html_body"], "<iframe>"
+  end
+
+  # ─── Apple Mail HTML body promotion ──────────────────────
+
+  test "index JSON promotes HTML-in-body to html_body for old records" do
+    user = users(:verified_user)
+
+    email = UserEmail.create!(
+      user: user, email_type: "welcome", status: "sent",
+      generated_subject: "Welcome!", generated_body: "Hi", generated_at: 1.day.ago, sent_at: 1.day.ago
+    )
+    # Simulate old record: html_body is nil, but body contains raw HTML (pre-migration)
+    UserReply.create!(
+      user_email: email, user: user, inbox_status: "needs_review",
+      raw_body: '<div style="font-family: Helvetica;"><p>Hello from Apple Mail!</p></div>',
+      extracted_body: '<div style="font-family: Helvetica;"><p>Hello from Apple Mail!</p></div>',
+      html_body: nil,
+      from_email: "verified@example.com",
+      message_id: "<old-html-body@mail.example.com>", processing_status: "processed",
+      received_at: 1.hour.ago
+    )
+
+    get admin_inbox_index_path(format: :json)
+    data = JSON.parse(response.body)
+    conv = data.find { |c| c["conversation_id"] == email.conversation_id }
+    inbound = conv["messages"].find { |m| m["direction"] == "inbound" }
+
+    # html_body should be promoted from body since it looks like HTML
+    assert_not_nil inbound["html_body"]
+    assert_includes inbound["html_body"], "<p>"
+    assert_includes inbound["html_body"], "Hello from Apple Mail!"
+  end
+
+  test "index JSON does not promote plain text to html_body" do
+    user = users(:verified_user)
+
+    email = UserEmail.create!(
+      user: user, email_type: "welcome", status: "sent",
+      generated_subject: "Welcome!", generated_body: "Hi", generated_at: 1.day.ago, sent_at: 1.day.ago
+    )
+    UserReply.create!(
+      user_email: email, user: user, inbox_status: "needs_review",
+      raw_body: "Just a normal text reply, no HTML here.",
+      extracted_body: "Just a normal text reply, no HTML here.",
+      html_body: nil,
+      from_email: "verified@example.com",
+      message_id: "<plain-text@mail.example.com>", processing_status: "processed",
+      received_at: 1.hour.ago
+    )
+
+    get admin_inbox_index_path(format: :json)
+    data = JSON.parse(response.body)
+    conv = data.find { |c| c["conversation_id"] == email.conversation_id }
+    inbound = conv["messages"].find { |m| m["direction"] == "inbound" }
+
+    assert_nil inbound["html_body"]
   end
 
   test "index JSON handles nil screening and nil response gracefully" do

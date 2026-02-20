@@ -71,18 +71,16 @@
           </div>
         <% end %>
 
-        <%# 5. More Stories %>
-        <% if @center_extra.any? %>
+        <%# 5. Top Stories (Story objects) %>
+        <% if @top_stories.any? %>
           <div class="border-t-[3px] border-hills/30 pt-2">
-            <h3 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4">More Stories</h3>
-            <div class="space-y-0">
-              <% @center_extra.each_with_index do |post, i| %>
-                <%= render "pages/homepage/featured_headline", post: post %>
-                <% if i < @center_extra.size - 1 %>
-                  <hr class="border-fog-dark">
-                <% end %>
+            <h3 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4">Top Stories</h3>
+            <div class="space-y-0 divide-y divide-fog-dark/30">
+              <% @top_stories.each do |story| %>
+                <%= render "pages/homepage/story_card", story: story %>
               <% end %>
             </div>
+            <%= link_to "All Stories", stories_path, class: "inline-block mt-3 text-sm text-earth hover:text-earth-dark" %>
           </div>
         <% end %>
       </div>
@@ -121,18 +119,16 @@
                 </div>
               <% end %>
 
-              <%# Extra featured headlines to balance column height %>
-              <% if @center_extra.any? %>
+              <%# Top Stories (Story objects) %>
+              <% if @top_stories.any? %>
                 <div class="border-t-[3px] border-hills/30 mt-6 pt-2">
-                  <h3 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4">More Stories</h3>
-                  <div class="space-y-0">
-                    <% @center_extra.each_with_index do |post, i| %>
-                      <%= render "pages/homepage/featured_headline", post: post %>
-                      <% if i < @center_extra.size - 1 %>
-                        <hr class="border-fog-dark">
-                      <% end %>
+                  <h3 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4">Top Stories</h3>
+                  <div class="space-y-0 divide-y divide-fog-dark/30">
+                    <% @top_stories.each do |story| %>
+                      <%= render "pages/homepage/story_card", story: story %>
                     <% end %>
                   </div>
+                  <%= link_to "All Stories", stories_path, class: "inline-block mt-3 text-sm text-earth hover:text-earth-dark" %>
                 </div>
               <% end %>
             </div>

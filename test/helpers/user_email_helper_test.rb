@@ -10,14 +10,18 @@ class UserEmailHelperTest < ActionView::TestCase
     assert_equal "", body_to_html("")
   end
 
-  test "converts double newlines to br br" do
+  test "converts double newlines to Gmail div format with blank line" do
     result = body_to_html("Hello\n\nWorld")
-    assert_includes result, "Hello<br><br>World"
+    assert_includes result, "Hello"
+    assert_includes result, "<div><br></div>"
+    assert_includes result, "<div>World</div>"
   end
 
-  test "converts single newlines to br" do
+  test "converts single newlines to Gmail div format" do
     result = body_to_html("Hello\nWorld")
-    assert_includes result, "Hello<br>World"
+    assert_includes result, "Hello"
+    assert_includes result, "<div>World</div>"
+    refute_includes result, "<br><br>"
   end
 
   test "strips markdown links to plain text" do
@@ -73,7 +77,9 @@ class UserEmailHelperTest < ActionView::TestCase
 
   test "digest_body_to_html alias works" do
     result = digest_body_to_html("Hello\n\nWorld")
-    assert_includes result, "Hello<br><br>World"
+    assert_includes result, "Hello"
+    assert_includes result, "<div><br></div>"
+    assert_includes result, "<div>World</div>"
   end
 
   test "digest_body_to_text alias works" do

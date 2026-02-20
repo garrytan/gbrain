@@ -63,16 +63,26 @@ class ResendBatchSender
     results
   end
 
-  # Filter out bounced recipients and blocked users
+  # Filter out bounced recipients and blocked users.
+  # Marks skipped emails as "skipped" so they don't reappear as queued forever.
   def filter_emails(emails)
     addresses = emails.filter_map { |e| e.user&.email_address }
     bounced = EmailEvent.currently_bounced_emails(addresses)
 
     emails.select do |email|
       addr = email.user&.email_address
-      next false unless addr
-      next false if bounced.include?(addr.strip.downcase)
-      next false if email.user.respond_to?(:blocked?) && email.user.blocked?
+      unless addr
+        email.update!(status: "skipped", error_message: "No email address")
+        next false
+      end
+      if bounced.include?(addr.strip.downcase)
+        email.update!(status: "bounced", error_message: "Recipient address bounced")
+        next false
+      end
+      if email.user.respond_to?(:blocked?) && email.user.blocked?
+        email.update!(status: "skipped", error_message: "User is blocked")
+        next false
+      end
       true
     end
   end

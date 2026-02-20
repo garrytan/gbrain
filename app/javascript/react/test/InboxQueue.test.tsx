@@ -157,6 +157,7 @@ describe('InboxQueue', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    window.location.hash = '';
   });
 
   it('renders loading state initially', () => {
@@ -276,7 +277,7 @@ describe('InboxQueue', () => {
     });
   });
 
-  it('skip calls API and item stays in list', async () => {
+  it('skip calls API and hides item from To Review', async () => {
     render(<InboxQueue {...defaultProps} />);
     await waitFor(() => {
       expect(screen.getAllByText('sarah@example.com').length).toBeGreaterThanOrEqual(1);
@@ -292,9 +293,10 @@ describe('InboxQueue', () => {
       expect(skipCalls.length).toBe(1);
     });
 
-    // Item stays in list
+    // Skipped item should be hidden from To Review tab
     await waitFor(() => {
-      expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
+      const sidebar = document.querySelector('.w-60');
+      expect(sidebar!.textContent).not.toContain('Sarah Martinez');
     });
   });
 
@@ -959,6 +961,276 @@ describe('InboxQueue', () => {
 
   // ─── j/k navigates only search-filtered list ─────────────────
 
+  // ─── Edit persistence ─────────────────────────────────────────
+
+  it('edit body → navigate away → back → edit preserved', async () => {
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
+    });
+
+    // Edit the textarea
+    const textarea = await waitFor(() => {
+      const ta = document.querySelector('textarea') as HTMLTextAreaElement;
+      expect(ta).not.toBeNull();
+      return ta;
+    });
+    fireEvent.change(textarea, { target: { value: 'My custom edited response' } });
+
+    // Navigate to next conversation (j)
+    fireEvent.keyDown(window, { key: 'j' });
+    await waitFor(() => {
+      const bodyElements = screen.getAllByText(/housing bill will actually pass/);
+      expect(bodyElements.length).toBeGreaterThanOrEqual(1);
+    });
+
+    // Navigate back (k)
+    fireEvent.keyDown(window, { key: 'k' });
+    await waitFor(() => {
+      const ta = document.querySelector('textarea') as HTMLTextAreaElement;
+      expect(ta).not.toBeNull();
+      expect(ta.value).toBe('My custom edited response');
+    });
+  });
+
+  it('edit header fields → navigate away → back → all preserved', async () => {
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByTestId('draft-cc')).toBeInTheDocument();
+    });
+
+    // Edit CC and BCC fields
+    const ccInput = screen.getByTestId('draft-cc') as HTMLInputElement;
+    fireEvent.change(ccInput, { target: { value: 'edited-cc@example.com' } });
+    const bccInput = screen.getByTestId('draft-bcc') as HTMLInputElement;
+    fireEvent.change(bccInput, { target: { value: 'secret@example.com' } });
+
+    // Navigate away and back
+    fireEvent.keyDown(window, { key: 'j' });
+    await waitFor(() => {
+      expect(screen.getAllByText(/housing bill/i).length).toBeGreaterThanOrEqual(1);
+    });
+    fireEvent.keyDown(window, { key: 'k' });
+
+    // Verify fields preserved
+    await waitFor(() => {
+      const cc = screen.getByTestId('draft-cc') as HTMLInputElement;
+      expect(cc.value).toBe('edited-cc@example.com');
+      const bcc = screen.getByTestId('draft-bcc') as HTMLInputElement;
+      expect(bcc.value).toBe('secret@example.com');
+    });
+  });
+
+  it('auto-save PATCH fires after 1500ms debounce', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+
+    render(<InboxQueue {...defaultProps} />);
+    await vi.waitFor(() => {
+      expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
+    });
+
+    const textarea = await vi.waitFor(() => {
+      const ta = document.querySelector('textarea') as HTMLTextAreaElement;
+      expect(ta).not.toBeNull();
+      return ta;
+    });
+
+    // Edit body
+    fireEvent.change(textarea, { target: { value: 'Auto-saved body text' } });
+
+    // Before debounce: no PATCH calls
+    const patchCallsBefore = fetchMock.mock.calls.filter((c: any[]) =>
+      c[1]?.method === 'PATCH' && c[0]?.includes('/inbox_responses/')
+    );
+    expect(patchCallsBefore.length).toBe(0);
+
+    // After 1500ms: PATCH fires
+    await vi.advanceTimersByTimeAsync(1600);
+
+    await vi.waitFor(() => {
+      const patchCalls = fetchMock.mock.calls.filter((c: any[]) =>
+        c[1]?.method === 'PATCH' && c[0]?.includes('/inbox_responses/')
+      );
+      expect(patchCalls.length).toBe(1);
+      const body = JSON.parse(patchCalls[0][1]?.body || '{}');
+      expect(body.final_body).toBe('Auto-saved body text');
+    });
+
+    vi.useRealTimers();
+  });
+
+  it('reload with server-saved edits restores final_body in textarea', async () => {
+    // Simulate a reload: server returns final_body from a previous auto-save
+    const savedConvs: Conversation[] = [{
+      ...mockConversations[0],
+      messages: mockConversations[0].messages.map(m =>
+        m.direction === 'draft' ? {
+          ...m,
+          final_body: 'Previously saved edit from server',
+        } : m
+      ),
+    }];
+    const savedMock = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/inbox.json') || url.includes('/inbox/index.json')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(savedConvs) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('fetch', savedMock);
+
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      const ta = document.querySelector('textarea') as HTMLTextAreaElement;
+      expect(ta).not.toBeNull();
+      expect(ta.value).toBe('Previously saved edit from server');
+    });
+  });
+
+  it('edit body → regenerate → new draft arrives → old edit gone', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+
+    // After regenerate, the poller will return a new draft
+    const regenConvs: Conversation[] = [{
+      ...mockConversations[0],
+      status: 'generated',
+      messages: mockConversations[0].messages.map(m =>
+        m.direction === 'draft' ? {
+          ...m,
+          body: 'Brand new regenerated response',
+          generated_body: 'Brand new regenerated response',
+          final_body: null,
+          status: 'generated',
+          response_id: 201, // new response_id
+        } : m
+      ),
+    }];
+
+    let loadCount = 0;
+    const regenMock = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/inbox.json') || url.includes('/inbox/index.json')) {
+        loadCount++;
+        if (loadCount <= 1) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(mockConversations) });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(regenConvs) });
+      }
+      if (url.includes('/regenerate')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'regenerating' }) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('fetch', regenMock);
+
+    render(<InboxQueue {...defaultProps} />);
+    await vi.waitFor(() => {
+      expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
+    });
+
+    // Edit body
+    const textarea = await vi.waitFor(() => {
+      const ta = document.querySelector('textarea') as HTMLTextAreaElement;
+      expect(ta).not.toBeNull();
+      return ta;
+    });
+    fireEvent.change(textarea, { target: { value: 'My old edit that should vanish' } });
+
+    // Regenerate
+    fireEvent.keyDown(window, { key: 'r' });
+
+    // Wait for generating poll
+    await vi.advanceTimersByTimeAsync(3500);
+
+    // New draft should appear with regenerated body
+    await vi.waitFor(() => {
+      const ta = document.querySelector('textarea') as HTMLTextAreaElement;
+      if (ta) {
+        expect(ta.value).toBe('Brand new regenerated response');
+      }
+    });
+
+    vi.useRealTimers();
+  });
+
+  // ─── Unapprove ────────────────────────────────────────────────
+
+  it('a key on approved conversation calls unapprove API', async () => {
+    const approvedConvs: Conversation[] = [{
+      ...mockConversations[0],
+      status: 'approved',
+      messages: mockConversations[0].messages.map(m =>
+        m.direction === 'inbound' ? { ...m, inbox_status: 'approved' } :
+        m.direction === 'draft' ? { ...m, status: 'approved' } : m
+      ),
+    }];
+    const unapproveMock = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/inbox.json') || url.includes('/inbox/index.json')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(approvedConvs) });
+      }
+      if (url.includes('/unapprove')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'unapproved' }) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('fetch', unapproveMock);
+
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
+    });
+
+    fireEvent.keyDown(window, { key: 'a' });
+
+    await waitFor(() => {
+      const unapproveCalls = unapproveMock.mock.calls.filter((c: any[]) =>
+        c[0]?.includes('/unapprove')
+      );
+      expect(unapproveCalls.length).toBe(1);
+      expect(unapproveCalls[0][0]).toContain('/inbox_responses/200/unapprove');
+    });
+  });
+
+  it('button shows [a] Unapprove for approved conversations', async () => {
+    const approvedConvs: Conversation[] = [{
+      ...mockConversations[0],
+      status: 'approved',
+      messages: mockConversations[0].messages.map(m =>
+        m.direction === 'inbound' ? { ...m, inbox_status: 'approved' } :
+        m.direction === 'draft' ? { ...m, status: 'approved' } : m
+      ),
+    }];
+    const approveMock = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/inbox.json') || url.includes('/inbox/index.json')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(approvedConvs) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('fetch', approveMock);
+
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByText('[a] Unapprove')).toBeInTheDocument();
+    });
+
+    // Status bar should also show 'unapprove'
+    expect(screen.getByText(/a unapprove/)).toBeInTheDocument();
+  });
+
+  // ─── Hash routing ─────────────────────────────────────────────
+
+  it('initial render with #conv-101 selects that conversation', async () => {
+    window.location.hash = '#conv-101';
+
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      // Mike Torres (conv 101) should be selected — his message visible in thread
+      const bodyElements = screen.getAllByText(/housing bill will actually pass/);
+      expect(bodyElements.length).toBeGreaterThanOrEqual(1);
+    });
+
+    // Clean up
+    window.location.hash = '';
+  });
+
   it('j/k only navigates search-filtered conversations', async () => {
     render(<InboxQueue {...defaultProps} />);
     await waitFor(() => {
@@ -983,5 +1255,48 @@ describe('InboxQueue', () => {
     // Sarah should still be selected (thread body visible)
     const bodyElements = screen.getAllByText(/Thanks Garry! Really excited/);
     expect(bodyElements.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('renders all four filter tabs', async () => {
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByText('To Review')).toBeInTheDocument();
+      expect(screen.getByText('Skipped')).toBeInTheDocument();
+      expect(screen.getByText('Sent')).toBeInTheDocument();
+      expect(screen.getByText('All')).toBeInTheDocument();
+    });
+  });
+
+  it('hides sent conversations from To Review tab', async () => {
+    // Mock data where one conversation has transitioned to sent
+    const mixedConversations: Conversation[] = [
+      {
+        ...mockConversations[0],
+        // Sarah's last reply is responded → deriveStatus returns 'sent'
+        messages: mockConversations[0].messages.map(m =>
+          m.direction === 'inbound' ? { ...m, inbox_status: 'responded' } :
+          m.direction === 'draft' ? { ...m, status: 'sent' } : m
+        ),
+      },
+      mockConversations[1], // Mike is still pending
+    ];
+
+    const mixedFetchMock = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/inbox')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(mixedConversations) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('fetch', mixedFetchMock);
+
+    render(<InboxQueue {...defaultProps} />);
+
+    await waitFor(() => {
+      const sidebar = document.querySelector('.w-60');
+      // Mike (pending) should be visible
+      expect(sidebar!.textContent).toContain('Mike Torres');
+      // Sarah (sent) should be hidden from To Review
+      expect(sidebar!.textContent).not.toContain('Sarah Martinez');
+    });
   });
 });

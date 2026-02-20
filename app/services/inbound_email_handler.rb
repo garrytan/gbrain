@@ -7,12 +7,16 @@
 #   known user     → :ai_response  (any membership status, cold or reply)
 #   unknown        → :cold_reply   (no user record)
 #
+#   When has_attachments is true, chains through ProcessEmailAttachmentsJob
+#   first (download → S3 → OCR) before AI response generation.
+#
 class InboundEmailHandler
   include Rails.application.routes.url_helpers
 
-  def initialize(reply)
+  def initialize(reply, has_attachments: false)
     @reply = reply
     @user = reply.user
+    @has_attachments = has_attachments
   end
 
   def handle!
@@ -20,7 +24,12 @@ class InboundEmailHandler
     return :dropped if @user&.membership&.rejected?
 
     if should_ai_generate?
-      ProcessUserReplyJob.perform_later(@reply.id)
+      if @has_attachments
+        # Chain: attachments first → then AI response
+        ProcessEmailAttachmentsJob.perform_later(@reply.id)
+      else
+        ProcessUserReplyJob.perform_later(@reply.id)
+      end
       :ai_response
     else
       create_cold_reply_draft
