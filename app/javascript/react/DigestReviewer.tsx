@@ -84,6 +84,7 @@ interface DigestReviewerProps {
   sendQueuedUrl: string;
   retryFailedUrl: string;
   regenerateUrl: string;
+  approveAllUrl: string;
   embeddablePosts: EmbeddablePost[];
   embeddableMedia: EmbeddableMedia[];
   csrfToken: string;
@@ -324,6 +325,7 @@ function DigestReviewer({
   sendQueuedUrl,
   retryFailedUrl,
   regenerateUrl,
+  approveAllUrl,
   embeddablePosts,
   embeddableMedia,
   csrfToken,
@@ -583,6 +585,26 @@ function DigestReviewer({
     }
   };
 
+  const handleApproveAll = async () => {
+    const count = generatedCount;
+    if (!count) return;
+    // Optimistic update
+    setEmails(prev => prev.map(e => e.status === 'generated' ? { ...e, status: 'approved' } : e));
+    setRun(prev => ({ ...prev, approved_count: prev.approved_count + count }));
+    showActionToast(`Queued ${count} emails`);
+    setLoadingAction('approveAll');
+    try {
+      await apiFetch(approveAllUrl, csrfToken, { method: 'POST' });
+    } catch {
+      // Rollback on failure
+      setEmails(prev => prev.map(e => e.status === 'approved' ? { ...e, status: 'generated' } : e));
+      setRun(prev => ({ ...prev, approved_count: Math.max(0, prev.approved_count - count) }));
+      showActionToast('Error queueing all');
+    } finally {
+      setLoadingAction(null);
+    }
+  };
+
   const handleRetryFailed = async () => {
     if (!failedCount || !confirm(`Retry ${failedCount} failed emails?`)) return;
     setLoadingAction('retryFailed');
@@ -711,7 +733,7 @@ function DigestReviewer({
   // Client-side filtering for sidebar (status + search)
   const filteredEmails = emails.filter(e => {
     if (digestFilter === 'to_review') {
-      if (!['pending', 'generating', 'generated'].includes(e.status)) return false;
+      if (!['pending', 'generating', 'generated', 'approved', 'sending'].includes(e.status)) return false;
     } else if (digestFilter === 'skipped') {
       if (e.status !== 'skipped') return false;
     } else if (digestFilter === 'sent') {
@@ -729,6 +751,7 @@ function DigestReviewer({
 
   const approvedCount = emails.filter(e => e.status === 'approved').length;
   const pendingCount = emails.filter(e => ['pending', 'generated'].includes(e.status)).length;
+  const generatedCount = emails.filter(e => e.status === 'generated').length;
   const skippedCount = emails.filter(e => e.status === 'skipped').length;
   const sendingCount = emails.filter(e => e.status === 'sending').length;
   const sentCount = emails.filter(e => e.status === 'sent').length;
@@ -803,6 +826,16 @@ function DigestReviewer({
               {approvedCount} queued | {skippedCount} skipped | {pendingCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{sentCount > 0 ? ` | ${sentCount} sent` : ''}
             </div>
             <div className="flex gap-2">
+              {generatedCount > 0 && (
+                <button
+                  onClick={handleApproveAll}
+                  disabled={loadingAction === 'approveAll'}
+                  className="px-3 py-1.5 text-[13px] rounded border-0 text-white bg-blue-600 cursor-pointer"
+                  style={{ opacity: loadingAction === 'approveAll' ? 0.6 : 1 }}
+                >
+                  {loadingAction === 'approveAll' ? 'Queueing...' : `Queue All (${generatedCount})`}
+                </button>
+              )}
               <button
                 onClick={handleSendQueued}
                 disabled={approvedCount === 0 || loadingAction === 'sendQueued'}
@@ -982,6 +1015,16 @@ function DigestReviewer({
                 {isSent ? 'Sent' : loadingAction === 'send' ? 'Sending...' : 'Approve & Send'}
               </button>
               <div className="flex-1" />
+              {generatedCount > 0 && (
+                <button
+                  onClick={handleApproveAll}
+                  disabled={loadingAction === 'approveAll'}
+                  className="px-3 py-1.5 text-[13px] rounded border-0 text-white bg-blue-600 cursor-pointer"
+                  style={{ opacity: loadingAction === 'approveAll' ? 0.6 : 1 }}
+                >
+                  {loadingAction === 'approveAll' ? 'Queueing...' : `Queue All (${generatedCount})`}
+                </button>
+              )}
               <button
                 onClick={handleSendQueued}
                 disabled={approvedCount === 0 || loadingAction === 'sendQueued'}
@@ -1062,6 +1105,7 @@ function mountDigestReviewer(elementId: string) {
     sendQueuedUrl: el.dataset.sendQueuedUrl || '',
     retryFailedUrl: el.dataset.retryFailedUrl || '',
     regenerateUrl: el.dataset.regenerateUrl || '',
+    approveAllUrl: el.dataset.approveAllUrl || '',
     embeddablePosts: JSON.parse(el.dataset.embeddablePosts || '[]'),
     embeddableMedia: JSON.parse(el.dataset.embeddableMedia || '[]'),
     csrfToken: el.dataset.csrfToken || '',

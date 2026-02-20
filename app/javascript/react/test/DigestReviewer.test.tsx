@@ -866,18 +866,14 @@ describe('DigestReviewer', () => {
     });
   });
 
-  it('"To Review" filter hides approved/sent emails', async () => {
+  it('"To Review" filter keeps queued (approved) emails visible, hides sent', async () => {
     render(<DigestReviewer {...defaultProps} />);
     await waitFor(() => {
-      // Jane (generated) and Mike (generated) should be visible in default "To Review"
-      expect(screen.getByText('Jane Smith')).toBeInTheDocument();
-      expect(screen.getByText('Mike Chen')).toBeInTheDocument();
-    });
-
-    // Sarah has status 'approved' - should be hidden in "To Review" filter
-    await waitFor(() => {
+      // Jane (generated), Mike (generated), Sarah (approved) should all be visible
       const sidebar = document.querySelector('.w-60');
-      expect(sidebar!.textContent).not.toContain('Sarah Lee');
+      expect(sidebar!.textContent).toContain('Jane Smith');
+      expect(sidebar!.textContent).toContain('Mike Chen');
+      expect(sidebar!.textContent).toContain('Sarah Lee');
     });
   });
 
@@ -900,30 +896,35 @@ describe('DigestReviewer', () => {
 
   // ─── j/k navigates only filtered list ─────────────────────────
 
-  it('j/k only navigates filtered items in "To Review" tab', async () => {
+  it('j/k navigates all "To Review" items including queued (approved)', async () => {
     // Default mockEmails: Jane (generated), Mike (generated), Sarah (approved)
-    // "To Review" hides Sarah. j/k should only walk Jane & Mike.
+    // "To Review" keeps approved items visible until sent. j/k walks all three.
     render(<DigestReviewer {...defaultProps} />);
     await waitFor(() => {
       expect(window.location.hash).toBe('#email-1'); // Jane selected
     });
 
-    // j → Mike (id:2, generated, visible)
+    // j → Mike (id:2, generated)
     fireEvent.keyDown(window, { key: 'j' });
     await waitFor(() => {
       expect(window.location.hash).toBe('#email-2');
     });
 
-    // j again → should NOT go to Sarah (id:3, approved, hidden in "To Review")
+    // j → Sarah (id:3, approved — still visible in "To Review")
+    fireEvent.keyDown(window, { key: 'j' });
+    await waitFor(() => {
+      expect(window.location.hash).toBe('#email-3');
+    });
+
+    // j again → end of list, stay on Sarah
     fireEvent.keyDown(window, { key: 'j' });
     await new Promise(r => setTimeout(r, 50));
-    // Still on Mike
-    expect(window.location.hash).toBe('#email-2');
+    expect(window.location.hash).toBe('#email-3');
 
-    // k → back to Jane
+    // k → back to Mike
     fireEvent.keyDown(window, { key: 'k' });
     await waitFor(() => {
-      expect(window.location.hash).toBe('#email-1');
+      expect(window.location.hash).toBe('#email-2');
     });
   });
 });
