@@ -77,15 +77,14 @@ class PagesControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "homepage shows pinned post" do
-    # Create a pinned post
+    # Create a pinned post via PagePosition
     pinned = Post.create!(
       title: "Pinned Hero Post XYZ123",
       status: "published",
       visibility: "public",
-      author: @admin,
-      pinned: true,
-      pinned_at: Time.current
+      author: @admin
     )
+    pinned.pin_to_position!(1)
 
     get root_path
 
@@ -161,10 +160,9 @@ class PagesControllerTest < ActionDispatch::IntegrationTest
       title: "Pinned Post",
       status: "published",
       visibility: "public",
-      author: @admin,
-      pinned: true,
-      pinned_at: Time.current
+      author: @admin
     )
+    pinned.pin_to_position!(1)
 
     get root_path
 

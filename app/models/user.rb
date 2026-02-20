@@ -63,6 +63,10 @@ class User < ApplicationRecord
     email_address == GARRY_TAN_EMAIL
   end
 
+  def display_name
+    name.presence || email_address
+  end
+
   def member?
     membership&.active? || membership&.approved?
   end

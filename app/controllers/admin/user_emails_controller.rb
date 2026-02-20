@@ -12,7 +12,7 @@ class Admin::UserEmailsController < Admin::BaseController
       {
         id: e.id,
         user_id: e.user_id,
-        user_name: e.user.name,
+        user_name: e.user.display_name,
         user_email: e.user.email_address,
         status: e.status,
         subject: e.subject
@@ -29,7 +29,7 @@ class Admin::UserEmailsController < Admin::BaseController
     render json: {
       id: @digest_email.id,
       user_id: @digest_email.user_id,
-      user_name: user.name,
+      user_name: user.display_name,
       user_email: user.email_address,
       status: @digest_email.status,
       generated_subject: @digest_email.generated_subject,

@@ -529,7 +529,7 @@ describe('InboxQueue', () => {
     });
     vi.stubGlobal('fetch', unskipMock);
 
-    render(<InboxQueue {...defaultProps} />);
+    render(<InboxQueue {...defaultProps} filter="skipped" />);
     await waitFor(() => {
       expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
     });
@@ -868,7 +868,7 @@ describe('InboxQueue', () => {
     });
     vi.stubGlobal('fetch', pollerMock);
 
-    render(<InboxQueue {...defaultProps} />);
+    render(<InboxQueue {...defaultProps} filter="all" />);
 
     // Wait for initial load
     await vi.waitFor(() => {

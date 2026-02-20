@@ -36,6 +36,11 @@ expectations:
       - "/David Goldberg/i"
       - "/Maria Chen/i"
 
+  # Phase 1 should produce source_density field
+  - type: has_outline
+    required_fields:
+      - source_density
+
   # Voice fidelity + vague attributions check (LLM judge understands context)
   # The source content quotes "various stakeholders" to CRITICIZE it, which is fine
   # LLM judge can distinguish between quoting to mock vs. using unironically

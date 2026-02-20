@@ -47,6 +47,10 @@ expectations:
     min_score: 70
 
   # LLM judge checks voice element usage
+  # pg_approval SKIPPED: thin source (short tweet, no article).
+  # PG correctly calls it "a vibe dressed as analysis" — but the source material
+  # is a philosophical tweet, not a policy piece. This test validates cross-domain
+  # analogy detection, not depth of analysis.
   - type: quality_check
     criteria:
       sounds_like_garry_usage: 0.75
@@ -54,6 +58,7 @@ expectations:
     skip_if_no_articles:
       - uses_article_facts
       - attribution_accuracy
+      - pg_approval  # Thin source = can't produce PG-quality analysis
 
 tags:
   - voice

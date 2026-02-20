@@ -37,6 +37,9 @@ Tracked tasks and future work for Garry's List.
 
 ### Admin UI
 - [x] **Copy buttons for prompt/response** - DONE: Inline `copyTextarea()` JS on all prompt/response textareas in AI Logs tab
+- [ ] **React DnD Kanban for story post management** - Kanban board with stories as columns, posts as draggable cards, orphans column. Uses @dnd-kit library. Needs POST /admin/stories/:id/move_post endpoint. ~500 LOC React + ~50 LOC controller. Depends on Part 3 admin stories UI.
+- [ ] **DnD story ordering in admin** - Drag-and-drop reordering of stories in admin index. `update_positions` endpoint already exists. Could use @dnd-kit or Stimulus-based Sortable.js.
+- [ ] **Story-level OG tags** - Custom Open Graph meta tags for `/stories/:id` pages. Show representative image + story title/TLDR. Use representative post's OG image or generate from it. Fallback to `og-default.png`.
 - [ ] **Retry button for error-state media** - Add a "Retry" button on media cards that have `processing_status: :error` (e.g. failed image downloads, 403s from expired URLs). Button should re-enqueue the download/processing job. Applies to both AI-generated images and crawled article images.
 - [ ] **ProcessingRuns for email generation** - Wire up WelcomeEmailGenerationJob and DigestEmailGenerationJob to use ProcessingRuns with ProcessingOutcomes, so each generation step (build context, call LLM, format output) is tracked with duration and status. Would enable the admin UI to show real progress instead of just "generating..."
 - [ ] **Realtime updates (replace polling)** - Current admin UIs (MembershipReviewer, InboxQueue, AdminBar) poll for status changes. Need a realtime solution — evaluate ActionCable/AnyCable (WebSocket), Turbo Streams over SSE, or Mercure. Key use cases: welcome email generation progress, post generation/reingest status, digest approval workflow.
@@ -48,8 +51,18 @@ Tracked tasks and future work for Garry's List.
 - [x] **Drag-and-drop photo upload** - DONE (v0.23.2): Drag-and-drop images/videos/PDFs into media gallery on admin edit page
 - [ ] **Browse unknown failures** - Add a stack/list in admin processing runs view to browse all ProcessingOutcomes with outcome="unknown_failure". These indicate timeout/DB issues mid-write that need investigation.
 
+### News Bias
+- [ ] **P2: News Bias Eval Suite** — Build eval test suite for bias analysis prompts following `ApplicantAffinityEval` pattern. Create 8-12 YAML cases with known-bias articles and expected score ranges. Needed to iterate on prompt quality with confidence. Blocked by: V1 being live with enough real analyses to build cases from.
+- [ ] **P2: ContentMedia#ai_readable_content** — Add duck-typed `ai_readable_content` to ContentMedia for unified AI text access across media types. Per-type dispatch: photo → `extracted_text` (OCR) || `visual_description`, video → `extracted_text` (Whisper transcript), youtube → `extracted_text` (Supadata transcript), pdf_page → `extracted_text` (Mistral OCR), pdf_chart → `extracted_text` (chart description). Currently each consumer reads different fields directly — post generation misses valuable primary source content when media text isn't surfaced through a canonical method. Pattern established by ContentSource#ai_readable_content in v0.25.3. Depends on: ContentSource#ai_readable_content shipped.
+- [ ] **P3: Figure/Entity merging admin action** — Let admins merge duplicate figures/entities ("Gov. Newsom" → "Gavin Newsom"). Blocked by: having enough data to identify duplicates.
+- [ ] **P3: Re-extract mentions with updated pipeline** — Run updated Haiku extraction on all existing articles to get comprehensive mentioned_figures + mentioned_entities (not just quoted_sources from backfill). Cost ~$30. Blocked by: V2 shipped.
+- [ ] **P3: Link Figures to Person, Entities to Organization** — Admin action to link a Figure to an existing Person record (or Entity to Organization) for cross-feature insights. Optional FKs already in place.
+- [ ] **P3: Event Comparison Across Publications** — When 3+ publications cover the same event, compare framing, sourcing, and emphasis side-by-side. Requires event clustering (embedding similarity on article titles within a date window). Highest-value feature from `docs/NEWS_BIAS_PLAN.md`. Depends on: V1 analyses populated across multiple publications.
+- [ ] **P3: Historical Bias Trending** — Track publication and writer average bias/quality scores over time. Requires either storing multiple analyses per article (re-analyze periodically) or snapshotting aggregate stats monthly. Depends on: V1 running for 2+ months with consistent data.
+
 ### Eval Tests
 - [x] **Featured image selection eval test** - DONE: Created `test/evals/cases/post_generation/featured_image_selection.yml` using bundle 10001 (UC Regents SAT)
+- [ ] **Story representative image selection evals** - Eval suite testing whether Sonnet picks the best representative thumbnail for a story. YAML cases with story title/TLDR + post list with image descriptions, expected representative_post_id, quality_check judge criteria. Same pattern as `post_generation_eval_test.rb`. Requires real Sonnet calls. Depends on StoryRegenerationService.
 - [ ] **Analyze meta.confusion from LLM responses** - Both Phase 1 and Phase 2 have a 'meta' field in their response JSON. Run generator on multiple drafts, collect all meta.confusion feedback, and identify 10 improvements needed for prompts/data. Add 'meta' response to Phase 1 if not already present.
 - [x] **Verbatim quote flow evals** - DONE: Added `summarization_eval_test.rb` and verbatim flow tests (stage1_uses_verbatim, stage2_preserves_verbatim, stage1_expands_sections)
 
@@ -70,6 +83,8 @@ Tracked tasks and future work for Garry's List.
 - [ ] **Add region channels** - Add a `region` channel_type with initial channels: SF, LA, San Diego, Sacramento. Posts should be taggable by region so users can filter by geography.
 
 ### Content Ingestion
+- [ ] **Revision instructions on stories:compute rake task** - Allow `stories:compute` to accept revision_instructions via argument or env var. StoryClusteringService already supports `revision_instructions:` param. Wire through: `bin/rails "stories:compute[focus on housing stories]"` or `REVISION_INSTRUCTIONS="..." bin/rails stories:compute`.
+- [ ] **Non-homepage PagePosition support** - Admin UI for managing positions on pages other than homepage. `page_positions` table supports arbitrary pages via `page` column. Need new page entries in `PagePosition::POSITION_NAMES` and page selector in admin pin flyout.
 - [ ] **Archive fallback for paywalled sites** - When Firecrawl fails on paywalled sites (NYTimes, WSJ, etc.), try archive.is or archive.org/web as fallback to get article content
 - [x] **YouTube transcript fetching** - DONE: YouTubeTranscriptService via Supadata API. Creates ContentSource with transcript in raw_content. Auto-detected by UrlContentFetcher.
 - [x] **PDF/document support** - DONE: PdfExtractionService via Mistral OCR. Extracts text + charts/graphs as ContentMedia. Auto-detected by UrlContentFetcher.

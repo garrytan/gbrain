@@ -87,6 +87,7 @@ class PostReingestJob < ApplicationJob
     log "PostReingestJob complete for Post##{@post.id}"
     log "  Restoring status: #{@original_status}"
     @post.update!(generation_status: "generated", status: @original_status)
+    @bundle.embed_from_post!
 
     # Mark run as complete
     complete_processing_run!(final_step: "complete")

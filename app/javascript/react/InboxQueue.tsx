@@ -323,7 +323,7 @@ function ThreadMessages({ conv }: { conv: Conversation }) {
             {i > 0 && <hr className="border-0 border-t border-gray-200 mb-3" />}
             <EmailHeader msg={msg} />
             <div
-              className="text-sm leading-normal text-gray-800 pl-3"
+              className="text-sm leading-normal text-gray-800 whitespace-pre-line pl-3"
               style={{ borderLeft: isInbound ? '3px solid var(--bridge, #B04A32)' : '3px solid #d1d5db' }}
               dangerouslySetInnerHTML={{
                 __html: msg.html_body
@@ -547,12 +547,6 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
       });
   }, [currentInboxUrl]);
 
-  const selected = conversations.find(c => c.conversation_id === selectedId) || null;
-  const currentStatus = selected?.status || null;
-  const activeDraft = selected ? getActiveDraft(selected) : null;
-  const responseId = selected ? getActiveResponseId(selected) : null;
-  const replyId = selected ? getActiveReplyId(selected) : null;
-
   // Counters
   const approvedCount = conversations.filter(c => c.status === 'approved').length;
   const pendingCount = conversations.filter(c => ['pending', 'generated'].includes(c.status)).length;
@@ -565,7 +559,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
   const filteredConversations = conversations.filter(c => {
     // Status filter — handles optimistic transitions (e.g. sent item still in memory)
     if (activeFilter === 'needs_review') {
-      if (['sent', 'sending', 'skipped'].includes(c.status)) return false;
+      if (['sent', 'skipped'].includes(c.status)) return false;
     } else if (activeFilter === 'skipped') {
       if (c.status !== 'skipped') return false;
     } else if (activeFilter === 'sent') {
@@ -576,6 +570,20 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
     const q = searchText.toLowerCase();
     return c.user.name.toLowerCase().includes(q) || c.user.email.toLowerCase().includes(q);
   });
+
+  // Select from filtered list so center pane clears when filter empties
+  const selected = filteredConversations.find(c => c.conversation_id === selectedId) || null;
+  const currentStatus = selected?.status || null;
+  const activeDraft = selected ? getActiveDraft(selected) : null;
+  const responseId = selected ? getActiveResponseId(selected) : null;
+  const replyId = selected ? getActiveReplyId(selected) : null;
+
+  // Auto-select first item when current selection leaves filtered list
+  useEffect(() => {
+    if (filteredConversations.length > 0 && !filteredConversations.find(c => c.conversation_id === selectedId)) {
+      setSelectedId(filteredConversations[0].conversation_id);
+    }
+  }, [filteredConversations.length, activeFilter, searchText]);
 
   const { navigateNext, navigatePrev } = useListNavigation(
     filteredConversations, selectedId, setSelectedId, c => c.conversation_id
@@ -1180,7 +1188,9 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
               </div>
             </>
           ) : (
-            <div className="p-6 text-gray-400 text-center">Select a conversation to review</div>
+            <div className="flex-1 flex items-center justify-center text-gray-400 text-sm">
+              {searchText ? 'No matches for this search.' : 'No conversations in this view.'}
+            </div>
           )}
         </div>
 

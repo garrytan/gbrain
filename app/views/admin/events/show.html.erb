@@ -6,6 +6,101 @@
         <p class="text-muted text-sm"><%= @event.event_date.strftime("%B %d, %Y at %l:%M %p") %></p>
       <% end %>
     </div>
+    <div class="flex gap-2">
+      <%= link_to "Edit", edit_admin_event_path(@event), class: "btn btn-secondary" %>
+    </div>
+  </div>
+
+  <%# ═══ Campaign Settings ═══ %>
+  <div class="card p-4 mb-4">
+    <h2 class="text-sm font-semibold mb-3" style="color: var(--earth-mid, #4A4840);">Email Invite Settings</h2>
+    <%= form_with model: [:admin, @event], url: campaign_settings_admin_event_path(@event), method: :patch, class: "event-form" do |form| %>
+      <style>
+        .campaign-input {
+          padding: 8px 10px;
+          font-size: 13px;
+          border: 1px solid var(--fog-dark, #C9C5C0);
+          border-radius: 4px;
+          background: white;
+          color: var(--earth-dark, #2F2C27);
+          font-family: 'Source Sans 3', -apple-system, sans-serif;
+          max-width: 120px;
+        }
+        .campaign-input:focus {
+          outline: none;
+          border-color: var(--bridge, #B04A32);
+          box-shadow: 0 0 0 2px rgba(176, 74, 50, 0.1);
+        }
+        .campaign-input::-webkit-inner-spin-button,
+        .campaign-input::-webkit-outer-spin-button {
+          -webkit-appearance: none;
+          margin: 0;
+        }
+        .campaign-input { -moz-appearance: textfield; }
+        .toggle-input:checked + span { background-color: var(--bridge, #B04A32) !important; }
+        .toggle-input:checked + span::before { transform: translateX(18px); }
+        .toggle-input + span::before {
+          content: "";
+          position: absolute;
+          height: 16px;
+          width: 16px;
+          left: 3px;
+          bottom: 3px;
+          background-color: white;
+          border-radius: 50%;
+          transition: 0.2s;
+        }
+      </style>
+      <div class="flex flex-col sm:flex-row gap-3 items-end mb-3">
+        <div class="flex-1">
+          <%= form.label :score_threshold, "Affinity Score Threshold", class: "form-label" %>
+          <%= form.number_field :score_threshold, class: "campaign-input", min: -100, max: 100, placeholder: "e.g., 50" %>
+        </div>
+        <div class="flex-1">
+          <%= form.label :drip_interval_days, "Days Between Drips", class: "form-label" %>
+          <%= form.number_field :drip_interval_days, class: "campaign-input", min: 1, max: 30, style: "max-width: 80px;" %>
+        </div>
+        <div class="flex-1">
+          <span class="form-label" style="display: block;">Auto-invite all members above threshold</span>
+          <label style="position: relative; display: inline-block; width: 40px; height: 22px; margin-top: 4px;">
+            <%= form.check_box :auto_invite_enabled, style: "opacity: 0; width: 0; height: 0; position: absolute;", class: "toggle-input" %>
+            <span style="position: absolute; cursor: pointer; inset: 0; background-color: var(--fog-dark, #C9C5C0); border-radius: 22px; transition: 0.2s;"></span>
+          </label>
+        </div>
+        <div class="flex gap-2 flex-shrink-0">
+          <%= form.submit "Save Settings", class: "btn btn-primary", id: "campaign-submit-btn" %>
+        </div>
+        <script>
+          (function() {
+            var form = document.querySelector('form[action*="campaign_settings"]');
+            if (!form) return;
+            var checkbox = form.querySelector('.toggle-input');
+            var btn = document.getElementById('campaign-submit-btn');
+            if (!checkbox || !btn) return;
+            function updateLabel() {
+              btn.value = checkbox.checked ? 'Initiate Campaign' : 'Save Settings';
+            }
+            checkbox.addEventListener('change', updateLabel);
+            updateLabel();
+          })();
+        </script>
+      </div>
+    <% end %>
+    <% if @event.score_threshold.present? %>
+      <div class="flex items-center gap-3 mt-2" style="border-top: 1px solid var(--fog, #E2DFDA); padding-top: 10px;">
+        <span class="text-xs text-muted"><%= @eligible_count %> eligible member<%= @eligible_count == 1 ? '' : 's' %> above threshold</span>
+        <% if @eligible_count > 0 %>
+          <%= button_to "Invite all above threshold", batch_invite_above_threshold_admin_event_path(@event), method: :post, class: "btn btn-secondary btn-sm", data: { turbo_confirm: "Send invitations to #{@eligible_count} members with score >= #{@event.score_threshold}?" } %>
+        <% end %>
+      </div>
+    <% end %>
+
+    <div style="border-top: 1px solid var(--fog, #E2DFDA); padding-top: 10px; margin-top: 10px;" data-controller="drip-templates">
+      <button type="button" class="btn btn-secondary btn-sm" data-action="click->drip-templates#open">
+        Edit Email Templates
+      </button>
+      <%= render "drip_templates_dialog", event: @event %>
+    </div>
   </div>
 
   <%# ═══ Stats Bar ═══ %>
@@ -57,6 +152,7 @@
             <th>Affinity Score</th>
             <th>Status</th>
             <th>Responded</th>
+            <th></th>
           </tr>
         </thead>
         <tbody>
@@ -80,6 +176,10 @@
                   <span class="badge badge-neutral">Not Invited</span>
                 <% elsif status == "awaiting_reply" %>
                   <span class="badge badge-warning">Awaiting Reply</span>
+                  <% drip = member.try(:invitation_drip_step).to_i %>
+                  <% if drip > 0 %>
+                    <span class="text-xs text-muted ml-1">drip <%= drip %>/3</span>
+                  <% end %>
                 <% elsif status == "confirmed" %>
                   <span class="badge badge-success">Confirmed</span>
                 <% elsif status == "declined" %>
@@ -89,6 +189,14 @@
               <td class="text-muted">
                 <% responded = member.try(:invitation_responded_at) %>
                 <%= responded&.strftime("%b %d, %Y") %>
+              </td>
+              <td>
+                <% status = member.try(:invitation_status) unless local_assigns.key?(:status) %>
+                <% if status.nil? %>
+                  <%= button_to "Invite", invite_admin_event_path(@event, user_id: member.id), method: :post, class: "btn btn-secondary btn-sm", data: { turbo_confirm: "Send RSVP email to #{member.name || member.email_address}?" } %>
+                <% else %>
+                  <%= button_to "Reset", reset_invitation_admin_event_path(@event, user_id: member.id), method: :post, class: "btn btn-sm", style: "font-size: 11px; padding: 2px 8px; color: var(--earth-mid); border: 1px solid var(--fog-dark);", data: { turbo_confirm: "Reset invitation for #{member.name || member.email_address}? This will delete their RSVP status." } %>
+                <% end %>
               </td>
             </tr>
           <% end %>
@@ -120,9 +228,19 @@
               <% end %>
             </div>
           </div>
-          <% if member.applicant_screening&.affinity_score %>
-            <div class="text-xs text-muted mt-1">Score: <%= member.applicant_screening.affinity_score %></div>
-          <% end %>
+          <div class="flex items-center justify-between mt-1">
+            <% if member.applicant_screening&.affinity_score %>
+              <div class="text-xs text-muted">Score: <%= member.applicant_screening.affinity_score %></div>
+            <% else %>
+              <div></div>
+            <% end %>
+            <% mobile_status = member.try(:invitation_status) %>
+            <% if mobile_status.nil? %>
+              <%= button_to "Invite", invite_admin_event_path(@event, user_id: member.id), method: :post, class: "btn btn-secondary btn-sm", data: { turbo_confirm: "Send RSVP email to #{member.name || member.email_address}?" } %>
+            <% else %>
+              <%= button_to "Reset", reset_invitation_admin_event_path(@event, user_id: member.id), method: :post, class: "btn btn-sm", style: "font-size: 11px; padding: 2px 8px; color: var(--earth-mid); border: 1px solid var(--fog-dark);", data: { turbo_confirm: "Reset invitation for #{member.name || member.email_address}? This will delete their RSVP status." } %>
+            <% end %>
+          </div>
         </div>
       <% end %>
     </div>

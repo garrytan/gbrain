@@ -1,0 +1,10 @@
+name: growsf_pr_news
+description: GrowSF article blurring PR and news coverage
+content_source_id: 7523
+expectations:
+  - type: bias_score_range
+    min: 20
+    max: 100
+  - type: quality_score_range
+    min: 0
+    max: 50

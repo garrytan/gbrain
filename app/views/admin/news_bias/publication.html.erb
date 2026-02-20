@@ -1,0 +1,197 @@
+<%= render "bias_styles" %>
+<% commentary_only = @publication.outlet_mode == "commentary" %>
+
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <%# Header %>
+  <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
+    <div>
+      <div style="font-size: 12px; margin-bottom: 4px;">
+        <%= link_to "News Bias", admin_news_bias_path, class: "link-muted" %> /
+      </div>
+      <h1 class="text-xl font-semibold"><%= @publication.name %></h1>
+    </div>
+    <div class="flex gap-2 flex-wrap items-center">
+      <% if @stats[:unworthy_count] > 0 %>
+        <% if params[:show_unworthy] %>
+          <%= link_to "Hide Unworthy", admin_news_bias_publication_path(@publication), class: "btn btn-sm" %>
+        <% else %>
+          <%= link_to "Show Unworthy (#{@stats[:unworthy_count]})", admin_news_bias_publication_path(@publication, show_unworthy: 1), class: "btn btn-sm" %>
+        <% end %>
+      <% end %>
+      <%= button_to "Analyze Unanalyzed", admin_news_bias_analyze_publication_path(@publication), method: :post, class: "btn btn-primary" %>
+    </div>
+  </div>
+
+  <%= render "publication_stat_cards" %>
+  <%= render "publication_ai_observations" %>
+  <%= render "publication_spider_charts" %>
+  <%= render "publication_quality_distribution" %>
+  <%= render "publication_figure_rankings" %>
+  <%= render "publication_writer_rankings" %>
+  <%= render "publication_violation_fingerprint" %>
+
+  <%# Commentary & Dual-Scan Stats %>
+  <% if @commentary_stats[:total] > 0 || @dual_scan_stats[:total] > 0 %>
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6">
+      <% if @commentary_stats[:total] > 0 %>
+        <div>
+          <h2 style="font-size: 15px; font-weight: 600; margin-bottom: 10px;">Commentary Analysis</h2>
+          <div class="grid grid-cols-2 gap-4 mb-4">
+            <div class="stat-card">
+              <div class="stat-label">Commentary Articles</div>
+              <div class="stat-value"><%= @commentary_stats[:total] %></div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-label">Avg Commentary Quality</div>
+              <div class="stat-value" style="color: #1565C0;"><%= @commentary_stats[:avg_quality] %>/100</div>
+            </div>
+          </div>
+          <% if @commentary_stats[:violation_fingerprint].any? %>
+            <div style="margin-bottom: 10px;">
+              <div style="font-size: 12px; color: var(--hills); margin-bottom: 6px;">Commentary Violation Fingerprint</div>
+              <div style="font-size: 10px; color: var(--hills); margin-bottom: 6px;">Average severity across all articles (0-3 scale)</div>
+              <% @commentary_stats[:violation_fingerprint].each do |v| %>
+                <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 4px;">
+                  <span style="font-size: 12px; min-width: 160px; color: var(--earth-dark);"><%= v[:violation].humanize %></span>
+                  <div style="flex: 1; height: 16px; background: var(--fog); border-radius: 3px; overflow: hidden;">
+                    <div style="width: <%= (v[:avg_severity] / 3.0 * 100).round %>%; height: 100%; background: #1565C0; border-radius: 3px;"></div>
+                  </div>
+                  <span style="font-size: 11px; color: var(--hills); min-width: 80px; text-align: right;"><%= v[:avg_severity] %> avg (<%= v[:count] %>/<%= v[:total] %>)</span>
+                </div>
+              <% end %>
+            </div>
+          <% end %>
+        </div>
+      <% end %>
+
+      <% if @dual_scan_stats[:total] > 0 %>
+        <div>
+          <h2 style="font-size: 15px; font-weight: 600; margin-bottom: 10px;">Dual-Scan Analysis</h2>
+          <div class="grid grid-cols-2 gap-4">
+            <div class="stat-card">
+              <div class="stat-label">Dual-Scanned</div>
+              <div class="stat-value" style="color: #6A1B9A;"><%= @dual_scan_stats[:total] %></div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-label">Mislabeled Advocacy</div>
+              <div class="stat-value" style="color: <%= @dual_scan_stats[:mislabeled_advocacy] > 0 ? '#C62828' : 'var(--earth-dark)' %>;"><%= @dual_scan_stats[:mislabeled_advocacy] %></div>
+            </div>
+          </div>
+          <% if @dual_scan_stats[:mislabeled_advocacy] > 0 %>
+            <div style="font-size: 12px; color: var(--hills); margin-top: 8px;">
+              Articles presented as news but functioning as commentary (news quality &lt; 40, commentary quality &ge; 60)
+            </div>
+          <% end %>
+        </div>
+      <% end %>
+    </div>
+  <% end %>
+
+  <%= render "publication_topics_entities" %>
+  <%= render "publication_egregious_articles" %>
+
+  <%# Writer Breakdown %>
+  <% if @writer_stats.any? %>
+    <div style="margin-bottom: 24px;">
+      <h2 style="font-size: 15px; font-weight: 600; margin-bottom: 10px;">All Writers</h2>
+      <% @writer_stats.each do |ws| %>
+        <div class="writer-row">
+          <div class="writer-name">
+            <%= link_to ws.author, admin_news_bias_writer_path(author: ws.author), class: "link" %>
+          </div>
+          <div class="writer-count"><%= ws.article_count %> articles</div>
+          <% unless commentary_only %>
+            <div><%= render "bias_badge", score: ws.avg_bias.to_i %></div>
+          <% end %>
+          <div>
+            <% ql = ArticleAnalysis.quality_label(ws.avg_quality) %>
+            <span class="badge quality-<%= ql %>" style="font-size: 10px;"><%= ws.avg_quality %> quality</span>
+          </div>
+        </div>
+      <% end %>
+    </div>
+  <% end %>
+
+  <%# Articles Table %>
+  <div class="card">
+    <div style="padding: 12px 16px; border-bottom: 1px solid var(--fog);">
+      <h2 style="font-size: 15px; margin: 0;">Articles (<%= @pagy.count %>)</h2>
+    </div>
+    <% if @articles.empty? %>
+      <div class="empty-state">No articles found for this publication.</div>
+    <% else %>
+      <table>
+        <thead>
+          <tr>
+            <th>Article</th>
+            <th>Author</th>
+            <th>Status</th>
+            <% unless commentary_only %><th>Bias</th><% end %>
+            <th>Quality</th>
+            <th style="text-align: right;">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @articles.each do |article| %>
+            <% has_analysis = article.analysis_id.present? %>
+            <% completed = article.analysis_status == "completed" %>
+            <tr>
+              <td>
+                <div style="max-width: 300px;">
+                  <%= link_to (article.title || "Untitled").truncate(60), admin_news_bias_article_path(article), class: "link" %>
+                  <div class="text-xs text-light truncate" style="max-width: 300px;"><%= article.source_url %></div>
+                </div>
+              </td>
+              <td class="text-muted"><%= article.author %></td>
+              <td>
+                <% if completed %>
+                  <% if article.article_type.present? %>
+                    <span class="badge badge-neutral"><%= article.article_type %></span>
+                  <% else %>
+                    <span class="badge badge-success">Analyzed</span>
+                  <% end %>
+                <% elsif article.analysis_status == "analyzing" %>
+                  <span class="badge badge-warning">Analyzing...</span>
+                <% elsif article.analysis_status == "pending" %>
+                  <span class="badge badge-neutral">Pending</span>
+                <% elsif article.analysis_status == "failed" %>
+                  <span class="badge badge-danger">Failed</span>
+                <% elsif article.analysis_status == "unworthy" %>
+                  <span class="badge badge-neutral" style="opacity: 0.6;">Unworthy</span>
+                <% else %>
+                  <span class="text-light">Not analyzed</span>
+                <% end %>
+              </td>
+              <% unless commentary_only %>
+                <td>
+                  <% if completed && article.bias_score.present? %>
+                    <%= render "bias_badge", score: article.bias_score %>
+                  <% else %>
+                    <span class="text-light">-</span>
+                  <% end %>
+                </td>
+              <% end %>
+              <td>
+                <% q_score = commentary_only ? article.try(:commentary_quality_score) : article.quality_score %>
+                <% if completed && q_score.present? %>
+                  <% ql = ArticleAnalysis.quality_label(q_score) %>
+                  <span class="badge quality-<%= ql %>"><%= q_score %></span>
+                <% else %>
+                  <span class="text-light">-</span>
+                <% end %>
+              </td>
+              <td style="text-align: right;">
+                <% if !has_analysis || article.analysis_status == "failed" %>
+                  <%= button_to(has_analysis ? "Retry" : "Analyze", admin_news_bias_analyze_article_path(content_source_id: article.id), method: :post, class: "action-btn") %>
+                <% end %>
+              </td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+      <% if @pagy.last > 1 %>
+        <div class="mt-4"><%== @pagy.series_nav %></div>
+      <% end %>
+    <% end %>
+  </div>
+</div>

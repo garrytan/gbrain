@@ -1,0 +1,10 @@
+name: chronicle_editorial_board
+description: SF Chronicle editorial board piece — should be caught by URL + author heuristics
+content_source_id: 2136
+expected_content_type: editorial
+expected_signal: url_pattern
+expectations:
+  - type: content_type_is
+    value: editorial
+  - type: confidence_is
+    value: high

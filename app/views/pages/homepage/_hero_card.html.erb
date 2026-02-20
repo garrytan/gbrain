@@ -31,7 +31,7 @@
     <% srcset = post_featured_image_srcset(post) %>
     <% if image_url %>
       <div class="overflow-hidden">
-        <%= link_to post_path(post), data: { turbo_frame: "_top" }, tabindex: "-1", aria: { hidden: true } do %>
+        <%= link_to polymorphic_path(post), data: { turbo_frame: "_top" }, tabindex: "-1", aria: { hidden: true } do %>
           <%= image_tag image_url,
               srcset: srcset,
               sizes: "(max-width: 768px) 100vw, 700px",
@@ -52,7 +52,7 @@
 
     <%# Headline — overlay link makes entire card clickable %>
     <h2 class="hero-headline font-display font-normal text-earth-dark mb-3 leading-tight">
-      <%= link_to post.title, post_path(post), class: "hover:text-earth after:absolute after:inset-0 after:z-10", data: { turbo_frame: "_top" } %>
+      <%= link_to post.title, polymorphic_path(post), class: "hover:text-earth after:absolute after:inset-0 after:z-10", data: { turbo_frame: "_top" } %>
     </h2>
 
     <%# TLDR (preferred) or Subtitle %>

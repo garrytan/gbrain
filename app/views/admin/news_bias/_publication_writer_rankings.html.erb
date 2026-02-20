@@ -1,0 +1,33 @@
+<% commentary_only = @publication.outlet_mode == "commentary" %>
+<% rankings_to_show = commentary_only ?
+  { "Highest Quality" => :highest_quality, "Lowest Quality" => :lowest_quality } :
+  { "Most Biased" => :most_biased, "Most Neutral" => :most_neutral, "Highest Quality" => :highest_quality, "Lowest Quality" => :lowest_quality }
+%>
+<% if rankings_to_show.any? { |_, key| @writer_rankings[key].present? } %>
+  <div style="margin-bottom: 24px;">
+    <h2 style="font-size: 15px; font-weight: 600; margin-bottom: 10px;">Writer Rankings</h2>
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-6">
+      <% rankings_to_show.each do |label, key| %>
+        <% writers = @writer_rankings[key] %>
+        <% next unless writers.present? %>
+        <div>
+          <h3 style="font-size: 13px; font-weight: 600; color: var(--hills); margin-bottom: 6px;"><%= label %></h3>
+          <% writers.each_with_index do |w, i| %>
+            <div style="display: flex; align-items: center; gap: 8px; padding: 4px 0; <%= 'border-top: 1px solid var(--fog);' if i > 0 %>">
+              <span style="font-size: 13px; min-width: 120px;">
+                <%= link_to w.author, admin_news_bias_writer_path(author: w.author), class: "link" %>
+              </span>
+              <span style="font-size: 11px; color: var(--hills);"><%= w.article_count %> articles</span>
+              <% if key == :most_biased || key == :most_neutral %>
+                <%= render "bias_badge", score: w.avg_bias.to_i %>
+              <% else %>
+                <% ql = ArticleAnalysis.quality_label(w.avg_quality) %>
+                <span class="badge quality-<%= ql %>"><%= w.avg_quality %></span>
+              <% end %>
+            </div>
+          <% end %>
+        </div>
+      <% end %>
+    </div>
+  </div>
+<% end %>

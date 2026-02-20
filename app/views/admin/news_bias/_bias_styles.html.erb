@@ -1,0 +1,104 @@
+<style>
+  /* ═══ Bias Spectrum Bar ═══ */
+  .bias-spectrum {
+    position: relative;
+    height: 10px;
+    border-radius: 5px;
+    background: linear-gradient(to right,
+      #1565C0 0%,    /* far left - blue */
+      #42A5F5 15%,   /* left - light blue */
+      #90CAF9 30%,   /* center left - pale blue */
+      #E0E0E0 45%,   /* center - gray */
+      #E0E0E0 55%,
+      #FFAB91 70%,   /* center right - pale red */
+      #EF5350 85%,   /* right - red */
+      #C62828 100%   /* far right - dark red */
+    );
+  }
+  .bias-spectrum-marker {
+    position: absolute;
+    top: -3px;
+    width: 16px; height: 16px;
+    border-radius: 50%;
+    background: var(--earth-dark);
+    border: 2px solid white;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.3);
+    transform: translateX(-50%);
+  }
+  .bias-spectrum-labels {
+    display: flex;
+    justify-content: space-between;
+    font-size: 9px;
+    color: var(--hills);
+    margin-top: 4px;
+  }
+
+  /* ═══ Bias Direction Colors ═══ */
+  .bias-far-left { background: #E3F2FD; color: #1565C0; }
+  .bias-left { background: #BBDEFB; color: #1565C0; }
+  .bias-center-left { background: #E8F5E9; color: #2E7D32; }
+  .bias-center { background: var(--fog); color: var(--earth-mid); }
+  .bias-center-right { background: #FFF3E0; color: #E65100; }
+  .bias-right { background: #FFEBEE; color: #C62828; }
+  .bias-far-right { background: #FFCDD2; color: #B71C1C; }
+
+  /* ═══ Quality Tiers ═══ */
+  .quality-excellent { background: #E8F5E9; color: #2E7D32; }
+  .quality-good { background: #E8F5E9; color: #388E3C; }
+  .quality-fair { background: #FFF3E0; color: #E65100; }
+  .quality-poor { background: #FFEBEE; color: #C62828; }
+  .quality-very_poor { background: #FFCDD2; color: #B71C1C; }
+
+  /* ═══ Fallacy Chips ═══ */
+  .fallacy-chip {
+    display: inline-flex; align-items: center;
+    padding: 3px 8px; font-size: 11px; font-weight: 500;
+    border-radius: 3px; background: #FFF8E1; color: #F57F17;
+    border: 1px solid #FFECB3;
+  }
+  .fallacy-chip.severe { background: #FFEBEE; color: #C62828; border-color: #FFCDD2; }
+
+  /* ═══ Evidence Quote ═══ */
+  .evidence-quote {
+    font-size: 12px; font-style: italic; color: var(--hills);
+    padding: 6px 10px; margin: 4px 0;
+    border-left: 3px solid var(--fog-dark);
+    background: rgba(0,0,0,0.02);
+  }
+
+  /* ═══ Concern Tag ═══ */
+  .concern-tag {
+    display: inline-flex; align-items: center;
+    padding: 4px 10px; font-size: 11px;
+    border-radius: 12px; background: #FFF3E0; color: #E65100;
+    border: 1px solid #FFCC02;
+  }
+
+  /* ═══ Distribution Bar (stacked horizontal) ═══ */
+  .dist-bar {
+    display: flex; height: 24px; border-radius: 4px; overflow: hidden;
+    background: var(--fog);
+  }
+  .dist-bar-segment {
+    display: flex; align-items: center; justify-content: center;
+    font-size: 10px; font-weight: 600; color: white;
+    min-width: 20px; transition: width 0.3s;
+  }
+
+  /* ═══ Writer Stat Row ═══ */
+  .writer-row { display: flex; align-items: center; gap: 12px; padding: 8px 0; }
+  .writer-row + .writer-row { border-top: 1px solid var(--fog); }
+  .writer-name { font-weight: 500; color: var(--earth-dark); min-width: 120px; }
+  .writer-count { font-size: 11px; color: var(--hills); min-width: 60px; }
+
+  /* ═══ Analysis Card sections ═══ */
+  .analysis-section { margin-bottom: 20px; }
+  .analysis-section h3 { font-size: 14px; margin-bottom: 8px; }
+  .analysis-section-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
+  .analysis-item {
+    padding: 10px; border-radius: 6px;
+    background: white; border: 1px solid var(--fog-dark);
+  }
+  .analysis-item-label { font-size: 10px; text-transform: uppercase; letter-spacing: 0.5px; color: var(--hills); margin-bottom: 4px; }
+  .analysis-item-value { font-size: 13px; color: var(--earth-dark); }
+</style>

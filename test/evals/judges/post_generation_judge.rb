@@ -58,6 +58,10 @@ class PostGenerationJudge
     pg_approval: {
       description: "Would Paul Graham say this, write it, or approve of it? Evaluates clarity, insight density, and whether the prose disappears behind the thinking.",
       weight: 0.15
+    },
+    no_self_quoting: {
+      description: "The author (Garry Tan / @garrytan) is NEVER quoted in blockquotes or excerpt pullquotes. Blockquotes and excerpt cutouts are for external voices only — never the byline author.",
+      weight: 0.10
     }
   }.freeze
 
@@ -74,7 +78,8 @@ class PostGenerationJudge
     no_vague_attributions: 0.8,
     excerpt_speaker_attribution: 0.7,
     plain_rhetoric: 0.6,
-    pg_approval: 0.5
+    pg_approval: 0.5,
+    no_self_quoting: 0.9
   }.freeze
 
   def initialize(model: MODEL)
@@ -347,8 +352,17 @@ class PostGenerationJudge
         announcements. The scaffolding shows through.
       Score 0.0: Halting throughout. The words call attention to themselves.
 
+      **13. no_self_quoting** (0.0-1.0):
+      The byline is "Garry Tan". Check if the post quotes him in blockquotes or excerpt cutouts.
+      - Find any `> ` markdown blockquotes or `{{excerpt:...}}` tags in the body
+      - Do any of them attribute content to Garry, @garrytan, or contain his tweet text presented as a quote?
+      - Also check for "— Garry Tan" attribution patterns after quoted text
+      - Score 1.0 if: No self-quoting at all. Garry's words appear as regular prose, not in blockquotes or pullquotes.
+      - Score 0.5 if: One instance of blockquoting the author's own content.
+      - Score 0.0 if: Multiple self-quotes, or an excerpt explicitly attributed to "Garry Tan".
+
       Respond with ONLY a JSON object:
-      {"no_embed_repetition": X, "uses_article_facts": X, "attribution_accuracy": X, "voice_fidelity": X, "valid_structure": X, "caption_quality": X, "no_ai_tells": X, "sounds_like_garry_usage": X, "builds_to_crescendo": X, "no_vague_attributions": X, "excerpt_speaker_attribution": X, "plain_rhetoric": X}
+      {"no_embed_repetition": X, "uses_article_facts": X, "attribution_accuracy": X, "voice_fidelity": X, "valid_structure": X, "caption_quality": X, "no_ai_tells": X, "sounds_like_garry_usage": X, "builds_to_crescendo": X, "no_vague_attributions": X, "excerpt_speaker_attribution": X, "plain_rhetoric": X, "no_self_quoting": X}
     PROMPT
   end
 

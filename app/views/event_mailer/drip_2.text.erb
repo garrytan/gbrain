@@ -1,0 +1,15 @@
+Quick reminder: <%= @event.name %>
+<%= "=" * ("Quick reminder: #{@event.name}".length) %>
+
+Hey <%= @first_name %> — just making sure you saw this. We'd love to have you join us.
+
+<% if @event.event_date -%>
+<%= @event.event_date.strftime("%A, %B %d, %Y at %l:%M %p") %>
+
+<% end -%>
+RSVP here: <%= @rsvp_url %>
+
+Let us know if you can make it — either way is totally fine.
+
+--
+Garry's List - Common-sense civic engagement for California

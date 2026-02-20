@@ -29,14 +29,14 @@ class FeedDisplayTest < ActionDispatch::IntegrationTest
     assert_response :success
   end
 
-  test "navigation shows Feed link for authenticated users" do
+  test "navigation shows Top Stories link for authenticated users" do
     user = users(:verified_user)
     sign_in_as(user)
 
     get root_path
 
     assert_response :success
-    assert_select "nav a", text: "Feed"
+    assert_select "nav a", text: "Top Stories"
   end
 
   test "navigation shows Political AI link when feature flag enabled" do

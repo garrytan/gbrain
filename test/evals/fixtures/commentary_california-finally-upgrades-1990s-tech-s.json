@@ -1,0 +1,24 @@
+{
+  "content_source": {
+    "id": 14552,
+    "title": "California Finally Upgrades 1990s Tech, Saves Millions",
+    "author": "Garry Tan",
+    "source_url": "https://garryslist.org/posts/california-finally-upgrades-1990s-tech-saves-millions",
+    "source_type": "blog_post",
+    "raw_content": "California Finally Upgrades 1990s Tech, Saves Millions\n\nThe numbers are staggering. California was losing over $20 million every single month to EBT fraud because the state's benefit cards were still running on magnetic stripe technology from the 1990s. Thieves with $50 skimming devices were draining accounts belonging to the state's most vulnerable families—and it took until 2025 for the government to deploy the same chip technology that your credit card has had for a decade.\n\n{{tweet:https://x.com/ZavalaA/status/2011971897987096686}}\n\nThe good news: it worked. [According to the Governor's office](https://gov.ca.gov/2026/01/16/california-reduces-theft-of-food-and-cash-benefits-by-83-with-state-of-the-art-technology), California went from reimbursing victims $20.9 million in January 2024 to about $3.6 million by November 2025—an 83% reduction. The state was the first in the nation to launch chip-and-tap-enabled EBT cards, distributing approximately 4 million new cards by April 2025.\n\n## The Technology That Finally Worked\n\nThe fix wasn't some moonshot innovation. It was basic fraud prevention that the private sector figured out years ago.\n\n{{excerpt:1|In February 2025, Fidelity Information Systems, the Office of Technology and Solutions Integration, and the CDSS began deploying new chip-and-tap-enabled EBT cards, which include microchips that make it more difficult for benefits to be stolen, especially via skimming.}}\n\nBeyond the chip cards, the state also deployed an AI-powered machine learning model that [reduced fraud detection time from 2 months to just 72 hours](https://innovation.ca.gov/blog/posts/efficiency-in-action-combating-ebt-theft-data-machine-learning)—a 95% improvement. The model correctly identifies theft 82% of the time and saved 2,160 staff hours annually through automation.\n\n{{media:5303|California's EBT theft reimbursements dropped from $21M to under $4M monthly after deploying chip cards and AI detection.}}\n\nForced PIN resets for compromised cardholders reduced theft by roughly 80% among those accounts. Law enforcement coordination has resulted in 190 arrests since February 2023 and the seizure of hundreds of skimming devices.\n\n## The Uncomfortable Question\n\nHere's what should make taxpayers furious: [as NACS reported](https://convenience.org/Advocacy/Issues/SNAP/SNAP-Modernization-EBT-Chip-Cards), as of mid-2025, only California and Oklahoma had plans to transition to chip EBT cards. The USDA has called chip technology \"a critical step in enhancing SNAP benefit protection\" because chip cards are harder to copy. This wasn't new information—it was widely known. The technology existed. Other states still haven't acted.\n\n{{excerpt:5|EBT cards with outdated magnetic stripe technology are an easy target for skimming devices at ATMs, grocery stores, and gas pumps. Thieves have exploited this weakness, stealing more than $15 million monthly from California's most vulnerable families.}}\n\nCredit and debit cardholders have had chip protection since 2015. Why did it take California until 2025 to protect its poorest residents with the same technology? That's a decade of preventable fraud—billions in stolen benefits that could have fed families.\n\nThe lesson here isn't that government modernization is impossible. It's that when government finally decides to act like the private sector—deploying modern technology, using data science, moving with urgency—it actually works. The question is why it takes so long to get there.\n\nFollow [@garrytan](https://x.com/garrytan) for more.",
+    "publication_id": 45,
+    "metadata": {
+      "slug": "california-finally-upgrades-1990s-tech-saves-millions",
+      "post_id": 27,
+      "subtitle": "For years, the state bled $20M/month in EBT fraud using ancient systems. The fix took chip cards and AI—things we've had for a decade.",
+      "published_at": "2026-01-31T09:32:18Z"
+    }
+  },
+  "publication": {
+    "id": 45,
+    "name": "Garry's List",
+    "slug": "garryslist",
+    "root_url": "https://garryslist.org/posts",
+    "outlet_mode": "commentary"
+  }
+}

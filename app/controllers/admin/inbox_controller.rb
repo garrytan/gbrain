@@ -142,7 +142,7 @@ class Admin::InboxController < Admin::BaseController
         messages << {
           direction: "outbound",
           from: "garry@garryslist.org",
-          to: [user&.email_address || cold_from],
+          to: [ user&.email_address || cold_from ],
           subject: email.subject,
           body: email.body,
           timestamp: email.created_at.iso8601,
@@ -191,7 +191,7 @@ class Admin::InboxController < Admin::BaseController
             final_body: resp.final_body,
             status: resp.status,
             response_id: resp.id,
-            default_to: [reply.from_email].compact,
+            default_to: [ reply.from_email ].compact,
             default_cc: reply.other_recipients,
             default_subject: "Re: #{reply.subject}",
             final_to: resp.final_to.presence,

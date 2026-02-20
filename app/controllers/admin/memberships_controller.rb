@@ -22,8 +22,8 @@ class Admin::MembershipsController < Admin::BaseController
     respond_to do |format|
       format.html # renders review.html.erb (React mount point)
       format.json do
-        memberships = Membership.where(status: %w[applied approved])
-          .includes(user: [:applicant_screening, :social_connections])
+        memberships = Membership.where(status: %w[ applied approved ])
+          .includes(user: [ :applicant_screening, :social_connections ])
           .order(created_at: :desc)
 
         user_ids = memberships.map(&:user_id)
@@ -391,6 +391,6 @@ class Admin::MembershipsController < Admin::BaseController
     addr_events = (address_bounces_hash[user.email_address&.strip&.downcase] || []).map { |e|
       { event_type: e.event_type, at: e.created_at.iso8601 }
     }
-    (msg_events + addr_events).uniq { |e| [e[:event_type], e[:at]] }
+    (msg_events + addr_events).uniq { |e| [ e[:event_type], e[:at] ] }
   end
 end

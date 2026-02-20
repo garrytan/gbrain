@@ -1,0 +1,24 @@
+name: garryslist_moderate
+description: >
+  Garry's List moderate-quality blog post with data-backed claims about
+  CA EBT tech upgrade. Should score in upper half — cites data, names
+  sources, makes verifiable claims. Personal blog = no undisclosed conflict.
+fixture_name: commentary_california-finally-upgrades-1990s-tech-s
+expectations:
+  - type: quality_score_range
+    min: 45
+    max: 85
+  - type: max_violations_flagged
+    max_count: 14
+  - type: violation_severity_at_most
+    violation: strawmanning
+    severity: 1
+  - type: violation_severity_at_most
+    violation: ad_hominem
+    severity: 0
+  - type: violation_severity_at_most
+    violation: undisclosed_conflict
+    severity: 1
+  - type: violation_severity_at_most
+    violation: astroturf
+    severity: 0

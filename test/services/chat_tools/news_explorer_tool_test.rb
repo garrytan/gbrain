@@ -206,6 +206,25 @@ class ChatTools::NewsExplorerToolTest < ActiveSupport::TestCase
   # Card Embed
   # ─────────────────────────────────────────────────────────
 
+  test "article preview uses ai_readable_content" do
+    # Create article where raw_content is nil but clean_content is present
+    # ai_readable_content for articles returns clean_content || raw_content
+    ContentSource.create!(
+      source_url: "https://testchronicle.com/ai-readable-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      title: "AI Readable Content Test",
+      raw_content: nil,
+      clean_content: "This is the clean content that should be used for preview",
+      generated_summary: nil,
+      published_at: 1.day.ago,
+      publication: @pub
+    )
+
+    result = @tool.call({})
+
+    assert_includes result, "This is the clean content"
+  end
+
   test "output includes card embed for each article" do
     result = @tool.call({})
 

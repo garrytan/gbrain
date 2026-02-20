@@ -142,9 +142,24 @@ class PostResearchService
 
         # If we've done enough searches, nudge the model to complete (once at iteration 3, again at max-1)
         if iterations == 3 || iterations == max_iter - 1
-          nudge = "You have done #{@tool_log.length} searches across #{iterations} iterations. You have enough context now. You MUST call complete_research on your next response with your findings and outline."
+          # Evidence-aware nudge: inspect search results to guide outline size
+          useful_results = @tool_log.count { |entry| (entry[:result_count] || entry["result_count"] || 0) > 0 }
+          total_searches = @tool_log.length
+
+          nudge = if useful_results < total_searches / 2
+            "You have done #{total_searches} searches across #{iterations} iterations. " \
+            "Most returned limited results (#{useful_results}/#{total_searches} had matches). " \
+            "Your evidence is thin, plan a SHORT outline (1-2 sections, 150-250 words). " \
+            "Do NOT plan sections you cannot fill with concrete facts. " \
+            "You MUST call complete_research now with source_density: 'thin'."
+          else
+            "You have done #{total_searches} searches across #{iterations} iterations " \
+            "with #{useful_results} productive results. You have enough context. " \
+            "You MUST call complete_research on your next response with your findings and outline."
+          end
+
           messages << { role: "user", content: [{ type: "text", text: nudge }] }
-          Rails.logger.info "[PostResearchService] Added completion nudge at iteration #{iterations}"
+          Rails.logger.info "[PostResearchService] Added completion nudge at iteration #{iterations} (#{useful_results}/#{total_searches} useful)"
         end
 
         next
@@ -329,6 +344,21 @@ class PostResearchService
 
       #{content_complexity_hint(stats)}
 
+      ## OUTLINE QUALITY RULES (MANDATORY)
+
+      1. **Sections <= evidence**: Never plan more sections than you have evidence_inventory items.
+         3 facts -> 2-3 sections. 1 fact -> 1 section. 0 facts -> 1 very short section.
+
+      2. **No restatement sections**: If two sections make the same point with different words,
+         merge them. Phase 2 will pad them both and the editor will call it "restating."
+
+      3. **Every key_point must be specific**: "Housing is a crisis" is not a key point.
+         "SB 423 streamlined approvals for 30,000 units in its first year" is a key point.
+         If you can't write a specific key_point, you don't have enough material for that section.
+
+      4. **Thin = short**: If source_density is "thin", the outline MUST have max 2 sections
+         and target 150-250 words. Phase 2 cannot conjure facts that don't exist.
+
       **For SIMPLE content (short tweets, no substantial article):**
       - Create a minimal outline with 1-2 sections
       - Hook + 1 section + closing is fine
@@ -466,7 +496,16 @@ class PostResearchService
     elsif stats[:total_words] >= 500 || stats[:thread_length] >= 5
       "MODERATE CONTENT - Consider outline with 2-4 sections if multiple themes present"
     else
-      "SIMPLE CONTENT (#{stats[:total_words]} words, #{stats[:thread_length]} tweets) - Likely 2-3 sections unless complex themes"
+      "THIN SOURCE (#{stats[:total_words]} words, #{stats[:thread_length]} tweets, no article).\n" \
+      "HARD RULES FOR THIN SOURCES:\n" \
+      "- Maximum 1-2 sections. NOT 3. NOT 4.\n" \
+      "- If your evidence_inventory has fewer than 3 items, use 1 section.\n" \
+      "- Target 150-250 words total. A tight insight beats a padded essay.\n" \
+      "- NEVER plan a section whose only content is restating the source tweet differently.\n" \
+      "- If RAG searches returned nothing useful, your outline should be SHORTER, not longer.\n" \
+      "- The test: could a reader delete any paragraph without losing information? If yes, cut it.\n" \
+      "- EXCEPTION: If your searches found rich, specific context (3+ named results with concrete facts),\n" \
+      "  you may expand to 3-4 sections using that discovered evidence. Set source_density to 'moderate' or 'rich'."
     end
   end
 
@@ -918,6 +957,26 @@ class PostResearchService
     }
   end
 
+  # complete_research output schema:
+  #
+  #   complete_research
+  #   +-- prior_takes[]           <- Garry's prior positions
+  #   +-- related_context[]       <- Background from RAG
+  #   +-- key_facts[]             <- Freeform fact strings for Phase 2
+  #   +-- evidence_inventory[]    <- Structured: { fact, source, type }
+  #   |   +-- Gates outline size: sections.count <= evidence.count
+  #   +-- source_density          <- rich | moderate | thin
+  #   +-- weakest_point           <- Self-critique for Phase 2
+  #   +-- outline
+  #       +-- hook
+  #       +-- sections[]
+  #       |   +-- header, theme, key_points[], sources[]
+  #       |   +-- evidence[]      <- Links section to inventory items
+  #       +-- closing
+  #       +-- sounds_like_garry[]
+  #       +-- tweet_embeds[]
+  #       +-- featured_media_id
+  #
   def complete_research_tool
     {
       name: "complete_research",
@@ -961,6 +1020,43 @@ class PostResearchService
             type: "array",
             items: { type: "string" },
             description: "Specific facts, numbers, or quotes worth including"
+          },
+
+          # Evidence gate — forces the LLM to enumerate concrete facts before planning sections
+          evidence_inventory: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                fact: { type: "string", description: "A specific fact, number, name, quote, or date" },
+                source: { type: "string", description: "Where this came from (source tweet, RAG search, linked article)" },
+                type: {
+                  type: "string",
+                  enum: %w[statistic quote named_person event date policy mechanism],
+                  description: "What kind of evidence this is"
+                }
+              },
+              required: %w[fact source type]
+            },
+            description: "BEFORE planning sections, inventory EVERY concrete piece of evidence you have. " \
+                         "A fact is a name, number, date, quote, or specific event. " \
+                         "'Housing is important' is NOT a fact. 'SB 423 streamlined approvals for 30,000 units' IS. " \
+                         "The number of sections you plan MUST NOT exceed the number of evidence items."
+          },
+          source_density: {
+            type: "string",
+            enum: %w[rich moderate thin],
+            description: "How much concrete evidence you found. " \
+                         "rich = 5+ evidence items with names/numbers/quotes. " \
+                         "moderate = 2-4 evidence items. " \
+                         "thin = 0-1 evidence items beyond the source tweet itself. " \
+                         "BE HONEST. If searches returned nothing useful and all you have is the tweet, this is 'thin'."
+          },
+          weakest_point: {
+            type: "string",
+            description: "What would a sharp editor criticize about this outline? " \
+                         "What claim has no evidence? What section is padding? " \
+                         "If source_density is 'thin', say so: 'All I have is the tweet, no supporting data.'"
           },
 
           # Outline (REQUIRED - all posts need planning)
@@ -1009,7 +1105,9 @@ class PostResearchService
               },
               sections: {
                 type: "array",
-                description: "2-8 themed sections covering different angles from ALL the sources (tweets, articles, video transcripts, research context). Use more sections for deeper, longer articles. Each section should build toward the closing crescendo.",
+                description: "1-8 sections. CRITICAL: number of sections MUST NOT exceed evidence_inventory count. " \
+                             "For thin sources (0-2 evidence items), use 1-2 sections max. " \
+                             "Each section should have specific evidence in its key_points, not just assertions.",
                 items: {
                   type: "object",
                   properties: {
@@ -1038,6 +1136,12 @@ class PostResearchService
                     suggested_media_caption: {
                       type: "string",
                       description: "Caption for the inline media. Like featured_media_caption, should explain why the image matters to THIS section's argument, not just describe it. Include source attribution (e.g., 'Photo: @username' or 'Image: SF Chronicle')."
+                    },
+                    evidence: {
+                      type: "array",
+                      items: { type: "string" },
+                      description: "Specific facts/quotes/numbers this section will use (from evidence_inventory). " \
+                                   "If empty, this section has NO concrete evidence and should be merged or cut."
                     }
                   },
                   required: ["header", "theme", "key_points"]
@@ -1071,7 +1175,7 @@ class PostResearchService
           }
 
         },
-        required: ["prior_takes", "related_context", "key_facts", "outline"]
+        required: ["prior_takes", "related_context", "key_facts", "evidence_inventory", "source_density", "weakest_point", "outline"]
       }
     }
   end
@@ -1180,22 +1284,8 @@ class PostResearchService
     # Track discovered sources (exclude those already in bundle)
     track_discovered_sources(chunks)
 
-    # Format results with enriched metadata
-    results = chunks.map do |chunk|
-      source = chunk.content_source
-      pub = source.publication&.name || source.organization&.name
-      date = source.published_at&.strftime("%Y-%m-%d")
-
-      meta = [source.source_type]
-      meta << pub if pub
-      meta << date if date
-
-      <<~RESULT
-        **#{source.title || 'Untitled'}** (#{meta.join(' | ')})
-        URL: #{source.source_url}
-        #{chunk.chunk_text.truncate(500)}
-      RESULT
-    end
+    # Format results with enriched content (ai_readable_content + bundle context)
+    results = chunks.map { |chunk| enrich_search_result(chunk) }
 
     "Found #{chunks.length} results for \"#{query}\":\n\n#{results.join("\n---\n")}"
   end
@@ -1221,11 +1311,13 @@ class PostResearchService
 
     results = chunks.map do |chunk|
       source = chunk.content_source
-      <<~RESULT
-        **@garrytan** (#{source.published_at&.strftime('%Y-%m-%d') || 'undated'})
-        URL: #{source.source_url}
-        #{source.raw_content.to_s.truncate(300)}
-      RESULT
+      parts = []
+      parts << "**@garrytan** (#{source.published_at&.strftime('%Y-%m-%d') || 'undated'})"
+      parts << "URL: #{source.source_url}"
+      parts << source.raw_content.to_s  # full tweet text, no truncation
+      bundle_ctx = tweet_bundle_summary(source)
+      parts << bundle_ctx if bundle_ctx.present?
+      parts.join("\n")
     end
 
     "Found #{chunks.length} prior Garry takes for \"#{query}\":\n\n#{results.join("\n---\n")}"
@@ -1253,6 +1345,95 @@ class PostResearchService
     @discovered_source_counts
       .sort_by { |source_id, count| [-count, @discovered_source_order.index(source_id) || 0] }
       .map(&:first)
+  end
+
+  # ============================================================
+  # Search Result Enrichment
+  # ============================================================
+  #
+  # Instead of returning truncated chunk_text (500 chars), follow the chain:
+  #   ContentChunk → ContentSource → ai_readable_content / generated_summary
+  #                → ContentBundle  → thread/quote context (tweets only)
+
+  ENRICHMENT_LIMITS = {
+    "tweet" => 0,          # no limit — tweets are short
+    "blog_post" => 2000,   # our own prior coverage, need full context
+    "article" => 1500      # news articles, summary preferred
+  }.freeze
+  DEFAULT_ENRICHMENT_LIMIT = 1500
+
+  # Enrich a single search result from a RAG chunk.
+  # Returns formatted string with full context instead of just chunk_text.
+  def enrich_search_result(chunk)
+    source = chunk.content_source
+    pub = source.publication&.name || source.organization&.name
+    date = source.published_at&.strftime("%Y-%m-%d")
+    meta = [source.source_type, pub, date].compact
+
+    parts = []
+    parts << "**#{source.title || 'Untitled'}** (#{meta.join(' | ')})"
+    parts << "URL: #{source.source_url}"
+    parts << enriched_content_for(source, chunk)
+    parts << tweet_bundle_summary(source) if source.tweet?
+    parts.compact.join("\n")
+  end
+
+  # Get the best available content for a search result, tiered by source type.
+  # Prefer generated_summary (preserves verbatim tags, concise) → ai_readable_content → chunk_text.
+  def enriched_content_for(source, chunk)
+    limit = ENRICHMENT_LIMITS[source.source_type] || DEFAULT_ENRICHMENT_LIMIT
+
+    if source.tweet?
+      source.raw_content.to_s  # always full text, tweets are short
+    elsif source.has_valid_summary?
+      truncate_enriched(source.generated_summary, limit)
+    elsif source.ai_readable_content.present?
+      truncate_enriched(source.ai_readable_content, limit)
+    else
+      chunk.chunk_text.truncate([limit, 500].max)
+    end
+  end
+
+  # Compact bundle summary for tweet search results.
+  # Returns nil if no meaningful bundle context exists.
+  # CRITICAL: lookup-only query — do NOT use ContentBundle.for_tweet which creates bundles.
+  def tweet_bundle_summary(source)
+    bundle = ContentBundle.joins(:content_bundle_items)
+      .where(content_bundle_items: { content_source_id: source.id, role: :root })
+      .first
+    return nil unless bundle&.has_context?
+
+    items = bundle.content_bundle_items.includes(:content_source).to_a
+    parts = []
+
+    # Thread context
+    thread_items = items.select { |i| i.role.in?(%w[thread_item thread_context]) }
+    if thread_items.any?
+      texts = thread_items.sort_by(&:position).map { |i| i.content_source.raw_content.to_s.truncate(200) }
+      parts << "[Thread #{thread_items.length + 1} tweets]: #{texts.join(' | ')}"
+    end
+
+    # Quoted tweets
+    quoted_items = items.select { |i| i.role == "quoted" }
+    quoted_items.each do |qi|
+      qs = qi.content_source
+      author = qs.metadata&.dig("author_username") || "unknown"
+      parts << "[Quotes @#{author}]: #{qs.raw_content.to_s.truncate(300)}"
+    end
+
+    # Linked articles (titles only — the search itself found the right content)
+    linked_items = items.select { |i| i.role == "linked_article" }
+    if linked_items.any?
+      titles = linked_items.first(3).map { |i| i.content_source.title || i.content_source.source_url }
+      parts << "[Linked: #{titles.join(', ')}]"
+    end
+
+    parts.empty? ? nil : parts.join("\n")
+  end
+
+  def truncate_enriched(text, limit)
+    return text if limit == 0 || text.length <= limit
+    text.truncate(limit, omission: "... [#{text.length} chars total]")
   end
 
   # ============================================================

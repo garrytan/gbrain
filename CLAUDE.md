@@ -96,6 +96,8 @@ Garry's List is a 501(c)(4) civic engagement platform for the Bay Area and Calif
 
 Avoid unnecessary boxes - use spacing and contrast first.
 
+**Admin Panels:** Minimal or no truncation — especially for titles, links, and descriptive text. Admins need to see full content. Prefer wrapping over truncation.
+
 **Mobile Responsive:**
 - All layouts are mobile-first with sm/md/lg breakpoints
 - Navigation uses hamburger menu on mobile (`sidebar_controller.js`)
@@ -346,6 +348,12 @@ This keeps RAG simple and ensures we always render current data, not stale copie
 
 **CRITICAL: All eval tests make real LLM API calls and cost money. They take a long time.**
 
+**CRITICAL: Eval tests NEVER touch the development database.** All test data must come from
+fixtures (JSON files in `test/evals/fixtures/`). Use fixture loaders (e.g. `BundleFixtureLoader`,
+`CommentaryFixtureLoader`) to populate the test lane database from fixture files. To add a new
+eval case, export the needed data to a JSON fixture file, then reference it by `fixture_name`
+in the YAML case.
+
 ### Eval Suites
 
 | Suite | Test File | Runner | Judge | Cases Dir |
@@ -557,9 +565,11 @@ When a changeset exceeds 10 files, propose 2-4 logical commit boundaries before 
 **Versioning (4-digit):** MICRO (trivial), PATCH (~100 LOC), MINOR (major features), MAJOR (milestones)
 
 ### Database
-- NEVER ad-hoc `rails runner` to modify data - use migrations
+- NEVER ad-hoc `rails runner` to modify data - use migrations or rake tasks
+- Seed data for new features (setting defaults, configuring known records) goes IN the migration that adds the column, not as a separate runner command
 - Read-only queries OK (SELECT, .count), no UPDATE/DELETE
 - Tests over console experiments
+- Setup instructions must be `bin/rails db:migrate` — no manual steps
 
 ### Conductor Workspaces (Isolated Dev Databases)
 
@@ -893,25 +903,32 @@ OUTPUT:
 
 ## Testing
 
-### Rake Tasks: Extract Testable Logic
-**Rake tasks should be thin orchestration. Business logic goes in services.**
+### Rake Tasks MUST Be Thin (CRITICAL — same rule as controllers)
+**Rake tasks are THIN ORCHESTRATION ONLY. All business logic MUST live in models/services with full test coverage.**
 
-Services are testable with mocks/stubs. Rake tasks are not.
+This is a recurring mistake. Rake tasks CANNOT be properly tested. Every time logic lands in a rake task instead of a testable object, it ships untested and breaks in production.
 
-**Extract into services:** Complex logic, conditional flows, edge cases, anything needing unit tests
-**Keep in rake tasks:** Simple sequencing, user-facing output (puts), environment setup
+**MANDATORY checklist before writing a rake task:**
+1. Does it have conditional logic, error handling, or data transformation? → **Extract to a service/model method**
+2. Does it call external APIs or do complex queries? → **Extract to a service/model method**
+3. Can the core logic be unit tested? → If no, **refactor until it can be**
+4. The rake task should ONLY contain: log setup, `begin/rescue/ensure`, and calls to tested methods
+
+**Extract into models/services:** Queries, data transformation, error handling, backfill logic, anything with edge cases
+**Keep in rake tasks:** Log file setup, progress output, graceful shutdown wiring, calling tested methods
 
 ```ruby
-# Rake task: thin orchestration (hard to test)
-task nuke: :environment do
-  BlogPostRagService.sync_all      # ← testable service
-  ContentMediaIndexer.new.index_all # ← testable service
+# GOOD: Rake task is thin, logic is tested
+task reanalyze: :environment do
+  result = Writer.link_all!(logger: log)          # ← tested in writer_test.rb
+  ReanalysisService.new(logger: log).run!          # ← tested in service test
 end
 
-# Service: business logic (easy to test with mocks/stubs)
-class ContentMediaIndexer
-  def index_all
-    # Complex logic, conditionals, edge cases - all testable
+# BAD: Logic buried in rake task, untested, breaks in prod
+task reanalyze: :environment do
+  ContentSource.where.not(author: nil).find_each do |source|
+    writer = Writer.create!(name: source.author, slug: source.author.parameterize)  # 💥 crashes on unicode
+    source.update_column(:writer_id, writer.id)
   end
 end
 ```
