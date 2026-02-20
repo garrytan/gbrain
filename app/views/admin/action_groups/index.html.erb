@@ -18,14 +18,14 @@
             <th>Members</th>
             <th>Position</th>
             <th>Active</th>
-            <th style="text-align: right;">Actions</th>
+            <th></th>
           </tr>
         </thead>
         <tbody>
           <% @action_groups.each do |group| %>
-            <tr>
+            <tr onclick="window.location='<%= admin_action_group_path(group) %>'" style="cursor: pointer;" class="hover:bg-gray-50">
               <td>
-                <span class="font-medium text-primary"><%= group.name %></span>
+                <span class="font-medium text-primary"><%= group.emoji %> <%= group.name %></span>
                 <% if group.description.present? %>
                   <p class="text-muted text-xs mt-1"><%= truncate(group.description, length: 80) %></p>
                 <% end %>
@@ -39,10 +39,7 @@
                   <span class="text-xs font-medium px-2 py-0.5 rounded-full" style="background: #FFEBEE; color: #C62828;">Inactive</span>
                 <% end %>
               </td>
-              <td style="text-align: right;">
-                <%= link_to "Edit", edit_admin_action_group_path(group), class: "link mr-3" %>
-                <%= button_to "Delete", admin_action_group_path(group), method: :delete, class: "link-danger", style: "background: none; border: none; cursor: pointer; font-size: 13px;", data: { turbo_confirm: "Are you sure? This will remove all member joins too." } %>
-              </td>
+              <td style="text-align: right; color: var(--earth-mid, #4A4840);">›</td>
             </tr>
           <% end %>
         </tbody>

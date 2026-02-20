@@ -103,7 +103,7 @@
 
     <div class="flex gap-3">
       <%= form.submit class: "btn btn-primary" %>
-      <%= link_to "Cancel", admin_action_groups_path, class: "btn btn-secondary" %>
+      <%= link_to "Cancel", action_group.persisted? ? admin_action_group_path(action_group) : admin_action_groups_path, class: "btn btn-secondary" %>
     </div>
   <% end %>
 </div>

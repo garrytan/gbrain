@@ -26,6 +26,22 @@ class Admin::ActionGroupsControllerTest < ActionDispatch::IntegrationTest
     assert_match "Archived Group", response.body
   end
 
+  # ── Show ──
+
+  test "show renders group details and members" do
+    get admin_action_group_path(@fraud_group)
+    assert_response :success
+    assert_match @fraud_group.name, response.body
+    assert_match "1 member", response.body
+    assert_match "Verified User", response.body
+  end
+
+  test "show renders empty state when no members" do
+    get admin_action_group_path(action_groups(:inactive_group))
+    assert_response :success
+    assert_match "No members yet", response.body
+  end
+
   # ── New / Create ──
 
   test "new renders form" do
@@ -72,7 +88,7 @@ class Admin::ActionGroupsControllerTest < ActionDispatch::IntegrationTest
     patch admin_action_group_path(@fraud_group), params: {
       action_group: { name: "Updated Name" }
     }
-    assert_redirected_to admin_action_groups_path
+    assert_redirected_to admin_action_group_path(@fraud_group)
     assert_equal "Updated Name", @fraud_group.reload.name
   end
 

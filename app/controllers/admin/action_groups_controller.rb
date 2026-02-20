@@ -4,6 +4,11 @@ class Admin::ActionGroupsController < Admin::BaseController
     @join_counts = ActionGroupMembership.group(:action_group_id).count
   end
 
+  def show
+    @action_group = ActionGroup.find(params[:id])
+    @members = @action_group.action_group_memberships.includes(:user).order(created_at: :desc)
+  end
+
   def new
     @action_group = ActionGroup.new
   end
@@ -26,9 +31,10 @@ class Admin::ActionGroupsController < Admin::BaseController
     @action_group = ActionGroup.find(params[:id])
 
     if @action_group.update(action_group_params)
-      redirect_to admin_action_groups_path, notice: "Action group updated."
+      redirect_to admin_action_group_path(@action_group), notice: "Action group updated."
     else
-      render :edit, status: :unprocessable_entity
+      @members = @action_group.action_group_memberships.includes(:user).order(created_at: :desc)
+      render :show, status: :unprocessable_entity
     end
   end
 
