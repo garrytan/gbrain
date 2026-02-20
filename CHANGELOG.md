@@ -4,6 +4,13 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.25.1.1] - 2026-02-19
+
+### Fixed
+- **Restore missing StoryPost and StoryChannel models** — lost during stories-v1 revert → v1.1 merge, caused `NameError` crash on `/stories`
+- **Restore `story_channels` table migration** — `create_table` with `if_not_exists` guard, plus unique index on `story_channels` and `story_posts`
+- **Clean up ghost migration `20260218000000`** — orphaned `schema_migrations` row from reverted stories-v1
+
 ## [0.25.1.0] - 2026-02-19
 
 ### Added
