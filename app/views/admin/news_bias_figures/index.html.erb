@@ -36,24 +36,64 @@
         <thead>
           <tr>
             <th>Name</th>
-            <th>Affiliation</th>
             <th>Mentions</th>
-            <th>Avg Bias</th>
+            <th style="min-width: 200px;">Sentiment</th>
+            <th>Intensity</th>
+            <th>Framing</th>
+            <th>Pubs</th>
           </tr>
         </thead>
         <tbody>
           <% @figures.each do |figure| %>
+            <% total = figure.mention_count.to_i %>
+            <% pos = figure.positive_count.to_i %>
+            <% neg = figure.negative_count.to_i %>
+            <% neu = figure.neutral_count.to_i %>
+            <% pos_pct = total > 0 ? (pos * 100.0 / total).round : 0 %>
+            <% neg_pct = total > 0 ? (neg * 100.0 / total).round : 0 %>
+            <% neu_pct = total > 0 ? (neu * 100.0 / total).round : 0 %>
             <tr>
               <td>
                 <%= link_to figure.name, admin_news_bias_figures_show_path(figure), class: "link" %>
-              </td>
-              <td>
                 <% if figure.affiliation.present? %>
-                  <span style="font-size: 12px; color: var(--hills);"><%= figure.affiliation %></span>
+                  <div style="font-size: 11px; color: var(--hills); margin-top: 2px;"><%= figure.affiliation %></div>
                 <% end %>
               </td>
-              <td><%= figure.mention_count %></td>
-              <td><%= render "admin/news_bias/bias_badge", score: figure.avg_bias&.to_i %></td>
+              <td><%= total %></td>
+              <td>
+                <% if total > 0 %>
+                  <div class="dist-bar" style="height: 18px; margin-bottom: 3px;">
+                    <% if pos_pct > 0 %>
+                      <div class="dist-bar-segment" style="width: <%= pos_pct %>%; background: #2E7D32;"><%= pos_pct %>%</div>
+                    <% end %>
+                    <% if neu_pct > 0 %>
+                      <div class="dist-bar-segment" style="width: <%= neu_pct %>%; background: #9E9E9E;"><%= neu_pct > 10 ? "#{neu_pct}%" : "" %></div>
+                    <% end %>
+                    <% if neg_pct > 0 %>
+                      <div class="dist-bar-segment" style="width: <%= neg_pct %>%; background: #C62828;"><%= neg_pct %>%</div>
+                    <% end %>
+                  </div>
+                  <div style="font-size: 10px; color: var(--hills);">
+                    <span style="color: #2E7D32;"><%= pos %> pos</span> /
+                    <span style="color: #9E9E9E;"><%= neu %> neu</span> /
+                    <span style="color: #C62828;"><%= neg %> neg</span>
+                  </div>
+                <% end %>
+              </td>
+              <td>
+                <% if figure.avg_intensity.present? && figure.avg_intensity.to_f > 0 %>
+                  <span style="font-size: 13px;"><%= figure.avg_intensity %>/5</span>
+                <% end %>
+              </td>
+              <td>
+                <% if figure.dominant_framing.present? %>
+                  <% framing_colors = { "protagonist" => "#2E7D32", "villain" => "#C62828", "neutral_subject" => "#757575" } %>
+                  <span class="badge" style="background: <%= framing_colors[figure.dominant_framing] || '#757575' %>15; color: <%= framing_colors[figure.dominant_framing] || '#757575' %>; font-size: 11px;">
+                    <%= figure.dominant_framing.humanize %>
+                  </span>
+                <% end %>
+              </td>
+              <td><%= figure.publication_count %></td>
             </tr>
           <% end %>
         </tbody>
