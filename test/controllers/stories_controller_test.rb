@@ -15,9 +15,9 @@ class StoriesControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
   end
 
-  test "index shows page title 'Top Stories'" do
+  test "index renders tile grid layout" do
     get stories_path
-    assert_select "h1", text: "Top Stories"
+    assert_select ".grid"
   end
 
   test "index shows published stories" do
@@ -37,7 +37,6 @@ class StoriesControllerTest < ActionDispatch::IntegrationTest
 
     assert_response :success
     assert_match(/Housing Crisis Deepens/, response.body)
-    assert_match(/SF&#39;s housing policies are failing/, response.body)
   end
 
   test "index does not show archived stories" do
@@ -55,20 +54,19 @@ class StoriesControllerTest < ActionDispatch::IntegrationTest
     assert_no_match(/Old News Story/, response.body)
   end
 
-  test "index shows channel tags on stories" do
-    story = Story.create!(
+  test "index shows story title in tile" do
+    Story.create!(
       title: "Multi-Channel Story",
       tldr: "Spans many topics.",
       status: "published",
       post_count: 2,
       latest_post_at: 1.day.ago
     )
-    story.channels << channels(:housing)
 
     get stories_path
 
     assert_response :success
-    assert_match(/Housing/, response.body)
+    assert_match(/Multi-Channel Story/, response.body)
   end
 
   test "index shows post count for stories" do
@@ -83,45 +81,22 @@ class StoriesControllerTest < ActionDispatch::IntegrationTest
     get stories_path
 
     assert_response :success
-    assert_match(/5 posts/, response.body)
+    assert_match(/5 articles/, response.body)
   end
 
-  test "index shows 'See all' link when story has more than 3 posts" do
+  test "index tiles link directly to story page" do
     story = Story.create!(
-      title: "Big Story",
-      tldr: "Many posts.",
+      title: "Linked Story",
+      tldr: "Click to read.",
       status: "published",
       post_count: 5,
       latest_post_at: 1.day.ago
     )
-    5.times do |i|
-      post = Post.create!(title: "Story Post #{i}", status: "published", visibility: "public", published_at: i.days.ago, author: @admin)
-      story.posts << post
-    end
 
     get stories_path
 
     assert_response :success
-    assert_match(/See all 5 posts/, response.body)
-  end
-
-  test "index does not show 'See all' link when story has 3 or fewer posts" do
-    story = Story.create!(
-      title: "Small Story",
-      tldr: "Few posts.",
-      status: "published",
-      post_count: 2,
-      latest_post_at: 1.day.ago
-    )
-    2.times do |i|
-      post = Post.create!(title: "Story Post #{i}", status: "published", visibility: "public", published_at: i.days.ago, author: @admin)
-      story.posts << post
-    end
-
-    get stories_path
-
-    assert_response :success
-    assert_no_match(/See all/, response.body)
+    assert_select "a[href=?]", story_path(story)
   end
 
   test "index shows orphan posts not in any story" do
@@ -137,7 +112,7 @@ class StoriesControllerTest < ActionDispatch::IntegrationTest
 
     assert_response :success
     assert_match(/Standalone Essay About Nothing/, response.body)
-    assert_match(/More Posts/, response.body)
+    assert_match(/More from Garry's List/, response.body)
   end
 
   test "index shows empty state when no stories or posts" do
@@ -195,7 +170,9 @@ class StoriesControllerTest < ActionDispatch::IntegrationTest
 
     get story_path(@story)
     assert_response :success
-    assert_match(/Wealth Tax Post/, response.body)
+    # Post title no longer shown as visible text (removed in v0.25),
+    # but the post link is present
+    assert_select "a[href=?]", post_path(post)
   end
 
   test "show returns 404 for archived story" do
@@ -274,6 +251,8 @@ class StoriesControllerTest < ActionDispatch::IntegrationTest
 
     get story_path(@story)
     assert_response :success
-    assert_match(/No Commentary Post/, response.body)
+    # Post title no longer shown as visible text (removed in v0.25),
+    # but the post link is still present
+    assert_select "a[href=?]", post_path(post)
   end
 end

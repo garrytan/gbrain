@@ -4,7 +4,7 @@ class StoriesController < ApplicationController
   def index
     @wide_layout = true
     @stories = Story.published
-      .includes(:channels, posts: :featured_content_media)
+      .includes(:channels, representative_post: :featured_content_media)
       .by_latest
 
     # Orphan posts: published posts not in any story
