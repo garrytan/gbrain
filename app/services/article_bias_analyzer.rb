@@ -325,6 +325,12 @@ class ArticleBiasAnalyzer < ArticleAnalyzerBase
     Look at: descriptive language, narrative positioning, humanizing vs dehumanizing
     details, sympathetic vs hostile framing.
 
+    ## Entity Sentiments
+    For each organization mentioned in the article, assess how the ARTICLE (not quotes)
+    treats them. This is the reporter/publication's editorial stance, not sources'.
+    Look at: descriptive language, accomplishments vs failures highlighted,
+    sympathetic vs hostile framing, loaded qualifiers.
+
     ## Implied Beliefs
     Refine and validate the implied beliefs extracted in Pass 1. Add any the
     extraction missed. Remove any that aren't well-supported by the article's
@@ -387,6 +393,21 @@ class ArticleBiasAnalyzer < ArticleAnalyzerBase
             required: %w[name sentiment intensity evidence framing]
           },
           description: "How the article (not quotes) treats each mentioned person. Assess the reporter/publication's sentiment."
+        },
+        entity_sentiments: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              name: { type: "string", description: "Organization name" },
+              sentiment: { type: "string", enum: %w[positive negative neutral], description: "Article's sentiment toward this organization" },
+              intensity: { type: "integer", description: "1 (mild) to 5 (extreme)" },
+              evidence: { type: "string", description: "Key sentence(s) showing this sentiment" },
+              framing: { type: "string", enum: %w[praised criticized neutral_subject], description: "Editorial treatment: praised (favorable), criticized (unfavorable), neutral_subject (factual)" }
+            },
+            required: %w[name sentiment intensity evidence framing]
+          },
+          description: "How the article (not quotes) treats each mentioned organization."
         },
         implied_beliefs: {
           type: "array",
@@ -483,8 +504,9 @@ class ArticleBiasAnalyzer < ArticleAnalyzerBase
         }
       },
       required: %w[bias_score quality_score bias_reasoning violation_scores
-                    figure_sentiments implied_beliefs logical_fallacies loaded_language
-                    sourcing_analysis unsubstantiated_claims framing_analysis key_concerns]
+                    figure_sentiments entity_sentiments implied_beliefs logical_fallacies
+                    loaded_language sourcing_analysis unsubstantiated_claims framing_analysis
+                    key_concerns]
     }
   }.freeze
 
@@ -504,6 +526,7 @@ class ArticleBiasAnalyzer < ArticleAnalyzerBase
     log "  bias_score: #{judgment[:bias_score]}, quality_score: #{judgment[:quality_score]}"
     log "  violations: #{count_violations(judgment[:violation_scores])}"
     log "  figure_sentiments: #{judgment[:figure_sentiments]&.length || 0}"
+    log "  entity_sentiments: #{judgment[:entity_sentiments]&.length || 0}"
     log "  total tokens: #{@total_input_tokens} in / #{@total_output_tokens} out"
 
     judgment.merge(
@@ -585,6 +608,7 @@ class ArticleBiasAnalyzer < ArticleAnalyzerBase
       bias_reasoning: input[:bias_reasoning],
       violation_scores: violations,
       figure_sentiments: Array.wrap(input[:figure_sentiments]).select { |f| f.is_a?(Hash) },
+      entity_sentiments: Array.wrap(input[:entity_sentiments]).select { |e| e.is_a?(Hash) },
       implied_beliefs: Array.wrap(input[:implied_beliefs]).select { |b| b.is_a?(String) },
       logical_fallacies: Array.wrap(input[:logical_fallacies]).select { |f| f.is_a?(Hash) },
       loaded_language: Array.wrap(input[:loaded_language]).select { |l| l.is_a?(Hash) },
@@ -659,6 +683,18 @@ class ArticleBiasAnalyzer < ArticleAnalyzerBase
         name = f[:name] || f["name"]
         affiliation = f[:affiliation] || f["affiliation"]
         parts << "  - #{name}#{affiliation ? " (#{affiliation})" : ""} [#{role}]"
+      end
+      parts << ""
+    end
+
+    entities = Array.wrap(extraction[:mentioned_entities]).select { |e| e.is_a?(Hash) }
+    if entities.any?
+      parts << "MENTIONED ENTITIES (assess sentiment for each):"
+      entities.each do |e|
+        name = e[:name] || e["name"]
+        entity_type = e[:entity_type] || e["entity_type"]
+        role = e[:role] || e["role"]
+        parts << "  - #{name}#{entity_type ? " (#{entity_type})" : ""} [#{role}]"
       end
       parts << ""
     end
