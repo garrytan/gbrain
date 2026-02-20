@@ -9,7 +9,7 @@ class Admin::BaseController < ApplicationController
     @pending_count = Post.pending_review.count
     @generating_failed_count = Post.generating_or_failed.count
     @pending_memberships_count = Membership.applied.count
-    @unread_replies_count = UserReply.unread.count
+    @needs_review_replies_count = UserReply.needs_review.count
     @draft_stories_count = Story.draft.count
   end
 end
