@@ -4,6 +4,17 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.25.1.0] - 2026-02-19
+
+### Added
+- **Modular tile grid stories index** — `/stories` redesigned as a dense newspaper-style tile grid with image backgrounds, gradient overlays, and Fraunces titles. Row 1: big 2x2 + four 1x1 tiles. Row 2: two wide 2x1 + big 2x2. Row 3: up to eight 1x1 tiles. Conditional rendering based on story count
+- **`_story_tile` partial** — DRY tile component accepting `:large`, `:small`, `:wide` sizes with appropriate aspect ratios, title sizing, and padding
+- **`stories:regenerate` rake task** — regenerate all published stories or a single story by ID with full logging to `log/stories_regenerate.log`
+
+### Changed
+- Stories index eager-loads `representative_post: :featured_content_media` instead of all posts (N+1 fix)
+- Orphan posts section renamed to "More from Garry's List"
+
 ## [0.25.0.0] - 2026-02-19
 
 ### Added
