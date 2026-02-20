@@ -7,7 +7,10 @@
 #
 class AddOutletModeToPublications < ActiveRecord::Migration[8.0]
   def up
-    add_column :publications, :outlet_mode, :string, default: "news"
+    # Column may already exist — added early in 100004 to satisfy AR validations.
+    unless column_exists?(:publications, :outlet_mode)
+      add_column :publications, :outlet_mode, :string, default: "news"
+    end
 
     # Garry's List is a commentary-only publication (blog posts, not news).
     # Look up by root_url since slug may vary across instances.
@@ -18,6 +21,6 @@ class AddOutletModeToPublications < ActiveRecord::Migration[8.0]
   end
 
   def down
-    remove_column :publications, :outlet_mode
+    remove_column :publications, :outlet_mode if column_exists?(:publications, :outlet_mode)
   end
 end
