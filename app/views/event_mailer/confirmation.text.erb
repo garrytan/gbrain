@@ -1,0 +1,17 @@
+You're confirmed: <%= @event.name %>
+<%= "=" * ("You're confirmed: #{@event.name}".length) %>
+
+Hey <%= @first_name %> — you're all set!
+
+<%= @event.name %>
+<% if @event.event_date -%>
+<%= @event.event_date.strftime("%A, %B %d, %Y at %l:%M %p") %>
+<% end -%>
+<% if @event.location.present? -%>
+<%= @event.location %>
+<% end -%>
+
+We'll see you there!
+
+--
+Garry's List - Common-sense civic engagement for California

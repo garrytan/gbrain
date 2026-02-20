@@ -3,8 +3,8 @@
 # PostGenerationJudge uses LLM-as-judge to evaluate generated blog posts
 # Evaluates subjective quality dimensions like voice fidelity, embed usage, and attribution
 class PostGenerationJudge
-  MODEL = "claude-sonnet-4-20250514"
-  PG_MODEL = "claude-opus-4-20250514"
+  MODEL = AnthropicAdapter::MODEL_SONNET
+  PG_MODEL = AnthropicAdapter::MODEL_OPUS
 
   CRITERIA = {
     no_embed_repetition: {

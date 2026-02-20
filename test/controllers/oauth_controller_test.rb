@@ -102,6 +102,40 @@ class OauthControllerTest < ActionDispatch::IntegrationTest
     assert_in_delta original_time, user.reload.email_verified_at, 1.second
   end
 
+  # ─── Discovered user unification via OAuth ────────────────
+
+  test "google callback clears discovered flags for discovered user" do
+    discovered = ContactDiscoveryService.find_or_discover("oauth-disc@example.com", source: "inbox_cc")
+    assert discovered.discovered?
+    assert_equal "off", discovered.email_frequency
+
+    mock_token = mock("token")
+    mock_token.stubs(:token).returns("fake-access-token")
+
+    mock_auth_code = mock("auth_code")
+    mock_auth_code.stubs(:get_token).returns(mock_token)
+
+    mock_client = mock("client")
+    mock_client.stubs(:auth_code).returns(mock_auth_code)
+
+    OAuth2::Client.stubs(:new).returns(mock_client)
+
+    google_user_info = { "id" => "google_disc_1", "email" => "oauth-disc@example.com", "name" => "OAuth Discovered" }
+    stub_response = stub(body: google_user_info.to_json)
+    Net::HTTP.stubs(:get_response).returns(stub_response)
+
+    assert_no_difference "User.count" do
+      get oauth_google_callback_path, params: { code: "fake-auth-code" }
+    end
+
+    discovered.reload
+    assert_nil discovered.discovered_via
+    assert_nil discovered.discovered_at
+    assert_equal false, discovered.force_password_reset
+    assert_equal User::DEFAULT_EMAIL_FREQUENCY, discovered.email_frequency
+    assert_equal "google", discovered.provider
+  end
+
   test "google callback handles error param" do
     get oauth_google_callback_path, params: { error: "access_denied" }
 

@@ -144,6 +144,20 @@ class WelcomeEmailGenerationJobTest < ActiveSupport::TestCase
     end
   end
 
+  test "marks email failed on unexpected exception" do
+    email = UserEmail.create!(user: @user, email_type: "welcome", status: "generating")
+
+    AnthropicAdapter.any_instance.stubs(:chat).raises(RuntimeError, "API timeout")
+
+    assert_nothing_raised do
+      WelcomeEmailGenerationJob.perform_now(@user.id)
+    end
+
+    email.reload
+    assert_equal "failed", email.status
+    assert_includes email.error_message, "API timeout"
+  end
+
   test "passes corrections kwarg to generator" do
     UserEmail.create!(user: @user, email_type: "welcome", status: "generating")
 

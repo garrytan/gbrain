@@ -1159,7 +1159,10 @@ CREATE TABLE public.elections (
     metadata jsonb DEFAULT '{}'::jsonb,
     name character varying,
     registration_deadline date,
-    updated_at timestamp(6) without time zone NOT NULL
+    updated_at timestamp(6) without time zone NOT NULL,
+    ca_sos_race_ids jsonb DEFAULT '{}'::jsonb,
+    reporting_pct numeric(5,2),
+    last_synced_at timestamp(6) without time zone
 );
 
 
@@ -1180,6 +1183,47 @@ CREATE SEQUENCE public.elections_id_seq
 --
 
 ALTER SEQUENCE public.elections_id_seq OWNED BY public.elections.id;
+
+
+--
+-- Name: email_attachments; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.email_attachments (
+    id bigint NOT NULL,
+    user_reply_id bigint NOT NULL,
+    resend_attachment_id character varying NOT NULL,
+    filename character varying NOT NULL,
+    content_type character varying NOT NULL,
+    byte_size integer,
+    extracted_text text,
+    visual_description text,
+    processing_status character varying DEFAULT 'pending'::character varying NOT NULL,
+    last_error character varying,
+    error_count integer DEFAULT 0 NOT NULL,
+    processed_at timestamp(6) without time zone,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: email_attachments_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.email_attachments_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: email_attachments_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.email_attachments_id_seq OWNED BY public.email_attachments.id;
 
 
 --
@@ -1219,6 +1263,92 @@ CREATE SEQUENCE public.email_events_id_seq
 --
 
 ALTER SEQUENCE public.email_events_id_seq OWNED BY public.email_events.id;
+
+
+--
+-- Name: event_invitations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.event_invitations (
+    id bigint NOT NULL,
+    event_id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    status character varying DEFAULT 'awaiting_reply'::character varying NOT NULL,
+    invited_at timestamp(6) without time zone,
+    responded_at timestamp(6) without time zone,
+    confirmed_at timestamp(6) without time zone,
+    declined_at timestamp(6) without time zone,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    drip_step integer DEFAULT 0 NOT NULL,
+    last_drip_at timestamp(6) without time zone,
+    next_drip_at timestamp(6) without time zone
+);
+
+
+--
+-- Name: event_invitations_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.event_invitations_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: event_invitations_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.event_invitations_id_seq OWNED BY public.event_invitations.id;
+
+
+--
+-- Name: events; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.events (
+    id bigint NOT NULL,
+    name character varying NOT NULL,
+    description text,
+    event_date timestamp(6) without time zone,
+    capacity integer DEFAULT 888,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    score_threshold integer,
+    auto_invite_enabled boolean DEFAULT false NOT NULL,
+    drip_interval_days integer DEFAULT 3 NOT NULL,
+    drip_1_subject character varying,
+    drip_1_body text,
+    drip_2_subject character varying,
+    drip_2_body text,
+    drip_3_subject character varying,
+    drip_3_body text,
+    location character varying,
+    confirmation_subject character varying,
+    confirmation_body text
+);
+
+
+--
+-- Name: events_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.events_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: events_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.events_id_seq OWNED BY public.events.id;
 
 
 --
@@ -1437,7 +1567,8 @@ CREATE TABLE public.memberships (
     influential_leader text,
     evaluation_data jsonb DEFAULT '{}'::jsonb,
     civic_issues_selected jsonb DEFAULT '[]'::jsonb,
-    civic_engagement_selected jsonb DEFAULT '[]'::jsonb
+    civic_engagement_selected jsonb DEFAULT '[]'::jsonb,
+    skipped_at timestamp(6) without time zone
 );
 
 
@@ -1477,7 +1608,8 @@ CREATE TABLE public.offices (
     term_years integer,
     title character varying NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL,
-    voting_method character varying
+    voting_method character varying,
+    slug character varying
 );
 
 
@@ -1629,7 +1761,9 @@ CREATE TABLE public.people (
     slug character varying NOT NULL,
     social_links jsonb DEFAULT '{}'::jsonb,
     updated_at timestamp(6) without time zone NOT NULL,
-    website character varying
+    website character varying,
+    vote_smart_id integer,
+    interest_group_ratings jsonb DEFAULT '{}'::jsonb
 );
 
 
@@ -1683,6 +1817,39 @@ CREATE SEQUENCE public.permaslugs_id_seq
 --
 
 ALTER SEQUENCE public.permaslugs_id_seq OWNED BY public.permaslugs.id;
+
+
+--
+-- Name: post_authors; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.post_authors (
+    id bigint NOT NULL,
+    post_id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    "position" integer DEFAULT 0 NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: post_authors_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.post_authors_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: post_authors_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.post_authors_id_seq OWNED BY public.post_authors.id;
 
 
 --
@@ -1944,7 +2111,6 @@ CREATE TABLE public.races (
     district_number integer,
     district_type character varying,
     election_id bigint NOT NULL,
-    gl_endorsed_candidate_id bigint,
     is_recall boolean DEFAULT false,
     is_runoff boolean DEFAULT false,
     is_special boolean DEFAULT false,
@@ -2321,7 +2487,7 @@ ALTER SEQUENCE public.user_channel_preferences_id_seq OWNED BY public.user_chann
 CREATE TABLE public.user_emails (
     id bigint NOT NULL,
     digest_run_id bigint,
-    user_id bigint NOT NULL,
+    user_id bigint,
     status character varying DEFAULT 'pending'::character varying NOT NULL,
     generated_subject character varying,
     generated_body text,
@@ -2347,7 +2513,11 @@ CREATE TABLE public.user_emails (
     email_type character varying DEFAULT 'digest'::character varying NOT NULL,
     conversation_id bigint,
     in_response_to_reply_id bigint,
-    sent_message_id character varying
+    sent_message_id character varying,
+    final_to jsonb DEFAULT '[]'::jsonb,
+    final_cc jsonb DEFAULT '[]'::jsonb,
+    final_bcc jsonb DEFAULT '[]'::jsonb,
+    retry_count integer DEFAULT 0 NOT NULL
 );
 
 
@@ -2495,8 +2665,8 @@ ALTER SEQUENCE public.user_political_profiles_id_seq OWNED BY public.user_politi
 
 CREATE TABLE public.user_replies (
     id bigint NOT NULL,
-    user_email_id bigint NOT NULL,
-    user_id bigint NOT NULL,
+    user_email_id bigint,
+    user_id bigint,
     raw_body text NOT NULL,
     extracted_body text,
     from_email character varying,
@@ -2510,7 +2680,11 @@ CREATE TABLE public.user_replies (
     updated_at timestamp(6) without time zone NOT NULL,
     admin_read_at timestamp(6) without time zone,
     conversation_id bigint,
-    inbox_status character varying DEFAULT 'pending'::character varying
+    inbox_status character varying DEFAULT 'pending'::character varying,
+    to_addresses jsonb DEFAULT '[]'::jsonb,
+    cc_addresses jsonb DEFAULT '[]'::jsonb,
+    html_body text,
+    resend_email_id character varying
 );
 
 
@@ -2570,7 +2744,12 @@ CREATE TABLE public.users (
     email_verified_at timestamp(6) without time zone,
     signup_metadata jsonb DEFAULT '{}'::jsonb,
     last_digest_sent_at timestamp(6) without time zone,
-    first_name_extracted character varying
+    first_name_extracted character varying,
+    blocked_at timestamp(6) without time zone,
+    blocked_by_id bigint,
+    discovered_via character varying,
+    discovered_at timestamp(6) without time zone,
+    force_password_reset boolean DEFAULT false NOT NULL
 );
 
 
@@ -2866,10 +3045,31 @@ ALTER TABLE ONLY public.elections ALTER COLUMN id SET DEFAULT nextval('public.el
 
 
 --
+-- Name: email_attachments id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.email_attachments ALTER COLUMN id SET DEFAULT nextval('public.email_attachments_id_seq'::regclass);
+
+
+--
 -- Name: email_events id; Type: DEFAULT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.email_events ALTER COLUMN id SET DEFAULT nextval('public.email_events_id_seq'::regclass);
+
+
+--
+-- Name: event_invitations id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.event_invitations ALTER COLUMN id SET DEFAULT nextval('public.event_invitations_id_seq'::regclass);
+
+
+--
+-- Name: events id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.events ALTER COLUMN id SET DEFAULT nextval('public.events_id_seq'::regclass);
 
 
 --
@@ -2957,6 +3157,13 @@ ALTER TABLE ONLY public.permaslugs ALTER COLUMN id SET DEFAULT nextval('public.p
 
 
 --
+-- Name: post_authors id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.post_authors ALTER COLUMN id SET DEFAULT nextval('public.post_authors_id_seq'::regclass);
+
+
+--
 -- Name: post_bundle_associations id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -3017,27 +3224,6 @@ ALTER TABLE ONLY public.sessions ALTER COLUMN id SET DEFAULT nextval('public.ses
 --
 
 ALTER TABLE ONLY public.social_connections ALTER COLUMN id SET DEFAULT nextval('public.social_connections_id_seq'::regclass);
-
-
---
--- Name: stories id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.stories ALTER COLUMN id SET DEFAULT nextval('public.stories_id_seq'::regclass);
-
-
---
--- Name: story_channels id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.story_channels ALTER COLUMN id SET DEFAULT nextval('public.story_channels_id_seq'::regclass);
-
-
---
--- Name: story_posts id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.story_posts ALTER COLUMN id SET DEFAULT nextval('public.story_posts_id_seq'::regclass);
 
 
 --
@@ -3333,11 +3519,35 @@ ALTER TABLE ONLY public.elections
 
 
 --
+-- Name: email_attachments email_attachments_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.email_attachments
+    ADD CONSTRAINT email_attachments_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: email_events email_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.email_events
     ADD CONSTRAINT email_events_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: event_invitations event_invitations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.event_invitations
+    ADD CONSTRAINT event_invitations_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: events events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.events
+    ADD CONSTRAINT events_pkey PRIMARY KEY (id);
 
 
 --
@@ -3437,6 +3647,14 @@ ALTER TABLE ONLY public.permaslugs
 
 
 --
+-- Name: post_authors post_authors_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.post_authors
+    ADD CONSTRAINT post_authors_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: post_bundle_associations post_bundle_associations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3514,30 +3732,6 @@ ALTER TABLE ONLY public.sessions
 
 ALTER TABLE ONLY public.social_connections
     ADD CONSTRAINT social_connections_pkey PRIMARY KEY (id);
-
-
---
--- Name: stories stories_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.stories
-    ADD CONSTRAINT stories_pkey PRIMARY KEY (id);
-
-
---
--- Name: story_channels story_channels_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.story_channels
-    ADD CONSTRAINT story_channels_pkey PRIMARY KEY (id);
-
-
---
--- Name: story_posts story_posts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.story_posts
-    ADD CONSTRAINT story_posts_pkey PRIMARY KEY (id);
 
 
 --
@@ -3711,20 +3905,6 @@ CREATE UNIQUE INDEX idx_social_connections_active_provider_uid ON public.social_
 --
 
 CREATE UNIQUE INDEX idx_social_connections_active_user_provider ON public.social_connections USING btree (user_id, provider) WHERE (disconnected_at IS NULL);
-
-
---
--- Name: idx_story_channels_unique; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX idx_story_channels_unique ON public.story_channels USING btree (story_id, channel_id);
-
-
---
--- Name: idx_story_posts_unique; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX idx_story_posts_unique ON public.story_posts USING btree (story_id, post_id);
 
 
 --
@@ -4295,6 +4475,27 @@ CREATE UNIQUE INDEX index_elections_on_jurisdiction_id_and_date_and_election_typ
 
 
 --
+-- Name: index_email_attachments_on_processing_status; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_email_attachments_on_processing_status ON public.email_attachments USING btree (processing_status);
+
+
+--
+-- Name: index_email_attachments_on_resend_attachment_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_email_attachments_on_resend_attachment_id ON public.email_attachments USING btree (resend_attachment_id);
+
+
+--
+-- Name: index_email_attachments_on_user_reply_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_email_attachments_on_user_reply_id ON public.email_attachments USING btree (user_reply_id);
+
+
+--
 -- Name: index_email_events_on_email_address; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4327,6 +4528,48 @@ CREATE INDEX index_email_events_on_resend_email_id_and_event_type ON public.emai
 --
 
 CREATE INDEX index_email_events_on_user_id ON public.email_events USING btree (user_id);
+
+
+--
+-- Name: index_event_invitations_on_event_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_event_invitations_on_event_id ON public.event_invitations USING btree (event_id);
+
+
+--
+-- Name: index_event_invitations_on_event_id_and_status; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_event_invitations_on_event_id_and_status ON public.event_invitations USING btree (event_id, status);
+
+
+--
+-- Name: index_event_invitations_on_event_id_and_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_event_invitations_on_event_id_and_user_id ON public.event_invitations USING btree (event_id, user_id);
+
+
+--
+-- Name: index_event_invitations_on_next_drip_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_event_invitations_on_next_drip_at ON public.event_invitations USING btree (next_drip_at) WHERE (next_drip_at IS NOT NULL);
+
+
+--
+-- Name: index_event_invitations_on_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_event_invitations_on_user_id ON public.event_invitations USING btree (user_id);
+
+
+--
+-- Name: index_events_on_name; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_events_on_name ON public.events USING btree (name);
 
 
 --
@@ -4491,6 +4734,13 @@ CREATE UNIQUE INDEX index_offices_on_jurisdiction_id_and_title ON public.offices
 
 
 --
+-- Name: index_offices_on_slug; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_offices_on_slug ON public.offices USING btree (slug);
+
+
+--
 -- Name: index_organizations_on_active; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4568,6 +4818,13 @@ CREATE UNIQUE INDEX index_people_on_slug ON public.people USING btree (slug);
 
 
 --
+-- Name: index_people_on_vote_smart_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_people_on_vote_smart_id ON public.people USING btree (vote_smart_id);
+
+
+--
 -- Name: index_permaslugs_on_post_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4579,6 +4836,34 @@ CREATE INDEX index_permaslugs_on_post_id ON public.permaslugs USING btree (post_
 --
 
 CREATE UNIQUE INDEX index_permaslugs_on_slug ON public.permaslugs USING btree (slug);
+
+
+--
+-- Name: index_post_authors_on_post_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_post_authors_on_post_id ON public.post_authors USING btree (post_id);
+
+
+--
+-- Name: index_post_authors_on_post_id_and_position; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_post_authors_on_post_id_and_position ON public.post_authors USING btree (post_id, "position");
+
+
+--
+-- Name: index_post_authors_on_post_id_and_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_post_authors_on_post_id_and_user_id ON public.post_authors USING btree (post_id, user_id);
+
+
+--
+-- Name: index_post_authors_on_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_post_authors_on_user_id ON public.post_authors USING btree (user_id);
 
 
 --
@@ -4852,13 +5137,6 @@ CREATE INDEX index_races_on_election_id ON public.races USING btree (election_id
 --
 
 CREATE UNIQUE INDEX index_races_on_election_id_and_office_id_and_district_id ON public.races USING btree (election_id, office_id, district_id) WHERE (office_id IS NOT NULL);
-
-
---
--- Name: index_races_on_gl_endorsed_candidate_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX index_races_on_gl_endorsed_candidate_id ON public.races USING btree (gl_endorsed_candidate_id);
 
 
 --
@@ -5177,6 +5455,13 @@ CREATE UNIQUE INDEX index_user_replies_on_message_id ON public.user_replies USIN
 
 
 --
+-- Name: index_user_replies_on_resend_email_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_user_replies_on_resend_email_id ON public.user_replies USING btree (resend_email_id) WHERE (resend_email_id IS NOT NULL);
+
+
+--
 -- Name: index_user_replies_on_user_email_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -5188,6 +5473,13 @@ CREATE INDEX index_user_replies_on_user_email_id ON public.user_replies USING bt
 --
 
 CREATE INDEX index_user_replies_on_user_id ON public.user_replies USING btree (user_id);
+
+
+--
+-- Name: index_users_on_blocked; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_users_on_blocked ON public.users USING btree (blocked_at) WHERE (blocked_at IS NOT NULL);
 
 
 --
@@ -5463,14 +5755,6 @@ ALTER TABLE ONLY public.post_bundle_associations
 
 
 --
--- Name: story_channels fk_rails_1a65bed0c6; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.story_channels
-    ADD CONSTRAINT fk_rails_1a65bed0c6 FOREIGN KEY (story_id) REFERENCES public.stories(id);
-
-
---
 -- Name: incumbents fk_rails_2284251647; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5559,11 +5843,27 @@ ALTER TABLE ONLY public.content_chunks
 
 
 --
+-- Name: email_attachments fk_rails_34b49039d1; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.email_attachments
+    ADD CONSTRAINT fk_rails_34b49039d1 FOREIGN KEY (user_reply_id) REFERENCES public.user_replies(id);
+
+
+--
 -- Name: x_posts fk_rails_364e6002a0; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.x_posts
     ADD CONSTRAINT fk_rails_364e6002a0 FOREIGN KEY (content_bundle_id) REFERENCES public.content_bundles(id);
+
+
+--
+-- Name: post_authors fk_rails_36de943768; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.post_authors
+    ADD CONSTRAINT fk_rails_36de943768 FOREIGN KEY (post_id) REFERENCES public.posts(id);
 
 
 --
@@ -5580,14 +5880,6 @@ ALTER TABLE ONLY public.x_posts
 
 ALTER TABLE ONLY public.publications
     ADD CONSTRAINT fk_rails_39139e7f52 FOREIGN KEY (organization_id) REFERENCES public.organizations(id);
-
-
---
--- Name: races fk_rails_39c618632e; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.races
-    ADD CONSTRAINT fk_rails_39c618632e FOREIGN KEY (gl_endorsed_candidate_id) REFERENCES public.candidates(id);
 
 
 --
@@ -5668,14 +5960,6 @@ ALTER TABLE ONLY public.user_channel_preferences
 
 ALTER TABLE ONLY public.user_memories
     ADD CONSTRAINT fk_rails_66667aed9d FOREIGN KEY (user_id) REFERENCES public.users(id);
-
-
---
--- Name: story_posts fk_rails_67737c3054; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.story_posts
-    ADD CONSTRAINT fk_rails_67737c3054 FOREIGN KEY (post_id) REFERENCES public.posts(id);
 
 
 --
@@ -5823,6 +6107,14 @@ ALTER TABLE ONLY public.ballot_measures
 
 
 --
+-- Name: event_invitations fk_rails_9d17290119; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.event_invitations
+    ADD CONSTRAINT fk_rails_9d17290119 FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+
+--
 -- Name: highlight_sets fk_rails_9d5abd6600; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5836,14 +6128,6 @@ ALTER TABLE ONLY public.highlight_sets
 
 ALTER TABLE ONLY public.content_sources
     ADD CONSTRAINT fk_rails_a45f8190c7 FOREIGN KEY (parent_content_source_id) REFERENCES public.content_sources(id);
-
-
---
--- Name: story_channels fk_rails_a57ed32345; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.story_channels
-    ADD CONSTRAINT fk_rails_a57ed32345 FOREIGN KEY (channel_id) REFERENCES public.channels(id);
 
 
 --
@@ -5871,14 +6155,6 @@ ALTER TABLE ONLY public.article_crawls
 
 
 --
--- Name: story_posts fk_rails_b3a0b1dbb3; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.story_posts
-    ADD CONSTRAINT fk_rails_b3a0b1dbb3 FOREIGN KEY (story_id) REFERENCES public.stories(id);
-
-
---
 -- Name: user_emails fk_rails_bbf5d68d3e; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5892,14 +6168,6 @@ ALTER TABLE ONLY public.user_emails
 
 ALTER TABLE ONLY public.content_bundle_items
     ADD CONSTRAINT fk_rails_bd7eaae60a FOREIGN KEY (content_source_id) REFERENCES public.content_sources(id);
-
-
---
--- Name: user_replies fk_rails_be681bbeac; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.user_replies
-    ADD CONSTRAINT fk_rails_be681bbeac FOREIGN KEY (conversation_id) REFERENCES public.user_emails(id);
 
 
 --
@@ -5999,6 +6267,14 @@ ALTER TABLE ONLY public.posts
 
 
 --
+-- Name: post_authors fk_rails_e41308ddb1; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.post_authors
+    ADD CONSTRAINT fk_rails_e41308ddb1 FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+
+--
 -- Name: content_sources fk_rails_e5a2ac97a6; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6063,11 +6339,27 @@ ALTER TABLE ONLY public.highlight_sets
 
 
 --
+-- Name: event_invitations fk_rails_f85852b8c8; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.event_invitations
+    ADD CONSTRAINT fk_rails_f85852b8c8 FOREIGN KEY (event_id) REFERENCES public.events(id);
+
+
+--
 -- Name: content_media fk_rails_f95bb219cf; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.content_media
     ADD CONSTRAINT fk_rails_f95bb219cf FOREIGN KEY (duplicate_of_id) REFERENCES public.content_media(id);
+
+
+--
+-- Name: users fk_rails_f986d95c2c; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.users
+    ADD CONSTRAINT fk_rails_f986d95c2c FOREIGN KEY (blocked_by_id) REFERENCES public.users(id);
 
 
 --
@@ -6109,14 +6401,32 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260219214306'),
+('20260219201656'),
+('20260219130000'),
 ('20260219100000'),
+('20260219070000'),
+('20260219060000'),
+('20260219040000'),
+('20260219033751'),
+('20260219010939'),
+('20260219001054'),
+('20260219001053'),
 ('20260219000000'),
+('20260218202220'),
 ('20260218200001'),
 ('20260218200000'),
+('20260218160502'),
+('20260218155643'),
+('20260218150433'),
 ('20260218100000'),
+('20260218044002'),
+('20260218043957'),
 ('20260218000000'),
 ('20260217055148'),
 ('20260216161721'),
+('20260216090951'),
+('20260216075656'),
 ('20260215060447'),
 ('20260215035604'),
 ('20260215000001'),

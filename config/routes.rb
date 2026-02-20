@@ -30,7 +30,12 @@ Rails.application.routes.draw do
   # Account settings
   resource :account, only: %i[show update] do
     patch :update_password, on: :member
+    get :set_password, on: :member
   end
+
+  # Event RSVP (token-based, no login required)
+  get "rsvp/:token", to: "event_rsvps#show", as: :event_rsvp
+  post "rsvp/:token", to: "event_rsvps#update"
 
   # Public pages
   root "pages#home"
@@ -42,6 +47,7 @@ Rails.application.routes.draw do
   post "invite", to: "invite_codes#create", as: :invite
   delete "invite", to: "invite_codes#destroy", as: :forget_invite
   post "article-join", to: "applications#quick_start", as: :article_join
+  get "blocked", to: "pages#blocked"
   get "terms", to: "pages#terms"
   get "privacy", to: "pages#privacy"
   get "privacy/state", to: "pages#state_privacy", as: :state_privacy
@@ -118,9 +124,12 @@ Rails.application.routes.draw do
     resources :users, only: %i[index show edit update] do
       collection do
         get :search
+        get :export
       end
       member do
         post :impersonate
+        post :block
+        post :unblock
         get :summary
         post :clear_bounce
         post :mark_replies_read
@@ -178,6 +187,9 @@ Rails.application.routes.draw do
         get :review
         post :batch_generate_welcome
         post :batch_regenerate_welcome
+        post :send_queued_welcomes
+        post :retry_failed_welcomes
+        post :retry_stuck_sending
       end
       member do
         post :approve
@@ -187,6 +199,9 @@ Rails.application.routes.draw do
         post :resync_x
         post :resync_linkedin
         post :regenerate_welcome
+        post :skip
+        post :unskip
+        patch :save_welcome_edits
       end
     end
     resources :team_members
@@ -266,17 +281,28 @@ Rails.application.routes.draw do
         post :set_thumbnail
       end
     end
+    resources :events do
+      member do
+        post :invite
+        post :reset_invitation
+        patch :campaign_settings
+        patch :update_drip_templates
+        post :batch_invite_above_threshold
+      end
+    end
     resources :feature_flags, only: [:index, :update]
     resources :digests, only: [:index, :show, :create] do
       member do
         get :generation_status
         post :send_queued
+        post :retry_failed
         post :regenerate
       end
       resources :emails, controller: "user_emails", only: [:index, :show, :update] do
         member do
           post :approve
           post :skip
+          post :unskip
           post :send_single
           post :reset
           post :regenerate
@@ -289,12 +315,20 @@ Rails.application.routes.draw do
     resources :inbox, only: [:index, :show], controller: "inbox" do
       collection do
         get :rewrites
+        post :send_queued
+        post :retry_failed
+        post :skip_reply
+        post :unskip_reply
+        post :generate_response
       end
     end
     resources :inbox_responses, only: [:show, :update] do
       member do
         post :approve
+        post :send_single
         post :skip
+        post :unskip
+        post :unapprove
         post :regenerate
       end
     end

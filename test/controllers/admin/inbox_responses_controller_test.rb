@@ -1,0 +1,259 @@
+require "test_helper"
+
+class Admin::InboxResponsesControllerTest < ActionDispatch::IntegrationTest
+  setup do
+    @admin = users(:admin_user)
+    sign_in_as(@admin)
+
+    @reply = user_replies(:response_source_reply_one)
+    @inbox_response = UserEmail.create!(
+      user: users(:verified_user),
+      email_type: "response",
+      status: "generated",
+      generated_body: "Thanks for your thoughts on the housing bill! Really appreciate your support.",
+      in_response_to_reply: @reply
+    )
+  end
+
+  # ─── show ────────────────────────────────────────────────────────
+
+  test "show returns response JSON" do
+    get admin_inbox_response_path(@inbox_response), as: :json
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert_equal @inbox_response.id, data["id"]
+    assert_equal "generated", data["status"]
+    assert_equal @inbox_response.generated_body, data["generated_body"]
+  end
+
+  # ─── update ──────────────────────────────────────────────────────
+
+  test "update saves final_body and computes diff" do
+    patch admin_inbox_response_path(@inbox_response), params: {
+      final_body: "Revised response body"
+    }, as: :json
+
+    assert_response :success
+    @inbox_response.reload
+    assert_equal "Revised response body", @inbox_response.final_body
+    assert @inbox_response.diff.present?, "Expected diff to be computed"
+  end
+
+  # ─── approve (queue only — does NOT send) ──────────────────────
+
+  test "approve queues response without sending" do
+    SendResponseJob.expects(:perform_later).never
+
+    post approve_admin_inbox_response_path(@inbox_response), as: :json
+    assert_response :success
+
+    @inbox_response.reload
+    assert_equal "approved", @inbox_response.status
+    assert @inbox_response.approved_at.present?
+  end
+
+  test "approve sets reply inbox_status to approved" do
+    post approve_admin_inbox_response_path(@inbox_response), as: :json
+    assert_response :success
+
+    @reply.reload
+    assert_equal "approved", @reply.inbox_status
+  end
+
+  test "approve with edited final_body saves edits and computes diff" do
+    post approve_admin_inbox_response_path(@inbox_response), params: {
+      final_body: "Edited response for approve"
+    }, as: :json
+
+    assert_response :success
+    @inbox_response.reload
+    assert_equal "Edited response for approve", @inbox_response.final_body
+    assert @inbox_response.diff.present?
+  end
+
+  # ─── send_single (approve + send immediately) ─────────────────
+
+  test "send_single approves and enqueues SendResponseJob" do
+    SendResponseJob.expects(:perform_later).with(@inbox_response.id).once
+
+    post send_single_admin_inbox_response_path(@inbox_response), as: :json
+    assert_response :success
+
+    @inbox_response.reload
+    assert_equal "approved", @inbox_response.status
+    assert @inbox_response.approved_at.present?
+
+    data = JSON.parse(response.body)
+    assert_equal true, data["sent"]
+  end
+
+  test "send_single sets reply inbox_status to responded" do
+    SendResponseJob.expects(:perform_later).with(@inbox_response.id).once
+
+    post send_single_admin_inbox_response_path(@inbox_response), as: :json
+    assert_response :success
+
+    @reply.reload
+    assert_equal "responded", @reply.inbox_status
+  end
+
+  test "send_single with final_body saves edits" do
+    SendResponseJob.expects(:perform_later).with(@inbox_response.id).once
+
+    post send_single_admin_inbox_response_path(@inbox_response), params: {
+      final_body: "Edited before sending"
+    }, as: :json
+
+    assert_response :success
+    @inbox_response.reload
+    assert_equal "Edited before sending", @inbox_response.final_body
+  end
+
+  # ─── skip ────────────────────────────────────────────────────────
+
+  test "skip marks reply as skipped with admin_read_at" do
+    post skip_admin_inbox_response_path(@inbox_response), as: :json
+    assert_response :success
+
+    @reply.reload
+    assert_equal "skipped", @reply.inbox_status
+    assert @reply.admin_read_at.present?
+  end
+
+  # ─── unskip ──────────────────────────────────────────────────────
+
+  test "unskip sets reply back to needs_review" do
+    @reply.update!(inbox_status: "skipped")
+
+    post unskip_admin_inbox_response_path(@inbox_response), as: :json
+    assert_response :success
+
+    @reply.reload
+    assert_equal "needs_review", @reply.inbox_status
+  end
+
+  test "unskip resets approved response back to generated" do
+    @inbox_response.update!(status: "approved", approved_at: Time.current)
+    @reply.update!(inbox_status: "approved")
+
+    post unskip_admin_inbox_response_path(@inbox_response), as: :json
+    assert_response :success
+
+    @inbox_response.reload
+    assert_equal "generated", @inbox_response.status
+    assert_nil @inbox_response.approved_at
+
+    @reply.reload
+    assert_equal "needs_review", @reply.inbox_status
+  end
+
+  # ─── unapprove ──────────────────────────────────────────────────
+
+  test "unapprove resets status to generated and clears approved_at" do
+    @inbox_response.update!(status: "approved", approved_at: Time.current)
+    @reply.update!(inbox_status: "approved")
+
+    post unapprove_admin_inbox_response_path(@inbox_response), as: :json
+    assert_response :success
+
+    @inbox_response.reload
+    assert_equal "generated", @inbox_response.status
+    assert_nil @inbox_response.approved_at
+
+    @reply.reload
+    assert_equal "needs_review", @reply.inbox_status
+  end
+
+  test "unapprove rejects non-approved response" do
+    assert_equal "generated", @inbox_response.status
+
+    post unapprove_admin_inbox_response_path(@inbox_response), as: :json
+    assert_response :unprocessable_entity
+
+    data = JSON.parse(response.body)
+    assert data["error"].include?("Cannot unapprove")
+  end
+
+  # ─── update (auto-save, all fields) ────────────────────────────
+
+  test "update saves all editable fields via apply_edits" do
+    patch admin_inbox_response_path(@inbox_response), params: {
+      final_body: "Auto-saved body",
+      final_to: ["alt@example.com"],
+      final_cc: ["cc@example.com"],
+      final_subject: "New subject"
+    }, as: :json
+
+    assert_response :success
+    @inbox_response.reload
+    assert_equal "Auto-saved body", @inbox_response.final_body
+    assert_equal ["alt@example.com"], @inbox_response.final_to
+    assert_equal ["cc@example.com"], @inbox_response.final_cc
+    assert_equal "New subject", @inbox_response.final_subject
+    assert @inbox_response.diff.present?, "Expected diff to be computed"
+  end
+
+  # ─── regenerate ──────────────────────────────────────────────────
+
+  test "regenerate destroys response and queues GenerateResponseJob" do
+    GenerateResponseJob.expects(:perform_later).with(@reply.id).once
+
+    post regenerate_admin_inbox_response_path(@inbox_response), as: :json
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert_equal "regenerating", data["status"]
+    assert_not UserEmail.exists?(@inbox_response.id)
+  end
+
+  # ─── approve with recipient fields ─────────────────────────────
+
+  test "approve with final_to/cc/bcc/subject saves all fields" do
+    post approve_admin_inbox_response_path(@inbox_response), params: {
+      final_to: ["other@example.com"],
+      final_cc: ["cc@example.com"],
+      final_bcc: ["bcc@example.com"],
+      final_subject: "Custom subject"
+    }, as: :json
+
+    assert_response :success
+    @inbox_response.reload
+    assert_equal ["other@example.com"], @inbox_response.final_to
+    assert_equal ["cc@example.com"], @inbox_response.final_cc
+    assert_equal ["bcc@example.com"], @inbox_response.final_bcc
+    assert_equal "Custom subject", @inbox_response.final_subject
+    assert_equal "approved", @inbox_response.status
+  end
+
+  # ─── send_single with recipient fields ─────────────────────────
+
+  test "send_single with final_to/cc/bcc/subject saves all fields" do
+    SendResponseJob.expects(:perform_later).with(@inbox_response.id).once
+
+    post send_single_admin_inbox_response_path(@inbox_response), params: {
+      final_to: ["alt@example.com"],
+      final_cc: ["cc2@example.com"],
+      final_bcc: ["bcc2@example.com"],
+      final_subject: "Another subject"
+    }, as: :json
+
+    assert_response :success
+    @inbox_response.reload
+    assert_equal ["alt@example.com"], @inbox_response.final_to
+    assert_equal ["cc2@example.com"], @inbox_response.final_cc
+    assert_equal ["bcc2@example.com"], @inbox_response.final_bcc
+    assert_equal "Another subject", @inbox_response.final_subject
+  end
+
+  # ─── auth guard ──────────────────────────────────────────────────
+
+  test "non-admin user is rejected" do
+    response_id = @inbox_response.id
+    sign_out
+    sign_in_as(users(:verified_user))
+
+    get admin_inbox_response_path(response_id), as: :json
+    assert_response :redirect
+  end
+end

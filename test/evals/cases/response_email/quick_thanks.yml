@@ -1,0 +1,46 @@
+name: quick_thanks
+category: brevity
+description: |
+  One-liner "Thanks!" reply. Should be ultra-brief but still ask a question
+  to keep the conversation going.
+
+user_context:
+  first_name: Tom
+  full_name: Tom Reyes
+  email: tom@example.com
+  membership_status: active
+  admin_summary: "Works in fintech. Lives in SOMA. Interested in public safety and transit."
+
+conversation_thread:
+  - direction: outbound
+    body: |
+      Hey Tom - new piece on BART safety upgrades just dropped. Thought of you since you're in SOMA and deal with that commute.
+
+      https://garryslist.org/posts/bart-safety-upgrades
+
+      -Garry
+    created_at: "2026-02-14"
+  - direction: inbound
+    body: |
+      Thanks for sending this! Really appreciate it.
+    from_email: tom@example.com
+    created_at: "2026-02-16"
+
+expectations:
+  - type: body_contains
+    patterns:
+      - "-Garry"
+  - type: body_excludes
+    patterns:
+      - "Dear Tom"
+      - "Best regards"
+      - "/here's the kicker/i"
+      - "/here's the thing/i"
+  - type: ends_with_question
+  - type: body_word_count
+    max_words: 60
+  - type: quality_check
+    criteria:
+      question_quality: 0.6
+      brevity: 0.8
+      voice_fidelity: 0.7

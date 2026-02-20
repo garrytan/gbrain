@@ -69,23 +69,274 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`bundles:embed` rake task** — backfills topic summaries and embeddings for all evaluated ContentBundles
 - **ContentBundle embedding support** — `has_neighbors :embedding` with HNSW index, promotion tracking (`promoted_at`, `promoted_by`), and promotion scopes
 
-## [0.24.2.0] - 2026-02-17
+## [1.2.2.0] - 2026-02-19
 
 ### Added
-- **Stories** — cross-channel narrative grouping for posts. Story model with many-to-many relationships to Posts and Channels, daily LLM-based clustering via `stories:compute` rake task
-- **StoryClusteringService** — single Sonnet LLM call clusters all published posts into developing narratives, creating/updating/archiving Stories with titles and TLDRs
-- **/issues page redesign** — now shows Stories (with TLDRs, channel tags, and 3 recent post thumbnails) instead of flat channel lists. Orphan posts shown separately below
-- **Story detail page** — `/stories/:id` shows all posts in a story with back navigation
+- **Multiple post authors** — Posts support 1-10 ordered authors via new `post_authors` join table, replacing single `author_id`
+- **Author select widget** — Choices.js multiselect with pointer-based drag-to-reorder in admin post editor
+- **Byline formatting** — `byline_text` method with Oxford comma ("A, B, and C") used across show page, OG tags, RSS feed, and admin views
+
+## [1.2.1.0] - 2026-02-19
+
+### Added
+- **Dedicated set password page** — `/account/set_password` with clean, focused UI for discovered users setting their first password; redirects to homepage on success
+
+### Fixed
+- **Magic link force password reset** — Users with `force_password_reset` are now redirected to set password page after magic link login (was only intercepted on password-based login)
+- **Login flow for discovered users** — `check_email` returns `magic_link` method for `force_password_reset` users (they don't know their random password, so showing the password form was a dead end)
+- **Set password without current password** — `force_password_reset` users skip the "current password" requirement since their password is a random hex they never chose
+- **Account page for force reset users** — Shows "Set Password" heading and hides current password field when `force_password_reset` is true
+
+## [1.2.0.0] - 2026-02-19
+
+### Added
+- **Reply All behavior** — AI response drafts default CC to all TO/CC recipients from the inbound email (excluding garryslist addresses and the sender)
+- **Discovered users (phantom contacts)** — Lightweight User records created for CC'd/TO'd email addresses, with `discovered_via`, `discovered_at`, `email_frequency: "off"`, and `force_password_reset: true`
+- **ContactDiscoveryService** — Find-or-create service for discovered users with race condition safety
+- **UserReply#other_recipients** — DRY helper for non-garryslist, non-sender addresses from TO + CC
+- **Contact discovery on inbound** — Webhook handler auto-discovers CC'd participants when processing inbound emails
+- **Multi-target memory attribution** — `for_email` field in memory extraction allows memories to be attributed to specific CC'd participants, with hallucination guard (validates against actual TO/CC)
+- **Cold inbound sender discovery** — Unknown senders are discovered and linked to their reply before memory extraction
+- **Participant context in AI prompt** — ResponsePromptBuilder includes "Other Conversation Participants" section with names, emails, and recent memories
+- **Force password reset** — Admin-togglable flag that redirects users to change password on next login; auto-cleared after password change
+- **Skip re-entry tests** — Locked down existing behavior: new replies on skipped/responded conversations resurface in "To Review"
+
+### Fixed
+- **Apple Mail HTML body parsing** — HTML-only emails (no text/plain part) now strip HTML to plain text using Nokogiri for `raw_body`/`extracted_body`, preserving `<blockquote>` as `>` prefixed lines for proper quote stripping
+- **Old email HTML rendering** — Pre-Feb 16 records with HTML in `body` but nil `html_body` are now detected and promoted to `html_body` at read time via `looks_like_html?`
+
+### Changed
+- **Digest exclusion** — `eligible_users` scope uses `User.real` to exclude discovered users (belt-and-suspenders with `email_frequency: "off"`)
+- **Dashboard user count** — Uses `User.real.count` to exclude discovered phantom contacts
+- **Signup unification** — Discovered users upgrading via password set, OAuth, or registration have `discovered_via`/`discovered_at` cleared, `email_frequency` restored to default
+- **User model** — Added `DEFAULT_EMAIL_FREQUENCY` constant, `discovered`/`real` scopes, `discovered?` method, OAuth unification for discovered users
+
+
+## [1.1.3.0] - 2026-02-19
+
+### Added
+- **Inbox/Digest filter tabs** — To Review, Skipped, Sent, and All tabs in both InboxQueue and DigestReviewer, matching MembershipReviewer pattern
+- **Inbox markdown rendering** — Inbound messages render HTML (via `html_body` or `marked` + DOMPurify) instead of raw markdown text
+
+### Fixed
+- **Donna bug** — Sent and skipped conversations now immediately leave the "To Review" tab via client-side status filtering
+- **Gmail email format** — Outbound emails use Gmail compose format (`<div>` per line, `font-size:small`, no padding) instead of `<br>` tags with `padding: 16px`
+
+### Changed
+- **Server-side inbox filters** — Added `sent` and `skipped` filter cases; `needs_review` no longer includes skipped conversations
+
+## [1.1.2.0] - 2026-02-19
+
+### Added
+- **Inbound email attachment support** — Downloads attachments from Resend inbound emails, re-hosts on S3/CloudFront under `inbox_attachments/`, OCRs images via Claude Vision, and feeds descriptions into AI response prompts
+- **EmailAttachment model** — New model with ActiveStorage, status machine (pending→downloading→processing→complete→error), and `prompt_description` for AI prompt formatting
+- **ProcessEmailAttachmentsJob** — Downloads files from Resend API, attaches to S3 with custom key prefix, runs Claude Vision OCR on images, chains to ProcessUserReplyJob
+- **Attachment display in inbox UI** — Images render inline (1200px variant), non-image files show as downloadable cards, processing state shows spinner
+- **`inbox:test_attachment` rake task** — End-to-end test with bundled fixture data (no external dependencies)
+- **`attachment_awareness` eval criterion** — LLM judge evaluates whether AI responses engage with attachment content
+
+### Changed
+- **MediaTextExtractor** — Extracted `self.analyze_image(image_data, media_type)` class method for reuse by both ContentMedia OCR and EmailAttachment OCR
+- **ResendWebhooksController** — Stores `resend_email_id` on UserReply, creates EmailAttachment records from inbound webhook data
+- **InboundEmailHandler** — Conditionally chains ProcessEmailAttachmentsJob before ProcessUserReplyJob when attachments are present
+- **ResponsePromptBuilder** — Includes attachment descriptions in conversation thread and latest reply sections
+- **Eval system** — EphemeralUserReply supports `email_attachments`, new `attachment_screenshot` eval case
+
+## [1.1.1.1] - 2026-02-19
+
+### Added
+- **Inbox edit persistence** — Edits to response body, To/CC/BCC/Subject survive j/k navigation (in-memory map) and page reload (1500ms debounced auto-save to server)
+- **Unapprove toggle** — Press `a` on an approved response to unapprove it (resets to generated, clears approved_at, sets reply back to needs_review)
+- **Inbox hash routing** — Link to specific conversations via `#conv-{id}` in URL; browser back/forward navigates between conversations
+- **Shared `useHashSelection` hook** — Unified hash-based selection across InboxQueue (`#conv-`), DigestReviewer (`#email-`), and MembershipReviewer (`#membership-`)
+
+### Fixed
+- **Edited responses restored on reload** — `buildEditFields` now prefers `final_body` (server-saved edit) over `generated_body`
+
+## [1.1.1.0] - 2026-02-19
+
+### Added
+- **Admin user CSV export** — Export button on `/admin/users` for every filter tab (All, Active, Approved, Applied, No App, Blocked, Admins, Lifetime). CSV includes 28 columns: user info, membership status/dates, affinity score/reasoning/flags, block list matches, social handles, essays, and more. Filename: `Garry's List Users - [filter] - [date].csv`
+
+## [1.1.0.2] - 2026-02-19
+
+### Added
+- **Persistent skips** — Skip state persisted to DB (`skipped_at` column) instead of client-only; survives page reload
+- **"Skipped" filter tab** — Shows skipped + rejected + bounced applicants; "To Review" hides them
+- **Autosave welcome email edits** — Debounced 1.5s save with "Saving..."/"Saved" indicator; cancels on navigation/approve
+- **Address-level bounce visibility** — StatusPane shows bounces from previous emails (not just current welcome), auto-expands on bounce events
+- **`bounced` email status** — Terminal status for bounced recipients (was silently `skipped`); `mark_bounced!` method on UserEmail
+- **`save_welcome_edits` endpoint** — PATCH action persists edits + computes diff without approving
+- **`clear_bounce` controller test** — Previously untested admin action now has coverage
+
+### Fixed
+- **Bounced recipients no longer stuck as "queued"** — `ResendBatchSender` marks them as `bounced` instead of `skipped`
+
+## [1.1.0.1] - 2026-02-19
+
+### Changed
+- **Faster Fly deploys** — Restructured Dockerfile into parallel build stages (gems + node run concurrently) with BuildKit cache mounts on bundle, npm, and asset caches. Code-only deploys should drop from ~6-9 min to ~1-2 min
+- **npm ci instead of npm install** — Faster, deterministic, fails if lock file is out of sync
+
+### Added
+- **bin/docker-build-test** — Local Dockerfile validation script (requires Docker Desktop or OrbStack)
+- **MAINTENANCE.md deploy docs** — Docker build architecture diagram, cache mount decisions, deploy time expectations, and slow deploy debugging guide
+
+## [1.1.0.0] - 2026-02-19
+
+### Added
+- **Resend batch sender** — `ResendBatchSender` sends emails in chunks of 100 via Resend Batch API with rate-limit handling, permissive validation, and dev fallback to `deliver_now` (letter_opener works)
+- **ResendRetryable concern** — Shared retry logic for all mail jobs with exponential backoff and `retry_count` tracking
+- **Batch send endpoints** — Admin digest and inbox controllers gain batch send actions using `ResendBatchSender`
+- **Retry stuck sending** — MembershipReviewer gets "Retry N Sending" button for emails stuck >15min. Idempotent via `FOR UPDATE SKIP LOCKED` + EmailEvent delivery detection
+
+### Fixed
+- **j/k keyboard navigation uses filtered list** — New `useListNavigation` hook ensures j/k only walks visible/filtered items in all 3 admin UIs (MembershipReviewer, DigestReviewer, InboxQueue). Previously navigated the full unfiltered list even when tab filter or search was active
+- **Sending spinner no longer gets stuck** — MembershipReviewer polling now detects any transition out of "sending" status, not just sending→sent
+- **letter_opener works in development** — `ResendBatchSender` falls back to `deliver_now` when delivery method isn't Resend
+
+## [1.0.1.1] - 2026-02-18
+
+### Fixed
+- **Sentry environment tagging** - Derive Sentry environment from `FLY_APP_NAME` instead of `RAILS_ENV` so local dev can't pollute production/staging logs
+- **Sentry structured logging** - Use sentry-ruby/sentry-rails git master for Rails log subscriber integration (action_controller, active_record, active_job, action_mailer auto-forwarded)
+- **Staging SENTRY_DSN** - Document as REQUIRED in MAINTENANCE.md setup steps (was empty on staging)
+- **Worker silent death** - Workers had no restart policy on Fly.io; OOM/crash left them dead until next deploy (2.5hr outage on Feb 17). Added `[[restart]] policy = 'always'` for auto-recovery
+- **Web/worker memory isolation** - Separated `[[vm]]` blocks so web and worker can't OOM each other
+- **Graceful shutdown** - Added `kill_timeout = 30` so Solid Queue gets 30s to finish jobs during deploys
+
+### Added
+- **Sentry Logs** - Enabled Sentry's structured logging (warn+ level) for production observability. Auto-correlates logs with errors and traces. 5GB/month free tier
+
+## [1.0.1.0] - 2026-02-18
+
+### Fixed
+- **Welcome emails no longer get stuck in "sending"** — New `WelcomeMailJob` uses synchronous `deliver_now` + `mark_sent!` (mirroring DigestMailJob) instead of fire-and-forget `deliver_later` that relied on Resend webhooks
+- **Welcome email generation no longer gets stuck in "generating"** — `WelcomeEmailGenerationJob` now rescues unexpected exceptions and marks the email as "failed" instead of leaving it stuck forever
+- **DigestReviewer test isolation** — Fixed flaky test caused by nested `vi.stubGlobal('fetch')` calls conflicting with `vi.restoreAllMocks()`
+
+### Added
+- **Rake tasks for stuck email recovery** — `rake emails:fix_stuck_sending` (checks EmailEvent records for delivery confirmation) and `rake emails:fix_stuck_generating` (fails emails stuck >10 min)
+
+## [1.0.0.0] - 2026-02-18
+
+Garry's List 1.0 -- the admin inbox is ready for production scale.
+
+### Added
+- **Compact sidebar entries** — Single-line entries (icon + name) in all queue sidebars, ~2x density for handling hundreds of emails. Email shown on hover
+- **Sending spinner overlay** — MembershipReviewer and DigestReviewer now show the same spinning overlay as InboxQueue when emails are being sent
+- **Generating spinner in inbox** — "Generate AI Reply" now shows a spinning indicator while the AI draft is being created, instead of plain text
+
+## [0.24.3.2] - 2026-02-18
+
+### Fixed
+- **"Generate AI Reply" now works on processed replies** — Clicking the button previously silently failed because the controller always queued `ProcessUserReplyJob`, which exits early on already-processed replies. Now routes to `GenerateResponseJob` directly when the reply is already processed
+- **Sent emails no longer disappear from inbox** — After "Send All Queued", conversations vanished because the default filter excluded responded conversations and the poll couldn't detect the transition. Fixed the sending→sent poll to treat missing-from-filter conversations as sent
+
+### Added
+- **Inbox filter tabs** — "To Review" / "All" toggle in the sidebar lets admins switch between active conversations and the full history
+
+## [0.24.3.1] - 2026-02-18
+
+### Fixed
+- **Sent responses now appear in thread** — After Approve & Send, the sending→sent poller now uses fresh server data instead of stale local messages, so the sent response appears in the thread area and the draft clears to show "[r] Reply Again"
+
+### Changed
+- **"Generate Follow-up" → "Reply Again"** — Renamed the post-send button and related labels for clarity
+
+## [0.24.3.0] - 2026-02-18
+
+### Added
+- **Editable To/CC/BCC/Subject in inbox** — Admin can now see and edit recipient fields before sending response emails. Pre-filled from inbound reply, with comma-separated editing and per-field override on approve/send
+- **Draggable thread/draft splitter** — The divider between email thread and AI Draft is now draggable up/down, with position saved to localStorage as % of viewport
+- **UserInfoPanel admin links** — User names in inbox and digest reviewer now link to their admin profile page
+- **Encouraging character counters** — membership form essay fields now show field-specific encouragement messages that cycle through 5 variations instead of generic "0/80 characters"
+- **Affinity scoring rubric** — applicant scorer now uses full -100 to 100 range with detailed rubric, fixing 69.6% of applicants clustering at exactly 75
+- **Nuanced political signals** — progressive omni-cause detection, leader calibration (Jackie Fielder=-99, AOC=-5, Bernie=neutral), union nuance (public sector=bad, trade=neutral, police=good), pro-Israel=positive
+- **11 new eval cases** — civic_action_founder, serial_founder_thiel, yc_founder_civic_bet, passive_tech_employee, brief_but_aligned, bernie_inspired_moderate, progressive_omnicause, pro_israel_civic_leader, union_carpenter_homeowner, teachers_union_striker, election_skeptic_maga
+- **`applicants:rescore` rake task** — re-scores all existing applicant screenings with updated prompt, shows distribution histogram and biggest movers
+
+### Fixed
+- **Preview font matches Gmail** — Draft preview pane now uses 13px Arial (matching Gmail) instead of inflated prose-sm sizing
+
+### Changed
+- **Response prompt improvements** — Replies now always end with a question to keep conversations going; `save_memory` is mandatory when member reveals personal info
+- **UserReply response_email scope** — Excludes already-sent responses so follow-up drafts don't get hidden
+- Renamed `tech_progressive` eval case to `pro_tech`
+
+## [0.24.2.3] - 2026-02-18
+
+### Fixed
+- **Chat eval runner** — replaced monkey-patch of deleted `handle_tool_calls` with ToolCallingLoop callback block interface
+- **Resend smoke tests** — fixed symbol/string key mismatch, use production credentials for webhook secret, correct nested key paths for diagnostic output, rate-limit retry on email send
+
+## [0.24.2.2] - 2026-02-18
+
+### Added
+- **Cold inbound email support** — All inbound emails now create UserReply records and show up in the admin inbox, even from unknown senders or addresses that don't match the `email-{id}@` reply pattern. Previously these were silently dropped
+
+### Changed
+- **UserReply associations optional** — `user_email_id` and `user_id` are now nullable, allowing replies without a parent email or known user
+- **Inbox handles unknown senders** — Admin inbox displays `from_email` for conversations from users not in the system
+
+## [0.24.2.1] - 2026-02-18
+
+### Fixed
+- **Resend rate limit errors dropping emails** — `ActionMailer::MailDeliveryJob` now retries on Resend 429 (rate limit) using the server's `retry-after` header, up to 5 attempts. Also retries on Resend 500 (server error) with polynomial backoff, 3 attempts. Previously these errors were unhandled and emails were lost.
+
+### Changed
+- **Resend diagnostics per-environment** — `rake resend:debug` now shows separate sections for production (garryslist.org) and staging (garryslist.dev) with Resend API domain verification, DNS MX record checks, and recent emails per environment. DB stats labeled as blended across envs
+- **Fix webhook secret detection** — Webhook secrets now read from production credentials file directly (was incorrectly reading current env credentials, showing MISSING in development)
+
+## [0.24.2.0] - 2026-02-18
+
+### Fixed
+- **2-second deploy slowness** — eliminated cold DB connection pools on new instances by adding Puma `on_worker_boot` hook that pre-warms primary + cache database connections before accepting traffic
+- **Redundant db:prepare in docker-entrypoint** — removed duplicate `db:prepare` call (release command already runs it), saving ~1-2s of boot time
+- **Stale page cache after deploy** — re-added `cache:clear_pages` to release command with rescue guard so it doesn't crash on fresh databases
+- **Deploy health check grace period** — increased from 5s to 15s so new instances have time to fully boot and warm connections before receiving traffic
+
+### Added
+- **Full-screen queue layouts** — All three queue views (MembershipReviewer, DigestReviewer, InboxQueue) render full-screen with slim "Back to Admin" top bar instead of sidebar
+- **ToolCallingLoop concern** — Generic multi-turn tool-calling loop extracted from ChatResponderService, reusable by any service needing LLM tool use
+- **ResponseGenerationService with tools** — Email response generation now uses all 15 chat tools (search knowledge, recall memories, lookup candidates/measures, etc.) via ToolCallingLoop before writing the reply. Falls back to forced single-shot if tool loop doesn't call write_reply
+- **InboxQueue split-pane editor** — Always-visible editor/preview panes when a draft exists (no toggle). Shows (edited) indicator on approve/send buttons when content is modified
+- **Multi-turn inbox seed** — 8 thread templates with realistic back-and-forth conversations (follow-ups, disagreements, policy corrections, long volleys)
+- **Resend diagnostic tools** — `ResendDiagnosticService` with rake tasks: `resend:debug` (full report), `resend:test_webhook` (local POST), `resend:send_test[email]` (send via API)
+- **Post-deploy smoke test** — `deploy:smoke[url]` rake task verifies health endpoint, homepage load time (<3s), RSS feed, and posts index. Also doubles as cache warmer. Wired into `bin/deploy-staging` and `bin/deploy-prod`, skippable with `NO_SMOKE=true`
+
+## [0.24.1.1] - 2026-02-17
+
+### Changed
+- **Upgrade Sonnet to 4.6** — All LLM calls using Sonnet now use `claude-sonnet-4-6` (was `claude-sonnet-4-20250514`). Judges and services reference `AnthropicAdapter::MODEL_SONNET` constant instead of hardcoded strings
 
 ## [0.24.1.0] - 2026-02-17
+
+### Added
+- **InboxQueue 3-pane redesign** — Left conversation list, center thread view, right user context panel. Keyboard shortcuts, approve queue with batch send, skip/unskip toggle
+- **MembershipReviewer 3-pane rewrite** — Matches DigestReviewer layout with applicant list, review panel, context panel. Welcome email queue with batch send
+- **Shared React modules** — Extracted useToast hook, ItemList, UserInfoPanel, shared types for DRY reuse across all three review components
+- **Shared statusIcon/statusColor helpers** — Status dot rendering consolidated in shared/helpers.ts
+- **Inbox approve-queue backend** — send_queued batch endpoint, skip_reply/unskip_reply, send_single for immediate send. "approved" added to UserReply inbox statuses
+- **inbox:seed rake task** — Creates fake replies with AI drafts for dev testing. Backfills conversation_id on old emails
 
 ### Fixed
 - **Highlighter retina quality** — canvas buffer now scales by devicePixelRatio for crisp rendering on retina displays (mobile Safari)
 - **Highlighter mobile multi-highlight** — replaced useState with useRef for drag state tracking to fix stale closure causing lost highlights on touch; touch listeners registered imperatively with `{ passive: false }` to guarantee preventDefault works on mobile Safari
 
+### Changed
+- **DigestReviewer refactored** — Now uses shared ItemList, UserInfoPanel, useToast instead of inline duplicates (~90 lines removed)
+- **Full-viewport layouts** — Inbox and membership review pages use 100vh layout instead of content-dependent sizing
+
 ## [0.24.0.0] - 2026-02-17
 
 ### Added
+- **Unified Tailwind styling** — DigestReviewer, InboxQueue, and MembershipReviewer all converted from inline styles to Tailwind classes
+- **Welcome email approve-queue workflow** — MembershipReviewer now queues welcome emails for batch send instead of sending one at a time. `[a]` key queues, "Send All Queued" sends batch, with sending poll for real-time status
+- **InboxQueue state machine guards** — `isActionable` guard, modifier key passthrough (Cmd+R won't trigger regenerate), skip rollback on API failure
+- **Shared helpers consolidation** — `scoreBadge` extracted to `shared/helpers.ts`, `scoreColor` type accepts undefined
+- **inbox_responses controller tests** — 8 new tests covering show, update, approve, skip, regenerate, and auth guard
+- **Welcome email batch send endpoint** — `POST /admin/memberships/send_queued_welcomes` sends all approved welcome emails in one batch
 - **Section image generation** — select text in body textarea to generate section-specific images via flyout (desktop speech bubble) or floating bar (mobile)
 - **Multi-select concept generation** — select multiple concept cards + custom prompt, generate images in parallel with per-concept progress tracking
 - **Image caption service** — Claude Sonnet generates contextual captions connecting images to article content
@@ -100,10 +351,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Concept validation** — filters out meta-commentary and garbage from thinking models (min length, blocklist patterns)
 
 ### Fixed
+- **inbox_responses skip bug** — skip action no longer crashes on `UserReply.find(params[:id])` with mismatched UserEmail ID; uses `@response.in_response_to_reply` directly
+- **MembershipReviewer `x` key consistency** — `x` now means "skip" (advance to next) matching DigestReviewer and InboxQueue behavior. Reject is button-only (no keyboard shortcut) to prevent accidental rejections
 - **Heading line-height** — h2 (1.2) and h3 (1.25) tightened for multi-line post headings
 - **GUID source attribution** — inline media renderer no longer shows `upload://UUID` as source text
 - **Body textarea autoresize** — defers initial sizing with setTimeout+RAF for layout settling
 - **Form submit button removed** — redundant "Update Post" button removed since editor toolbar handles save
+
+## [0.23.11.0] - 2026-02-17
+
+### Added
+- **Skip/Unskip toggle** — `x` key toggles between skip and unskip; unskip preserves generated content
+- **Button state machine** — all action buttons disabled for non-actionable states (pending/generating/sending/sent)
+- **Counter cache fixes** — `approved_count` decrements on skip-from-approved and regenerate-from-approved
+- **Sending poll** — email list polls during send flow, updating `sending → sent` status in real time
+- **No-membership user test coverage** — digest generation tests for users without memberships
+- **Inbox threaded conversations** — Inbox now groups emails and replies by conversation_id, showing full email thread context (outbound welcome/digest, inbound reply, AI draft) instead of isolated replies
+- **Email headers in inbox** — Each message shows From, To, CC, Subject, and Date headers so admins can see who actually sent a reply
+- **"All" inbox tab** — New filter tab shows all conversations with replies, not just those needing review
+- **Email metadata storage** — Inbound emails now store `to_addresses`, `cc_addresses`, and `html_body` from the Resend API for full header fidelity
+
+### Fixed
+- **Send All Queued race condition** — optimistic update now fires before API call, preventing stale detail sync from overwriting `sending` back to `approved`. Detail sync guard never overwrites `sending`/`sent` states
+- **Keyboard shortcut Cmd+R/Ctrl+R** — modifier keys now pass through to browser instead of triggering regenerate
+- **Digest page layout** — full viewport height instead of content-dependent truncation
+- **Inbox sender display** — Shows the actual sender (e.g., garry@ycombinator.com) instead of the recipient's name
+- **Double "Inbox zero" bug** — Removed ERB empty state that duplicated React's empty state
 
 ## [0.23.10.0] - 2026-02-17
 
@@ -113,6 +386,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **PublicationSyncJob N+1 queries** — pre-indexed article_crawls by URL with `index_by`, replacing 3 per-article `find_by` calls with O(1) hash lookups (Sentry #7267403879)
 
 ### Added
+- **Block User** - Hard block that kills all sessions, prevents login (password/magic link/OAuth), suppresses all outbound emails, and drops inbound emails. Blocked users see minimal "account suspended" page
+- **BlockedUserInterceptor** - Mail interceptor suppresses delivery to blocked users before BounceInterceptor runs
+- **Inbound email drop** - Replies from blocked users silently dropped in ResendWebhooksController
+- **Admin block/unblock** - One-click block with confirmation from admin show page. Tracks who blocked and when. Cannot block admin users
+- **Admin index tabs** - Expanded from 4 to 8 tabs: All, Active, Approved, Applied, No App, Blocked, Admins, Lifetime
 - **RSS feed caching** — feed responses cached using same pattern as homepage, invalidated on post publish/unpublish/destroy
 - **CronRunnable start logging** — all cron jobs now log their key at start for timing diagnostics
 
@@ -267,6 +545,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Inbound email webhooks silently failing** - `email.received` webhooks from Resend with missing body text (e.g. replayed webhooks) caused `raw_body` validation failure, silently swallowed by rescue. Now defaults to `"(no body)"` so UserReply is always created
 - **Welcome emails stuck in "sending" forever** - `mark_sent!` was never called after `deliver_later`. Now triggered by `email.sent` webhook when mailer tag is `UserMailer_welcome` or `UserMailer_response`
 - **Inbound email fallback too restrictive** - Fallback user lookup only searched for `status: "sent"` emails, missing welcome emails stuck in "sending". Now searches both `sent` and `sending`
+
+## [0.23.2.0] - 2026-02-15
+
+### Added
+- **DigestReviewer three-pane layout** - Redesigned digest reviewer with left (user list), center (editor), right (user context + panels) matching InboxQueue's UX. Moved Embeds, Diff, AI Logs to collapsible right panel
+- **Keyboard shortcuts for DigestReviewer** - j/k navigate, a approve, x skip, e focus editor, r regenerate, Esc blur, Cmd+Enter approve from editor. Status bar shows available shortcuts
+- **User context in digest review** - Right panel shows affinity score badge, social links, admin summary, and recent memories for the selected user
+- **Optimistic advance** - Approve/skip immediately advances to next pending email with rollback on API failure
+- **Debounced preview** - Markdown preview updates with 150ms debounce for smooth editing
+- **Self-improvement loop** - ResponsePromptBuilder includes up to 5 recent edited response examples as few-shot learning for AI draft generation
+- **Shared helpers** - Extracted `apiFetch`, `scoreColor`, `timeAgo`, `escapeHtml`, `digestBodyToPreviewHtml` from InboxQueue + DigestReviewer into shared module with 19 unit tests
+
+### Changed
+- **User context API** - DigestEmail show endpoint now includes affinity_score, admin_summary, social_connections, and memories
 
 ## [0.23.1.1] - 2026-02-15
 

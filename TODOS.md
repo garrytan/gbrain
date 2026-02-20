@@ -21,6 +21,16 @@ Tracked tasks and future work for Garry's List.
 - [ ] **Auto-improving response prompts** - Analyze rewrites tab diffs and suggest prompt changes (P2)
 - [ ] **Confidence-based auto-send** - Auto-send simple replies that score >0.9 on eval criteria (P3). Blocked by response evals
 
+### Email Tooling
+- [ ] **inbox_responses error path tests** — Error paths (API failures, invalid IDs, concurrent approve/skip) remain untested
+- [ ] **InboxQueue edit-mode tests** — Edit mode (enter/exit, Cmd+Enter submit) is untested
+- [ ] **Stuck 'sending' email detection** — None of the three email components handle `deliver_later` failures (job dies, email bounces). The `sending` state persists forever. A background job or cron to detect stuck `sending` emails would catch this
+- [ ] **Status pane in DigestReviewer + InboxQueue** — MembershipReviewer gets a full delivery status pane (approval state, send state, webhook events, error messages) in the resend-madness branch. Port the same component to DigestReviewer and InboxQueue so admins have the same "WTF is going on" visibility for digest and inbox response emails. The serialization pattern (batch-preload EmailEvents by sent_message_id) and React component are already built — just need to wire them into the other two review UIs. **Depends on:** resend-madness branch shipping.
+- [ ] **Async batch email sending** — ResendBatchSender currently runs synchronously in the controller action (admin waits 1-5s). Fine for <100 emails, but digest lists could grow past 200. When that happens, wrap batch sends in a background job with status polling: controller queues BatchSendJob → returns immediately → UI polls for completion. Key concern: need to track batch send progress (N of M sent) so the UI can show a progress bar. **Depends on:** ResendBatchSender shipping. **Trigger:** when any single "Send All" action takes >3s consistently.
+- [ ] **Webhook event display for digest/inbox emails** — MembershipReviewer status pane shows full delivery timeline (sent → delivered → opened → clicked) from EmailEvent webhooks. DigestReviewer and InboxQueue don't surface this data. For digests especially, knowing open rates per-email would help the admin spot engagement patterns. Requires: same serialization + preload pattern, same React component. **Depends on:** Status pane in DigestReviewer/InboxQueue (above).
+- [ ] **Delivery event caching** — EmailEvent queries for the status pane run on every review page load. Currently fine (admin page, low traffic, small result sets). If the email volume grows significantly or multiple admins use the review UIs simultaneously, consider caching delivery event summaries on UserEmail itself (last_event_type, last_event_at columns) updated by the webhook handler. **Trigger:** when review page load exceeds 500ms.
+- [ ] **Resend batch API retry** — ResendBatchSender doesn't retry if the Resend::Batch.send() call itself gets rate-limited or 500s. Extremely unlikely since batch API counts as 1 request per 100 emails (2 req/s limit means you'd need to fire 3+ batch calls in 1 second). If it happens, admin can click "Send All" again. Add retry_on to a BatchSendJob if this ever occurs in production. **Depends on:** Async batch sending (above).
+
 ### Admin UI
 - [x] **Copy buttons for prompt/response** - DONE: Inline `copyTextarea()` JS on all prompt/response textareas in AI Logs tab
 - [ ] **React DnD Kanban for story post management** - Kanban board with stories as columns, posts as draggable cards, orphans column. Uses @dnd-kit library. Needs POST /admin/stories/:id/move_post endpoint. ~500 LOC React + ~50 LOC controller. Depends on Part 3 admin stories UI.
@@ -150,6 +160,10 @@ Tracked tasks and future work for Garry's List.
 - [ ] **User interest matching** - Learn user's political interests from chat interactions
 - [ ] **Feed ranking algorithm** - Rank posts by relevance to user's interests + location
 - [ ] **AI-curated digest** - Daily/weekly personalized summary of what matters to each user
+
+### Admin UI Consistency
+- [ ] **MembershipReviewer "Sent" tab** — Members has To Review / Skipped / All but no explicit Sent tab. Sent items vanish from "To Review" and only appear in "All". Adding a dedicated Sent tab would match the Inbox and Digest reviewer UIs. Start in `app/javascript/react/MembershipReviewer.tsx` line 1051 (tab definitions) and line 566 (filtering logic). Client-side only — no server changes needed.
+- [ ] **Server-rendered inbox show view markdown** — `app/views/admin/inbox/show.html.erb` lines 22 and 28 display `message.body` with `white-space: pre-wrap` (raw text). Should use the existing `markdown()` helper from `ApplicationHelper` (line 62). Low priority — the React inbox is the primary UI; this ERB view is the fallback.
 
 ### Attribution Improvement
 - [x] **Generation cites Related Context sources** - FIXED: Added mandatory citation instruction to post_prompt_builder.rb. Eval test verified.

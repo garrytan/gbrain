@@ -1,11 +1,11 @@
 class UserEmail < ApplicationRecord
   self.table_name = "user_emails"
 
-  STATUSES = %w[pending generating generated approved sending sent skipped failed].freeze
+  STATUSES = %w[pending generating generated approved sending sent skipped failed bounced].freeze
   EMAIL_TYPES = %w[digest welcome response].freeze
 
   belongs_to :digest_run, optional: true
-  belongs_to :user
+  belongs_to :user, optional: true
   belongs_to :in_response_to_reply, class_name: "UserReply", optional: true
   has_many :user_replies, dependent: :destroy
   has_many :digest_replies, class_name: "UserReply", foreign_key: :user_email_id
@@ -76,6 +76,10 @@ class UserEmail < ApplicationRecord
     update!(status: "skipped")
   end
 
+  def mark_bounced!(reason = "Recipient address bounced")
+    update!(status: "bounced", error_message: reason)
+  end
+
   def mark_failed!(error)
     update!(status: "failed", error_message: error.to_s.truncate(1000))
   end
@@ -112,7 +116,7 @@ class UserEmail < ApplicationRecord
   def conversation_thread
     root_id = conversation_id || id
     emails = UserEmail.where(conversation_id: root_id).order(:created_at)
-    replies = UserReply.where(conversation_id: root_id).order(:created_at)
+    replies = UserReply.where(conversation_id: root_id).includes(:email_attachments).order(:created_at)
     (emails + replies).sort_by(&:created_at)
   end
 

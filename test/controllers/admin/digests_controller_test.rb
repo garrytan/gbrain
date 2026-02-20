@@ -34,6 +34,17 @@ class Admin::DigestsControllerTest < ActionDispatch::IntegrationTest
     assert_match "DigestReviewer", response.body
   end
 
+  test "show renders in fullscreen mode without sidebar" do
+    run = digest_runs(:ready_for_review_run)
+    get admin_digest_path(run)
+    assert_response :success
+    assert_select "body.admin-fullscreen"
+    assert_select ".admin-fullscreen-bar"
+    assert_select ".admin-fullscreen-bar a", text: /Back to Admin/
+    assert_select ".admin-fullscreen-bar .page-title", text: "Digest Review"
+    assert_select ".admin-sidebar", false, "Sidebar should not render in fullscreen mode"
+  end
+
   test "show builds embeddable media from published posts with featured images" do
     run = digest_runs(:ready_for_review_run)
     # Ensure at least one published post has a featured_content_media

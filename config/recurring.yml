@@ -77,6 +77,12 @@ production:
     queue: low
     schedule: at 7am every day
 
+  # Event drip campaign - check for due drip emails every hour
+  event_drip_scheduler:
+    class: EventDripSchedulerJob
+    queue: low
+    schedule: every hour at minute 45
+
   # RAG sync - daily maintenance at 4am (after db backup)
   # Uses bulk queue so it doesn't starve low-queue work (runs 30+ min)
   rag_sync_daily:

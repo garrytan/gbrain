@@ -1,6 +1,13 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { createRoot } from 'react-dom/client';
 import autosize from 'autosize';
+import { apiFetch, escapeHtml, digestBodyToPreviewHtml, statusIcon, statusColor } from './shared/helpers';
+import type { EmbeddableMedia } from './shared/helpers';
+import { useToast, Toast } from './shared/useToast';
+import { ItemList, FilterTabs, SidebarSearch } from './shared/ItemList';
+import { UserInfoPanel } from './shared/UserInfoPanel';
+import { useListNavigation } from './shared/useListNavigation';
+import { useHashSelection } from './shared/useHashSelection';
 
 // ─── Types ──────────────────────────────────────────────────────
 
@@ -48,6 +55,10 @@ interface EmailDetail {
   user_context: Record<string, unknown>;
   post_data: Record<string, unknown>;
   membership_status: string | null;
+  affinity_score: number | null;
+  admin_summary: string | null;
+  social_connections: { provider: string; username: string | null; profile_url: string | null }[];
+  memories: { category: string; content: string }[];
   llm_prompt: string | null;
   llm_response: string | null;
   llm_model: string | null;
@@ -66,171 +77,21 @@ interface EmbeddablePost {
   url: string;
 }
 
-interface EmbeddableMedia {
-  id: number;
-  alt: string | null;
-  url: string;
-}
-
 interface DigestReviewerProps {
   digestRun: DigestRun;
   emailsUrl: string;
   statusUrl: string;
   sendQueuedUrl: string;
+  retryFailedUrl: string;
   regenerateUrl: string;
   embeddablePosts: EmbeddablePost[];
   embeddableMedia: EmbeddableMedia[];
   csrfToken: string;
 }
 
-// ─── Status Icons ───────────────────────────────────────────────
-
-function statusIcon(status: string): string {
-  switch (status) {
-    case 'approved': return '\u25CF'; // filled circle
-    case 'pending': return '\u25CB'; // open circle
-    case 'generating': return '\u25D0'; // half circle
-    case 'generated': return '\u25CB';
-    case 'sending': return '\u25D0'; // half circle (in progress)
-    case 'skipped': return '\u2298'; // circle with line
-    case 'sent': return '\u2713'; // checkmark
-    case 'failed': return '\u2717'; // x mark
-    default: return '\u25CB';
-  }
-}
-
-function statusColor(status: string): string {
-  switch (status) {
-    case 'approved': return '#2563eb';
-    case 'pending': return '#6b7280';
-    case 'generating': return '#d97706';
-    case 'generated': return '#6b7280';
-    case 'sending': return '#d97706';
-    case 'skipped': return '#9ca3af';
-    case 'sent': return '#059669';
-    case 'failed': return '#dc2626';
-    default: return '#6b7280';
-  }
-}
-
-// ─── Client-side email preview renderer ────────────────────────
-// Mirrors the Ruby digest_body_to_html pipeline for live preview
-
-function escapeHtml(text: string): string {
-  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-}
-
-function digestBodyToPreviewHtml(body: string, media: EmbeddableMedia[]): string {
-  if (!body) return '';
-  let html = body;
-
-  // 0. Strip em dashes
-  html = html.replace(/\s*—\s*/g, ', ');
-
-  // 0b. Normalize bare garryslist.org URLs (without https://)
-  html = html.replace(/(?<!\/)(?<!\w)garryslist\.org(\/\S*)?/g, (match) => `https://${match}`);
-
-  // 1. Sanitize — strip HTML tags (except we'll add our own)
-  html = escapeHtml(html);
-
-  // 2. Resolve {{media:ID}} → <img> tags
-  html = html.replace(/\{\{media:(\d+)\}\}/g, (_match, idStr) => {
-    const id = parseInt(idStr, 10);
-    const m = media.find(x => x.id === id);
-    if (m) {
-      return `<img src="${escapeHtml(m.url)}" width="350" style="max-width: 100%; height: auto; display: block; margin: 4px 0 2px 0;">`;
-    }
-    return '';
-  });
-
-  // 3. Strip [text](url) → plain text
-  html = html.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1');
-
-  // 4. Replace garryslist.org/apply and /account with pretty display text links
-  //    In the real email these link to magic link URLs; preview shows the display text
-  html = html.replace(/https?:\/\/garryslist\.org\/apply\b/g,
-    '<a href="https://garryslist.org/apply" style="color: #1a73e8;">garryslist.org/apply</a>');
-  html = html.replace(/https?:\/\/garryslist\.org\/account\b/g,
-    '<a href="https://garryslist.org/account" style="color: #1a73e8;">garryslist.org/account</a>');
-  html = html.replace(/https?:\/\/garryslist\.org\/chat\b/g,
-    '<a href="https://garryslist.org/chat" style="color: #1a73e8;">garryslist.org/chat</a>');
-
-  // 5. Convert bare URLs → clickable <a> tags
-  html = html.replace(/^(https?:\/\/\S+)$/gm, (url) => {
-    return `<a href="${escapeHtml(url)}" style="color: #1a73e8;">${escapeHtml(url)}</a>`;
-  });
-
-  // 6. Convert inline URLs (not already inside an <a> tag) → clickable <a> tags
-  html = html.replace(/(?<!href=")(?<!src=")(https?:\/\/[^\s<]+)/g, (url) => {
-    // Skip if this URL is already wrapped in an <a> tag
-    if (html.includes(`>${url}</a>`)) return url;
-    return `<a href="${escapeHtml(url)}" style="color: #1a73e8;">${escapeHtml(url)}</a>`;
-  });
-
-  // 7. Convert **text** → <b>text</b>
-  html = html.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
-
-  // 7b. Convert __text__ → <u>text</u> (section headers)
-  html = html.replace(/__([^_]+)__/g, '<u>$1</u>');
-
-  // 8. Strip blank lines around <img> tags
-  html = html.replace(/\n+(<img )/g, '\n$1');
-  html = html.replace(/(margin: 4px 0 2px 0;">)\n+/g, '$1\n');
-
-  // 9-10. Convert newlines to <br> tags
-  html = html.replace(/\n\n/g, '<br><br>');
-  html = html.replace(/\n/g, '<br>');
-
-  return html;
-}
-
-// ─── API Helpers ────────────────────────────────────────────────
-
-function apiFetch(url: string, csrfToken: string, options: RequestInit = {}) {
-  return fetch(url, {
-    ...options,
-    headers: {
-      'Content-Type': 'application/json',
-      'X-CSRF-Token': csrfToken,
-      ...options.headers,
-    },
-  });
-}
+// (statusIcon, statusColor imported from ./shared/helpers)
 
 // ─── Sub-Components ─────────────────────────────────────────────
-
-function UserList({ emails, selectedId, onSelect }: {
-  emails: EmailSummary[];
-  selectedId: number | null;
-  onSelect: (id: number) => void;
-}) {
-  return (
-    <div style={{ overflowY: 'auto', flex: 1 }}>
-      {emails.map(e => (
-        <div
-          key={e.id}
-          onClick={() => onSelect(e.id)}
-          style={{
-            padding: '8px 12px',
-            cursor: 'pointer',
-            background: selectedId === e.id ? 'var(--bridge, #B04A32)' : 'transparent',
-            borderBottom: '1px solid var(--fog-light, #e5e7eb)',
-            fontSize: '13px',
-            color: selectedId === e.id ? 'white' : undefined,
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <span style={{ color: selectedId === e.id ? 'rgba(255,255,255,0.8)' : statusColor(e.status), fontSize: '14px' }}>{statusIcon(e.status)}</span>
-            <span style={{ fontWeight: 500, color: selectedId === e.id ? 'white' : undefined }}>{e.user_name}</span>
-          </div>
-          <div style={{ color: selectedId === e.id ? 'rgba(255,255,255,0.7)' : '#9ca3af', fontSize: '11px', marginTop: '2px', paddingLeft: '20px' }}>
-            {e.user_email}
-          </div>
-        </div>
-      ))}
-    </div>
-  );
-}
 
 function CollapsibleSection({ title, defaultOpen = false, children }: {
   title: string;
@@ -239,18 +100,14 @@ function CollapsibleSection({ title, defaultOpen = false, children }: {
 }) {
   const [open, setOpen] = useState(defaultOpen);
   return (
-    <div style={{ borderTop: '1px solid var(--fog-light, #e5e7eb)', marginTop: '12px' }}>
+    <div className="border-t border-[var(--fog-light,#e5e7eb)] mt-3">
       <button
         onClick={() => setOpen(!open)}
-        style={{
-          width: '100%', textAlign: 'left', padding: '8px 0', border: 'none',
-          background: 'none', cursor: 'pointer', fontSize: '13px', fontWeight: 600,
-          color: 'var(--text-secondary, #6b7280)',
-        }}
+        className="w-full text-left py-2 border-0 bg-transparent cursor-pointer text-[13px] font-semibold text-[var(--text-secondary,#6b7280)]"
       >
         {open ? '\u25BC' : '\u25B6'} {title}
       </button>
-      {open && <div style={{ paddingBottom: '8px' }}>{children}</div>}
+      {open && <div className="pb-2">{children}</div>}
     </div>
   );
 }
@@ -261,18 +118,20 @@ function UserContextPanel({ context }: { context: Record<string, unknown> }) {
   const renderValue = (val: unknown): string => {
     if (val === null || val === undefined) return '-';
     if (typeof val === 'boolean') return val ? 'Yes' : 'No';
-    if (Array.isArray(val)) return val.map(v => typeof v === 'object' ? JSON.stringify(v) : String(v)).join(', ');
-    if (typeof val === 'object') return JSON.stringify(val, null, 2);
-    return String(val);
+    const str = Array.isArray(val)
+      ? val.map(v => typeof v === 'object' ? JSON.stringify(v) : String(v)).join(', ')
+      : typeof val === 'object' ? JSON.stringify(val, null, 2)
+      : String(val);
+    return str.length > 200 ? str.slice(0, 200) + '\u2026' : str;
   };
 
   return (
     <CollapsibleSection title="User Context">
-      <div style={{ fontSize: '12px', fontFamily: 'monospace' }}>
+      <div className="text-xs font-mono break-all overflow-hidden">
         {Object.entries(context).map(([key, val]) => (
-          <div key={key} style={{ marginBottom: '4px' }}>
-            <span style={{ color: '#6b7280' }}>{key}:</span>{' '}
-            <span style={{ color: '#1f2937' }}>{renderValue(val)}</span>
+          <div key={key} className="mb-1">
+            <span className="text-gray-500">{key}:</span>{' '}
+            <span className="text-gray-800">{renderValue(val)}</span>
           </div>
         ))}
       </div>
@@ -284,10 +143,7 @@ function DiffPanel({ diff }: { diff: string | null }) {
   if (!diff) return null;
   return (
     <CollapsibleSection title="Diff (edited)">
-      <pre style={{
-        fontSize: '12px', fontFamily: 'monospace', whiteSpace: 'pre-wrap',
-        background: '#fafafa', padding: '8px', borderRadius: '4px', margin: 0,
-      }}>
+      <pre className="text-xs font-mono whitespace-pre-wrap bg-[#fafafa] p-2 rounded m-0">
         {diff.split('\n').map((line, i) => (
           <div key={i} style={{
             color: line.startsWith('+') ? '#059669' : line.startsWith('-') ? '#dc2626' : '#374151',
@@ -311,8 +167,8 @@ function AiLogsPanel({ detail }: { detail: EmailDetail }) {
 
   return (
     <CollapsibleSection title="AI Logs">
-      <div style={{ fontSize: '12px' }}>
-        <div style={{ display: 'flex', gap: '16px', marginBottom: '8px', color: '#6b7280' }}>
+      <div className="text-xs">
+        <div className="flex gap-4 mb-2 text-gray-500">
           <span>Model: {detail.llm_model || '-'}</span>
           <span>{detail.input_tokens || 0} in / {detail.output_tokens || 0} out</span>
           {detail.llm_duration_ms && <span>{(detail.llm_duration_ms / 1000).toFixed(1)}s</span>}
@@ -322,19 +178,19 @@ function AiLogsPanel({ detail }: { detail: EmailDetail }) {
           <div>
             <button
               onClick={() => setShowPrompt(!showPrompt)}
-              style={{ border: 'none', background: 'none', cursor: 'pointer', fontSize: '12px', color: '#2563eb', padding: 0 }}
+              className="border-0 bg-transparent cursor-pointer text-xs text-blue-600 p-0"
             >
               {showPrompt ? '\u25BC' : '\u25B6'} Full Prompt
             </button>
             {showPrompt && (
-              <div style={{ position: 'relative' }}>
+              <div className="relative">
                 <button
                   onClick={() => navigator.clipboard.writeText(detail.llm_prompt || '')}
-                  style={{ position: 'absolute', top: 4, right: 4, fontSize: '11px', padding: '2px 6px', border: '1px solid #d1d5db', borderRadius: '3px', background: 'white', cursor: 'pointer' }}
+                  className="absolute top-1 right-1 text-[11px] px-1.5 py-0.5 border border-gray-300 rounded-sm bg-white cursor-pointer"
                 >
                   Copy
                 </button>
-                <pre style={{ fontSize: '11px', fontFamily: 'monospace', whiteSpace: 'pre-wrap', background: '#f9fafb', padding: '8px', borderRadius: '4px', maxHeight: '300px', overflowY: 'auto', margin: '4px 0' }}>
+                <pre className="text-[11px] font-mono whitespace-pre-wrap bg-gray-50 p-2 rounded max-h-[300px] overflow-y-auto my-1">
                   {detail.llm_prompt}
                 </pre>
               </div>
@@ -342,22 +198,22 @@ function AiLogsPanel({ detail }: { detail: EmailDetail }) {
           </div>
         )}
         {detail.llm_response && (
-          <div style={{ marginTop: '4px' }}>
+          <div className="mt-1">
             <button
               onClick={() => setShowResponse(!showResponse)}
-              style={{ border: 'none', background: 'none', cursor: 'pointer', fontSize: '12px', color: '#2563eb', padding: 0 }}
+              className="border-0 bg-transparent cursor-pointer text-xs text-blue-600 p-0"
             >
               {showResponse ? '\u25BC' : '\u25B6'} Full Response
             </button>
             {showResponse && (
-              <div style={{ position: 'relative' }}>
+              <div className="relative">
                 <button
                   onClick={() => navigator.clipboard.writeText(detail.llm_response || '')}
-                  style={{ position: 'absolute', top: 4, right: 4, fontSize: '11px', padding: '2px 6px', border: '1px solid #d1d5db', borderRadius: '3px', background: 'white', cursor: 'pointer' }}
+                  className="absolute top-1 right-1 text-[11px] px-1.5 py-0.5 border border-gray-300 rounded-sm bg-white cursor-pointer"
                 >
                   Copy
                 </button>
-                <pre style={{ fontSize: '11px', fontFamily: 'monospace', whiteSpace: 'pre-wrap', background: '#f9fafb', padding: '8px', borderRadius: '4px', maxHeight: '300px', overflowY: 'auto', margin: '4px 0' }}>
+                <pre className="text-[11px] font-mono whitespace-pre-wrap bg-gray-50 p-2 rounded max-h-[300px] overflow-y-auto my-1">
                   {detail.llm_response}
                 </pre>
               </div>
@@ -380,16 +236,16 @@ function EmbedsReference({ posts, media }: { posts: EmbeddablePost[]; media: Emb
 
   return (
     <CollapsibleSection title="Embeds Reference">
-      <div style={{ fontSize: '12px' }}>
+      <div className="text-xs">
         {posts.length > 0 && (
-          <div style={{ marginBottom: '8px' }}>
-            <div style={{ fontWeight: 600, marginBottom: '4px', color: '#6b7280' }}>Posts</div>
+          <div className="mb-2">
+            <div className="font-semibold mb-1 text-gray-500">Posts</div>
             {posts.slice(0, 10).map(p => (
-              <div key={p.id} style={{ display: 'flex', alignItems: 'center', gap: '4px', marginBottom: '2px' }}>
-                <span style={{ color: '#374151', flex: 1 }}>{p.title}</span>
+              <div key={p.id} className="flex items-center gap-1 mb-0.5">
+                <span className="text-gray-700 flex-1">{p.title}</span>
                 <button
                   onClick={() => copy(`[${p.title}](${p.url})`, `post-${p.id}`)}
-                  style={{ fontSize: '11px', padding: '1px 4px', border: '1px solid #d1d5db', borderRadius: '3px', background: 'white', cursor: 'pointer', whiteSpace: 'nowrap' }}
+                  className="text-[11px] px-1 py-px border border-gray-300 rounded-sm bg-white cursor-pointer whitespace-nowrap"
                 >
                   {copiedId === `post-${p.id}` ? 'Copied' : 'Copy link'}
                 </button>
@@ -399,13 +255,13 @@ function EmbedsReference({ posts, media }: { posts: EmbeddablePost[]; media: Emb
         )}
         {media.length > 0 && (
           <div>
-            <div style={{ fontWeight: 600, marginBottom: '4px', color: '#6b7280' }}>Media</div>
+            <div className="font-semibold mb-1 text-gray-500">Media</div>
             {media.slice(0, 10).map(m => (
-              <div key={m.id} style={{ display: 'flex', alignItems: 'center', gap: '4px', marginBottom: '2px' }}>
-                <span style={{ color: '#374151', flex: 1 }}>{`{{media:${m.id}}}`}</span>
+              <div key={m.id} className="flex items-center gap-1 mb-0.5">
+                <span className="text-gray-700 flex-1">{`{{media:${m.id}}}`}</span>
                 <button
                   onClick={() => copy(`{{media:${m.id}}}`, `media-${m.id}`)}
-                  style={{ fontSize: '11px', padding: '1px 4px', border: '1px solid #d1d5db', borderRadius: '3px', background: 'white', cursor: 'pointer', whiteSpace: 'nowrap' }}
+                  className="text-[11px] px-1 py-px border border-gray-300 rounded-sm bg-white cursor-pointer whitespace-nowrap"
                 >
                   {copiedId === `media-${m.id}` ? 'Copied' : 'Copy'}
                 </button>
@@ -447,12 +303,12 @@ function GenerationProgress({ run, statusUrl, csrfToken, onComplete }: {
     : 0;
 
   return (
-    <div style={{ padding: '16px', background: '#fffbeb', borderRadius: '6px', marginBottom: '16px' }}>
-      <div style={{ fontWeight: 600, marginBottom: '8px' }}>Generating emails...</div>
-      <div style={{ background: '#e5e7eb', borderRadius: '4px', height: '8px', marginBottom: '8px' }}>
-        <div style={{ background: '#d97706', borderRadius: '4px', height: '8px', width: `${pct}%`, transition: 'width 0.3s' }} />
+    <div className="p-4 bg-amber-50 rounded-md mb-4">
+      <div className="font-semibold mb-2">Generating emails...</div>
+      <div className="bg-gray-200 rounded h-2 mb-2">
+        <div className="bg-amber-600 rounded h-2 transition-[width] duration-300" style={{ width: `${pct}%` }} />
       </div>
-      <div style={{ fontSize: '13px', color: '#6b7280' }}>
+      <div className="text-[13px] text-gray-500">
         {status.generated_count + status.skipped_count} / {status.total_count} ({pct}%)
       </div>
     </div>
@@ -466,6 +322,7 @@ function DigestReviewer({
   emailsUrl,
   statusUrl,
   sendQueuedUrl,
+  retryFailedUrl,
   regenerateUrl,
   embeddablePosts,
   embeddableMedia,
@@ -483,30 +340,24 @@ function DigestReviewer({
   const bodyFocusedRef = useRef(false);
   const [simulateReplyText, setSimulateReplyText] = useState('');
   const [simulateReplyStatus, setSimulateReplyStatus] = useState<string | null>(null);
-  const [actionToast, setActionToast] = useState<string | null>(null);
+  const [digestFilter, setDigestFilter] = useState<string>('to_review');
+  const [digestSearch, setDigestSearch] = useState('');
+  const { toast: actionToast, showToast: showActionToast } = useToast();
 
-  const showActionToast = (message: string) => {
-    setActionToast(message);
-    setTimeout(() => setActionToast(null), 2500);
-  };
-
-  // Update URL hash when selection changes
+  // Debounced preview body
+  const [debouncedBody, setDebouncedBody] = useState(editBody);
   useEffect(() => {
-    if (selectedId) {
-      window.location.hash = `email-${selectedId}`;
-    }
-  }, [selectedId]);
+    const timer = setTimeout(() => setDebouncedBody(editBody), 150);
+    return () => clearTimeout(timer);
+  }, [editBody]);
 
-  // Read hash on mount to auto-select, and listen for hashchange
-  useEffect(() => {
-    const readHash = () => {
-      const match = window.location.hash.match(/^#email-(\d+)$/);
-      if (match) setSelectedId(Number(match[1]));
-    };
-    readHash();
-    window.addEventListener('hashchange', readHash);
-    return () => window.removeEventListener('hashchange', readHash);
-  }, []);
+  const previewHtml = useMemo(
+    () => digestBodyToPreviewHtml(debouncedBody, embeddableMedia),
+    [debouncedBody, embeddableMedia]
+  );
+
+  // Sync selected email ↔ URL hash (e.g. #email-42)
+  useHashSelection('email', selectedId, setSelectedId);
 
   // Load email list (refetch when run status changes, e.g. generation completes)
   useEffect(() => {
@@ -529,16 +380,27 @@ function DigestReviewer({
       setEditSubject(data.subject || '');
       setEditBody(data.body || '');
       setLoading(false);
-    });
-  }, [selectedId, run.status]);
+      // Sync emails array if detail status differs (e.g. email generated
+      // between initial list load and detail fetch during generation).
+      // Never overwrite optimistic send states with stale backend responses.
+      setEmails(prev => {
+        const existing = prev.find(e => e.id === data.id);
+        if (existing && existing.status !== data.status) {
+          if (existing.status === 'sending' || existing.status === 'sent') return prev;
+          return prev.map(e => e.id === data.id ? { ...e, status: data.status, subject: data.subject || e.subject } : e);
+        }
+        return prev;
+      });
+    }).catch(() => setLoading(false));
+  }, [selectedId]);
 
-  // Poll for regeneration completion (status goes pending → generating → generated)
+  // Poll for status transitions (pending/generating → generated, sending → sent)
   useEffect(() => {
-    if (!selectedId || !detail || (detail.status !== 'generating' && detail.status !== 'pending')) return;
+    if (!selectedId || !detail || !['generating', 'pending', 'sending'].includes(detail.status)) return;
     const interval = setInterval(() => {
       const emailUrl = emailsUrl.replace('.json', `/${selectedId}.json`);
       apiFetch(emailUrl, csrfToken).then(r => r.json()).then(data => {
-        if (data.status !== 'generating' && data.status !== 'pending') {
+        if (!['generating', 'pending', 'sending'].includes(data.status)) {
           setDetail(data);
           setEditSubject(data.subject || '');
           setEditBody(data.body || '');
@@ -561,39 +423,39 @@ function DigestReviewer({
     if (bodyRef.current) autosize.update(bodyRef.current);
   }, [editBody]);
 
-  // Keyboard navigation
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if (bodyFocusedRef.current) {
-        // Cmd/Ctrl+Enter: approve & queue even when editing
-        if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-          e.preventDefault();
-          handleApprove();
-        }
-        return;
-      }
-      if (e.key === 'ArrowLeft') navigatePrev();
-      if (e.key === 'ArrowRight') navigateNext();
-      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-        e.preventDefault();
-        handleApprove();
-      }
-    };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  }, [emails, selectedId, editSubject, editBody]);
-
   const currentIndex = emails.findIndex(e => e.id === selectedId);
   const currentStatus = currentIndex >= 0 ? emails[currentIndex].status : null;
   const isSent = currentStatus === 'sent' || currentStatus === 'sending';
 
-  const navigatePrev = () => {
-    if (currentIndex > 0) setSelectedId(emails[currentIndex - 1].id);
-  };
-
-  const navigateNext = () => {
-    if (currentIndex < emails.length - 1) setSelectedId(emails[currentIndex + 1].id);
-  };
+  // ─── State Machine ──────────────────────────────────────────
+  //
+  //                        DIGEST EMAIL LIFECYCLE
+  //
+  //   pending ──→ generating ──→ generated ──┬──→ approved ──→ sending ──→ sent
+  //                                ↑         │
+  //                          [r] regen    [x] skip
+  //                                ↑         │
+  //                              skipped ←───┘
+  //                            [x] unskip
+  //
+  // ┌─────────────┬────────────┬───────────┬────────────┬────────┐
+  // │ State       │ [x]        │ [a]       │ Send       │ [r]    │
+  // ├─────────────┼────────────┼───────────┼────────────┼────────┤
+  // │ pending     │  -         │  -        │  -         │  -     │
+  // │ generating  │  -         │  -        │  -         │  -     │
+  // │ generated   │  Skip  ▶   │  Queue ▶  │  Send      │  ↻     │
+  // │ approved    │  Skip  ▶   │  -        │  -         │  ↻     │
+  // │ skipped     │  Unskip    │  Queue ▶  │  -         │  ↻     │
+  // │ sending     │  -         │  -        │  -         │  -     │
+  // │ sent        │  -         │  -        │  -         │  -     │
+  // └─────────────┴────────────┴───────────┴────────────┴────────┘
+  //
+  // ▶ = auto-advance to next pending/generated item
+  // Batch: "Send All Queued (N)" sends all approved emails
+  //
+  // Keys: j/k nav · a approve · x skip · e edit · r regen · ⌘⏎
+  //
+  const isActionable = ['generated', 'approved', 'skipped'].includes(currentStatus || '');
 
   const findNextPending = () => {
     for (let i = currentIndex + 1; i < emails.length; i++) {
@@ -605,48 +467,76 @@ function DigestReviewer({
     return null;
   };
 
-  const updateEmailStatus = (id: number, status: string, subject?: string) => {
+  const updateEmailStatus = (id: number, status: string, subject?: string, prevStatus?: string) => {
     setEmails(prev => prev.map(e => e.id === id ? { ...e, status, subject: subject || e.subject } : e));
-    if (status === 'approved') {
+    // Centralized approved_count tracking
+    if (status === 'approved' && prevStatus !== 'approved') {
       setRun(prev => ({ ...prev, approved_count: prev.approved_count + 1 }));
+    } else if (prevStatus === 'approved' && status !== 'approved') {
+      setRun(prev => ({ ...prev, approved_count: Math.max(0, prev.approved_count - 1) }));
     }
   };
 
-  const handleApprove = async () => {
-    if (!selectedId || !detail || loadingAction) return;
+  const handleApprove = useCallback(async () => {
+    if (!selectedId || !detail || loadingAction || !isActionable || currentStatus === 'approved') return;
+    const approveId = selectedId;
+    const prevSt = currentStatus || 'generated';
+    // Optimistic advance
+    updateEmailStatus(approveId, 'approved', editSubject, prevSt);
+    showActionToast('Approved');
+    const next = findNextPending();
+    if (next) setSelectedId(next);
+
     setLoadingAction('approve');
     try {
-      const emailUrl = emailsUrl.replace('.json', `/${selectedId}/approve.json`);
+      const emailUrl = emailsUrl.replace('.json', `/${approveId}/approve.json`);
       const body: Record<string, string> = {};
       if (editSubject !== detail.generated_subject) body.final_subject = editSubject;
       if (editBody !== detail.generated_body) body.final_body = editBody;
       await apiFetch(emailUrl, csrfToken, { method: 'POST', body: JSON.stringify(body) });
-      updateEmailStatus(selectedId, 'approved', editSubject);
-      showActionToast('Approved');
-      const next = findNextPending();
-      if (next) setSelectedId(next);
+    } catch {
+      // Rollback on failure
+      updateEmailStatus(approveId, detail.status);
+      showActionToast('Error approving');
     } finally {
       setLoadingAction(null);
     }
-  };
+  }, [selectedId, detail, loadingAction, isActionable, currentStatus, editSubject, editBody, csrfToken, emailsUrl]);
 
-  const handleSkip = async () => {
-    if (!selectedId || loadingAction) return;
-    setLoadingAction('skip');
-    try {
-      const emailUrl = emailsUrl.replace('.json', `/${selectedId}/skip.json`);
-      await apiFetch(emailUrl, csrfToken, { method: 'POST' });
-      updateEmailStatus(selectedId, 'skipped');
+  const handleSkip = useCallback(async () => {
+    if (!selectedId || loadingAction || !isActionable) return;
+    const skipId = selectedId;
+    const prevSt = currentStatus || 'generated';
+    const isUnskip = prevSt === 'skipped';
+
+    if (isUnskip) {
+      // Unskip: skipped → generated (keep content, stay on current email)
+      updateEmailStatus(skipId, 'generated', undefined, prevSt);
+      showActionToast('Unskipped');
+    } else {
+      // Skip: generated/approved → skipped (advance to next)
+      updateEmailStatus(skipId, 'skipped', undefined, prevSt);
       showActionToast('Skipped');
       const next = findNextPending();
       if (next) setSelectedId(next);
+    }
+
+    setLoadingAction('skip');
+    try {
+      const action = isUnskip ? 'unskip' : 'skip';
+      const emailUrl = emailsUrl.replace('.json', `/${skipId}/${action}.json`);
+      await apiFetch(emailUrl, csrfToken, { method: 'POST' });
+    } catch {
+      // Rollback on failure
+      updateEmailStatus(skipId, prevSt);
+      showActionToast(isUnskip ? 'Error unskipping' : 'Error skipping');
     } finally {
       setLoadingAction(null);
     }
-  };
+  }, [selectedId, loadingAction, isActionable, currentStatus, emails, csrfToken, emailsUrl]);
 
   const handleSendSingle = async () => {
-    if (!selectedId || !detail || loadingAction) return;
+    if (!selectedId || !detail || loadingAction || !isActionable || currentStatus !== 'generated') return;
     setLoadingAction('send');
     try {
       const emailUrl = emailsUrl.replace('.json', `/${selectedId}/send_single.json`);
@@ -661,28 +551,46 @@ function DigestReviewer({
     }
   };
 
-
-  const handleRegenerate = async () => {
-    if (!selectedId || loadingAction) return;
+  const handleRegenerate = useCallback(async () => {
+    if (!selectedId || loadingAction || !isActionable) return;
+    const prevSt = currentStatus || 'generated';
     setLoadingAction('regenerate');
     try {
       const emailUrl = emailsUrl.replace('.json', `/${selectedId}/regenerate.json`);
       await apiFetch(emailUrl, csrfToken, { method: 'POST' });
-      updateEmailStatus(selectedId, 'pending');
+      updateEmailStatus(selectedId, 'pending', undefined, prevSt);
       setEditSubject('');
       setEditBody('');
       setDetail(prev => prev ? { ...prev, generated_subject: null, generated_body: null, final_subject: null, final_body: null, subject: '', body: '', diff: null, status: 'pending' } : prev);
     } finally {
       setLoadingAction(null);
     }
-  };
+  }, [selectedId, loadingAction, isActionable, currentStatus, csrfToken, emailsUrl]);
 
   const handleSendQueued = async () => {
-    if (!confirm(`Send ${run.approved_count} queued emails?`)) return;
+    const count = approvedCount;
+    if (!count || !confirm(`Send ${count} queued emails?`)) return;
+    // Optimistic update FIRST — before the await, so UI updates immediately
+    // and no stale detail fetch can overwrite the state
+    setEmails(prev => prev.map(e => e.status === 'approved' ? { ...e, status: 'sending' } : e));
+    setRun(prev => ({ ...prev, approved_count: 0 }));
+    showActionToast(`Sending ${count} emails...`);
     setLoadingAction('sendQueued');
     try {
       await apiFetch(sendQueuedUrl, csrfToken, { method: 'POST' });
-      setRun(prev => ({ ...prev, status: 'sending' }));
+    } finally {
+      setLoadingAction(null);
+    }
+  };
+
+  const handleRetryFailed = async () => {
+    if (!failedCount || !confirm(`Retry ${failedCount} failed emails?`)) return;
+    setLoadingAction('retryFailed');
+    showActionToast(`Retrying ${failedCount} failed emails...`);
+    try {
+      const res = await apiFetch(retryFailedUrl, csrfToken, { method: 'POST' });
+      const data = await res.json();
+      showActionToast(`Sent ${data.sent}${data.failed ? `, ${data.failed} failed` : ''}`);
     } finally {
       setLoadingAction(null);
     }
@@ -703,182 +611,439 @@ function DigestReviewer({
     }
   };
 
+  // ─── Keyboard shortcuts ─────────────────────────────────────
+  //
+  // ┌──────────────────┐
+  // │   BROWSING       │ ← default state (no INPUT/TEXTAREA focused)
+  // │                  │
+  // │ j/k = navigate   │
+  // │ a = approve      │
+  // │ x = skip/unskip  │
+  // │ e = focus editor │
+  // │ r = regenerate   │
+  // │ ←/→ = prev/next  │
+  // └───────┬──────────┘
+  //         │ press 'e' or click textarea/input
+  //         ▼
+  // ┌──────────────────┐
+  // │   EDITING        │ ← activeElement is INPUT/TEXTAREA/SELECT
+  // │                  │
+  // │ Esc = blur       │
+  // │ ⌘⏎ = approve    │
+  // │ all other keys   │
+  // │   = type normally│
+  // │                  │
+  // │ ⌘/ctrl/alt+key   │
+  // │ = pass to browser│
+  // └───────┬──────────┘
+  //         │ Esc or blur
+  //         ▼
+  //      BROWSING
+  //
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if (loadingAction) return;
+
+      const target = e.target as HTMLElement;
+      const isEditing = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT';
+
+      if (isEditing) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          (target as HTMLElement).blur();
+        }
+        if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+          e.preventDefault();
+          handleApprove();
+        }
+        return;
+      }
+
+      // Cmd+Enter / Ctrl+Enter: approve from anywhere
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault();
+        handleApprove();
+        return;
+      }
+
+      // Never intercept browser shortcuts (Cmd+R, Ctrl+R, etc.)
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      switch (e.key) {
+        case 'j':
+        case 'ArrowDown':
+          e.preventDefault();
+          navigateNext();
+          break;
+        case 'k':
+        case 'ArrowUp':
+          e.preventDefault();
+          navigatePrev();
+          break;
+        case 'ArrowLeft':
+          navigatePrev();
+          break;
+        case 'ArrowRight':
+          navigateNext();
+          break;
+        case 'a':
+          e.preventDefault();
+          handleApprove();
+          break;
+        case 'x':
+          e.preventDefault();
+          handleSkip();
+          break;
+        case 'e':
+          e.preventDefault();
+          if (isActionable && bodyRef.current) bodyRef.current.focus();
+          break;
+        case 'r':
+          e.preventDefault();
+          handleRegenerate();
+          break;
+      }
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, [emails, selectedId, editSubject, editBody, loadingAction, isActionable, handleApprove, handleSkip, handleRegenerate]);
+
+  // Client-side filtering for sidebar (status + search)
+  const filteredEmails = emails.filter(e => {
+    if (digestFilter === 'to_review') {
+      if (!['pending', 'generating', 'generated'].includes(e.status)) return false;
+    } else if (digestFilter === 'skipped') {
+      if (e.status !== 'skipped') return false;
+    } else if (digestFilter === 'sent') {
+      if (e.status !== 'sent') return false;
+    }
+    if (digestSearch) {
+      const q = digestSearch.toLowerCase();
+      if (!e.user_name.toLowerCase().includes(q) && !e.user_email.toLowerCase().includes(q)) return false;
+    }
+    return true;
+  });
+
+  // j/k navigation walks the filtered list, not the full list
+  const { navigateNext, navigatePrev } = useListNavigation(filteredEmails, selectedId, setSelectedId);
+
   const approvedCount = emails.filter(e => e.status === 'approved').length;
   const pendingCount = emails.filter(e => ['pending', 'generated'].includes(e.status)).length;
+  const skippedCount = emails.filter(e => e.status === 'skipped').length;
+  const sendingCount = emails.filter(e => e.status === 'sending').length;
+  const sentCount = emails.filter(e => e.status === 'sent').length;
+  const failedCount = emails.filter(e => e.status === 'failed').length;
+
+  // Poll email list while any are sending (to update left panel status dots)
+  useEffect(() => {
+    if (sendingCount === 0) return;
+    const interval = setInterval(() => {
+      apiFetch(emailsUrl, csrfToken).then(r => r.json()).then((data: EmailSummary[]) => {
+        // Selective merge: only update sending → sent transitions
+        setEmails(prev => prev.map(local => {
+          const remote = data.find(d => d.id === local.id);
+          if (remote && (local.status === 'sending' || local.status === 'approved') && remote.status === 'sent') {
+            return { ...local, status: 'sent' };
+          }
+          return local;
+        }));
+        // If selected email just transitioned to sent, refetch detail
+        const selectedRemote = data.find(d => d.id === selectedId);
+        if (selectedRemote && selectedRemote.status === 'sent') {
+          const emailUrl = emailsUrl.replace('.json', `/${selectedId}.json`);
+          apiFetch(emailUrl, csrfToken).then(r => r.json()).then(setDetail);
+        }
+      });
+    }, 3000);
+    return () => clearInterval(interval);
+  }, [sendingCount, selectedId, emailsUrl, csrfToken]);
 
   return (
-    <div style={{ display: 'flex', height: '100%', fontFamily: 'system-ui, -apple-system, sans-serif', position: 'relative' }}>
-      {actionToast && (
-        <div style={{ position: 'fixed', bottom: 20, right: 20, background: '#166534', color: 'white', padding: '10px 20px', borderRadius: 6, fontSize: 14, zIndex: 9999, display: 'flex', alignItems: 'center', gap: 8 }}>
-          <span style={{ fontSize: 16 }}>&#10003;</span> {actionToast}
-        </div>
-      )}
-      {/* Left pane: user list */}
-      <div style={{ width: '240px', borderRight: '1px solid var(--fog-dark, #d1d5db)', display: 'flex', flexDirection: 'column', background: 'var(--fog-light, #f9fafb)' }}>
-        <div style={{ padding: '12px', borderBottom: '1px solid var(--fog-dark, #d1d5db)' }}>
-          <div style={{ fontSize: '14px', fontWeight: 600 }}>
-            {run.frequency.charAt(0).toUpperCase() + run.frequency.slice(1)} Digest
-          </div>
-          <div style={{ fontSize: '12px', color: '#6b7280', marginTop: '2px' }}>
-            {new Date(run.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
-          </div>
-          <div style={{ fontSize: '11px', color: '#9ca3af', marginTop: '4px' }}>
-            {run.total_count} users | {approvedCount} queued | {pendingCount} to review
-          </div>
-        </div>
-        <UserList emails={emails} selectedId={selectedId} onSelect={setSelectedId} />
-      </div>
+    <div className="flex flex-col h-full font-sans relative">
+      <Toast message={actionToast} />
 
-      {/* Center pane: email editor */}
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-        {/* Top bar */}
-        <div style={{ padding: '8px 16px', borderBottom: '1px solid var(--fog-dark, #d1d5db)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: '#fafafa', flexShrink: 0 }}>
-          <div style={{ fontSize: '13px', color: '#6b7280' }}>
-            {approvedCount} queued | {emails.filter(e => e.status === 'skipped').length} skipped | {pendingCount} to review
+      {/* Three-pane row */}
+      <div className="flex flex-1 overflow-hidden">
+        {/* Left pane: user list */}
+        <div className="w-60 border-r border-[var(--fog-dark,#d1d5db)] flex flex-col bg-[var(--fog-light,#f9fafb)] shrink-0">
+          <div className="p-3 border-b border-[var(--fog-dark,#d1d5db)]">
+            <div className="text-sm font-semibold">
+              {run.frequency.charAt(0).toUpperCase() + run.frequency.slice(1)} Digest
+            </div>
+            <div className="text-xs text-gray-500 mt-0.5">
+              {new Date(run.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+            </div>
+            <FilterTabs
+              active={digestFilter}
+              onChange={setDigestFilter}
+              tabs={[
+                { key: 'to_review', label: 'To Review' },
+                { key: 'skipped', label: 'Skipped' },
+                { key: 'sent', label: 'Sent' },
+                { key: 'all', label: 'All' },
+              ]}
+            />
+            <div className="text-[11px] text-gray-400 mt-1 mb-1.5">
+              {run.total_count} users | {approvedCount} queued | {skippedCount} skipped | {pendingCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{sentCount > 0 ? ` | ${sentCount} sent` : ''}
+            </div>
+            <SidebarSearch value={digestSearch} onChange={setDigestSearch} placeholder="Search by name or email..." />
           </div>
-          <div style={{ display: 'flex', gap: '8px' }}>
-            <button
-              onClick={handleSendQueued}
-              disabled={approvedCount === 0 || loadingAction === 'sendQueued'}
-              style={{
-                padding: '6px 12px', fontSize: '13px', borderRadius: '4px', border: 'none',
-                cursor: approvedCount > 0 && loadingAction !== 'sendQueued' ? 'pointer' : 'default',
-                background: approvedCount > 0 ? '#059669' : '#d1d5db', color: 'white',
-                opacity: loadingAction === 'sendQueued' ? 0.6 : 1,
-              }}
-            >
-              {loadingAction === 'sendQueued' ? 'Sending...' : `Send All Queued (${approvedCount})`}
-            </button>
-          </div>
+          <ItemList
+            items={filteredEmails.map(e => ({ id: e.id, label: e.user_name, subLabel: e.user_email, status: e.status }))}
+            selectedId={selectedId}
+            onSelect={setSelectedId}
+          />
         </div>
 
-        {/* Generation progress */}
-        {run.status === 'generating' && (
-          <div style={{ padding: '16px' }}>
-            <GenerationProgress run={run} statusUrl={statusUrl} csrfToken={csrfToken} onComplete={setRun} />
-          </div>
-        )}
-
-        {/* Email detail */}
-        {loading ? (
-          <div style={{ padding: '24px', color: '#9ca3af' }}>Loading...</div>
-        ) : detail ? (
-          <div style={{ flex: 1, overflow: 'auto', padding: '16px' }}>
-            {/* Header */}
-            <div style={{ fontSize: '13px', color: '#6b7280', marginBottom: '12px', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-              <div>
-                <div>To: {detail.user_email} <a href={`/admin/users/${detail.user_id}`} target="_blank" rel="noopener noreferrer" style={{ fontSize: '12px', color: '#3b82f6', textDecoration: 'none', marginLeft: '6px' }}>[View User]</a></div>
-                <div>From: garry@garryslist.org</div>
-              </div>
-              {!isSent && (
-                <button onClick={handleRegenerate} disabled={!!loadingAction} style={{ padding: '4px 10px', fontSize: '12px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: loadingAction ? 'default' : 'pointer', background: 'white', color: '#6b7280', opacity: loadingAction === 'regenerate' ? 0.6 : 1 }}>
-                  {loadingAction === 'regenerate' ? 'Regenerating...' : '\u21BB Regenerate'}
+        {/* Center pane: email editor */}
+        <div className="flex-1 flex flex-col overflow-hidden min-w-0">
+          {/* Top bar */}
+          <div className="px-4 py-2 border-b border-[var(--fog-dark,#d1d5db)] flex items-center justify-between bg-[#fafafa] shrink-0">
+            <div className="text-[13px] text-gray-500">
+              {approvedCount} queued | {skippedCount} skipped | {pendingCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{sentCount > 0 ? ` | ${sentCount} sent` : ''}
+            </div>
+            <div className="flex gap-2">
+              <button
+                onClick={handleSendQueued}
+                disabled={approvedCount === 0 || loadingAction === 'sendQueued'}
+                className={`px-3 py-1.5 text-[13px] rounded border-0 text-white ${
+                  approvedCount > 0 ? 'bg-emerald-600 cursor-pointer' : 'bg-gray-300 cursor-default'
+                }`}
+                style={{ opacity: loadingAction === 'sendQueued' ? 0.6 : 1 }}
+              >
+                {loadingAction === 'sendQueued' ? 'Sending...' : `Send All Queued (${approvedCount})`}
+              </button>
+              {failedCount > 0 && (
+                <button
+                  onClick={handleRetryFailed}
+                  disabled={loadingAction === 'retryFailed'}
+                  className="px-3 py-1.5 text-[13px] rounded border-0 text-white bg-amber-600 cursor-pointer"
+                  style={{ opacity: loadingAction === 'retryFailed' ? 0.6 : 1 }}
+                >
+                  {loadingAction === 'retryFailed' ? 'Retrying...' : `Retry ${failedCount} Failed`}
                 </button>
               )}
             </div>
+          </div>
 
-            {/* Subject */}
-            <div style={{ marginBottom: '12px' }}>
-              <label style={{ fontSize: '12px', color: '#6b7280', display: 'block', marginBottom: '2px' }}>Subject</label>
-              <input
-                type="text"
-                value={editSubject}
-                onChange={e => setEditSubject(e.target.value)}
-                style={{ width: '100%', padding: '8px', border: '1px solid #d1d5db', borderRadius: '4px', fontSize: '14px', boxSizing: 'border-box', background: 'white' }}
-              />
+          {/* Generation progress */}
+          {run.status === 'generating' && (
+            <div className="p-4">
+              <GenerationProgress run={run} statusUrl={statusUrl} csrfToken={csrfToken} onComplete={setRun} />
             </div>
+          )}
 
-            {/* Body: side-by-side editor + preview */}
-            <div style={{ display: 'flex', gap: '16px', marginBottom: '12px' }}>
-              {/* Markdown editor */}
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <label style={{ fontSize: '12px', color: '#6b7280', display: 'block', marginBottom: '2px' }}>Markdown</label>
-                <textarea
-                  ref={bodyRef}
-                  value={editBody}
-                  onChange={e => setEditBody(e.target.value)}
-                  onFocus={() => { bodyFocusedRef.current = true; }}
-                  onBlur={() => { bodyFocusedRef.current = false; }}
-                  style={{
-                    width: '100%', padding: '8px', border: '1px solid #d1d5db', borderRadius: '4px',
-                    fontSize: '14px', fontFamily: 'Arial, Helvetica, sans-serif', lineHeight: '1.5',
-                    resize: 'none', minHeight: '200px', boxSizing: 'border-box', background: 'white',
-                  }}
-                />
-              </div>
-              {/* Rendered preview */}
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <label style={{ fontSize: '12px', color: '#6b7280', display: 'block', marginBottom: '2px' }}>Preview</label>
-                <div
-                  style={{
-                    padding: '8px', border: '1px solid #d1d5db', borderRadius: '4px',
-                    fontSize: '14px', fontFamily: 'Arial, Helvetica, sans-serif', lineHeight: '1.5',
-                    minHeight: '200px', background: 'white', overflowWrap: 'break-word', color: '#222',
-                  }}
-                  dangerouslySetInnerHTML={{ __html: digestBodyToPreviewHtml(editBody, embeddableMedia) }}
-                />
-              </div>
-            </div>
-
-            {/* Error */}
-            {detail.error_message && (
-              <div style={{ background: '#fef2f2', border: '1px solid #fecaca', borderRadius: '4px', padding: '8px', fontSize: '13px', color: '#dc2626', marginBottom: '12px' }}>
-                {detail.error_message}
-              </div>
-            )}
-
-            {/* Actions */}
-            <div style={{ display: 'flex', gap: '8px', marginBottom: '16px', flexWrap: 'wrap' }}>
-              <button onClick={navigatePrev} disabled={currentIndex <= 0 || !!loadingAction} style={{ padding: '6px 12px', fontSize: '13px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: currentIndex > 0 && !loadingAction ? 'pointer' : 'default', background: 'white', opacity: loadingAction ? 0.6 : 1 }}>
-                {'\u25C0'} Prev
-              </button>
-              <button onClick={handleSkip} disabled={!!loadingAction} style={{ padding: '6px 12px', fontSize: '13px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: loadingAction ? 'default' : 'pointer', background: 'white', opacity: loadingAction === 'skip' ? 0.6 : 1 }}>
-                {loadingAction === 'skip' ? 'Skipping...' : 'Skip'}
-              </button>
-              <button onClick={handleApprove} disabled={!!loadingAction} style={{ padding: '6px 12px', fontSize: '13px', border: 'none', borderRadius: '4px', cursor: loadingAction ? 'default' : 'pointer', background: '#2563eb', color: 'white', opacity: loadingAction === 'approve' ? 0.6 : 1 }}>
-                {loadingAction === 'approve' ? 'Approving...' : <>Approve & Queue {'\u25B6'}</>}
-              </button>
-              <button onClick={handleSendSingle} disabled={isSent || !!loadingAction} style={{ padding: '6px 12px', fontSize: '13px', border: 'none', borderRadius: '4px', cursor: isSent || loadingAction ? 'default' : 'pointer', background: isSent ? '#9ca3af' : '#059669', color: 'white', opacity: loadingAction === 'send' ? 0.6 : 1 }}>
-                {isSent ? 'Sent' : loadingAction === 'send' ? 'Sending...' : 'Approve & Send'}
-              </button>
-
-              <button onClick={navigateNext} disabled={currentIndex >= emails.length - 1 || !!loadingAction} style={{ padding: '6px 12px', fontSize: '13px', border: '1px solid #d1d5db', borderRadius: '4px', cursor: currentIndex < emails.length - 1 && !loadingAction ? 'pointer' : 'default', background: 'white', opacity: loadingAction ? 0.6 : 1 }}>
-                Next {'\u25B6'}
-              </button>
-            </div>
-
-            {/* Simulate Reply (dev-only, for sent/sending emails) */}
-            {isSent && (
-              <div style={{ marginBottom: '16px', padding: '12px', background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: '6px' }}>
-                <div style={{ fontSize: '12px', fontWeight: 600, marginBottom: '6px', color: '#166534' }}>Simulate Reply</div>
-                <textarea
-                  value={simulateReplyText}
-                  onChange={e => setSimulateReplyText(e.target.value)}
-                  placeholder="Type a simulated reply from this user..."
-                  style={{ width: '100%', minHeight: '60px', padding: '8px', fontSize: '13px', border: '1px solid #d1d5db', borderRadius: '4px', resize: 'vertical', fontFamily: 'inherit' }}
-                />
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '6px' }}>
+          {/* Email detail */}
+          {loading ? (
+            <div className="p-6 text-gray-400">Loading...</div>
+          ) : detail ? (
+            <>
+            <div className="flex-1 overflow-auto p-4 relative">
+              {/* Sending overlay */}
+              {currentStatus === 'sending' && (
+                <div className="absolute inset-0 bg-white/70 flex items-center justify-center z-10">
+                  <div className="text-center">
+                    <div className="inline-block w-6 h-6 border-2 border-gray-300 border-t-emerald-600 rounded-full animate-spin mb-2" />
+                    <div className="text-sm text-gray-600 font-medium">Sending...</div>
+                  </div>
+                </div>
+              )}
+              {/* Header */}
+              <div className="text-[13px] text-gray-500 mb-3 flex justify-between items-start">
+                <div>
+                  <div>To: {detail.user_email} <a href={`/admin/users/${detail.user_id}`} target="_blank" rel="noopener noreferrer" className="text-xs text-blue-500 no-underline ml-1.5">[View User]</a></div>
+                  <div>From: garry@garryslist.org</div>
+                </div>
+                {isActionable && (
                   <button
-                    onClick={handleSimulateReply}
-                    disabled={!simulateReplyText.trim() || simulateReplyStatus === 'sending'}
-                    style={{ padding: '4px 12px', fontSize: '12px', border: 'none', borderRadius: '4px', cursor: simulateReplyText.trim() && simulateReplyStatus !== 'sending' ? 'pointer' : 'default', background: '#166534', color: 'white', opacity: !simulateReplyText.trim() || simulateReplyStatus === 'sending' ? 0.5 : 1 }}
+                    onClick={handleRegenerate}
+                    disabled={!isActionable || !!loadingAction}
+                    className="px-2.5 py-1 text-xs border border-gray-300 rounded bg-white text-gray-500"
+                    style={{
+                      cursor: !isActionable || loadingAction ? 'default' : 'pointer',
+                      opacity: loadingAction === 'regenerate' ? 0.6 : 1,
+                    }}
                   >
-                    {simulateReplyStatus === 'sending' ? 'Sending...' : 'Send Reply'}
+                    {loadingAction === 'regenerate' ? 'Regenerating...' : '\u21BB Regenerate'}
                   </button>
-                  {simulateReplyStatus === 'sent' && <span style={{ fontSize: '12px', color: '#166534' }}>Reply created! Check user's Emails tab.</span>}
-                  {simulateReplyStatus === 'error' && <span style={{ fontSize: '12px', color: '#dc2626' }}>Failed to simulate reply</span>}
+                )}
+              </div>
+
+              {/* Generating indicator */}
+              {(detail.status === 'pending' || detail.status === 'generating') && !editBody && (
+                <div className="flex items-center gap-2 p-3 mb-3 bg-blue-50 border border-blue-200 rounded-md text-[13px] text-blue-700">
+                  <span className="inline-block w-3.5 h-3.5 border-2 border-blue-300 border-t-blue-700 rounded-full animate-spin" />
+                  Generating email...
+                </div>
+              )}
+
+              {/* Subject */}
+              <div className="mb-3">
+                <label className="text-xs text-gray-500 block mb-0.5">Subject</label>
+                <input
+                  type="text"
+                  value={editSubject}
+                  onChange={e => setEditSubject(e.target.value)}
+                  className="w-full p-2 border border-gray-300 rounded text-sm box-border bg-white"
+                />
+              </div>
+
+              {/* Body: side-by-side editor + preview */}
+              <div className="flex gap-4 mb-3">
+                {/* Markdown editor */}
+                <div className="flex-1 min-w-0">
+                  <label className="text-xs text-gray-500 block mb-0.5">Markdown</label>
+                  <textarea
+                    ref={bodyRef}
+                    value={editBody}
+                    onChange={e => setEditBody(e.target.value)}
+                    onFocus={() => { bodyFocusedRef.current = true; }}
+                    onBlur={() => { bodyFocusedRef.current = false; }}
+                    className="w-full p-2 border border-gray-300 rounded text-sm font-[Arial,Helvetica,sans-serif] leading-normal resize-none min-h-[200px] box-border bg-white"
+                  />
+                </div>
+                {/* Rendered preview (debounced) */}
+                <div className="flex-1 min-w-0">
+                  <label className="text-xs text-gray-500 block mb-0.5">Preview</label>
+                  <div
+                    className="p-2 border border-gray-300 rounded text-sm font-[Arial,Helvetica,sans-serif] leading-normal min-h-[200px] bg-white break-words text-[#222]"
+                    dangerouslySetInnerHTML={{ __html: previewHtml }}
+                  />
                 </div>
               </div>
-            )}
 
-            <EmbedsReference posts={embeddablePosts} media={embeddableMedia} />
-            <UserContextPanel context={detail.user_context} />
-            <DiffPanel diff={detail.diff} />
-            <AiLogsPanel detail={detail} />
+              {/* Error */}
+              {detail.error_message && (
+                <div className="bg-red-50 border border-red-200 rounded p-2 text-[13px] text-red-600 mb-3">
+                  {detail.error_message}
+                </div>
+              )}
+
+              {/* Simulate Reply (dev-only, for sent/sending emails) */}
+              {isSent && (
+                <div className="mb-4 p-3 bg-green-50 border border-green-200 rounded-md">
+                  <div className="text-xs font-semibold mb-1.5 text-green-800">Simulate Reply</div>
+                  <textarea
+                    value={simulateReplyText}
+                    onChange={e => setSimulateReplyText(e.target.value)}
+                    placeholder="Type a simulated reply from this user..."
+                    className="w-full min-h-[60px] p-2 text-[13px] border border-gray-300 rounded resize-y font-[inherit]"
+                  />
+                  <div className="flex items-center gap-2 mt-1.5">
+                    <button
+                      onClick={handleSimulateReply}
+                      disabled={!simulateReplyText.trim() || simulateReplyStatus === 'sending'}
+                      className="px-3 py-1 text-xs border-0 rounded bg-green-800 text-white"
+                      style={{
+                        cursor: simulateReplyText.trim() && simulateReplyStatus !== 'sending' ? 'pointer' : 'default',
+                        opacity: !simulateReplyText.trim() || simulateReplyStatus === 'sending' ? 0.5 : 1,
+                      }}
+                    >
+                      {simulateReplyStatus === 'sending' ? 'Sending...' : 'Send Reply'}
+                    </button>
+                    {simulateReplyStatus === 'sent' && <span className="text-xs text-green-800">Reply created! Check user's Emails tab.</span>}
+                    {simulateReplyStatus === 'error' && <span className="text-xs text-red-600">Failed to simulate reply</span>}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Actions - pinned at bottom of center pane */}
+            <div className="flex gap-2 px-4 py-2 flex-wrap shrink-0 border-t border-[var(--fog-dark,#d1d5db)] bg-[#fafafa]">
+              <button
+                onClick={handleSkip}
+                disabled={!isActionable || !!loadingAction}
+                className="px-3 py-1.5 text-[13px] border border-gray-300 rounded bg-white"
+                style={{
+                  cursor: !isActionable || loadingAction ? 'default' : 'pointer',
+                  opacity: !isActionable || loadingAction === 'skip' ? 0.6 : 1,
+                }}
+              >
+                {loadingAction === 'skip' ? (currentStatus === 'skipped' ? 'Unskipping...' : 'Skipping...') : currentStatus === 'skipped' ? '[x] Unskip' : '[x] Skip'}
+              </button>
+              <button
+                onClick={handleApprove}
+                disabled={!isActionable || currentStatus === 'approved' || !!loadingAction}
+                className={`px-3 py-1.5 text-[13px] border-0 rounded text-white ${
+                  isActionable && currentStatus !== 'approved' ? 'bg-blue-600 cursor-pointer' : 'bg-gray-400 cursor-default'
+                }`}
+                style={{ opacity: loadingAction === 'approve' ? 0.6 : 1 }}
+              >
+                {loadingAction === 'approve' ? 'Approving...' : <>[a] Approve & Queue {'\u25B6'}</>}
+              </button>
+              <button
+                onClick={handleSendSingle}
+                disabled={!isActionable || currentStatus !== 'generated' || !!loadingAction}
+                className={`px-3 py-1.5 text-[13px] border-0 rounded text-white ${
+                  isActionable && currentStatus === 'generated' ? 'bg-emerald-600 cursor-pointer' : 'bg-gray-400 cursor-default'
+                }`}
+                style={{ opacity: loadingAction === 'send' ? 0.6 : 1 }}
+              >
+                {isSent ? 'Sent' : loadingAction === 'send' ? 'Sending...' : 'Approve & Send'}
+              </button>
+              <div className="flex-1" />
+              <button
+                onClick={handleSendQueued}
+                disabled={approvedCount === 0 || loadingAction === 'sendQueued'}
+                className={`px-3 py-1.5 text-[13px] rounded border-0 text-white ${
+                  approvedCount > 0 ? 'bg-emerald-600 cursor-pointer' : 'bg-gray-300 cursor-default'
+                }`}
+                style={{ opacity: loadingAction === 'sendQueued' ? 0.6 : 1 }}
+              >
+                {loadingAction === 'sendQueued' ? 'Sending...' : `Send All Queued (${approvedCount})`}
+              </button>
+              {failedCount > 0 && (
+                <button
+                  onClick={handleRetryFailed}
+                  disabled={loadingAction === 'retryFailed'}
+                  className="px-3 py-1.5 text-[13px] rounded border-0 text-white bg-amber-600 cursor-pointer"
+                  style={{ opacity: loadingAction === 'retryFailed' ? 0.6 : 1 }}
+                >
+                  {loadingAction === 'retryFailed' ? 'Retrying...' : `Retry ${failedCount} Failed`}
+                </button>
+              )}
+            </div>
+            </>
+          ) : (
+            <div className="p-6 text-gray-400">Select a user to review their email</div>
+          )}
+        </div>
+
+        {/* Right pane: user context + panels */}
+        <div className="w-[280px] border-l border-[var(--fog-dark,#d1d5db)] flex flex-col overflow-auto bg-[var(--fog-light,#f9fafb)] shrink-0">
+          <div className="px-3 py-2.5 border-b border-[var(--fog-dark,#d1d5db)] text-[13px] font-semibold text-gray-500">
+            User Context
           </div>
-        ) : (
-          <div style={{ padding: '24px', color: '#9ca3af' }}>Select a user to review their email</div>
-        )}
+          {detail ? (
+            <div className="flex-1 overflow-y-auto">
+              <UserInfoPanel
+                name={detail.user_name}
+                email={detail.user_email}
+                affinityScore={detail.affinity_score}
+                adminSummary={detail.admin_summary}
+                membershipStatus={detail.membership_status}
+                socialConnections={detail.social_connections || []}
+                memories={detail.memories || []}
+                userId={detail.user_id}
+              />
+              <div className="px-3 pb-3">
+                <EmbedsReference posts={embeddablePosts} media={embeddableMedia} />
+                <DiffPanel diff={detail.diff} />
+                <AiLogsPanel detail={detail} />
+                <UserContextPanel context={detail.user_context} />
+              </div>
+            </div>
+          ) : (
+            <div className="p-6 text-gray-400 text-[13px] text-center">
+              Select a user
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Status bar */}
+      <div className="px-4 py-1 bg-[var(--earth-dark,#374151)] text-white/70 text-[11px] shrink-0 flex items-center gap-1">
+        {`j/k nav \u00B7 a approve \u00B7 x ${currentStatus === 'skipped' ? 'unskip' : 'skip'} \u00B7 e edit \u00B7 r regen \u00B7 \u2318\u23CE approve from editor`}
       </div>
     </div>
   );
@@ -895,6 +1060,7 @@ function mountDigestReviewer(elementId: string) {
     emailsUrl: el.dataset.emailsUrl || '',
     statusUrl: el.dataset.statusUrl || '',
     sendQueuedUrl: el.dataset.sendQueuedUrl || '',
+    retryFailedUrl: el.dataset.retryFailedUrl || '',
     regenerateUrl: el.dataset.regenerateUrl || '',
     embeddablePosts: JSON.parse(el.dataset.embeddablePosts || '[]'),
     embeddableMedia: JSON.parse(el.dataset.embeddableMedia || '[]'),

@@ -1,6 +1,7 @@
 class Admin::UserEmailsController < Admin::BaseController
   before_action :set_digest_run
-  before_action :set_digest_email, only: [:show, :update, :approve, :skip, :send_single, :reset, :regenerate, :simulate_reply]
+  before_action :set_digest_email, only: [:update, :approve, :skip, :unskip, :send_single, :reset, :regenerate, :simulate_reply]
+  before_action :set_digest_email_with_context, only: [:show]
 
   # GET /admin/digests/:digest_id/emails.json
   # Lightweight summary for left pane
@@ -22,11 +23,14 @@ class Admin::UserEmailsController < Admin::BaseController
   # GET /admin/digests/:digest_id/emails/:id.json
   # Full detail for selected email
   def show
+    user = @digest_email.user
+    screening = user.applicant_screening
+
     render json: {
       id: @digest_email.id,
       user_id: @digest_email.user_id,
-      user_name: @digest_email.user.name,
-      user_email: @digest_email.user.email_address,
+      user_name: user.name,
+      user_email: user.email_address,
       status: @digest_email.status,
       generated_subject: @digest_email.generated_subject,
       generated_body: @digest_email.generated_body,
@@ -39,6 +43,14 @@ class Admin::UserEmailsController < Admin::BaseController
       user_context: @digest_email.user_context,
       post_data: @digest_email.post_data,
       membership_status: @digest_email.membership_status,
+      affinity_score: screening&.affinity_score,
+      admin_summary: screening&.admin_summary,
+      social_connections: user.social_connections.map { |sc|
+        { provider: sc.provider, username: sc.username, profile_url: sc.profile_url }
+      },
+      memories: user.memories.active.high_confidence.order(created_at: :desc).limit(5).map { |m|
+        { category: m.category, content: m.content }
+      },
       llm_prompt: @digest_email.llm_prompt,
       llm_response: @digest_email.llm_response,
       llm_model: @digest_email.llm_model,
@@ -84,9 +96,18 @@ class Admin::UserEmailsController < Admin::BaseController
 
   # POST /admin/digests/:digest_id/emails/:id/skip.json
   def skip
+    was_approved = @digest_email.status == "approved"
     @digest_email.update!(status: "skipped")
+    DigestRun.decrement_counter(:approved_count, @digest_run.id) if was_approved
 
     render json: { id: @digest_email.id, status: "skipped" }
+  end
+
+  # POST /admin/digests/:digest_id/emails/:id/unskip.json
+  def unskip
+    @digest_email.update!(status: "generated")
+
+    render json: { id: @digest_email.id, status: "generated" }
   end
 
   # POST /admin/digests/:digest_id/emails/:id/send_single.json
@@ -107,6 +128,7 @@ class Admin::UserEmailsController < Admin::BaseController
 
   # POST /admin/digests/:digest_id/emails/:id/regenerate.json
   def regenerate
+    was_approved = @digest_email.status == "approved"
     @digest_email.update!(
       status: "pending",
       generated_subject: nil,
@@ -116,6 +138,7 @@ class Admin::UserEmailsController < Admin::BaseController
       diff: nil,
       error_message: nil
     )
+    DigestRun.decrement_counter(:approved_count, @digest_run.id) if was_approved
     UserEmailGenerationJob.perform_later(@digest_email.id)
 
     render json: { id: @digest_email.id, status: "pending" }
@@ -165,5 +188,11 @@ class Admin::UserEmailsController < Admin::BaseController
 
   def set_digest_email
     @digest_email = @digest_run.digest_emails.find(params[:id])
+  end
+
+  def set_digest_email_with_context
+    @digest_email = @digest_run.digest_emails
+      .includes(user: [:applicant_screening, :social_connections, :memories])
+      .find(params[:id])
   end
 end

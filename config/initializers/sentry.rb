@@ -3,8 +3,19 @@ Sentry.init do |config|
   config.breadcrumbs_logger = [:active_support_logger, :http_logger]
   config.send_default_pii = true
 
-  # Enable in production and staging
+  # Derive environment from Fly.io app name, not Rails.env
+  # Prevents local dev from polluting production/staging in Sentry
+  config.environment = case ENV["FLY_APP_NAME"]
+                       when "garryslist" then "production"
+                       when "garryslist-staging" then "staging"
+                       else "development"
+                       end
   config.enabled_environments = %w[production staging]
+
+  # Structured logging to Sentry (5GB/month free)
+  # sentry-rails (git master) auto-attaches Rails log subscribers
+  # for action_controller, active_record, active_job, action_mailer
+  config.enable_logs = true
 
   # Performance monitoring - sample more for background jobs
   config.traces_sampler = lambda do |sampling_context|

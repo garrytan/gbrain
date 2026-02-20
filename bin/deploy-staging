@@ -4,3 +4,10 @@ set -euo pipefail
 echo "Deploying to staging: $(git log --oneline -1)"
 fly deploy --config fly.staging.toml --app garryslist-staging "$@"
 echo "Done: https://garryslist.dev"
+
+if [[ "${NO_SMOKE:-}" != "true" ]]; then
+  echo ""
+  echo "Waiting 10s for new instance to boot..."
+  sleep 10
+  bin/rails "deploy:smoke[https://garryslist.dev]"
+fi

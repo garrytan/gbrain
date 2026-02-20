@@ -1,14 +1,8 @@
-<div class="admin-panel min-h-screen p-4 md:p-6">
-  <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
-    <div class="flex items-center gap-3">
-      <%= link_to "&larr; Back to list".html_safe, admin_memberships_path, class: "link text-sm" %>
-      <h1 class="text-xl font-semibold">Review Applications</h1>
-    </div>
-  </div>
-
-  <div id="membership-reviewer"
-       data-react-component="MembershipReviewer"
-       data-review-url="<%= review_admin_memberships_path(format: :json) %>"
-       data-csrf-token="<%= form_authenticity_token %>">
-  </div>
+<% content_for :fullscreen, true %>
+<% content_for :fullscreen_title, "Membership Review" %>
+<div id="membership-reviewer"
+     data-react-component="MembershipReviewer"
+     data-review-url="<%= review_admin_memberships_path(format: :json) %>"
+     data-csrf-token="<%= form_authenticity_token %>"
+     style="height: 100%;">
 </div>

@@ -200,9 +200,9 @@ class ChatResponderServiceTest < ActiveSupport::TestCase
     assert_includes instruction, "address or nearest cross streets"
   end
 
-  # ─── Tool event yielding tests ───
+  # ─── Tool event yielding tests (via ToolCallingLoop concern) ───
 
-  test "handle_tool_calls yields tool_execute event" do
+  test "execute_tool_calls yields tool_execute event" do
     service = ChatResponderService.new(
       conversation: @conversation,
       user_message: "Test"
@@ -218,7 +218,8 @@ class ChatResponderServiceTest < ActiveSupport::TestCase
     # Stub the tool to return a simple result
     ChatTools::SearchKnowledgeTool.any_instance.stubs(:call).returns("search results")
 
-    service.send(:handle_tool_calls, tool_uses) do |event|
+    tool_call_log = []
+    service.send(:execute_tool_calls, tool_uses, tool_call_log) do |event|
       events << event
     end
 
@@ -228,7 +229,7 @@ class ChatResponderServiceTest < ActiveSupport::TestCase
     assert_equal({ query: "housing" }, execute_events.first[:input])
   end
 
-  test "handle_tool_calls yields tool_result event with duration" do
+  test "execute_tool_calls yields tool_result event with duration" do
     service = ChatResponderService.new(
       conversation: @conversation,
       user_message: "Test"
@@ -243,7 +244,8 @@ class ChatResponderServiceTest < ActiveSupport::TestCase
 
     ChatTools::SearchKnowledgeTool.any_instance.stubs(:call).returns("search results")
 
-    service.send(:handle_tool_calls, tool_uses) do |event|
+    tool_call_log = []
+    service.send(:execute_tool_calls, tool_uses, tool_call_log) do |event|
       events << event
     end
 
@@ -254,7 +256,7 @@ class ChatResponderServiceTest < ActiveSupport::TestCase
     assert_kind_of Integer, result_events.first[:duration_ms]
   end
 
-  test "handle_tool_calls times each tool execution" do
+  test "execute_tool_calls times each tool execution" do
     service = ChatResponderService.new(
       conversation: @conversation,
       user_message: "Test"
@@ -268,7 +270,8 @@ class ChatResponderServiceTest < ActiveSupport::TestCase
     ChatTools::SearchKnowledgeTool.any_instance.stubs(:call).returns("results")
 
     events = []
-    service.send(:handle_tool_calls, tool_uses) do |event|
+    tool_call_log = []
+    service.send(:execute_tool_calls, tool_uses, tool_call_log) do |event|
       events << event
     end
 
@@ -287,21 +290,22 @@ class ChatResponderServiceTest < ActiveSupport::TestCase
 
     ChatTools::SearchKnowledgeTool.any_instance.stubs(:call).returns("results")
 
+    tool_call_log = []
+
     # First batch
-    service.send(:handle_tool_calls, [
+    service.send(:execute_tool_calls, [
       { id: "tool_1", name: "search_knowledge", input: { query: "q1" } }
-    ])
+    ], tool_call_log)
 
     # Second batch
-    service.send(:handle_tool_calls, [
+    service.send(:execute_tool_calls, [
       { id: "tool_2", name: "search_knowledge", input: { query: "q2" } }
-    ])
+    ], tool_call_log)
 
-    log = service.instance_variable_get(:@tool_call_log)
-    assert_equal 2, log.count
-    assert_equal "q1", log[0][:input][:query]
-    assert_equal "q2", log[1][:input][:query]
-    log.each do |entry|
+    assert_equal 2, tool_call_log.count
+    assert_equal "q1", tool_call_log[0][:input][:query]
+    assert_equal "q2", tool_call_log[1][:input][:query]
+    tool_call_log.each do |entry|
       assert entry.key?(:duration_ms)
       assert entry.key?(:result_length)
     end

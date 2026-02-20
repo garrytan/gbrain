@@ -49,7 +49,7 @@ class ContentSummarizerTest < ActiveSupport::TestCase
   end
 
   test "uses claude-sonnet model" do
-    assert_equal "claude-sonnet-4-20250514", ContentSummarizer::MODEL
+    assert_equal AnthropicAdapter::MODEL_SONNET, ContentSummarizer::MODEL
   end
 
   # ─────────────────────────────────────────────────────────

@@ -9,9 +9,16 @@ class DigestSendService
     approved_emails = digest_run.digest_emails.where(status: "approved")
     log "[DigestSendService].send_approved! - #{approved_emails.count} approved emails to send"
 
-    approved_emails.find_each do |email|
-      DigestMailJob.perform_later(email.id)
-    end
+    results = ResendBatchSender.new.send_batch!(approved_emails,
+      mailer_method: ->(email) { DigestMailer.digest(email) },
+      on_sent: ->(email) {
+        email.user.update_columns(last_digest_sent_at: Time.current)
+        DigestRun.increment_counter(:sent_count, email.digest_run_id)
+      }
+    )
+
+    log "[DigestSendService].send_approved! - results: sent=#{results[:sent]} failed=#{results[:failed]} skipped=#{results[:skipped]}"
+    results
   end
 
   def send_single!(digest_email)

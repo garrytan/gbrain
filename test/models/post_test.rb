@@ -1440,4 +1440,71 @@ class PostTest < ActiveSupport::TestCase
       assert_equal published_count, count
     end
   end
+
+  # ─────────────────────────────────────────────────────────
+  # Multiple Authors / Byline
+  # ─────────────────────────────────────────────────────────
+
+  test "byline_authors returns users from post_authors in order" do
+    post = posts(:published_post)
+    garry = users(:garry_tan)
+
+    # Add a second author
+    post.post_authors.create!(user_id: garry.id, position: 1)
+
+    authors = post.byline_authors
+    assert_equal 2, authors.length
+    assert_equal users(:admin_user), authors.first
+    assert_equal garry, authors.last
+  end
+
+  test "byline_authors falls back to single author when no post_authors" do
+    post = Post.create!(
+      title: "No PostAuthors Test",
+      author: @author,
+      status: "draft",
+      visibility: "public"
+    )
+    post.post_authors.destroy_all
+
+    authors = post.byline_authors
+    assert_equal [@author], authors
+  end
+
+  test "byline_text formats single author" do
+    post = posts(:published_post)
+    assert_equal "Admin User", post.byline_text
+  end
+
+  test "byline_text formats two authors" do
+    post = posts(:published_post)
+    garry = users(:garry_tan)
+    post.post_authors.create!(user_id: garry.id, position: 1)
+
+    assert_equal "Admin User and Garry Tan", post.byline_text
+  end
+
+  test "byline_text formats three authors with Oxford comma" do
+    post = posts(:published_post)
+    garry = users(:garry_tan)
+    verified = users(:verified_user)
+
+    post.post_authors.create!(user_id: garry.id, position: 1)
+    post.post_authors.create!(user_id: verified.id, position: 2)
+
+    assert_equal "Admin User, Garry Tan, and Verified User", post.byline_text
+  end
+
+  test "byline_text falls back to email when name is blank" do
+    post = Post.create!(
+      title: "Email Fallback Test",
+      author: users(:one),
+      status: "draft",
+      visibility: "public"
+    )
+    post.post_authors.destroy_all
+    post.post_authors.create!(user_id: users(:one).id, position: 0)
+
+    assert_equal "one@example.com", post.byline_text
+  end
 end

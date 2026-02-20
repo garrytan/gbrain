@@ -120,7 +120,7 @@ class DigestGenerationService
   end
 
   def eligible_users(_frequency, audience)
-    scope = User.where(email_frequency: "weekly")
+    scope = User.real.where(email_frequency: "weekly")
       .where.not(email_address: [nil, ""])
 
     if audience == "sample"

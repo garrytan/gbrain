@@ -4,6 +4,89 @@ import autosize from "autosize"
 const STORAGE_KEY = "garryslist_membership_draft"
 const ESSAY_MIN_CHARS = 80
 
+const ENCOURAGEMENTS = {
+  civic_issues: {
+    under: [
+      "We know some issues are bigger than others. What are yours? Write at least 80 characters — you're at {n}.",
+      "Everyone's got that one issue that keeps them up at night. Tell us yours. At least 80 characters — {n} so far.",
+      "What fires you up about your city or state? We want to know. 80 character minimum — you've written {n}.",
+      "The issues you pick shape everything we show you. Tell us more. At least 80 characters — {n} so far.",
+      "What would you fix first if you could? Write at least 80 characters — you're at {n}."
+    ],
+    over: [
+      "You've hit the minimum. The more you share about your issues, the better we can tailor your weekly emails. {n} characters.",
+      "80 characters met. Writing more helps us figure out which races and ballot measures to flag for you. {n} characters.",
+      "Minimum reached. The more specific you are, the better we can filter signal from noise on what you care about. {n} characters.",
+      "You're past 80. If there's more to say about what matters to you, it helps us personalize your experience. {n} characters.",
+      "80 character minimum met. More detail means better matching with the local politics that affect your issues. {n} characters."
+    ]
+  },
+  grew_up: {
+    under: [
+      "We'd love to know your story. Write at least 80 characters — you're at {n}.",
+      "Your hometown shaped you more than you think. Tell us how. At least 80 characters — {n} so far.",
+      "What about where you grew up made you the person you are today? 80 character minimum — you've written {n}.",
+      "City kid, small town, suburbs — it all matters. Tell us about it. At least 80 characters — {n} so far.",
+      "The places we come from stick with us. Where did you come from? Write at least 80 characters — you're at {n}."
+    ],
+    over: [
+      "You've hit the minimum. The more context about where you're from, the better we understand your perspective. {n} characters.",
+      "80 characters met. More detail about your background helps us connect you with relevant local stories. {n} characters.",
+      "Minimum reached. If there's more to your story, it helps us understand what shaped your point of view. {n} characters.",
+      "You're past 80. The more you share about where you come from, the more useful your membership gets. {n} characters.",
+      "80 character minimum met. Your background helps us figure out which issues and communities to connect you with. {n} characters."
+    ]
+  },
+  civic_anger_story: {
+    under: [
+      "If you're here filling this out, you probably care a lot. What set you off? At least 80 characters — {n} so far.",
+      "Something in your neighborhood made you angry enough to act. What was it? Write at least 80 characters — you're at {n}.",
+      "We all have that moment where we said \"enough.\" What was yours? 80 character minimum — you've written {n}.",
+      "Tell us about the thing that made you stop scrolling and start caring. At least 80 characters — {n} so far.",
+      "What happened near you that made you want to do something about it? Write at least 80 characters — you're at {n}."
+    ],
+    over: [
+      "You've hit the minimum. More detail about what happened helps us connect you with people working on the same problems. {n} characters.",
+      "80 characters met. The more specific the story, the better we understand what kind of change you want to see. {n} characters.",
+      "Minimum reached. If there's more to tell, it helps us match you with members who share your frustrations. {n} characters.",
+      "You're past 80. Writing more about what set you off helps us surface the right coverage for you. {n} characters.",
+      "80 character minimum met. Specific stories help us understand what drives you better than general statements. {n} characters."
+    ]
+  },
+  most_broken: {
+    under: [
+      "If you could wave a magic wand, what would you change about where you live? Write at least 80 characters — you're at {n}.",
+      "What's that one thing in your neighborhood no one seems to be fixing? At least 80 characters — {n} so far.",
+      "You walk past it every day and it drives you nuts. What is it? 80 character minimum — you've written {n}.",
+      "Every city has something that's obviously broken. What's yours? At least 80 characters — {n} so far.",
+      "What problem would you fix tomorrow if someone gave you the power? Write at least 80 characters — you're at {n}."
+    ],
+    over: [
+      "You've hit the minimum. The more specific the problem, the better we can connect you with people working on fixes. {n} characters.",
+      "80 characters met. More detail helps us surface the representatives and coverage relevant to what you described. {n} characters.",
+      "Minimum reached. If you can be more specific about what's broken, it helps us match you with the right local news. {n} characters.",
+      "You're past 80. The more you describe the problem, the easier it is for us to find who's responsible. {n} characters.",
+      "80 character minimum met. Real problems described in detail are more useful than vague complaints. {n} characters."
+    ]
+  },
+  influential_leader: {
+    under: [
+      "We all have heroes we look up to. Who are yours and why? Write at least 80 characters — you're at {n}.",
+      "Who changed how you see politics or your community? At least 80 characters — {n} so far.",
+      "Name the leader who made you think differently. 80 character minimum — you've written {n}.",
+      "Is there someone in public life who made you believe things could be better? At least 80 characters — {n} so far.",
+      "Who would you want running your city? Tell us why. Write at least 80 characters — you're at {n}."
+    ],
+    over: [
+      "You've hit the minimum. The \"why\" matters more than the name — more detail helps us understand your values. {n} characters.",
+      "80 characters met. Writing more about why they influenced you tells us what kind of leadership you care about. {n} characters.",
+      "Minimum reached. If there's more to say about why this person matters to you, it helps us a lot. {n} characters.",
+      "You're past 80. The more you explain your pick, the better we can find candidates and stories you'll care about. {n} characters.",
+      "80 character minimum met. Who you look up to and why helps us understand what you want from your representatives. {n} characters."
+    ]
+  }
+}
+
 export default class extends Controller {
   static targets = [
     "step", "progress", "prevButton", "nextButton", "submitButton",
@@ -32,6 +115,15 @@ export default class extends Controller {
     this.saveDraftTimer = null
     this.evaluating = false
     this.tosAccepted = false
+    this.encouragementIndexes = {}
+    this.lastBucket = {}
+    for (const field of Object.keys(ENCOURAGEMENTS)) {
+      this.encouragementIndexes[field] = {
+        under: Math.floor(Math.random() * 5),
+        over: Math.floor(Math.random() * 5)
+      }
+      this.lastBucket[field] = null
+    }
     this.restoreState()
     this.initAutocomplete()
     autosize(this.element.querySelectorAll("textarea"))
@@ -508,7 +600,17 @@ export default class extends Controller {
     const counter = this[`${countTarget}Target`]
     const len = field.value.length
 
-    counter.textContent = `${len}/${ESSAY_MIN_CHARS} characters`
+    const bucket = len >= ESSAY_MIN_CHARS ? "over" : "under"
+    const msgs = ENCOURAGEMENTS[essayName]?.[bucket]
+    if (msgs) {
+      if (this.lastBucket[essayName] !== null && this.lastBucket[essayName] !== bucket) {
+        this.encouragementIndexes[essayName][bucket] = (this.encouragementIndexes[essayName][bucket] + 1) % msgs.length
+      }
+      this.lastBucket[essayName] = bucket
+      counter.textContent = msgs[this.encouragementIndexes[essayName][bucket]].replace("{n}", len)
+    } else {
+      counter.textContent = `${len}/${ESSAY_MIN_CHARS} characters`
+    }
     if (len >= ESSAY_MIN_CHARS) {
       counter.classList.remove("text-hills")
       counter.classList.add("text-green-700")
@@ -527,7 +629,18 @@ export default class extends Controller {
   updateCivicIssuesCharCount() {
     if (!this.hasCivicIssuesTextTarget || !this.hasCivicIssuesCountTarget) return
     const len = this.civicIssuesTextTarget.value.length
-    this.civicIssuesCountTarget.textContent = `${len}/${ESSAY_MIN_CHARS} characters`
+    const field = "civic_issues"
+    const bucket = len >= ESSAY_MIN_CHARS ? "over" : "under"
+    const msgs = ENCOURAGEMENTS[field]?.[bucket]
+    if (msgs) {
+      if (this.lastBucket[field] !== null && this.lastBucket[field] !== bucket) {
+        this.encouragementIndexes[field][bucket] = (this.encouragementIndexes[field][bucket] + 1) % msgs.length
+      }
+      this.lastBucket[field] = bucket
+      this.civicIssuesCountTarget.textContent = msgs[this.encouragementIndexes[field][bucket]].replace("{n}", len)
+    } else {
+      this.civicIssuesCountTarget.textContent = `${len}/${ESSAY_MIN_CHARS} characters`
+    }
     if (len >= ESSAY_MIN_CHARS) {
       this.civicIssuesCountTarget.classList.remove("text-hills")
       this.civicIssuesCountTarget.classList.add("text-green-700")

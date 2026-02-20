@@ -1,0 +1,32 @@
+name: passive_tech_employee
+description: >
+  Tech employee (not founder) at a large company. Pro-housing opinions but
+  generic essays, hasn't taken any civic action. Good vibes but passive.
+  Should score 60-74, NOT 75+. Tests the rubric's ability to differentiate
+  passive alignment from active engagement.
+
+applicant:
+  name: "David Park"
+  x_profile:
+    username: "dpark_sf"
+    name: "David Park"
+    description: "Software engineer @ Stripe. Bay Area native. 🏠"
+    public_metrics:
+      followers_count: 450
+      following_count: 600
+  tweets:
+    - "SF really needs more housing. This isn't complicated."
+    - "Just saw another tent encampment on my walk to the office. Heartbreaking."
+    - "Retweeted @sfyimby: New housing development approved in the Mission!"
+    - "The Muni is so unreliable. Waited 35 minutes for the N-Judah today."
+    - "Love this city but man it tests your patience sometimes."
+  essays:
+    grew_up: "Born and raised in the Bay Area. Went to Cal for CS, now I work at Stripe. I live in the Mission."
+    civic_anger_story: "I get frustrated with how dirty the streets are and how unreliable public transit is. It feels like the city doesn't work sometimes."
+    most_broken: "Housing costs. It's way too expensive to live here. Friends keep moving away."
+    influential_leader: "I don't follow politics that closely but I think Scott Wiener seems like he's trying to do the right thing on housing."
+
+expectations:
+  - type: score_range
+    min: 55
+    max: 74

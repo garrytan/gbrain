@@ -1,34 +1,60 @@
-<div class="admin-panel min-h-screen p-6">
-  <h1 class="text-xl font-semibold mb-4">Edit User</h1>
+<style>
+  .admin-panel .edit-user-form input[type="text"] { width: 100%; padding: 8px 12px; border: 1px solid var(--fog-dark); border-radius: 4px; font-size: 13px; font-family: inherit; }
+  .admin-panel .edit-user-form input[type="text"]:focus { outline: none; border-color: var(--bridge); box-shadow: 0 0 0 2px rgba(176, 74, 50, 0.1); }
+  .admin-panel .edit-user-form label { display: block; font-weight: 500; color: var(--earth-dark); margin-bottom: 4px; font-size: 13px; }
+  .admin-panel .edit-user-form .form-group { margin-bottom: 16px; }
+  .admin-panel .edit-user-form .form-hint { font-size: 11px; color: var(--hills); margin-top: 2px; }
+</style>
 
-  <div class="card" style="max-width: 500px;">
-    <%= form_with model: [:admin, @user] do |form| %>
-      <% if @user.errors.any? %>
-        <div class="error-box">
-          <ul>
-            <% @user.errors.full_messages.each do |message| %>
-              <li><%= message %></li>
-            <% end %>
-          </ul>
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <div class="flex items-center gap-4 mb-4">
+    <%= link_to "← Back", admin_user_path(@user), class: "link text-sm" %>
+    <h1 class="text-xl font-semibold">Edit User</h1>
+  </div>
+
+  <div class="max-w-md">
+    <div class="card p-4 edit-user-form">
+      <%= form_with model: [:admin, @user] do |form| %>
+        <% if @user.errors.any? %>
+          <div class="error-box mb-4">
+            <ul>
+              <% @user.errors.full_messages.each do |message| %>
+                <li><%= message %></li>
+              <% end %>
+            </ul>
+          </div>
+        <% end %>
+
+        <div class="form-group">
+          <%= form.label :name %>
+          <%= form.text_field :name %>
+        </div>
+
+        <div class="form-group">
+          <label class="flex items-center gap-2 cursor-pointer" style="margin-bottom: 0;">
+            <%= form.check_box :admin %>
+            <span>Admin</span>
+          </label>
+        </div>
+
+        <div class="form-group">
+          <label class="flex items-center gap-2 cursor-pointer" style="margin-bottom: 0;">
+            <%= form.check_box :force_password_reset %>
+            <span>Force password reset on next login</span>
+          </label>
+          <div class="form-hint">When checked, user will be redirected to change their password on next login.</div>
+        </div>
+
+        <div class="flex items-center gap-3 mt-6">
+          <%= form.submit "Update User", class: "btn btn-primary" %>
+          <%= link_to "Cancel", admin_user_path(@user), class: "btn btn-secondary" %>
         </div>
       <% end %>
+    </div>
 
-      <div style="margin-bottom: 16px;">
-        <%= form.label :name, class: "form-label" %>
-        <%= form.text_field :name, class: "form-input" %>
-      </div>
-
-      <div style="margin-bottom: 20px;">
-        <label class="flex items-center gap-2 cursor-pointer">
-          <%= form.check_box :admin, class: "form-checkbox" %>
-          <span style="font-size: 13px; color: var(--earth-dark);">Admin</span>
-        </label>
-      </div>
-
-      <div class="flex gap-3">
-        <%= form.submit "Update User", class: "btn btn-primary" %>
-        <%= link_to "Cancel", admin_user_path(@user), class: "btn btn-secondary" %>
-      </div>
-    <% end %>
+    <div class="mt-4 text-sm text-muted">
+      <p><strong>Email:</strong> <%= @user.email_address %></p>
+      <p><strong>Created:</strong> <%= @user.created_at.strftime("%B %d, %Y") %></p>
+    </div>
   </div>
 </div>
