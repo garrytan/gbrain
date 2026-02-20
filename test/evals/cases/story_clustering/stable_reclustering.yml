@@ -1,0 +1,35 @@
+name: stable_reclustering
+description: >
+  Existing stories with the same posts should remain stable on re-clustering.
+  Verify the service doesn't churn (rename/reorganize) stories unnecessarily.
+
+posts:
+  - title: "Prop 33 Rent Control Expansion Qualifies for November Ballot"
+    tldr: "The AIDS Healthcare Foundation's rent control expansion initiative has qualified for the November ballot after collecting 1.1 million signatures."
+    channels: ["Housing"]
+    date: "2026-02-15"
+
+  - title: "Economists Warn Prop 33 Would Reduce Housing Construction by 30%"
+    tldr: "A Stanford study estimates that statewide rent control under Prop 33 would reduce new housing starts by 30%, worsening the shortage that drives high rents."
+    channels: ["Housing"]
+    date: "2026-02-12"
+
+  - title: "Governor Newsom Vetoes Bill Requiring Police Body Camera Footage Release"
+    tldr: "Governor Newsom vetoed AB 1234, which would have required police departments to release body camera footage within 48 hours of use-of-force incidents."
+    channels: ["Public Safety"]
+    date: "2026-02-14"
+
+  - title: "Oakland Police Department Loses 40 Officers in 6 Months"
+    tldr: "OPD has lost 40 officers since August through resignations and retirements, dropping to 680 officers for a city that needs 1,100 according to its own staffing study."
+    channels: ["Public Safety"]
+    date: "2026-02-10"
+
+expectations:
+  - type: min_stories
+    count: 2
+  - type: max_stories
+    count: 3
+  - type: quality_check
+    thresholds:
+      title_specificity: 0.6
+      clustering_coherence: 0.6

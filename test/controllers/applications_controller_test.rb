@@ -112,6 +112,24 @@ class ApplicationsControllerTest < ActionDispatch::IntegrationTest
     assert_equal "Updated Name", @passwordless_user.name
   end
 
+  # ─── Attribution ───────────────────────────────────────────
+
+  test "create with action_group param stores action_group_id in signup_metadata" do
+    post apply_path, params: { name: "Group Fan", email_address: "groupfan@example.com", accept_tos: "1", action_group: "42" }
+    assert_redirected_to magic_link_sent_path
+
+    user = User.find_by(email_address: "groupfan@example.com")
+    assert_equal "42", user.signup_metadata["action_group_id"]
+  end
+
+  test "create without action_group param does not include action_group_id" do
+    post apply_path, params: { name: "No Group", email_address: "nogroup@example.com", accept_tos: "1" }
+    assert_redirected_to magic_link_sent_path
+
+    user = User.find_by(email_address: "nogroup@example.com")
+    assert_nil user.signup_metadata["action_group_id"]
+  end
+
   # ─── Quick Start Race Condition ────────────────────────────
 
   test "quick_start handles RecordNotUnique race when two requests create same user" do

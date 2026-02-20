@@ -12,6 +12,7 @@ class ContentSource < ApplicationRecord
   MEDIA_TYPES = %w[youtube_video].freeze
 
   belongs_to :publication, optional: true
+  belongs_to :writer, optional: true
   belongs_to :organization, optional: true
   belongs_to :parent_content_source, class_name: "ContentSource", optional: true
   has_many :child_content_sources, class_name: "ContentSource",
@@ -28,6 +29,7 @@ class ContentSource < ApplicationRecord
   has_many :content_bundles, through: :content_bundle_items
   has_many :content_media, class_name: "ContentMedia", dependent: :destroy
   has_one :x_post, dependent: :nullify  # Reverse of XPost.belongs_to :content_source
+  has_one :article_analysis, dependent: :destroy
   has_one_attached :archived_screenshot
   belongs_to :pdf_hosted_file, optional: true
 
@@ -204,6 +206,30 @@ class ContentSource < ApplicationRecord
 
   def needs_scoring?
     affinity_score.nil?
+  end
+
+  # ai_readable_content fallback chain:
+  #
+  #   article:    clean_content ──► raw_content
+  #   blog_post:  raw_content (≥200) ──► Post#body ──► Post#content (ActionText) ──► raw_content
+  #   all others: raw_content
+  #
+  def ai_readable_content
+    case source_type
+    when "article"
+      clean_content.presence || raw_content
+    when "blog_post"
+      return raw_content if raw_content.present? && raw_content.length >= 200
+      post = Post.find_by(id: metadata&.dig("post_id"))
+      if post
+        body = post.body.presence || post.content&.to_plain_text
+        body.present? ? "#{post.title}\n\n#{body}" : raw_content
+      else
+        raw_content
+      end
+    else
+      raw_content
+    end
   end
 
   def garry_content?

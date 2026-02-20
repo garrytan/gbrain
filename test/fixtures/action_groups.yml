@@ -1,0 +1,20 @@
+fraud_in_california:
+  name: "Fraud in California"
+  emoji: "shield"
+  description: "Exposing and combating fraud in California government and public institutions."
+  join_info: "Welcome! We meet every other Thursday at 6pm PT on Zoom. Check your email for the link."
+  position: 0
+  is_active: true
+
+housing_reform:
+  name: "Housing Reform"
+  emoji: "house"
+  description: "Advocating for zoning reform, YIMBY policies, and more housing at every income level."
+  position: 1
+  is_active: true
+
+inactive_group:
+  name: "Archived Group"
+  description: "This group is no longer active."
+  position: 99
+  is_active: false

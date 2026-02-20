@@ -133,6 +133,59 @@ class DigestWriterServiceTest < ActiveSupport::TestCase
     assert_equal "generated", @digest_email.status
   end
 
+  # ─── Section 2b: No-membership users ─────────────────────
+
+  test "generates email for user without membership" do
+    user = users(:one)
+    assert_nil user.membership, "Precondition: user(:one) should have no membership"
+
+    email = UserEmail.create!(
+      digest_run: @run,
+      user: user,
+      status: "pending",
+      email_type: "digest",
+      user_context: {},
+      post_data: {}
+    )
+
+    service = DigestWriterService.new(email)
+    service.generate!
+
+    email.reload
+    assert_equal "generated", email.status
+    assert_equal "Housing bill drops this week", email.generated_subject
+    assert_equal "no_membership", email.membership_status
+    assert_not_nil email.generated_at
+  end
+
+  test "includes apply URL in prompt for no-membership user" do
+    user = users(:one)
+    captured_system = nil
+    AnthropicAdapter.any_instance.stubs(:chat).with do |args|
+      captured_system = args[:system]
+      true
+    end.returns({
+      tool_use: [{
+        name: "write_digest_email",
+        input: { subject: "Test", body: "Test body" }
+      }]
+    })
+
+    email = UserEmail.create!(
+      digest_run: @run,
+      user: user,
+      status: "pending",
+      email_type: "digest",
+      user_context: {},
+      post_data: {}
+    )
+
+    DigestWriterService.new(email).generate!
+
+    assert_not_nil captured_system
+    assert_includes captured_system, "garryslist.org/membership", "System prompt should include apply URL for non-members"
+  end
+
   # ─── Section 3: Output sanitization ──────────────────────
 
   test "retries when banned phrases detected" do

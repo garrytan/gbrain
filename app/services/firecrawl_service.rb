@@ -32,13 +32,22 @@ class FirecrawlService
     SCRAPE_TIMEOUT = 60  # seconds per scrape request
     MAP_TIMEOUT = 90     # seconds for URL discovery (can be slow for large sites)
     OPEN_TIMEOUT = 15    # seconds to establish connection
+    MAX_RETRIES = 3      # retry attempts for transient network errors
+
+    # Network errors that are transient and safe to retry
+    TRANSIENT_ERRORS = [
+      Errno::ECONNREFUSED, Errno::ECONNRESET, Errno::ETIMEDOUT,
+      Timeout::Error, Net::OpenTimeout, Net::ReadTimeout
+    ].freeze
 
     # Discover all URLs on a site using Map endpoint (1 credit total)
     def discover_urls(root_url, limit: 1000, url_filter: nil)
       request = Firecrawl::MapRequest.new(api_key: api_key)
-      response = request.submit(root_url, { limit: limit }) do |req|
-        req.options.timeout = MAP_TIMEOUT
-        req.options.open_timeout = OPEN_TIMEOUT
+      response = with_retry(root_url) do
+        request.submit(root_url, { limit: limit }) do |req|
+          req.options.timeout = MAP_TIMEOUT
+          req.options.open_timeout = OPEN_TIMEOUT
+        end
       end
 
       unless response.success? && response.result.success?
@@ -76,9 +85,11 @@ class FirecrawlService
         only_main_content true
       end
 
-      response = request.submit(url, options) do |req|
-        req.options.timeout = SCRAPE_TIMEOUT
-        req.options.open_timeout = OPEN_TIMEOUT
+      response = with_retry(url) do
+        request.submit(url, options) do |req|
+          req.options.timeout = SCRAPE_TIMEOUT
+          req.options.open_timeout = OPEN_TIMEOUT
+        end
       end
 
       unless response.success? && response.result.success?
@@ -178,6 +189,25 @@ class FirecrawlService
 
     private
 
+    # Retry transient network errors with exponential backoff.
+    # Translates unrecoverable network errors into ServerError so
+    # callers (batch_scrape, PublicationSyncJob) handle them uniformly.
+    def with_retry(context_url)
+      attempts = 0
+      begin
+        attempts += 1
+        yield
+      rescue *TRANSIENT_ERRORS => e
+        if attempts < MAX_RETRIES
+          delay = 2**attempts # 2s, 4s
+          Rails.logger.warn "[FirecrawlService] Transient error for #{context_url} (attempt #{attempts}/#{MAX_RETRIES}): #{e.class}. Retrying in #{delay}s..."
+          sleep delay
+          retry
+        end
+        raise ServerError.new("Network error for #{context_url} after #{MAX_RETRIES} attempts: #{e.class} - #{e.message}", status_code: 0)
+      end
+    end
+
     def api_key
       Rails.application.credentials.dig(:firecrawl, :api_key) ||
         ENV["FIRECRAWL_API_KEY"] ||
@@ -190,11 +220,62 @@ class FirecrawlService
       {
         url: metadata["source_url"] || metadata["url"] || metadata["sourceURL"] || fallback_url,
         title: metadata["title"],
-        author: metadata["author"],
+        author: extract_author(metadata) || extract_byline_from_markdown(result.markdown),
         content: result.markdown,
         published_at: parse_date(metadata["published_time"] || metadata["publishedTime"]),
         metadata: metadata
       }
+    end
+
+    def extract_author(metadata)
+      raw = metadata["author"] || metadata["sailthru.author"] || metadata["article:author"] || metadata["og:author"]
+      return nil if raw.blank?
+
+      raw.is_a?(Array) ? raw.join(", ") : raw
+    end
+
+    # Extract author byline from article markdown when metadata has no author.
+    # Only checks first 2000 chars — bylines are always near the top.
+    #
+    # Patterns matched:
+    #   1. "by\n\nAuthor Name"           (SF Blueprint / Webflow)
+    #   2. "By FirstName LastName"        (generic inline byline)
+    #   3. "[Name](https://.../author/)"  (WordPress author link)
+    def extract_byline_from_markdown(content)
+      return nil if content.blank?
+
+      head = content[0, 2000]
+
+      # Pattern 1: "by\n\nAuthor Name" (SF Blueprint / Webflow style)
+      if head =~ /^by\s*\n\s*\n\s*(.+)/i
+        name = $1.strip
+        return clean_byline(name) if plausible_author?(name)
+      end
+
+      # Pattern 2: "By FirstName LastName" at start of a line
+      if head =~ /^By\s+([A-Z][a-z]+ (?:[A-Z]\.?\s+)?[A-Z][a-z]+(?:\s+(?:and|&)\s+[A-Z][a-z]+ [A-Z][a-z]+)?)/m
+        return clean_byline($1)
+      end
+
+      # Pattern 3: WordPress author link — heading or inline
+      if head =~ /\[([^\]]+)\]\([^\)]*\/author\//m
+        return clean_byline($1)
+      end
+
+      nil
+    end
+
+    def clean_byline(name)
+      name = name.gsub(/[*_`\[\]]/, "").strip
+      name = name.split(/\s*[|\/]\s*/).first&.strip
+      return nil if name.blank? || name.length > 80 || name.length < 3
+      name
+    end
+
+    def plausible_author?(text)
+      text.match?(/\A[A-Z]/) &&
+        text.match?(/\A[\p{L}\s.\-'&,]+\z/) &&
+        text.length.between?(3, 80)
     end
 
     def parse_date(date_string)

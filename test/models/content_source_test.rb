@@ -571,4 +571,153 @@ class ContentSourceTest < ActiveSupport::TestCase
     assert_equal "Affinity: -60 (opposed)", ContentSource.affinity_display(-60)
     assert_equal "Affinity: 0 (neutral)", ContentSource.affinity_display(nil)
   end
+
+  # ─────────────────────────────────────────────────────────
+  # ai_readable_content
+  # ─────────────────────────────────────────────────────────
+
+  # -- Article source type --
+
+  test "ai_readable_content returns clean_content for articles when both present" do
+    source = content_sources(:growsf_article)
+    source.update_columns(clean_content: "Clean article text", raw_content: "Raw article text")
+    assert_equal "Clean article text", source.ai_readable_content
+  end
+
+  test "ai_readable_content falls back to raw_content for articles when clean_content is blank" do
+    source = content_sources(:growsf_article)
+    source.update_columns(clean_content: "", raw_content: "Raw article text")
+    assert_equal "Raw article text", source.ai_readable_content
+  end
+
+  test "ai_readable_content falls back to raw_content for articles when clean_content is nil" do
+    source = content_sources(:growsf_article)
+    source.update_columns(clean_content: nil, raw_content: "Raw article text")
+    assert_equal "Raw article text", source.ai_readable_content
+  end
+
+  # -- Tweet source type --
+
+  test "ai_readable_content returns raw_content for tweets" do
+    source = content_sources(:garry_tweet)
+    assert_equal source.raw_content, source.ai_readable_content
+  end
+
+  test "ai_readable_content returns nil for tweets with nil raw_content" do
+    source = content_sources(:garry_tweet)
+    source.update_columns(raw_content: nil)
+    assert_nil source.ai_readable_content
+  end
+
+  # -- PDF source type --
+
+  test "ai_readable_content returns raw_content for pdf_document" do
+    source = content_sources(:housing_policy_pdf)
+    assert_equal source.raw_content, source.ai_readable_content
+  end
+
+  # -- YouTube source type --
+
+  test "ai_readable_content returns raw_content for youtube_video" do
+    source = content_sources(:housing_debate_video)
+    assert_equal source.raw_content, source.ai_readable_content
+  end
+
+  # -- Blog post happy path --
+
+  test "ai_readable_content returns raw_content for blog_post when raw_content is valid" do
+    source = content_sources(:garryslist_housing_post)
+    long_content = "A" * 250
+    source.update_columns(raw_content: long_content)
+    assert_equal long_content, source.ai_readable_content
+  end
+
+  test "ai_readable_content returns raw_content for blog_post when raw_content is exactly 200 chars" do
+    source = content_sources(:garryslist_housing_post)
+    boundary_content = "B" * 200
+    source.update_columns(raw_content: boundary_content)
+    assert_equal boundary_content, source.ai_readable_content
+  end
+
+  # -- Blog post fallback to Post.body --
+
+  test "ai_readable_content falls back to Post.body when raw_content is too short" do
+    post = Post.create!(
+      title: "AI Readable Test Post",
+      content: "",
+      author: users(:admin_user),
+      status: "published",
+      visibility: "public",
+      structured_content: { "body" => "This is the real body content from structured_content that should be returned by ai_readable_content." }
+    )
+
+    source = content_sources(:garryslist_housing_post)
+    source.update_columns(
+      raw_content: "Just a title",
+      metadata: { "post_id" => post.id }
+    )
+    source.reload
+
+    result = source.ai_readable_content
+    assert_includes result, "AI Readable Test Post"
+    assert_includes result, "This is the real body content"
+  ensure
+    post&.destroy
+  end
+
+  test "ai_readable_content falls back to Post.body when raw_content is nil" do
+    post = Post.create!(
+      title: "Nil Raw Content Test",
+      content: "",
+      author: users(:admin_user),
+      status: "published",
+      visibility: "public",
+      structured_content: { "body" => "Body text from structured_content field." }
+    )
+
+    source = content_sources(:garryslist_housing_post)
+    source.update_columns(
+      raw_content: nil,
+      metadata: { "post_id" => post.id }
+    )
+    source.reload
+
+    result = source.ai_readable_content
+    assert_includes result, "Nil Raw Content Test"
+    assert_includes result, "Body text from structured_content field"
+  ensure
+    post&.destroy
+  end
+
+  test "ai_readable_content returns raw_content when Post not found (orphaned metadata)" do
+    source = content_sources(:garryslist_housing_post)
+    source.update_columns(
+      raw_content: "Short orphan",
+      metadata: { "post_id" => 999999999 }
+    )
+    source.reload
+
+    assert_equal "Short orphan", source.ai_readable_content
+  end
+
+  test "ai_readable_content returns raw_content when metadata has no post_id" do
+    source = content_sources(:garryslist_housing_post)
+    source.update_columns(
+      raw_content: "No post id",
+      metadata: {}
+    )
+    source.reload
+
+    assert_equal "No post id", source.ai_readable_content
+  end
+
+  # -- Unknown/other source type --
+
+  test "ai_readable_content returns raw_content for unknown source_type" do
+    source = content_sources(:growsf_article)
+    # Bypass enum validation to test the else branch
+    source.define_singleton_method(:source_type) { "something_new" }
+    source.update_columns(raw_content: "Unknown type content")
+    assert_equal "Unknown type content", source.ai_readable_content
+  end
 end

@@ -3,7 +3,7 @@
 # DigestEmailJudge uses LLM-as-judge to evaluate generated digest emails
 # Sonnet judges Haiku's output across 9 quality criteria
 class DigestEmailJudge
-  MODEL = "claude-sonnet-4-20250514"
+  MODEL = AnthropicAdapter::MODEL_SONNET
 
   CRITERIA = {
     gmail_authenticity: {

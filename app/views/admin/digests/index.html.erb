@@ -64,8 +64,9 @@
               <% end %>
             </td>
             <td style="padding: 10px 12px; font-size: 14px; color: var(--hills);"><%= run.triggered_by %></td>
-            <td style="padding: 10px 12px; font-size: 14px;">
+            <td style="padding: 10px 12px; font-size: 14px; white-space: nowrap;">
               <%= link_to "Review", admin_digest_path(run), style: "color: var(--bridge); text-decoration: none; font-weight: 500;" %>
+              <%= link_to "Delete", admin_digest_path(run), data: { turbo_method: :delete, turbo_confirm: "Are you sure? This will permanently delete this digest and all its emails." }, style: "color: var(--hills); text-decoration: none; font-size: 13px; margin-left: 12px;" %>
             </td>
           </tr>
         <% end %>

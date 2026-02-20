@@ -13,6 +13,71 @@ fly status                    # Check app status
 fly logs                      # Tail logs (web + worker)
 ```
 
+### Docker Build Architecture
+
+The Dockerfile uses parallel build stages + BuildKit cache mounts for fast deploys:
+
+```
+base ──► build-base (adds gcc, nodejs, npm, etc.)
+            │
+     ┌──────┴──────┐
+     │              │
+ gems (cached)  node (cached)     ◄── run in parallel
+     │              │
+     └──────┬───────┘
+            │
+         build
+            │
+            ├─ COPY --from=gems (bundled gems)
+            ├─ COPY --from=node (node_modules)
+            ├─ COPY . (app code)
+            ├─ npm run build (esbuild React)
+            ├─ bootsnap precompile app/lib/
+            └─ rails assets:precompile (Tailwind + Propshaft)
+            │
+         final (non-root user, entrypoint)
+```
+
+**Cache mounts** (persist across builds via BuildKit, NOT part of image layers):
+
+| Mount Target | What It Caches | Impact |
+|-------------|----------------|--------|
+| `/usr/local/bundle/cache` | Downloaded `.gem` files | Adding 1 gem doesn't re-download 199 others |
+| `/root/.npm` | npm download cache | Same benefit for npm packages |
+| `/rails/tmp/cache` | Bootsnap + potential Tailwind cache | Faster asset precompilation |
+
+**Design decisions:**
+- `build-base` stage shared by `gems` and `node` — avoids duplicating build tool installation (DRY). The `gems` stage carries unnecessary nodejs (~60MB) but this is fine since intermediate stages don't affect final image size.
+- `npm ci` instead of `npm install` — faster, deterministic, fails if lock file is out of sync.
+- No `COPY vendor/*` before gem install — `vendor/javascript/` contains importmap packages (autosize, choices.js), not gems. `COPY .` in the build stage handles it.
+- Gem cache cleanup (`rm -rf ${BUNDLE_PATH}/ruby/*/cache`) removed — the `--mount=type=cache` handles persistence outside the image layer, so cleanup was counterproductive.
+- Bootsnap precompile runs in two places: once in `gems` stage (for gem bytecode, runs in parallel with npm) and once in `build` stage (for app code).
+
+**Typical deploy times:**
+
+| Scenario | Time | Why |
+|----------|------|-----|
+| Code-only change | ~1-2 min | Gems + npm layers fully cached |
+| Add one gem | ~2-3 min | Bundle cache mount means only new gem downloads |
+| Add one npm package | ~1-2 min | npm cache mount, plus npm ci is fast |
+| Ruby version change | ~6-9 min | Full rebuild (no cache hits) |
+
+**Validate Dockerfile locally:**
+```bash
+bin/docker-build-test         # Builds image locally, reports size
+```
+Requires Docker Desktop or OrbStack: `brew install orbstack`
+
+**Fly's remote builder** defaults to `--depot=auto` which uses Depot (distributed build cache) when available. No explicit `--depot` flag needed in deploy scripts.
+
+### Debugging Slow Deploys
+
+If deploys regress:
+1. Check build output for "CACHED" vs re-running on gem/npm layers
+2. If cache isn't hitting: Fly's Depot cache may have been evicted. First deploy after eviction is slow, subsequent ones should be fast again.
+3. `fly deploy --no-cache` to force a full rebuild (useful if cache is corrupted)
+4. Check if `Gemfile.lock` or `package-lock.json` changed — any change invalidates that layer
+
 ### Database
 ```bash
 fly postgres connect -a garryslist-db   # Connect to Postgres (psql)
@@ -114,8 +179,8 @@ fly secrets set \
   RAILS_MASTER_KEY="$(cat config/credentials/production.key)" \
   --app garryslist-staging
 
-# 7. Optional: Sentry
-fly secrets set SENTRY_DSN="<prod-dsn>" --app garryslist-staging
+# 7. Sentry (REQUIRED — structured logging + error tracking)
+fly secrets set SENTRY_DSN="https://f746e605e697cb82288ffa1eb01af0f1@o4510786856157184.ingest.us.sentry.io/4510786857009152" --app garryslist-staging
 
 # 8. First deploy
 #    bin/release auto-detects empty DB and restores latest prod backup.
@@ -774,6 +839,58 @@ bin/rails x:test     # Test X API connection
 - x:reingest NEVER deletes posts - preserves Post IDs for URL stability
 - Old x.rake backup at `lib/tasks/x_old.rake`
 
+### News Bias Analysis (v3)
+
+v3 adds a commentary quality detector alongside the existing news bias detector. Articles are routed through one or both pipelines based on publication `outlet_mode` and per-article content classification.
+
+**Analysis modes:**
+| Mode | What runs | When |
+|------|-----------|------|
+| `news` | News bias detector only | Default for news publications |
+| `commentary` | Commentary quality detector only | Publications with `outlet_mode: commentary` (e.g. Garry's List) |
+| `dual` | Both detectors | Publications with `outlet_mode: dual`, or auto-escalation from Cat 10 (unlabeled opinion) |
+
+**Full reset + re-analyze (v3 clean slate):**
+```bash
+bin/rails news_bias:reset              # Nuke all analyses, mentions, queued jobs
+bin/rails news_bias:analyze_all        # Queue all articles with v3 routing
+```
+
+**Dev mode (10 articles per publication — fast iteration):**
+```bash
+bin/rails news_bias:reset
+DEV_MODE=1 bin/rails news_bias:analyze_all
+```
+
+**Other tasks:**
+```bash
+bin/rails news_bias:reanalyze_v2       # Re-analyze articles missing v2 data (violation_scores)
+bin/rails news_bias:analyze_blog_posts # Link + analyze Garry's List blog posts
+bin/rails news_bias:resync_blog_posts  # Re-sync blog posts via BlogPostRagService then re-queue
+bin/rails news_bias:backfill_mentions  # Backfill figure/entity mentions from sourcing_analysis
+bin/rails news_bias:backfill_authors   # Extract missing author bylines from metadata/markdown
+bin/rails news_bias:backfill_unworthy  # Convert failed analyses with content errors to unworthy
+bin/rails news_bias:regenerate_insights # Queue AI insight generation for publications with 20+ articles
+bin/rails news_bias:reclean            # Re-clean articles with truncated clean_content
+FORCE=1 bin/rails news_bias:reclean    # Re-clean ALL articles
+bin/rails news_bias:preview_clean      # Preview regex cleaner output (read-only)
+ID=123 bin/rails news_bias:preview_clean # Inspect a specific article
+```
+
+**Eval suites (real LLM calls, costs money):**
+```bash
+# Content classification (Haiku calls — classifies news vs opinion)
+EVAL_VERBOSE=1 bin/test-lane --eval test/evals/content_classification_eval_test.rb 2>&1 | tee /tmp/content_class_eval.txt &
+
+# News bias analyzer (Haiku+Sonnet calls)
+EVAL_VERBOSE=1 bin/test-lane --eval test/evals/news_bias_eval_test.rb 2>&1 | tee /tmp/news_bias_eval.txt &
+
+# Commentary quality analyzer (Haiku+Sonnet calls)
+EVAL_VERBOSE=1 bin/test-lane --eval test/evals/commentary_eval_test.rb 2>&1 | tee /tmp/commentary_eval.txt &
+```
+
+**Publication outlet_mode:** Set in admin at `/admin/publications/:id/edit`. Options: News (default), Commentary only, Dual scan (both).
+
 ### Publications Sync
 ```bash
 bin/rails publications:list             # List publications with article counts
@@ -1007,6 +1124,41 @@ bin/rails 'rag:search[query]'          # Test search
 `rag:sync` does two things:
 1. Syncs all published Posts to RAG (creates ContentSources for them)
 2. Generates embeddings for any ContentSource missing chunks
+
+### User Memories
+
+Extract UserMemory records from membership application essays. Memories give the chat system context about who users are, what they care about, and what motivates them civically.
+
+**Automatic extraction:** When a new applicant submits their application, `ApplicantScreeningService` automatically extracts memories from their essays (grew_up, civic_anger_story, most_broken, influential_leader) as the final pipeline step. No manual action needed.
+
+**Backfill existing members:**
+```bash
+bin/rails memories:backfill_applications    # Extract memories from all existing applications
+```
+
+- Processes memberships with status applied/approved/active that have essay data
+- Idempotent: skips memberships already extracted (keyed on `source_context: "membership_application:{id}"`)
+- Sequential: ~3-4 seconds per user (1 Haiku call + embedding generation)
+- Log file: `log/memory_backfill.log`
+- Kill file: `touch tmp/.kill.memory_backfill`
+
+**How it works:**
+```
+Membership essays (4 fields)
+    ↓
+ApplicationMemoryExtractor
+    ↓
+Haiku LLM → JSON array of facts
+    ↓
+UserMemory records (type: "fact", source_context: "membership_application:{id}")
+    ↓
+Channel linking via Channel.find_for_issue (for issue/politician memories)
+```
+
+**Verify memories for a user:**
+```bash
+bin/rails runner "User.find(ID).memories.where(\"source_context LIKE 'membership_application%'\").each { |m| puts \"[#{m.category}] #{m.content} (#{m.confidence}%)\" }"
+```
 
 ### Recovery
 

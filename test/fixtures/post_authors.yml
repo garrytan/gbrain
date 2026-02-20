@@ -1,0 +1,41 @@
+# PostAuthor fixtures — one per post fixture to match migration seeding
+
+rag_test_housing_post_author:
+  post: rag_test_housing_post
+  user: admin_user
+  position: 0
+
+published_post_author:
+  post: published_post
+  user: admin_user
+  position: 0
+
+secondary_post_author:
+  post: secondary_post
+  user: admin_user
+  position: 0
+
+draft_post_author:
+  post: draft_post
+  user: admin_user
+  position: 0
+
+search_body_match_post_author:
+  post: search_body_match_post
+  user: admin_user
+  position: 0
+
+archived_post_author:
+  post: archived_post
+  user: admin_user
+  position: 0
+
+rejected_post_author:
+  post: rejected_post
+  user: admin_user
+  position: 0
+
+multi_bundle_post_author:
+  post: multi_bundle_post
+  user: admin_user
+  position: 0

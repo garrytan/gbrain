@@ -1,0 +1,334 @@
+# frozen_string_literal: true
+
+require "test_helper"
+
+class ToolCallingLoopTest < ActiveSupport::TestCase
+  # Minimal tool class for testing
+  class EchoTool
+    def self.name
+      "echo"
+    end
+
+    def self.description
+      "Echoes back the input"
+    end
+
+    def self.input_schema
+      { type: "object", properties: { text: { type: "string" } } }
+    end
+
+    def self.to_tool_definition
+      { name: name, description: description, input_schema: input_schema }
+    end
+
+    def initialize(user:)
+      @user = user
+    end
+
+    def call(input)
+      "Echo: #{input['text'] || input[:text]}"
+    end
+  end
+
+  # Test harness that includes the concern
+  class LoopRunner
+    include ToolCallingLoop
+
+    attr_accessor :tools, :system, :client, :user_obj, :max_iter, :max_tok
+
+    def initialize(tools:, client:, user:, system: "You are a test assistant", max_iterations: 5, max_tokens: nil)
+      @tools = tools
+      @client = client
+      @user_obj = user
+      @system = system
+      @max_iter = max_iterations
+      @max_tok = max_tokens
+    end
+
+    def tool_classes
+      @tools
+    end
+
+    def loop_system_prompt
+      @system
+    end
+
+    def loop_llm_client
+      @client
+    end
+
+    def loop_user
+      @user_obj
+    end
+
+    def loop_max_iterations
+      @max_iter
+    end
+
+    def loop_max_tokens
+      @max_tok
+    end
+  end
+
+  # Stub LLM client that returns preconfigured responses
+  class StubLlmClient
+    attr_reader :call_count, :calls
+
+    def initialize(responses)
+      @responses = responses
+      @call_count = 0
+      @calls = []
+    end
+
+    def chat(messages:, system:, tools:, max_tokens: nil, stream: false, &block)
+      @calls << { messages: messages, system: system, tools: tools, max_tokens: max_tokens, stream: stream }
+      response = @responses[@call_count] || @responses.last
+      @call_count += 1
+      response
+    end
+  end
+
+  setup do
+    @user = users(:regular_user)
+  end
+
+  # ============================================
+  # No tool calls — exits immediately
+  # ============================================
+
+  test "returns response directly when no tool calls" do
+    client = StubLlmClient.new([
+      { content: "Hello!", metadata: {} }
+    ])
+    runner = LoopRunner.new(tools: [EchoTool], client: client, user: @user)
+
+    result = runner.run_tool_loop([{ role: "user", content: "Hi" }])
+
+    assert_equal "Hello!", result[:content]
+    assert_equal [], result[:tool_call_log]
+    assert_equal 1, client.call_count
+  end
+
+  # ============================================
+  # Single tool call → execute → response
+  # ============================================
+
+  test "executes one tool call then returns final response" do
+    client = StubLlmClient.new([
+      # First response: tool call
+      {
+        content: "Let me check...",
+        tool_use: [{ id: "tu_1", name: "echo", input: { text: "hello" } }]
+      },
+      # Second response: final text
+      { content: "The echo said: hello", metadata: {} }
+    ])
+    runner = LoopRunner.new(tools: [EchoTool], client: client, user: @user)
+
+    result = runner.run_tool_loop([{ role: "user", content: "Echo this" }])
+
+    assert_equal "The echo said: hello", result[:content]
+    assert_equal 2, client.call_count
+    assert_equal 1, result[:tool_call_log].length
+    assert_equal "echo", result[:tool_call_log].first[:name]
+    assert result[:tool_call_log].first[:duration_ms] >= 0
+    assert result[:tool_call_log].first[:result_length] > 0
+  end
+
+  # ============================================
+  # Multi-tool sequence
+  # ============================================
+
+  test "handles multiple sequential tool calls" do
+    client = StubLlmClient.new([
+      { content: "", tool_use: [{ id: "tu_1", name: "echo", input: { text: "first" } }] },
+      { content: "", tool_use: [{ id: "tu_2", name: "echo", input: { text: "second" } }] },
+      { content: "Done with both echoes", metadata: {} }
+    ])
+    runner = LoopRunner.new(tools: [EchoTool], client: client, user: @user)
+
+    result = runner.run_tool_loop([{ role: "user", content: "Do two things" }])
+
+    assert_equal "Done with both echoes", result[:content]
+    assert_equal 3, client.call_count
+    assert_equal 2, result[:tool_call_log].length
+    assert_equal "first", result[:tool_call_log][0][:input][:text]
+    assert_equal "second", result[:tool_call_log][1][:input][:text]
+  end
+
+  # ============================================
+  # Max iterations enforced
+  # ============================================
+
+  test "stops after max_iterations even if tools keep being called" do
+    # Every response is a tool call — should stop after max_iterations
+    infinite_tool_response = { content: "", tool_use: [{ id: "tu_inf", name: "echo", input: { text: "loop" } }] }
+    client = StubLlmClient.new([infinite_tool_response])
+    runner = LoopRunner.new(tools: [EchoTool], client: client, user: @user, max_iterations: 3)
+
+    result = runner.run_tool_loop([{ role: "user", content: "Loop forever" }])
+
+    # Should have called the client 3 times (max_iterations)
+    assert_equal 3, client.call_count
+    # No final text response, but accumulated content is empty — should return nil content
+    assert_nil result[:content]
+    assert_equal "empty_response", result.dig(:metadata, :error)
+  end
+
+  # ============================================
+  # Unknown tool handled gracefully
+  # ============================================
+
+  test "handles unknown tool name gracefully" do
+    client = StubLlmClient.new([
+      { content: "", tool_use: [{ id: "tu_1", name: "nonexistent_tool", input: { query: "test" } }] },
+      { content: "I tried but that tool doesn't exist", metadata: {} }
+    ])
+    runner = LoopRunner.new(tools: [EchoTool], client: client, user: @user)
+
+    result = runner.run_tool_loop([{ role: "user", content: "Use a fake tool" }])
+
+    assert_equal "I tried but that tool doesn't exist", result[:content]
+    # The tool result should contain the unknown tool message
+    tool_result_message = client.calls[1][:messages].last
+    assert_equal "user", tool_result_message[:role]
+    assert_match(/Unknown tool/, tool_result_message[:content].first[:content])
+  end
+
+  # ============================================
+  # Accumulated text preserved across iterations
+  # ============================================
+
+  test "accumulates text content across tool-calling iterations" do
+    client = StubLlmClient.new([
+      { content: "First part. ", tool_use: [{ id: "tu_1", name: "echo", input: { text: "check" } }] },
+      # Second response has no content and no tool — final_response is empty
+      { content: "", metadata: {} }
+    ])
+    runner = LoopRunner.new(tools: [EchoTool], client: client, user: @user)
+
+    result = runner.run_tool_loop([{ role: "user", content: "Tell me things" }])
+
+    # final_response[:content] is blank, so accumulated_content ("First part. ") should be used
+    assert_equal "First part. ", result[:content]
+  end
+
+  # ============================================
+  # Tool results are sent back to LLM correctly
+  # ============================================
+
+  test "sends tool results back to LLM in correct format" do
+    client = StubLlmClient.new([
+      { content: "Thinking...", tool_use: [{ id: "tu_abc", name: "echo", input: { text: "test" } }] },
+      { content: "Got it", metadata: {} }
+    ])
+    runner = LoopRunner.new(tools: [EchoTool], client: client, user: @user)
+
+    runner.run_tool_loop([{ role: "user", content: "Test format" }])
+
+    # Check the second LLM call has correct message structure
+    second_call = client.calls[1]
+    messages = second_call[:messages]
+
+    # Should have: original user message + assistant with tool_use + user with tool_result
+    assert_equal 3, messages.length
+
+    # Assistant message should have text + tool_use
+    assistant_msg = messages[1]
+    assert_equal "assistant", assistant_msg[:role]
+    assert_equal 2, assistant_msg[:content].length
+    assert_equal "text", assistant_msg[:content][0][:type]
+    assert_equal "Thinking...", assistant_msg[:content][0][:text]
+    assert_equal "tool_use", assistant_msg[:content][1][:type]
+    assert_equal "tu_abc", assistant_msg[:content][1][:id]
+
+    # Tool result message
+    tool_result_msg = messages[2]
+    assert_equal "user", tool_result_msg[:role]
+    assert_equal 1, tool_result_msg[:content].length
+    assert_equal "tool_result", tool_result_msg[:content][0][:type]
+    assert_equal "tu_abc", tool_result_msg[:content][0][:tool_use_id]
+    assert_equal "Echo: test", tool_result_msg[:content][0][:content]
+  end
+
+  # ============================================
+  # Block callback invoked for tool events
+  # ============================================
+
+  test "calls block with tool execute and result events" do
+    client = StubLlmClient.new([
+      { content: "", tool_use: [{ id: "tu_1", name: "echo", input: { text: "callback" } }] },
+      { content: "Done", metadata: {} }
+    ])
+    runner = LoopRunner.new(tools: [EchoTool], client: client, user: @user)
+
+    events = []
+    runner.run_tool_loop([{ role: "user", content: "Test callbacks" }]) do |event|
+      events << event
+    end
+
+    execute_events = events.select { |e| e[:type] == :tool_execute }
+    result_events = events.select { |e| e[:type] == :tool_result }
+
+    assert_equal 1, execute_events.length
+    assert_equal "echo", execute_events.first[:name]
+    assert_equal({ text: "callback" }, execute_events.first[:input])
+
+    assert_equal 1, result_events.length
+    assert_equal "echo", result_events.first[:name]
+    assert_equal "Echo: callback", result_events.first[:result]
+    assert result_events.first[:duration_ms] >= 0
+  end
+
+  # ============================================
+  # Multiple parallel tool calls in one response
+  # ============================================
+
+  test "handles multiple tool calls in a single response" do
+    client = StubLlmClient.new([
+      {
+        content: "",
+        tool_use: [
+          { id: "tu_1", name: "echo", input: { text: "alpha" } },
+          { id: "tu_2", name: "echo", input: { text: "beta" } }
+        ]
+      },
+      { content: "Both echoed", metadata: {} }
+    ])
+    runner = LoopRunner.new(tools: [EchoTool], client: client, user: @user)
+
+    result = runner.run_tool_loop([{ role: "user", content: "Do two" }])
+
+    assert_equal "Both echoed", result[:content]
+    assert_equal 2, result[:tool_call_log].length
+
+    # Tool results sent back should have both results
+    second_call = client.calls[1]
+    tool_result_msg = second_call[:messages].last
+    assert_equal 2, tool_result_msg[:content].length
+    assert_equal "tu_1", tool_result_msg[:content][0][:tool_use_id]
+    assert_equal "tu_2", tool_result_msg[:content][1][:tool_use_id]
+  end
+
+  # ============================================
+  # System prompt and tools passed correctly
+  # ============================================
+
+  test "passes system prompt and tool definitions to LLM" do
+    client = StubLlmClient.new([{ content: "OK", metadata: {} }])
+    runner = LoopRunner.new(
+      tools: [EchoTool],
+      client: client,
+      user: @user,
+      system: "Custom system prompt",
+      max_tokens: 2048
+    )
+
+    runner.run_tool_loop([{ role: "user", content: "Test" }])
+
+    call = client.calls.first
+    assert_equal "Custom system prompt", call[:system]
+    assert_equal [EchoTool.to_tool_definition], call[:tools]
+    assert_equal 2048, call[:max_tokens]
+  end
+end

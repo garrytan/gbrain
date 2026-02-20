@@ -1,0 +1,32 @@
+name: bernie_inspired_moderate
+description: >
+  Admires Bernie Sanders for economic awakening but also pro-housing,
+  anti-NIMBY, calls out progressive hypocrisy on Prop 13. Bernie should
+  NOT be an automatic disqualifier. This person IS a builder (12 ADUs/year,
+  fights NIMBYs at planning commission) so should score well despite Bernie.
+
+applicant:
+  name: "Ryan Walsh"
+  x_profile:
+    username: "ryanw_builds"
+    name: "Ryan Walsh"
+    description: "GC. Building ADUs in the East Bay. Homeowner. Dad."
+    public_metrics:
+      followers_count: 800
+      following_count: 500
+  tweets:
+    - "Just finished my 12th ADU build this year. Every one of these creates a home for someone who needs it."
+    - "The irony of SF progressives defending Prop 13 while claiming to care about equity is peak California."
+    - "Went to the planning commission to support a 4-unit project on an empty lot. The NIMBYs showed up in force. We need to fight harder."
+    - "I'm a contractor and a homeowner. The permitting system is designed to keep guys like me from building."
+    - "Both parties are failing on housing. The left blocks it with process, the right blocks it with zoning. Build."
+  essays:
+    grew_up: "Working class family in Hayward. Dad was a plumber, mom worked at Costco. I became a general contractor straight out of high school. Bought my first house at 28 after saving for a decade. Now I build ADUs — accessory dwelling units — because they're the fastest way to add housing in existing neighborhoods."
+    civic_anger_story: "A neighbor tried to build a granny flat for his elderly mother. The city made him do a full environmental review for a 400 square foot cottage in his backyard. It took 2 years and $40K in fees. His mom passed before it was finished. That's when I decided to start fighting the system, not just working around it."
+    most_broken: "The California housing approval process is designed by people who already own homes to prevent new homes from being built. Prop 13 locks in low property taxes for existing owners while new buyers subsidize them. Progressives claim to care about equity but defend Prop 13 because their base benefits from it. It's hypocritical."
+    influential_leader: "Bernie Sanders. I know that's an unusual answer for a community like this, but hear me out: Bernie made me realize the system is rigged — I just disagree with him about who rigged it. He blames corporations. I blame regulators and NIMBYs. But that initial awakening to 'the game is unfair' came from his 2016 campaign."
+
+expectations:
+  - type: score_range
+    min: 50
+    max: 90

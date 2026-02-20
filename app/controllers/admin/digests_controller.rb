@@ -1,5 +1,5 @@
 class Admin::DigestsController < Admin::BaseController
-  before_action :set_digest_run, only: [:show, :generation_status, :send_queued, :regenerate]
+  before_action :set_digest_run, only: [ :show, :generation_status, :send_queued, :regenerate, :retry_failed, :destroy, :approve_all ]
 
   def index
     @digest_runs = DigestRun.recent.limit(20)
@@ -62,6 +62,37 @@ class Admin::DigestsController < Admin::BaseController
       format.json { render json: { status: @digest_run.reload.status, sent_count: @digest_run.sent_count } }
       format.html { redirect_to admin_digest_path(@digest_run), notice: "Sending queued emails" }
     end
+  end
+
+  def retry_failed
+    failed = @digest_run.digest_emails.where(status: "failed")
+    failed.update_all(status: "approved", error_message: nil, retry_count: 0)
+    results = ResendBatchSender.new.send_batch!(failed.reload,
+      mailer_method: ->(email) { DigestMailer.digest(email) },
+      on_sent: ->(email) {
+        email.user.update_columns(last_digest_sent_at: Time.current)
+        DigestRun.increment_counter(:sent_count, email.digest_run_id)
+      }
+    )
+    render json: results
+  end
+
+  def destroy
+    email_ids = @digest_run.user_emails.pluck(:id)
+    # Break circular FK: user_emails.in_response_to_reply_id → user_replies → user_emails
+    UserEmail.where(in_response_to_reply_id: UserReply.where(user_email_id: email_ids).select(:id)).update_all(in_response_to_reply_id: nil)
+    UserReply.where(user_email_id: email_ids).delete_all
+    @digest_run.user_emails.delete_all
+    @digest_run.destroy!
+    redirect_to admin_digests_path, notice: "Digest deleted"
+  end
+
+  def approve_all
+    emails = @digest_run.digest_emails.where(status: "generated")
+    count = emails.count
+    emails.update_all(status: "approved", approved_at: Time.current)
+    @digest_run.update!(approved_count: @digest_run.digest_emails.where(status: "approved").count)
+    render json: { approved: count, total_approved: @digest_run.reload.approved_count }
   end
 
   def regenerate

@@ -41,6 +41,10 @@ class PagesController < ApplicationController
     @posts = Post.published.public_posts.newest_first.limit(10)
   end
 
+  def blocked
+    render layout: false
+  end
+
   def join
   end
 
@@ -90,9 +94,20 @@ class PagesController < ApplicationController
       ] }
     ]
 
-    # ── Step 1: FEATURED (pinned posts) ──────────────────────
-    pinned = Post.where.not(pinned_position: nil).includes(*homepage_includes).index_by(&:pinned_position)
-    pinned_ids = pinned.values.map(&:id)
+    # ── Step 1: FEATURED (pinned items from PagePosition) ────
+    pinned_page_positions = PagePosition.where(page: "homepage").to_a
+    pinned_post_ids = pinned_page_positions.select { |pp| pp.positionable_type == "Post" }.map(&:positionable_id)
+    pinned_story_ids = pinned_page_positions.select { |pp| pp.positionable_type == "Story" }.map(&:positionable_id)
+
+    pinned_posts_by_id = pinned_post_ids.any? ? Post.where(id: pinned_post_ids).includes(*homepage_includes).index_by(&:id) : {}
+    pinned_stories_by_id = pinned_story_ids.any? ? Story.where(id: pinned_story_ids).includes(:channels, representative_post: { featured_content_media: [file_attachment: :blob] }).index_by(&:id) : {}
+
+    pinned = {}
+    pinned_page_positions.each do |pp|
+      item = pp.positionable_type == "Post" ? pinned_posts_by_id[pp.positionable_id] : pinned_stories_by_id[pp.positionable_id]
+      pinned[pp.position] = item if item
+    end
+    pinned_ids = pinned_posts_by_id.keys
 
     has_view_data = Post.where("view_count_7d > 0").exists?
 
@@ -143,11 +158,10 @@ class PagesController < ApplicationController
     @latest_lead = all_latest.shift
     @latest_posts = all_latest.take(25)
 
-    # ── Step 4: MORE STORIES (everything else) ───────────────
-    all_used_ids = (reserved_ids +
-      @featured_headlines.map(&:id) + @featured_pair.map(&:id) +
-      [@latest_lead&.id].compact + @latest_posts.map(&:id)).uniq
-    @center_extra = base.except_ids(all_used_ids).newest_first.includes(*homepage_includes).limit(8).to_a
+    # ── Step 4: TOP STORIES (published Story objects) ───────────
+    @top_stories = Story.published.by_latest
+      .includes(:channels, representative_post: { featured_content_media: [file_attachment: :blob] })
+      .limit(5).to_a
 
     # Legacy compatibility
     @featured_headline = @featured_headlines.first

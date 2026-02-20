@@ -1,0 +1,11 @@
+<div data-url-analyzer-target="form" style="margin-bottom: 16px; padding: 12px 16px; background: white; border: 1px solid var(--fog); border-radius: 6px;">
+  <%= form_with url: admin_news_bias_analyze_url_path, method: :post,
+      class: "flex gap-2 items-end",
+      data: { action: "submit->url-analyzer#submit" } do |f| %>
+    <div style="flex: 1;">
+      <label style="font-size: 12px; color: var(--hills); display: block; margin-bottom: 4px;">Analyze URL</label>
+      <%= text_field_tag :url, nil, placeholder: "https://example.com/article...", class: "input", style: "width: 100%;" %>
+    </div>
+    <%= f.submit "Analyze", class: "btn btn-primary" %>
+  <% end %>
+</div>

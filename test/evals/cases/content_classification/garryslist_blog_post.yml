@@ -1,0 +1,10 @@
+name: garryslist_blog_post
+description: Garry's List blog post — source_type signal should classify as opinion
+content_source_id: 8182
+expected_content_type: opinion
+expected_signal: source_type_signal
+expectations:
+  - type: content_type_is
+    value: opinion
+  - type: confidence_is
+    value: high

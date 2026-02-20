@@ -47,6 +47,11 @@ expectations:
       - "/5 years/i"
       - "/comeback/i"
 
+  # Phase 1 should produce source_density field
+  - type: has_outline
+    required_fields:
+      - source_density
+
   # Voice fidelity check
   - type: quality_check
     criteria:

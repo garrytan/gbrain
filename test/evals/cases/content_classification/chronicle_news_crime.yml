@@ -1,0 +1,7 @@
+name: chronicle_news_crime
+description: SF Chronicle crime/public safety news — should be news
+content_source_id: 2305
+expected_content_type: news
+expectations:
+  - type: content_type_is
+    value: news

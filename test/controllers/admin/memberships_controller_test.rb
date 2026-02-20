@@ -384,6 +384,16 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     assert_select "[data-csrf-token]"
   end
 
+  test "review renders in fullscreen mode without sidebar" do
+    get review_admin_memberships_path
+    assert_response :success
+    assert_select "body.admin-fullscreen"
+    assert_select ".admin-fullscreen-bar"
+    assert_select ".admin-fullscreen-bar a", text: /Back to Admin/
+    assert_select ".admin-fullscreen-bar .page-title", text: "Membership Review"
+    assert_select ".admin-sidebar", false, "Sidebar should not render in fullscreen mode"
+  end
+
   test "review returns JSON with applied memberships" do
     get review_admin_memberships_path(format: :json)
     assert_response :success
@@ -486,11 +496,127 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     assert_equal "Hi there, great to have you.", we["body"]
   end
 
+  test "review JSON includes approved memberships with queued welcome email" do
+    # Simulate the "Approve & Queue" workflow: membership becomes approved,
+    # welcome email status becomes "approved" (queued for sending)
+    @membership.approve!
+    UserEmail.create!(
+      user: @user,
+      email_type: "welcome",
+      status: "approved",
+      approved_at: Time.current,
+      generated_subject: "Welcome!",
+      generated_body: "Hi there",
+      final_subject: "Welcome!",
+      final_body: "Hi there"
+    )
+
+    get review_admin_memberships_path(format: :json)
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    entry = data.find { |m| m["id"] == @membership.id }
+    assert_not_nil entry, "Approved membership should appear in review JSON"
+    assert_equal "approved", entry["status"]
+    assert_not_nil entry["welcome_email"]
+    assert_equal "approved", entry["welcome_email"]["status"]
+  end
+
+  test "review JSON includes membership status field" do
+    get review_admin_memberships_path(format: :json)
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    entry = data.find { |m| m["id"] == @membership.id }
+    assert_not_nil entry
+    assert_equal "applied", entry["status"]
+  end
+
   test "review JSON handles nil screening gracefully" do
     get review_admin_memberships_path(format: :json)
     data = JSON.parse(response.body)
     entry = data.find { |m| m["id"] == @membership.id }
     assert_nil entry["screening"]
+  end
+
+  test "review JSON includes delivery events and status fields" do
+    welcome = UserEmail.create!(
+      user: @user,
+      email_type: "welcome",
+      status: "sent",
+      generated_subject: "Welcome!",
+      generated_body: "Hi there, great to have you.",
+      final_subject: "Welcome!",
+      final_body: "Hi there, great to have you.",
+      generated_at: 2.hours.ago,
+      approved_at: 1.hour.ago,
+      sent_at: 30.minutes.ago,
+      sent_message_id: "re_test_abc123",
+      retry_count: 1
+    )
+    @membership.approve!
+
+    # Create delivery events linked by sent_message_id
+    EmailEvent.create!(
+      resend_email_id: "re_test_abc123",
+      event_type: "delivered",
+      email_address: @user.email_address,
+      user: @user,
+      payload: {}
+    )
+    EmailEvent.create!(
+      resend_email_id: "re_test_abc123",
+      event_type: "opened",
+      email_address: @user.email_address,
+      user: @user,
+      payload: {}
+    )
+
+    get review_admin_memberships_path(format: :json)
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    entry = data.find { |m| m["id"] == @membership.id }
+    assert_not_nil entry
+
+    we = entry["welcome_email"]
+    assert_not_nil we
+    assert_not_nil we["generated_at"]
+    assert_not_nil we["approved_at"]
+    assert_not_nil we["sent_at"]
+    assert_equal "re_test_abc123", we["sent_message_id"]
+    assert_equal 1, we["retry_count"]
+
+    events = we["delivery_events"]
+    assert_kind_of Array, events
+    assert_equal 2, events.length
+    assert_equal "delivered", events[0]["event_type"]
+    assert_equal "opened", events[1]["event_type"]
+    events.each { |e| assert e.key?("at"), "Each event must have 'at' timestamp" }
+  end
+
+  test "review JSON includes error_message for failed welcome email" do
+    UserEmail.create!(
+      user: @user,
+      email_type: "welcome",
+      status: "failed",
+      generated_subject: "Welcome!",
+      generated_body: "Hi there",
+      error_message: "Resend::Error::RateLimitExceededError: Too many requests",
+      retry_count: 5,
+      generated_at: Time.current
+    )
+
+    get review_admin_memberships_path(format: :json)
+    data = JSON.parse(response.body)
+    entry = data.find { |m| m["id"] == @membership.id }
+
+    we = entry["welcome_email"]
+    assert_not_nil we
+    assert_equal "failed", we["status"]
+    assert_equal "Resend::Error::RateLimitExceededError: Too many requests", we["error_message"]
+    assert_equal 5, we["retry_count"]
+    assert_equal [], we["delivery_events"]
   end
 
   test "review JSON handles empty flags gracefully" do
@@ -535,7 +661,7 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     assert_redirected_to admin_membership_path(@membership)
   end
 
-  test "approve with send_welcome sends welcome email" do
+  test "approve with send_welcome enqueues WelcomeMailJob" do
     welcome = UserEmail.create!(
       user: @user,
       email_type: "welcome",
@@ -545,11 +671,13 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
       generated_at: Time.current
     )
 
-    post approve_admin_membership_path(@membership), params: { send_welcome: true }, as: :json
+    assert_enqueued_with(job: WelcomeMailJob) do
+      post approve_admin_membership_path(@membership), params: { send_welcome: true }, as: :json
+    end
     assert_response :success
 
     welcome.reload
-    assert_equal "sending", welcome.status
+    assert_equal "approved", welcome.status
   end
 
   test "approve with edits saves final_body and computes diff" do
@@ -570,14 +698,14 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
 
     welcome.reload
-    assert_equal "sending", welcome.status
+    assert_equal "approved", welcome.status
     assert_equal "Welcome, friend!", welcome.final_subject
     assert_equal "Regular, welcome to our amazing community.", welcome.final_body
     assert welcome.edited?
     assert_not_nil welcome.diff
   end
 
-  test "approve without edits leaves final_body nil" do
+  test "approve without edits populates final fields from generated" do
     welcome = UserEmail.create!(
       user: @user,
       email_type: "welcome",
@@ -591,9 +719,8 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
 
     welcome.reload
-    assert_nil welcome.final_body
-    assert_nil welcome.final_subject
-    assert_not welcome.edited?
+    assert_equal "Welcome!", welcome.final_subject
+    assert_equal "Hi there", welcome.final_body
   end
 
   test "review JSON includes edit fields for welcome email" do
@@ -835,7 +962,7 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
 
     assert_response :success
     welcome.reload
-    assert_equal "sending", welcome.status
+    assert_equal "approved", welcome.status
     assert_equal "Regular, your essay about housing resonated with me.", welcome.final_body
   end
 
@@ -856,7 +983,7 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
 
     assert_response :success
     welcome.reload
-    assert_equal "sending", welcome.status
+    assert_equal "approved", welcome.status
   end
 
   test "approve rejects welcome_email_id belonging to another user" do
@@ -892,6 +1019,352 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     # Other user's email should not have been touched
     other_welcome.reload
     assert_equal "generated", other_welcome.status
+  end
+
+  # ============================================
+  # Queue Welcome (approve without sending)
+  # ============================================
+
+  test "queue_welcome sets status to approved without sending" do
+    welcome = UserEmail.create!(
+      user: @user, email_type: "welcome", status: "generated",
+      generated_subject: "Welcome #{@user.first_name}",
+      generated_body: "Hi #{@user.first_name}, welcome to the list."
+    )
+
+    post approve_admin_membership_path(@membership),
+      params: { queue_welcome: true, welcome_email_id: welcome.id },
+      as: :json
+
+    assert_response :success
+    welcome.reload
+    assert_equal "approved", welcome.status
+    assert_not_nil welcome.approved_at
+    assert_equal welcome.generated_subject, welcome.final_subject
+    assert_equal welcome.generated_body, welcome.final_body
+  end
+
+  test "queue_welcome saves edits and computes diff" do
+    welcome = UserEmail.create!(
+      user: @user, email_type: "welcome", status: "generated",
+      generated_subject: "Welcome #{@user.first_name}",
+      generated_body: "Hi #{@user.first_name}, welcome to the list."
+    )
+
+    edited_body = "Hi #{@user.first_name}, really glad you joined!"
+
+    post approve_admin_membership_path(@membership),
+      params: {
+        queue_welcome: true, welcome_email_id: welcome.id,
+        final_body: edited_body
+      },
+      as: :json
+
+    assert_response :success
+    welcome.reload
+    assert_equal "approved", welcome.status
+    assert_equal edited_body, welcome.final_body
+    assert_not_nil welcome.diff
+  end
+
+  # ============================================
+  # Send Queued Welcomes (batch send)
+  # ============================================
+
+  test "send_queued_welcomes sends via batch sender and marks sent" do
+    w1 = UserEmail.create!(
+      user: @user, email_type: "welcome", status: "approved",
+      approved_at: Time.current,
+      generated_subject: "Welcome #{@user.first_name}",
+      generated_body: "Hi #{@user.first_name}, welcome.",
+      final_subject: "Welcome #{@user.first_name}",
+      final_body: "Hi #{@user.first_name}, welcome."
+    )
+
+    # Stub batch sender to mark sent directly
+    batch_results = { sent: 1, failed: 0, skipped: 0, errors: [] }
+    ResendBatchSender.any_instance.stubs(:send_batch!).returns(batch_results)
+
+    post send_queued_welcomes_admin_memberships_path, as: :json
+
+    assert_response :success
+    body = JSON.parse(response.body)
+    assert_equal 1, body["sent"]
+  end
+
+  test "send_queued_welcomes with no approved emails returns zero" do
+    post send_queued_welcomes_admin_memberships_path, as: :json
+
+    assert_response :success
+    body = JSON.parse(response.body)
+    assert_equal 0, body["sent"]
+  end
+
+  # ============================================
+  # Retry Failed Welcomes
+  # ============================================
+
+  test "retry_failed_welcomes resets and resends failed emails" do
+    failed = UserEmail.create!(
+      user: @user, email_type: "welcome", status: "failed",
+      error_message: "RateLimitExceeded", retry_count: 5,
+      generated_subject: "Welcome", generated_body: "Hi",
+      user_context: "{}", post_data: "{}"
+    )
+
+    batch_results = { sent: 1, failed: 0, skipped: 0, errors: [] }
+    ResendBatchSender.any_instance.stubs(:send_batch!).returns(batch_results)
+
+    post retry_failed_welcomes_admin_memberships_path, as: :json
+
+    assert_response :success
+    body = JSON.parse(response.body)
+    assert_equal 1, body["sent"]
+  end
+
+  test "retry_failed_welcomes returns empty when no failures" do
+    batch_results = { sent: 0, failed: 0, skipped: 0, errors: [] }
+    ResendBatchSender.any_instance.stubs(:send_batch!).returns(batch_results)
+
+    post retry_failed_welcomes_admin_memberships_path, as: :json
+
+    assert_response :success
+    body = JSON.parse(response.body)
+    assert_equal 0, body["sent"]
+  end
+
+  # ============================================
+  # Retry Stuck Sending
+  # ============================================
+
+  test "retry_stuck_sending resets and resends emails stuck for > 15 minutes" do
+    stuck = UserEmail.create!(
+      user: @user, email_type: "welcome", status: "sending",
+      generated_subject: "Welcome", generated_body: "Hi",
+      final_subject: "Welcome", final_body: "Hi",
+      approved_at: 30.minutes.ago, updated_at: 20.minutes.ago
+    )
+
+    batch_results = { sent: 1, failed: 0, skipped: 0, errors: [] }
+    ResendBatchSender.any_instance.stubs(:send_batch!).returns(batch_results)
+
+    post retry_stuck_sending_admin_memberships_path, as: :json
+    assert_response :success
+
+    body = JSON.parse(response.body)
+    assert_equal 1, body["sent"]
+    assert_equal 0, body["already_delivered"]
+  end
+
+  test "retry_stuck_sending ignores recently-sending emails (< 15 min)" do
+    recent = UserEmail.create!(
+      user: @user, email_type: "welcome", status: "sending",
+      generated_subject: "Welcome", generated_body: "Hi",
+      final_subject: "Welcome", final_body: "Hi",
+      approved_at: 5.minutes.ago, updated_at: 5.minutes.ago
+    )
+
+    post retry_stuck_sending_admin_memberships_path, as: :json
+    assert_response :success
+
+    body = JSON.parse(response.body)
+    assert_equal 0, body["sent"]
+
+    # Email should still be in "sending" status (not touched)
+    assert_equal "sending", recent.reload.status
+  end
+
+  test "retry_stuck_sending marks already-delivered emails as sent" do
+    stuck = UserEmail.create!(
+      user: @user, email_type: "welcome", status: "sending",
+      generated_subject: "Welcome", generated_body: "Hi",
+      final_subject: "Welcome", final_body: "Hi",
+      approved_at: 30.minutes.ago, updated_at: 20.minutes.ago,
+      sent_message_id: "re_already_delivered_123"
+    )
+
+    # Simulate webhook already received — email was delivered even though job died
+    EmailEvent.create!(
+      resend_email_id: "re_already_delivered_123",
+      event_type: "delivered",
+      email_address: @user.email_address,
+      user: @user,
+      payload: {}
+    )
+
+    post retry_stuck_sending_admin_memberships_path, as: :json
+    assert_response :success
+
+    body = JSON.parse(response.body)
+    assert_equal 0, body["sent"]           # no resend needed
+    assert_equal 1, body["already_delivered"]  # detected via EmailEvent
+
+    stuck.reload
+    assert_equal "sent", stuck.status
+    assert_not_nil stuck.sent_at
+  end
+
+  test "retry_stuck_sending is idempotent — second call finds nothing" do
+    stuck = UserEmail.create!(
+      user: @user, email_type: "welcome", status: "sending",
+      generated_subject: "Welcome", generated_body: "Hi",
+      final_subject: "Welcome", final_body: "Hi",
+      approved_at: 30.minutes.ago, updated_at: 20.minutes.ago
+    )
+
+    batch_results = { sent: 1, failed: 0, skipped: 0, errors: [] }
+    ResendBatchSender.any_instance.stubs(:send_batch!).returns(batch_results)
+
+    # First call processes the stuck email
+    post retry_stuck_sending_admin_memberships_path, as: :json
+    assert_response :success
+    first = JSON.parse(response.body)
+    assert_equal 1, first["sent"]
+
+    # Second call — email is now "approved" (reset by first call), not "sending"
+    # So nothing matches the stuck query
+    post retry_stuck_sending_admin_memberships_path, as: :json
+    assert_response :success
+    second = JSON.parse(response.body)
+    assert_equal 0, second["sent"]
+    assert_equal 0, second["already_delivered"]
+  end
+
+  # ============================================
+  # Skip / Unskip
+  # ============================================
+
+  test "skip sets skipped_at" do
+    assert_nil @membership.skipped_at
+
+    post skip_admin_membership_path(@membership), as: :json
+    assert_response :success
+
+    @membership.reload
+    assert_not_nil @membership.skipped_at
+    assert_equal "skipped", JSON.parse(response.body)["status"]
+  end
+
+  test "unskip clears skipped_at" do
+    @membership.update!(skipped_at: Time.current)
+
+    post unskip_admin_membership_path(@membership), as: :json
+    assert_response :success
+
+    @membership.reload
+    assert_nil @membership.skipped_at
+    assert_equal "unskipped", JSON.parse(response.body)["status"]
+  end
+
+  # ============================================
+  # Save Welcome Edits (autosave)
+  # ============================================
+
+  test "save_welcome_edits persists edits and computes diff" do
+    welcome = UserEmail.create!(
+      user: @user, email_type: "welcome", status: "generated",
+      generated_subject: "Original Subject", generated_body: "Original body text",
+      generated_at: Time.current
+    )
+
+    patch save_welcome_edits_admin_membership_path(@membership), as: :json, params: {
+      welcome_email_id: welcome.id,
+      final_subject: "Edited Subject",
+      final_body: "Edited body text"
+    }
+    assert_response :success
+
+    body = JSON.parse(response.body)
+    assert_equal true, body["saved"]
+    assert_equal true, body["edited"]
+
+    welcome.reload
+    assert_equal "Edited Subject", welcome.final_subject
+    assert_equal "Edited body text", welcome.final_body
+    assert_not_nil welcome.diff
+  end
+
+  # ============================================
+  # Bounced email regression guard
+  # ============================================
+
+  test "send_queued_welcomes does NOT send bounced emails" do
+    # Create a bounced welcome email
+    bounced_welcome = UserEmail.create!(
+      user: @user, email_type: "welcome", status: "bounced",
+      generated_subject: "Welcome", generated_body: "Hi",
+      error_message: "Recipient address bounced"
+    )
+
+    # Create an approved welcome email for a different user
+    other_user = User.create!(email_address: "other@example.com", password: "password123456")
+    other_user.create_membership!(
+      status: "applied",
+      location: "LA",
+      civic_issues: "Transit",
+      civic_engagement: "Voted",
+      why_join: "Help",
+      grew_up: "a" * 140,
+      civic_anger_story: "a" * 140,
+      most_broken: "a" * 140,
+      influential_leader: "a" * 140,
+      applied_at: Time.current
+    )
+    approved_welcome = UserEmail.create!(
+      user: other_user, email_type: "welcome", status: "approved",
+      generated_subject: "Welcome", generated_body: "Hi Other",
+      final_subject: "Welcome", final_body: "Hi Other",
+      approved_at: Time.current
+    )
+
+    batch_results = { sent: 1, failed: 0, skipped: 0, errors: [] }
+    ResendBatchSender.any_instance.stubs(:send_batch!).returns(batch_results)
+
+    post send_queued_welcomes_admin_memberships_path, as: :json
+    assert_response :success
+
+    # Bounced email should NOT have been included (still bounced)
+    bounced_welcome.reload
+    assert_equal "bounced", bounced_welcome.status
+  end
+
+  # ============================================
+  # Review serializer includes skipped_at and address bounces
+  # ============================================
+
+  test "review JSON includes skipped_at" do
+    @membership.update!(skipped_at: Time.current)
+
+    get review_admin_memberships_path, as: :json
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    m = data.find { |d| d["id"] == @membership.id }
+    assert_not_nil m["skipped_at"]
+  end
+
+  test "review JSON includes address-level bounce events" do
+    welcome = UserEmail.create!(
+      user: @user, email_type: "welcome", status: "generated",
+      generated_subject: "Welcome", generated_body: "Hi",
+      generated_at: Time.current
+    )
+
+    # Create a bounce event for the user's email address (from a previous email, not this welcome)
+    EmailEvent.create!(
+      email_address: @user.email_address,
+      event_type: "bounced",
+      resend_email_id: "re_old_email_123",
+      payload: {}
+    )
+
+    get review_admin_memberships_path, as: :json
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    m = data.find { |d| d["id"] == @membership.id }
+    events = m.dig("welcome_email", "delivery_events")
+    assert events.any? { |e| e["event_type"] == "bounced" }
   end
 
   test "non-admin user cannot access admin memberships" do

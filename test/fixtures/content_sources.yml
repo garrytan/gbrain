@@ -214,6 +214,7 @@ housing_debate_video:
 
 # Blog Post type (our own posts)
 garryslist_housing_post:
+  publication: garryslist_pub
   source_url: "https://garryslist.org/posts/why-housing-matters"
   source_type: blog_post
   title: "Why Housing Matters for San Francisco's Future"

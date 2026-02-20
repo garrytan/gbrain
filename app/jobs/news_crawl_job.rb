@@ -14,9 +14,9 @@ class NewsCrawlJob < ApplicationJob
     publications = if publication_id
       [Publication.find(publication_id)]
     else
-      # Crawl all active server-side publications (firecrawl or growsf)
-      # Skip API-only publications (paywalled sites scraped by OpenClaw)
-      Publication.active.where.not(scraper_type: "api")
+      # Only crawl publications with firecrawl scraper type
+      # Skip: api (paywalled, OpenClaw), internal (our own blog), nil
+      Publication.active.where(scraper_type: "firecrawl")
     end
 
     if publications.empty?

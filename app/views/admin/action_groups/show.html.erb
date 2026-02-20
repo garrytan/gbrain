@@ -1,0 +1,62 @@
+<div class="admin-panel min-h-screen p-6">
+  <div class="mb-4">
+    <%= link_to "← Action Groups", admin_action_groups_path, style: "font-size: 13px; color: var(--earth-mid, #4A4840); text-decoration: none;" %>
+  </div>
+
+  <div class="flex justify-between items-start mb-6">
+    <div>
+      <h1 class="text-xl font-semibold">
+        <%= @action_group.emoji %> <%= @action_group.name %>
+      </h1>
+      <p class="text-light text-sm mt-1"><%= pluralize(@members.size, "member") %> · <%= pluralize(@signup_count, "signup") %> after join click</p>
+      <% if @action_group.description.present? %>
+        <p class="text-muted text-sm mt-2"><%= @action_group.description %></p>
+      <% end %>
+    </div>
+  </div>
+
+  <%# ── Members table ── %>
+  <% if @members.any? %>
+    <div class="card mb-6">
+      <table>
+        <thead>
+          <tr>
+            <th>Name</th>
+            <th>Email</th>
+            <th>Joined</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @members.each do |membership| %>
+            <tr>
+              <td>
+                <%= link_to membership.user.name.presence || "—", admin_user_path(membership.user), class: "link" %>
+              </td>
+              <td class="text-light"><%= membership.user.email_address %></td>
+              <td class="text-light"><%= membership.created_at.strftime("%b %-d, %Y") %></td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+  <% else %>
+    <div class="card p-6 mb-6 text-center">
+      <p class="text-light">No members yet.</p>
+    </div>
+  <% end %>
+
+  <%# ── Inline edit toggle ── %>
+  <details>
+    <summary style="cursor: pointer; font-size: 13px; font-weight: 500; color: var(--earth-mid, #4A4840); list-style: none; display: inline-flex; align-items: center; gap: 4px;">
+      Edit group ▾
+    </summary>
+
+    <div class="mt-4">
+      <%= render "form", action_group: @action_group %>
+
+      <div class="mt-6" style="border-top: 1px solid var(--fog-dark, #C9C5C0); padding-top: 16px;">
+        <%= button_to "Delete group", admin_action_group_path(@action_group), method: :delete, class: "link-danger", style: "background: none; border: none; cursor: pointer; font-size: 13px;", data: { turbo_confirm: "Are you sure? This will remove all member joins too." } %>
+      </div>
+    </div>
+  </details>
+</div>

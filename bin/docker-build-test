@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+echo "Building Docker image locally (no deploy)..."
+echo "This validates the Dockerfile builds successfully."
+echo ""
+
+time docker build -t garryslist-test .
+
+size=$(docker images garryslist-test --format '{{.Size}}')
+echo ""
+echo "Build complete. Image size: $size"
+echo "Run 'docker rmi garryslist-test' to clean up."

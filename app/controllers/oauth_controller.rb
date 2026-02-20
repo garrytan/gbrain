@@ -31,6 +31,11 @@ class OauthController < ApplicationController
       name: user_info["name"]
     )
 
+    if user.blocked?
+      redirect_to blocked_path
+      return
+    end
+
     user.update!(email_verified_at: Time.current) if user.email_verified_at.blank?
     user.update!(signup_metadata: build_signup_metadata(source: "oauth")) if is_new_user && user.signup_metadata.blank?
     start_new_session_for user

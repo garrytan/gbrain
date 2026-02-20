@@ -84,6 +84,7 @@
         display: flex;
         align-items: center;
         gap: 12px;
+        touch-action: manipulation; /* Prevent iOS Safari double-tap zoom on entire topbar */
       }
       .editor-topbar a { color: var(--fog-dark); text-decoration: none; font-size: 13px; transition: color 0.15s; display: inline-flex; align-items: center; white-space: nowrap; }
       .editor-topbar a:hover { color: white; }
@@ -121,7 +122,9 @@
       }
       .editor-pane {
         overflow-y: auto;
-        -webkit-overflow-scrolling: touch;
+        /* Removed -webkit-overflow-scrolling: touch — it creates a separate scroll layer
+           on iOS Safari that swallows taps on elements outside it (like the topbar Save button).
+           Momentum scrolling is default since iOS 13 (2019), so this is no longer needed. */
         padding: 16px;
       }
       .preview-pane {

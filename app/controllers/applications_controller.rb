@@ -11,7 +11,7 @@ class ApplicationsController < ApplicationController
       return
     end
 
-    @user = User.new
+    @user = User.new(email_address: params[:email]&.strip&.downcase)
   end
 
   def quick_start
@@ -67,7 +67,7 @@ class ApplicationsController < ApplicationController
       # Create new user (no password)
       user = User.new(email_address: email, name: name, accepted_tos_at: Time.current)
       if user.save
-        user.update!(signup_metadata: build_signup_metadata(source: "direct"))
+        user.update!(signup_metadata: build_signup_metadata(source: "direct", extra: { action_group_id: params[:action_group] }.compact))
         # Create draft membership
         user.create_membership!(status: "draft")
         token = user.generate_token_for(:magic_link)

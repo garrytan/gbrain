@@ -1,0 +1,25 @@
+<h1 style="font-size: 20px; font-weight: 600; margin-bottom: 24px;">You're confirmed</h1>
+
+<p style="font-size: 15px; line-height: 1.6; margin-bottom: 16px;">
+  Hey <%= @first_name %> — you're all set!
+</p>
+
+<p style="font-size: 15px; line-height: 1.6; margin-bottom: 8px;">
+  <strong><%= @event.name %></strong>
+</p>
+
+<% if @event.event_date %>
+  <p style="font-size: 15px; color: #64748b; margin-bottom: 8px;">
+    <%= @event.event_date.strftime("%A, %B %d, %Y at %l:%M %p") %>
+  </p>
+<% end %>
+
+<% if @event.location.present? %>
+  <p style="font-size: 15px; color: #64748b; margin-bottom: 16px;">
+    <%= @event.location %>
+  </p>
+<% end %>
+
+<p style="font-size: 13px; color: #64748b; line-height: 1.5;">
+  We'll see you there!
+</p>

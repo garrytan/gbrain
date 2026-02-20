@@ -15,6 +15,7 @@
 class UrlContentFetcher
   include VerboseLogging
   include GracefulShutdown
+  include ArticleContentCleaner
 
   def kill_file_name
     "url_fetcher"
@@ -315,7 +316,7 @@ class UrlContentFetcher
     @source.update!(
       title: result[:title],
       raw_content: result[:markdown] || result[:content],
-      clean_content: result[:clean_content],
+      clean_content: clean_markdown_content(result[:markdown] || result[:content]),
       metadata: (@source.metadata || {}).merge(
         description: result[:description],
         og_image: result[:og_image],

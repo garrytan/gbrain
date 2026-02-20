@@ -1,0 +1,10 @@
+name: chronicle_letters
+description: SF Chronicle letters to the editor — should be caught by URL pattern
+content_source_id: 16319
+expected_content_type: editorial
+expected_signal: url_pattern
+expectations:
+  - type: content_type_in
+    values:
+      - editorial
+      - opinion

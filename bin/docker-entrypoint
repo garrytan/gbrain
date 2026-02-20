@@ -1,8 +1,6 @@
 #!/bin/bash -e
 
-# If running the rails server then create or migrate existing database
-if [[ "$*" == *"rails server"* ]]; then
-  ./bin/rails db:prepare
-fi
+# db:prepare runs in the Fly.io release command (fly.toml) before
+# this container starts, so no need to repeat it here.
 
 exec "${@}"

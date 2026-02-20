@@ -116,7 +116,7 @@ default: &default
   #
   models:
     opus: "claude-opus-4-5-20251101"
-    sonnet: "claude-sonnet-4-20250514"
+    sonnet: "claude-sonnet-4-6"
     haiku: "claude-haiku-4-5-20251001"
 
   # ===========================================================================
@@ -129,10 +129,10 @@ default: &default
   # Default: Sonnet for all channels (thoughtful, personalized responses).
   #
   channels:
-    chat: "claude-sonnet-4-20250514"
-    digest: "claude-sonnet-4-20250514"
-    welcome: "claude-sonnet-4-20250514"
-    response: "claude-sonnet-4-20250514"
+    chat: "claude-sonnet-4-6"
+    digest: "claude-sonnet-4-6"
+    welcome: "claude-sonnet-4-6"
+    response: "claude-sonnet-4-6"
 
   # ===========================================================================
   # POST GENERATION - Blog post generation pipeline settings

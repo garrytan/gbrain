@@ -76,6 +76,52 @@ class PublicationTest < ActiveSupport::TestCase
     assert_includes pub.errors[:slug], "has already been taken"
   end
 
+  test "inherited_affinity_score returns own affinity_score when set" do
+    pub = Publication.new(
+      name: "Test",
+      slug: "test-affinity",
+      root_url: "https://example.com",
+      source_type: "article",
+      affinity_score: 42
+    )
+    assert_equal 42, pub.inherited_affinity_score
+  end
+
+  test "inherited_affinity_score falls back to organization" do
+    org = organizations(:growsf)
+    pub = Publication.new(
+      name: "Test",
+      slug: "test-org-affinity",
+      root_url: "https://example.com",
+      source_type: "article",
+      affinity_score: nil,
+      organization: org
+    )
+    assert_equal org.gl_affinity_score, pub.inherited_affinity_score
+  end
+
+  test "inherited_affinity_score returns 0 when both nil" do
+    pub = Publication.new(
+      name: "Test",
+      slug: "test-no-affinity",
+      root_url: "https://example.com",
+      source_type: "article",
+      affinity_score: nil,
+      organization: nil
+    )
+    assert_equal 0, pub.inherited_affinity_score
+  end
+
+  test "find_by_domain returns publication matching URL domain" do
+    pub = publications(:sf_standard)
+    found = Publication.find_by_domain("https://sfstandard.com/2026/02/19/some-article")
+    assert_equal pub, found
+  end
+
+  test "find_by_domain returns nil for unknown domain" do
+    assert_nil Publication.find_by_domain("https://unknown-site.com/article")
+  end
+
   test "current_crawl returns running crawl" do
     pub = Publication.create!(
       name: "Test",

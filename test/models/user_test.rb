@@ -44,6 +44,31 @@ class UserTest < ActiveSupport::TestCase
     user.update!(city: "Oakland")
   end
 
+  # ─── discovered users ──────────────────────────────────────
+
+  test "discovered? returns true when discovered_via is present" do
+    user = ContactDiscoveryService.find_or_discover("disc-test@example.com", source: "inbox_cc")
+    assert user.discovered?
+  end
+
+  test "discovered? returns false for regular users" do
+    refute users(:verified_user).discovered?
+  end
+
+  test "scope real excludes discovered users" do
+    ContactDiscoveryService.find_or_discover("scope-test@example.com", source: "inbox_cc")
+    real_emails = User.real.pluck(:email_address)
+    refute_includes real_emails, "scope-test@example.com"
+    assert_includes real_emails, "verified@example.com"
+  end
+
+  test "scope discovered includes only discovered users" do
+    ContactDiscoveryService.find_or_discover("disc-scope@example.com", source: "inbox_cc")
+    discovered_emails = User.discovered.pluck(:email_address)
+    assert_includes discovered_emails, "disc-scope@example.com"
+    refute_includes discovered_emails, "verified@example.com"
+  end
+
   # ─── avatar validation ──────────────────────────────────────
 
   test "accepts valid image content types for avatar" do

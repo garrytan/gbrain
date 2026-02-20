@@ -1,0 +1,7 @@
+name: standard_news_homicides
+description: SF Standard factual reporting on homicides — should be news
+content_source_id: 32251
+expected_content_type: news
+expectations:
+  - type: content_type_is
+    value: news

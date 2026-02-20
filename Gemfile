@@ -72,6 +72,9 @@ group :development, :test do
 
   # Omakase Ruby styling [https://github.com/rails/rubocop-rails-omakase/]
   gem "rubocop-rails-omakase", require: false
+
+  # Ruby LSP for VS Code integration (format-on-save with RuboCop)
+  gem "ruby-lsp", require: false
 end
 
 group :development do
@@ -92,12 +95,12 @@ end
 gem "redcarpet"
 gem "diffy"                  # Unified diff generation for digest email edits
 gem "csv"
-gem 'aws-sdk-s3'
+gem "aws-sdk-s3"
 gem "stripe"
 gem "resend"
 
-# Error tracking
-gem "sentry-ruby"
-gem "sentry-rails"
+# Error tracking + structured logging (git master for :logger patch + Rails log subscribers)
+gem "sentry-ruby", github: "getsentry/sentry-ruby", glob: "sentry-ruby/**/*.gemspec"
+gem "sentry-rails", github: "getsentry/sentry-ruby", glob: "sentry-rails/**/*.gemspec"
 
 gem "mission_control-jobs", "~> 1.1"

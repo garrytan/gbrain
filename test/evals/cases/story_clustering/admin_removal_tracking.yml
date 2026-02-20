@@ -1,0 +1,49 @@
+name: admin_removal_tracking
+description: >
+  Admin removed a post from a story (recorded in excluded_post_ids).
+  Verify clustering doesn't re-add the excluded post even if the LLM
+  thinks it belongs there.
+
+posts:
+  - title: "Gavin Newsom Signs Executive Order on Homelessness Emergency"
+    tldr: "Governor Newsom declared a statewide homelessness emergency, authorizing cities to clear encampments without 72-hour notice requirements."
+    channels: ["Housing"]
+    date: "2026-02-15"
+
+  - title: "SF's Navigation Centers Report 40% Success Rate at Housing Placements"
+    tldr: "SF's Navigation Center program placed 40% of participants into stable housing within 90 days, outperforming shelter-first approaches by 3x."
+    channels: ["Housing"]
+    date: "2026-02-13"
+
+  - title: "Oakland Tiny Home Village Opens With 60 Units"
+    tldr: "Oakland opened its second tiny home village with 60 prefab units, each costing $35,000 compared to $700,000 per permanent supportive housing unit."
+    channels: ["Housing"]
+    date: "2026-02-11"
+
+  - title: "Berkeley Passes Measure to Fund Homeless Services With Soda Tax Revenue"
+    tldr: "Berkeley voters approved redirecting $3M in annual soda tax revenue from nutrition programs to homeless services, drawing criticism from public health advocates."
+    channels: ["Housing"]
+    date: "2026-02-09"
+
+  - title: "California's New Anti-Camping Law Faces ACLU Legal Challenge"
+    tldr: "The ACLU filed suit against California's new anti-camping law, arguing it criminalizes poverty in violation of the 8th Amendment."
+    channels: ["Public Safety"]
+    date: "2026-02-07"
+
+admin_stories:
+  - title: "California's Homelessness War"
+    tldr: "The state is finally treating homelessness like the emergency it is. But half the solutions cost 20x what works, and the other half face lawsuits from people who prefer the status quo."
+    status: published
+    post_ids_by_index: [0, 1, 3]
+    excluded_post_ids_by_index: [2]
+
+expectations:
+  - type: admin_story_preserved
+    story_index: 0
+    original_title: "California's Homelessness War"
+  - type: excluded_post_not_readded
+    story_index: 0
+    excluded_post_index: 2
+  - type: quality_check
+    thresholds:
+      admin_edit_respect: 0.9

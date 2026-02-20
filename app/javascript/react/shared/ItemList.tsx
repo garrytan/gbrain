@@ -1,0 +1,99 @@
+import React from 'react';
+import { statusIcon, statusColor } from './helpers';
+
+export interface ListItem {
+  id: number;
+  label: string;
+  subLabel: string;
+  status: string;
+}
+
+export function FilterTabs({ active, onChange, tabs }: {
+  active: string;
+  onChange: (v: string) => void;
+  tabs: { key: string; label: string }[];
+}) {
+  return (
+    <div className="flex items-center gap-3 mb-1">
+      {tabs.map(tab => (
+        <button
+          key={tab.key}
+          onClick={() => onChange(tab.key)}
+          className={`text-sm border-0 bg-transparent cursor-pointer px-0 pb-0.5 ${
+            active === tab.key
+              ? 'font-semibold text-gray-800 border-b-2 border-gray-800'
+              : 'font-normal text-gray-400 hover:text-gray-600'
+          }`}
+        >
+          {tab.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function SidebarSearch({ value, onChange, placeholder }: {
+  value: string;
+  onChange: (v: string) => void;
+  placeholder?: string;
+}) {
+  return (
+    <div className="relative">
+      <input
+        type="text"
+        value={value}
+        onChange={e => onChange(e.target.value)}
+        placeholder={placeholder || 'Search...'}
+        className="w-full px-2 py-1 text-xs border border-gray-300 rounded bg-white outline-none focus:border-blue-400"
+      />
+      {value && (
+        <button
+          onClick={() => onChange('')}
+          className="absolute right-1 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 border-0 bg-transparent cursor-pointer text-xs leading-none p-0"
+          aria-label="Clear search"
+        >
+          ✕
+        </button>
+      )}
+    </div>
+  );
+}
+
+export function ItemList({ items, selectedId, onSelect, emptyMessage }: {
+  items: ListItem[];
+  selectedId: number | null;
+  onSelect: (id: number) => void;
+  emptyMessage?: string;
+}) {
+  return (
+    <div className="overflow-y-auto flex-1">
+      {items.length === 0 && emptyMessage && (
+        <div className="p-6 text-center text-gray-400 text-[13px]">
+          {emptyMessage}
+        </div>
+      )}
+      {items.map(item => {
+        const isSelected = selectedId === item.id;
+        return (
+          <div
+            key={item.id}
+            onClick={() => onSelect(item.id)}
+            title={item.subLabel}
+            className="py-1 px-2 cursor-pointer border-b border-[var(--fog-light,#e5e7eb)] text-[12px] flex items-center gap-1.5"
+            style={{
+              background: isSelected ? 'var(--bridge, #B04A32)' : 'transparent',
+              color: isSelected ? 'white' : undefined,
+            }}
+          >
+            <span className="text-xs shrink-0" style={{ color: isSelected ? 'rgba(255,255,255,0.8)' : statusColor(item.status) }}>
+              {statusIcon(item.status)}
+            </span>
+            <span className="font-medium truncate">
+              {item.label}
+            </span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}

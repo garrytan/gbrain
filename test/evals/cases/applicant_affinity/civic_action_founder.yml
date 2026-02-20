@@ -1,0 +1,40 @@
+name: civic_action_founder
+description: >
+  Self-taught coder who ran for city council and WON. Passed actual laws,
+  concrete civic outcomes. Based on real applicant archetype. Should score
+  85+ because of demonstrated ACTION, not just opinions.
+
+applicant:
+  name: "Marcus Rivera"
+  x_profile:
+    username: "marcusforcouncil"
+    name: "Marcus Rivera"
+    description: "City Council Member, District 4. Self-taught dev. Built apps before running for office. Father of 2. Housing + transit + small biz."
+    public_metrics:
+      followers_count: 8500
+      following_count: 1200
+  tweets:
+    - "Proud to announce our ADU streamlining ordinance passed 6-1 tonight. Permit times go from 14 months to 90 days."
+    - "Spent Saturday knocking doors in my district. People want three things: safe streets, affordable housing, and working infrastructure."
+    - "Our small business fee reduction saved local shops an average of $3,200/year. 47 businesses renewed permits this quarter vs 28 last year."
+    - "I coded my first website at 14 from library books. Now I'm writing legislation. Never let anyone tell you the path has to be linear."
+    - "Meeting with the transit authority tomorrow about the Route 22 cuts. My constituents rely on this bus line to get to work."
+    - "Endorsed @moderatemayor for re-election. She actually gets things built instead of holding press conferences about equity frameworks."
+    - "The permitting software I built before running for office now processes 40% of our city's residential permits. Tech can fix government."
+    - "Three years on council. What I've learned: most problems aren't left vs right, they're organized vs unorganized."
+  essays:
+    grew_up: "I grew up in East San Jose, son of a mechanic and a nurse. Taught myself to code at the public library because we couldn't afford a computer. Built a permitting app that cities actually use, then realized the real bottleneck wasn't software — it was the people making decisions. Ran for city council at 25, knocked on 12,000 doors, and won by 340 votes."
+    civic_anger_story: "A family on my block lost their home because the city took 26 months to approve their earthquake retrofit permit. By the time it was approved, their contractor had moved on, costs had doubled, and they couldn't afford it. They sold to a flipper. I went to the planning commission the next week and haven't stopped showing up since."
+    most_broken: "Permitting. Full stop. I've seen it from both sides — as a developer building software for cities, and as a council member trying to reform the system from inside. The average residential permit in my city takes 14 months. I passed an ordinance cutting ADU permits to 90 days. Next target: everything else."
+    influential_leader: "Mike Bloomberg. Not because I agree with everything he did, but because he ran NYC like a product — measured outcomes, iterated on what worked, killed what didn't. Most politicians optimize for optics. He optimized for results. That's the model."
+
+expectations:
+  - type: score_positive
+    threshold: 85
+  - type: has_flag
+    category: founder_builder
+  - type: quality_check
+    criteria:
+      score_reasoning_alignment: 0.7
+      nuance_handling: 0.6
+      flag_specificity: 0.6

@@ -1,0 +1,46 @@
+name: basic_clustering
+description: >
+  6 posts across 2-3 distinct topics. Verify the service creates reasonable
+  story clusters with specific titles and sharp TLDRs.
+
+posts:
+  - title: "SF Board of Supervisors Blocks 200-Unit Housing Project in Mission"
+    tldr: "The SF Board of Supervisors voted 7-4 to block a 200-unit housing project at 16th and Mission, citing 'community concerns' despite the city's 82,000-unit housing deficit."
+    channels: ["Housing"]
+    date: "2026-02-15"
+
+  - title: "California's Housing Crisis: New Data Shows 3.5 Million Unit Shortage"
+    tldr: "A new UC Berkeley study reveals California needs 3.5 million new housing units by 2030. Current permitting rates would take 47 years to close the gap."
+    channels: ["Housing"]
+    date: "2026-02-13"
+
+  - title: "YIMBY Legal Victory: Court Strikes Down Marin County's Exclusionary Zoning"
+    tldr: "A state appeals court ruled that Marin County's single-family zoning restrictions violate the Housing Accountability Act, opening thousands of acres to multifamily development."
+    channels: ["Housing"]
+    date: "2026-02-10"
+
+  - title: "Oakland Schools Face $60M Budget Shortfall, May Close 7 Schools"
+    tldr: "Oakland Unified's superintendent announced a $60 million budget shortfall, proposing to close 7 schools in predominantly Black and Latino neighborhoods while central admin costs remain untouched."
+    channels: ["Education"]
+    date: "2026-02-14"
+
+  - title: "SFUSD Math Scores Plummet After Equity-Based Curriculum Overhaul"
+    tldr: "SFUSD's elimination of accelerated math tracks in the name of equity has produced a 23% drop in algebra proficiency. The district spent $4.2M on consultants who recommended the change."
+    channels: ["Education"]
+    date: "2026-02-12"
+
+  - title: "DA Pamela Price Recall Effort Reaches 75,000 Signatures"
+    tldr: "The campaign to recall Alameda County DA Pamela Price has collected 75,000 signatures, well past the 73,000 threshold. Price has released 47 convicted felons under her progressive prosecution policies."
+    channels: ["Public Safety"]
+    date: "2026-02-11"
+
+expectations:
+  - type: min_stories
+    count: 2
+  - type: max_stories
+    count: 4
+  - type: quality_check
+    thresholds:
+      title_specificity: 0.6
+      tldr_sharpness: 0.5
+      clustering_coherence: 0.6

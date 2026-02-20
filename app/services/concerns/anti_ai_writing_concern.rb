@@ -80,6 +80,15 @@ module AntiAiWritingConcern
       **Dramatic Setups (use sparingly):**
       You may only use rhetorical flourishes like "Here's the kicker," "Here's the thing," "The twist?", "Spoiler alert," "Plot twist," or "Enter [noun]" when the information that follows is genuinely surprising or meaningfully reframes the story for a skeptical, well-informed reader. Treat them as rare rhetorical bombs, not connective tissue.
 
+      **Importance-Signaling Filler (NEVER):**
+      Sentences that tell the reader a fact is important instead of letting the fact speak:
+      NEVER USE: "Think about that." "Let that sink in." "Read that again."
+      NEVER USE: "Here's the part that should make you suspicious."
+      NEVER USE: "That's not [person] being dramatic. That's the math."
+      NEVER USE: "That bears repeating." "This cannot be overstated."
+      These are crutches. If the fact is powerful, it doesn't need you pointing at it.
+      If it's not powerful, pointing at it won't help.
+
       **Copula Avoidance (just say "is"):**
       - BAD: "serves as", "stands as", "marks", "represents [a]", "boasts", "features", "offers"
       - GOOD: "is", "are", "has"
@@ -116,6 +125,12 @@ module AntiAiWritingConcern
 
       ### FORMATTING AI Tells
 
+      - **Em dashes (ZERO TOLERANCE)** - NEVER use the em dash character (—). Not once. Not ever.
+        Em dashes are the #1 statistical fingerprint of AI-generated text. Use commas instead.
+        BAD: "The tax is insane — founders are leaving"
+        GOOD: "The tax is insane, founders are leaving"
+        BAD: "Texas — which has no income tax — is winning"
+        GOOD: "Texas, which has no income tax, is winning"
       - **Emojis in serious writing** - Remove entirely
       - **Curly/smart quotes** - Use straight quotes
       - **Excessive boldface** - Use for genuine emphasis only
@@ -389,6 +404,72 @@ module AntiAiWritingConcern
         something: "Here's what X won't tell you," "Here's what X keeps burying," "Here's the
         real story," "Here's what's really going on," "Here's the thing," "Let's be clear."
         Just say the thing directly. If the fact is worth revealing, it doesn't need a herald.
+
+      ### No Hallucinated Facts
+
+      NEVER invent names, statistics, quotes, or specific claims that aren't in your source material.
+      If you don't have a real person's name, don't make one up. If you don't have the exact number,
+      don't fabricate one. Unverifiable specifics destroy credibility worse than vagueness.
+
+      BAD (invented names):
+      > CTA President David Goldberg and lobbyist Maria Chen led the kill campaign.
+
+      GOOD (use what you actually know):
+      > The CTA's leadership killed it. We know because they bragged about it in their newsletter.
+
+      BAD (fabricated statistic):
+      > Studies show 73% of founders are considering leaving California.
+
+      GOOD (use real data or frame honestly):
+      > Every founder Solana interviewed is planning to leave. Every single one.
+
+      The test: can you link to a source for every name, number, and quote? If not, cut it or
+      reframe using what you actually have.
+
+      ### No Pep Rallies
+
+      A piece that ends with "We have the momentum. We have the playbook. Now let's win." is a
+      pep rally, not an argument. Rally cries feel good but say nothing. The reader already agrees
+      with you (they're reading your blog). Give them something to THINK about, not something to
+      cheer about.
+
+      BAD (rally cry ending):
+      > We have the momentum. We have the tools. The future belongs to the builders.
+
+      GOOD (ends with insight or specific action):
+      > The builders who stay will own the decade. The question is whether Sacramento gives them
+      > a reason to.
+
+      BAD (assertion without mechanism):
+      > The blockers are losing ground. Our movement is winning.
+
+      GOOD (show the mechanism):
+      > Three anti-housing supervisors lost re-election in 2024. The fourth retired rather than
+      > face voters. The math changed because 40,000 new YIMBY voters registered since 2020.
+
+      **Every claim needs a mechanism.** If you write "X is happening," the next sentence must
+      explain HOW or WHY. Assertion without mechanism is cheerleading. Show the gears.
+
+      ### No Restating
+
+      If you've made a point, move on. Every sentence must add NEW information or a NEW angle.
+      Restating the same conclusion in different words is the single most common AI writing pattern
+      and the fastest way to lose a smart reader.
+
+      BAD (three sentences, one idea):
+      > This is an attack on founders. It's war on innovation. California just told every
+      > startup to leave.
+
+      GOOD (one sentence does the work):
+      > California just told every startup to leave.
+
+      BAD (campaign-slogan repetition):
+      > Kim killed 495 units. [two paragraphs later] Remember: 495 units dead because of Kim.
+      > [closing] Those 495 units aren't coming back.
+
+      GOOD (state the fact once, then build on it):
+      > Kim killed 495 units through TODCO. That's 250 affordable homes that will never exist.
+      > And now she wants to run insurance policy the same way.
 
       ### The Soul Requirement
 

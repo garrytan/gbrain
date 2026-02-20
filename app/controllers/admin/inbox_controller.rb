@@ -1,13 +1,24 @@
 class Admin::InboxController < Admin::BaseController
   def index
-    @replies = UserReply.where(inbox_status: "needs_review")
-      .includes(user_email: :user, user: [:applicant_screening, :social_connections, :memories])
-      .order(created_at: :desc)
-      .limit(50)
+    @filter = params[:filter] || "needs_review"
+
+    conv_ids = case @filter
+    when "all"
+      UserReply.distinct.pluck(:conversation_id).compact
+    when "sent"
+      UserReply.where(inbox_status: "responded")
+               .distinct.pluck(:conversation_id).compact
+    when "skipped"
+      UserReply.where(inbox_status: "skipped")
+               .distinct.pluck(:conversation_id).compact
+    else # needs_review — actionable conversations only
+      UserReply.where(inbox_status: %w[needs_review approved])
+               .distinct.pluck(:conversation_id).compact
+    end
 
     respond_to do |format|
       format.html
-      format.json { render json: serialize_replies(@replies) }
+      format.json { render json: build_conversations(conv_ids) }
     end
   end
 
@@ -16,6 +27,67 @@ class Admin::InboxController < Admin::BaseController
     @emails = @user.user_emails.order(created_at: :desc).limit(20)
     @replies = @user.user_replies.order(created_at: :desc).limit(20)
     @thread = (@emails + @replies).sort_by(&:created_at)
+  end
+
+  # Batch-send all approved responses
+  def send_queued
+    approved_responses = UserEmail.where(email_type: "response", status: "approved")
+
+    results = ResendBatchSender.new.send_batch!(approved_responses,
+      mailer_method: ->(email) { UserMailer.response(email) },
+      on_sent: ->(email) {
+        email.in_response_to_reply&.update!(inbox_status: "responded")
+      }
+    )
+
+    render json: results
+  end
+
+  # Retry all failed responses
+  def retry_failed
+    failed = UserEmail.where(email_type: "response", status: "failed")
+    failed.update_all(status: "approved", error_message: nil, retry_count: 0)
+    results = ResendBatchSender.new.send_batch!(failed.reload,
+      mailer_method: ->(email) { UserMailer.response(email) },
+      on_sent: ->(email) {
+        email.in_response_to_reply&.update!(inbox_status: "responded")
+      }
+    )
+    render json: results
+  end
+
+  # Skip a reply directly (for conversations with no response draft)
+  def skip_reply
+    reply = UserReply.find(params[:reply_id])
+    reply.update!(inbox_status: "skipped", admin_read_at: Time.current)
+    render json: { status: "skipped" }
+  end
+
+  # Unskip a reply directly (for conversations with no response draft)
+  def unskip_reply
+    reply = UserReply.find(params[:reply_id])
+    reply.update!(inbox_status: "needs_review")
+    render json: { status: "unskipped" }
+  end
+
+  # Trigger AI response generation for a reply that has no draft
+  def generate_response
+    reply = UserReply.find(params[:reply_id])
+
+    if reply.response_email.present?
+      render json: { status: "already_exists", response_id: reply.response_email.id }
+      return
+    end
+
+    reply.update!(inbox_status: "needs_review") if reply.inbox_status == "responded"
+
+    if reply.processing_status == "pending"
+      ProcessUserReplyJob.perform_later(reply.id)
+    else
+      GenerateResponseJob.perform_later(reply.id)
+    end
+
+    render json: { status: "generating" }
   end
 
   def rewrites
@@ -28,38 +100,176 @@ class Admin::InboxController < Admin::BaseController
 
   private
 
-  def serialize_replies(replies)
-    replies.map do |reply|
-      user = reply.user
-      screening = user.applicant_screening
-      response = reply.response_email
+  def build_conversations(conv_ids)
+    return [] if conv_ids.empty?
+
+    # 2 queries, no N+1
+    emails = UserEmail.where(conversation_id: conv_ids)
+      .includes(:user)
+      .order(:created_at)
+    replies = UserReply.where(conversation_id: conv_ids)
+      .includes(:response_email, email_attachments: { file_attachment: :blob })
+      .order(:created_at)
+
+    # Load user context for all users involved
+    user_ids = (emails.map(&:user_id) + replies.map(&:user_id)).uniq
+    users_by_id = User.where(id: user_ids)
+      .includes(:applicant_screening, :social_connections, :memories, :membership)
+      .index_by(&:id)
+
+    # Group by conversation
+    emails_by_conv = emails.group_by(&:conversation_id)
+    replies_by_conv = replies.group_by(&:conversation_id)
+
+    conversations = conv_ids.map do |conv_id|
+      conv_emails = emails_by_conv[conv_id] || []
+      conv_replies = replies_by_conv[conv_id] || []
+
+      # Find the primary user (from the first outbound email, or first reply)
+      first_email = conv_emails.first
+      user = first_email ? users_by_id[first_email.user_id] : users_by_id[conv_replies.first&.user_id]
+
+      # Cold inbound emails may have no user — use from_email for display
+      screening = user&.applicant_screening
+      has_needs_review = conv_replies.any? { |r| r.inbox_status == "needs_review" }
+
+      # Build chronological message list
+      messages = []
+
+      conv_emails.each do |email|
+        next if email.email_type == "response" && email.status != "sent"
+
+        messages << {
+          direction: "outbound",
+          from: "garry@garryslist.org",
+          to: [ user&.email_address || cold_from ],
+          subject: email.subject,
+          body: email.body,
+          timestamp: email.created_at.iso8601,
+          email_type: email.email_type
+        }
+      end
+
+      conv_replies.each do |reply|
+        msg = {
+          direction: "inbound",
+          from: reply.from_email,
+          to: reply.to_addresses.presence || [],
+          cc: reply.cc_addresses.presence || [],
+          subject: reply.subject,
+          body: reply.extracted_body || reply.raw_body,
+          html_body: resolve_html_body(reply),
+          timestamp: reply.received_at&.iso8601 || reply.created_at.iso8601,
+          inbox_status: reply.inbox_status,
+          reply_id: reply.id
+        }
+
+        if reply.email_attachments.any?
+          msg[:attachments] = reply.email_attachments.map do |att|
+            {
+              id: att.id,
+              filename: att.filename,
+              content_type: att.content_type,
+              byte_size: att.byte_size,
+              url: att.public_url,
+              large_url: att.image? ? att.large_url : nil,
+              visual_description: att.visual_description,
+              processing_status: att.processing_status
+            }
+          end
+        end
+
+        messages << msg
+
+        # Attach response draft if exists
+        if reply.response_email
+          resp = reply.response_email
+          messages << {
+            direction: "draft",
+            body: resp.body,
+            generated_body: resp.generated_body,
+            final_body: resp.final_body,
+            status: resp.status,
+            response_id: resp.id,
+            default_to: [ reply.from_email ].compact,
+            default_cc: reply.other_recipients,
+            default_subject: "Re: #{reply.subject}",
+            final_to: resp.final_to.presence,
+            final_cc: resp.final_cc.presence,
+            final_bcc: resp.final_bcc.presence,
+            final_subject: resp.final_subject
+          }
+        end
+      end
+
+      messages.sort_by! { |m| m[:timestamp] || "" }
+
+      latest_at = (conv_replies.map { |r| r.received_at || r.created_at } +
+                   conv_emails.map(&:created_at)).compact.max
+
+      # Determine subject from latest reply or first email
+      conv_subject = conv_replies.last&.subject || conv_emails.first&.subject
+
+      # For cold inbound, derive display info from the reply
+      cold_from = conv_replies.first&.from_email
+
+      user_data = if user
+        {
+          id: user.id,
+          name: user.name || user.email_address,
+          email: user.email_address,
+          affinity_score: screening&.affinity_score,
+          admin_summary: screening&.admin_summary,
+          membership_status: user.membership&.status,
+          social_connections: user.social_connections.map { |sc|
+            { provider: sc.provider, username: sc.username, profile_url: sc.profile_url }
+          },
+          memories: user.memories.active.high_confidence.order(created_at: :desc).limit(5).map { |m|
+            { category: m.category, content: m.content }
+          }
+        }
+      else
+        {
+          id: nil,
+          name: cold_from || "Unknown sender",
+          email: cold_from,
+          affinity_score: nil,
+          admin_summary: nil,
+          membership_status: nil,
+          social_connections: [],
+          memories: []
+        }
+      end
 
       {
-        id: reply.id,
-        user_id: user.id,
-        user_name: user.name || user.email_address,
-        user_email: user.email_address,
-        subject: reply.subject,
-        body: reply.extracted_body || reply.raw_body,
-        received_at: reply.received_at&.iso8601,
-        inbox_status: reply.inbox_status,
-        affinity_score: screening&.affinity_score,
-        admin_summary: screening&.admin_summary,
-        social_connections: user.social_connections.map { |sc|
-          { provider: sc.provider, username: sc.username, profile_url: sc.profile_url }
-        },
-        memories: user.memories.active.high_confidence.order(created_at: :desc).limit(5).map { |m|
-          { category: m.category, content: m.content }
-        },
-        membership_status: user.membership&.status,
-        response: response ? {
-          id: response.id,
-          body: response.body,
-          generated_body: response.generated_body,
-          final_body: response.final_body,
-          status: response.status
-        } : nil
+        conversation_id: conv_id,
+        user: user_data,
+        latest_at: latest_at&.iso8601,
+        subject: conv_subject,
+        has_needs_review: has_needs_review,
+        messages: messages
       }
-    end
+    end.compact
+
+    # Sort by latest_at desc
+    conversations.sort_by { |c| c[:latest_at] || "" }.reverse
+  end
+
+  def resolve_html_body(reply)
+    raw_html = reply.html_body.presence
+    # For old records (pre-Feb 16 migration) where html_body is nil but body contains HTML
+    plain_body = reply.extracted_body || reply.raw_body
+    raw_html ||= plain_body if looks_like_html?(plain_body)
+    raw_html ? sanitize_html(raw_html) : nil
+  end
+
+  def looks_like_html?(text)
+    text.present? && text.match?(/<[a-z][^>]*>/i)
+  end
+
+  def sanitize_html(html)
+    ActionController::Base.helpers.sanitize(html,
+      tags: %w[p br div span a b i em strong ul ol li blockquote pre code h1 h2 h3 h4 h5 h6 img hr table tr td th thead tbody],
+      attributes: %w[href src alt class style target rel])
   end
 end

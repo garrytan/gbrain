@@ -1,0 +1,29 @@
+# Join: article analyses ↔ entities
+# Sentiment columns denormalized from ArticleAnalysis.entity_sentiments JSONB
+
+growsf_yc:
+  article_analysis: growsf_housing_analysis
+  entity: y_combinator
+  role: mentioned
+  sentiment: positive
+  intensity: 2
+  evidence: "praised as housing advocacy backer"
+  framing: praised
+
+sfstandard_planning:
+  article_analysis: sfstandard_housing_analysis
+  entity: sf_planning
+  role: source
+  sentiment: neutral
+  intensity: 1
+  evidence: "referenced as policy authority"
+  framing: neutral_subject
+
+sfstandard_housing_rights:
+  article_analysis: sfstandard_housing_analysis
+  entity: housing_rights
+  role: mentioned
+  sentiment: positive
+  intensity: 2
+  evidence: "quoted favorably on tenant protections"
+  framing: praised

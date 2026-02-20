@@ -1,0 +1,29 @@
+# Join: article analyses ↔ figures
+# Sentiment columns denormalized from ArticleAnalysis.figure_sentiments JSONB
+
+growsf_garry:
+  article_analysis: growsf_housing_analysis
+  figure: garry_tan
+  role: quoted
+  sentiment: positive
+  intensity: 3
+  evidence: "praised for housing advocacy"
+  framing: protagonist
+
+sfstandard_breed:
+  article_analysis: sfstandard_housing_analysis
+  figure: london_breed
+  role: mentioned
+  sentiment: negative
+  intensity: 2
+  evidence: "critical of housing timeline"
+  framing: neutral_subject
+
+sfstandard_newsom:
+  article_analysis: sfstandard_housing_analysis
+  figure: gavin_newsom
+  role: mentioned
+  sentiment: neutral
+  intensity: 1
+  evidence: "referenced in policy context"
+  framing: neutral_subject

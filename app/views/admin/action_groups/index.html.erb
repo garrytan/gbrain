@@ -1,0 +1,49 @@
+<div class="admin-panel min-h-screen p-6">
+  <div class="flex justify-between items-center mb-4">
+    <h1 class="text-xl font-semibold">Action Groups</h1>
+    <%= link_to "Add Group", new_admin_action_group_path, class: "btn btn-primary" %>
+  </div>
+
+  <% if @action_groups.empty? %>
+    <div class="card p-8 text-center">
+      <p class="text-light">No action groups yet.</p>
+      <p class="mt-2"><%= link_to "Create your first action group", new_admin_action_group_path, class: "link" %></p>
+    </div>
+  <% else %>
+    <div class="card">
+      <table>
+        <thead>
+          <tr>
+            <th>Name</th>
+            <th>Members</th>
+            <th>Signups after Join Click</th>
+            <th>Active</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @action_groups.each do |group| %>
+            <tr onclick="window.location='<%= admin_action_group_path(group) %>'" style="cursor: pointer;" class="hover:bg-gray-50">
+              <td>
+                <span class="font-medium text-primary"><%= group.emoji %> <%= group.name %></span>
+                <% if group.description.present? %>
+                  <p class="text-muted text-xs mt-1"><%= truncate(group.description, length: 80) %></p>
+                <% end %>
+              </td>
+              <td><span class="font-medium"><%= @join_counts[group.id] || 0 %></span></td>
+              <td><span class="font-medium"><%= @signup_counts[group.id.to_s] || 0 %></span></td>
+              <td>
+                <% if group.is_active %>
+                  <span class="text-xs font-medium px-2 py-0.5 rounded-full" style="background: #E8F5E9; color: #2E7D32;">Active</span>
+                <% else %>
+                  <span class="text-xs font-medium px-2 py-0.5 rounded-full" style="background: #FFEBEE; color: #C62828;">Inactive</span>
+                <% end %>
+              </td>
+              <td style="text-align: right; color: var(--earth-mid, #4A4840);">›</td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+  <% end %>
+</div>

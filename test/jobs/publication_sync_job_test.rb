@@ -56,6 +56,8 @@ class PublicationSyncJobTest < ActiveJob::TestCase
     existing_source.reload
     assert_equal "New Title", existing_source.title
     assert_equal "New content from Firecrawl", existing_source.raw_content
+    assert existing_source.clean_content.present?, "clean_content should be populated"
+    assert existing_source.clean_content.length <= existing_source.raw_content.length
   end
 
   test "process_article handles race condition when another worker creates source" do
@@ -97,6 +99,194 @@ class PublicationSyncJobTest < ActiveJob::TestCase
     # Should have updated the existing record
     existing.reload
     assert_equal "Race Condition Article", existing.title
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Domain validation
+  # ─────────────────────────────────────────────────────────
+
+  test "process_article skips off-domain URLs" do
+    off_domain_url = "https://rollingstone.com/politics/some-article"
+
+    crawl_run = @publication.crawl_runs.create!(status: :crawling, started_at: Time.current)
+    crawl_run.article_crawls.create!(url: off_domain_url, status: :pending)
+
+    ContentIngestionService.any_instance.stubs(:ingest).returns(true)
+
+    article_data = {
+      url: off_domain_url,
+      title: "Off-Domain Article",
+      content: "Some content",
+      author: "External Author",
+      published_at: Time.current,
+      metadata: {}
+    }
+
+    job = PublicationSyncJob.new
+
+    assert_no_difference "ContentSource.count" do
+      job.send(:process_article, @publication, crawl_run, article_data)
+    end
+
+    # Article crawl should be marked as failed
+    article_crawl = crawl_run.article_crawls.find_by(url: off_domain_url)
+    assert_equal "failed", article_crawl.status
+    assert_match(/Off-domain/, article_crawl.error_message)
+  end
+
+  test "process_article does not reassign existing source to wrong publication" do
+    off_domain_url = "https://foxnews.com/politics/some-article"
+
+    # Create existing source with no publication (from tweet pipeline)
+    existing_source = ContentSource.create!(
+      source_url: off_domain_url,
+      source_type: "article",
+      title: "Fox News Article",
+      raw_content: "Content from tweet ingestion"
+    )
+    assert_nil existing_source.publication_id
+
+    crawl_run = @publication.crawl_runs.create!(status: :crawling, started_at: Time.current)
+    crawl_run.article_crawls.create!(url: off_domain_url, status: :pending)
+
+    article_data = {
+      url: off_domain_url,
+      title: "Fox News Article Updated",
+      content: "New content",
+      author: "Fox Author",
+      published_at: Time.current,
+      metadata: {}
+    }
+
+    job = PublicationSyncJob.new
+    job.send(:process_article, @publication, crawl_run, article_data)
+
+    # Source publication should NOT have been changed
+    existing_source.reload
+    assert_nil existing_source.publication_id
+    # Title should NOT have been updated either
+    assert_equal "Fox News Article", existing_source.title
+  end
+
+  test "process_article allows on-domain URLs" do
+    on_domain_url = "https://example.com/blog/valid-article"
+
+    crawl_run = @publication.crawl_runs.create!(status: :crawling, started_at: Time.current)
+    crawl_run.article_crawls.create!(url: on_domain_url, status: :pending)
+
+    ContentIngestionService.any_instance.stubs(:ingest).returns(true)
+
+    article_data = {
+      url: on_domain_url,
+      title: "Valid Article",
+      content: "Some content",
+      author: "Author",
+      published_at: Time.current,
+      metadata: {}
+    }
+
+    job = PublicationSyncJob.new
+
+    assert_difference "ContentSource.count", 1 do
+      job.send(:process_article, @publication, crawl_run, article_data)
+    end
+
+    source = ContentSource.find_by(source_url: on_domain_url)
+    assert_equal @publication.id, source.publication_id
+  end
+
+  test "process_article allows www subdomain variants" do
+    # Publication root_url is https://example.com/blog/
+    www_url = "https://www.example.com/blog/article-with-www"
+
+    crawl_run = @publication.crawl_runs.create!(status: :crawling, started_at: Time.current)
+    crawl_run.article_crawls.create!(url: www_url, status: :pending)
+
+    ContentIngestionService.any_instance.stubs(:ingest).returns(true)
+
+    article_data = {
+      url: www_url,
+      title: "WWW Article",
+      content: "Some content",
+      author: "Author",
+      published_at: Time.current,
+      metadata: {}
+    }
+
+    job = PublicationSyncJob.new
+
+    assert_difference "ContentSource.count", 1 do
+      job.send(:process_article, @publication, crawl_run, article_data)
+    end
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Bias analysis auto-enqueue
+  # ─────────────────────────────────────────────────────────
+
+  test "process_article enqueues ArticleBiasAnalysisJob for new articles" do
+    url = "https://example.com/blog/analysis-test"
+
+    crawl_run = @publication.crawl_runs.create!(status: :crawling, started_at: Time.current)
+    crawl_run.article_crawls.create!(url: url, status: :pending)
+
+    ContentIngestionService.any_instance.stubs(:ingest).returns(true)
+
+    article_data = {
+      url: url,
+      title: "Article Needing Analysis",
+      content: "Some content here",
+      author: "Test Author",
+      published_at: Time.current,
+      metadata: {}
+    }
+
+    job = PublicationSyncJob.new
+
+    assert_enqueued_with(job: ArticleBiasAnalysisJob) do
+      job.send(:process_article, @publication, crawl_run, article_data)
+    end
+  end
+
+  test "process_article skips analysis for articles with completed analysis" do
+    url = "https://example.com/blog/already-analyzed"
+
+    # Create source with completed analysis
+    source = ContentSource.create!(
+      source_url: url,
+      source_type: "blog_post",
+      title: "Already Analyzed",
+      raw_content: "Content",
+      publication: @publication
+    )
+    ArticleAnalysis.create!(
+      content_source: source,
+      publication: @publication,
+      status: "completed",
+      analysis_mode: "news",
+      bias_score: 5,
+      quality_score: 80
+    )
+
+    crawl_run = @publication.crawl_runs.create!(status: :crawling, started_at: Time.current)
+    crawl_run.article_crawls.create!(url: url, status: :pending)
+
+    ContentIngestionService.any_instance.stubs(:ingest).returns(true)
+
+    article_data = {
+      url: url,
+      title: "Already Analyzed Updated",
+      content: "Updated content",
+      author: "Test Author",
+      published_at: Time.current,
+      metadata: {}
+    }
+
+    job = PublicationSyncJob.new
+
+    assert_no_enqueued_jobs(only: ArticleBiasAnalysisJob) do
+      job.send(:process_article, @publication, crawl_run, article_data)
+    end
   end
 
   test "creates IngestLog records during sync" do

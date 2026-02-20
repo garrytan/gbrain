@@ -4,6 +4,255 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.2.4.1] - 2026-02-20
+
+### Fixed
+- **False-positive bounce detection** — `EmailEvent.bounced?` now treats `opened` and `clicked` events (not just `delivered`) as proof an address is reachable, preventing delayed soft bounces from blocking email sends
+
+## [1.2.4.0] - 2026-02-20
+
+### Added
+- **Application memory extraction** — New `ApplicationMemoryExtractor` service uses Haiku LLM to extract UserMemory records from membership application essays (grew_up, civic_anger_story, most_broken, influential_leader)
+- **Screening pipeline integration** — Memory extraction runs automatically as final step of `ApplicantScreeningService` for new applicants (non-fatal)
+- **Backfill rake task** — `memories:backfill_applications` processes existing members with essay data, idempotent and gracefully interruptible
+
+### Fixed
+- **Silent LLM failure handling** — Extractor now surfaces API errors to callers instead of silently returning empty results
+
+## [0.26.1.0] - 2026-02-20
+
+### Added
+- **Digest destroy action** — delete old/dead digest runs from the index page with confirmation dialog, handles circular FK cleanup between user_emails and user_replies
+- **Queue All button** — bulk-approve all generated emails in DigestReviewer with optimistic UI and rollback on failure
+- **User#display_name** — falls back to email address when name is blank, used in digest/batch email views
+- **Auto-analysis on crawl** — PublicationSyncJob now queues ArticleBiasAnalysisJob after each article crawl, closing the gap where crawled articles sat unanalyzed
+- **Firecrawl retry with backoff** — transient network errors (ECONNREFUSED, timeouts) now retry 3x with exponential backoff instead of crashing the entire sync job
+- **The Voice SF publication** — replaced Voice of San Diego with The Voice SF (thevoicesf.org)
+
+### Changed
+- **Admin sidebar** — moved Inbox to top of navigation (after Dashboard), badge now shows "needs review" count instead of all unread replies
+- **Digest "To Review" filter** — queued (approved) and sending emails stay visible until actually sent, preventing items from disappearing mid-workflow
+- **Inbox empty state** — center pane now shows contextual message when filter/search yields no results instead of displaying stale content
+- NewsCrawlJob and publications:sync now whitelist `scraper_type: "firecrawl"` instead of blacklisting `api`, preventing internal/api publications from being crawled
+- Garry's List publication scraper_type set to `internal` to prevent Firecrawl from wasting credits on our own site
+
+### Fixed
+- **Inbox selection bug** — center pane no longer shows stale conversation content when the filtered list is empty; selection now searches filtered list and auto-selects first visible item
+
+### Removed
+- Voice of San Diego publication and all associated content sources
+
+## [0.26.0.0] - 2026-02-19
+
+### Added
+- **News Bias Analysis System** — complete pipeline from article ingestion to per-entity/figure sentiment analysis across Bay Area publications. Two-pass LLM architecture (Haiku extraction → Sonnet judgment) with 10-category violation scoring framework
+- **ArticleBiasAnalyzer v2** — 10 violation categories (cherry-picked data, false equivalence, anonymous sourcing, emotional language, headline mismatch, omission, framing, photo/caption bias, astroturf signals, unlabeled opinion) each with severity 0-5 and named sub-types
+
+## [1.2.2.0] - 2026-02-19
+
+### Added
+- **Multiple post authors** — Posts support 1-10 ordered authors via new `post_authors` join table, replacing single `author_id`
+- **Author select widget** — Choices.js multiselect with pointer-based drag-to-reorder in admin post editor
+- **Byline formatting** — `byline_text` method with Oxford comma ("A, B, and C") used across show page, OG tags, RSS feed, and admin views
+
+## [1.2.1.0] - 2026-02-19
+
+### Added
+- **Dedicated set password page** — `/account/set_password` with clean, focused UI for discovered users setting their first password; redirects to homepage on success
+
+### Fixed
+- **Magic link force password reset** — Users with `force_password_reset` are now redirected to set password page after magic link login (was only intercepted on password-based login)
+- **Login flow for discovered users** — `check_email` returns `magic_link` method for `force_password_reset` users (they don't know their random password, so showing the password form was a dead end)
+- **Set password without current password** — `force_password_reset` users skip the "current password" requirement since their password is a random hex they never chose
+- **Account page for force reset users** — Shows "Set Password" heading and hides current password field when `force_password_reset` is true
+
+## [1.2.0.0] - 2026-02-19
+
+### Added
+- **Reply All behavior** — AI response drafts default CC to all TO/CC recipients from the inbound email (excluding garryslist addresses and the sender)
+- **Discovered users (phantom contacts)** — Lightweight User records created for CC'd/TO'd email addresses, with `discovered_via`, `discovered_at`, `email_frequency: "off"`, and `force_password_reset: true`
+- **ContactDiscoveryService** — Find-or-create service for discovered users with race condition safety
+- **UserReply#other_recipients** — DRY helper for non-garryslist, non-sender addresses from TO + CC
+- **Contact discovery on inbound** — Webhook handler auto-discovers CC'd participants when processing inbound emails
+- **Multi-target memory attribution** — `for_email` field in memory extraction allows memories to be attributed to specific CC'd participants, with hallucination guard (validates against actual TO/CC)
+- **Cold inbound sender discovery** — Unknown senders are discovered and linked to their reply before memory extraction
+- **Participant context in AI prompt** — ResponsePromptBuilder includes "Other Conversation Participants" section with names, emails, and recent memories
+- **Force password reset** — Admin-togglable flag that redirects users to change password on next login; auto-cleared after password change
+- **Skip re-entry tests** — Locked down existing behavior: new replies on skipped/responded conversations resurface in "To Review"
+
+### Fixed
+- **Apple Mail HTML body parsing** — HTML-only emails (no text/plain part) now strip HTML to plain text using Nokogiri for `raw_body`/`extracted_body`, preserving `<blockquote>` as `>` prefixed lines for proper quote stripping
+- **Old email HTML rendering** — Pre-Feb 16 records with HTML in `body` but nil `html_body` are now detected and promoted to `html_body` at read time via `looks_like_html?`
+
+### Changed
+- **Digest exclusion** — `eligible_users` scope uses `User.real` to exclude discovered users (belt-and-suspenders with `email_frequency: "off"`)
+- **Dashboard user count** — Uses `User.real.count` to exclude discovered phantom contacts
+- **Signup unification** — Discovered users upgrading via password set, OAuth, or registration have `discovered_via`/`discovered_at` cleared, `email_frequency` restored to default
+- **User model** — Added `DEFAULT_EMAIL_FREQUENCY` constant, `discovered`/`real` scopes, `discovered?` method, OAuth unification for discovered users
+
+
+## [1.1.3.0] - 2026-02-19
+
+### Added
+- **Inbox/Digest filter tabs** — To Review, Skipped, Sent, and All tabs in both InboxQueue and DigestReviewer, matching MembershipReviewer pattern
+- **Inbox markdown rendering** — Inbound messages render HTML (via `html_body` or `marked` + DOMPurify) instead of raw markdown text
+
+### Fixed
+- **Donna bug** — Sent and skipped conversations now immediately leave the "To Review" tab via client-side status filtering
+- **Gmail email format** — Outbound emails use Gmail compose format (`<div>` per line, `font-size:small`, no padding) instead of `<br>` tags with `padding: 16px`
+
+### Changed
+- **Server-side inbox filters** — Added `sent` and `skipped` filter cases; `needs_review` no longer includes skipped conversations
+
+## [1.1.2.0] - 2026-02-19
+
+### Added
+- **Inbound email attachment support** — Downloads attachments from Resend inbound emails, re-hosts on S3/CloudFront under `inbox_attachments/`, OCRs images via Claude Vision, and feeds descriptions into AI response prompts
+- **EmailAttachment model** — New model with ActiveStorage, status machine (pending→downloading→processing→complete→error), and `prompt_description` for AI prompt formatting
+- **ProcessEmailAttachmentsJob** — Downloads files from Resend API, attaches to S3 with custom key prefix, runs Claude Vision OCR on images, chains to ProcessUserReplyJob
+- **Attachment display in inbox UI** — Images render inline (1200px variant), non-image files show as downloadable cards, processing state shows spinner
+- **`inbox:test_attachment` rake task** — End-to-end test with bundled fixture data (no external dependencies)
+- **`attachment_awareness` eval criterion** — LLM judge evaluates whether AI responses engage with attachment content
+
+### Changed
+- **MediaTextExtractor** — Extracted `self.analyze_image(image_data, media_type)` class method for reuse by both ContentMedia OCR and EmailAttachment OCR
+- **ResendWebhooksController** — Stores `resend_email_id` on UserReply, creates EmailAttachment records from inbound webhook data
+- **InboundEmailHandler** — Conditionally chains ProcessEmailAttachmentsJob before ProcessUserReplyJob when attachments are present
+- **ResponsePromptBuilder** — Includes attachment descriptions in conversation thread and latest reply sections
+- **Eval system** — EphemeralUserReply supports `email_attachments`, new `attachment_screenshot` eval case
+
+## [1.1.1.1] - 2026-02-19
+
+### Added
+- **Inbox edit persistence** — Edits to response body, To/CC/BCC/Subject survive j/k navigation (in-memory map) and page reload (1500ms debounced auto-save to server)
+- **Unapprove toggle** — Press `a` on an approved response to unapprove it (resets to generated, clears approved_at, sets reply back to needs_review)
+- **Inbox hash routing** — Link to specific conversations via `#conv-{id}` in URL; browser back/forward navigates between conversations
+- **Shared `useHashSelection` hook** — Unified hash-based selection across InboxQueue (`#conv-`), DigestReviewer (`#email-`), and MembershipReviewer (`#membership-`)
+
+### Fixed
+- **Edited responses restored on reload** — `buildEditFields` now prefers `final_body` (server-saved edit) over `generated_body`
+
+## [1.1.1.0] - 2026-02-19
+
+### Added
+- **Admin user CSV export** — Export button on `/admin/users` for every filter tab (All, Active, Approved, Applied, No App, Blocked, Admins, Lifetime). CSV includes 28 columns: user info, membership status/dates, affinity score/reasoning/flags, block list matches, social handles, essays, and more. Filename: `Garry's List Users - [filter] - [date].csv`
+
+## [1.1.0.2] - 2026-02-19
+
+### Added
+- **Persistent skips** — Skip state persisted to DB (`skipped_at` column) instead of client-only; survives page reload
+- **"Skipped" filter tab** — Shows skipped + rejected + bounced applicants; "To Review" hides them
+- **Autosave welcome email edits** — Debounced 1.5s save with "Saving..."/"Saved" indicator; cancels on navigation/approve
+- **Address-level bounce visibility** — StatusPane shows bounces from previous emails (not just current welcome), auto-expands on bounce events
+- **`bounced` email status** — Terminal status for bounced recipients (was silently `skipped`); `mark_bounced!` method on UserEmail
+- **`save_welcome_edits` endpoint** — PATCH action persists edits + computes diff without approving
+- **`clear_bounce` controller test** — Previously untested admin action now has coverage
+
+### Fixed
+- **Bounced recipients no longer stuck as "queued"** — `ResendBatchSender` marks them as `bounced` instead of `skipped`
+
+## [1.1.0.1] - 2026-02-19
+
+### Changed
+- **ArticleBiasAnalyzer** — `effective_content` now delegates to `ai_readable_content` instead of reading clean/raw content directly
+- **ContentSummarizer** — reads content via `ai_readable_content` instead of `raw_content`
+- **NewsExplorerTool** — article preview uses `ai_readable_content` instead of `raw_content`
+- **Admin news bias controller** — article view uses `ai_readable_content` instead of manual clean/raw fallback
+
+## [0.25.2.0] - 2026-02-19
+
+### Added
+- **PublicationAnalyticsService** — extracted 170 lines of aggregation logic from controller into independently testable service with 10 unit tests
+- **Named hash keys** — replaced magic array indices (`row[0]`, `row[10]`) with `ROW_KEYS.zip(row).to_h` pattern for maintainability
+- **9 view partials** — broke 406-line publication ERB monolith into focused partials (stat cards, AI observations, spider charts, quality distribution, figure/writer rankings, violation fingerprint, topics/entities, egregious articles)
+- **Garry's List self-analysis** — blog posts now linked to "Garry's List" publication for bias analysis via same pipeline as external publications
+- **`news_bias:analyze_blog_posts` rake task** — links unlinked blog posts to publication and queues bias analysis
+
+### Fixed
+- **Eliminated view DB query** — egregious articles partial reads title/url from preloaded hash instead of `ContentSource.where(...)` at render time
+- **Regenerate insight test** — replaced toothless redirect-only assertion with proper SolidQueue mock + job enqueue + PublicationInsight record verification
+- **Fragile fixture coupling** — publication insight service test uses isolated `Publication.create!` instead of shared fixture, enabling exact count assertions
+
+### Changed
+- **Controller slimmed** — `admin/news_bias_controller.rb` reduced from 381 to 187 lines
+- **BlogPostRagService** — now sets `publication_id` on sync so new blog posts auto-link to Garry's List publication
+
+## [0.25.1.0] - 2026-02-19
+
+### Added
+- **Publication analytics dashboard** — 11 new sections on publication page: AI Observations, Quality Distribution, Most Revered/Criticized Figures, Writer Rankings (2x2 grid: biased/neutral/highest/lowest quality), Violation Fingerprint, Top Topics, Top Organizations, Most Egregious Articles
+- **PublicationInsight model** — stores AI-generated editorial observations with status lifecycle (pending/generating/completed/failed), stale detection at 30 days
+- **PublicationInsightService** — aggregates v2 analysis data, calls Sonnet to identify 3-5 editorial patterns, persists with stats snapshot
+- **PublicationInsightJob** — async insight generation via BulkJob fan-out
+- **Consolidated pluck** — single SQL query replaces 10+ separate queries for publication analytics, ~15ms total
+- **One-sided sourcing stat** — 5th stat card on publication page showing percentage of one-sided articles
+- **Writer quality rankings** — extended `writer_stats` scope with `avg_quality`, all 4 writer rankings from merged dataset
+- **Regenerate Insights button** — async admin action to regenerate AI observations
+- **`news_bias:regenerate_insights` rake task** — BulkJob fan-out for all publications with 20+ analyzed articles
+
+### Changed
+- **Publication page spider charts** — computed from consolidated pluck instead of WriterProfileService LLM calls (eliminates 3-10s page load from Haiku API)
+- **Writer breakdown** — now shows quality badge alongside bias badge
+- **Article analysis fixtures** — enriched with v2 JSONB data (figure_sentiments, violation_scores, topic_tags, sub_scores)
+
+## [0.25.0.0] - 2026-02-19
+
+### Added
+- **News Bias Analysis V2** — 20 MECE violation categories (0-3 severity each) replace single bias/quality scores with granular, evidence-backed assessments
+- **SpiderScoring concern** — derives 8-axis bias + 8-axis quality sub-scores from violation severities, feeds radar charts
+- **SVG radar chart** — D3-free Stimulus controller renders dual-axis spider charts for bias and quality profiles
+- **Writer model** — canonical name deduplication for article authors, `split_author_string` handles multi-author bylines (comma, "and", JSON arrays)
+- **WriterProfileService** — cross-article aggregation with Haiku-powered belief clustering, per-writer radar profiles
+- **Multi-author support** — co-authored articles appear in both writers' profiles via Ruby-side canonical matching
+- **Per-figure sentiment tracking** — positive/negative/neutral sentiment with intensity per mentioned figure
+- **Topic tags and implied beliefs** — fixed taxonomy classification and writer assumption extraction
+- **UniqueEnqueue concern** — reusable `around_enqueue` dedup for any job class, prevents duplicate BulkJobs when "analyze all" is clicked multiple times
+- **Reanalysis rake tasks** — `news_bias:reanalyze` and `news_bias:link_writers` for batch operations
+
+### Fixed
+- **Publication page missing articles** — LEFT JOIN + `where.not(status: 'unworthy')` excluded NULL (unanalyzed) articles, now uses explicit `OR status IS NULL`
+
+## [0.24.4.0] - 2026-02-18
+
+### Fixed
+- **Pipeline bug: clean_content never populated** — PublicationSyncJob and UrlContentFetcher now call ArticleContentCleaner when creating/updating articles (was always nil because FirecrawlService doesn't return a `:clean_content` key)
+- **Backfill 586 nil articles** — migration re-cleans articles that were saved without clean_content
+
+### Changed
+- **Publication show page** — replaced boxy stat cards with clean inline stats, proper admin-* CSS classes, better table formatting
+
+## [0.24.3.0] - 2026-02-19
+
+### Added
+- **People & Organization tracking** — Figure and Entity models for canonical people/organizations mentioned in news articles, with deduplication via canonical_name
+- **MentionExtractor service** — resolves LLM-extracted names to canonical Figure/Entity records, creates join table entries with role tracking (quoted/mentioned/subject)
+- **Extended Haiku extraction** — `mentioned_figures` and `mentioned_entities` arrays added to EXTRACTION_TOOL schema, no additional LLM call needed
+- **People admin view** (`/admin/news_bias/figures`) — ranked list with mention counts and avg bias, detail pages with per-publication breakdown
+- **Organizations admin view** (`/admin/news_bias/entities`) — same pattern with entity_type badges (company/government/nonprofit/advocacy/media/union/school)
+- **Mentions card on article detail** — linked Figure/Entity badges after Sourcing Analysis section, with "quoted" indicator for quoted sources
+- **Sidebar sub-navigation** — "People" and "Organizations" items under News Bias in admin nav
+- **Backfill rake task** (`news_bias:backfill_mentions`) — populates figures from existing `sourcing_analysis.quoted_sources` data, zero LLM cost
+- **ArticleContentCleaner concern** — shared regex cleaner replaces LLM-based clean_content extraction, fixes 18% of articles truncated by Haiku's 8k max_tokens limit
+- **Reclean data migration** — automatically fixes all truncated articles on deploy (976 articles restored to full content)
+- **Preview rake task** (`news_bias:preview_clean`) — read-only corpus analysis for iterating on regex patterns
+
+### Fixed
+- **Publication domain validation** — `Publication.valid_domain_for?` rejects URLs that don't match the publication's domain pattern, preventing misattribution from Firecrawl discover_urls outbound links
+- **Truncated article content** — article 28274 goes from 741 chars to 62,393 chars; ContentMediaProcessor now uses regex cleaning (no token limits) + small metadata-only Haiku call
+
+## [0.24.1.0] - 2026-02-18
+
+### Added
+- **News Bias Analysis V1** — two-pass LLM analysis (Haiku extraction + Sonnet judgment) of already-scraped articles for political bias and journalistic quality
+- **ArticleAnalysis model** — stores bias_score (-100 to +100), quality_score (0-100), logical fallacies, loaded language, sourcing analysis, unsubstantiated claims, and framing analysis per article
+- **ArticleBiasAnalyzer service** — Pass 1 extracts structured facts (article type, sources, claims, loaded phrases), Pass 2 evaluates for bias/quality scoring
+- **Admin News Bias dashboard** — bias distribution bar, publication leaderboard with left/center/right counts, recent analyses table
+- **Publication detail view** — writer breakdown with per-writer bias averages, paginated article list
+- **Writer detail view** — cross-publication analysis with common fallacy patterns
+- **Analysis detail view** — full structured output with bias spectrum, fallacies, loaded language, sourcing balance, unsubstantiated claims, and framing analysis
+- **Bulk analysis** — "Analyze All" and per-publication analysis via BulkJob (throttled concurrency 2)
+- **Admin sidebar link** — News Bias nav item with balance scale icon
+
 ## [0.25.0.1] - 2026-02-18
 
 ### Added

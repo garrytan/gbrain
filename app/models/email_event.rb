@@ -14,14 +14,16 @@ class EmailEvent < ApplicationRecord
   scope :for_email, ->(email) { where(email_address: email.strip.downcase) }
   scope :recent, -> { order(created_at: :desc) }
 
-  # Returns true if this email address has a hard bounce or complaint with no subsequent delivery
+  # Returns true if this email address has a hard bounce or complaint with no subsequent
+  # delivery, open, or click. A click/open after a bounce proves the address is reachable
+  # (delayed/soft bounces are common false positives).
   def self.bounced?(email)
     normalized = email.strip.downcase
     last_bad = where(email_address: normalized, event_type: %w[bounced complained])
                  .order(created_at: :desc).first
     return false unless last_bad
 
-    !where(email_address: normalized, event_type: "delivered")
+    !where(email_address: normalized, event_type: %w[delivered opened clicked])
       .where("created_at > ?", last_bad.created_at).exists?
   end
 
@@ -48,9 +50,9 @@ class EmailEvent < ApplicationRecord
                  .select("email_address, MAX(created_at) as last_bad_at")
 
     last_bad.each do |record|
-      has_delivery_after = where(email_address: record.email_address, event_type: "delivered")
-                             .where("created_at > ?", record.last_bad_at).exists?
-      result << record.email_address unless has_delivery_after
+      has_good_after = where(email_address: record.email_address, event_type: %w[delivered opened clicked])
+                         .where("created_at > ?", record.last_bad_at).exists?
+      result << record.email_address unless has_good_after
     end
 
     result

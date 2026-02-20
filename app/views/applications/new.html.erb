@@ -19,6 +19,7 @@
   <% end %>
 
   <%= form_with url: apply_path, method: :post, class: "space-y-5", data: { controller: "apply-form", action: "submit->apply-form#submit" } do |form| %>
+    <%= hidden_field_tag :action_group, params[:action_group] if params[:action_group].present? %>
     <p data-apply-form-target="error" class="text-sm text-red-600 hidden mb-4"></p>
     <div>
       <label for="apply_name" class="block text-sm font-medium text-earth mb-1">Full name</label>

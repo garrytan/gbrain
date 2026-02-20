@@ -1,0 +1,79 @@
+<%#
+  Stories index — modular tile grid.
+
+  ROW 1 (always): 1 big 2×2 + up to 4 small 1×1
+  ROW 2 (6+ stories): 2 wide 2×1 + 1 big 2×2
+  ROW 3 (9+ stories): up to 8 small 1×1
+  ORPHAN POSTS: simple grid below
+%>
+<div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+  <% stories = @stories.to_a %>
+
+  <% if stories.any? %>
+    <%# === ROW 1: Big square left + 2×2 small grid right === %>
+    <div class="flex flex-col md:flex-row gap-1.5 sm:gap-2">
+      <div class="md:w-1/2">
+        <%= render "stories/story_tile", story: stories[0], size: :large %>
+      </div>
+      <% if stories[1] %>
+        <div class="md:w-1/2 grid grid-cols-2 gap-1.5 sm:gap-2">
+          <% stories[1..4]&.each do |story| %>
+            <%= render "stories/story_tile", story: story, size: :small %>
+          <% end %>
+        </div>
+      <% end %>
+    </div>
+
+    <%# === ROW 2: 2 wide stacked left + big square right (only if 6+ stories) === %>
+    <% if stories.size >= 6 %>
+      <div class="flex flex-col md:flex-row gap-1.5 sm:gap-2 mt-1.5 sm:mt-2">
+        <div class="md:w-1/2 flex flex-col gap-1.5 sm:gap-2">
+          <%= render "stories/story_tile", story: stories[5], size: :wide %>
+          <% if stories[6] %>
+            <%= render "stories/story_tile", story: stories[6], size: :wide %>
+          <% end %>
+        </div>
+        <% if stories[7] %>
+          <div class="md:w-1/2">
+            <%= render "stories/story_tile", story: stories[7], size: :large %>
+          </div>
+        <% end %>
+      </div>
+    <% end %>
+
+    <%# === ROW 3: Up to 8 small tiles (only if 9+ stories) === %>
+    <% if stories.size >= 9 %>
+      <div class="grid grid-cols-2 md:grid-cols-4 gap-1.5 sm:gap-2 mt-1.5 sm:mt-2">
+        <% stories[8..15]&.each do |story| %>
+          <%= render "stories/story_tile", story: story, size: :small %>
+        <% end %>
+      </div>
+    <% end %>
+  <% end %>
+
+  <%# === ORPHAN POSTS === %>
+  <% if @orphan_posts.any? %>
+    <div class="mt-10">
+      <h2 class="font-display text-xl text-earth-dark mb-4">More from Garry's List</h2>
+      <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+        <% @orphan_posts.limit(8).each do |post| %>
+          <%= link_to post_path(post), class: "group block" do %>
+            <% if (img_url = post.featured_content_media&.display_image_url).present? %>
+              <div class="aspect-[16/9] overflow-hidden rounded-lg mb-2">
+                <%= image_tag img_url, class: "w-full h-full object-cover group-hover:scale-105 transition-transform duration-300", loading: "lazy", alt: "" %>
+              </div>
+            <% end %>
+            <h4 class="text-sm font-medium text-earth-dark line-clamp-2 group-hover:text-bridge transition-colors"><%= post.title %></h4>
+            <p class="text-xs text-hills mt-1"><%= (post.display_date || post.published_at)&.strftime("%b %d, %Y") %></p>
+          <% end %>
+        <% end %>
+      </div>
+    </div>
+  <% end %>
+
+  <% if @stories.empty? && @orphan_posts.empty? %>
+    <div class="text-center py-12 bg-fog rounded-lg">
+      <p class="text-hills">No stories yet. Check back soon.</p>
+    </div>
+  <% end %>
+</div>
