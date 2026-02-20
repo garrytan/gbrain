@@ -2,14 +2,18 @@
   <h1 class="text-xl font-semibold mb-4">Dashboard</h1>
 
   <%# Stats Cards %>
-  <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-6">
+  <div class="grid grid-cols-2 lg:grid-cols-5 gap-3 mb-6">
     <div class="stat-card">
       <div class="text-muted text-xs mb-1">Total Users</div>
       <div class="stat-value"><%= @total_users %></div>
     </div>
     <div class="stat-card">
-      <div class="text-muted text-xs mb-1">Active Members</div>
-      <div class="stat-value stat-value-green"><%= @active_members %></div>
+      <div class="text-muted text-xs mb-1">Approved Members</div>
+      <div class="stat-value stat-value-green"><%= @approved_members %></div>
+    </div>
+    <div class="stat-card">
+      <div class="text-muted text-xs mb-1">Inner Circle</div>
+      <div class="stat-value stat-value-green"><%= @inner_circle_members %></div>
     </div>
     <div class="stat-card">
       <div class="text-muted text-xs mb-1">Pending Applications</div>
