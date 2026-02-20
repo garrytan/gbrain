@@ -1,0 +1,43 @@
+<tr id="ballot_measure_<%= ballot_measure.id %>">
+  <td>
+    <span class="font-medium text-primary"><%= ballot_measure.identifier %></span>
+  </td>
+  <td>
+    <span class="text-primary"><%= ballot_measure.title %></span>
+    <% if ballot_measure.measure_type.present? %>
+      <span class="badge badge-neutral ml-1"><%= ballot_measure.measure_type.titleize %></span>
+    <% end %>
+  </td>
+  <td>
+    <% color = case ballot_measure.gl_position
+       when "yes" then "#2E7D32"
+       when "no" then "#C62828"
+       else "var(--hills)"
+       end %>
+    <%= form_with model: ballot_measure, url: admin_election_ballot_measure_path(election, ballot_measure), method: :patch do |f| %>
+      <select name="ballot_measure[gl_position]" onchange="this.form.requestSubmit()" style="padding: 4px 8px; font-size: 12px; font-weight: 500; color: <%= color %>; border: 1px solid var(--fog-dark); border-radius: 4px; background: white; cursor: pointer;">
+        <option value="no_position" <%= "selected" if ballot_measure.gl_position_no_position? %>>No Position</option>
+        <option value="yes" <%= "selected" if ballot_measure.gl_position_yes? %>>YES</option>
+        <option value="no" <%= "selected" if ballot_measure.gl_position_no? %>>NO</option>
+      </select>
+    <% end %>
+  </td>
+  <td>
+    <% if ballot_measure.gl_reasoning.present? %>
+      <span class="text-muted text-xs"><%= truncate(ballot_measure.gl_reasoning, length: 120) %></span>
+    <% else %>
+      <span class="text-light text-xs">—</span>
+    <% end %>
+    <details style="margin-top: 4px;">
+      <summary style="list-style: none; font-size: 11px; color: var(--earth-mid); cursor: pointer; display: inline-block;">Edit</summary>
+      <div style="margin-top: 6px;">
+        <%= form_with model: ballot_measure, url: admin_election_ballot_measure_path(election, ballot_measure), method: :patch, style: "font-size: 12px;" do |f| %>
+          <textarea name="ballot_measure[gl_reasoning]" rows="3" style="width: 100%; padding: 6px 10px; font-size: 12px; border: 1px solid var(--fog-dark); border-radius: 4px; resize: vertical;"><%= ballot_measure.gl_reasoning %></textarea>
+          <div style="margin-top: 4px;">
+            <%= f.submit "Save", class: "btn btn-primary", style: "font-size: 11px; padding: 4px 12px;" %>
+          </div>
+        <% end %>
+      </div>
+    </details>
+  </td>
+</tr>

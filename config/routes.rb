@@ -342,6 +342,10 @@ Rails.application.routes.draw do
         post :batch_invite_above_threshold
       end
     end
+    resources :elections, only: [:index, :show] do
+      resources :candidacies, only: [:update]
+      resources :ballot_measures, only: [:update]
+    end
     resources :feature_flags, only: [:index, :update]
     resources :digests, only: [:index, :show, :create, :destroy] do
       member do
