@@ -9,7 +9,7 @@
 #
 class StoryReingestJob < ApplicationJob
   queue_as :low
-  limits_concurrency to: 1, key: -> (**) { "story_reingest" }
+  limits_concurrency to: 1, key: ->(**) { "story_reingest" }
 
   def perform(revision_instructions: nil)
     StoryClusteringService.new.compute!(revision_instructions: revision_instructions)

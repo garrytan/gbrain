@@ -227,7 +227,7 @@ class XIngestionJobTest < ActiveSupport::TestCase
                      "author_id" => @garry.user_id, "conversation_id" => "conv_X" }
     not_worthy_tweet = { "id" => "200", "text" => "Cat photo", "created_at" => 1.hour.ago.iso8601,
                          "author_id" => @garry.user_id, "conversation_id" => "conv_Y" }
-    tweets = [ worthy_tweet, not_worthy_tweet ]
+    tweets = [worthy_tweet, not_worthy_tweet]
 
     XPost.create!(tweet_id: "100", author_username: "garrytan", text: "Political content",
       tweeted_at: 2.hours.ago, conversation_id: "conv_X", garrylist_worthy: true, classified_at: Time.current,

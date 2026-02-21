@@ -402,5 +402,4 @@ class PublicationSyncJobTest < ActiveJob::TestCase
     assert_includes steps, "filter"
     assert_includes steps, "complete"
   end
-
 end

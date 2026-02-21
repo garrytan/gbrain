@@ -124,7 +124,7 @@ class MembershipsController < ApplicationController
 
     session = Stripe::Checkout::Session.create(
       mode: "payment",
-      line_items: [ {
+      line_items: [{
         price_data: {
           currency: "usd",
           unit_amount: 50_000,
@@ -134,7 +134,7 @@ class MembershipsController < ApplicationController
           }
         },
         quantity: 1
-      } ],
+      }],
       customer_email: current_user.email_address,
       success_url: membership_url(payment: "success"),
       cancel_url: membership_url(payment: "cancelled"),

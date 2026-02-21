@@ -21,7 +21,6 @@
 #
 # Guard: raises Error if content is blank or < 200 characters.
 class ArticleCommentaryAnalyzer < ArticleAnalyzerBase
-
   # ─────────────────────────────────────────────────────────
   # Pass 1: Haiku Extraction
   # ─────────────────────────────────────────────────────────

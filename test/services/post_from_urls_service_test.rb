@@ -85,7 +85,7 @@ class PostFromUrlsServiceTest < ActiveSupport::TestCase
   end
 
   test "blank prompt does not create any records" do
-    assert_no_difference [ "ContentSource.count", "ContentBundle.count", "Post.count" ] do
+    assert_no_difference ["ContentSource.count", "ContentBundle.count", "Post.count"] do
       assert_raises(ArgumentError) do
         PostFromUrlsService.new(prompt: "", author: @author).create!
       end
@@ -128,7 +128,7 @@ class PostFromUrlsServiceTest < ActiveSupport::TestCase
     # Stub Post.create! to raise after ContentSource and ContentBundle are created
     Post.stubs(:create!).raises(ActiveRecord::RecordInvalid.new(Post.new))
 
-    assert_no_difference [ "ContentSource.count", "ContentBundle.count", "ContentBundleItem.count", "Post.count" ] do
+    assert_no_difference ["ContentSource.count", "ContentBundle.count", "ContentBundleItem.count", "Post.count"] do
       assert_raises(ActiveRecord::RecordInvalid) do
         PostFromUrlsService.new(prompt: prompt, author: @author).create!
       end

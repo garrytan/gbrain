@@ -36,7 +36,7 @@ class UserPoliticalProfileTest < ActiveSupport::TestCase
 
   test "updates existing issue position" do
     profile = @user.ensure_political_profile
-    profile.issue_positions = [{"issue" => "housing", "stance" => "neutral", "confidence" => 50}]
+    profile.issue_positions = [{ "issue" => "housing", "stance" => "neutral", "confidence" => 50 }]
     profile.save!
 
     profile.add_issue_position(

@@ -330,7 +330,7 @@ namespace :inbox do
   end
 
   desc "Test attachment flow end-to-end: create local records from saved fixture data, OCR, generate AI response"
-  task :test_attachment => :environment do
+  task test_attachment: :environment do
     log_path = Rails.root.join("log/inbox_test_attachment.log")
     log_file = File.open(log_path, "w")
     log_file.sync = true

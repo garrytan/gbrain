@@ -367,10 +367,12 @@ class Admin::HighlighterControllerTest < ActionDispatch::IntegrationTest
     end
   end
 
-  # Generate a valid 2x2 red PNG via ImageMagick
+  # Generate a valid 2x2 red PNG via ImageMagick (v7 "magick" or v6 "convert")
   def create_test_png
     f = Tempfile.new(["test", ".png"])
-    system("magick", "-size", "2x2", "xc:red", f.path)
+    unless system("magick", "-size", "2x2", "xc:red", f.path)
+      system("convert", "-size", "2x2", "xc:red", f.path)
+    end
     data = File.binread(f.path)
     f.unlink
     data

@@ -81,7 +81,7 @@ class FirecrawlService
       request = Firecrawl::ScrapeRequest.new(api_key: api_key)
 
       options = Firecrawl::ScrapeOptions.build do
-        formats [ :markdown ]
+        formats [:markdown]
         only_main_content true
       end
 
