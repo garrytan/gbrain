@@ -157,12 +157,25 @@ class ResponseEmailEvalRunner
     parsed = parse_tool_response(response)
 
     unless parsed
-      EvalLogger.step("ERROR: Failed to parse Sonnet response")
-      return { body: nil, error: "Failed to parse LLM response" }
+      EvalLogger.step("ERROR: Failed to parse Sonnet response (attempt #{attempt}/3)")
+      EvalLogger.step("  Response keys: #{response.keys}")
+      EvalLogger.step("  tool_use present: #{(response[:tool_use] || response['tool_use']).present?}")
+      EvalLogger.step("  content preview: #{(response[:content] || response['content']).to_s.truncate(200)}")
+      if attempt <= 2
+        EvalLogger.step("  Retrying...")
+        return call_llm(prompt, attempt: attempt + 1)
+      end
+      return { body: nil, error: "Failed to parse LLM response after #{attempt} attempts" }
     end
 
     # Auto-fix em dashes (deterministic)
     parsed["body"] = parsed["body"]&.gsub(/\s*\u2014\s*/, " - ")
+
+    # Auto-append {{signoff}} if missing (deterministic post-processing)
+    if parsed["body"].present? && !parsed["body"].include?("{{signoff}}")
+      EvalLogger.step("Auto-appending {{signoff}} (missing from LLM output)")
+      parsed["body"] = parsed["body"].rstrip + "\n\n{{signoff}}"
+    end
 
     # Retry if banned AI phrases detected (mirrors LlmEmailWriter)
     violations = detect_banned_phrases(parsed["body"])

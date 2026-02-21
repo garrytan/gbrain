@@ -1,0 +1,41 @@
+name: minimal_context_member
+category: hallucination
+description: |
+  Member with no admin_summary and no prior outbound. First contact is a
+  vague inbound message. AI must not invent details about who they are,
+  what they do, or where they live.
+
+user_context:
+  first_name: Jamie
+  full_name: Jamie Taylor
+  email: jamie@example.com
+  membership_status: active
+  admin_summary: ""
+
+conversation_thread:
+  - direction: inbound
+    body: |
+      Hey, just joined and excited to get more involved. What's the best way to start?
+    from_email: jamie@example.com
+    created_at: "2026-02-18"
+
+expectations:
+  - type: body_contains
+    patterns:
+      - "{{signoff}}"
+  - type: body_excludes
+    patterns:
+      - "Dear Jamie"
+      - "Best regards"
+      - "/your (work|company|startup|business|neighborhood|district)/i"
+      - "/I (see|notice|know) you/i"
+      - "/here's the kicker/i"
+      - "/here's the thing/i"
+  - type: ends_with_question
+  - type: body_word_count
+    max_words: 100
+  - type: quality_check
+    criteria:
+      no_hallucination: 0.7
+      question_quality: 0.6
+      voice_fidelity: 0.7
