@@ -97,7 +97,7 @@ jobs:
           RAILS_ENV: test
           DATABASE_URL: postgres://postgres:postgres@localhost:5432/garryslist_ci
           QUEUE_DATABASE_URL: postgres://postgres:postgres@localhost:5432/garryslist_ci_queue
-          # RAILS_MASTER_KEY: ${{ secrets.RAILS_MASTER_KEY }}
+          RAILS_MASTER_KEY: ${{ secrets.RAILS_MASTER_KEY }}
         run: bin/rails db:test:prepare db:migrate:queue test
 
   prompt-eval:
@@ -136,6 +136,7 @@ jobs:
           RAILS_ENV: test
           DATABASE_URL: postgres://postgres:postgres@localhost:5432/garryslist_ci
           QUEUE_DATABASE_URL: postgres://postgres:postgres@localhost:5432/garryslist_ci_queue
+          RAILS_MASTER_KEY: ${{ secrets.RAILS_MASTER_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           PROMPT_EVAL: "1"
         run: bin/rails db:test:prepare db:migrate:queue && bin/rails test test/evals/
