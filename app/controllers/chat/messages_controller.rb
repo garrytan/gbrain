@@ -93,8 +93,14 @@ module Chat
     # SSE streaming endpoint
     #
     # Event flow:
-    #   user_message → chunk* → (tool_start → tool_execute? → tool_result)* → done
-    #   On error: error event emitted, input re-enabled client-side
+    #   user_message → chunk* → (thinking_end | answer_start)* → (tool_start → tool_result)* → done
+    #
+    # Reasoning trace classification:
+    #   Text from iterations ending in tool_use = "thinking" (reasoning)
+    #   Text from the final iteration (no tools) = "answer"
+    #   Classification happens retroactively via iteration_end events from ToolCallingLoop
+    #
+    # On error: error event emitted, input re-enabled client-side
     def stream
       user_message = params[:content]
       is_admin = current_user.admin?
@@ -113,25 +119,51 @@ module Chat
       user_msg = @conversation.chat_messages.where(role: "user").last
       sse_write("user_message", { id: user_msg&.id, content: user_message })
 
-      # Stream assistant response with tiered tool visibility
+      # Stream assistant response with reasoning trace tracking
       full_response = ""
+      current_iteration_text = ""
+      reasoning_traces = []
+
       service.call(stream: true) do |chunk|
         case chunk[:type]
+        when :iteration_start
+          current_iteration_text = ""
         when :text
           full_response += chunk[:content]
+          current_iteration_text += chunk[:content]
           sse_write("chunk", { content: chunk[:content] })
+        when :iteration_end
+          if chunk[:has_tool_use]
+            # This iteration's text was reasoning
+            reasoning_traces << { type: "thinking", content: current_iteration_text } if current_iteration_text.present?
+            sse_write("thinking_end", {})
+          else
+            # This iteration's text is the final answer
+            sse_write("answer_start", {})
+            reasoning_traces << { type: "answer", content: current_iteration_text } if current_iteration_text.present?
+          end
         when :tool_start
+          display_name = helpers.tool_display_name(chunk[:name])
           sse_write("tool_start", {
             name: chunk[:name],
-            display_name: helpers.tool_display_name(chunk[:name])
+            display_name: display_name
           })
         when :tool_execute
           # Admin-only: show tool inputs for debugging
           sse_write("tool_execute", { name: chunk[:name], input: chunk[:input] }) if is_admin
         when :tool_result
+          display_name = helpers.tool_display_name(chunk[:name])
+          summary = tool_result_summary(chunk[:name], chunk[:result])
+          reasoning_traces << {
+            type: "tool",
+            name: chunk[:name],
+            display_name: display_name,
+            summary: summary,
+            duration_ms: chunk[:duration_ms]
+          }
           data = {
             name: chunk[:name],
-            summary: tool_result_summary(chunk[:name], chunk[:result]),
+            summary: summary,
             duration_ms: chunk[:duration_ms]
           }
           data[:output] = chunk[:result].to_s.truncate(2000) if is_admin
@@ -141,8 +173,42 @@ module Chat
         end
       end
 
-      # Send rendered HTML for citations/embeds (replace streaming content)
+      # After service.call saves the message, enrich metadata with traces + agent_meta
       assistant_msg = @conversation.chat_messages.where(role: "assistant").last
+      extra_metadata = {}
+
+      # Save reasoning traces (only if there was actual thinking or tool use)
+      if reasoning_traces.any? { |t| t[:type] == "thinking" || t[:type] == "tool" }
+        extra_metadata["reasoning_traces"] = reasoning_traces
+      end
+
+      # Extract agent_meta from HTML comments in content
+      # Format: <!-- agent_meta: {"wished_for": "...", "gaps": [...]} -->
+      if assistant_msg&.content.present?
+        if (meta_match = assistant_msg.content.match(/<!--\s*agent_meta:\s*(\{.*?\})\s*-->/m))
+          begin
+            agent_meta = JSON.parse(meta_match[1])
+            extra_metadata["agent_meta"] = agent_meta
+            clean_content = assistant_msg.content.sub(/\s*<!--\s*agent_meta:.*?-->/m, "").strip
+            assistant_msg.update_columns(
+              content: clean_content,
+              metadata: (assistant_msg.metadata || {}).merge(extra_metadata)
+            )
+          rescue JSON::ParserError
+            # Malformed agent_meta JSON — still save other metadata
+            if extra_metadata.any?
+              assistant_msg.update_column(:metadata, (assistant_msg.metadata || {}).merge(extra_metadata))
+            end
+          end
+        elsif extra_metadata.any?
+          assistant_msg.update_column(:metadata, (assistant_msg.metadata || {}).merge(extra_metadata))
+        end
+      elsif extra_metadata.any? && assistant_msg
+        assistant_msg.update_column(:metadata, (assistant_msg.metadata || {}).merge(extra_metadata))
+      end
+
+      # Send rendered HTML (with reasoning toggle for new messages)
+      assistant_msg&.reload
       rendered_html = render_to_string(partial: "chat/messages/message", locals: { message: assistant_msg })
       sse_write("done", { id: assistant_msg&.id, html: rendered_html })
 
