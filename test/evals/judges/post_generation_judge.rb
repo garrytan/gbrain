@@ -213,8 +213,12 @@ class PostGenerationJudge
       applicable.delete(:closing_appropriate_to_type)
     end
 
-    # personal_voice_preserved only applies to community_defense
-    unless article_type == "community_defense"
+    # personal_voice_preserved: applies to community_defense always,
+    # and policy_argument when outline has first_person_proposal elements (v3.3)
+    has_proposals = post&.outline&.dig("sounds_like_garry")&.any? { |e|
+      (e["voice_trait"] || e[:voice_trait]) == "first_person_proposal"
+    }
+    unless article_type == "community_defense" || (article_type == "policy_argument" && has_proposals)
       applicable.delete(:personal_voice_preserved)
     end
 
@@ -508,19 +512,46 @@ class PostGenerationJudge
       #{article_type == "community_defense" ? "\n      Note: For community_defense, the headline should center community strength, not the opponent's language." : ""}
 
       **18. personal_voice_preserved** (0.0-1.0):
-      #{article_type == "community_defense" ? "This is a community_defense article. Evaluate whether the personal voice is the ENGINE of the piece." : "Skip this criterion if not community_defense."}
-      - Score 1.0 if: First-person anecdotes, personal memories, and lived experience are
-        central to the argument. The author's identity IS the authority. "I grew up...",
-        "My family...", "I remember when..." — not decoration but the core evidence.
-      - Score 0.75 if: Personal voice is present and important, but the article leans more on
-        external evidence than personal experience. The personal elements feel like illustration
-        rather than foundation.
-      - Score 0.5 if: Some personal references but they're perfunctory. The article could work
-        without them. Voice is present but not distinctive.
-      - Score 0.25 if: Almost no personal voice. Reads like reported journalism about a topic
-        the author cares about, but you don't feel their lived experience.
-      - Score 0.0 if: Zero personal voice. Could have been written by anyone. No first-person
-        experience, no personal stakes, no lived authority.
+      #{case article_type
+        when "community_defense"
+          "This is a community_defense article. Evaluate whether the personal voice is the ENGINE of the piece."
+        when "policy_argument"
+          "This is a policy_argument article. The outline flagged first-person proposals from the author. " \
+          "Evaluate whether the author's first-person policy proposals appear in the article (edited for flow is fine, " \
+          "but substance preserved). A policy article that any analyst could have written is failing this criterion."
+        else
+          "Skip this criterion if not community_defense or policy_argument with proposals."
+        end}
+      #{if article_type == "community_defense"
+          <<~CD.strip
+            - Score 1.0 if: First-person anecdotes, personal memories, and lived experience are
+              central to the argument. The author's identity IS the authority. "I grew up...",
+              "My family...", "I remember when..." — not decoration but the core evidence.
+            - Score 0.75 if: Personal voice is present and important, but the article leans more on
+              external evidence than personal experience. The personal elements feel like illustration
+              rather than foundation.
+            - Score 0.5 if: Some personal references but they're perfunctory. The article could work
+              without them. Voice is present but not distinctive.
+            - Score 0.25 if: Almost no personal voice. Reads like reported journalism about a topic
+              the author cares about, but you don't feel their lived experience.
+            - Score 0.0 if: Zero personal voice. Could have been written by anyone. No first-person
+              experience, no personal stakes, no lived authority.
+          CD
+        elsif article_type == "policy_argument"
+          <<~PA.strip
+            - Score 1.0 if: The author's first-person policy proposals appear in the article, preserving
+              substance ("I think there's a pathway via ballot measure" or similar). Builder credibility
+              and personal stakes are felt. The article could ONLY have been written by this author.
+            - Score 0.75 if: Some personal voice present (personal stakes, builder perspective) but
+              first-person proposals are softened or partially preserved.
+            - Score 0.5 if: Personal voice is minimal. The article makes good arguments but reads like
+              it could have been written by any competent policy analyst.
+            - Score 0.0 if: First-person proposals from the source material were cut entirely. Zero
+              author-specific voice. Pure third-person analysis.
+          PA
+        else
+          "This criterion is not applicable for this article type."
+        end}
 
       **19. kitchen_table_translation** (0.0-1.0):
       Evaluate whether macro statistics and policy numbers are paired with human-scale meaning.
@@ -628,11 +659,11 @@ class PostGenerationJudge
     case article_type
     when "policy_argument"
       <<~INST.strip
-        Evaluate whether the closing contains a SPECIFIC action CTA (policy_argument type).
-        - Score 1.0 if: Closing names a specific action the reader can take (call someone, vote on something, sign something). Not vague "get involved."
-        - Score 0.7 if: Closing has a directional call to action but lacks specificity (e.g., "hold them accountable" without naming who/how).
-        - Score 0.4 if: Closing is a general rallying cry without specific action.
-        - Score 0.0 if: Closing just summarizes. No call to action at all.
+        Evaluate whether the closing contains a SPECIFIC action CTA with mechanism (policy_argument type).
+        - Score 1.0 if: Closing names a specific action AND includes a mechanism for change (legal precedent, ballot measure, policy pathway, who to call). If the source had an author-proposed mechanism and it was preserved, this is 1.0.
+        - Score 0.7 if: Closing has a specific CTA but no structural mechanism (e.g., "call your supervisor" without explaining what legal/policy lever makes change possible).
+        - Score 0.4 if: Closing is a general rallying cry without specific action or mechanism.
+        - Score 0.0 if: Closing just summarizes or restates the thesis. No call to action at all.
       INST
     when "community_defense"
       <<~INST.strip
