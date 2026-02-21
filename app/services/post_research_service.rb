@@ -468,6 +468,9 @@ class PostResearchService
       - **Celebration** - Genuine admiration for someone's achievement (especially profile_piece)
       - **Observational humor** - Wry, specific humor about a situation (any type)
       - **Narrative tension** - Sustained effort arc: "He drove to Sacramento every month for a year" (especially profile_piece)
+      - **First-person proposals** - "I think there's a pathway...", "Here's what I'd do...", personal policy mechanisms.
+        These are HIGHEST-VALUE voice markers. If the source contains Garry making a specific first-person proposal
+        (ballot measures, legislative pathways, legal strategies), score it 85+ and mark location_hint as "closing".
 
       Include at least 1-3 elements in the `sounds_like_garry` array in your complete_research output.
       High-score elements (75+) should be prominently featured in the opening or closing of the article.
@@ -1176,7 +1179,9 @@ class PostResearchService
               closing: {
                 type: "string",
                 description: "Closing angle - the CRESCENDO. " \
-                             "policy_argument: specific action CTA (vote, sign, call, donate). " \
+                             "policy_argument: specific action CTA with MECHANISM for change (legal precedent, ballot measure, " \
+                             "legislative pathway, who to call). A policy article that diagnoses without prescribing treatment is incomplete. " \
+                             "If the source has a first-person proposal from the author, it belongs here. " \
                              "tech_showcase: vision/wonder ('What does this mean for the future?'). " \
                              "community_defense: crescendo manifesto (build to it, then let it rip). " \
                              "profile_piece: end with a human moment, not a policy point."

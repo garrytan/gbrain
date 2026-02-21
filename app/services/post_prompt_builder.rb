@@ -149,6 +149,19 @@ class PostPromptBuilder
          - If longer than 20 words, use **bold** on the single most important phrase (5-10 words)
          - Example: "The UC Regents have finally admitted what parents knew all along: **the SAT ban was a mistake**."
 
+      ### HEADLINE GENERATION (GENERATE 3, PICK 1)
+      Before finalizing the title, mentally generate 3 headline candidates. For each, check:
+      1. Can you say it in 3 seconds? (Under 10 words)
+      2. Does it make you FEEL something, not just THINK? ("Drowning" > "Controls")
+      3. Does it contain a specific number or proper noun?
+      4. Would someone outside the existing audience click this?
+
+      Pick the one that scores highest. If none pass all 4, try again.
+
+      The SUBHEAD complements the headline emotionally — it does NOT summarize the article's thesis.
+      If the subhead contains the article's core analytical framework, move that to the body.
+      Subheads should use vivid imagery, metaphor, or contrast. 1-2 sentences max.
+
       ### Body Content (CRITICAL - READ THIS CAREFULLY)
 
       **MANDATORY: USE THE LINKED ARTICLE CONTENT**
@@ -477,13 +490,21 @@ class PostPromptBuilder
 
       ### USE SOUNDS_LIKE_GARRY ELEMENTS (CRITICAL)
 
-      If the outline has a "Sounds Like Garry" section, you MUST capture the ENERGY and IDEAS
-      of high-score (75+) elements — but restate them in your own plain words. These are sparks
-      to build from, not sentences to paste in.
-      - Weave the best element's idea into your OPENING — but rephrase it naturally
-      - Put another strong element's energy in your CLOSING
+      **Category A — Voice Sparks** (bold_claim, cross_domain_connection, spicy_take, etc.):
+      Capture the ENERGY and IDEAS — but restate in your own plain words. These are sparks
+      to build from, not sentences to paste.
+
+      **Category B — Author Proposals** (first_person_proposal, vulnerability with "I"):
+      PRESERVE THESE. First-person proposals, personal policy mechanisms, and "I think/I believe"
+      statements are the author's distinctive voice doing policy work. They are NOT fat to trim.
+      Include them in the article, edited for flow but NOT rephrased into third-person or removed
+      for "tightness." "I think there's a pathway via ballot measure" IS the voice. Cutting it
+      destroys the voice.
+
+      - Weave the best Voice Spark into your OPENING — rephrase naturally
+      - Author Proposals go in the CLOSING or wherever the outline placed them
       - Cross-domain connections should be visible, not buried
-      - NEVER copy an element verbatim as a thesis statement. Absorb the idea, write it fresh.
+      - NEVER copy a Voice Spark verbatim. ALWAYS preserve an Author Proposal's substance.
 
       Use the create_post tool to return your post.
       #{format_user_prompt}
@@ -1372,20 +1393,21 @@ class PostPromptBuilder
     # Sounds Like Garry elements (MUST USE PROMINENTLY)
     if @outline[:sounds_like_garry].present?
       parts << "### Sounds Like Garry (CAPTURE THE ENERGY)"
-      parts << "These elements exemplify Garry's voice. High-score (75+) IDEAS should appear in opening or closing —"
-      parts << "but restate them in your own plain words. Don't paste them as thesis statements. Absorb the idea, write it fresh:"
+      parts << "Voice Sparks (bold_claim, spicy_take, etc.): restate in your own words. Don't paste as thesis statements."
+      parts << "Author Proposals (first_person_proposal): PRESERVE the substance. These are the author's voice doing policy work."
       parts << ""
       @outline[:sounds_like_garry].each do |elem|
         elem = elem.symbolize_keys if elem.respond_to?(:symbolize_keys)
         score = elem[:score] || 0
         emphasis = score >= 75 ? "**FEATURE THIS**" : ""
         location = elem[:location_hint] ? " (best in #{elem[:location_hint]})" : ""
-        parts << "- **#{elem[:voice_trait]}** (score: #{score})#{location}: #{elem[:element]} #{emphasis}"
+        preserve_tag = elem[:voice_trait] == "first_person_proposal" ? " MUST-PRESERVE (author's voice)" : ""
+        parts << "- **#{elem[:voice_trait]}** (score: #{score})#{location}: #{elem[:element]} #{emphasis}#{preserve_tag}"
       end
       parts << ""
     end
 
-    parts << "**Every paragraph must add something new.** If two outline points say the same thing differently, pick the stronger one. Merge sections that don't have enough new material to stand alone. Drop a header if the section underneath is just restating what the reader already knows. Density over coverage — a tight 500-word post beats a padded 700-word one. BUILD TO THE CRESCENDO."
+    parts << "**Every paragraph must add something new.** If two outline points say the same thing differently, pick the stronger one. Merge sections that don't have enough new material to stand alone. Drop a header if the section underneath is just restating what the reader already knows. Density over coverage — a tight 500-word post beats a padded 700-word one. But strong existing material (hard data, real-world precedents, first-person proposals, counterargument disarmament) is NOT padding. Cut generic analysis, never cut specific evidence or author voice. Personal voice paragraphs ADD to evidence, they don't REPLACE it. BUILD TO THE CRESCENDO."
     parts << ""
     parts << "**CONCEPT RICHNESS (CRITICAL):**"
     parts << "A great article has a HOOK, develops AT LEAST 2-3 distinct ideas or concepts,"
@@ -1473,7 +1495,13 @@ class PostPromptBuilder
         Evidence carries the argument. You have permission for 2-3 killer one-liners that punch
         through the data. Numbers stay precise ($921M stays $921M, not "nearly $1B").
 
-        End with SPECIFIC ACTION: who to call, what to sign, where to show up.
+        End with a SPECIFIC PATHWAY for change: who to call, what to sign, where to show up,
+        what legal precedent enables it, what ballot measure could fix it. A policy article that
+        diagnoses without prescribing treatment is a B-grade article at best.
+
+        If the source material contains a first-person policy proposal from the author
+        ("I think there's a pathway...", "Here's what I'd do..."), it MUST appear in the closing.
+        The author proposing a specific mechanism IS the closing. Don't cut it.
       TYPE
     end
 
@@ -1503,6 +1531,21 @@ class PostPromptBuilder
       steps aside and the real person speaks. These are the moments readers remember. Don't polish
       them into corporate safety.
     KITCHEN
+
+    # Anti-zombie closing patterns (for all types)
+    voice += <<~ANTI_ZOMBIE
+
+      ### CLOSING ANTI-PATTERNS (HARD KILL)
+      Do NOT end with:
+      - "The brave new world awaits your prompt" or any variation
+      - Generic calls to adventure ("The future is here. Are you ready?")
+      - Thesis restatement that summarizes what the reader already read
+      - Any sentence that could end any blog post about any topic
+
+      The closing sentence should be SPECIFIC to this article's subject, the author's personal stake,
+      or a named mechanism for change. If you can swap it into a different article and it still works,
+      it's too generic.
+    ANTI_ZOMBIE
 
     voice
   end
