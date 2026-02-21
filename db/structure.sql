@@ -2387,8 +2387,8 @@ CREATE TABLE public.publications (
     rss_url character varying,
     scraper_type character varying DEFAULT 'firecrawl'::character varying,
     max_articles_per_sync integer DEFAULT 50,
-    affinity_score integer,
-    outlet_mode character varying DEFAULT 'news'::character varying
+    outlet_mode character varying DEFAULT 'news'::character varying,
+    affinity_score integer
 );
 
 
