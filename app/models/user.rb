@@ -34,6 +34,7 @@ class User < ApplicationRecord
   has_many :welcome_emails, -> { where(email_type: "welcome") }, class_name: "UserEmail"
   has_many :response_emails, -> { where(email_type: "response") }, class_name: "UserEmail"
   has_many :digest_replies, class_name: "UserReply"
+  has_many :follow_ups, dependent: :destroy
 
   generates_token_for :magic_link, expires_in: 15.minutes
   generates_token_for :digest_auth, expires_in: 7.days

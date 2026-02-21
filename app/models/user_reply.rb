@@ -7,6 +7,7 @@ class UserReply < ApplicationRecord
   belongs_to :user_email, optional: true
   belongs_to :user, optional: true
   has_many :email_attachments, dependent: :destroy
+  has_many :follow_ups, dependent: :destroy
 
   # Backward-compat aliases for old DigestReply references
   alias_method :digest_email, :user_email

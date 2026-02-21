@@ -1,6 +1,7 @@
 class ChatConversation < ApplicationRecord
   belongs_to :user
   has_many :chat_messages, dependent: :destroy
+  has_many :follow_ups, dependent: :destroy
 
   scope :recent, -> { order(updated_at: :desc) }
   scope :visible, -> { where(user_deleted_at: nil) }
