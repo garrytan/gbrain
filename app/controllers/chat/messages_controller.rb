@@ -103,6 +103,7 @@ module Chat
     # On error: error event emitted, input re-enabled client-side
     def stream
       user_message = params[:content]
+      is_retry = params[:retry] == "1"
       is_admin = current_user.admin?
 
       response.headers["Content-Type"] = "text/event-stream"
@@ -112,12 +113,15 @@ module Chat
 
       service = ChatResponderService.new(
         conversation: @conversation,
-        user_message: user_message
+        user_message: user_message,
+        skip_user_message: is_retry
       )
 
-      # Send user message event
-      user_msg = @conversation.chat_messages.where(role: "user").last
-      sse_write("user_message", { id: user_msg&.id, content: user_message })
+      # Send user message event (skip on retry — message already rendered from page load)
+      unless is_retry
+        user_msg = @conversation.chat_messages.where(role: "user").last
+        sse_write("user_message", { id: user_msg&.id, content: user_message })
+      end
 
       # Stream assistant response with reasoning trace tracking
       full_response = ""

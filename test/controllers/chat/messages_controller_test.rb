@@ -139,5 +139,64 @@ module Chat
       refute_includes body, "recall_memories", "recall_memories should NOT appear in SSE stream"
     end
 
+    # ─── Stream retry (interrupted streaming recovery) ────────────
+
+    test "stream with retry=1 skips user_message SSE event" do
+      ChatResponderService.any_instance.stubs(:call).returns({
+        content: "Recovered response.",
+        metadata: {},
+        title_updated: false
+      })
+
+      # Pre-existing user message (from the interrupted stream)
+      @conversation.chat_messages.create!(role: "user", content: "Hello")
+      @conversation.chat_messages.create!(role: "assistant", content: "Recovered response.")
+
+      post stream_chat_conversation_messages_path(@conversation),
+        params: { content: "Hello", retry: "1" }
+
+      body = response.body
+      assert_equal "text/event-stream", response.headers["Content-Type"]
+      refute_includes body, "event: user_message", "retry should not emit user_message event"
+      assert_includes body, "event: done"
+    end
+
+    test "stream with retry=1 passes skip_user_message to service" do
+      # Verify the service is constructed with skip_user_message: true
+      ChatResponderService.expects(:new).with(
+        conversation: @conversation,
+        user_message: "Hello",
+        skip_user_message: true
+      ).returns(stub(call: {
+        content: "Response",
+        metadata: {},
+        title_updated: false
+      }))
+
+      @conversation.chat_messages.create!(role: "user", content: "Hello")
+      @conversation.chat_messages.create!(role: "assistant", content: "Response")
+
+      post stream_chat_conversation_messages_path(@conversation),
+        params: { content: "Hello", retry: "1" }
+
+      assert_equal "text/event-stream", response.headers["Content-Type"]
+    end
+
+    test "stream without retry=1 emits user_message event normally" do
+      ChatResponderService.any_instance.stubs(:call).returns({
+        content: "Normal response.",
+        metadata: {},
+        title_updated: false
+      })
+
+      @conversation.chat_messages.create!(role: "user", content: "Hello")
+      @conversation.chat_messages.create!(role: "assistant", content: "Normal response.")
+
+      post stream_chat_conversation_messages_path(@conversation),
+        params: { content: "Hello" }
+
+      body = response.body
+      assert_includes body, "event: user_message", "normal stream should emit user_message event"
+    end
   end
 end

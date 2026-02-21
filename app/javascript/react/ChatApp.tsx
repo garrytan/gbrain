@@ -49,6 +49,8 @@ interface ChatAppProps {
   userInitial: string;
   isAdmin: boolean;
   needsGreeting: boolean;
+  needsRetry: boolean;
+  retryContent: string;
 }
 
 // ─── SSE Parser (ported from chat_controller.js) ────────────────
@@ -494,6 +496,8 @@ function ChatApp({
   userInitial,
   isAdmin,
   needsGreeting: initialNeedsGreeting,
+  needsRetry: initialNeedsRetry,
+  retryContent: initialRetryContent,
 }: ChatAppProps) {
   const [conversations, setConversations] = useState<Conversation[]>(initialConversations);
   const [currentId, setCurrentId] = useState(initialConversationId);
@@ -508,6 +512,7 @@ function ChatApp({
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const greetingFetchedRef = useRef(false);
+  const retryTriggeredRef = useRef(false);
 
   // Auto-scroll to bottom
   const scrollToBottom = useCallback(() => {
@@ -549,20 +554,24 @@ function ChatApp({
 
   // ─── Send message via SSE stream ────────────────────────────
 
-  const sendMessage = useCallback(async (content: string) => {
+  const sendMessage = useCallback(async (content: string, options?: { retry?: boolean }) => {
+    const isRetry = options?.retry ?? false;
+
     // Abort any in-flight stream
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
 
-    // Optimistic UI: add user message
-    const tempUserMsg: Message = {
-      id: Date.now(),
-      role: 'user',
-      content,
-      created_at: new Date().toISOString(),
-    };
-    setMessages((prev) => [...prev, tempUserMsg]);
+    // Optimistic UI: add user message (skip on retry — already in messages from page load)
+    if (!isRetry) {
+      const tempUserMsg: Message = {
+        id: Date.now(),
+        role: 'user',
+        content,
+        created_at: new Date().toISOString(),
+      };
+      setMessages((prev) => [...prev, tempUserMsg]);
+    }
     setIsStreaming(true);
     setStreamingBlocks([]);
     setStreamingMode('thinking');
@@ -570,13 +579,16 @@ function ChatApp({
     setError(null);
 
     try {
+      const params: Record<string, string> = { content };
+      if (isRetry) params.retry = '1';
+
       const response = await fetch(`/chat/conversations/${currentId}/messages/stream`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
           'X-CSRF-Token': csrfToken,
         },
-        body: new URLSearchParams({ content }),
+        body: new URLSearchParams(params),
         signal: controller.signal,
       });
 
@@ -712,6 +724,13 @@ function ChatApp({
       setIsStreaming(false);
     }
   }, [currentId, csrfToken]);
+
+  // Auto-retry orphaned user message (page reload interrupted streaming)
+  useEffect(() => {
+    if (!initialNeedsRetry || retryTriggeredRef.current || !initialRetryContent) return;
+    retryTriggeredRef.current = true;
+    sendMessage(initialRetryContent, { retry: true });
+  }, [initialNeedsRetry, initialRetryContent, sendMessage]);
 
   // ─── Conversation switching ─────────────────────────────────
 
@@ -980,6 +999,8 @@ function mountChatApp() {
       userInitial: container.dataset.userInitial || 'U',
       isAdmin: container.dataset.isAdmin === 'true',
       needsGreeting: container.dataset.needsGreeting === 'true',
+      needsRetry: container.dataset.needsRetry === 'true',
+      retryContent: container.dataset.retryContent || '',
     };
 
     const root = createRoot(container);

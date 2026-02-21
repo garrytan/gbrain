@@ -19,6 +19,9 @@ module Chat
 
       # Flag for lazy-loading greeting via JavaScript (skip for admins)
       @needs_greeting = !current_user.admin? && @messages.empty?
+
+      # Detect orphaned user message (reload interrupted streaming before assistant reply saved)
+      @needs_retry = !@needs_greeting && @messages.last&.user?
     end
 
     def show
@@ -29,13 +32,17 @@ module Chat
       # Flag for lazy-loading greeting via JavaScript (skip for admins)
       @needs_greeting = !current_user.admin? && @messages.empty?
 
+      # Detect orphaned user message (reload interrupted streaming before assistant reply saved)
+      @needs_retry = !@needs_greeting && @messages.last&.user?
+
       respond_to do |format|
         format.html
         format.json do
           render json: {
             conversation: @conversation.as_json(only: [:id, :title, :updated_at, :message_count]),
             messages: @messages_json,
-            needs_greeting: @needs_greeting
+            needs_greeting: @needs_greeting,
+            needs_retry: @needs_retry
           }
         end
       end
