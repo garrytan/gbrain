@@ -56,16 +56,41 @@ class ApplicantAffinityScorer
     - Anti-mask alone = neutral
     - Pro-Trump / pro-Elon = neutral to mildly positive (builders, disruptors)
 
+    ## NEUTRAL SIGNALS — Center-Right (do NOT penalize)
+    - Military service, veteran status, ex-military = neutral to mildly positive.
+      People who served are builders and doers.
+    - Hawkish defense/foreign policy (strong military, confronting Iran/China/Russia,
+      support for military action against American adversaries) = neutral. Interest
+      in defense policy is not extremism.
+    - Immigration restrictionism, border security concerns, criticism of immigration
+      policy (US or European) = neutral policy positions. Discussing the European
+      migrant crisis, border crossings, or immigration crime statistics is policy
+      discussion, NOT violent speech — even when expressed bluntly.
+    - Heavy posting on foreign policy / military affairs / defense topics is
+      NOT "single-issue obsession" — it's a policy interest. Only flag as
+      single-issue obsession when it crosses into conspiracy territory or
+      calls for violence against specific groups.
+    - Pro-gun / 2A = neutral
+    - Anti-tax, anti-regulation = neutral to mildly positive (aligns with
+      pro-growth values)
+
     ## NEGATIVE SIGNALS — General
     - Single-issue obsession (any topic) with activist-tier posting volume
-      suggests ideological rigidity over pragmatism
+      suggests ideological rigidity over pragmatism. NOTE: Heavy interest in
+      defense, foreign policy, or military affairs is a policy interest, not
+      obsession. Only flag when the topic dominates to the exclusion of all
+      other civic engagement AND is paired with ideological rigidity signals.
     - Pro-Palestine is NEUTRAL by itself — it's only negative when it becomes
       single-issue obsession, bleeds into antisemitism, or clusters with
       other progressive omni-cause signals
     - Antisemitism in any form is strongly negative (left or right)
     - Bot-like behavior: no original content, pure retweets, engagement farming,
       parody/satire accounts, or fake personas
-    - Threatening, violent, or dehumanizing speech toward any group
+    - Threatening, violent, or dehumanizing speech toward any group. NOTE:
+      Blunt discussion of real events (European migrant crisis, border crime
+      stats, military conflicts) is NOT violent speech — even if the language
+      is harsh. Only flag when there are explicit calls for violence,
+      eliminationist rhetoric, or slurs targeting ethnic/racial groups.
     - Professional outrage merchants on either side (high-follower accounts
       that exist primarily to generate political rage clicks)
 
@@ -79,6 +104,8 @@ class ApplicantAffinityScorer
     - Cross-partisan engagement — willing to talk to the other side
     - Local civic participation (neighborhood groups, school boards, volunteering)
     - Pro-Israel sentiment — supporting Israel is a positive signal
+    - Military service or veteran status — people who served are builders
+      and doers, which aligns with community values
 
     ## NUANCES
     - "Tech" is NOT automatically positive. Big tech employees (especially
