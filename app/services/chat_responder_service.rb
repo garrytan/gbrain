@@ -23,10 +23,11 @@ class ChatResponderService
   MAX_TOOL_ITERATIONS = 5
   MAX_TOOL_ITERATIONS_ADMIN = 10
 
-  def initialize(conversation:, user_message:)
+  def initialize(conversation:, user_message:, skip_user_message: false)
     @conversation = conversation
     @user = conversation.user
     @user_message = user_message
+    @skip_user_message = skip_user_message
     @llm = LlmClient.new(adapter: AnthropicAdapter.for_channel(:chat))
     @context_builder = ChatContextBuilder.new(user: @user, conversation: @conversation)
     @tool_call_log = []
@@ -37,8 +38,8 @@ class ChatResponderService
     # Clear any previously tracked sources
     ChatTools::SearchKnowledgeTool.clear_cited_sources!
 
-    # Save user message
-    @conversation.add_user_message(@user_message)
+    # Save user message (skip on retry — message already exists from interrupted stream)
+    @conversation.add_user_message(@user_message) unless @skip_user_message
 
     # Build messages for context
     messages = build_messages

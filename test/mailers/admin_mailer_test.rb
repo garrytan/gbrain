@@ -135,4 +135,56 @@ class AdminMailerTest < ActionMailer::TestCase
     assert_includes html, @user.name
     assert_not_includes html, "Flags"
   end
+
+  # Knowledge gaps email tests
+  test "weekly_knowledge_gaps sends to admins" do
+    gaps = [
+      { entity_name: "BART", entity_type: "issue", mention_count: 5, user_count: 3,
+        sample_contexts: ["BART is always late"], summary: "Transit concerns" }
+    ]
+
+    email = AdminMailer.weekly_knowledge_gaps(gaps, period_start: 7.days.ago, period_end: Time.current)
+
+    admin_emails = User.where(admin: true).where.not(email_address: "admin@garryslist.org").pluck(:email_address)
+    assert_equal admin_emails.sort, email.to.sort
+  end
+
+  test "weekly_knowledge_gaps subject includes gap count" do
+    gaps = [
+      { entity_name: "BART", entity_type: "issue", mention_count: 5, user_count: 3, sample_contexts: [] },
+      { entity_name: "London Breed", entity_type: "politician", mention_count: 2, user_count: 1, sample_contexts: [] }
+    ]
+
+    email = AdminMailer.weekly_knowledge_gaps(gaps, period_start: 7.days.ago, period_end: Time.current)
+
+    assert_includes email.subject, "2 entities"
+  end
+
+  test "weekly_knowledge_gaps body includes entity details" do
+    gaps = [
+      { entity_name: "BART", entity_type: "issue", mention_count: 5, user_count: 3,
+        sample_contexts: ["BART is always late", "BART funding concerns"] }
+    ]
+
+    email = AdminMailer.weekly_knowledge_gaps(gaps, period_start: 7.days.ago, period_end: Time.current)
+    html = email.html_part.body.to_s
+
+    assert_includes html, "BART"
+    assert_includes html, "issue"
+    assert_includes html, "BART is always late"
+  end
+
+  test "weekly_knowledge_gaps text part includes entity details" do
+    gaps = [
+      { entity_name: "BART", entity_type: "issue", mention_count: 5, user_count: 3,
+        sample_contexts: ["BART reliability issues"] }
+    ]
+
+    email = AdminMailer.weekly_knowledge_gaps(gaps, period_start: 7.days.ago, period_end: Time.current)
+    text = email.text_part.body.to_s
+
+    assert_includes text, "BART"
+    assert_includes text, "issue"
+    assert_includes text, "BART reliability issues"
+  end
 end

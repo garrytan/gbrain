@@ -52,8 +52,8 @@ module ChatTools
           },
           category: {
             type: "string",
-            enum: %w[issue politician group personal behavior voting civic influence product],
-            description: "Category: issue/politician/group (political topics), personal/behavior (about them), voting (registration/turnout), civic (donations/events/volunteering), influence (social reach/leadership), product (Garry's List feedback)"
+            enum: %w[issue politician group personal behavior voting civic influence product expertise commitment relationship],
+            description: "Category: issue/politician/group (political topics), personal/behavior (about them), voting (registration/turnout), civic (donations/events/volunteering), influence (social reach/leadership), product (Garry's List feedback), expertise (deep specific knowledge), commitment (specific action they said they'll do), relationship (knows a specific person or organization)"
           },
           content: {
             type: "string",

@@ -49,15 +49,8 @@ class UserMemoryTest < ActiveSupport::TestCase
     assert_includes memory.errors[:memory_type], "is not included in the list"
   end
 
-  test "validates category inclusion for new categories" do
-    # Test new categories are valid
-    %w[voting civic influence product].each do |category|
-      memory = UserMemory.new(user: @user, memory_type: "fact", content: "test", category: category)
-      assert memory.valid?, "Category '#{category}' should be valid"
-    end
-
-    # Test old categories still valid
-    %w[issue politician group personal behavior].each do |category|
+  test "validates category inclusion for all categories" do
+    UserMemory::CATEGORIES.each do |category|
       memory = UserMemory.new(user: @user, memory_type: "fact", content: "test", category: category)
       assert memory.valid?, "Category '#{category}' should be valid"
     end
@@ -65,6 +58,13 @@ class UserMemoryTest < ActiveSupport::TestCase
     # Test invalid category
     memory = UserMemory.new(user: @user, memory_type: "fact", content: "test", category: "invalid_category")
     assert_not memory.valid?
+  end
+
+  test "new categories expertise, commitment, relationship are valid" do
+    %w[expertise commitment relationship].each do |category|
+      memory = UserMemory.new(user: @user, memory_type: "fact", content: "test", category: category)
+      assert memory.valid?, "Category '#{category}' should be valid"
+    end
   end
 
   test "validates content presence" do
@@ -115,6 +115,36 @@ class UserMemoryTest < ActiveSupport::TestCase
 
     @memory.confidence = 30
     assert_includes @memory.to_context_string, "uncertain"
+  end
+
+  # Commitment → FollowUp callback tests
+  test "commitment memory creates follow-up with correct attributes" do
+    assert_difference "FollowUp.count", 1 do
+      @user.memories.create!(
+        memory_type: "fact",
+        category: "commitment",
+        content: "Will contact supervisor about potholes",
+        confidence: 80
+      )
+    end
+
+    follow_up = FollowUp.last
+    assert_equal @user, follow_up.user
+    assert_equal "commitment", follow_up.topic_category
+    assert_equal 2, follow_up.priority
+    assert_includes follow_up.prompt, "Will contact supervisor about potholes"
+    assert_in_delta 14.days.from_now, follow_up.expires_at, 5.seconds
+  end
+
+  test "non-commitment memory does not create follow-up" do
+    assert_no_difference "FollowUp.count" do
+      @user.memories.create!(
+        memory_type: "fact",
+        category: "personal",
+        content: "Lives in the Mission",
+        confidence: 80
+      )
+    end
   end
 
   test "sets initial reinforcement timestamp" do

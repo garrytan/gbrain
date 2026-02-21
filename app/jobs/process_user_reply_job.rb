@@ -56,6 +56,13 @@ class ProcessUserReplyJob < ApplicationJob
     # Queue AI response generation
     GenerateResponseJob.perform_later(reply.id)
 
+    # Extract follow-up prompts for re-engagement (idempotent — cron job also catches these)
+    begin
+      FollowUpExtractionService.new(source: reply).extract!
+    rescue => e
+      Rails.logger.warn("[ProcessUserReplyJob] Follow-up extraction failed (non-critical): #{e.class} - #{e.message}")
+    end
+
     Rails.logger.info("[ProcessUserReplyJob] Processed reply ##{user_reply_id}: #{extracted.size} memories extracted")
   rescue => e
     Rails.logger.error("[ProcessUserReplyJob] Failed for reply ##{user_reply_id}: #{e.class} - #{e.message}")

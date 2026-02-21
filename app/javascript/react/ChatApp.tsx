@@ -30,6 +30,11 @@ interface ToolCard {
   durationMs?: number;
 }
 
+type StreamingBlock =
+  | { type: 'thinking'; content: string }
+  | { type: 'tool'; tool: ToolCard }
+  | { type: 'answer'; content: string };
+
 interface SSEParseResult {
   events: Array<{ event: string; data: Record<string, unknown> }>;
   buffer: string;
@@ -44,6 +49,8 @@ interface ChatAppProps {
   userInitial: string;
   isAdmin: boolean;
   needsGreeting: boolean;
+  needsRetry: boolean;
+  retryContent: string;
 }
 
 // ─── SSE Parser (ported from chat_controller.js) ────────────────
@@ -150,18 +157,75 @@ function AssistantMessage({ message, isAdmin }: { message: Message; isAdmin: boo
   );
 }
 
-// ─── Streaming Message ──────────────────────────────────────────
+// ─── Streaming Message (blocks-based) ───────────────────────────
+//
+// Renders thinking/tool/answer blocks during SSE streaming.
+// When answer_start arrives, thinking blocks collapse into a
+// <details> toggle matching _message.html.erb lines 13-36.
+// Keep class names in sync with that ERB partial.
 
-function StreamingMessage({ content, tools }: { content: string; tools: ToolCard[] }) {
+function StreamingMessage({ blocks, mode }: { blocks: StreamingBlock[]; mode: 'thinking' | 'answer' }) {
+  const hasAnswer = blocks.some(b => b.type === 'answer');
+  const thinkingBlocks = blocks.filter(b => b.type !== 'answer');
+  const answerBlocks = blocks.filter(b => b.type === 'answer');
+
   return (
-    <div className="chat-message text-earth-dark streaming-message">
-      {content ? (
-        <div className="streaming-text"
-             dangerouslySetInnerHTML={{ __html: renderMarkdown(content) }} />
-      ) : null}
-      {tools.length > 0 && (
-        <div className="streaming-tools">
-          {tools.map((tool, i) => <ToolCardView key={i} tool={tool} />)}
+    <div className="streaming-message">
+      {/* Thinking section: inline while thinking, collapsed toggle once answer starts */}
+      {thinkingBlocks.length > 0 && (
+        hasAnswer ? (
+          // Collapsed toggle — matches _message.html.erb reasoning toggle classes
+          <details className="mb-2 text-xs group">
+            <summary className="cursor-pointer text-hills hover:text-earth-dark select-none">
+              Show reasoning
+            </summary>
+            <div className="mt-1.5 pl-3 border-l border-fog-dark space-y-1.5">
+              {thinkingBlocks.map((block, i) => {
+                if (block.type === 'thinking' && 'content' in block) {
+                  return (
+                    <div key={i} className="text-hills italic text-[13px]"
+                         dangerouslySetInnerHTML={{ __html: renderMarkdown(block.content) }} />
+                  );
+                }
+                if (block.type === 'tool') {
+                  return <ToolCardView key={i} tool={block.tool} />;
+                }
+                return null;
+              })}
+            </div>
+          </details>
+        ) : (
+          // Inline while still thinking
+          <div className="mb-2">
+            <div className="flex items-center gap-1.5 text-hills text-xs mb-1">
+              <Spinner className="w-3 h-3" />
+              <span>Thinking...</span>
+            </div>
+            {thinkingBlocks.map((block, i) => {
+              if (block.type === 'thinking' && 'content' in block) {
+                return (
+                  <div key={i} className="text-hills italic text-[13px]"
+                       dangerouslySetInnerHTML={{ __html: renderMarkdown(block.content) }} />
+                );
+              }
+              if (block.type === 'tool') {
+                return <ToolCardView key={i} tool={block.tool} />;
+              }
+              return null;
+            })}
+          </div>
+        )
+      )}
+
+      {/* Answer section: visible once answer_start arrives */}
+      {answerBlocks.length > 0 && (
+        <div className="chat-message text-earth-dark">
+          {answerBlocks.map((block, i) => (
+            'content' in block ? (
+              <div key={i} className="streaming-text"
+                   dangerouslySetInnerHTML={{ __html: renderMarkdown(block.content) }} />
+            ) : null
+          ))}
         </div>
       )}
     </div>
@@ -397,6 +461,22 @@ function renderMarkdown(text: string): string {
   return sanitized;
 }
 
+// ─── Streaming Block Helpers ────────────────────────────────────
+
+/**
+ * When answer_start arrives, find the last thinking block (that has no
+ * tool block after it) and restyle it as an answer block.
+ */
+function restyleBlocksOnAnswerStart(blocks: StreamingBlock[]): StreamingBlock[] {
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    if (blocks[i].type === 'thinking') {
+      return blocks.map((b, idx) => idx === i ? { ...b, type: 'answer' as const } : b);
+    }
+    if (blocks[i].type === 'tool') break;
+  }
+  return blocks;
+}
+
 // ─── Main ChatApp ───────────────────────────────────────────────
 //
 // Data flow:
@@ -416,13 +496,15 @@ function ChatApp({
   userInitial,
   isAdmin,
   needsGreeting: initialNeedsGreeting,
+  needsRetry: initialNeedsRetry,
+  retryContent: initialRetryContent,
 }: ChatAppProps) {
   const [conversations, setConversations] = useState<Conversation[]>(initialConversations);
   const [currentId, setCurrentId] = useState(initialConversationId);
   const [messages, setMessages] = useState<Message[]>(initialMessages);
   const [isStreaming, setIsStreaming] = useState(false);
-  const [streamingContent, setStreamingContent] = useState('');
-  const [streamingTools, setStreamingTools] = useState<ToolCard[]>([]);
+  const [streamingBlocks, setStreamingBlocks] = useState<StreamingBlock[]>([]);
+  const [streamingMode, setStreamingMode] = useState<'thinking' | 'answer'>('thinking');
   const [doneHtml, setDoneHtml] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -430,6 +512,7 @@ function ChatApp({
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const greetingFetchedRef = useRef(false);
+  const retryTriggeredRef = useRef(false);
 
   // Auto-scroll to bottom
   const scrollToBottom = useCallback(() => {
@@ -438,7 +521,7 @@ function ChatApp({
 
   useEffect(() => {
     scrollToBottom();
-  }, [messages, streamingContent, doneHtml, scrollToBottom]);
+  }, [messages, streamingBlocks, doneHtml, scrollToBottom]);
 
   // Fetch greeting for new conversations
   useEffect(() => {
@@ -471,34 +554,41 @@ function ChatApp({
 
   // ─── Send message via SSE stream ────────────────────────────
 
-  const sendMessage = useCallback(async (content: string) => {
+  const sendMessage = useCallback(async (content: string, options?: { retry?: boolean }) => {
+    const isRetry = options?.retry ?? false;
+
     // Abort any in-flight stream
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
 
-    // Optimistic UI: add user message
-    const tempUserMsg: Message = {
-      id: Date.now(),
-      role: 'user',
-      content,
-      created_at: new Date().toISOString(),
-    };
-    setMessages((prev) => [...prev, tempUserMsg]);
+    // Optimistic UI: add user message (skip on retry — already in messages from page load)
+    if (!isRetry) {
+      const tempUserMsg: Message = {
+        id: Date.now(),
+        role: 'user',
+        content,
+        created_at: new Date().toISOString(),
+      };
+      setMessages((prev) => [...prev, tempUserMsg]);
+    }
     setIsStreaming(true);
-    setStreamingContent('');
-    setStreamingTools([]);
+    setStreamingBlocks([]);
+    setStreamingMode('thinking');
     setDoneHtml(null);
     setError(null);
 
     try {
+      const params: Record<string, string> = { content };
+      if (isRetry) params.retry = '1';
+
       const response = await fetch(`/chat/conversations/${currentId}/messages/stream`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
           'X-CSRF-Token': csrfToken,
         },
-        body: new URLSearchParams({ content }),
+        body: new URLSearchParams(params),
         signal: controller.signal,
       });
 
@@ -508,7 +598,8 @@ function ChatApp({
       const decoder = new TextDecoder();
       let buffer = '';
       let eventType: string | null = null;
-      let accumulatedContent = '';
+      let currentMode: 'thinking' | 'answer' = 'thinking';
+      let blocks: StreamingBlock[] = [];
 
       while (true) {
         const { done, value } = await reader.read();
@@ -520,36 +611,62 @@ function ChatApp({
 
         for (const { event, data } of result.events) {
           switch (event) {
-            case 'chunk':
-              accumulatedContent += (data as { content: string }).content;
-              setStreamingContent(accumulatedContent);
+            case 'chunk': {
+              const chunkContent = (data as { content: string }).content;
+              const last = blocks[blocks.length - 1];
+              if (last && last.type === currentMode && 'content' in last) {
+                last.content += chunkContent;
+              } else {
+                blocks.push({ type: currentMode, content: chunkContent });
+              }
+              setStreamingBlocks([...blocks]);
+              break;
+            }
+
+            case 'thinking_end':
+              // Reset mode for next iteration (stays thinking)
+              currentMode = 'thinking';
+              break;
+
+            case 'answer_start':
+              currentMode = 'answer';
+              blocks = restyleBlocksOnAnswerStart(blocks);
+              setStreamingBlocks([...blocks]);
+              setStreamingMode('answer');
               break;
 
             case 'tool_start':
-              setStreamingTools((prev) => [
-                ...prev,
-                {
+              blocks.push({
+                type: 'tool',
+                tool: {
                   name: (data as { name: string }).name,
                   displayName: (data as { display_name: string }).display_name || (data as { name: string }).name,
                   status: 'running',
                 },
-              ]);
+              });
+              setStreamingBlocks([...blocks]);
               break;
 
-            case 'tool_result':
-              setStreamingTools((prev) =>
-                prev.map((t) =>
-                  t.name === (data as { name: string }).name
-                    ? {
-                        ...t,
-                        status: 'done' as const,
-                        summary: (data as { summary?: string }).summary,
-                        durationMs: (data as { duration_ms?: number }).duration_ms,
-                      }
-                    : t
-                )
-              );
+            case 'tool_result': {
+              const toolName = (data as { name: string }).name;
+              for (let i = blocks.length - 1; i >= 0; i--) {
+                const b = blocks[i];
+                if (b.type === 'tool' && b.tool.name === toolName && b.tool.status === 'running') {
+                  blocks[i] = {
+                    ...b,
+                    tool: {
+                      ...b.tool,
+                      status: 'done' as const,
+                      summary: (data as { summary?: string }).summary,
+                      durationMs: (data as { duration_ms?: number }).duration_ms,
+                    },
+                  };
+                  break;
+                }
+              }
+              setStreamingBlocks([...blocks]);
               break;
+            }
 
             case 'done': {
               const html = (data as { html?: string }).html;
@@ -564,7 +681,12 @@ function ChatApp({
                 const convData = await convRes.json();
                 if (convData.messages) {
                   setMessages(convData.messages);
-                  setDoneHtml(null); // Messages array now has everything
+                  // Only clear doneHtml if fetched messages include the assistant response.
+                  // Server persistence lag can cause the response to vanish otherwise.
+                  const lastMsg = convData.messages[convData.messages.length - 1];
+                  if (lastMsg && lastMsg.role === 'assistant') {
+                    setDoneHtml(null);
+                  }
                 }
                 if (convData.conversation?.title) {
                   setConversations((prev) =>
@@ -603,6 +725,13 @@ function ChatApp({
     }
   }, [currentId, csrfToken]);
 
+  // Auto-retry orphaned user message (page reload interrupted streaming)
+  useEffect(() => {
+    if (!initialNeedsRetry || retryTriggeredRef.current || !initialRetryContent) return;
+    retryTriggeredRef.current = true;
+    sendMessage(initialRetryContent, { retry: true });
+  }, [initialNeedsRetry, initialRetryContent, sendMessage]);
+
   // ─── Conversation switching ─────────────────────────────────
 
   const selectConversation = useCallback(async (id: number) => {
@@ -614,8 +743,8 @@ function ChatApp({
     // Abort any in-flight stream
     abortRef.current?.abort();
     setIsStreaming(false);
-    setStreamingContent('');
-    setStreamingTools([]);
+    setStreamingBlocks([]);
+    setStreamingMode('thinking');
     setDoneHtml(null);
     setError(null);
 
@@ -651,8 +780,8 @@ function ChatApp({
       setConversations((prev) => [newConv, ...prev]);
       setCurrentId(newConv.id);
       setMessages([]);
-      setStreamingContent('');
-      setStreamingTools([]);
+      setStreamingBlocks([]);
+      setStreamingMode('thinking');
       setDoneHtml(null);
       setError(null);
       window.history.pushState({}, '', `/chat/conversations/${newConv.id}`);
@@ -814,9 +943,9 @@ function ChatApp({
           ))}
 
           {/* Streaming message */}
-          {isStreaming && (streamingContent || streamingTools.length > 0) && (
+          {isStreaming && streamingBlocks.length > 0 && (
             <div className="max-w-[80%]">
-              <StreamingMessage content={streamingContent} tools={streamingTools} />
+              <StreamingMessage blocks={streamingBlocks} mode={streamingMode} />
             </div>
           )}
 
@@ -826,7 +955,7 @@ function ChatApp({
           )}
 
           {/* Loading dots */}
-          {isStreaming && !streamingContent && streamingTools.length === 0 && (
+          {isStreaming && streamingBlocks.length === 0 && (
             <LoadingDots />
           )}
 
@@ -870,6 +999,8 @@ function mountChatApp() {
       userInitial: container.dataset.userInitial || 'U',
       isAdmin: container.dataset.isAdmin === 'true',
       needsGreeting: container.dataset.needsGreeting === 'true',
+      needsRetry: container.dataset.needsRetry === 'true',
+      retryContent: container.dataset.retryContent || '',
     };
 
     const root = createRoot(container);
@@ -881,5 +1012,5 @@ document.addEventListener('DOMContentLoaded', mountChatApp);
 document.addEventListener('turbo:load', mountChatApp);
 document.addEventListener('turbo:render', mountChatApp);
 
-export { ChatApp, parseSSEChunk as parseSSEChunkExported };
-export type { ChatAppProps, Conversation, Message, ToolCard, SSEParseResult };
+export { ChatApp, parseSSEChunk as parseSSEChunkExported, restyleBlocksOnAnswerStart, StreamingMessage };
+export type { ChatAppProps, Conversation, Message, ToolCard, SSEParseResult, StreamingBlock };
