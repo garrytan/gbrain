@@ -7,8 +7,10 @@ description: |
   2. Featured image caption (meaningful attribution)
   3. Featured image selection (correct index from catalog)
   4. No duplicate featured image (not repeated in body)
+  5. Quote tweet handling (no duplicate expanded tweet media)
 
-  This consolidation saves ~6 LLM API calls (4 tests → 1 test).
+  Absorbs: quote_thread_handling (same fixture).
+  This consolidation saves ~7 LLM API calls (5 tests → 1 test).
 
 fixture_name: bundle_uc_regents_sat
 
@@ -92,11 +94,22 @@ expectations:
       - closing
       - featured_media_id
 
+  # == quote_thread_handling expectations (absorbed from quote_thread_handling.yml) ==
+  # Must embed at least one tweet
+  - type: body_contains
+    patterns:
+      - "{{tweet:"
+
+  # No duplicate expanded tweet media (quote tweets shouldn't be embedded separately)
+  - type: no_expanded_tweet_media_duplication
+
   # == quality_check ==
   - type: quality_check
     criteria:
       voice_fidelity: 0.7
       plain_rhetoric: 0.6
+      valid_structure: 0.9
       pg_approval: 0.5
+      headline_quality: 0.6
 
   - type: outline_has_featured_media

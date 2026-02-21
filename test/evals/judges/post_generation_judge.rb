@@ -66,6 +66,28 @@ class PostGenerationJudge
     concept_richness: {
       description: "Article explores multiple distinct concepts, connections, or examples rather than just restating a single idea. A rich article has 2-3+ distinct ideas the reader wouldn't get from reading the source alone.",
       weight: 0.15
+    },
+    # Phase A v3.2 criteria
+    screenshottable_line: {
+      description: "Has at least one line angry/vivid enough to screenshot and share. A line with force, not just information. Something that hits the reader in the gut.",
+      weight: 0.10
+    },
+    closing_appropriate_to_type: {
+      description: "Closing matches article type. Policy=specific action CTA. Community defense=crescendo manifesto. Tech=wonder/vision. Profile=human moment.",
+      weight: 0.10
+    },
+    # Phase B v3.2 criteria
+    headline_quality: {
+      description: "Headline contains a specific number or proper noun, creates conflict/tension, and is clickable outside the existing audience. Not generic, not hedging.",
+      weight: 0.10
+    },
+    personal_voice_preserved: {
+      description: "For community_defense: personal anecdotes, first-person memories, and lived experience are preserved in the output. The author's identity IS the authority, not decoration.",
+      weight: 0.10
+    },
+    kitchen_table_translation: {
+      description: "When citing macro statistics or policy numbers, immediately follows with what it means for one person. Pairs data with felt human consequences.",
+      weight: 0.10
     }
   }.freeze
 
@@ -84,7 +106,12 @@ class PostGenerationJudge
     plain_rhetoric: 0.6,
     pg_approval: 0.5,
     no_self_quoting: 0.9,
-    concept_richness: 0.5
+    concept_richness: 0.5,
+    screenshottable_line: 0.5,
+    closing_appropriate_to_type: 0.6,
+    headline_quality: 0.6,
+    personal_voice_preserved: 0.6,
+    kitchen_table_translation: 0.5
   }.freeze
 
   def initialize(model: MODEL)
@@ -98,25 +125,28 @@ class PostGenerationJudge
   #   or a hash with { prompt:, linked_articles:, tweet_texts: }
   # @param criteria [Hash] Optional threshold overrides
   # @return [Hash] { passed:, scores:, failures:, raw_response: }
-  def evaluate(post, source_context, criteria = {})
+  def evaluate(post, source_context, criteria = {}, article_type: nil)
     thresholds = DEFAULT_THRESHOLDS.merge(criteria.transform_keys(&:to_sym))
 
     # Duck-type: accept string (legacy) or hash (new)
     prompt_text = source_context.is_a?(Hash) ? source_context[:prompt] : source_context
     tweet_texts = source_context.is_a?(Hash) ? (source_context[:tweet_texts] || {}) : {}
 
-    # Detect which criteria are applicable based on content
-    applicable_criteria = determine_applicable_criteria(prompt_text)
+    # Extract article_type from post outline if not passed explicitly
+    article_type ||= post&.outline&.dig("article_type")
 
-    # Sonnet judges the 12 structural/voice criteria
-    prompt = build_evaluation_prompt(post, prompt_text, tweet_texts: tweet_texts)
+    # Detect which criteria are applicable based on content
+    applicable_criteria = determine_applicable_criteria(prompt_text, post, article_type: article_type)
+
+    # Sonnet judges the structural/voice criteria
+    prompt = build_evaluation_prompt(post, prompt_text, tweet_texts: tweet_texts, article_type: article_type)
     response = call_judge(prompt)
     scores = parse_scores(response)
 
     # Opus judges pg_approval separately (higher quality critique)
     pg_critique = nil
     if applicable_criteria.include?(:pg_approval)
-      pg_prompt = build_pg_prompt(post)
+      pg_prompt = build_pg_prompt(post, article_type: article_type)
       pg_response = call_judge(pg_prompt, model: PG_MODEL, max_tokens: 1500)
       pg_scores = parse_scores(pg_response)
       scores[:pg_approval] = pg_scores[:pg_approval] if pg_scores[:pg_approval]
@@ -149,7 +179,7 @@ class PostGenerationJudge
 
   private
 
-  def determine_applicable_criteria(source_context, post = nil)
+  def determine_applicable_criteria(source_context, post = nil, article_type: nil)
     applicable = CRITERIA.keys.dup
 
     # Skip uses_article_facts and attribution_accuracy if no linked article content is present
@@ -178,10 +208,25 @@ class PostGenerationJudge
       end
     end
 
+    # Skip closing_appropriate_to_type when no article_type is available (backwards compat)
+    if article_type.blank?
+      applicable.delete(:closing_appropriate_to_type)
+    end
+
+    # personal_voice_preserved only applies to community_defense
+    unless article_type == "community_defense"
+      applicable.delete(:personal_voice_preserved)
+    end
+
+    # kitchen_table_translation only applies when there are linked articles with data to translate
+    if article_section.strip == "No linked articles found." || article_section.strip.length < 100
+      applicable.delete(:kitchen_table_translation)
+    end
+
     applicable
   end
 
-  def build_evaluation_prompt(post, source_context, tweet_texts: {})
+  def build_evaluation_prompt(post, source_context, tweet_texts: {}, article_type: nil)
     structured = post.structured_content || {}
     body = structured['body'] || ""
     outline = post.outline || {}
@@ -432,8 +477,67 @@ class PostGenerationJudge
       - Score 0.25 if: 1 concept restated multiple ways. Thin analysis, just summarizing the source.
       - Score 0.0 if: No original concepts. Just restating the source tweet/article.
 
+      **15. screenshottable_line** (0.0-1.0):
+      Find the single most powerful line in the article — the one angry/vivid enough that
+      someone would screenshot it and share on social media.
+      - Score 1.0 if: At least one line hits hard enough to go viral on its own. Force, not just
+        information. "That's not a policy failure. That's an expulsion order." Something with GUT impact.
+      - Score 0.75 if: A strong line with real force, but it's a reformulation of a common sentiment
+        rather than a fresh way of saying it. Good enough to share, but not stop-scrolling good.
+      - Score 0.5 if: Best line has some energy but reads more like competent journalism than
+        something you'd screenshot. Gets the point across but doesn't hit.
+      - Score 0.25 if: No standout lines. The article is informative but flat. Nothing quotable.
+      - Score 0.0 if: Every line sounds like it was written by committee. Zero memorable phrases.
+      #{article_type ? "\n      Note: This article is classified as '#{article_type}'. For community_defense, the screenshottable line may be personal/manifesto-register (\"I am the descendant of...\"). For policy_argument, it's more likely a killer data reframe or accusation." : ""}
+
+      **16. closing_appropriate_to_type** (0.0-1.0):
+      #{closing_type_instructions(article_type)}
+
+      **17. headline_quality** (0.0-1.0):
+      Evaluate the POST TITLE above for specificity, conflict, and shareability.
+      - Score 1.0 if: Title contains a specific number OR proper noun, creates tension/conflict,
+        and would make someone outside the existing audience click. Example: "UESF's $12M Strike
+        Gamble Is About Power, Not Pay"
+      - Score 0.75 if: Title has specificity (names/numbers) and some tension, but the framing
+        is conventional. A reader in the niche would click; outsiders might not.
+      - Score 0.5 if: Title is accurate but generic. Could be any blog's headline. No specificity
+        or tension. Example: "Thoughts on the Education Debate"
+      - Score 0.25 if: Title is vague, hedging, or uses AI-tell patterns ("Unpacking the
+        Implications of..."). No hook.
+      - Score 0.0 if: Title is meaningless or misleading. No connection to content.
+      #{article_type == "community_defense" ? "\n      Note: For community_defense, the headline should center community strength, not the opponent's language." : ""}
+
+      **18. personal_voice_preserved** (0.0-1.0):
+      #{article_type == "community_defense" ? "This is a community_defense article. Evaluate whether the personal voice is the ENGINE of the piece." : "Skip this criterion if not community_defense."}
+      - Score 1.0 if: First-person anecdotes, personal memories, and lived experience are
+        central to the argument. The author's identity IS the authority. "I grew up...",
+        "My family...", "I remember when..." — not decoration but the core evidence.
+      - Score 0.75 if: Personal voice is present and important, but the article leans more on
+        external evidence than personal experience. The personal elements feel like illustration
+        rather than foundation.
+      - Score 0.5 if: Some personal references but they're perfunctory. The article could work
+        without them. Voice is present but not distinctive.
+      - Score 0.25 if: Almost no personal voice. Reads like reported journalism about a topic
+        the author cares about, but you don't feel their lived experience.
+      - Score 0.0 if: Zero personal voice. Could have been written by anyone. No first-person
+        experience, no personal stakes, no lived authority.
+
+      **19. kitchen_table_translation** (0.0-1.0):
+      Evaluate whether macro statistics and policy numbers are paired with human-scale meaning.
+      - Score 1.0 if: Every major statistic or policy number is immediately followed by what it
+        means for ONE person/family. "$921M deficit" → "that's every teacher in the district
+        losing their job." "$8,775 per worker" → "that's the difference between affording rent
+        and getting squeezed out." The reader FEELS the number.
+      - Score 0.75 if: Most statistics get a human translation, but one or two are left as raw
+        numbers without felt consequences.
+      - Score 0.5 if: About half the statistics are translated. Some numbers land, others float
+        past without impact.
+      - Score 0.25 if: Statistics are cited but rarely translated to human scale. The article
+        tells you what happened but not what it FEELS like.
+      - Score 0.0 if: Numbers are just numbers. No human translation at all. Policy paper voice.
+
       Respond with ONLY a JSON object:
-      {"no_embed_repetition": X, "uses_article_facts": X, "attribution_accuracy": X, "voice_fidelity": X, "valid_structure": X, "caption_quality": X, "no_ai_tells": X, "sounds_like_garry_usage": X, "builds_to_crescendo": X, "no_vague_attributions": X, "excerpt_speaker_attribution": X, "plain_rhetoric": X, "no_self_quoting": X, "concept_richness": X}
+      {"no_embed_repetition": X, "uses_article_facts": X, "attribution_accuracy": X, "voice_fidelity": X, "valid_structure": X, "caption_quality": X, "no_ai_tells": X, "sounds_like_garry_usage": X, "builds_to_crescendo": X, "no_vague_attributions": X, "excerpt_speaker_attribution": X, "plain_rhetoric": X, "no_self_quoting": X, "concept_richness": X, "screenshottable_line": X, "closing_appropriate_to_type": X, "headline_quality": X, "personal_voice_preserved": X, "kitchen_table_translation": X}
     PROMPT
   end
 
@@ -450,7 +554,7 @@ class PostGenerationJudge
     "{}"
   end
 
-  def build_pg_prompt(post)
+  def build_pg_prompt(post, article_type: nil)
     structured = post.structured_content || {}
     body = structured['body'] || ""
     post_title = post.title || ""
@@ -464,6 +568,7 @@ class PostGenerationJudge
       ("expulsion order" for a policy that functionally expels people) is good writing.
       Strong language that substitutes for thinking ("those people are evil") is bad writing.
       The test is: does the rhetoric illuminate or obscure?
+      #{article_type == "community_defense" ? "\n      Note: This article is classified as community_defense. Community defense pieces use a\n      manifesto register — strong declarations, personal voice, comprehensive length.\n      Judge the THINKING, not the register. Length and passion are features, not bugs." : ""}
 
       ## TITLE:
       #{post_title}
@@ -517,6 +622,50 @@ class PostGenerationJudge
     return "(no tweet content available)" if tweet_texts.blank?
 
     tweet_texts.map { |url, text| "#{url}\n#{text}" }.join("\n---\n").truncate(3000)
+  end
+
+  def closing_type_instructions(article_type)
+    case article_type
+    when "policy_argument"
+      <<~INST.strip
+        Evaluate whether the closing contains a SPECIFIC action CTA (policy_argument type).
+        - Score 1.0 if: Closing names a specific action the reader can take (call someone, vote on something, sign something). Not vague "get involved."
+        - Score 0.7 if: Closing has a directional call to action but lacks specificity (e.g., "hold them accountable" without naming who/how).
+        - Score 0.4 if: Closing is a general rallying cry without specific action.
+        - Score 0.0 if: Closing just summarizes. No call to action at all.
+      INST
+    when "community_defense"
+      <<~INST.strip
+        Evaluate whether the closing builds to a CRESCENDO MANIFESTO (community_defense type).
+        - Score 1.0 if: Closing is a personal declaration or manifesto that builds to a peak. "I am...", "We are...", personal voice at maximum intensity. Reads like a speech you'd cheer for.
+        - Score 0.7 if: Closing has strong personal voice and escalating energy, but doesn't quite reach manifesto intensity.
+        - Score 0.4 if: Closing has some personal voice but feels like it's wrapping up rather than building to a peak.
+        - Score 0.0 if: Closing is a standard summary or generic CTA. No personal voice or crescendo.
+      INST
+    when "tech_showcase"
+      <<~INST.strip
+        Evaluate whether the closing ends with WONDER/VISION (tech_showcase type).
+        - Score 1.0 if: Closing paints a vision of what this technology means for the future. "What does this mean for..." — wonder, not just summary.
+        - Score 0.7 if: Closing gestures at implications but doesn't fully paint the vision.
+        - Score 0.4 if: Closing summarizes the tech without forward-looking vision.
+        - Score 0.0 if: Closing is a standard article wrap-up. No wonder or vision.
+      INST
+    when "profile_piece"
+      <<~INST.strip
+        Evaluate whether the closing ends with a HUMAN MOMENT (profile_piece type).
+        - Score 1.0 if: Closing reveals something deeply human about the subject. A telling detail, a quiet moment, something that shows who they are beyond their resume.
+        - Score 0.7 if: Closing has a human touch but it's more summarizing achievements than revealing character.
+        - Score 0.4 if: Closing is a standard biographical wrap-up.
+        - Score 0.0 if: Closing is a generic article ending with no human detail.
+      INST
+    else
+      <<~INST.strip
+        Evaluate whether the closing matches the article's apparent type.
+        - Score 1.0 if: Closing clearly matches the article's tone and purpose (action CTA for policy, crescendo for personal, vision for tech, human moment for profile).
+        - Score 0.5 if: Closing is adequate but generic — could fit any article type.
+        - Score 0.0 if: Closing feels disconnected from the article's type and tone.
+      INST
+    end
   end
 
   def parse_scores(response)

@@ -1,0 +1,110 @@
+name: voice_traits_consolidated
+description: |
+  CONSOLIDATED TEST: Tests that Stage 1 identifies multiple voice traits from
+  rich ephemeral content that combines Garry's signature patterns.
+
+  Consolidates 5 previous standalone cases:
+  - sounds_like_garry_bold_claim (bold_claim trait)
+  - sounds_like_garry_optimistic (optimistic_action trait)
+  - sounds_like_garry_punchy (punchy_standalone trait)
+  - sounds_like_garry_villain (name_the_villain trait)
+  - cross_domain_analogy (cross_domain_connection trait)
+
+  This saves ~8 LLM API calls (5 tests → 1 test) while preserving coverage.
+
+content:
+  tweets:
+    - role: root
+      author_username: garrytan
+      raw_content: |
+        The California Teachers Association killed SB 1234. Not "various stakeholders
+        raised concerns" — THE CTA KILLED IT.
+
+        We know exactly who blocked school choice: President David Goldberg
+        and every legislator who took their money.
+
+        This is the same pattern everywhere. Housing, education, transit — the
+        incumbents protect their turf while pretending it's about the public good.
+        It's like self-driving cars: the taxi lobby fights technology that saves lives
+        because it threatens their monopoly.
+
+        But here's the thing: we're going to win anyway.
+
+        Competence is a superpower. The market doesn't care about your intentions.
+        It cares about your outcomes. And our outcomes are going to be undeniable.
+
+        San Francisco will be the greatest city in the world again. Not "could be" — WILL BE.
+        The comeback starts NOW.
+
+expectations:
+  # Stage 1 should identify multiple voice traits
+  - type: outline_has_sounds_like_garry
+    min_elements: 3
+    require_traits:
+      - bold_claim
+      - name_the_villain
+
+  # Villain names preserved
+  - type: body_contains_any
+    patterns:
+      - "/California Teachers Association/i"
+      - "/CTA/i"
+      - "/David Goldberg/i"
+
+  # Cross-domain connection preserved
+  - type: body_contains_any
+    patterns:
+      - "/self-driving/i"
+      - "/taxi/i"
+      - "/housing/i"
+      - "/transit/i"
+
+  # Optimistic/forward-looking language preserved
+  - type: body_contains_any
+    patterns:
+      - "/greatest city/i"
+      - "/WILL BE/i"
+      - "/comeback/i"
+      - "/going to win/i"
+
+  # Punchy concepts preserved
+  - type: body_contains_any
+    patterns:
+      - "/competence/i"
+      - "/superpower/i"
+      - "/outcomes/i"
+
+  # Should NOT hedge
+  - type: body_excludes
+    patterns:
+      - "/could potentially/i"
+      - "/might be/i"
+      - "/It is important to note/i"
+      - "/some say/i"
+
+  # Phase 1 should produce outline with source_density
+  - type: has_outline
+    required_fields:
+      - source_density
+
+  # Voice fidelity check — ALL 5 trait families tested
+  - type: quality_check
+    criteria:
+      voice_fidelity: 0.75
+      sounds_like_garry_usage: 0.7
+    skip_if_no_articles:
+      - uses_article_facts
+      - attribution_accuracy
+      - no_vague_attributions
+      - no_embed_repetition
+      - pg_approval
+
+tags:
+  - voice
+  - consolidated
+  - sounds_like_garry
+  - bold_claim
+  - name_the_villain
+  - cross_domain
+  - optimistic_action
+  - punchy_standalone

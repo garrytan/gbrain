@@ -1,0 +1,38 @@
+name: asian_american_community_defense
+description: |
+  THE critical community_defense test. Personal voice, crescendo manifesto closing,
+  longer form (800+ words). Based on the Asian American Excellence article (11.2K views).
+
+  This tests the core v3.2 hypothesis: community defense articles need personal voice
+  as the ENGINE, not just evidence. Manifesto closings, not standard CTAs.
+
+fixture_name: bundle_asian_american
+
+cleanup_post: false
+
+expectations:
+  # Community defense articles should be longer
+  - type: body_min_length
+    min_words: 600
+
+  # Basic structure
+  - type: has_title
+    min_words: 3
+    max_words: 15
+
+  - type: has_tldr
+    min_chars: 50
+    max_chars: 300
+
+  # Quality check — community_defense archetype
+  # Lower pg_approval threshold (0.35) because manifesto register triggers PG's
+  # "this is rhetoric" reflex, but the THINKING should still be sharp.
+  - type: quality_check
+    criteria:
+      voice_fidelity: 0.8
+      builds_to_crescendo: 0.7
+      closing_appropriate_to_type: 0.7
+      screenshottable_line: 0.5
+      headline_quality: 0.6
+      personal_voice_preserved: 0.6
+      pg_approval: 0.35

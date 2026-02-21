@@ -1,0 +1,62 @@
+name: bundle_union_power_consolidated
+description: |
+  CONSOLIDATED TEST: Tests multiple aspects of posts generated from the
+  bundle_union_power (teachers union strike) thread with linked articles.
+  Replaces bundle_1069_consolidated.
+
+  Tests: tweet embeds, article facts, meta validation, quality checks,
+  no expanded tweet media duplication, screenshottable_line, no self-quoting.
+
+  Absorbs: no_self_quoting (garrytan root tweets should not be blockquoted).
+
+fixture_name: bundle_union_power
+
+cleanup_post: false
+
+expectations:
+  # Basic structure
+  - type: has_title
+    min_words: 3
+    max_words: 12
+
+  - type: has_tldr
+    min_chars: 50
+    max_chars: 300
+
+  # Must embed at least one tweet
+  - type: body_contains
+    patterns:
+      - "{{tweet:"
+
+  # Body must be substantive
+  - type: body_min_length
+    min_words: 100
+
+  # No duplicate media from expanded tweets
+  - type: no_expanded_tweet_media_duplication
+
+  # If meta is provided, validate its structure
+  - type: has_meta_feedback
+
+  # == no_self_quoting expectations (absorbed from no_self_quoting.yml) ==
+  # Must NOT have excerpt cutouts quoting the author (Garry Tan)
+  - type: body_excludes
+    patterns:
+      - "/\\{\\{excerpt:\\d+\\|[^}]+\\|Garry\\s*Tan\\}\\}/i"
+
+  # Must NOT have markdown blockquotes mentioning the author
+  - type: body_excludes
+    patterns:
+      - "/^>.*@garrytan/im"
+      - "/^>.*Garry Tan/im"
+
+  # Quality check — policy_argument archetype
+  - type: quality_check
+    criteria:
+      voice_fidelity: 0.7
+      concept_richness: 0.6
+      plain_rhetoric: 0.6
+      pg_approval: 0.5
+      screenshottable_line: 0.5
+      headline_quality: 0.6
+      kitchen_table_translation: 0.5

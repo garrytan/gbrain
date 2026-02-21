@@ -1,0 +1,64 @@
+name: bundle_mahan_housing_policy
+description: |
+  CONSOLIDATED TEST: Tests posts generated from the Mahan governor race /
+  housing policy bundle. Replaces bundle_jane_kim_consolidated.
+
+  Policy_argument archetype — data-rich, specific CTA, evidence-driven.
+  Tests: article facts usage, attribution, outline creation, quality checks.
+
+fixture_name: bundle_mahan_housing
+
+cleanup_post: false
+
+expectations:
+  # Basic structure
+  - type: has_title
+    min_words: 3
+    max_words: 15
+
+  - type: has_tldr
+    min_chars: 50
+    max_chars: 300
+
+  # Must embed at least one tweet
+  - type: body_contains
+    patterns:
+      - "{{tweet:"
+
+  # Should mention housing or governor topic
+  - type: body_contains_any
+    patterns:
+      - "/housing/i"
+      - "/governor/i"
+      - "/Mahan/i"
+      - "/San Jose/i"
+
+  # Should have a featured image
+  - type: has_featured_image
+
+  # MUST have an outline with required fields
+  - type: has_outline
+    required_fields:
+      - hook
+      - sections
+      - closing
+      - cta_recommendation
+
+  # Outline sources cited — 50% ratio
+  - type: outline_sources_cited
+    min_ratio: 0.50
+    exclude_author_tweets: true
+
+  # Quality check — policy_argument archetype
+  - type: quality_check
+    criteria:
+      uses_article_facts: 0.6
+      attribution_accuracy: 0.6
+      voice_fidelity: 0.7
+      valid_structure: 0.9
+      plain_rhetoric: 0.6
+      pg_approval: 0.5
+      screenshottable_line: 0.5
+      closing_appropriate_to_type: 0.6
+      headline_quality: 0.6
+      kitchen_table_translation: 0.5
