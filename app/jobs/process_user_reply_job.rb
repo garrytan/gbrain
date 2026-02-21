@@ -53,7 +53,11 @@ class ProcessUserReplyJob < ApplicationJob
     GenerateResponseJob.perform_later(reply.id)
 
     # Extract follow-up prompts for re-engagement (idempotent — cron job also catches these)
-    FollowUpExtractionService.new(source: reply).extract!
+    begin
+      FollowUpExtractionService.new(source: reply).extract!
+    rescue => e
+      Rails.logger.warn("[ProcessUserReplyJob] Follow-up extraction failed (non-critical): #{e.class} - #{e.message}")
+    end
 
     Rails.logger.info("[ProcessUserReplyJob] Processed reply ##{user_reply_id}: #{extracted.size} memories extracted")
   rescue => e
