@@ -1,19 +1,5 @@
 <% content_for :title, "#{@election.name} — Garry's List Voter Guide" %>
 
-<%
-  level_order = %w[municipal county state federal regional judicial other]
-  level_labels = {
-    "municipal" => "Local Races",
-    "county" => "County Races",
-    "state" => "State Races",
-    "federal" => "Federal Races",
-    "regional" => "Regional Races",
-    "judicial" => "Judicial Races",
-    "other" => "Other Races"
-  }
-  races_by_level = @races.group_by { |r| r.office&.level || "other" }
-%>
-
 <div class="max-w-4xl mx-auto px-4 sm:px-6 py-8">
 
   <%= render "elections/countdown_banner", election: @election %>
@@ -24,62 +10,40 @@
       <h2 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4">Your Ballot</h2>
     </div>
 
-    <% if authenticated? && current_user.city.present? %>
+    <% has_districts = authenticated? && current_user.districts.present? %>
+
+    <% if has_districts %>
       <p class="text-sm text-hills mb-6">
         <span class="inline-flex items-center gap-1 bg-fog px-2 py-1 rounded text-earth-dark">
           <%= current_user.city %><%= ", #{current_user.state}" if current_user.state.present? %>
-          <% if current_user.supervisor_district.present? %>
+          <% if current_user.primary_district_type.present? && current_user.primary_district_code.present? %>
+            &middot; <%= current_user.primary_district_type.titleize %> <%= current_user.primary_district_code %>
+          <% elsif current_user.supervisor_district.present? %>
             &middot; District <%= current_user.supervisor_district %>
           <% end %>
         </span>
       </p>
-    <% end %>
-
-    <% level_order.each do |level| %>
-      <% races = races_by_level[level] %>
-      <% next unless races.present? %>
-
-      <div class="mt-6">
-        <h3 class="text-sm font-semibold text-hills uppercase tracking-wide mb-3"><%= level_labels[level] || level.titleize %></h3>
-
-        <div class="divide-y divide-fog-dark/60">
-          <% races.each do |race| %>
-            <div class="py-3">
-              <% endorsed = race.endorsed_candidate %>
-              <p class="font-display text-lg font-bold text-earth-dark">
-                <%= link_to race.to_s, election_race_path(race), class: "hover:text-bridge hover:underline" %><% if endorsed %>: <%= endorsed.person.name %><% end %>
-              </p>
-              <% if endorsed %>
-                <div class="border-l-[3px] border-bridge pl-3 mt-2">
-                  <p class="text-sm">
-                    <span class="text-sm font-semibold text-bridge">✓ GL Endorsed</span>
-                  </p>
-                  <% if endorsed.gl_reasoning.present? %>
-                    <div data-controller="text-clamp" data-text-clamp-lines-value="8">
-                      <p class="text-sm text-hills mt-1 line-clamp-[8]" data-text-clamp-target="text"><%= endorsed.gl_reasoning %></p>
-                      <button class="text-sm text-bridge hover:underline mt-1 hidden" data-text-clamp-target="toggle" data-action="text-clamp#toggle">Read more</button>
-                    </div>
-                  <% end %>
-                </div>
-              <% end %>
-            </div>
-          <% end %>
-        </div>
+    <% else %>
+      <%# Address prompt for users without districts %>
+      <div class="mb-6">
+        <p class="text-sm text-hills mb-2">Enter your address to see your personalized ballot.</p>
+        <%= form_with url: elections_lookup_address_path, method: :post, data: { turbo_stream: true } do |f| %>
+          <div class="flex gap-2">
+            <%= f.text_field :address,
+              placeholder: "e.g. 123 Main St, San Francisco, CA",
+              class: "flex-1 text-sm border border-fog-dark/40 rounded px-3 py-2 focus:outline-none focus:ring-1 focus:ring-bridge",
+              required: true %>
+            <%= f.submit "Look up",
+              class: "text-sm bg-bridge text-white px-4 py-2 rounded hover:bg-bridge-dark cursor-pointer",
+              data: { turbo_submits_with: "Looking up..." } %>
+          </div>
+        <% end %>
       </div>
     <% end %>
 
-    <%# ── Ballot Measures ── %>
-    <% if @all_measures.any? %>
-      <div class="mt-6">
-        <h3 class="text-sm font-semibold text-hills uppercase tracking-wide mb-3">Ballot Measures</h3>
-
-        <div class="divide-y divide-fog-dark/60">
-          <% @all_measures.each do |measure| %>
-            <%= render "elections/measure_item", measure: measure %>
-          <% end %>
-        </div>
-      </div>
-    <% end %>
+    <div id="ballot-content">
+      <%= render "elections/ballot_content", races: @races, measures: @all_measures, location: nil, election: @election %>
+    </div>
   </div>
 
   <%# ── All Endorsements ── %>

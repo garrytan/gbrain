@@ -50,4 +50,97 @@ namespace :users do
       file.close
     end
   end
+
+  desc "Geocode membership.location → user districts for users missing district data"
+  task backfill_districts: :environment do
+    include GracefulShutdown
+
+    log_path = Rails.root.join("log", "backfill_districts.log")
+    log_file = File.open(log_path, "w")
+    log_file.sync = true
+
+    log = ->(msg) {
+      line = "[#{Time.current.strftime('%H:%M:%S.%L')}] #{msg}"
+      puts line
+      log_file.puts(line)
+    }
+
+    def kill_file_name = "backfill_districts"
+
+    begin
+      task_start = Time.current
+      log.call "═" * 60
+      log.call "▶ BACKFILL DISTRICTS"
+      log.call "  Log file: #{log_path}"
+      log.call "  Kill file: touch tmp/.kill.backfill_districts"
+      log.call "═" * 60
+
+      users = User.joins(:membership)
+        .where("memberships.location IS NOT NULL AND memberships.location != ''")
+        .where("users.districts = '{}' OR users.districts IS NULL")
+      total = users.count
+
+      log.call ""
+      log.call "▶ Geocoding #{total} users with membership.location but no districts"
+      log.call "─" * 60
+
+      processed = 0
+      succeeded = 0
+      failed = 0
+      step_start = Time.current
+
+      users.find_each do |user|
+        break if should_stop?
+
+        processed += 1
+        location = user.membership.location
+
+        # Log first 10, every 50th, and last
+        if processed <= 10 || processed % 50 == 0 || processed == total
+          elapsed = Time.current - step_start
+          rate = processed > 0 ? (elapsed / processed) : 0
+          remaining = (total - processed) * rate
+          eta = remaining > 1 ? " ETA: #{(remaining / 60).to_i}m #{(remaining % 60).to_i}s" : ""
+          pct = total > 0 ? ((processed.to_f / total) * 100).round(1) : 0
+          log.call "  → [#{processed}/#{total}] (#{pct}%)#{eta} [User:#{user.id}] #{location.to_s.truncate(50)}"
+        end
+
+        begin
+          result = AddressGeocodeService.geocode(location)
+          if result && result[:districts].present?
+            user.update_from_geocode_result(result)
+            succeeded += 1
+          else
+            failed += 1
+          end
+        rescue => e
+          failed += 1
+          log.call "  ✗ [User:#{user.id}] #{e.class}: #{e.message}"
+          log.call e.backtrace.first(3).map { |l| "    #{l}" }.join("\n")
+        end
+
+        # Throttle: ~120 calls/min, under Cicero's 200/min limit
+        sleep 0.5
+      end
+
+      duration = (Time.current - step_start).round(1)
+      log.call ""
+      if should_stop?
+        report_shutdown(processed: processed, remaining: total - processed, log_method: log)
+      end
+      log.call "✓ Geocoding complete: #{succeeded} succeeded, #{failed} failed out of #{processed} processed (#{duration}s)"
+
+      total_duration = (Time.current - task_start).round(1)
+      log.call ""
+      log.call "═" * 60
+      log.call "✓ BACKFILL DISTRICTS COMPLETE (#{total_duration}s)"
+      log.call "═" * 60
+    rescue => e
+      log.call "✗ FATAL: #{e.class}: #{e.message}"
+      log.call e.backtrace.first(5).join("\n")
+      raise
+    ensure
+      log_file.close
+    end
+  end
 end

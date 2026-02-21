@@ -115,6 +115,12 @@ module ActiveSupport
         CaSosService.any_instance.stubs(:http_get).returns({})
         SfElectionsService.any_instance.stubs(:http_get).returns([])
 
+        # Stub geocoding services (AddressGeocodeService dependencies)
+        CiceroDistrictService.any_instance.stubs(:lookup_coordinates).returns({ districts: {} })
+        CiceroDistrictService.any_instance.stubs(:lookup_address).returns(nil)
+        SfDistrictGis.stubs(:lookup).returns(nil)
+        DistrictLookupService.stubs(:lookup_all).returns({})
+
         # Stub Stripe
         Stripe::Checkout::Session.stubs(:create).returns(
           OpenStruct.new(id: "cs_test_stub", url: "https://checkout.stripe.com/stub")

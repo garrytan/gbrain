@@ -36,6 +36,7 @@ Rails.application.routes.draw do
   # Elections (voter guide + personalized ballot + race detail)
   scope "/elections" do
     get "/", to: "elections#index", as: :elections
+    post "/lookup_address", to: "elections#lookup_address", as: :elections_lookup_address
     get "/races/:id", to: "elections#show_race", as: :election_race
     get "/ballot", to: redirect("/elections", status: 301)
   end

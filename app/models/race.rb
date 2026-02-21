@@ -42,11 +42,18 @@ class Race < ApplicationRecord
 
   # Returns races relevant to a user's ballot for a given election.
   # Includes all citywide races + district-specific races matching user's districts.
+  # Accepts a User (reads .districts) or a Hash of districts directly.
   # If user has no districts or is nil, returns all races.
-  def self.for_user_ballot(election, user = nil)
+  def self.for_user_ballot(election, user_or_districts = nil)
     races = election.races.includes(:office, :district, candidacies: :person)
 
-    user_districts = user&.districts&.compact_blank
+    user_districts = case user_or_districts
+    when Hash then user_or_districts.compact_blank
+    when ->(u) { u.respond_to?(:districts) }
+      user_or_districts.districts&.compact_blank
+    else nil
+    end
+
     if user_districts.present?
       # Normalize Cicero-style keys to District model types
       normalized = user_districts.filter_map { |key, code|
@@ -55,12 +62,15 @@ class Race < ApplicationRecord
       }
 
       if normalized.any?
-        district_ids = normalized
-          .map { |type, code| District.where(district_type: type, code: code) }
+        # Match citywide races (no district_type) + races matching user's districts.
+        # Uses district_type/district_number columns on Race directly, since
+        # District FK records may not exist for all races.
+        citywide = races.where(district_type: [nil, "", "citywide"])
+        district_match = normalized
+          .map { |type, code| races.where(district_type: type, district_number: code.to_i) }
           .reduce { |combined, scope| combined.or(scope) }
-          .pluck(:id)
 
-        races.where(district_id: [nil] + district_ids)
+        citywide.or(district_match)
       else
         races
       end

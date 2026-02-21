@@ -150,6 +150,27 @@ class User < ApplicationRecord
     political_profile || create_political_profile!
   end
 
+  # Apply geocode result from AddressGeocodeService to user fields.
+  # Single source of truth for "geocode result → user fields".
+  def update_from_geocode_result(result)
+    sf_supervisor = result[:districts]["sf_supervisor"]&.to_i
+    sf_supervisor = nil if sf_supervisor == 0
+
+    update!(
+      address_1: result[:address_1],
+      city: result[:city],
+      state: result[:state],
+      country: result[:country] || "US",
+      county: result[:county],
+      latitude: result[:lat],
+      longitude: result[:lng],
+      districts: result[:districts],
+      primary_district_type: result[:primary_district_type],
+      primary_district_code: result[:primary_district_code],
+      supervisor_district: sf_supervisor
+    )
+  end
+
   # Returns the casual first name for greeting.
   # Prefers Haiku-extracted first_name_extracted (handles cultural names,
   # titles like "Dr.", compound names like "J. Robert Oppenheimer" → "Robert").
