@@ -89,6 +89,22 @@ const defaultProps: MembershipReviewerProps = {
   csrfToken: 'test-csrf-token',
 };
 
+// ─── matchMedia mock (jsdom doesn't implement it) ────────────────
+
+function mockMatchMedia(matches = false) {
+  const listeners: ((e: MediaQueryListEvent) => void)[] = [];
+  const mql = {
+    matches,
+    addEventListener: (_event: string, fn: (e: MediaQueryListEvent) => void) => listeners.push(fn),
+    removeEventListener: (_event: string, fn: (e: MediaQueryListEvent) => void) => {
+      const idx = listeners.indexOf(fn);
+      if (idx >= 0) listeners.splice(idx, 1);
+    },
+  };
+  vi.stubGlobal('matchMedia', vi.fn().mockReturnValue(mql));
+  return { mql, listeners };
+}
+
 // ─── Fetch Mock ──────────────────────────────────────────────────
 
 function createFetchMock() {
@@ -115,6 +131,7 @@ describe('MembershipReviewer', () => {
   let fetchMock: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
+    mockMatchMedia(false); // desktop by default
     fetchMock = createFetchMock();
     vi.stubGlobal('fetch', fetchMock);
     // Clear URL hash so tests don't bleed state into each other
@@ -123,6 +140,7 @@ describe('MembershipReviewer', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it('renders loading state initially', () => {
@@ -1510,5 +1528,39 @@ describe('MembershipReviewer', () => {
       expect(screen.getByText(/Delivered/)).toBeInTheDocument();
       expect(screen.getByText(/Opened/)).toBeInTheDocument();
     });
+  });
+
+  // ─── Mobile layout ───────────────────────────────────────────
+
+  it('mobile: shows hamburger + info buttons, sidebar not inline', async () => {
+    mockMatchMedia(true); // mobile viewport
+    HTMLDialogElement.prototype.showModal = vi.fn(function (this: HTMLDialogElement) {
+      this.setAttribute('open', '');
+    });
+    HTMLDialogElement.prototype.close = vi.fn(function (this: HTMLDialogElement) {
+      this.removeAttribute('open');
+      this.dispatchEvent(new Event('close'));
+    });
+
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getAllByText('Jane Chen').length).toBeGreaterThanOrEqual(1);
+    });
+
+    // MobileHeaderBar should be present
+    expect(screen.getByTestId('mobile-hamburger')).toBeInTheDocument();
+    expect(screen.getByTestId('mobile-info')).toBeInTheDocument();
+
+    // Inline sidebar (w-60) should NOT exist on mobile
+    expect(document.querySelector('.w-60')).toBeNull();
+
+    // Status bar should be hidden on mobile
+    expect(screen.queryByText(/j\/k nav/)).not.toBeInTheDocument();
+
+    // Clicking hamburger opens sidebar drawer
+    fireEvent.click(screen.getByTestId('mobile-hamburger'));
+    const dialog = document.querySelector('dialog[open]');
+    expect(dialog).not.toBeNull();
+    expect(dialog!.textContent).toContain('Jane Chen');
   });
 });

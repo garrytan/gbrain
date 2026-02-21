@@ -35,3 +35,12 @@ prop_d_2024:
   gl_position: no_position
   gl_reasoning:
   plain_english_summary: Changes how city commissions are organized and staffed.
+
+prop_a_2026:
+  election: november_2026
+  identifier: Prop A
+  title: School Infrastructure Bond
+  official_summary: Authorizes $500 million in bonds for school infrastructure improvements.
+  gl_position: "yes"
+  gl_reasoning: Our schools need investment. Aging buildings hurt student outcomes.
+  plain_english_summary: A $500 million bond to fix and improve school buildings.

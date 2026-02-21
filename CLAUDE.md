@@ -430,8 +430,9 @@ EVAL_VERBOSE=1 bin/test-lane --eval test/evals/applicant_affinity_eval_test.rb -
 
 **Categories:** tool_usage, voice_fidelity, onboarding, disagreement, group_recommendations
 
-**When to Run Evals (MANDATORY):**
-- **Any change to prompts, eval tests, eval fixtures, eval YAML cases, or eval judges** — you MUST run the affected evals before considering the task complete. Don't wait for approval to run them — just kick them off in the background as soon as the code changes are done. They must pass at least once before committing.
+**When to Run Evals (MANDATORY — NO EXCEPTIONS):**
+- **ANY change to prompts, prompt workflow, tools, tool definitions, prompt builders, eval tests, eval fixtures, eval YAML cases, or eval judges** — you MUST run the affected evals before considering the task complete. This includes changes to: system prompts, tool descriptions, tool input schemas, conversation thread formatting, voice concerns, or anything that affects what the LLM sees. Don't wait for approval to run them — just kick them off in the background as soon as the code changes are done. They must pass at least once before committing.
+- **Prompt changes are NOT verified by unit tests alone.** Unit tests verify code paths and method signatures. Only evals verify that the LLM actually follows the prompt instructions. Both must pass.
 - Before/after prompt changes - verify you didn't break existing behavior
 - Adding new behavior - write the eval first, then update the prompt
 - Debugging agent issues - add a case that reproduces the bug

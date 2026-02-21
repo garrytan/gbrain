@@ -1,0 +1,24 @@
+# Incumbent fixtures for testing
+
+lurie_mayor:
+  office: sf_mayor
+  person: daniel_lurie
+  status: active
+  term_start: "2025-01-08"
+  term_end: "2029-01-08"
+
+dorsey_d6:
+  office: sf_board_of_supervisors
+  person: matt_dorsey
+  district: supervisor_6
+  status: active
+  term_start: "2024-01-08"
+  term_end: "2028-01-08"
+
+mandelman_d8:
+  office: sf_board_of_supervisors
+  person: rafael_mandelman
+  district: supervisor_8
+  status: active
+  term_start: "2024-01-08"
+  term_end: "2028-01-08"

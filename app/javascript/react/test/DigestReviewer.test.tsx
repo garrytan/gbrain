@@ -77,6 +77,21 @@ const defaultProps: DigestReviewerProps = {
   csrfToken: 'test-csrf-token',
 };
 
+// ─── matchMedia mock (jsdom doesn't implement it) ───────────
+function mockMatchMedia(matches = false) {
+  const listeners: ((e: MediaQueryListEvent) => void)[] = [];
+  const mql = {
+    matches,
+    addEventListener: (_event: string, fn: (e: MediaQueryListEvent) => void) => listeners.push(fn),
+    removeEventListener: (_event: string, fn: (e: MediaQueryListEvent) => void) => {
+      const idx = listeners.indexOf(fn);
+      if (idx >= 0) listeners.splice(idx, 1);
+    },
+  };
+  vi.stubGlobal('matchMedia', vi.fn().mockReturnValue(mql));
+  return { mql, listeners };
+}
+
 // Always return a valid fetch response for any URL
 function createFetchMock() {
   return vi.fn().mockImplementation((url: string) => {
@@ -115,11 +130,13 @@ describe('DigestReviewer', () => {
   beforeEach(() => {
     fetchMock = createFetchMock();
     vi.stubGlobal('fetch', fetchMock);
+    mockMatchMedia(false); // desktop by default
     window.location.hash = '';
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it('renders the digest header', async () => {
@@ -925,6 +942,27 @@ describe('DigestReviewer', () => {
     fireEvent.keyDown(window, { key: 'k' });
     await waitFor(() => {
       expect(window.location.hash).toBe('#email-2');
+    });
+  });
+
+  // ─── Mobile rendering ─────────────────────────────────────
+
+  it('mobile: shows hamburger + info buttons, sidebar not inline', async () => {
+    mockMatchMedia(true); // mobile
+    render(<DigestReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByTestId('mobile-hamburger')).toBeInTheDocument();
+      expect(screen.getByTestId('mobile-info')).toBeInTheDocument();
+    });
+    // Desktop sidebar should not be inline
+    expect(document.querySelector('.w-60')).toBeNull();
+  });
+
+  it('mobile: shows Preview button instead of inline preview pane', async () => {
+    mockMatchMedia(true); // mobile
+    render(<DigestReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByTestId('mobile-preview-btn')).toBeInTheDocument();
     });
   });
 });

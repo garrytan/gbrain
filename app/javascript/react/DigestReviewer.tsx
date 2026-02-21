@@ -8,6 +8,8 @@ import { ItemList, FilterTabs, SidebarSearch } from './shared/ItemList';
 import { UserInfoPanel } from './shared/UserInfoPanel';
 import { useListNavigation } from './shared/useListNavigation';
 import { useHashSelection } from './shared/useHashSelection';
+import { useIsMobile } from './shared/useIsMobile';
+import { MobileOverlay, MobileHeaderBar } from './shared/MobileLayout';
 
 // ─── Types ──────────────────────────────────────────────────────
 
@@ -781,56 +783,109 @@ function DigestReviewer({
     return () => clearInterval(interval);
   }, [sendingCount, selectedId, emailsUrl, csrfToken]);
 
+  // Mobile layout state
+  const isMobile = useIsMobile();
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [infoOpen, setInfoOpen] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+
+  const handleSidebarSelect = useCallback((id: number) => {
+    setSelectedId(id);
+    if (isMobile) setSidebarOpen(false);
+  }, [isMobile]);
+
+  // ─── Extracted content (rendered once, placed in desktop panel or mobile overlay) ───
+
+  const sidebarContent = (
+    <div className="flex flex-col h-full bg-[var(--fog-light,#f9fafb)]">
+      <div className="p-3 border-b border-[var(--fog-dark,#d1d5db)]">
+        <div className="text-sm font-semibold">
+          {run.frequency.charAt(0).toUpperCase() + run.frequency.slice(1)} Digest
+        </div>
+        <div className="text-xs text-gray-500 mt-0.5">
+          {new Date(run.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+        </div>
+        <FilterTabs
+          active={digestFilter}
+          onChange={setDigestFilter}
+          tabs={[
+            { key: 'to_review', label: 'To Review' },
+            { key: 'skipped', label: 'Skipped' },
+            { key: 'sent', label: 'Sent' },
+            { key: 'all', label: 'All' },
+          ]}
+        />
+        <div className="text-[11px] text-gray-400 mt-1 mb-1.5">
+          {run.total_count} users | {approvedCount} queued | {skippedCount} skipped | {pendingCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{sentCount > 0 ? ` | ${sentCount} sent` : ''}
+        </div>
+        <SidebarSearch value={digestSearch} onChange={setDigestSearch} placeholder="Search by name or email..." />
+      </div>
+      <ItemList
+        items={filteredEmails.map(e => ({ id: e.id, label: e.user_name, subLabel: e.user_email, status: e.status }))}
+        selectedId={selectedId}
+        onSelect={handleSidebarSelect}
+      />
+    </div>
+  );
+
+  const contextContent = detail ? (
+    <div className="flex-1 overflow-y-auto">
+      <UserInfoPanel
+        name={detail.user_name}
+        email={detail.user_email}
+        affinityScore={detail.affinity_score}
+        adminSummary={detail.admin_summary}
+        membershipStatus={detail.membership_status}
+        socialConnections={detail.social_connections || []}
+        memories={detail.memories || []}
+        userId={detail.user_id}
+      />
+      <div className="px-3 pb-3">
+        <EmbedsReference posts={embeddablePosts} media={embeddableMedia} />
+        <DiffPanel diff={detail.diff} />
+        <AiLogsPanel detail={detail} />
+        <UserContextPanel context={detail.user_context} />
+      </div>
+    </div>
+  ) : (
+    <div className="p-6 text-gray-400 text-[13px] text-center">Select a user</div>
+  );
+
   return (
     <div className="flex flex-col h-full font-sans relative">
       <Toast message={actionToast} />
 
+      {/* Mobile header bar */}
+      {isMobile && (
+        <MobileHeaderBar
+          title={detail ? detail.user_name : 'Digest'}
+          onOpenSidebar={() => setSidebarOpen(true)}
+          onOpenInfo={() => setInfoOpen(true)}
+        />
+      )}
+
       {/* Three-pane row */}
       <div className="flex flex-1 overflow-hidden">
-        {/* Left pane: user list */}
-        <div className="w-60 border-r border-[var(--fog-dark,#d1d5db)] flex flex-col bg-[var(--fog-light,#f9fafb)] shrink-0">
-          <div className="p-3 border-b border-[var(--fog-dark,#d1d5db)]">
-            <div className="text-sm font-semibold">
-              {run.frequency.charAt(0).toUpperCase() + run.frequency.slice(1)} Digest
-            </div>
-            <div className="text-xs text-gray-500 mt-0.5">
-              {new Date(run.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
-            </div>
-            <FilterTabs
-              active={digestFilter}
-              onChange={setDigestFilter}
-              tabs={[
-                { key: 'to_review', label: 'To Review' },
-                { key: 'skipped', label: 'Skipped' },
-                { key: 'sent', label: 'Sent' },
-                { key: 'all', label: 'All' },
-              ]}
-            />
-            <div className="text-[11px] text-gray-400 mt-1 mb-1.5">
-              {run.total_count} users | {approvedCount} queued | {skippedCount} skipped | {pendingCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{sentCount > 0 ? ` | ${sentCount} sent` : ''}
-            </div>
-            <SidebarSearch value={digestSearch} onChange={setDigestSearch} placeholder="Search by name or email..." />
+        {/* Left pane: user list (desktop only) */}
+        {!isMobile && (
+          <div className="w-60 border-r border-[var(--fog-dark,#d1d5db)] flex flex-col shrink-0">
+            {sidebarContent}
           </div>
-          <ItemList
-            items={filteredEmails.map(e => ({ id: e.id, label: e.user_name, subLabel: e.user_email, status: e.status }))}
-            selectedId={selectedId}
-            onSelect={setSelectedId}
-          />
-        </div>
+        )}
 
         {/* Center pane: email editor */}
         <div className="flex-1 flex flex-col overflow-hidden min-w-0">
           {/* Top bar */}
-          <div className="px-4 py-2 border-b border-[var(--fog-dark,#d1d5db)] flex items-center justify-between bg-[#fafafa] shrink-0">
-            <div className="text-[13px] text-gray-500">
+          <div className={`px-3 py-2 border-b border-[var(--fog-dark,#d1d5db)] flex items-center justify-between bg-[#fafafa] shrink-0 flex-wrap gap-1`}>
+            <div className={`${isMobile ? 'text-[11px]' : 'text-[13px]'} text-gray-500`}>
               {approvedCount} queued | {skippedCount} skipped | {pendingCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{sentCount > 0 ? ` | ${sentCount} sent` : ''}
             </div>
-            <div className="flex gap-2">
+            <div className={`flex ${isMobile ? 'gap-1.5' : 'gap-2'}`}>
               {generatedCount > 0 && (
                 <button
                   onClick={handleApproveAll}
                   disabled={loadingAction === 'approveAll'}
-                  className="px-3 py-1.5 text-[13px] rounded border-0 text-white bg-blue-600 cursor-pointer"
+                  className={`${isMobile ? 'px-2 py-1 text-[11px]' : 'px-3 py-1.5 text-[13px]'} rounded border-0 text-white bg-blue-600 cursor-pointer`}
                   style={{ opacity: loadingAction === 'approveAll' ? 0.6 : 1 }}
                 >
                   {loadingAction === 'approveAll' ? 'Queueing...' : `Queue All (${generatedCount})`}
@@ -839,7 +894,7 @@ function DigestReviewer({
               <button
                 onClick={handleSendQueued}
                 disabled={approvedCount === 0 || loadingAction === 'sendQueued'}
-                className={`px-3 py-1.5 text-[13px] rounded border-0 text-white ${
+                className={`${isMobile ? 'px-2 py-1 text-[11px]' : 'px-3 py-1.5 text-[13px]'} rounded border-0 text-white ${
                   approvedCount > 0 ? 'bg-emerald-600 cursor-pointer' : 'bg-gray-300 cursor-default'
                 }`}
                 style={{ opacity: loadingAction === 'sendQueued' ? 0.6 : 1 }}
@@ -850,7 +905,7 @@ function DigestReviewer({
                 <button
                   onClick={handleRetryFailed}
                   disabled={loadingAction === 'retryFailed'}
-                  className="px-3 py-1.5 text-[13px] rounded border-0 text-white bg-amber-600 cursor-pointer"
+                  className={`${isMobile ? 'px-2 py-1 text-[11px]' : 'px-3 py-1.5 text-[13px]'} rounded border-0 text-white bg-amber-600 cursor-pointer`}
                   style={{ opacity: loadingAction === 'retryFailed' ? 0.6 : 1 }}
                 >
                   {loadingAction === 'retryFailed' ? 'Retrying...' : `Retry ${failedCount} Failed`}
@@ -922,10 +977,10 @@ function DigestReviewer({
               </div>
 
               {/* Body: side-by-side editor + preview */}
-              <div className="flex gap-4 mb-3">
+              <div className={`flex gap-4 mb-3${isMobile ? ' flex-col' : ''}`}>
                 {/* Markdown editor */}
                 <div className="flex-1 min-w-0">
-                  <label className="text-xs text-gray-500 block mb-0.5">Markdown</label>
+                  {!isMobile && <label className="text-xs text-gray-500 block mb-0.5">Markdown</label>}
                   <textarea
                     ref={bodyRef}
                     value={editBody}
@@ -934,15 +989,26 @@ function DigestReviewer({
                     onBlur={() => { bodyFocusedRef.current = false; }}
                     className="w-full p-2 border border-gray-300 rounded text-sm font-[Arial,Helvetica,sans-serif] leading-normal resize-none min-h-[200px] box-border bg-white"
                   />
+                  {isMobile && (
+                    <button
+                      onClick={() => setPreviewOpen(true)}
+                      className="mt-2 px-3 py-1.5 text-[13px] border border-gray-300 rounded bg-white text-gray-600 cursor-pointer"
+                      data-testid="mobile-preview-btn"
+                    >
+                      Preview
+                    </button>
+                  )}
                 </div>
-                {/* Rendered preview (debounced) */}
-                <div className="flex-1 min-w-0">
-                  <label className="text-xs text-gray-500 block mb-0.5">Preview</label>
-                  <div
-                    className="p-2 border border-gray-300 rounded text-sm font-[Arial,Helvetica,sans-serif] leading-normal min-h-[200px] bg-white break-words text-[#222]"
-                    dangerouslySetInnerHTML={{ __html: previewHtml }}
-                  />
-                </div>
+                {/* Rendered preview (debounced) — desktop only */}
+                {!isMobile && (
+                  <div className="flex-1 min-w-0">
+                    <label className="text-xs text-gray-500 block mb-0.5">Preview</label>
+                    <div
+                      className="p-2 border border-gray-300 rounded text-sm font-[Arial,Helvetica,sans-serif] leading-normal min-h-[200px] bg-white break-words text-[#222]"
+                      dangerouslySetInnerHTML={{ __html: previewHtml }}
+                    />
+                  </div>
+                )}
               </div>
 
               {/* Error */}
@@ -982,112 +1048,125 @@ function DigestReviewer({
             </div>
 
             {/* Actions - pinned at bottom of center pane */}
-            <div className="flex gap-2 px-4 py-2 flex-wrap shrink-0 border-t border-[var(--fog-dark,#d1d5db)] bg-[#fafafa]">
-              <button
-                onClick={handleSkip}
-                disabled={!isActionable || !!loadingAction}
-                className="px-3 py-1.5 text-[13px] border border-gray-300 rounded bg-white"
-                style={{
-                  cursor: !isActionable || loadingAction ? 'default' : 'pointer',
-                  opacity: !isActionable || loadingAction === 'skip' ? 0.6 : 1,
-                }}
-              >
-                {loadingAction === 'skip' ? (currentStatus === 'skipped' ? 'Unskipping...' : 'Skipping...') : currentStatus === 'skipped' ? '[x] Unskip' : '[x] Skip'}
-              </button>
-              <button
-                onClick={handleApprove}
-                disabled={!isActionable || currentStatus === 'approved' || !!loadingAction}
-                className={`px-3 py-1.5 text-[13px] border-0 rounded text-white ${
-                  isActionable && currentStatus !== 'approved' ? 'bg-blue-600 cursor-pointer' : 'bg-gray-400 cursor-default'
-                }`}
-                style={{ opacity: loadingAction === 'approve' ? 0.6 : 1 }}
-              >
-                {loadingAction === 'approve' ? 'Approving...' : <>[a] Approve & Queue {'\u25B6'}</>}
-              </button>
-              <button
-                onClick={handleSendSingle}
-                disabled={!isActionable || currentStatus !== 'generated' || !!loadingAction}
-                className={`px-3 py-1.5 text-[13px] border-0 rounded text-white ${
-                  isActionable && currentStatus === 'generated' ? 'bg-emerald-600 cursor-pointer' : 'bg-gray-400 cursor-default'
-                }`}
-                style={{ opacity: loadingAction === 'send' ? 0.6 : 1 }}
-              >
-                {isSent ? 'Sent' : loadingAction === 'send' ? 'Sending...' : 'Approve & Send'}
-              </button>
-              <div className="flex-1" />
-              {generatedCount > 0 && (
+            {(() => {
+              const btnText = isMobile ? 'text-[11px]' : 'text-[13px]';
+              const btnPad = isMobile ? 'px-2 py-1' : 'px-3 py-1.5';
+              return (
+              <div className={`flex gap-1.5 px-3 py-2 flex-wrap shrink-0 border-t border-[var(--fog-dark,#d1d5db)] bg-[#fafafa]${isMobile ? ' pb-8' : ''}`}>
                 <button
-                  onClick={handleApproveAll}
-                  disabled={loadingAction === 'approveAll'}
-                  className="px-3 py-1.5 text-[13px] rounded border-0 text-white bg-blue-600 cursor-pointer"
-                  style={{ opacity: loadingAction === 'approveAll' ? 0.6 : 1 }}
+                  onClick={handleSkip}
+                  disabled={!isActionable || !!loadingAction}
+                  className={`${btnPad} ${btnText} border border-gray-300 rounded bg-white`}
+                  style={{
+                    cursor: !isActionable || loadingAction ? 'default' : 'pointer',
+                    opacity: !isActionable || loadingAction === 'skip' ? 0.6 : 1,
+                  }}
                 >
-                  {loadingAction === 'approveAll' ? 'Queueing...' : `Queue All (${generatedCount})`}
+                  {loadingAction === 'skip' ? (currentStatus === 'skipped' ? 'Unskipping...' : 'Skipping...') : currentStatus === 'skipped' ? '[x] Unskip' : '[x] Skip'}
                 </button>
-              )}
-              <button
-                onClick={handleSendQueued}
-                disabled={approvedCount === 0 || loadingAction === 'sendQueued'}
-                className={`px-3 py-1.5 text-[13px] rounded border-0 text-white ${
-                  approvedCount > 0 ? 'bg-emerald-600 cursor-pointer' : 'bg-gray-300 cursor-default'
-                }`}
-                style={{ opacity: loadingAction === 'sendQueued' ? 0.6 : 1 }}
-              >
-                {loadingAction === 'sendQueued' ? 'Sending...' : `Send All Queued (${approvedCount})`}
-              </button>
-              {failedCount > 0 && (
                 <button
-                  onClick={handleRetryFailed}
-                  disabled={loadingAction === 'retryFailed'}
-                  className="px-3 py-1.5 text-[13px] rounded border-0 text-white bg-amber-600 cursor-pointer"
-                  style={{ opacity: loadingAction === 'retryFailed' ? 0.6 : 1 }}
+                  onClick={handleApprove}
+                  disabled={!isActionable || currentStatus === 'approved' || !!loadingAction}
+                  className={`${btnPad} ${btnText} border-0 rounded text-white ${
+                    isActionable && currentStatus !== 'approved' ? 'bg-blue-600 cursor-pointer' : 'bg-gray-400 cursor-default'
+                  }`}
+                  style={{ opacity: loadingAction === 'approve' ? 0.6 : 1 }}
                 >
-                  {loadingAction === 'retryFailed' ? 'Retrying...' : `Retry ${failedCount} Failed`}
+                  {loadingAction === 'approve' ? 'Approving...' : <>{isMobile ? '' : '[a] '}Approve & Queue {'\u25B6'}</>}
                 </button>
-              )}
-            </div>
+                <button
+                  onClick={handleSendSingle}
+                  disabled={!isActionable || currentStatus !== 'generated' || !!loadingAction}
+                  className={`${btnPad} ${btnText} border-0 rounded text-white ${
+                    isActionable && currentStatus === 'generated' ? 'bg-emerald-600 cursor-pointer' : 'bg-gray-400 cursor-default'
+                  }`}
+                  style={{ opacity: loadingAction === 'send' ? 0.6 : 1 }}
+                >
+                  {isSent ? 'Sent' : loadingAction === 'send' ? 'Sending...' : 'Approve & Send'}
+                </button>
+                {!isMobile && (
+                  <>
+                    <div className="flex-1" />
+                    {generatedCount > 0 && (
+                      <button
+                        onClick={handleApproveAll}
+                        disabled={loadingAction === 'approveAll'}
+                        className={`${btnPad} ${btnText} rounded border-0 text-white bg-blue-600 cursor-pointer`}
+                        style={{ opacity: loadingAction === 'approveAll' ? 0.6 : 1 }}
+                      >
+                        {loadingAction === 'approveAll' ? 'Queueing...' : `Queue All (${generatedCount})`}
+                      </button>
+                    )}
+                    <button
+                      onClick={handleSendQueued}
+                      disabled={approvedCount === 0 || loadingAction === 'sendQueued'}
+                      className={`${btnPad} ${btnText} rounded border-0 text-white ${
+                        approvedCount > 0 ? 'bg-emerald-600 cursor-pointer' : 'bg-gray-300 cursor-default'
+                      }`}
+                      style={{ opacity: loadingAction === 'sendQueued' ? 0.6 : 1 }}
+                    >
+                      {loadingAction === 'sendQueued' ? 'Sending...' : `Send All Queued (${approvedCount})`}
+                    </button>
+                    {failedCount > 0 && (
+                      <button
+                        onClick={handleRetryFailed}
+                        disabled={loadingAction === 'retryFailed'}
+                        className={`${btnPad} ${btnText} rounded border-0 text-white bg-amber-600 cursor-pointer`}
+                        style={{ opacity: loadingAction === 'retryFailed' ? 0.6 : 1 }}
+                      >
+                        {loadingAction === 'retryFailed' ? 'Retrying...' : `Retry ${failedCount} Failed`}
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+              );
+            })()}
             </>
           ) : (
             <div className="p-6 text-gray-400">Select a user to review their email</div>
           )}
         </div>
 
-        {/* Right pane: user context + panels */}
-        <div className="w-[280px] border-l border-[var(--fog-dark,#d1d5db)] flex flex-col overflow-auto bg-[var(--fog-light,#f9fafb)] shrink-0">
-          <div className="px-3 py-2.5 border-b border-[var(--fog-dark,#d1d5db)] text-[13px] font-semibold text-gray-500">
-            User Context
+        {/* Right pane: user context + panels (desktop only) */}
+        {!isMobile && (
+          <div className="w-[280px] border-l border-[var(--fog-dark,#d1d5db)] flex flex-col overflow-auto bg-[var(--fog-light,#f9fafb)] shrink-0">
+            <div className="px-3 py-2.5 border-b border-[var(--fog-dark,#d1d5db)] text-[13px] font-semibold text-gray-500">
+              User Context
+            </div>
+            {contextContent}
           </div>
-          {detail ? (
-            <div className="flex-1 overflow-y-auto">
-              <UserInfoPanel
-                name={detail.user_name}
-                email={detail.user_email}
-                affinityScore={detail.affinity_score}
-                adminSummary={detail.admin_summary}
-                membershipStatus={detail.membership_status}
-                socialConnections={detail.social_connections || []}
-                memories={detail.memories || []}
-                userId={detail.user_id}
-              />
-              <div className="px-3 pb-3">
-                <EmbedsReference posts={embeddablePosts} media={embeddableMedia} />
-                <DiffPanel diff={detail.diff} />
-                <AiLogsPanel detail={detail} />
-                <UserContextPanel context={detail.user_context} />
-              </div>
-            </div>
-          ) : (
-            <div className="p-6 text-gray-400 text-[13px] text-center">
-              Select a user
-            </div>
-          )}
-        </div>
+        )}
       </div>
 
-      {/* Status bar */}
-      <div className="px-4 py-1 bg-[var(--earth-dark,#374151)] text-white/70 text-[11px] shrink-0 flex items-center gap-1">
-        {`j/k nav \u00B7 a approve \u00B7 x ${currentStatus === 'skipped' ? 'unskip' : 'skip'} \u00B7 e edit \u00B7 r regen \u00B7 \u2318\u23CE approve from editor`}
-      </div>
+      {/* Status bar (desktop only) */}
+      {!isMobile && (
+        <div className="px-4 py-1 bg-[var(--earth-dark,#374151)] text-white/70 text-[11px] shrink-0 flex items-center gap-1">
+          {`j/k nav \u00B7 a approve \u00B7 x ${currentStatus === 'skipped' ? 'unskip' : 'skip'} \u00B7 e edit \u00B7 r regen \u00B7 \u2318\u23CE approve from editor`}
+        </div>
+      )}
+
+      {/* Mobile overlays */}
+      {isMobile && (
+        <>
+          <MobileOverlay open={sidebarOpen} onClose={() => setSidebarOpen(false)} mode="drawer" title="Digest">
+            {sidebarContent}
+          </MobileOverlay>
+          <MobileOverlay open={infoOpen} onClose={() => setInfoOpen(false)} mode="fullscreen" title="User Context">
+            {contextContent}
+          </MobileOverlay>
+          <MobileOverlay open={previewOpen} onClose={() => setPreviewOpen(false)} mode="fullscreen" title="Preview">
+            {previewHtml ? (
+              <div
+                className="p-4 text-sm font-[Arial,Helvetica,sans-serif] leading-normal text-[#222] break-words"
+                dangerouslySetInnerHTML={{ __html: previewHtml }}
+              />
+            ) : (
+              <div className="p-4 text-gray-400 text-[13px]">(empty)</div>
+            )}
+          </MobileOverlay>
+        </>
+      )}
     </div>
   );
 }

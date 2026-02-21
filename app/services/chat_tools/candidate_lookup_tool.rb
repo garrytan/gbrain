@@ -31,46 +31,62 @@ module ChatTools
 
       return "Please provide a candidate name to search for." if name.blank?
 
-      candidates = Candidate.where("candidates.name ILIKE ?", "%#{ActiveRecord::Base.sanitize_sql_like(name)}%")
-      candidates = candidates.joins(:race).where("races.name ILIKE ?", "%#{ActiveRecord::Base.sanitize_sql_like(race_filter)}%") if race_filter.present?
+      people = Person.where("people.name ILIKE ?", "%#{ActiveRecord::Base.sanitize_sql_like(name)}%")
+                     .includes(candidacies: { race: :election })
 
-      if candidates.empty?
+      if race_filter.present?
+        sanitized_race = ActiveRecord::Base.sanitize_sql_like(race_filter)
+        people = people.joins(candidacies: :race).where("races.name ILIKE ?", "%#{sanitized_race}%").distinct
+      end
+
+      if people.empty?
         return "No candidates found matching '#{name}'#{race_filter ? " in race '#{race_filter}'" : ""}."
       end
 
-      candidates.map do |candidate|
-        build_candidate_response(candidate)
+      people.map do |person|
+        candidacies = person.candidacies.includes(race: :election)
+        if race_filter.present?
+          sanitized_race = ActiveRecord::Base.sanitize_sql_like(race_filter)
+          candidacies = candidacies.joins(:race).where("races.name ILIKE ?", "%#{sanitized_race}%")
+        end
+        build_person_response(person, candidacies)
       end.join("\n\n---\n\n")
     end
 
     private
 
-    def build_candidate_response(candidate)
+    def build_person_response(person, candidacies)
       lines = []
-      lines << "**#{candidate.name}**"
-      lines << "Race: #{candidate.race.name} (#{candidate.race.election.name})"
-      lines << "Party: #{candidate.party}" if candidate.party.present?
-      lines << "Garry's List: #{format_endorsement(candidate.gl_endorsement)}"
+      lines << "**#{person.name}**"
+      lines << "Party: #{person.party.humanize}" if person.party.present?
 
-      if candidate.endorsement_reasoning.present?
+      if person.bio.present?
         lines << ""
-        lines << "**Why:** #{candidate.endorsement_reasoning}"
+        lines << "**Bio:** #{person.bio}"
       end
 
-      if candidate.positions.present?
+      lines << "Website: #{person.website}" if person.website.present?
+
+      candidacies.each do |candidacy|
         lines << ""
-        lines << "**Positions:**"
-        candidate.positions.each do |issue, stance|
-          lines << "- #{issue.humanize}: #{stance}"
+        lines << "Race: #{candidacy.race.name} (#{candidacy.race.election.name})"
+        lines << "Garry's List: #{format_endorsement(candidacy.gl_endorsement)}"
+
+        if candidacy.gl_reasoning.present?
+          lines << ""
+          lines << "**Why:** #{candidacy.gl_reasoning}"
         end
-      end
 
-      if candidate.bio_summary.present?
-        lines << ""
-        lines << "**Bio:** #{candidate.bio_summary}"
-      end
+        if candidacy.policy_positions.present?
+          lines << ""
+          lines << "**Positions:**"
+          candidacy.policy_positions.each do |issue, stance|
+            lines << "- #{issue.humanize}: #{stance}"
+          end
+        end
 
-      lines << "Website: #{candidate.campaign_url}" if candidate.campaign_url.present?
+        lines << "Campaign: #{candidacy.campaign_website}" if candidacy.campaign_website.present?
+      end
 
       lines.join("\n")
     end

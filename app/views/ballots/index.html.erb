@@ -1,0 +1,27 @@
+<% content_for :title, "Ballot Measures — #{@election.name} — Garry's List" %>
+
+<div class="max-w-4xl mx-auto px-4 sm:px-6 py-8">
+
+  <div class="mb-6">
+    <%= link_to "← Elections", elections_path, class: "text-sm text-hills hover:text-bridge" %>
+  </div>
+
+  <%= render "elections/countdown_banner", election: @election %>
+
+  <div class="mt-10">
+    <div class="border-t-[3px] border-hills/30 pt-2">
+      <h2 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4">Ballot Measures</h2>
+    </div>
+
+    <div class="divide-y divide-fog-dark/60">
+      <% @measures.each do |measure| %>
+        <%= render "elections/measure_item", measure: measure %>
+      <% end %>
+    </div>
+
+    <% if @measures.empty? %>
+      <p class="text-hills py-8">No ballot measures for this election yet.</p>
+    <% end %>
+  </div>
+
+</div>

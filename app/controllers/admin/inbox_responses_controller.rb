@@ -2,12 +2,17 @@ class Admin::InboxResponsesController < Admin::BaseController
   before_action :set_response
 
   def show
+    can_send = current_user.email_address.ends_with?("@garryslist.org")
+    warning = can_send ? nil : "Your email (#{current_user.email_address}) is not @garryslist.org — sending is disabled"
+    admin_name = current_user.first_name
     render json: {
       id: @response.id,
-      generated_body: @response.generated_body,
-      final_body: @response.final_body,
+      generated_body: UserEmail.resolve_signoff_in(@response.generated_body, admin_name),
+      final_body: UserEmail.resolve_signoff_in(@response.final_body, admin_name),
       diff: @response.diff,
-      status: @response.status
+      status: @response.status,
+      can_send: can_send,
+      from_address_warning: warning
     }
   end
 
@@ -20,22 +25,33 @@ class Admin::InboxResponsesController < Admin::BaseController
   # Frontend [a] key uses this. Use send_single for immediate send.
   def approve
     apply_edits!
+    @response.update!(edited_by: current_user)
+    @response.resolve_signoff!(current_user)
     @response.mark_approved!
 
     reply = @response.in_response_to_reply
     reply.update!(inbox_status: "approved") if reply
 
+    ExtractAdminEditMemoriesJob.perform_later(@response.id)
     render json: { status: "approved" }
   end
 
   # Approve + send immediately (single item "Approve & Send" button)
   def send_single
+    unless current_user.email_address.ends_with?("@garryslist.org")
+      render json: { error: "Cannot send: your email (#{current_user.email_address}) is not a @garryslist.org address" }, status: :unprocessable_entity
+      return
+    end
+
     apply_edits!
+    @response.update!(edited_by: current_user)
+    @response.resolve_signoff!(current_user)
     @response.mark_approved!
 
     reply = @response.in_response_to_reply
     reply.update!(inbox_status: "responded") if reply
 
+    ExtractAdminEditMemoriesJob.perform_later(@response.id)
     SendResponseJob.perform_later(@response.id)
     render json: { status: "approved", sent: true }
   end

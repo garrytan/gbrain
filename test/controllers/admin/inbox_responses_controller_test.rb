@@ -246,6 +246,165 @@ class Admin::InboxResponsesControllerTest < ActionDispatch::IntegrationTest
     assert_equal "Another subject", @inbox_response.final_subject
   end
 
+  # ─── edited_by tracking ──────────────────────────────────────────
+
+  test "approve sets edited_by to current admin" do
+    post approve_admin_inbox_response_path(@inbox_response), as: :json
+    assert_response :success
+
+    @inbox_response.reload
+    assert_equal @admin, @inbox_response.edited_by
+  end
+
+  test "send_single sets edited_by to current admin" do
+    post send_single_admin_inbox_response_path(@inbox_response), as: :json
+    assert_response :success
+
+    @inbox_response.reload
+    assert_equal @admin, @inbox_response.edited_by
+  end
+
+  test "update does not set edited_by" do
+    patch admin_inbox_response_path(@inbox_response), params: {
+      final_body: "Auto-saved edit"
+    }, as: :json
+    assert_response :success
+
+    @inbox_response.reload
+    assert_nil @inbox_response.edited_by
+  end
+
+  # ─── ExtractAdminEditMemoriesJob enqueue ─────────────────────────
+
+  test "approve enqueues ExtractAdminEditMemoriesJob" do
+    assert_enqueued_with(job: ExtractAdminEditMemoriesJob, args: [@inbox_response.id]) do
+      post approve_admin_inbox_response_path(@inbox_response), as: :json
+    end
+  end
+
+  test "send_single enqueues ExtractAdminEditMemoriesJob" do
+    assert_enqueued_with(job: ExtractAdminEditMemoriesJob, args: [@inbox_response.id]) do
+      post send_single_admin_inbox_response_path(@inbox_response), as: :json
+    end
+  end
+
+  # ─── send_single 422 from-address validation ──────────────────────
+
+  test "send_single returns 422 when admin email not @garryslist.org" do
+    non_garryslist_admin = User.create!(
+      email_address: "admin@gmail.com",
+      password: "password",
+      name: "Outside Admin",
+      admin: true,
+      accepted_tos_at: Time.current
+    )
+    sign_out
+    sign_in_as(non_garryslist_admin)
+
+    post send_single_admin_inbox_response_path(@inbox_response), as: :json
+    assert_response :unprocessable_entity
+
+    data = JSON.parse(response.body)
+    assert_includes data["error"], "not a @garryslist.org address"
+  end
+
+  # ─── show includes can_send ────────────────────────────────────────
+
+  test "show includes can_send true for garryslist admin" do
+    get admin_inbox_response_path(@inbox_response), as: :json
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert_equal true, data["can_send"]
+    assert_nil data["from_address_warning"]
+  end
+
+  test "show includes can_send false for non-garryslist admin" do
+    non_garryslist_admin = User.create!(
+      email_address: "admin@gmail.com",
+      password: "password",
+      name: "Outside Admin",
+      admin: true,
+      accepted_tos_at: Time.current
+    )
+    sign_out
+    sign_in_as(non_garryslist_admin)
+
+    get admin_inbox_response_path(@inbox_response), as: :json
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert_equal false, data["can_send"]
+    assert_includes data["from_address_warning"], "not @garryslist.org"
+  end
+
+  # ─── signoff resolution ──────────────────────────────────────────
+
+  test "show resolves signoff placeholder to admin first name" do
+    @inbox_response.update!(generated_body: "Great question.\n\n{{signoff}}")
+
+    get admin_inbox_response_path(@inbox_response), as: :json
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert_includes data["generated_body"], "-#{@admin.first_name}"
+    refute_includes data["generated_body"], "{{signoff}}"
+  end
+
+  test "approve resolves signoff in final_body" do
+    @inbox_response.update!(generated_body: "Hello!\n\n{{signoff}}")
+
+    post approve_admin_inbox_response_path(@inbox_response), as: :json
+    assert_response :success
+
+    @inbox_response.reload
+    assert_equal "Hello!\n\n-#{@admin.first_name}", @inbox_response.final_body
+    assert_equal "Hello!\n\n{{signoff}}", @inbox_response.generated_body
+  end
+
+  test "send_single resolves signoff in final_body" do
+    @inbox_response.update!(generated_body: "Hello!\n\n{{signoff}}")
+
+    post send_single_admin_inbox_response_path(@inbox_response), as: :json
+    assert_response :success
+
+    @inbox_response.reload
+    assert_equal "Hello!\n\n-#{@admin.first_name}", @inbox_response.final_body
+  end
+
+  test "different admin gets different signoff" do
+    shaudi = User.create!(
+      email_address: "shaudi@garryslist.org",
+      password: "password",
+      name: "Shaudi Sakhizadeh",
+      admin: true,
+      accepted_tos_at: Time.current
+    )
+    sign_out
+    sign_in_as(shaudi)
+
+    @inbox_response.update!(generated_body: "Great question.\n\n{{signoff}}")
+
+    post approve_admin_inbox_response_path(@inbox_response), as: :json
+    assert_response :success
+
+    @inbox_response.reload
+    assert_equal "Great question.\n\n-#{shaudi.first_name}", @inbox_response.final_body
+  end
+
+  test "approve with manual signoff leaves body unchanged" do
+    @inbox_response.update!(
+      generated_body: "Original draft.\n\n{{signoff}}",
+      final_body: "Edited by admin.\n\n-Shaudi"
+    )
+
+    post approve_admin_inbox_response_path(@inbox_response), as: :json
+    assert_response :success
+
+    @inbox_response.reload
+    assert_equal "Edited by admin.\n\n-Shaudi", @inbox_response.final_body
+  end
+
   # ─── auth guard ──────────────────────────────────────────────────
 
   test "non-admin user is rejected" do

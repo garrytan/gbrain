@@ -21,6 +21,37 @@ class PostGenerationCoreTest < ActiveSupport::TestCase
   end
 
   # ─────────────────────────────────────────────────────────
+  # normalize_outline
+  # ─────────────────────────────────────────────────────────
+
+  test "normalize_outline passes through a Hash unchanged" do
+    outline = { sections: [{ header: "Section 1" }], hook: "Great hook" }
+    result = @harness.send(:normalize_outline, outline)
+    assert_equal outline, result
+  end
+
+  test "normalize_outline parses a JSON string into a Hash" do
+    outline_hash = { "sections" => [{ "header" => "Section 1" }], "hook" => "Great hook" }
+    json_string = JSON.generate(outline_hash)
+
+    result = @harness.send(:normalize_outline, json_string)
+
+    assert_instance_of Hash, result
+    assert_equal [{ "header" => "Section 1" }], result["sections"]
+    assert_equal "Great hook", result["hook"]
+  end
+
+  test "normalize_outline returns nil for non-JSON string" do
+    result = @harness.send(:normalize_outline, "not valid json at all")
+    assert_nil result
+  end
+
+  test "normalize_outline passes through nil" do
+    result = @harness.send(:normalize_outline, nil)
+    assert_nil result
+  end
+
+  # ─────────────────────────────────────────────────────────
   # build_research_context
   # ─────────────────────────────────────────────────────────
 

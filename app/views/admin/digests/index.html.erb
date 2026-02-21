@@ -1,98 +1,136 @@
-<div style="max-width: 1200px; margin: 0 auto; padding: 24px;">
-  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px;">
-    <h1 style="font-size: 24px; font-weight: 600; color: var(--earth-dark);">Email Digests</h1>
-    <button onclick="document.getElementById('generate-modal').style.display='flex'" style="background: var(--bridge); color: white; border: none; padding: 8px 16px; border-radius: 6px; cursor: pointer; font-size: 14px;">
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <%# Header %>
+  <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
+    <h1 class="text-xl font-semibold">Email Digests</h1>
+    <button onclick="document.getElementById('generate-modal').style.display='flex'" class="admin-btn admin-btn--primary" style="white-space: nowrap;">
       Generate New Digest
     </button>
   </div>
 
   <% if @digest_runs.empty? %>
-    <p style="color: var(--hills); font-size: 14px;">No digest runs yet. Click "Generate New Digest" to create one.</p>
+    <p class="admin-text-muted text-sm">No digest runs yet. Click "Generate New Digest" to create one.</p>
   <% else %>
-    <table style="width: 100%; border-collapse: collapse;">
-      <thead>
-        <tr style="border-bottom: 1px solid var(--fog-dark); text-align: left;">
-          <th style="padding: 8px 12px; font-size: 12px; color: var(--hills); font-weight: 500;">Created</th>
-          <th style="padding: 8px 12px; font-size: 12px; color: var(--hills); font-weight: 500;">Post Period</th>
-          <th style="padding: 8px 12px; font-size: 12px; color: var(--hills); font-weight: 500;">Status</th>
-          <th style="padding: 8px 12px; font-size: 12px; color: var(--hills); font-weight: 500;">Users</th>
-          <th style="padding: 8px 12px; font-size: 12px; color: var(--hills); font-weight: 500;">Progress</th>
-          <th style="padding: 8px 12px; font-size: 12px; color: var(--hills); font-weight: 500;">Triggered</th>
-          <th style="padding: 8px 12px; font-size: 12px; color: var(--hills); font-weight: 500;"></th>
-        </tr>
-      </thead>
-      <tbody>
-        <% @digest_runs.each do |run| %>
-          <tr style="border-bottom: 1px solid var(--fog-light);">
-            <td style="padding: 10px 12px; font-size: 14px;"><%= run.created_at.strftime("%b %d, %Y %l:%M%P") %></td>
-            <td style="padding: 10px 12px; font-size: 13px; color: var(--hills);">
-              <% if run.period_start && run.period_end %>
-                <%= run.period_start.strftime("%b %d") %> – <%= run.period_end.strftime("%b %d") %>
-              <% else %>
-                —
-              <% end %>
-            </td>
-            <td style="padding: 10px 12px; font-size: 14px;">
-              <span style="display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 12px; font-weight: 500;
-                background: <%= case run.status
-                  when 'pending' then 'var(--fog-light)'
-                  when 'generating' then '#fef3c7'
-                  when 'ready_for_review' then '#dbeafe'
-                  when 'sending' then '#fef3c7'
-                  when 'sent' then '#d1fae5'
-                  when 'failed' then '#fee2e2'
-                  else 'var(--fog-light)'
-                end %>;
-                color: <%= case run.status
-                  when 'pending' then 'var(--hills)'
-                  when 'generating' then '#92400e'
-                  when 'ready_for_review' then '#1e40af'
-                  when 'sending' then '#92400e'
-                  when 'sent' then '#065f46'
-                  when 'failed' then '#991b1b'
-                  else 'var(--hills)'
-                end %>;">
-                <%= run.status.titleize %>
-              </span>
-            </td>
-            <td style="padding: 10px 12px; font-size: 14px;"><%= run.total_count %></td>
-            <td style="padding: 10px 12px; font-size: 14px;">
-              <% if run.status == "generating" %>
-                <%= run.generation_progress %>%
-              <% elsif run.status.in?(%w[ready_for_review sending sent]) %>
-                <%= run.approved_count %> approved, <%= run.sent_count %> sent
-              <% end %>
-            </td>
-            <td style="padding: 10px 12px; font-size: 14px; color: var(--hills);"><%= run.triggered_by %></td>
-            <td style="padding: 10px 12px; font-size: 14px; white-space: nowrap;">
-              <%= link_to "Review", admin_digest_path(run), style: "color: var(--bridge); text-decoration: none; font-weight: 500;" %>
-              <%= link_to "Delete", admin_digest_path(run), data: { turbo_method: :delete, turbo_confirm: "Are you sure? This will permanently delete this digest and all its emails." }, style: "color: var(--hills); text-decoration: none; font-size: 13px; margin-left: 12px;" %>
-            </td>
+    <%# Status badge helper %>
+    <%
+      status_badge = ->(status) {
+        badge_class = case status
+          when 'pending' then 'admin-badge--neutral'
+          when 'generating' then 'admin-badge--warning'
+          when 'ready_for_review' then 'admin-badge--info'
+          when 'sending' then 'admin-badge--warning'
+          when 'sent' then 'admin-badge--success'
+          when 'failed' then 'admin-badge--danger'
+          else 'admin-badge--neutral'
+        end
+        "<span class='admin-badge #{badge_class}'>#{status.titleize}</span>".html_safe
+      }
+
+      progress_text = ->(run) {
+        if run.status == "generating"
+          "#{run.generation_progress}%"
+        elsif run.status.in?(%w[ready_for_review sending sent])
+          "#{run.approved_count} approved, #{run.sent_count} sent"
+        else
+          ""
+        end
+      }
+    %>
+
+    <%# Desktop Table %>
+    <div class="hidden md:block admin-card">
+      <table class="admin-table">
+        <thead>
+          <tr>
+            <th>Created</th>
+            <th>Post Period</th>
+            <th>Status</th>
+            <th>Users</th>
+            <th>Progress</th>
+            <th>Triggered</th>
+            <th></th>
           </tr>
-        <% end %>
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          <% @digest_runs.each do |run| %>
+            <tr>
+              <td><%= run.created_at.strftime("%b %d, %Y %l:%M%P") %></td>
+              <td class="admin-text-muted">
+                <% if run.period_start && run.period_end %>
+                  <%= run.period_start.strftime("%b %d") %> – <%= run.period_end.strftime("%b %d") %>
+                <% else %>
+                  —
+                <% end %>
+              </td>
+              <td><%= status_badge.call(run.status) %></td>
+              <td><%= run.total_count %></td>
+              <td><%= progress_text.call(run) %></td>
+              <td class="admin-text-muted"><%= run.triggered_by %></td>
+              <td style="white-space: nowrap; text-align: right;">
+                <%= link_to "Review", admin_digest_path(run), class: "admin-link font-medium" %>
+                <%= link_to "Delete", admin_digest_path(run), data: { turbo_method: :delete, turbo_confirm: "Are you sure? This will permanently delete this digest and all its emails." }, class: "admin-text-muted", style: "margin-left: 12px; text-decoration: none; font-size: 12px;" %>
+              </td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+
+    <%# Mobile Cards %>
+    <div class="md:hidden admin-card">
+      <% @digest_runs.each do |run| %>
+        <div style="padding: 10px 12px; border-bottom: 1px solid var(--color-fog);">
+          <div class="flex items-center justify-between gap-2 mb-1">
+            <div class="flex items-center gap-2">
+              <%= status_badge.call(run.status) %>
+              <span class="admin-text-muted" style="font-size: 12px;"><%= run.triggered_by %></span>
+            </div>
+            <%= link_to "Review →", admin_digest_path(run), class: "admin-link font-medium", style: "font-size: 13px; white-space: nowrap;" %>
+          </div>
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <div style="font-size: 13px;"><%= run.created_at.strftime("%b %d, %Y %l:%M%P") %></div>
+              <div class="admin-text-muted" style="font-size: 12px;">
+                <% if run.period_start && run.period_end %>
+                  Posts: <%= run.period_start.strftime("%b %d") %> – <%= run.period_end.strftime("%b %d") %>
+                <% end %>
+              </div>
+            </div>
+            <div style="text-align: right; font-size: 12px;">
+              <div><%= run.total_count %> users</div>
+              <% prog = progress_text.call(run) %>
+              <% if prog.present? %>
+                <div class="admin-text-muted"><%= prog %></div>
+              <% end %>
+            </div>
+          </div>
+        </div>
+      <% end %>
+    </div>
+
+    <% if @pagy.last > 1 %>
+      <div class="mt-4"><%== @pagy.series_nav %></div>
+    <% end %>
   <% end %>
 </div>
 
-<!-- Generate Modal -->
-<div id="generate-modal" style="display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.5); z-index: 50; align-items: center; justify-content: center;">
+<%# Generate Modal %>
+<div id="generate-modal" style="display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.5); z-index: 50; align-items: center; justify-content: center; padding: 16px;">
   <div style="background: white; border-radius: 8px; padding: 24px; max-width: 480px; width: 100%;">
     <h2 style="font-size: 18px; font-weight: 600; margin-bottom: 16px;">Generate New Digest</h2>
     <%= form_with url: admin_digests_path, method: :post, local: true, html: { onsubmit: "var btn=this.querySelector('[data-generate-btn]'); btn.disabled=true; btn.querySelector('.btn-label').style.display='none'; btn.querySelector('.btn-spinner').style.display='inline-block';" } do |f| %>
       <input type="hidden" name="frequency" value="weekly">
       <div style="margin-bottom: 12px;">
         <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 4px;">Post period</label>
-        <p style="font-size: 12px; color: var(--hills); margin: 0 0 6px 0;">Which posts to include in this digest. Defaults pick up where the last sent digest left off.</p>
-        <div style="display: flex; gap: 8px; align-items: center;">
-          <input type="datetime-local" name="period_start" value="<%= @default_period_start.strftime('%Y-%m-%dT%H:%M') %>" style="flex: 1; padding: 8px; border: 1px solid var(--fog-dark); border-radius: 4px; font-size: 13px;">
-          <span style="font-size: 13px; color: var(--hills);">to</span>
-          <input type="datetime-local" name="period_end" value="<%= @default_period_end.strftime('%Y-%m-%dT%H:%M') %>" style="flex: 1; padding: 8px; border: 1px solid var(--fog-dark); border-radius: 4px; font-size: 13px;">
+        <p style="font-size: 12px; color: var(--color-hills); margin: 0 0 6px 0;">Which posts to include in this digest. Defaults pick up where the last sent digest left off.</p>
+        <div class="flex flex-col sm:flex-row gap-2 sm:items-center">
+          <input type="datetime-local" name="period_start" value="<%= @default_period_start.strftime('%Y-%m-%dT%H:%M') %>" style="flex: 1; padding: 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px; font-size: 13px;">
+          <span style="font-size: 13px; color: var(--color-hills); text-align: center;">to</span>
+          <input type="datetime-local" name="period_end" value="<%= @default_period_end.strftime('%Y-%m-%dT%H:%M') %>" style="flex: 1; padding: 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px; font-size: 13px;">
         </div>
       </div>
       <div style="margin-bottom: 12px;">
         <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 4px;">Audience</label>
-        <select name="audience" style="width: 100%; padding: 8px; border: 1px solid var(--fog-dark); border-radius: 4px;">
+        <select name="audience" style="width: 100%; padding: 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px;">
           <option value="active" selected>Active members only</option>
           <option value="all">All eligible (including unapproved)</option>
           <option value="sample">Sample (random 20 users, for testing)</option>
@@ -100,11 +138,11 @@
       </div>
       <div style="margin-bottom: 16px;">
         <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 4px;">Special Instructions (optional)</label>
-        <textarea name="special_instructions" rows="3" placeholder="Extra context for the AI (e.g. 'Focus on housing this week')" style="width: 100%; padding: 8px; border: 1px solid var(--fog-dark); border-radius: 4px; resize: vertical;"></textarea>
+        <textarea name="special_instructions" rows="3" placeholder="Extra context for the AI (e.g. 'Focus on housing this week')" style="width: 100%; padding: 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px; resize: vertical;"></textarea>
       </div>
       <div style="display: flex; justify-content: flex-end; gap: 8px;">
-        <button type="button" onclick="document.getElementById('generate-modal').style.display='none'" style="padding: 8px 16px; border: 1px solid #C9C5C0; border-radius: 6px; cursor: pointer; background: white; color: #2F2C27; font-size: 14px;">Cancel</button>
-        <button type="submit" data-generate-btn style="padding: 8px 16px; background-color: #B04A32; color: white; border: none; border-radius: 6px; cursor: pointer; font-size: 14px; min-width: 110px;">
+        <button type="button" onclick="document.getElementById('generate-modal').style.display='none'" class="admin-btn">Cancel</button>
+        <button type="submit" data-generate-btn class="admin-btn admin-btn--primary" style="min-width: 110px;">
           <span class="btn-label">Generate</span>
           <span class="btn-spinner" style="display: none;">
             <svg width="16" height="16" viewBox="0 0 24 24" style="animation: spin 1s linear infinite; vertical-align: middle; margin-right: 4px;">

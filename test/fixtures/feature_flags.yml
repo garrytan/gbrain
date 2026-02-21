@@ -7,3 +7,8 @@ show_political_ai:
   key: show_political_ai
   description: "Show 'Your Political AI' in navbar and /apply benefits"
   enabled: false
+
+show_action_groups:
+  key: show_action_groups
+  description: "Show Action Groups in navbar and allow public access to /action_groups"
+  enabled: true

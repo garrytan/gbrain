@@ -45,6 +45,61 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 - **Disappearing chat responses** — Fixed race condition in `ChatApp.tsx` where `doneHtml` was cleared before fetched messages contained the assistant response
 
+## [1.2.6.0] - 2026-02-21
+
+### Added
+- **Multi-admin signoff resolution** — Response emails use `{{signoff}}` placeholder resolved to the approving admin's name (Shaudi, Forrest, etc.) instead of hardcoded `-Garry`
+- **Admin edit memory extraction** — System learns from admin edits to AI drafts, improving future responses
+- **Asked questions tracking** — Tracks questions asked in responses to avoid re-asking members the same thing
+- **Stay-in-your-lane prompt guideline** — AI no longer gives procedural/legal advice outside Garry's domain (parcel numbers, filing procedures, etc.)
+- **Conversation participant context** — Response prompt includes memories about CC'd participants
+- **Member memories in response prompt** — Pre-loaded member memories with "do not re-ask" section
+
+### Fixed
+- **Regenerate polling race condition** — Polling no longer stops when server has no draft yet during regeneration
+- **Signoff in conversation history** — `normalize_signoff` prevents LLM from copying `-Garry` from prior emails instead of using `{{signoff}}`
+
+## [1.2.5.0] - 2026-02-20
+
+### Added
+- **Mobile-friendly admin review panels** — InboxQueue, MembershipReviewer, and DigestReviewer now work on phones with drawer sidebar, fullscreen overlays, and compact action buttons
+- **Shared mobile infrastructure** — `useIsMobile` hook and `MobileOverlay`/`MobileHeaderBar` components for consistent mobile patterns across admin panels
+- **Collapsible draft header fields** — Email To/CC/BCC/Subject fields collapse to a single summary line, expandable on click
+- **Email Digests index mobile layout** — Desktop table switches to card layout on mobile with pagy pagination
+
+### Fixed
+- **Empty filter blocks entire view** — Selecting a filter with no items (e.g. "Skipped") no longer shows full-screen empty state; sidebar remains accessible with a link to view all conversations
+- **iOS safe area clipping** — Action buttons at bottom of review panels no longer get cut off by iOS home indicator
+- **Duplicate batch buttons on mobile** — Queue All / Send All Queued buttons hidden from bottom action bar on mobile (already available in top bar)
+
+## [0.25.0.1] - 2026-02-18
+
+### Added
+- **Vote Smart enrichment** — `ElectionSyncService` now searches Vote Smart by last name + office to find `vote_smart_id`, fetches bios and interest group ratings
+- **Force sync mode** — `SYNC_MODE=force bin/rails election_data:sync` bypasses mode-gating and CA SOS reporting check for backfilling
+- **`election_data:sync_measures[year]`** — standalone task to sync ballot measures from SF Elections SODA
+- **`election_data:status`** — diagnostic task showing data counts, API key status, enrichment stats
+
+### Fixed
+- **2026 seed endorsements** — removed bogus GL endorsements from seed file; endorsements should only be set via admin
+
+## [0.25.0.0] - 2026-02-18
+
+### Added
+- **Election data infrastructure** — migrations for external source fields, office slugs with auto-backfill, ElectionPromptable concern for LLM context
+- **Election data sync services** — VoteSmartService, CaSosService, SfElectionsService (parse-only, never write to DB), SyncModeResolver (auto-computes sync frequency from election proximity), ElectionSyncService orchestrator, `election_data:sync` rake task
+- **Civic reference pages** — `/offices` (grouped by level with incumbents), `/offices/:slug` (office detail), `/offices/:slug/races` (race history timeline)
+- **Candidate profiles** — `/candidates/:slug` with race history and endorsement badges
+- **Ballot measures** — `/ballots` for upcoming election measures
+- **Voter guide** — `/elections` landing (endorsements + measures + personalized ballot CTA), `/elections/ballot` (district-filtered), `/elections/races/:id` (race detail)
+- **301 redirects** — old `/elections/races` → `/offices`, `/elections/candidates/:slug` → `/candidates/:slug`, `/elections/measures` → `/ballots`
+- **Elections nav link** — gated by `election_data` feature flag
+- **Frozen API fixtures** — `election_fixtures:freeze`/`verify` rake tasks for deterministic service tests
+- **Smoke tests** — real API call tests for Vote Smart, CA SOS, SF Elections (gated by `API_SMOKE=1`)
+
+### Fixed
+- **Race.for_user_ballot** — fixed `NoMethodError` on Hash#or when building district OR query
+
 ## [1.2.4.1] - 2026-02-20
 
 ### Fixed
