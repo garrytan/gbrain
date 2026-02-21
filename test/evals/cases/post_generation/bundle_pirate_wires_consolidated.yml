@@ -75,6 +75,9 @@ expectations:
       - "/21 billionaires/i"   # Number interviewed
       - "/Signal chat/i"       # Where the poll was conducted
       - "/informal poll/i"     # The poll methodology
+      - "/exodus/i"            # Core article theme
+      - "/billionaire.*leav/i" # Billionaires leaving
+      - "/\\$1.*trillion/i"    # Dollar value at stake
 
   - type: body_contains_any
     patterns:

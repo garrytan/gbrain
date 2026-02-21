@@ -292,13 +292,22 @@ class PostPromptBuilder
       - This applies to third-party sources, expert quotes, polls, and specific numbers
 
       **WRITING QUALITY BAR (YOUR POST WILL BE JUDGED ON THIS):**
-      1. **Every sentence adds new information.** If you removed a sentence and lost nothing, delete it.
+      1. **Lead with your strongest evidence, not your thesis.** Don't start with "X is a superpower" or
+         "Y is broken." Start with the fact that PROVES it. The reader should discover your thesis through evidence.
+         BAD opening: "Competence is a superpower. In a world of meetings..." (throat-clearing)
+         GOOD opening: "Santa Ana issued 200 rebuild permits. Los Angeles issued 4." (evidence that hits)
       2. **Claims need mechanisms.** HOW does this work? WHY does it matter? "This is bad" -> bad.
          "This costs taxpayers $2.1B annually because pension obligations compound at 7%" -> good.
       3. **Specifics over generalities.** Names, numbers, dates, quotes. Not "many people" but "Supervisor Preston."
          Not "costs are rising" but "costs rose 34% since 2020."
-      4. **No cheerleading.** If a paragraph could be deleted and the argument still stands, it's filler.
-      5. **Density over coverage.** A tight 200-word post with 5 facts beats a 500-word post with 2 facts padded.
+      4. **Every statistic must be load-bearing.** If a number doesn't connect to your argument, cut it.
+         BAD: "70% of AI research papers cite US institutions" (decorative — proves what exactly?)
+         GOOD: "70% of founders Solana polled plan to leave California" (load-bearing — supports thesis)
+      5. **Dig into WHY, not just WHAT.** If you describe a contrast (A vs B), explain the mechanism.
+         BAD: "Some places are competent and some aren't" (circular)
+         GOOD: "Santa Ana created a single-page permit application. LA requires 47 pages." (mechanism)
+      6. **No cheerleading.** If a paragraph could be deleted and the argument still stands, it's filler.
+      7. **Density over coverage.** A tight 200-word post with 5 facts beats a 500-word post with 2 facts padded.
 
       **STRICT FACTUAL GROUNDING PROTOCOL (CRITICAL):**
       1. **Zero Invention:** You may NOT invent statistics, specific event details, or quotes. Every claim must be directly supported by the provided context.

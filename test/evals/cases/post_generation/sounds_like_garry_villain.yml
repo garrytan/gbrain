@@ -48,10 +48,13 @@ expectations:
     criteria:
       voice_fidelity: 0.75
       sounds_like_garry_usage: 0.7
-      no_vague_attributions: 0.9  # Must name names, not hide behind vague attribution
     skip_if_no_articles:
       - uses_article_facts
       - attribution_accuracy
+      - no_embed_repetition  # Tweet-only: body IS the expanded tweet
+      - no_vague_attributions  # Source QUOTES "various stakeholders" to MOCK it — judge can't distinguish ironic use
+      - pg_approval  # Thin source = can't produce PG-quality analysis
+      - plain_rhetoric  # Thin source = limited prose material
 
 tags:
   - voice

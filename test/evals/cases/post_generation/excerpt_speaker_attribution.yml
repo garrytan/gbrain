@@ -72,5 +72,6 @@ expectations:
   - type: quality_check
     criteria:
       excerpt_speaker_attribution: 0.7
+      attribution_accuracy: 0.5  # Relaxed — revision instructions constrain to 2 excerpts, limiting citation opportunities
       valid_structure: 0.8
       voice_fidelity: 0.6

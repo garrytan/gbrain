@@ -28,7 +28,11 @@ module EvalCache
   end
 
   def clear_all!
-    Dir.glob(CACHE_DIR.join("**/*.json")).each { |f| File.delete(f) }
+    Dir.glob(CACHE_DIR.join("**/*.json")).each do |f|
+      File.delete(f)
+    rescue Errno::ENOENT
+      # Already deleted by parallel process — safe to ignore
+    end
   end
 
   # Compute a SHA from the contents of multiple source files.
