@@ -108,7 +108,7 @@ class ChatResponderService
       }
     ]
 
-    response = @llm.chat(
+    response = greeting_llm.chat(
       messages: messages,
       system: build_system_prompt,
       tools: tool_definitions,
@@ -127,6 +127,11 @@ class ChatResponderService
     )
 
     response
+  end
+
+  # Haiku for greeting — fast enough for a simple welcome message
+  def greeting_llm
+    @greeting_llm ||= LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_HAIKU))
   end
 
   def build_messages
