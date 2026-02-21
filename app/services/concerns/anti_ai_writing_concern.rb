@@ -9,7 +9,7 @@
 module AntiAiWritingConcern
   extend ActiveSupport::Concern
 
-  def dont_sound_like_ai_guide
+  def dont_sound_like_ai_guide(article_type: nil)
     guide = <<~GUIDE
       ## Don't Sound Like AI
 
@@ -583,6 +583,21 @@ module AntiAiWritingConcern
       - Be specific about feelings - not "concerning" but "there's something infuriating about..."
       - Let some mess in - tangents, asides feel human
     GUIDE
+
+    # Voice Energy Exemption for community_defense articles
+    if article_type == "community_defense"
+      guide += <<~EXEMPTION
+
+        ### Voice Energy Exemption (Community Defense)
+
+        The rules above apply to PROSE POLISH, not to VOICE ENERGY. For this article:
+        - Personal anecdotes, manifesto closings, and crescendo lists are NOT filler
+        - The "cut last 10%" rule does NOT apply to sentences carrying personal experience
+        - The "once is enough" rule does NOT apply when building a deliberate crescendo
+        - Length is a feature, not a bug. 800-1200+ words is appropriate when the personal
+          voice IS the content. Do not optimize for tighter.
+      EXEMPTION
+    end
 
     guide
   end

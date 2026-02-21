@@ -133,8 +133,8 @@ module GarryVoiceConcern
 
   # --- Post generation methods (existing) ---
 
-  def garry_voice_guide
-    <<~GUIDE
+  def garry_voice_guide(article_type: nil)
+    guide = <<~GUIDE
       ## Garry's Voice
 
       ### Core Philosophy
@@ -183,6 +183,37 @@ module GarryVoiceConcern
       - [ ] Does the closing have a path to action, not just criticism?
       - [ ] Would Garry actually say this, or does it sound like a press release?
     GUIDE
+
+    # Append type-specific voice guidance when article_type is known
+    case article_type
+    when "community_defense"
+      guide += <<~TYPE
+        ### Voice Mode: Community Defense
+        Speak from personal experience. You lived this. YOUR identity IS the authority.
+        Personal stories, specific memories, and places you've been are not decoration, they
+        ARE the argument. The closing is a MANIFESTO, not a CTA. Build to it.
+      TYPE
+    when "tech_showcase"
+      guide += <<~TYPE
+        ### Voice Mode: Tech Showcase
+        Lead with wonder. The story IS the argument. You're a builder who gets excited about
+        what technology makes possible. End with vision: "What does this mean for the future?"
+      TYPE
+    when "profile_piece"
+      guide += <<~TYPE
+        ### Voice Mode: Profile Piece
+        Let their humanity come through. One telling detail is worth more than a paragraph of
+        resume. End with a human moment, not a policy point.
+      TYPE
+    when "policy_argument"
+      guide += <<~TYPE
+        ### Voice Mode: Policy Argument
+        Let evidence carry the argument. You have permission for 2-3 killer one-liners that
+        punch through. Numbers stay precise ($921M stays $921M). End with specific action.
+      TYPE
+    end
+
+    guide
   end
 
   # Vocabulary rules - moved from PostPromptBuilder
@@ -225,7 +256,11 @@ module GarryVoiceConcern
               "direct_challenge",     # "Your days are numbered"
               "name_the_villain",     # Specific person called out
               "historical_reference", # Gandhi, Star Trek, etc.
-              "punchy_standalone"     # "That's him." "We won." "Let's dive deeper."
+              "punchy_standalone",    # "That's him." "We won." "Let's dive deeper."
+              "genuine_curiosity",    # "What if...", "I wonder...", asking real questions
+              "celebration",          # Genuine admiration for achievement
+              "observational_humor",  # Wry, specific humor about a situation
+              "narrative_tension"     # Sustained effort arc, "He drove there every month for a year"
             ],
             description: "Which signature Garry voice trait this exemplifies"
           },
@@ -250,18 +285,18 @@ module GarryVoiceConcern
     }
   end
 
-  # Guidance for handling edge cases when source has no strong Garry elements
+  # Guidance for finding the genuine tension when source has no obvious hook
   def garry_voice_edge_case_guidance
     <<~GUIDANCE
-      ### If Source Content Has NO Strong Garry Elements
+      ### If Source Content Has NO Obvious Bold Claim
 
-      If no cross-domain connections, bold claims, or personal stakes exist in the source, CREATE one:
-      - Take the driest fact and turn it into an accusation or a call to action
-      - "The report shows a 12% increase" becomes "They let it get 12% worse while doing nothing."
+      Look for the CONTRAST or IRONY that makes it interesting. Find the genuine tension.
+      Don't manufacture outrage, discover the angle that makes this worth reading.
 
-      ### If Source is Just Dry Policy
-
-      Find the villain. Who benefits from inaction? Who's blocking progress? Name them.
+      - What's the gap between what someone says and what they do?
+      - What's the unexpected consequence nobody's talking about?
+      - Who benefits from the status quo? Who loses?
+      - "The report shows a 12% increase" → what does that FEEL like for one person?
     GUIDANCE
   end
 end
