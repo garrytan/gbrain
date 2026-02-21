@@ -157,6 +157,32 @@ class MembershipTest < ActiveSupport::TestCase
     end
   end
 
+  test "unreject! reverts rejected back to applied" do
+    long_text = "a" * 140
+    membership = @user.create_membership!(
+      status: "applied", location: "SF", civic_issues: "Housing",
+      civic_engagement: "Voted", grew_up: long_text, civic_anger_story: long_text,
+      most_broken: long_text, influential_leader: long_text, applied_at: Time.current
+    )
+    membership.reject!
+    assert_equal "rejected", membership.status
+    assert_not_nil membership.rejected_at
+
+    membership.unreject!
+
+    assert_equal "applied", membership.status
+    assert_nil membership.rejected_at
+  end
+
+  test "unreject! raises on active membership" do
+    membership = memberships(:verified_user_membership)
+    assert_equal "active", membership.status
+
+    assert_raises(ActiveRecord::RecordInvalid) do
+      membership.unreject!
+    end
+  end
+
   test "edit_application! reverts applied back to draft" do
     long_text = "a" * 140
     membership = @user.create_membership!(

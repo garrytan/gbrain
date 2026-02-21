@@ -115,6 +115,9 @@ function createFetchMock() {
     if (url.includes('/approve')) {
       return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'approved' }) });
     }
+    if (url.includes('/unreject')) {
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'applied' }) });
+    }
     if (url.includes('/reject')) {
       return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'rejected' }) });
     }
@@ -1527,6 +1530,118 @@ describe('MembershipReviewer', () => {
       expect(screen.getByTestId('status-pane-expanded')).toBeInTheDocument();
       expect(screen.getByText(/Delivered/)).toBeInTheDocument();
       expect(screen.getByText(/Opened/)).toBeInTheDocument();
+    });
+  });
+
+  // ─── Reject / Unreject ──────────────────────────────────────────
+
+  it('reject calls API and removes applicant from list', async () => {
+    vi.stubGlobal('confirm', vi.fn(() => true));
+
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByText('Reject')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText('Reject'));
+
+    await waitFor(() => {
+      const rejectCalls = fetchMock.mock.calls.filter((c: any[]) =>
+        c[0]?.includes('/1/reject')
+      );
+      expect(rejectCalls.length).toBe(1);
+      // Jane should be removed from the list
+      const sidebar = document.querySelector('.w-60');
+      expect(sidebar!.textContent).not.toContain('Jane Chen');
+    });
+  });
+
+  it('rejected membership shows Unreject button instead of approve/reject', async () => {
+    const rejectedData: MembershipData[] = [{
+      ...mockMemberships[0],
+      status: 'rejected',
+    }];
+    const rejectedFetch = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/review.json')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(rejectedData) });
+      }
+      if (url.includes('/unreject')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'applied' }) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('fetch', rejectedFetch);
+
+    render(<MembershipReviewer {...defaultProps} />);
+    // Switch to "Skipped" tab where rejected members appear
+    await waitFor(() => {
+      expect(screen.getByText('Skipped')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByText('Skipped'));
+
+    await waitFor(() => {
+      const sidebar = document.querySelector('.w-60');
+      expect(sidebar!.textContent).toContain('Jane Chen');
+    });
+
+    // Select Jane
+    const sidebar = document.querySelector('.w-60');
+    const entries = sidebar!.querySelectorAll('.overflow-y-auto > div');
+    fireEvent.click(entries[0]);
+
+    await waitFor(() => {
+      // Should show Unreject button
+      expect(screen.getByText('Unreject')).toBeInTheDocument();
+      // Should NOT show normal action buttons
+      expect(screen.queryByText('Reject')).not.toBeInTheDocument();
+      expect(screen.queryByText(/Approve/)).not.toBeInTheDocument();
+    });
+  });
+
+  it('unreject calls API and updates membership status optimistically', async () => {
+    const rejectedData: MembershipData[] = [{
+      ...mockMemberships[0],
+      status: 'rejected',
+    }];
+    const unrejectFetch = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/review.json')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(rejectedData) });
+      }
+      if (url.includes('/unreject')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'applied' }) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('fetch', unrejectFetch);
+
+    render(<MembershipReviewer {...defaultProps} />);
+    // Switch to "Skipped" tab where rejected members appear
+    await waitFor(() => {
+      expect(screen.getByText('Skipped')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByText('Skipped'));
+
+    await waitFor(() => {
+      const sidebar = document.querySelector('.w-60');
+      expect(sidebar!.textContent).toContain('Jane Chen');
+    });
+
+    // Select Jane
+    const sidebar = document.querySelector('.w-60');
+    const entries = sidebar!.querySelectorAll('.overflow-y-auto > div');
+    fireEvent.click(entries[0]);
+
+    await waitFor(() => {
+      expect(screen.getByText('Unreject')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText('Unreject'));
+
+    await waitFor(() => {
+      const unrejectCalls = unrejectFetch.mock.calls.filter((c: any[]) =>
+        c[0]?.includes('/1/unreject')
+      );
+      expect(unrejectCalls.length).toBe(1);
     });
   });
 
