@@ -6,6 +6,7 @@ require "digest"
 require "fileutils"
 require_relative "judges/post_generation_judge"
 require_relative "support/eval_logger"
+require_relative "support/eval_cache"
 
 # PostGenerationEvalRunner tests the PostGenerationService's output quality
 # Uses real bundles or creates ephemeral ones, generates posts, and evaluates against expectations
@@ -77,10 +78,25 @@ class PostGenerationEvalRunner
     end
   end
 
+  # IMPORTANT: Update this list when adding concerns to PostPromptBuilder or PostResearchService.
+  # If evals seem stale after a prompt change, run with EVAL_CACHE_CLEAR=1.
+  PROMPT_SOURCE_FILES = [
+    "app/services/post_generation_service.rb",
+    "app/services/post_research_service.rb",
+    "app/services/post_prompt_builder.rb",
+    "app/services/content_bundle_formatter.rb",
+    "app/services/concerns/anti_ai_writing_concern.rb",
+    "app/services/concerns/garry_voice_concern.rb",
+    "app/services/concerns/post_generation_prompt_guides.rb",
+    "app/services/concerns/token_budget_enforcement.rb",
+    "app/services/concerns/article_content_cleaner.rb",
+    "config/constants.yml"
+  ].freeze
+
   def initialize(test_case, cache_enabled: false)
     @test_case = test_case
     @cache_enabled = cache_enabled
-    @cache_dir = Rails.root.join("test/evals/cache/post_generation")
+    @cache_dir = EvalCache.cache_dir.join("post_generation")
   end
 
   def run
@@ -250,9 +266,16 @@ class PostGenerationEvalRunner
       .map(&:content_source)
       .compact
 
+    # Build tweet URL→text mapping for judge embed repetition comparison
+    tweet_texts = {}
+    bundle.content_sources.where(source_type: "tweet").each do |source|
+      tweet_texts[source.source_url] = source.raw_content.to_s
+    end
+
     {
       prompt: prompt,
-      linked_articles: linked_articles
+      linked_articles: linked_articles,
+      tweet_texts: tweet_texts
     }
   end
 
@@ -304,6 +327,14 @@ class PostGenerationEvalRunner
       post = PostGenerationService.new(bundle).generate!
       puts "    [RUNNER] Generation complete: \"#{post.title}\""
       EvalLogger.step("Generation complete: \"#{post.title}\"")
+
+      if ENV["EVAL_VERBOSE"]
+        body = post.structured_content&.dig("body") || ""
+        EvalLogger.step("GENERATED ARTICLE BODY")
+        puts "    " + "-" * 70
+        puts body.presence || "(no body)"
+        puts "    " + "=" * 70
+      end
     end
 
     cache_data = extract_post_data(post)
@@ -405,9 +436,7 @@ class PostGenerationEvalRunner
   end
 
   def prompt_sha
-    # Hash the service prompt to invalidate cache on changes
-    prompt_source = File.read(Rails.root.join("app/services/post_generation_service.rb"))
-    Digest::SHA256.hexdigest(prompt_source)[0..7]
+    EvalCache.files_sha(PROMPT_SOURCE_FILES)
   end
 
   def read_cache(key)
@@ -960,7 +989,7 @@ class PostGenerationEvalRunner
 
     judge = PostGenerationJudge.new
 
-    result = judge.evaluate(post, prompt, criteria)
+    result = judge.evaluate(post, source_context, criteria)
     @judge_scores = result[:scores]
     @pg_critique = result[:pg_critique]
 

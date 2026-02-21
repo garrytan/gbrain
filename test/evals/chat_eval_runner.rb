@@ -3,6 +3,7 @@
 require "yaml"
 require "json"
 require "digest"
+require_relative "support/eval_cache"
 
 # Force immediate output (no buffering) so progress is visible in real-time
 $stdout.sync = true
@@ -70,10 +71,16 @@ class ChatEvalRunner
     end
   end
 
+  # IMPORTANT: Update this list when changing chat prompt sources.
+  PROMPT_SOURCE_FILES = [
+    "app/services/chat_responder_service.rb",
+    "app/services/concerns/garry_voice_concern.rb"
+  ].freeze
+
   def initialize(test_case, cache_enabled: false)
     @test_case = test_case
     @cache_enabled = cache_enabled
-    @cache_dir = Rails.root.join("test/evals/cache")
+    @cache_dir = EvalCache.cache_dir.join("chat")
   end
 
   def run
@@ -271,11 +278,19 @@ class ChatEvalRunner
   end
 
   def prompt_sha
+    # Include the system prompt file + service files
     fixture_name = @test_case.dig("user_state", "fixture") || "verified_user"
     prompt_file = fixture_name == "admin_user" ? "garry_agent_admin.txt" : "garry_agent.txt"
     prompt_path = Rails.root.join("config/system_prompts", prompt_file)
-    return "no_prompt" unless File.exist?(prompt_path)
-    Digest::SHA256.file(prompt_path).hexdigest[0..7]
+    system_prompt_content = File.exist?(prompt_path) ? File.read(prompt_path) : ""
+
+    service_content = PROMPT_SOURCE_FILES.map do |f|
+      File.read(Rails.root.join(f))
+    rescue Errno::ENOENT
+      ""
+    end.join
+
+    Digest::SHA256.hexdigest(system_prompt_content + service_content)[0..7]
   end
 
   def read_cache(key)
