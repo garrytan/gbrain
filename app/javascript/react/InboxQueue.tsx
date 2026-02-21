@@ -493,7 +493,7 @@ function DraftEditor({ draft, editFields, onFieldChange, isGenerating, onGenerat
             ref={textareaRef}
             value={editFields.body}
             onChange={e => onFieldChange({ body: e.target.value })}
-            className="flex-1 p-2 text-[13px] font-[Arial,Helvetica,sans-serif] leading-[1.5] resize-none border-0 outline-none"
+            className="flex-1 p-2 text-[13px] font-[Arial,Helvetica,sans-serif] leading-[1.5] resize-none border-0 outline-none bg-white"
           />
           {isMobile && onOpenPreview && (
             <button
@@ -513,7 +513,7 @@ function DraftEditor({ draft, editFields, onFieldChange, isGenerating, onGenerat
             </div>
             {previewHtml ? (
               <div
-                className="flex-1 overflow-y-auto p-2 text-[13px] font-[Arial,Helvetica,sans-serif] leading-[1.5] text-[#222] [&_p]:mb-[1em] [&_p:last-child]:mb-0"
+                className="flex-1 overflow-y-auto p-2 text-[13px] font-[Arial,Helvetica,sans-serif] leading-[1.5] text-[#222] bg-gray-50 [&_p]:mb-[1em] [&_p:last-child]:mb-0"
                 dangerouslySetInnerHTML={{ __html: previewHtml }}
               />
             ) : (
@@ -957,9 +957,10 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
           const remote = remoteByConv.get(local.conversation_id);
           if (remote && local.status === 'generating') {
             const remoteStatus = deriveStatus(remote);
-            if (remoteStatus === 'generated' || remoteStatus === 'pending') {
-              return { ...remote, status: remoteStatus };
+            if (remoteStatus === 'generated') {
+              return { ...remote, status: 'generated' };
             }
+            // Remote is 'pending' (no draft yet) — keep local as 'generating' to continue polling
           }
           return local;
         }));
