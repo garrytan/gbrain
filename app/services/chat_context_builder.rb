@@ -140,6 +140,14 @@ class ChatContextBuilder
       parts << "\nNo memories stored yet - save insights as you learn about them."
     end
 
+    # Follow-up prompts from previous conversations
+    follow_ups = @user.follow_ups.for_chat.limit(3)
+    if follow_ups.any?
+      parts << "\nFollow-up questions from previous conversations (weave one in naturally):"
+      follow_ups.each { |f| parts << "- #{f.to_context_string}" }
+      follow_ups.update_all(status: "surfaced_in_chat", surfaced_at: Time.current)
+    end
+
     # Suggest next profile question if incomplete
     if profile.blank? || profile.completeness_score < 80
       next_q = profile&.next_question || "What got you into politics in the first place?"
