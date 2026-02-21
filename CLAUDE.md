@@ -1077,6 +1077,10 @@ workers:
       - default
 ```
 
+### Test Failure Investigation (MANDATORY)
+
+**Always investigate EVERY test failure and error in the full suite.** Never assume a failure is "pre-existing" or "unrelated to our changes" without reading the test code and understanding exactly why it fails. Fixtures, routes, layouts, and model changes can have non-obvious ripple effects across the test suite (e.g., adding fixtures can break unrelated tests that scan all records). After running the full suite, read every failure/error, trace it to root cause, and fix any that our branch introduced — even indirectly.
+
 ### Test Commands
 | Command | What it runs |
 |---------|--------------|
