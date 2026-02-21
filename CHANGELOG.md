@@ -9,6 +9,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 - **Project-level Claude Code skills** — Added `/ship` and `/plan-exit-review` skills to `.claude/skills/` so all team members get them automatically from the repo.
 
+### Fixed
+- **ArticleBiasAnalysisJob framing validation crash** — `ArticleCommentaryAnalyzer` told the LLM that figure framing could be `ally`/`opponent`, but `ArticleFigureMention` only accepts `protagonist`/`villain`/`neutral_subject`. Fixed the enum and added defensive normalization in `MentionExtractor` so invalid LLM framing values become `nil` instead of crashing the job.
+- **DRY framing constants** — Extracted `FRAMINGS` constants on `ArticleFigureMention` and `ArticleEntityMention`, referenced from both analyzer tool definitions and `MentionExtractor` to prevent future drift.
+
 ## [1.3.4.0] - 2026-02-21
 
 ### Added

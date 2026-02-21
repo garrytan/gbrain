@@ -54,6 +54,10 @@ class MentionExtractor
 
   private
 
+  def normalize_framing(value, valid_set)
+    valid_set.include?(value) ? value : nil
+  end
+
   def process_figures(figures_data)
     figures_data = Array.wrap(figures_data).select { |f| f.is_a?(Hash) }
     sentiment_json = @analysis.figure_sentiments
@@ -78,7 +82,7 @@ class MentionExtractor
         sentiment: matched&.dig("sentiment"),
         intensity: matched&.dig("intensity"),
         evidence: matched&.dig("evidence"),
-        framing: matched&.dig("framing")
+        framing: normalize_framing(matched&.dig("framing"), ArticleFigureMention::FRAMINGS)
       )
       count += 1
     rescue ActiveRecord::RecordNotUnique
@@ -112,7 +116,7 @@ class MentionExtractor
         sentiment: matched&.dig("sentiment"),
         intensity: matched&.dig("intensity"),
         evidence: matched&.dig("evidence"),
-        framing: matched&.dig("framing")
+        framing: normalize_framing(matched&.dig("framing"), ArticleEntityMention::FRAMINGS)
       )
       count += 1
     rescue ActiveRecord::RecordNotUnique

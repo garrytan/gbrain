@@ -350,6 +350,41 @@ class MentionExtractorTest < ActiveSupport::TestCase
     assert_nil mention.framing
   end
 
+  test "normalizes invalid figure framing to nil" do
+    @analysis.update_columns(
+      figure_sentiments: [{ "name" => "Garry Tan", "sentiment" => "positive", "intensity" => 3, "evidence" => "praised", "framing" => "ally" }]
+    )
+    @analysis.article_figure_mentions.destroy_all
+
+    result = MentionExtractor.extract!(
+      @analysis,
+      mentioned_figures: [{ name: "Garry Tan", role: "quoted" }]
+    )
+
+    assert_equal 1, result[:figures_count]
+    mention = @analysis.reload.article_figure_mentions.first
+    assert_equal "positive", mention.sentiment
+    assert_nil mention.framing, "Invalid framing 'ally' should be normalized to nil"
+  end
+
+  test "normalizes invalid entity framing to nil" do
+    @analysis.update_columns(
+      entity_sentiments: [{ "name" => "Y Combinator", "sentiment" => "positive", "intensity" => 2, "evidence" => "praised", "framing" => "heroic" }]
+    )
+    @analysis.article_entity_mentions.destroy_all
+
+    result = MentionExtractor.extract!(
+      @analysis,
+      mentioned_entities: [{ name: "Y Combinator", entity_type: "company", role: "mentioned" }]
+    )
+
+    assert_equal 1, result[:entities_count]
+    mention = @analysis.reload.article_entity_mentions.joins(:entity)
+      .find_by(entities: { canonical_name: "y combinator" })
+    assert_equal "positive", mention.sentiment
+    assert_nil mention.framing, "Invalid framing 'heroic' should be normalized to nil"
+  end
+
   test "leaves entity sentiment nil when analysis has no entity_sentiments" do
     @analysis.update_columns(entity_sentiments: nil)
     @analysis.article_entity_mentions.destroy_all
